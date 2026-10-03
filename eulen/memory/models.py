@@ -48,7 +48,7 @@ from enum import StrEnum
 from typing import Final
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Enum, ForeignKeyConstraint, Index, func
+from sqlalchemy import Boolean, Enum, ForeignKeyConstraint, Index, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.data.base import Base, UserScopedMixin
@@ -265,6 +265,26 @@ class UserMemory(Base, UserScopedMixin):
     Eulen inferred.
 
     Set by the student's edits only — the judge revising its own fact leaves it null.
+    """
+
+    standing: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), default=False)
+    """Whether this fact says how the student wants every answer shaped (§11.5, B6).
+
+    A standing fact is included in every turn's memory — up to `service.STANDING_LIMIT`, the
+    most recently updated first — instead of competing in the ranked selection, because
+    relevance cannot find a fact like "always show the units" once a store has grown: it is
+    about every question and so matches none in particular. Set by the extraction judge when
+    it learns such a preference and by the student in the panel.
+    """
+
+    embedding_model: Mapped[str | None] = mapped_column(default=None)
+    """The model that produced `embedding`, or null where it is unknown (§32.14).
+
+    Two vectors of the same dimension from two models are not interchangeable, so retrieval
+    ranks a fact by its vector only when the turn's query was embedded by the same model. A
+    change of `EMBEDDING_MODEL` therefore degrades a fact to its keyword and recency arms
+    rather than ranking it by a meaningless cosine, until `knowledge.reembed` gives it a vector
+    from the configured model.
     """
 
     embedding: Mapped[list[float] | None] = mapped_column(

@@ -33,7 +33,7 @@ from fastapi import FastAPI
 from config.base import AppSettings
 from eulen.chat import jobs
 from eulen.chat.conductor import RUN_TURN
-from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
+from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime, memory_lexing
 from eulen.chat.turn import TurnRunner
 from eulen.inference.client import CredentialReference, InferenceClient
 from eulen.inference.metered import MeteredInference
@@ -297,6 +297,7 @@ def install(app: FastAPI, handler: Transport) -> ChatRuntime:
             stream=runtime.stream,
             knowledge=runtime.knowledge,
             context_budget=262_144,
+            memory_lexing=memory_lexing(runtime.settings),
             embed=None,
         ),
         # Turns run in-process; a turn's post-turn jobs are recorded and exercised

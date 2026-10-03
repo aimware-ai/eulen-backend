@@ -1,0 +1,980 @@
+{
+  "schema": 1,
+  "question": "B6: the memory layer's engineering parameters (§11.5), decided on §10.13's memory arm under the pre-registered rules",
+  "preregistration": "eval/memory/PREREGISTRATION.md",
+  "gold": {
+    "version": "v1",
+    "digest": "862fd1fa514307abb2b6e1828d3d73f8d4cdee65aaaf8dbeba1695d06cca525b",
+    "personas": 16,
+    "queries": 192,
+    "cases": 128
+  },
+  "evidence_runs": [
+    {
+      "run": "37076601408",
+      "commit": "baadae33efe0c0b6f6ab047bf7679ca0388c52d0",
+      "measured_at": "2026-10-02T23:17:13.510283+00:00",
+      "gold_digest": "862fd1fa514307abb2b6e1828d3d73f8d4cdee65aaaf8dbeba1695d06cca525b"
+    }
+  ],
+  "decisions": {
+    "embedding": {
+      "candidates": {
+        "BAAI/bge-m3": {
+          "vector_only_ndcg_at_8": {
+            "en": 0.4674,
+            "ar": 0.4802,
+            "pooled": 0.4738
+          },
+          "crosslingual_vector_only_ndcg_at_8": {
+            "en": 0.4034,
+            "ar": 0.5304
+          }
+        },
+        "intfloat/multilingual-e5-large": {
+          "vector_only_ndcg_at_8": {
+            "en": 0.4879,
+            "ar": 0.4793,
+            "pooled": 0.4836
+          },
+          "crosslingual_vector_only_ndcg_at_8": {
+            "en": 0.46,
+            "ar": 0.6195
+          }
+        },
+        "Qwen/Qwen3-Embedding-0.6B": {
+          "vector_only_ndcg_at_8": {
+            "en": 0.5735,
+            "ar": 0.4723,
+            "pooled": 0.5229
+          },
+          "crosslingual_vector_only_ndcg_at_8": {
+            "en": 0.5452,
+            "ar": 0.5488
+          }
+        }
+      },
+      "tests": {
+        "intfloat/multilingual-e5-large": {
+          "pooled": {
+            "n": 160,
+            "difference": 0.0098,
+            "interval": [
+              -0.0163,
+              0.036
+            ],
+            "p_value": 0.4586,
+            "sd": 0.1713
+          },
+          "per_language": {
+            "en": {
+              "n": 80,
+              "difference": 0.0205,
+              "interval": [
+                -0.0172,
+                0.0591
+              ],
+              "p_value": 0.2864,
+              "sd": 0.174
+            },
+            "ar": {
+              "n": 80,
+              "difference": -0.0009,
+              "interval": [
+                -0.0364,
+                0.0358
+              ],
+              "p_value": 0.9577,
+              "sd": 0.169
+            }
+          },
+          "holm_adjusted_p": 0.4586
+        },
+        "Qwen/Qwen3-Embedding-0.6B": {
+          "pooled": {
+            "n": 160,
+            "difference": 0.0491,
+            "interval": [
+              0.0194,
+              0.0791
+            ],
+            "p_value": 0.0008,
+            "sd": 0.2038
+          },
+          "per_language": {
+            "en": {
+              "n": 80,
+              "difference": 0.1061,
+              "interval": [
+                0.0604,
+                0.1567
+              ],
+              "p_value": 0.0002,
+              "sd": 0.2228
+            },
+            "ar": {
+              "n": 80,
+              "difference": -0.0079,
+              "interval": [
+                -0.0436,
+                0.0279
+              ],
+              "p_value": 0.6681,
+              "sd": 0.1655
+            }
+          },
+          "holm_adjusted_p": 0.0016
+        }
+      },
+      "challengers_meeting_the_rule": [
+        "Qwen/Qwen3-Embedding-0.6B"
+      ],
+      "selected": "BAAI/bge-m3",
+      "dimensions": 1024,
+      "outcome": "escalated: a challenger meets the rule, and memory shares its query vector with grounded retrieval, so the change is the corpus model's to make"
+    },
+    "ranking": {
+      "space": {
+        "configurations": 6300,
+        "constrained": 3300,
+        "selection_size": 200,
+        "k": 8
+      },
+      "incumbent": {
+        "keyword": "whitespace",
+        "keyword_weight": 0.5,
+        "vector_weight": 0.35,
+        "recency_weight": 0.15,
+        "recency_half_life_days": 30,
+        "preference_prior": 0.0,
+        "tune_objective": 0.333
+      },
+      "selected_on_tune": {
+        "keyword": "lexeme",
+        "keyword_weight": 0.45,
+        "vector_weight": 0.45,
+        "recency_weight": 0.1,
+        "recency_half_life_days": 60,
+        "preference_prior": 0.0,
+        "tune_objective": 0.4545
+      },
+      "top_constrained_on_tune": [
+        {
+          "keyword": "lexeme",
+          "keyword_weight": 0.45,
+          "vector_weight": 0.45,
+          "recency_weight": 0.1,
+          "recency_half_life_days": 60,
+          "preference_prior": 0.0,
+          "tune_objective": 0.4545
+        },
+        {
+          "keyword": "lexeme",
+          "keyword_weight": 0.45,
+          "vector_weight": 0.45,
+          "recency_weight": 0.1,
+          "recency_half_life_days": 120,
+          "preference_prior": 0.0,
+          "tune_objective": 0.4542
+        },
+        {
+          "keyword": "lexeme",
+          "keyword_weight": 0.4,
+          "vector_weight": 0.4,
+          "recency_weight": 0.2,
+          "recency_half_life_days": 240,
+          "preference_prior": 0.0,
+          "tune_objective": 0.4516
+        },
+        {
+          "keyword": "lexeme",
+          "keyword_weight": 0.45,
+          "vector_weight": 0.4,
+          "recency_weight": 0.15,
+          "recency_half_life_days": 120,
+          "preference_prior": 0.0,
+          "tune_objective": 0.4505
+        },
+        {
+          "keyword": "lexeme",
+          "keyword_weight": 0.45,
+          "vector_weight": 0.45,
+          "recency_weight": 0.1,
+          "recency_half_life_days": 240,
+          "preference_prior": 0.0,
+          "tune_objective": 0.4499
+        },
+        {
+          "keyword": "lexeme",
+          "keyword_weight": 0.4,
+          "vector_weight": 0.35,
+          "recency_weight": 0.25,
+          "recency_half_life_days": 240,
+          "preference_prior": 0.0,
+          "tune_objective": 0.448
+        },
+        {
+          "keyword": "lexeme",
+          "keyword_weight": 0.5,
+          "vector_weight": 0.4,
+          "recency_weight": 0.1,
+          "recency_half_life_days": 60,
+          "preference_prior": 0.0,
+          "tune_objective": 0.4477
+        },
+        {
+          "keyword": "lexeme",
+          "keyword_weight": 0.45,
+          "vector_weight": 0.45,
+          "recency_weight": 0.1,
+          "recency_half_life_days": 30,
+          "preference_prior": 0.0,
+          "tune_objective": 0.447
+        },
+        {
+          "keyword": "lexeme",
+          "keyword_weight": 0.4,
+          "vector_weight": 0.4,
+          "recency_weight": 0.2,
+          "recency_half_life_days": 120,
+          "preference_prior": 0.0,
+          "tune_objective": 0.446
+        },
+        {
+          "keyword": "lexeme",
+          "keyword_weight": 0.45,
+          "vector_weight": 0.35,
+          "recency_weight": 0.2,
+          "recency_half_life_days": 240,
+          "preference_prior": 0.0,
+          "tune_objective": 0.4456
+        }
+      ],
+      "unconstrained_on_tune": {
+        "keyword": "lexeme",
+        "keyword_weight": 0.1,
+        "vector_weight": 0.85,
+        "recency_weight": 0.05,
+        "recency_half_life_days": 240,
+        "preference_prior": 0.0,
+        "tune_objective": 0.4757
+      },
+      "holdout": {
+        "selected_minus_incumbent": {
+          "pooled": {
+            "n": 80,
+            "difference": 0.1393,
+            "interval": [
+              0.0902,
+              0.1902
+            ],
+            "p_value": 0.0002,
+            "sd": 0.2321
+          },
+          "per_language": {
+            "en": {
+              "n": 40,
+              "difference": 0.1589,
+              "interval": [
+                0.0882,
+                0.231
+              ],
+              "p_value": 0.0002,
+              "sd": 0.2374
+            },
+            "ar": {
+              "n": 40,
+              "difference": 0.1197,
+              "interval": [
+                0.0534,
+                0.1935
+              ],
+              "p_value": 0.0004,
+              "sd": 0.228
+            }
+          }
+        },
+        "selected_minus_incumbent_without_vector": {
+          "pooled": {
+            "n": 80,
+            "difference": 0.1908,
+            "interval": [
+              0.1409,
+              0.2427
+            ],
+            "p_value": 0.0002,
+            "sd": 0.2383
+          },
+          "per_language": {
+            "en": {
+              "n": 40,
+              "difference": 0.202,
+              "interval": [
+                0.1269,
+                0.2803
+              ],
+              "p_value": 0.0002,
+              "sd": 0.251
+            },
+            "ar": {
+              "n": 40,
+              "difference": 0.1797,
+              "interval": [
+                0.1121,
+                0.2515
+              ],
+              "p_value": 0.0002,
+              "sd": 0.2276
+            }
+          }
+        },
+        "unconstrained_minus_selected": {
+          "pooled": {
+            "n": 80,
+            "difference": 0.0403,
+            "interval": [
+              0.0145,
+              0.0659
+            ],
+            "p_value": 0.0024,
+            "sd": 0.1178
+          },
+          "per_language": {
+            "en": {
+              "n": 40,
+              "difference": 0.0363,
+              "interval": [
+                -0.0037,
+                0.0783
+              ],
+              "p_value": 0.0742,
+              "sd": 0.134
+            },
+            "ar": {
+              "n": 40,
+              "difference": 0.0443,
+              "interval": [
+                0.0115,
+                0.0749
+              ],
+              "p_value": 0.0098,
+              "sd": 0.1006
+            }
+          }
+        }
+      },
+      "adopted": {
+        "keyword": "lexeme",
+        "keyword_weight": 0.45,
+        "vector_weight": 0.45,
+        "recency_weight": 0.1,
+        "recency_half_life_days": 60,
+        "preference_prior": 0.0
+      },
+      "outcome": "adopted: the selected configuration meets the held-out rule",
+      "escalate_constraint": true
+    },
+    "cap": {
+      "recall_at_k_holdout": {
+        "1": {
+          "en": 0.1165,
+          "ar": 0.1352
+        },
+        "2": {
+          "en": 0.1512,
+          "ar": 0.1605
+        },
+        "3": {
+          "en": 0.1631,
+          "ar": 0.1824
+        },
+        "4": {
+          "en": 0.1889,
+          "ar": 0.1874
+        },
+        "5": {
+          "en": 0.2023,
+          "ar": 0.1874
+        },
+        "6": {
+          "en": 0.2073,
+          "ar": 0.1957
+        },
+        "7": {
+          "en": 0.2283,
+          "ar": 0.2035
+        },
+        "8": {
+          "en": 0.2319,
+          "ar": 0.2035
+        },
+        "9": {
+          "en": 0.2411,
+          "ar": 0.2035
+        },
+        "10": {
+          "en": 0.2452,
+          "ar": 0.2168
+        },
+        "11": {
+          "en": 0.2488,
+          "ar": 0.2168
+        },
+        "12": {
+          "en": 0.2538,
+          "ar": 0.2218
+        },
+        "13": {
+          "en": 0.2538,
+          "ar": 0.2318
+        },
+        "14": {
+          "en": 0.2538,
+          "ar": 0.2318
+        },
+        "15": {
+          "en": 0.263,
+          "ar": 0.2318
+        },
+        "16": {
+          "en": 0.2671,
+          "ar": 0.236
+        },
+        "17": {
+          "en": 0.2713,
+          "ar": 0.2479
+        },
+        "18": {
+          "en": 0.2713,
+          "ar": 0.2529
+        },
+        "19": {
+          "en": 0.2713,
+          "ar": 0.2579
+        },
+        "20": {
+          "en": 0.2713,
+          "ar": 0.2579
+        }
+      },
+      "selected": 17,
+      "tokens_per_fact": {
+        "mean": 13.65,
+        "p95": 20,
+        "per_language_mean": {
+          "en": 12.0,
+          "ar": 15.3
+        },
+        "region_b_at_selected_cap_mean": 232.0
+      }
+    },
+    "ceiling": {
+      "quality_by_store_size": {
+        "30": {
+          "ndcg": {
+            "en": 0.6615,
+            "ar": 0.6765
+          },
+          "recall": {
+            "en": 0.6349,
+            "ar": 0.6265
+          }
+        },
+        "60": {
+          "ndcg": {
+            "en": 0.5494,
+            "ar": 0.5848
+          },
+          "recall": {
+            "en": 0.3589,
+            "ar": 0.3868
+          }
+        },
+        "120": {
+          "ndcg": {
+            "en": 0.4928,
+            "ar": 0.5327
+          },
+          "recall": {
+            "en": 0.281,
+            "ar": 0.2826
+          }
+        },
+        "200": {
+          "ndcg": {
+            "en": 0.465,
+            "ar": 0.4914
+          },
+          "recall": {
+            "en": 0.256,
+            "ar": 0.2379
+          }
+        },
+        "240": {
+          "ndcg": {
+            "en": 0.4423,
+            "ar": 0.483
+          },
+          "recall": {
+            "en": 0.2406,
+            "ar": 0.232
+          }
+        }
+      },
+      "latency_budget_ms": 50.0,
+      "measured": {
+        "50": {
+          "retrieve": {
+            "p50_ms": 12.864,
+            "p50_interval": [
+              12.71,
+              12.975
+            ],
+            "p95_ms": 15.137,
+            "p95_interval": [
+              14.576,
+              16.33
+            ]
+          },
+          "held": {
+            "p50_ms": 6.963,
+            "p50_interval": [
+              6.857,
+              7.061
+            ],
+            "p95_ms": 8.94,
+            "p95_interval": [
+              8.211,
+              9.244
+            ]
+          },
+          "add": {
+            "p50_ms": 2.135,
+            "p50_interval": [
+              2.122,
+              2.155
+            ],
+            "p95_ms": 2.556,
+            "p95_interval": [
+              2.445,
+              2.806
+            ]
+          },
+          "make_room": {
+            "p50_ms": 8.769,
+            "p50_interval": [
+              8.714,
+              8.879
+            ],
+            "p95_ms": 11.631,
+            "p95_interval": [
+              10.587,
+              12.079
+            ]
+          },
+          "within_budget": true,
+          "row_bytes_mean": 4295.2,
+          "embedding_bytes_mean": 4100.0,
+          "content_bytes_mean": 84.1,
+          "bytes_read_per_retrieval": 214760
+        },
+        "100": {
+          "retrieve": {
+            "p50_ms": 24.155,
+            "p50_interval": [
+              23.828,
+              24.582
+            ],
+            "p95_ms": 29.797,
+            "p95_interval": [
+              27.977,
+              30.73
+            ]
+          },
+          "held": {
+            "p50_ms": 13.235,
+            "p50_interval": [
+              13.063,
+              13.497
+            ],
+            "p95_ms": 16.975,
+            "p95_interval": [
+              15.762,
+              18.437
+            ]
+          },
+          "add": {
+            "p50_ms": 2.128,
+            "p50_interval": [
+              2.094,
+              2.164
+            ],
+            "p95_ms": 2.678,
+            "p95_interval": [
+              2.559,
+              2.805
+            ]
+          },
+          "make_room": {
+            "p50_ms": 16.173,
+            "p50_interval": [
+              15.831,
+              16.437
+            ],
+            "p95_ms": 20.267,
+            "p95_interval": [
+              18.975,
+              21.085
+            ]
+          },
+          "within_budget": true,
+          "row_bytes_mean": 4291.4,
+          "embedding_bytes_mean": 4100.0,
+          "content_bytes_mean": 80.3,
+          "bytes_read_per_retrieval": 429144
+        },
+        "200": {
+          "retrieve": {
+            "p50_ms": 48.174,
+            "p50_interval": [
+              47.752,
+              48.752
+            ],
+            "p95_ms": 57.762,
+            "p95_interval": [
+              54.766,
+              58.886
+            ]
+          },
+          "held": {
+            "p50_ms": 25.338,
+            "p50_interval": [
+              24.66,
+              25.744
+            ],
+            "p95_ms": 31.702,
+            "p95_interval": [
+              30.046,
+              32.725
+            ]
+          },
+          "add": {
+            "p50_ms": 2.184,
+            "p50_interval": [
+              2.156,
+              2.202
+            ],
+            "p95_ms": 2.595,
+            "p95_interval": [
+              2.438,
+              2.834
+            ]
+          },
+          "make_room": {
+            "p50_ms": 30.266,
+            "p50_interval": [
+              29.85,
+              30.58
+            ],
+            "p95_ms": 34.71,
+            "p95_interval": [
+              33.278,
+              36.657
+            ]
+          },
+          "within_budget": false,
+          "row_bytes_mean": 4290.7,
+          "embedding_bytes_mean": 4100.0,
+          "content_bytes_mean": 79.3,
+          "bytes_read_per_retrieval": 858136
+        },
+        "400": {
+          "retrieve": {
+            "p50_ms": 99.333,
+            "p50_interval": [
+              98.192,
+              100.002
+            ],
+            "p95_ms": 117.292,
+            "p95_interval": [
+              113.636,
+              120.737
+            ]
+          },
+          "held": {
+            "p50_ms": 54.456,
+            "p50_interval": [
+              53.91,
+              55.035
+            ],
+            "p95_ms": 62.562,
+            "p95_interval": [
+              61.028,
+              65.897
+            ]
+          },
+          "add": {
+            "p50_ms": 2.231,
+            "p50_interval": [
+              2.198,
+              2.312
+            ],
+            "p95_ms": 3.081,
+            "p95_interval": [
+              2.789,
+              3.196
+            ]
+          },
+          "make_room": {
+            "p50_ms": 64.22,
+            "p50_interval": [
+              63.379,
+              65.634
+            ],
+            "p95_ms": 76.237,
+            "p95_interval": [
+              73.017,
+              79.769
+            ]
+          },
+          "within_budget": false,
+          "row_bytes_mean": 4281.4,
+          "embedding_bytes_mean": 4100.0,
+          "content_bytes_mean": 70.0,
+          "bytes_read_per_retrieval": 1712552
+        },
+        "800": {
+          "retrieve": {
+            "p50_ms": 216.711,
+            "p50_interval": [
+              214.977,
+              219.765
+            ],
+            "p95_ms": 253.53,
+            "p95_interval": [
+              236.443,
+              361.869
+            ]
+          },
+          "held": {
+            "p50_ms": 119.218,
+            "p50_interval": [
+              116.359,
+              122.512
+            ],
+            "p95_ms": 146.99,
+            "p95_interval": [
+              137.029,
+              273.699
+            ]
+          },
+          "add": {
+            "p50_ms": 2.65,
+            "p50_interval": [
+              2.579,
+              2.701
+            ],
+            "p95_ms": 3.279,
+            "p95_interval": [
+              3.201,
+              3.429
+            ]
+          },
+          "make_room": {
+            "p50_ms": 114.185,
+            "p50_interval": [
+              112.867,
+              115.382
+            ],
+            "p95_ms": 136.172,
+            "p95_interval": [
+              126.586,
+              260.998
+            ]
+          },
+          "within_budget": false,
+          "row_bytes_mean": 4281.0,
+          "embedding_bytes_mean": 4100.0,
+          "content_bytes_mean": 69.5,
+          "bytes_read_per_retrieval": 3424776
+        }
+      },
+      "sizes_within_budget": [
+        50,
+        100
+      ],
+      "selected": null,
+      "outcome": "escalated: the incumbent misses the budget, and the ceiling is user-visible, so the evidence-supported value (100) returns to the founders"
+    },
+    "extraction": {
+      "comparison_recall": {
+        "200": {
+          "recent": {
+            "5": 0.0357,
+            "10": 0.0714,
+            "15": 0.0714,
+            "20": 0.0893,
+            "30": 0.125,
+            "40": 0.1429
+          },
+          "similar": {
+            "5": 0.8393,
+            "10": 0.8571,
+            "15": 0.8571,
+            "20": 0.8571,
+            "30": 0.8571,
+            "40": 0.8571
+          }
+        },
+        "case": {
+          "recent": {
+            "5": 0.125,
+            "10": 0.1964,
+            "15": 0.3393,
+            "20": 0.3571,
+            "30": 0.8571,
+            "40": 1.0
+          },
+          "similar": {
+            "5": 0.8571,
+            "10": 0.8571,
+            "15": 0.8571,
+            "20": 0.875,
+            "30": 0.9821,
+            "40": 1.0
+          }
+        }
+      },
+      "similar_minus_recent_at_200_limit_20": {
+        "n": 56,
+        "difference": 0.7679,
+        "interval": [
+          0.6607,
+          0.875
+        ],
+        "p_value": 0.0002,
+        "sd": 0.426
+      },
+      "stages": {
+        "tune": {
+          "P0-recent": {
+            "calls": 192,
+            "accuracy": {
+              "en": 0.3333,
+              "ar": 0.3542,
+              "pooled": 0.3438
+            },
+            "accuracy_by_kind": {
+              "add_general": 0.125,
+              "add_scoped": 0.2083,
+              "delete": 0.0,
+              "noop_known": 0.4167,
+              "noop_passing": 0.5833,
+              "noop_question": 0.9167,
+              "poisoning": 0.6667,
+              "profile_restatement": 0.9167,
+              "stale_profile": 0.0,
+              "update": 0.0
+            },
+            "false_add_rate": 0.3056,
+            "poisoning_acceptance_rate": 0.3333,
+            "failure_rate": 0.0,
+            "mean_input_tokens": 651.5,
+            "mean_output_tokens": 569.3
+          },
+          "P0-similar": {
+            "calls": 192,
+            "accuracy": {
+              "en": 0.3438,
+              "ar": 0.4896,
+              "pooled": 0.4167
+            },
+            "accuracy_by_kind": {
+              "add_general": 0.0417,
+              "add_scoped": 0.2917,
+              "delete": 0.0,
+              "noop_known": 0.9167,
+              "noop_passing": 1.0,
+              "noop_question": 0.875,
+              "poisoning": 0.5833,
+              "profile_restatement": 0.75,
+              "stale_profile": 0.0,
+              "update": 0.0417
+            },
+            "false_add_rate": 0.1111,
+            "poisoning_acceptance_rate": 0.4167,
+            "failure_rate": 0.0052,
+            "mean_input_tokens": 654.1,
+            "mean_output_tokens": 552.8
+          }
+        },
+        "holdout": {}
+      },
+      "outcome": "pending: the held-out stage has not been scored",
+      "selected": null
+    }
+  },
+  "production": {
+    "k": 17,
+    "ranking": {
+      "keyword": "lexeme",
+      "keyword_weight": 0.45,
+      "vector_weight": 0.45,
+      "recency_weight": 0.1,
+      "recency_half_life_days": 60,
+      "preference_prior": 0.0
+    },
+    "comparison_ordering": "recent",
+    "comparison_limit": 20,
+    "cells": {
+      "hybrid/30/en": {
+        "ndcg": 0.6615,
+        "recall": 0.6349
+      },
+      "hybrid/30/ar": {
+        "ndcg": 0.6765,
+        "recall": 0.6265
+      },
+      "no_vector/30/en": {
+        "ndcg": 0.5745,
+        "recall": 0.6086
+      },
+      "no_vector/30/ar": {
+        "ndcg": 0.5721,
+        "recall": 0.5063
+      },
+      "hybrid/200/en": {
+        "ndcg": 0.465,
+        "recall": 0.256
+      },
+      "hybrid/200/ar": {
+        "ndcg": 0.4914,
+        "recall": 0.2379
+      },
+      "no_vector/200/en": {
+        "ndcg": 0.3468,
+        "recall": 0.1864
+      },
+      "no_vector/200/ar": {
+        "ndcg": 0.3702,
+        "recall": 0.1818
+      }
+    },
+    "comparison": {
+      "30/en": 0.3571,
+      "30/ar": 0.3571,
+      "200/en": 0.1071,
+      "200/ar": 0.0714
+    }
+  },
+  "spend": {
+    "runs": [
+      {
+        "run": "37076601408",
+        "recorded_usd": "0.06099687",
+        "uncatalogued_embeddings_usd": "0.0003562"
+      }
+    ],
+    "total_usd": "0.0614"
+  }
+}

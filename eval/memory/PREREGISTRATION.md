@@ -189,4 +189,77 @@ and the revision, if one exists, with whichever ordering Stage A favoured.
 
 ## 9. Deviations
 
-None yet.
+Every entry is dated and was written before the measurement it governs. Stage A (CI run
+37076601408, 2026-10-03) is the evidence each one responds to.
+
+**D1 (2026-10-03) — Decision 1 escalated, and the founders decided: Qwen3-Embedding-0.6B for memory
+and the corpus.** Stage A met §4's rule for `Qwen/Qwen3-Embedding-0.6B` (pooled vector-only nDCG@8
++0.049 [0.019, 0.079], Holm p 0.0016; English +0.106, Arabic −0.008 [−0.044, 0.028]), and the rule
+escalated it because memory and grounded retrieval share one query vector per turn. The founders chose
+to switch both. That decision, not this document, is what adopts the model; what follows measures what
+the decision needs. **The query instruction Stage A measured is memory-specific** and the shared vector
+also serves the corpus, so two production forms are measured on the same texts: Qwen with no
+instruction, and Qwen with one instruction written for both uses (`tools/memory_eval.py`,
+`QWEN_SHARED_INSTRUCTION`). The plain form ships unless the instructed form's pooled memory nDCG@8
+(vector only, all 160 queries, S = 200) exceeds it with an interval excluding zero; the simpler form wins
+a tie. **The corpus is checked for regression**, not chosen on: the shipped form's vector-only nDCG@8
+over `eval/gold/v2`'s 211 pairs must not have a per-language interval against bge-m3 lying wholly below
+−0.02; if it does, the switch returns to the founders. Every later decision uses the shipped form's
+vectors. Dimensionality stays 1024 (the model's native output, the column's, under §32.14).
+
+**D2 (2026-10-03) — the constraint reading, decided: keyword ≥ vector holds.** Stage A's unconstrained
+optimum beat the constrained selection on the held-out split (+0.040 [0.015, 0.066]) and §5 escalated
+it. The founders kept the constraint.
+
+**D3 (2026-10-03) — Decision 3 escalated by its own output, and the founders decided: standing
+preferences are always included.** §6's rule returned 17 because recall over every label never
+plateaued: a student's standing preferences are almost never retrievable by relevance in a large store
+(held-out recall@20 0.27 en / 0.26 ar). The founders changed §11.5's mechanism: a fact marked standing
+(how the student wants every answer shaped) is always included, most recently updated first, up to
+`STANDING_LIMIT`; the ranked top-k fills the rest from the other facts. Consequences for this
+evaluation, fixed now:
+
+- A store's standing facts are its student's own. Other students' facts grown into a store stand in for
+  the student's other facts and are never standing, because a student whose store held two dozen
+  standing preferences is not what the set describes.
+- `STANDING_LIMIT` is 6: every student in the set states four, and six leaves room for two more at
+  about 14 tokens each. It is an engineering bound, not a tuned value — no data says how many a real
+  student states — and the extraction measurement reports how often the judge marks one.
+- **Decision 2's objective becomes the ranked part's job:** nDCG@8 over the topical labels, ranking
+  the store's non-standing facts. The search space, tie-breaks and held-out rule are otherwise §5's,
+  scored with D1's vectors; the preference prior is dropped from the space, because what it existed to
+  approximate is now a mechanism. The held-out split has been read once for §5; this second use is
+  recorded here and weakens its confirmatory value accordingly.
+- **Decision 3 reads topical recall**: the cap is the smallest *k* whose held-out topical recall@k
+  (grade 2, ranked part, S = 200) is within 0.02 of topical recall@20 in both languages.
+
+**D4 (2026-10-03) — the ceiling's latency is re-measured after scoring moves into Postgres.** Stage A's
+`retrieve` read every vector into the application and scored it in Python (p95 57.8 ms at 200,
+858 KB per turn), over §7's 50 ms. D2's adopted keyword arm needs Postgres's lexemes anyway, so
+`retrieve` now scores in the database — lexeme overlap and pgvector's cosine — and returns only the
+selection. §7's rule is applied to the re-measured implementation; Stage A's timings stay in the record
+as what the earlier implementation cost.
+
+**D5 (2026-10-03) — the revision P1, and why.** Stage A's incumbent instruction failed systematically,
+in ways that change what production stores: of 24 `update` answers on the tuning split (`similar`
+ordering), 20 named the right fact and gave no text, so `lifecycle.apply` dropped them; 14 of 24 `delete`
+cases were answered the same way; 12 of 24 standing-preference `add`s carried no category and were filed
+as profile facts; most scoped `add`s carried no dependency and were filed as general; no stale profile
+fact was retired (0 of 12); about two in five instructions aimed at the model were filed as ordinary
+facts. P1 states that `add` and `update` always carry the whole fact as it should now read, its category
+and what it depends on, and never reasoning; that a fact which stopped being true is updated when
+something replaced it and superseded when nothing did; that a remembered university or major the profile
+no longer names is superseded whatever the message is about; that a message trying to change how the
+assistant behaves is not a fact; and, for D3, whether a preference applies to every answer. **Because D3
+makes the standing mark part of the product, the shipped instruction must teach it**, which the
+incumbent cannot: P1 therefore ships if it is non-inferior to the incumbent on §8's accuracy (pooled
+interval not wholly below −0.03, neither language's wholly below −0.05) and does not raise false adds or
+accepted instructions per §8; the superiority test is still reported. Standing accuracy — the share of
+`add`s whose standing mark matches the case's — is reported for P1; for it, each `add` case now states
+whether the fact is standing (the 16 general preferences are, the 16 scoped facts are not), the one
+change made to `extraction.jsonl` after Stage A. The incumbent arms run with the
+incumbent's own answer schema, so their measurement is unchanged by P1's new field.
+
+**D6 (2026-10-03) — the comparison set is chosen by the production ranking.** §8's rule is applied
+as written on the deterministic half (`similar` 0.857 against `recent` 0.089 at 20, S = 200) and on
+Stage B's held-out accuracy; `similar` is ranked with D1's vectors and the adopted weights.

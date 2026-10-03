@@ -354,8 +354,10 @@ async def embed_memory(ctx: dict[str, Any], memory_id: str, *, panel: bool = Fal
 
     async with runtime.database.session() as session:
         stored = await session.get(UserMemory, identifier)
-        if stored is not None:
-            await memory_service.apply_embedding(session, stored, vector)
+        if stored is not None and runtime.settings.embedding_model is not None:
+            await memory_service.apply_embedding(
+                session, stored, vector, model=runtime.settings.embedding_model
+            )
     return "embedded"
 
 
@@ -404,7 +406,7 @@ async def _embed_for_the_panel(
                 if stored is None:
                     outcome = "missing"
                 else:
-                    await memory_service.apply_embedding(session, stored, vector)
+                    await memory_service.apply_embedding(session, stored, vector, model=model)
                     outcome = "embedded"
     finally:
         calls = tuple(Recorded(call=call) for call in embedded.calls)

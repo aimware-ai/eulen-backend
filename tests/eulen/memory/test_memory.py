@@ -38,6 +38,12 @@ from eulen.memory.models import (
 
 pytestmark = pytest.mark.usefixtures("database")
 
+LEXING = service.Lexing(english="english", arabic="arabic")
+"""The corpus's default text-search configurations, which the keyword arm lexes with."""
+
+MODEL = "test/embedding-model"
+"""The model every stored and query vector here is attributed to (§32.14)."""
+
 
 @pytest.fixture
 async def student(database: Database) -> uuid.UUID:
@@ -67,6 +73,7 @@ async def _add(
             category=category,
             source_turn_id=learned_from,
             embedding=embedding,
+            embedding_model=MODEL if embedding is not None else None,
             anchored_to=anchored_to,
         )
         session.expunge(memory)
@@ -113,7 +120,7 @@ async def _contents(database: Database, student: uuid.UUID, *, query: str = "") 
     owns.
     """
     async with database.session() as session:
-        ranked = await service.retrieve(session, student, query=query, top_k=50)
+        ranked = await service.retrieve(session, student, lexing=LEXING, query=query, top_k=50)
     return sorted(entry.content for entry in ranked)
 
 
@@ -138,7 +145,9 @@ async def test_a_safety_sensitive_row_never_reaches_a_turn(
     )
 
     async with database.session() as session:
-        ranked = await service.retrieve(session, student, query="worked examples", top_k=8)
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="worked examples", top_k=8
+        )
 
     contents = [entry.content for entry in ranked]
     assert "ordinary preference about worked examples" in contents
@@ -163,7 +172,7 @@ async def test_the_conflict_is_resolved_silently(database: Database, student: uu
     await _add(database, student, "withheld", MemoryCategory.SAFETY_SENSITIVE)
 
     async with database.session() as session:
-        ranked = await service.retrieve(session, student, query="withheld", top_k=8)
+        ranked = await service.retrieve(session, student, lexing=LEXING, query="withheld", top_k=8)
 
     assert ranked == ()
 
@@ -177,7 +186,9 @@ async def test_retrieval_is_capped_at_top_k(database: Database, student: uuid.UU
         await _add(database, student, f"fact number {index} about engineering")
 
     async with database.session() as session:
-        ranked = await service.retrieve(session, student, query="engineering", top_k=5)
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="engineering", top_k=5
+        )
 
     assert len(ranked) == 5
 
@@ -191,7 +202,7 @@ async def test_keyword_overlap_ranks_the_relevant_fact_first(
 
     async with database.session() as session:
         ranked = await service.retrieve(
-            session, student, query="worked examples in mechanics please", top_k=2
+            session, student, lexing=LEXING, query="worked examples in mechanics please", top_k=2
         )
 
     assert ranked[0].content == "prefers worked examples in mechanics"
@@ -205,7 +216,7 @@ async def test_ranking_without_an_embedding_still_ranks(
 
     async with database.session() as session:
         ranked = await service.retrieve(
-            session, student, query="mechanical engineering", top_k=5, embedding=None
+            session, student, lexing=LEXING, query="mechanical engineering", top_k=5, embedding=None
         )
 
     assert len(ranked) == 1
@@ -222,9 +233,11 @@ async def test_a_row_without_an_embedding_still_ranks_beside_one_that_has_it(
         ranked = await service.retrieve(
             session,
             student,
+            lexing=LEXING,
             query="studies engineering",
             top_k=5,
             embedding=[0.1] * EMBEDDING_DIMENSIONS,
+            embedding_model=MODEL,
         )
 
     assert len(ranked) == 2
@@ -242,8 +255,12 @@ async def test_the_selection_is_stable_between_identical_turns(
         await _add(database, student, f"unrelated fact {index}")
 
     async with database.session() as session:
-        first = await service.retrieve(session, student, query="something else", top_k=4)
-        second = await service.retrieve(session, student, query="something else", top_k=4)
+        first = await service.retrieve(
+            session, student, lexing=LEXING, query="something else", top_k=4
+        )
+        second = await service.retrieve(
+            session, student, lexing=LEXING, query="something else", top_k=4
+        )
 
     assert [entry.id for entry in first] == [entry.id for entry in second]
 
@@ -262,7 +279,9 @@ async def test_recency_breaks_a_tie_toward_the_newer_fact(
         await session.flush()
 
     async with database.session() as session:
-        ranked = await service.retrieve(session, student, query="identical wording here", top_k=2)
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="identical wording here", top_k=2
+        )
 
     assert ranked[0].id == new.id
 
@@ -415,7 +434,7 @@ async def test_a_fact_from_another_context_does_not_take_a_selection_slot(
 
     async with database.session() as session:
         ranked = await service.retrieve(
-            session, student, query="statics beam bending moment note", top_k=1
+            session, student, lexing=LEXING, query="statics beam bending moment note", top_k=1
         )
 
     assert [entry.content for entry in ranked] == ["prefers short answers"]

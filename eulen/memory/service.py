@@ -57,17 +57,19 @@ import logging
 import math
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import delete as sql_delete
-from sqlalchemy import func, select
+from sqlalchemy import case, func, literal, null, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from eulen.accounts.ledger import lock_account
 from eulen.accounts.models import User
 from eulen.analytics.streams import record_memory_event
+from eulen.knowledge import text as text_tools
 from eulen.memory.models import (
     MemoryAnchor,
     MemoryCategory,
@@ -127,31 +129,50 @@ def _actor(source_turn_id: uuid.UUID | None) -> str:
     return ACTOR_SYSTEM if source_turn_id is not None else ACTOR_STUDENT
 
 
-KEYWORD_WEIGHT: Final = 0.5
-VECTOR_WEIGHT: Final = 0.35
-RECENCY_WEIGHT: Final = 0.15
-"""§11.5's hybrid ranking, as three weights summing to one.
+KEYWORD_WEIGHT: Final = 0.45
+VECTOR_WEIGHT: Final = 0.45
+RECENCY_WEIGHT: Final = 0.10
+"""§11.5's hybrid ranking, as three weights summing to one — decided by B6.
 
-Keyword leads because the store is **structured-fact-primary**
-(`EULEN_MEMORY_ARCHITECTURE.md` §2.1): the row is plain language a student wrote or
-approved, and a literal overlap with their question is the strongest available signal
-that this fact is about this turn. Vector is secondary by the same decision — it exists
-to catch the paraphrase keyword misses, not to replace it. Recency is the smallest term
-and is a tiebreaker rather than a ranking: a fact does not become more true by being
-newer, but between two equally relevant facts the one the student mentioned this week is
-the one they meant.
-
-Delegated explicitly by §11.5 and tuned against §10.13's harness, which is why they are
-three named numbers rather than a formula inline in a query.
+Chosen on §10.13's memory arm under `eval/memory/PREREGISTRATION.md` §5 and confirmed on its
+held-out split (`eval/launch/memory_parameters.json`, `decisions.ranking`). Keyword is never
+weighted below vector, the founders' reading of §11.2's structured-fact-primary,
+vector-secondary store (D2): the plain-language row stays the stronger signal, and a fact
+whose vector has not been computed yet — or a turn whose embedding call failed — still ranks
+well on what remains. Recency is the smallest term: a fact does not become more true by being
+newer, but between two equally relevant facts the one said more recently is the one meant.
 """
 
-RECENCY_HALF_LIFE: Final = timedelta(days=30)
-"""How fast the recency term decays.
+RECENCY_HALF_LIFE: Final = timedelta(days=60)
+"""How fast the recency term decays — decided with the weights (B6, `decisions.ranking`)."""
 
-A month, because a student's semester-scale facts — what they are studying, what they are
-working toward — should still rank a month after they said them, while "I'm revising for
-Thursday's exam" should not outrank them in November.
+STANDING_LIMIT: Final = 6
+"""The most standing facts one turn always includes (§11.5, B6 D3).
+
+A standing fact says how the student wants every answer shaped, and relevance cannot find it:
+on §10.13's memory arm a ranking-only selection almost never surfaced one once a store had
+grown. So up to this many — the most recently updated first — are included on every turn
+ahead of the ranked selection. Six is an engineering bound rather than a tuned value: every
+student in the memory gold set states four, six leaves room for two more at about 14 tokens
+each, and a seventh displaces the oldest rather than growing region B without limit. A
+standing fact past the limit still competes in the ranked selection.
 """
+
+
+@dataclass(frozen=True, slots=True)
+class Lexing:
+    """The text-search configurations the keyword arm lexes with — the corpus's own (§10.5).
+
+    The keyword arm is the share of a fact's lexemes the student's message carries, lexed by
+    Postgres under the configuration for each text's script: stop words dropped and words
+    stemmed by the same dictionaries the corpus's lexical arm uses, rather than by a tokenizer
+    of this module's own. A deployment that installs a better Arabic dictionary adopts it here
+    by the same setting.
+    """
+
+    english: str
+    arabic: str
+
 
 PER_USER_CEILING: Final = 200
 """The most active facts one student may hold (§11.5).
@@ -201,45 +222,63 @@ def evictable(memory: UserMemory) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class RankedMemory:
-    """One fact and why it ranked, so a selection can be explained after the fact."""
+    """One fact and why it was selected, so a selection can be explained after the fact."""
 
     id: uuid.UUID
     content: str
     category: MemoryCategory
     score: float
+    standing: bool = False
+    """Included because it is standing (`STANDING_LIMIT`), not because it ranked."""
 
 
-def _keyword_score(content: str, query: str) -> float:
-    """Overlap between a fact and the turn, as a fraction of the fact's own words.
+_LEXEMES: Final = text(
+    "SELECT t.ordinal, tsvector_to_array(to_tsvector(t.configuration::regconfig, t.body)) "
+    "FROM unnest(CAST(:configurations AS text[]), CAST(:bodies AS text[])) "
+    "WITH ORDINALITY AS t(configuration, body, ordinal)"
+)
+"""Every text's lexemes in one round trip, each under its own configuration.
 
-    Normalised by the *fact* rather than by the query, so a short precise fact that is
-    wholly relevant outranks a long one that happens to share a word with a long question.
-    Case-folded and split on whitespace: a stemmer would be a language-specific dependency
-    (§22.1 makes an English-only one unusable) for a signal that is already a tiebreaker
-    inside a hybrid.
+Parameterised: the configurations and the texts arrive as bound arrays, and the cast to
+`regconfig` happens inside Postgres, so no student text reaches SQL as anything but data."""
+
+
+async def _lexemes(
+    session: AsyncSession, bodies: Sequence[str], lexing: Lexing
+) -> list[frozenset[str]]:
+    """The lexemes of each body, lexed by the configuration its script selects (§10.5)."""
+    configurations = [
+        text_tools.configuration(None, english=lexing.english, arabic=lexing.arabic, sample=body)
+        for body in bodies
+    ]
+    found = await session.execute(
+        _LEXEMES, {"configurations": configurations, "bodies": list(bodies)}
+    )
+    by_ordinal = {int(row[0]): frozenset(row[1] or ()) for row in found}
+    return [by_ordinal.get(index + 1, frozenset()) for index in range(len(bodies))]
+
+
+def _keyword_score(fact_terms: frozenset[str], query_terms: frozenset[str]) -> float:
+    """The share of the fact's lexemes the message carries.
+
+    Normalised by the *fact*, so a short fact that is wholly relevant outranks a long one that
+    shares a word with a long question.
     """
-    words = {word.strip(".,;:!?()[]\"'").casefold() for word in content.split()}
-    asked = {word.strip(".,;:!?()[]\"'").casefold() for word in query.split()}
-    words.discard("")
-    asked.discard("")
-    if not words or not asked:
+    if not fact_terms:
         return 0.0
-    return len(words & asked) / len(words)
+    return len(fact_terms & query_terms) / len(fact_terms)
 
 
-def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
-    """Cosine similarity, clamped into `[0, 1]`.
+def _similarity(value: float | None) -> float | None:
+    """pgvector's cosine similarity, clamped into `[0, 1]`, or `None` where there is none.
 
-    Clamped rather than allowed negative, because the weighted sum below treats every arm
-    as a contribution: a negative similarity subtracting from a real keyword match would
-    let the secondary arm veto the primary one, which inverts §11.2's ordering of the two.
+    Clamped rather than allowed negative, because the weighted sum treats every arm as a
+    contribution: a negative similarity subtracting from a real keyword match would let the
+    secondary arm veto the primary one. A zero vector answers NaN, which is no similarity.
     """
-    dot = math.fsum(a * b for a, b in zip(left, right, strict=True))
-    left_norm = math.sqrt(math.fsum(a * a for a in left))
-    right_norm = math.sqrt(math.fsum(b * b for b in right))
-    if left_norm == 0.0 or right_norm == 0.0:
-        return 0.0
-    return max(0.0, min(1.0, dot / (left_norm * right_norm)))
+    if value is None or math.isnan(value):
+        return None
+    return max(0.0, min(1.0, value))
 
 
 def _recency_score(updated_at: datetime, now: datetime) -> float:
@@ -363,51 +402,85 @@ async def retrieve(
     *,
     query: str,
     top_k: int,
+    lexing: Lexing,
     embedding: Sequence[float] | None = None,
+    embedding_model: str | None = None,
     now: datetime | None = None,
 ) -> tuple[RankedMemory, ...]:
-    """The turn's bounded, ranked selection (§11.5).
+    """The turn's bounded selection: its standing facts, then the ranked top `top_k` (§11.5).
 
-    `embedding` is the *query's* embedding, or `None` where none could be produced — an
-    unconfigured embedding model, or a provider that did not answer. Its absence drops
-    the vector arm and keeps the other two, which is the graceful degradation §11.6 asks
-    for applied one level down: less precise ranking, never an absent one.
+    `embedding` is the *query's* embedding and `embedding_model` the model that made it, or
+    `None` where none could be produced. A fact's vector joins the ranking only when the same
+    model made it (§32.14): its absence, or a vector from another model, drops that fact to
+    the keyword and recency arms — §11.6's degradation applied per fact rather than per turn.
 
-    Ties break on `id` so the selection is stable between turns with identical inputs.
-    That is not tidiness: region B's bytes change when this selection changes, and a
-    selection that reshuffled equal-scoring facts would invalidate the prefix cache on
-    turns where nothing had actually changed (§8.2).
+    **Scored in the database.** The cosine is pgvector's, and the keyword arm's lexemes are
+    Postgres's own, so no vector leaves the database: a store at the ceiling used to send
+    every one of its vectors to this process on every turn to be multiplied in Python, which
+    was the slow half of a turn's memory step (B6, `decisions.ceiling`).
 
-    **Facts from another context never enter the ranking** (§11.7), so they cannot take one
-    of the `top_k` places from a fact that applies — a student who changed major does not
-    lose selection slots to their old major's coursework. They are counted in the log, not
-    in the selection: how often the filter bites is worth knowing, and what it withheld is
-    not worth writing down.
+    Ties break on `id` so the selection is stable between turns with identical inputs: region
+    B's bytes change when this selection changes, and a selection that reshuffled
+    equal-scoring facts would invalidate the prefix cache when nothing had changed (§8.2).
+
+    **Facts from another context never enter the selection** (§11.7), so they cannot take a
+    place from a fact that applies. They are counted in the log, not in the selection.
     """
     moment = now if now is not None else datetime.now(UTC)
-    entries = await held(session, user_id)
-    rows = [entry.memory for entry in entries if entry.applies_now and applicable(entry.memory)]
-    withheld = sum(1 for entry in entries if not entry.applies_now)
+    columns: list[Any] = [UserMemory, User.university_id, User.major_id]
+    if embedding is not None and embedding_model is not None:
+        similarity = literal(1.0) - UserMemory.embedding.cosine_distance(list(embedding))
+        columns.append(case((UserMemory.embedding_model == embedding_model, similarity)))
+    else:
+        columns.append(null())
+    found = await session.execute(
+        select(*columns)
+        .join(User, User.id == UserMemory.user_id)
+        .where(UserMemory.user_id == user_id, UserMemory.status == MemoryStatus.ACTIVE)
+        .options(defer(UserMemory.embedding))
+    )
+    rows: list[tuple[UserMemory, float | None]] = []
+    withheld = 0
+    for memory, university, major, cosine in found.all():
+        if not holds(memory, StudentContext(university_id=university, major_id=major)):
+            withheld += 1
+        elif applicable(memory):
+            rows.append((memory, _similarity(None if cosine is None else float(cosine))))
     if withheld:
         logger.info(
             "Facts from another context withheld from a turn",
-            extra={"withheld_count": withheld, "stored_count": len(entries)},
+            extra={"withheld_count": withheld, "stored_count": withheld + len(rows)},
         )
+    if not rows:
+        return ()
 
-    ranked: list[RankedMemory] = []
-    for memory in rows:
-        score = KEYWORD_WEIGHT * _keyword_score(memory.content, query)
+    terms = await _lexemes(session, [memory.content for memory, _ in rows] + [query], lexing)
+    asked = terms[-1]
+    scored: list[RankedMemory] = []
+    for (memory, cosine), fact_terms in zip(rows, terms, strict=False):
+        score = KEYWORD_WEIGHT * _keyword_score(fact_terms, asked)
         score += RECENCY_WEIGHT * _recency_score(memory.updated_at, moment)
-        if embedding is not None and memory.embedding is not None:
-            score += VECTOR_WEIGHT * _cosine(embedding, memory.embedding)
-        ranked.append(
+        if cosine is not None:
+            score += VECTOR_WEIGHT * cosine
+        scored.append(
             RankedMemory(
                 id=memory.id, content=memory.content, category=memory.category, score=score
             )
         )
 
-    ranked.sort(key=lambda entry: (-entry.score, str(entry.id)))
-    return tuple(ranked[:top_k])
+    standing = sorted(
+        (memory for memory, _ in rows if memory.standing),
+        key=lambda memory: (memory.updated_at, str(memory.id)),
+        reverse=True,
+    )[:STANDING_LIMIT]
+    standing_ids = {memory.id for memory in standing}
+    by_id = {entry.id: entry for entry in scored}
+    pinned = [replace(by_id[memory.id], standing=True) for memory in standing]
+    ranked = sorted(
+        (entry for entry in scored if entry.id not in standing_ids),
+        key=lambda entry: (-entry.score, str(entry.id)),
+    )
+    return (*pinned, *ranked[:top_k])
 
 
 async def add(
@@ -418,13 +491,19 @@ async def add(
     category: MemoryCategory,
     source_turn_id: uuid.UUID | None,
     embedding: Sequence[float] | None = None,
+    embedding_model: str | None = None,
     anchored_to: StudentContext | None = None,
+    standing: bool = False,
 ) -> UserMemory:
     """Record one new fact.
 
     `embedding` is optional because §11.4 makes re-embedding asynchronous: a fact is
     written the moment it is known and ranked on the other two arms until its vector
-    catches up.
+    catches up. A vector arrives with the model that made it or not at all, because a vector
+    nobody can attribute is one retrieval can never use (§32.14).
+
+    `standing` marks a fact that says how the student wants every answer shaped, which every
+    turn includes rather than ranks (`STANDING_LIMIT`).
 
     `anchored_to` is the part of the student's context the fact depends on (`tie`); absent,
     the fact depends on nothing and applies everywhere (§11.7).
@@ -437,6 +516,8 @@ async def add(
     `UserMemory` (`tests/eulen/memory/test_ceiling.py` holds that as a property of the
     source), so no route, job or future writer can bypass it by not knowing it exists.
     """
+    if (embedding is None) != (embedding_model is None):
+        raise ValueError("An embedding is stored with the model that made it, or not at all.")
     await lock_account(session, user_id)
     stored = await session.scalar(
         select(func.count())
@@ -455,6 +536,8 @@ async def add(
         university_id=anchors.university_id,
         major_id=anchors.major_id,
         embedding=list(embedding) if embedding is not None else None,
+        embedding_model=embedding_model,
+        standing=standing,
     )
     session.add(memory)
     await session.flush()
@@ -468,9 +551,11 @@ async def edit(
     *,
     content: str | None = None,
     anchored_to: StudentContext | None = None,
+    standing: bool | None = None,
     actor: str = ACTOR_STUDENT,
 ) -> UserMemory:
-    """Change a fact's text, the context it depends on, or both (§11.4, §11.7).
+    """Change a fact's text, the context it depends on, whether it is standing, or any of
+    them (§11.4, §11.7, §11.5).
 
     Changing the text clears the embedding rather than keeping it, because it now describes
     different words. §11.4 says the row "remains readable and rankable with its previous
@@ -495,6 +580,9 @@ async def edit(
     if content is not None:
         memory.content = content
         memory.embedding = None
+        memory.embedding_model = None
+    if standing is not None:
+        memory.standing = standing
     if anchored_to is not None:
         memory.university_id = anchored_to.university_id
         memory.major_id = anchored_to.major_id
@@ -530,10 +618,11 @@ async def supersede(session: AsyncSession, memory: UserMemory) -> UserMemory:
 
 
 async def apply_embedding(
-    session: AsyncSession, memory: UserMemory, embedding: Sequence[float]
+    session: AsyncSession, memory: UserMemory, embedding: Sequence[float], *, model: str
 ) -> UserMemory:
-    """Attach a freshly computed vector to a row (§11.4)."""
+    """Attach a freshly computed vector to a row, with the model that made it (§11.4, §32.14)."""
     memory.embedding = list(embedding)
+    memory.embedding_model = model
     await session.flush()
     return memory
 

@@ -395,7 +395,9 @@ class TurnRunner:
         stream: GenerationStream,
         knowledge: KnowledgeRuntime,
         context_budget: int,
+        memory_lexing: memory_service.Lexing,
         embed: EmbedFn | None = None,
+        embedding_model: str | None = None,
         diagram_max_characters: int = 20_000,
     ) -> None:
         self._database = database
@@ -403,7 +405,11 @@ class TurnRunner:
         self._stream = stream
         self._knowledge = knowledge
         self._budget = context_budget
+        self._memory_lexing = memory_lexing
+        """The text-search configurations memory's keyword arm lexes with (§11.5)."""
         self._embed = embed
+        self._embedding_model = embedding_model
+        """The model `embed` uses, which a fact's vector must share to be ranked (§32.14)."""
         self._diagram_max_characters = diagram_max_characters
         """`diagram_max_characters`, the bound an answer's diagram blocks are judged by."""
 
@@ -478,7 +484,9 @@ class TurnRunner:
                 user_id,
                 query=query,
                 top_k=assembly.MEMORY_TOP_K,
+                lexing=self._memory_lexing,
                 embedding=embedding,
+                embedding_model=self._embedding_model,
             )
         except Exception:
             logger.warning("Memory unavailable for this turn; answering without it", exc_info=True)

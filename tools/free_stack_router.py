@@ -121,7 +121,7 @@ async def measure(split_: data.Split, *, network: str, per_language: int, resume
                 database=database,
                 overage_purchasable=False,
             )
-            from eulen.chat.runtime import build_embedder
+            from eulen.chat.runtime import build_embedder, memory_lexing
             from eulen.inference.runtime import build_inference_runtime
 
             inference = build_inference_runtime(scratch, database, redis, metering)
@@ -134,7 +134,9 @@ async def measure(split_: data.Split, *, network: str, per_language: int, resume
                     stream=GenerationStream(redis),
                     knowledge=knowledge,
                     context_budget=scratch.context_budget_tokens,
+                    memory_lexing=memory_lexing(scratch),
                     embed=build_embedder(scratch, inference),
+                    embedding_model=scratch.embedding_model,
                 )
                 registered = sorted(kind.value for kind in knowledge.registry.kinds())
                 for row in todo:
