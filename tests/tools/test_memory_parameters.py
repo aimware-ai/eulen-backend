@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 
-
 from eulen.inference.context import MEMORY_TOP_K
 from eulen.knowledge.evaluation import memory as gold_set
 from eulen.memory import lifecycle, service
