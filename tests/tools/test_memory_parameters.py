@@ -42,18 +42,19 @@ def test_the_product_ranks_with_the_decided_configuration() -> None:
 
 
 def test_the_product_selects_as_many_facts_as_was_decided() -> None:
-    assert MEMORY_TOP_K == DECISIONS["cap"]["selected"] == RECORD["production"]["k"]
-    assert service.STANDING_LIMIT == DECISIONS["cap"]["standing_limit"]
+    assert DECISIONS["cap"]["selected"] == MEMORY_TOP_K
+    assert RECORD["production"]["k"] == MEMORY_TOP_K
+    assert DECISIONS["cap"]["standing_limit"] == service.STANDING_LIMIT
 
 
 def test_the_ceiling_in_force_is_the_one_measured_and_retained() -> None:
-    assert service.PER_USER_CEILING == DECISIONS["ceiling"]["selected"]
+    assert DECISIONS["ceiling"]["selected"] == service.PER_USER_CEILING
 
 
 def test_the_judge_runs_the_decided_instruction_and_comparison_set() -> None:
     selected = DECISIONS["extraction"]["selected"]
 
-    assert lifecycle.COMPARISON_LIMIT == selected["comparison_limit"]
+    assert selected["comparison_limit"] == lifecycle.COMPARISON_LIMIT
     assert selected["ordering"] == RECORD["production"]["comparison_ordering"] == "similar"
     assert (
         hashlib.sha256(lifecycle.EXTRACTION_INSTRUCTION.encode()).hexdigest()
