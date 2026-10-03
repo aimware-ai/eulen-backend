@@ -6,6 +6,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Any, ClassVar
 
 import pytest
 from sqlalchemy import select
@@ -182,3 +183,91 @@ async def test_a_deployment_with_no_embedding_model_has_nothing_to_do() -> None:
     settings = load_settings(Environment.TEST).model_copy(update={"embedding_model": None})
 
     assert await reembed.run(settings) == reembed.ReembedReport()
+
+
+class _Shared:
+    """The suite's database, handed to `run` without letting `run` dispose of it."""
+
+    def __init__(self, database: Database) -> None:
+        self._database = database
+
+    def session(self) -> Any:
+        return self._database.session()
+
+    async def dispose(self) -> None:
+        return None
+
+
+class _Metering:
+    """Records platform calls, refusing the first so a lost record is seen to be survivable."""
+
+    def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+        self.calls: list[ModelCall] = []
+        _Metering.last = self
+
+    last: ClassVar[_Metering]
+
+    async def record_platform_call(self, *, purpose: Purpose, call: ModelCall, at: Any) -> None:
+        assert purpose is Purpose.EMBEDDING
+        if not self.calls:
+            self.calls.append(call)
+            raise RuntimeError("the cost stream is unavailable")
+        self.calls.append(call)
+
+
+class _Inference:
+    closed = False
+
+    async def aclose(self) -> None:
+        _Inference.closed = True
+
+
+def _wire_run(monkeypatch: pytest.MonkeyPatch, database: Database, embedder: Any) -> None:
+    monkeypatch.setattr(reembed, "Database", lambda _settings: _Shared(database))
+    monkeypatch.setattr(reembed, "build_inference_client", lambda _settings: _Inference())
+    monkeypatch.setattr(reembed, "build_embedder", lambda _inference, _model: embedder)
+    monkeypatch.setattr(reembed, "CreditService", _Metering)
+    monkeypatch.setattr(reembed, "BucketEngine", lambda _redis: None)
+    monkeypatch.setattr(reembed, "RedisConnection", lambda _settings: None)
+    monkeypatch.setattr(reembed, "build_cost_ledger_stream", lambda _settings, _client: None)
+
+
+async def test_a_run_reembeds_both_stores_and_charges_eulen(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One pass under the configured model, every call recorded as platform spend, and a spend
+    record that could not be written does not stop the pass."""
+    from config import Environment, load_settings
+
+    student = await _student(database)
+    async with database.session() as session:
+        await memory_service.add(
+            session,
+            student,
+            content="a fact from the model that was",
+            category=MemoryCategory.PREFERENCE,
+            source_turn_id=None,
+            embedding=[0.5] * EMBEDDING_DIMENSIONS,
+            embedding_model=OLD,
+        )
+    _wire_run(monkeypatch, database, _Embedder())
+    settings = load_settings(Environment.TEST).model_copy(update={"embedding_model": NEW})
+
+    report = await reembed.run(settings)
+
+    assert report.memories >= 1
+    assert report.failed is False
+    assert len(_Metering.last.calls) >= 1
+    assert _Inference.closed
+
+
+async def test_a_run_without_a_provider_does_nothing(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from config import Environment, load_settings
+
+    _wire_run(monkeypatch, database, None)
+    settings = load_settings(Environment.TEST).model_copy(update={"embedding_model": NEW})
+
+    assert await reembed.run(settings) == reembed.ReembedReport()
+

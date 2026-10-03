@@ -667,3 +667,89 @@ class TestCommittedValidation:
             "judge_model": economics_calibration.declared_configuration()["inference_model"],
             "embedding_model": tier2.JUDGE_EMBEDDING_MODEL,
         }
+
+
+class TestPopulation:
+    """`population`: answer relevancy over every answer, the floor reported beside it."""
+
+    def _wire(self, monkeypatch: Any, tmp_path: Path, languages: tuple[str, ...]) -> None:
+        rows = [
+            {
+                "pair_id": f"{language}-{index}",
+                "language": language,
+                "question": "q",
+                "answer": "a",
+                "retrieved_contexts": [],
+                "reference": "r",
+            }
+            for language in languages
+            for index in range(2)
+        ]
+        (tmp_path / "answers.jsonl").write_text(
+            "".join(json.dumps(row) + chr(10) for row in rows), encoding="utf-8"
+        )
+        (tmp_path / "manifest.json").write_text(
+            json.dumps({"version": "v", "thresholds": {"tier2_answer_relevancy": 0.46}}),
+            encoding="utf-8",
+        )
+
+        class _Settings:
+            inference_base_url = "https://provider.invalid"
+            inference_model = "model"
+            inference_api_key = "key"
+
+        class _Client:
+            def __init__(self, inner: Any) -> None:
+                self.client = inner
+                self.usage = tier2.JudgeUsage(calls=4)
+
+        asked: list[str | None] = []
+
+        def _judge(**kwargs: Any) -> dict[str, object]:
+            asked.append(kwargs["embedding_model"])
+            return {tier2.ANSWER_RELEVANCY: object()}
+
+        async def _score(_name: str, _metric: Any, sample: Any) -> float:
+            return 0.62 if sample.language == "ar" else 0.5687
+
+        async def _record(_settings: Any, usage: tier2.JudgeUsage) -> dict[str, object]:
+            return usage.as_json()
+
+        monkeypatch.setattr(judge_validation, "load_settings", lambda _environment: _Settings())
+        monkeypatch.setattr(tier2, "MeasuredClient", _Client)
+        monkeypatch.setattr(tier2, "build_judge", _judge)
+        monkeypatch.setattr(tier2, "score_one", _score)
+        monkeypatch.setattr(judge_validation, "record_tier2_spend", _record)
+        self.asked = asked
+
+    def test_every_answer_is_scored_and_the_floor_derived(
+        self, monkeypatch: Any, tmp_path: Path
+    ) -> None:
+        self._wire(monkeypatch, tmp_path, ("ar", "en"))
+
+        status, payload = asyncio.run(judge_validation.population(tmp_path))
+
+        assert status == judge_validation.EXIT_OK
+        assert payload["means"] == {"ar": 0.62, "en": 0.5687}
+        assert payload["derived_floor"] == 0.46
+        assert payload["previous_floor"] == 0.46
+        assert payload["embedding_model"] == tier2.JUDGE_EMBEDDING_MODEL
+        assert self.asked == [tier2.JUDGE_EMBEDDING_MODEL]
+        written = judge_validation.population_file(tmp_path, tier2.JUDGE_EMBEDDING_MODEL)
+        assert len(json.loads(written.read_text(encoding="utf-8"))["scores"]) == 4
+
+    def test_a_population_missing_a_language_is_unrunnable(
+        self, monkeypatch: Any, tmp_path: Path
+    ) -> None:
+        self._wire(monkeypatch, tmp_path, ("en",))
+
+        status, payload = asyncio.run(judge_validation.population(tmp_path))
+
+        assert status == judge_validation.EXIT_UNRUNNABLE
+        assert "Both languages" in payload["error"]
+
+    def test_no_answers_is_unrunnable(self, tmp_path: Path) -> None:
+        status, payload = asyncio.run(judge_validation.population(tmp_path))
+
+        assert status == judge_validation.EXIT_UNRUNNABLE
+        assert "gold_answers" in payload["error"]
