@@ -875,7 +875,9 @@ async def measure_confirm_inputs(
     lexed = await measure_lexemes(database, gold, settings, texts)
     evidence = {
         "embedding": spent,
-        "vectors": {text_id: gold_set.encode_vector(vectors[text_id]) for text_id in sorted(vectors)},
+        "vectors": {
+            text_id: gold_set.encode_vector(vectors[text_id]) for text_id in sorted(vectors)
+        },
         **lexed,
     }
     return ConfirmInputs(vectors=vectors, lexemes=lexed["lexemes"]), evidence
