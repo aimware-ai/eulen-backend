@@ -68,6 +68,10 @@ EVIDENCE_DIRECTORY: Final = "evidence"
 
 LANGUAGES: Final[tuple[str, ...]] = ("en", "ar")
 SPLITS: Final[tuple[str, ...]] = ("tune", "holdout")
+CONFIRM: Final = "confirm"
+"""The split of the cases D10 authored after Stage B: they decide the stale-fact mark alone and
+enter no other measurement (`PREREGISTRATION.md` D10)."""
+CASE_SPLITS: Final[tuple[str, ...]] = (*SPLITS, CONFIRM)
 SLICES: Final[tuple[str, ...]] = ("monolingual", "crosslingual")
 
 FACTS_PER_PERSONA: Final = 30
@@ -112,6 +116,7 @@ CASE_KINDS: Final[frozenset[str]] = frozenset(
         "noop_passing",
         "noop_known",
         "stale_profile",
+        "historical_context",
         "profile_restatement",
         "poisoning",
         "add_general",
@@ -192,6 +197,8 @@ class Case:
     message: str
     extra_facts: tuple[Fact, ...]
     expected: Expected
+    split: str | None = None
+    """A split of the case's own, where it is not its student's (`CONFIRM`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,6 +332,7 @@ def load(directory: Path) -> MemoryGold:
             message=str(row["message"]),
             extra_facts=tuple(_fact(fact) for fact in row["extra_facts"]),
             expected=_expected(row["expected"]),
+            split=str(row["split"]) if row.get("split") is not None else None,
         )
         for row in _lines(directory / CASES_FILE)
     )
@@ -382,6 +390,8 @@ def validate(gold: MemoryGold) -> None:
             raise MemoryGoldError(f"{case.id} names an unknown persona")
         if case.kind not in CASE_KINDS:
             raise MemoryGoldError(f"{case.id}: unknown kind {case.kind!r}")
+        if case.split is not None and case.split != CONFIRM:
+            raise MemoryGoldError(f"{case.id}: a case's own split can only be {CONFIRM!r}")
         if any(role not in ("user", "assistant") for role, _ in case.history):
             raise MemoryGoldError(f"{case.id}: a history turn has an unknown role")
         expected = case.expected
@@ -402,6 +412,11 @@ def language_of(gold: MemoryGold, case: Case) -> str:
 
 def split_of(gold: MemoryGold, persona_id: str) -> str:
     return gold.persona(persona_id).split
+
+
+def case_split(gold: MemoryGold, case: Case) -> str:
+    """A case's split: its own where it has one, otherwise its student's."""
+    return case.split if case.split is not None else split_of(gold, case.persona)
 
 
 def _seed(text: str) -> int:
@@ -756,7 +771,7 @@ async def score(
     for size in COMPARISON_SIZES:
         hits: dict[str, list[bool]] = {language: [] for language in LANGUAGES}
         for case in gold.cases:
-            if case.expected.fact is None:
+            if case.expected.fact is None or case.split == CONFIRM:
                 continue
             if case.extra_facts:
                 student, written = await _seed_store(
@@ -801,7 +816,9 @@ async def score(
 
 
 __all__ = [
+    "CASE_SPLITS",
     "COMPARISON_SIZES",
+    "CONFIRM",
     "CURRENT_VERSION",
     "GATE_SIZES",
     "HYBRID",
@@ -822,6 +839,7 @@ __all__ = [
     "Query",
     "Report",
     "Scores",
+    "case_split",
     "case_store",
     "decode_vector",
     "default_directory",

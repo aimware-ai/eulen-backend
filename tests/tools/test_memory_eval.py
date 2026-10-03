@@ -23,6 +23,7 @@ from eulen.knowledge.evaluation import memory as gold_set
 from eulen.memory import service
 from eulen.memory.lifecycle import MemoryAction
 from eulen.memory.models import EMBEDDING_DIMENSIONS, MemoryAnchor, MemoryCategory, UserMemory
+from tests.conftest import REPOSITORY_ROOT
 from tools import memory_eval
 
 WORDS = (
@@ -254,3 +255,22 @@ def test_the_incumbent_arms_are_asked_the_incumbent_schema() -> None:
     """D5: P1's new field must not change what the incumbent arms are asked."""
     assert "applies_to_every_answer" not in memory_eval.IncumbentJudgement.model_fields
     assert "applies_to_every_answer" in memory_eval.RevisedJudgement.model_fields
+
+
+def test_only_the_marked_arm_shows_which_facts_the_profile_contradicts() -> None:
+    """D10: P1d is P1c with the contradicted facts marked, and nothing else."""
+    gold = gold_set.load(gold_set.default_directory(REPOSITORY_ROOT))
+    case = next(case for case in gold.cases if case.split == gold_set.CONFIRM)
+    memories = [memory_eval._memory(fact) for fact in gold.case_store(case)]
+    contradicted = service.contradicting(
+        memories, gold_set.reference_names(gold), gold_set.held_context(gold, case.persona)
+    )
+    persona = gold.persona(case.persona)
+
+    assert memory_eval._memory(case.extra_facts[0]).id in contradicted
+    marked = memory_eval.instruction_body("P1d", memories, persona, contradicted)
+    unmarked = memory_eval.instruction_body("P1c", memories, persona, contradicted)
+    assert marked.count(memory_eval.CONTRADICTED) == len(contradicted)
+    assert memory_eval.CONTRADICTED not in unmarked
+    assert marked.replace(memory_eval.CONTRADICTED, "") == unmarked
+    assert memory_eval.SCHEMAS["P1d"] is memory_eval.SCHEMAS["P1c"]

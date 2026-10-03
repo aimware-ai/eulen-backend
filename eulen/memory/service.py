@@ -380,6 +380,14 @@ def named(
     return [memory for memory, _ in ordered[:limit]]
 
 
+def contradicting(
+    memories: Sequence[UserMemory], names: Mapping[str, uuid.UUID], context: StudentContext
+) -> frozenset[uuid.UUID]:
+    """The facts that name a university or major the student's profile does not hold (§11.7)."""
+    held = {entity for entity in (context.university_id, context.major_id) if entity is not None}
+    return frozenset(memory.id for memory in memories if naming(memory.content, names) - held)
+
+
 async def reference_names(session: AsyncSession) -> dict[str, uuid.UUID]:
     """Every name a university or major in the reference tables goes by, normalised (§4.2).
 

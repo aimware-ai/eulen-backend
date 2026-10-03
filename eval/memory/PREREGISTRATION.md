@@ -303,3 +303,17 @@ answer schema that says `content` is required for `add` and `update` and `target
 instead of being silently dropped. A call that fails even after the retry is scored, as §3 says, as
 remembering nothing. P1c is scored on the tuning split, and Stage B scores P1c against the incumbent
 under D5's rules.
+
+**D10 (2026-10-03) — founder decision: one more fix for the stale-profile gap, measured on new cases.**
+Stage B confirmed what the tuning split showed: shown a fact the profile contradicts, the judge still
+declines to retire it (0 of 12 calls on each split). The fix is in what the judge reads, not in the
+instruction: a fact among those it is shown that names a university or major the profile does not hold
+is marked as such where it is listed (`lifecycle.render_comparison`). The held-out split is spent, so the
+fix is measured on 16 cases authored for it after Stage B (`extraction.jsonl`, `split: confirm`): eight
+whose added fact states, in the present, a university or major the profile does not hold (correct:
+`delete` naming it), and eight controls whose added fact names one only in the past — "studied X at Y
+before transferring", true and worth keeping (correct: `noop`). Two arms, three repetitions: P1c (the
+shipped revision, unmarked) and P1d (the same instruction and schema, marked). **Rule:** the mark ships
+if P1d's accuracy on the eight stale cases exceeds P1c's with an interval excluding zero and its accuracy
+on the eight controls does not lie wholly below −0.10 of P1c's; otherwise the gap stays open and is
+reported to the founders. These 16 cases inform nothing else.

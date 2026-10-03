@@ -306,9 +306,17 @@ PROMPTS: Final[dict[str, str | None]] = {
     "P1": REVISED_INSTRUCTION,
     "P1b": AMENDED_INSTRUCTION,
     "P1c": AMENDED_INSTRUCTION,
+    "P1d": AMENDED_INSTRUCTION,
 }
 """The incumbent instruction, and the one revision Stage A may write (`PREREGISTRATION.md`
 §8, D5)."""
+MARKED: Final = "P1d"
+"""P1c with each shown fact that names a university or major the profile does not hold marked
+as such where it is listed: the instruction and schema are P1c's (`PREREGISTRATION.md` D10)."""
+CONTRADICTED: Final = "; names a university or major the profile does not hold"
+"""The words `MARKED` adds to a contradicted fact's line, after its category and anchor."""
+CONTRADICTION_CONTROL_MARGIN: Final = -0.10
+"""D10: how far beneath P1c the mark may leave the past-tense controls before it is refused."""
 ORDERINGS: Final[tuple[str, ...]] = ("recent", "similar")
 REVISION: Final = "P1c"
 """The revision Stage B scores against the incumbent: P1 as D7 and D9 amended it."""
@@ -395,6 +403,7 @@ SCHEMAS: Final[dict[str, type[IncumbentJudgement]]] = {
     "P1": RevisedJudgement,
     "P1b": RevisedJudgement,
     "P1c": ValidatedJudgement,
+    "P1d": ValidatedJudgement,
 }
 
 _NAMESPACE: Final = uuid.UUID("6f1c3c64-3b5e-4c2a-9a0d-8d1c2b6e7f10")
@@ -650,11 +659,13 @@ def prepared_queries(
 
 
 def _texts(gold: MemoryGold) -> list[tuple[str, str, bool]]:
-    """Every text the measurement embeds and lexes: `(id, text, is_query)`."""
+    """Every text the measurement embeds and lexes: `(id, text, is_query)`. D10's cases are
+    measured on their own (`_confirm_texts`), because the recorded evidence predates them."""
+    confirming = {text_id for text_id, _, _ in _confirm_texts(gold)}
     found = [(fact.id, fact.content, False) for fact in gold.facts().values()]
     found += [(query.id, query.text, True) for query in gold.queries]
     found += [(case.id, case.message, True) for case in gold.cases]
-    return sorted(found)
+    return sorted(text for text in found if text[0] not in confirming)
 
 
 def _digest(paths: Iterable[Path]) -> str:
@@ -800,13 +811,17 @@ async def measure_corpus(settings: AppSettings, spend: DevelopmentSpend) -> dict
 
 
 async def measure_lexemes(
-    database: Database, gold: MemoryGold, settings: AppSettings
+    database: Database,
+    gold: MemoryGold,
+    settings: AppSettings,
+    texts: Sequence[tuple[str, str, bool]] | None = None,
 ) -> dict[str, Any]:
-    """Each text's lexemes under the configuration the corpus's lexical arm would use for it."""
+    """Each text's lexemes under the configuration the corpus's lexical arm would use for it:
+    the whole set's, or only `texts`."""
     lexed: dict[str, list[str]] = {}
     configurations: dict[str, str] = {}
     async with database.session() as session:
-        for text_id, body, _ in _texts(gold):
+        for text_id, body, _ in _texts(gold) if texts is None else texts:
             configuration = text_tools.configuration(
                 None,
                 english=settings.retrieval_text_search_config_en,
@@ -826,6 +841,44 @@ async def measure_lexemes(
         "configuration_by_text": dict(sorted(configurations.items())),
         "lexemes": dict(sorted(lexed.items())),
     }
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmInputs:
+    """The vectors and lexemes of D10's cases, which the recorded evidence predates."""
+
+    vectors: Mapping[str, Sequence[float]]
+    lexemes: Mapping[str, Sequence[str]]
+
+
+def _confirm_texts(gold: MemoryGold) -> list[tuple[str, str, bool]]:
+    """D10's texts, `(id, text, is_query)`: each case's message and the fact it adds."""
+    found: list[tuple[str, str, bool]] = []
+    for case in gold.cases:
+        if case.split == gold_set.CONFIRM:
+            found.append((case.id, case.message, True))
+            found += [(fact.id, fact.content, False) for fact in case.extra_facts]
+    return sorted(found)
+
+
+async def measure_confirm_inputs(
+    settings: AppSettings,
+    database: Database,
+    gold: MemoryGold,
+    spend: DevelopmentSpend,
+    similar: Candidate,
+) -> tuple[ConfirmInputs, dict[str, Any]]:
+    """Embed D10's texts as `similar` was called and lex them as the product does, so the
+    comparison set the judge is shown for them is the product's (`shown_facts`)."""
+    texts = _confirm_texts(gold)
+    vectors, spent = await _embed_texts(build_inference_client(settings), similar, texts, spend)
+    lexed = await measure_lexemes(database, gold, settings, texts)
+    evidence = {
+        "embedding": spent,
+        "vectors": {text_id: gold_set.encode_vector(vectors[text_id]) for text_id in sorted(vectors)},
+        **lexed,
+    }
+    return ConfirmInputs(vectors=vectors, lexemes=lexed["lexemes"]), evidence
 
 
 async def _fill(
@@ -1088,11 +1141,14 @@ class Arm:
 
 
 def instruction_body(
-    prompt: str, memories: Sequence[UserMemory], case_persona: gold_set.Persona
+    prompt: str,
+    memories: Sequence[UserMemory],
+    case_persona: gold_set.Persona,
+    contradicted: frozenset[uuid.UUID] = frozenset(),
 ) -> str:
     """The trailing instruction message, in the shape `lifecycle.instruction_message` builds:
     the profile, the facts, then the instruction. The incumbent's facts are rendered as it
-    rendered them; every revision marks standing facts."""
+    rendered them; every revision marks standing facts, and `MARKED` the `contradicted` ones."""
     if prompt == "P0":
         return (
             f"{lifecycle.render_profile(case_persona.university, case_persona.major)}"
@@ -1106,7 +1162,8 @@ def instruction_body(
         raise ValueError(f"{prompt} has not been written")
     return (
         f"{lifecycle.render_profile(case_persona.university, case_persona.major)}\n\n"
-        f"{render_marked(memories)}\n\n{instruction}"
+        f"{render_marked(memories, contradicted if prompt == MARKED else frozenset())}"
+        f"\n\n{instruction}"
     )
 
 
@@ -1127,15 +1184,20 @@ def render_incumbent(memories: Sequence[UserMemory]) -> str:
     return "Already remembered about this student:\n" + "\n".join(lines)
 
 
-def render_marked(memories: Sequence[UserMemory]) -> str:
+def render_marked(
+    memories: Sequence[UserMemory], contradicted: frozenset[uuid.UUID] = frozenset()
+) -> str:
     """The existing facts as P1 reads them: the incumbent's lines, and which apply to every
-    answer, so an update can keep the mark deliberately rather than by not knowing it."""
+    answer, so an update can keep the mark deliberately rather than by not knowing it — and,
+    for `MARKED`, which name a university or major the profile does not hold (D10)."""
     if not memories:
         return "Nothing is remembered about this student yet."
     lines = [
         f"- ({memory.id}) [{memory.category.value}; "
         f"{MemoryAnchor.of(memory.university_id, memory.major_id).value}"
-        f"{'; every answer' if memory.standing else ''}] {memory.content}"
+        f"{'; every answer' if memory.standing else ''}"
+        f"{CONTRADICTED if memory.id in contradicted else ''}"
+        f"] {memory.content}"
         for memory in memories
     ]
     return "Already remembered about this student:\n" + "\n".join(lines)
@@ -1161,13 +1223,16 @@ async def _judge_once(
     memories = [_memory(by_id[fact_id]) for fact_id in shown]
     reverse = {memory.id: fact_id for memory, fact_id in zip(memories, shown, strict=True)}
     persona = gold.persona(case.persona)
+    contradicted = service.contradicting(
+        memories, gold_set.reference_names(gold), gold_set.held_context(gold, case.persona)
+    )
     messages = (
         *(
             WireMessage.user(body) if role == "user" else WireMessage.assistant_from_provider(body)
             for role, body in case.history
         ),
         WireMessage.user(case.message),
-        WireMessage.user(instruction_body(arm.prompt, memories, persona)),
+        WireMessage.user(instruction_body(arm.prompt, memories, persona, contradicted)),
     )
     request = InferenceRequest(
         messages=messages,
@@ -1238,19 +1303,26 @@ async def measure_extraction(
     repetitions: int,
     spend: DevelopmentSpend,
     similar: Candidate,
+    inputs: ConfirmInputs | None = None,
 ) -> list[dict[str, Any]]:
     """Put every case of `stage` to the production judge under every arm.
 
     `similar` names the recorded vectors the `similar` ordering ranks with: the model the
-    product embeds with when the stage runs.
+    product embeds with when the stage runs. `inputs` adds the vectors and lexemes of texts
+    the recorded evidence predates — D10's cases, measured by `measure_confirm_inputs`.
     """
     if settings.inference_model is None:
         raise RuntimeError("INFERENCE_MODEL is not configured")
-    vectors = gold_set.load_vectors(gold_set.vector_file(DIRECTORY, similar.model, similar.variant))
-    lexemes = _read_lexemes()
+    vectors: dict[str, Sequence[float]] = dict(
+        gold_set.load_vectors(gold_set.vector_file(DIRECTORY, similar.model, similar.variant))
+    )
+    lexemes: dict[str, Sequence[str]] = dict(_read_lexemes())
+    if inputs is not None:
+        vectors.update(inputs.vectors)
+        lexemes.update(inputs.lexemes)
     ranking = production_ranking()
     structured = StructuredOutput(build_inference_client(settings))
-    cases = [case for case in gold.cases if gold_set.split_of(gold, case.persona) == stage]
+    cases = [case for case in gold.cases if gold_set.case_split(gold, case) == stage]
     gate = asyncio.Semaphore(CONCURRENCY)
     model = settings.inference_model
 
@@ -1315,10 +1387,11 @@ async def measure(
         or not settings.inference_api_key
     ):
         return EXIT_UNRUNNABLE, {"error": "the inference provider is not configured"}
-    needs_database = lexemes or latency
+    needs_database = lexemes or latency or stage == gold_set.CONFIRM
     if needs_database and settings.database_url is None:
         return EXIT_UNRUNNABLE, {"error": "DATABASE_URL is not set"}
 
+    confirm_inputs: ConfirmInputs | None = None
     async with clients.web() as http:
         spend = recorder(settings, http, ACTIVITY)
         if needs_provider:
@@ -1337,6 +1410,11 @@ async def measure(
             await scratch.create()
             database = Database(settings.model_copy(update={"database_url": scratch.url}))
             try:
+                if stage == gold_set.CONFIRM:
+                    confirm_inputs, confirm_evidence = await measure_confirm_inputs(
+                        settings, database, gold, spend, similar
+                    )
+                    _write_json(EVIDENCE / f"confirm-inputs-{run}.json", confirm_evidence)
                 if lexemes:
                     _write_json(
                         EVIDENCE / "lexemes.json",
@@ -1359,7 +1437,7 @@ async def measure(
                 await scratch.drop()
         if stage is not None:
             rows = await measure_extraction(
-                settings, gold, stage, arms, repetitions, spend, similar
+                settings, gold, stage, arms, repetitions, spend, similar, confirm_inputs
             )
             failed = sum(1 for row in rows if row["error"] is not None)
             header["extraction"] = {
@@ -1976,7 +2054,7 @@ def comparison_recall(
     out: dict[str, Any] = {}
     hits: dict[tuple[str, str, int], list[float]] = {}
     for case in gold.cases:
-        if case.expected.fact is None:
+        if case.expected.fact is None or case.split == gold_set.CONFIRM:
             continue
         for size_label in ("case", str(SELECTION_SIZE)):
             facts = (
@@ -2117,6 +2195,40 @@ def _arm_test(
     }
 
 
+def decide_contradiction(gold: MemoryGold) -> dict[str, Any]:
+    """`PREREGISTRATION.md` D10: whether the judge is shown which facts the profile contradicts."""
+    rows = _rows(gold_set.CONFIRM)
+    marked, unmarked = f"{MARKED}-similar", f"{REVISION}-similar"
+    arms = {row["arm"] for row in rows}
+    result: dict[str, Any] = {
+        "arms": {arm: _arm_summary(gold, rows, arm) for arm in sorted(arms)},
+    }
+    if not {marked, unmarked} <= arms:
+        result["outcome"] = "pending: the confirmation cases have not been scored"
+        result["ships"] = False
+        return result
+    stale = _arm_test(gold, rows, marked, unmarked, correct, _is_kind("stale_profile"))
+    controls = _arm_test(gold, rows, marked, unmarked, correct, _is_kind("historical_context"))
+    retires = stale["pooled"].low > 0
+    keeps_the_past = controls["pooled"].high >= CONTRADICTION_CONTROL_MARGIN
+    ships = retires and keeps_the_past
+    result.update(
+        {
+            "stale_accuracy": _comparison_json(stale),
+            "control_accuracy": _comparison_json(controls),
+            "retires": retires,
+            "keeps_the_past": keeps_the_past,
+            "ships": ships,
+            "outcome": "the mark ships" if ships else "the mark does not ship; the gap stays open",
+        }
+    )
+    return result
+
+
+def _is_kind(kind: str) -> Callable[[Case], bool]:
+    return lambda case: case.kind == kind
+
+
 def decide_extraction(
     gold: MemoryGold,
     vectors: Mapping[str, Sequence[float]],
@@ -2197,11 +2309,14 @@ def decide_extraction(
             "ships": ships,
         }
     result["revision"] = revision
+    contradiction = decide_contradiction(gold)
+    result["contradiction"] = contradiction
     result["selected"] = {
         "instruction": instruction,
         "instruction_digest": hashlib.sha256(str(PROMPTS[instruction]).encode()).hexdigest(),
         "ordering": ordering,
         "comparison_limit": limit,
+        "contradiction_mark": bool(contradiction["ships"]) and instruction == REVISION,
     }
     result["outcome"] = f"instruction {instruction}, ordering {ordering}, comparison limit {limit}"
     return result
@@ -2387,7 +2502,7 @@ def _parser() -> argparse.ArgumentParser:
     measuring.add_argument("--corpus", action="store_true")
     measuring.add_argument("--lexemes", action="store_true")
     measuring.add_argument("--latency", action="store_true")
-    measuring.add_argument("--extraction", choices=gold_set.SPLITS, default=None)
+    measuring.add_argument("--extraction", choices=gold_set.CASE_SPLITS, default=None)
     measuring.add_argument("--arms", default="P0-recent,P0-similar")
     measuring.add_argument("--repetitions", type=int, default=REPETITIONS)
     measuring.add_argument(

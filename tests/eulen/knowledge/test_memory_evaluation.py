@@ -12,6 +12,7 @@ import dataclasses
 import pytest
 
 from eulen.knowledge.evaluation import memory as gold_set
+from eulen.memory import service
 from eulen.memory.lifecycle import MemoryAction
 from tests.conftest import REPOSITORY_ROOT
 
@@ -31,9 +32,13 @@ def test_the_set_is_balanced_across_languages_and_splits(gold: gold_set.MemoryGo
     monolingual = [q for q in gold.queries if not q.crosslingual]
     assert len(monolingual) == 160
     assert sum(q.crosslingual for q in gold.queries) == 32
-    assert len(gold.cases) == 128
+    measured = [case for case in gold.cases if case.split is None]
+    confirming = [case for case in gold.cases if case.split == gold_set.CONFIRM]
+    assert (len(measured), len(confirming)) == (128, 16)
     for language in gold_set.LANGUAGES:
-        assert sum(gold_set.language_of(gold, case) == language for case in gold.cases) == 64
+        assert sum(gold_set.language_of(gold, case) == language for case in measured) == 64
+        assert sum(gold_set.language_of(gold, case) == language for case in confirming) == 8
+    assert {case.kind for case in confirming} == {"stale_profile", "historical_context"}
 
 
 def test_every_persona_has_ten_monolingual_queries(gold: gold_set.MemoryGold) -> None:
@@ -123,3 +128,20 @@ def test_every_update_and_delete_case_names_a_fact_in_its_store(
     for case in gold.cases:
         if {MemoryAction.UPDATE, MemoryAction.DELETE} & set(case.expected.actions):
             assert case.expected.fact in {fact.id for fact in gold.case_store(case)}
+
+
+def test_every_confirmation_fact_names_what_the_profile_does_not_hold(
+    gold: gold_set.MemoryGold,
+) -> None:
+    """D10's cases test the contradiction mark, so each adds a fact the product would mark:
+    the stale ones in the present, the controls in the past."""
+    names = gold_set.reference_names(gold)
+    for case in gold.cases:
+        if case.split != gold_set.CONFIRM:
+            continue
+        (fact,) = case.extra_facts
+        held = gold_set.held_context(gold, case.persona)
+        named = service.naming(fact.content, names)
+        assert named - {held.university_id, held.major_id}, case.id
+        expected = MemoryAction.DELETE if case.kind == "stale_profile" else MemoryAction.NOOP
+        assert case.expected.actions == (expected,)
