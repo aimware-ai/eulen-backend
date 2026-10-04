@@ -1134,9 +1134,19 @@ def shown_facts(
     reference list, those naming one the profile does not hold first, then the oldest.
     """
     ordered = order_facts(ordering, facts, case.id, case.message, vectors, lexemes, ranking)
-    shown = ordered[:limit]
-    if ordering != "similar":
-        return shown
+    named = named_facts(gold, case, facts) if ordering == "similar" else []
+    return comparison(ordered, named, limit)
+
+
+def comparison(ordered: Sequence[str], named: Sequence[str], limit: int) -> list[str]:
+    """The comparison set at `limit` from a store's order and its named facts (`similar` only)."""
+    shown = list(ordered[:limit])
+    return shown + [fact_id for fact_id in named if fact_id not in shown]
+
+
+def named_facts(gold: MemoryGold, case: Case, facts: Sequence[Fact]) -> list[str]:
+    """D8's named facts for a case: up to `NAMED_LIMIT` naming a university or major, those
+    naming one the profile does not hold first, then the oldest."""
     names = gold_set.reference_names(gold)
     context = gold_set.held_context(gold, case.persona)
     held = {entity for entity in (context.university_id, context.major_id) if entity is not None}
@@ -1149,7 +1159,7 @@ def shown_facts(
             str(uuid.uuid5(_NAMESPACE, pair[0].id)),
         ),
     )
-    return shown + [fact.id for fact, _ in named[:NAMED_LIMIT] if fact.id not in shown]
+    return [fact.id for fact, _ in named[:NAMED_LIMIT]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -2097,7 +2107,10 @@ def comparison_recall(
     lexemes: Mapping[str, Sequence[str]],
     ranking: Ranking,
 ) -> dict[str, Any]:
-    """Whether each case's stored fact is inside the set the judge is shown (§8)."""
+    """Whether each case's stored fact is inside the set the judge is shown (§8).
+
+    Each store is ordered once per ordering and its named facts found once, then sliced at
+    every limit — the same sets `shown_facts` builds one limit at a time."""
     out: dict[str, Any] = {}
     hits: dict[tuple[str, str, int], list[float]] = {}
     for case in gold_set.comparison_cases(gold):
@@ -2107,10 +2120,19 @@ def comparison_recall(
                 if size_label == "case"
                 else gold_set.case_store(gold, case, SELECTION_SIZE)
             )
+            ranked = order_facts("ranked", facts, case.id, case.message, vectors, lexemes, ranking)
+            orders = {
+                "recent": order_facts(
+                    "recent", facts, case.id, case.message, vectors, lexemes, ranking
+                ),
+                "similar": ranked,
+                "ranked": ranked,
+            }
+            named = named_facts(gold, case, facts)
             for ordering in ORDERINGS:
                 for limit in COMPARISON_LIMITS:
-                    shown = shown_facts(
-                        gold, case, facts, ordering, limit, vectors, lexemes, ranking
+                    shown = comparison(
+                        orders[ordering], named if ordering == "similar" else [], limit
                     )
                     hits.setdefault((size_label, ordering, limit), []).append(
                         1.0 if case.expected.fact in shown else 0.0

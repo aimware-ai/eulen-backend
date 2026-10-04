@@ -366,3 +366,10 @@ false-add and accepted-instruction differences have interval lows ≤ 0.05; and 
 controls, P1e's accuracy does not lie wholly below −0.10 of P1c's. The deterministic Tier-1 checks must
 hold exactly. If P1e fails, the judge keeps P1c's instruction and comparison set, and only (1) and (2)
 ship.
+
+*D11, before measuring (CI run 37166490734, no inference).* Under the relabelled cases, §8's rule
+applied to the `ranked` curve selects a comparison limit of **10**: at five the ranking reaches 0.979
+of the cases that name a fact at 200 stored facts, short of 1.000 − 0.02, and at ten it reaches all of
+them (the `similar` curve is identical here). P1e-ranked is measured at ten. The P1c-similar rows it is
+compared with were measured at five, so the comparison is of the two configurations as each would
+ship, which is what the rule decides.

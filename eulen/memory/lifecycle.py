@@ -85,12 +85,13 @@ from eulen.memory.models import (
 
 logger = logging.getLogger(__name__)
 
-COMPARISON_LIMIT: Final = 5
+COMPARISON_LIMIT: Final = 10
 """How many of the facts closest to the student's message the judge is shown (§11.3).
 
 Decided by B6 on §10.13's memory arm (`eval/launch/memory_parameters.json`,
 `decisions.extraction`): the smallest limit whose reach — the share of cases whose stored
 fact the judge is shown — is within 0.02 of a limit of forty in a store grown to the ceiling.
+At five the ranking reaches 0.979 of those cases, at ten all of them.
 The facts are the production ranking's against the message (`service.comparison_set`), which
 is what `EULEN_MEMORY_ARCHITECTURE.md` §2.3 means by comparing against "existing similar
 memories": ordered by recency instead, the judge saw the fact a message was about in one
