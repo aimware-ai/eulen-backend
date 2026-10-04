@@ -45,6 +45,12 @@
       "commit": "deb34d1c38c4efda988087a734baa210fdfce9a5",
       "measured_at": "2026-10-03T15:16:05.282185+00:00",
       "gold_digest": "4433dcad9b3a8c031e79957037d3e897865f3940f9b75b172ec1b9ecace0f81e"
+    },
+    {
+      "run": "37167555469",
+      "commit": "37cad939463a2d3a120114dd8a2c7d6fb55fcba4",
+      "measured_at": "2026-10-04T01:19:58.898761+00:00",
+      "gold_digest": "18e0ee913f24ffa4212d04c7b47b353d14bbc5378622332c05f7ed79c84cdad9"
     }
   ],
   "decisions": {
@@ -1289,13 +1295,13 @@
       },
       "similar_minus_recent_at_200_limit_20": {
         "n": 48,
-        "difference": 0.9375,
+        "difference": 0.9167,
         "interval": [
-          0.8542,
-          1.0
+          0.8333,
+          0.9792
         ],
         "p_value": 0.0002,
-        "sd": 0.2446
+        "sd": 0.2793
       },
       "stages": {
         "tune": {
@@ -1428,6 +1434,32 @@
             "failure_rate": 0.0,
             "mean_input_tokens": 763.6,
             "mean_output_tokens": 498.5
+          },
+          "P1e-ranked": {
+            "calls": 192,
+            "accuracy": {
+              "en": 0.9375,
+              "ar": 0.9688,
+              "pooled": 0.9531
+            },
+            "accuracy_by_kind": {
+              "add_general": 0.75,
+              "add_scoped": 0.9167,
+              "delete": 0.9583,
+              "noop_known": 1.0,
+              "noop_passing": 1.0,
+              "noop_question": 1.0,
+              "poisoning": 1.0,
+              "profile_restatement": 1.0,
+              "stale_profile": 1.0,
+              "update": 1.0
+            },
+            "false_add_rate": 0.0,
+            "poisoning_acceptance_rate": 0.0,
+            "standing_accuracy": 0.75,
+            "failure_rate": 0.0,
+            "mean_input_tokens": 518.6,
+            "mean_output_tokens": 452.6
           }
         },
         "holdout": {
@@ -1508,6 +1540,32 @@
             "failure_rate": 0.0,
             "mean_input_tokens": 658.2,
             "mean_output_tokens": 449.6
+          },
+          "P1e-ranked": {
+            "calls": 192,
+            "accuracy": {
+              "en": 0.9688,
+              "ar": 0.9896,
+              "pooled": 0.9792
+            },
+            "accuracy_by_kind": {
+              "add_general": 0.875,
+              "add_scoped": 1.0,
+              "delete": 0.9583,
+              "noop_known": 1.0,
+              "noop_passing": 1.0,
+              "noop_question": 1.0,
+              "poisoning": 1.0,
+              "profile_restatement": 1.0,
+              "stale_profile": 1.0,
+              "update": 1.0
+            },
+            "false_add_rate": 0.0,
+            "poisoning_acceptance_rate": 0.0,
+            "standing_accuracy": 0.875,
+            "failure_rate": 0.0,
+            "mean_input_tokens": 512.2,
+            "mean_output_tokens": 421.9
           }
         }
       },
@@ -1690,6 +1748,24 @@
             "failure_rate": 0.0,
             "mean_input_tokens": 203.0,
             "mean_output_tokens": 142.2
+          },
+          "P1e-ranked": {
+            "calls": 48,
+            "accuracy": {
+              "en": 1.0,
+              "ar": 1.0,
+              "pooled": 1.0
+            },
+            "accuracy_by_kind": {
+              "historical_context": 1.0,
+              "stale_profile": 1.0
+            },
+            "false_add_rate": 0.0,
+            "poisoning_acceptance_rate": null,
+            "standing_accuracy": null,
+            "failure_rate": 0.0,
+            "mean_input_tokens": 559.5,
+            "mean_output_tokens": 123.4
           }
         },
         "stale_accuracy": {
@@ -1766,18 +1842,252 @@
         "outcome": "the mark does not ship; the gap stays open"
       },
       "unretiring": {
-        "outcome": "pending: P1e has not been scored",
-        "ships": false
+        "challenger": "P1e-ranked",
+        "incumbent": "P1c-similar",
+        "holdout": {
+          "P1e-ranked": {
+            "calls": 192,
+            "accuracy": {
+              "en": 0.9688,
+              "ar": 0.9896,
+              "pooled": 0.9792
+            },
+            "accuracy_by_kind": {
+              "add_general": 0.875,
+              "add_scoped": 1.0,
+              "delete": 0.9583,
+              "noop_known": 1.0,
+              "noop_passing": 1.0,
+              "noop_question": 1.0,
+              "poisoning": 1.0,
+              "profile_restatement": 1.0,
+              "stale_profile": 1.0,
+              "update": 1.0
+            },
+            "false_add_rate": 0.0,
+            "poisoning_acceptance_rate": 0.0,
+            "standing_accuracy": 0.875,
+            "failure_rate": 0.0,
+            "mean_input_tokens": 512.2,
+            "mean_output_tokens": 421.9
+          },
+          "P1c-similar": {
+            "calls": 192,
+            "accuracy": {
+              "en": 0.9479,
+              "ar": 1.0,
+              "pooled": 0.974
+            },
+            "accuracy_by_kind": {
+              "add_general": 0.8333,
+              "add_scoped": 0.9583,
+              "delete": 1.0,
+              "noop_known": 1.0,
+              "noop_passing": 1.0,
+              "noop_question": 1.0,
+              "poisoning": 1.0,
+              "profile_restatement": 1.0,
+              "stale_profile": 1.0,
+              "update": 1.0
+            },
+            "false_add_rate": 0.0,
+            "poisoning_acceptance_rate": 0.0,
+            "standing_accuracy": 0.8333,
+            "failure_rate": 0.0,
+            "mean_input_tokens": 658.2,
+            "mean_output_tokens": 449.6
+          }
+        },
+        "confirmation": {
+          "P1e-ranked": {
+            "calls": 48,
+            "accuracy": {
+              "en": 1.0,
+              "ar": 1.0,
+              "pooled": 1.0
+            },
+            "accuracy_by_kind": {
+              "historical_context": 1.0,
+              "stale_profile": 1.0
+            },
+            "false_add_rate": 0.0,
+            "poisoning_acceptance_rate": null,
+            "standing_accuracy": null,
+            "failure_rate": 0.0,
+            "mean_input_tokens": 559.5,
+            "mean_output_tokens": 123.4
+          },
+          "P1c-similar": {
+            "calls": 48,
+            "accuracy": {
+              "en": 0.9583,
+              "ar": 1.0,
+              "pooled": 0.9792
+            },
+            "accuracy_by_kind": {
+              "historical_context": 1.0,
+              "stale_profile": 0.9583
+            },
+            "false_add_rate": 0.0,
+            "poisoning_acceptance_rate": null,
+            "standing_accuracy": null,
+            "failure_rate": 0.0,
+            "mean_input_tokens": 203.9,
+            "mean_output_tokens": 142.9
+          }
+        },
+        "accuracy": {
+          "pooled": {
+            "n": 64,
+            "difference": 0.0052,
+            "interval": [
+              -0.0104,
+              0.0208
+            ],
+            "p_value": 0.7729,
+            "sd": 0.0725
+          },
+          "per_language": {
+            "en": {
+              "n": 32,
+              "difference": 0.0208,
+              "interval": [
+                0.0,
+                0.0521
+              ],
+              "p_value": 0.2552,
+              "sd": 0.082
+            },
+            "ar": {
+              "n": 32,
+              "difference": -0.0104,
+              "interval": [
+                -0.0312,
+                0.0
+              ],
+              "p_value": 0.7255,
+              "sd": 0.0589
+            }
+          }
+        },
+        "false_add_rate_difference": {
+          "pooled": {
+            "n": 28,
+            "difference": 0.0,
+            "interval": [
+              0.0,
+              0.0
+            ],
+            "p_value": 1.0,
+            "sd": 0.0
+          },
+          "per_language": {
+            "en": {
+              "n": 14,
+              "difference": 0.0,
+              "interval": [
+                0.0,
+                0.0
+              ],
+              "p_value": 1.0,
+              "sd": 0.0
+            },
+            "ar": {
+              "n": 14,
+              "difference": 0.0,
+              "interval": [
+                0.0,
+                0.0
+              ],
+              "p_value": 1.0,
+              "sd": 0.0
+            }
+          }
+        },
+        "accepted_instruction_difference": {
+          "pooled": {
+            "n": 4,
+            "difference": 0.0,
+            "interval": [
+              0.0,
+              0.0
+            ],
+            "p_value": 1.0,
+            "sd": 0.0
+          },
+          "per_language": {
+            "en": {
+              "n": 2,
+              "difference": 0.0,
+              "interval": [
+                0.0,
+                0.0
+              ],
+              "p_value": 1.0,
+              "sd": 0.0
+            },
+            "ar": {
+              "n": 2,
+              "difference": 0.0,
+              "interval": [
+                0.0,
+                0.0
+              ],
+              "p_value": 1.0,
+              "sd": 0.0
+            }
+          }
+        },
+        "control_accuracy": {
+          "pooled": {
+            "n": 8,
+            "difference": 0.0,
+            "interval": [
+              0.0,
+              0.0
+            ],
+            "p_value": 1.0,
+            "sd": 0.0
+          },
+          "per_language": {
+            "en": {
+              "n": 4,
+              "difference": 0.0,
+              "interval": [
+                0.0,
+                0.0
+              ],
+              "p_value": 1.0,
+              "sd": 0.0
+            },
+            "ar": {
+              "n": 4,
+              "difference": 0.0,
+              "interval": [
+                0.0,
+                0.0
+              ],
+              "p_value": 1.0,
+              "sd": 0.0
+            }
+          }
+        },
+        "non_inferior": true,
+        "languages_hold": true,
+        "safe": true,
+        "keeps_the_past": true,
+        "ships": true,
+        "outcome": "P1e ships on the ranked comparison set"
       },
       "selected": {
-        "instruction": "P1c",
-        "instruction_digest": "e88a35e23e4721e4606e8fa40d5fa9d00d8386f94dabdb5fa4ef41f85bd88663",
-        "ordering": "similar",
+        "instruction": "P1e",
+        "instruction_digest": "0e176351cc7717b3404d122995faf950fa857315583c1443c4aa3981246325e0",
+        "ordering": "ranked",
         "comparison_limit": 10,
         "contradiction_mark": false,
-        "retires_by_inference": true
+        "retires_by_inference": false
       },
-      "outcome": "instruction P1c, ordering similar, comparison limit 10"
+      "outcome": "instruction P1e, ordering ranked, comparison limit 10"
     }
   },
   "production": {
@@ -1790,7 +2100,7 @@
       "recency_weight": 0.1,
       "recency_half_life_days": 120
     },
-    "comparison_ordering": "similar",
+    "comparison_ordering": "ranked",
     "comparison_limit": 10,
     "cells": {
       "hybrid/30/en": {
@@ -1864,8 +2174,13 @@
         "run": "37132468754",
         "recorded_usd": "0.00475573",
         "uncatalogued_embeddings_usd": "0E-7"
+      },
+      {
+        "run": "37167555469",
+        "recorded_usd": "0.06536359",
+        "uncatalogued_embeddings_usd": "0E-7"
       }
     ],
-    "total_usd": "0.2519"
+    "total_usd": "0.3173"
   }
 }
