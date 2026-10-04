@@ -1141,7 +1141,7 @@ def shown_facts(
     context = gold_set.held_context(gold, case.persona)
     held = {entity for entity in (context.university_id, context.major_id) if entity is not None}
     naming = [(fact, service.naming(fact.content, names)) for fact in facts]
-    ordered = sorted(
+    named = sorted(
         ((fact, entities) for fact, entities in naming if entities),
         key=lambda pair: (
             not (pair[1] - held),
@@ -1149,7 +1149,7 @@ def shown_facts(
             str(uuid.uuid5(_NAMESPACE, pair[0].id)),
         ),
     )
-    return shown + [fact.id for fact, _ in ordered[:NAMED_LIMIT] if fact.id not in shown]
+    return shown + [fact.id for fact, _ in named[:NAMED_LIMIT] if fact.id not in shown]
 
 
 @dataclass(frozen=True, slots=True)
