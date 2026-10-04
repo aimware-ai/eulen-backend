@@ -91,6 +91,7 @@ async def _render(
             ),
             major=majors.get(entry.memory.major_id) if entry.memory.major_id is not None else None,
             applies_now=entry.applies_now,
+            applies_to_every_answer=entry.memory.standing,
         )
         for entry in entries
     )
@@ -176,8 +177,10 @@ async def create_memory(
     could choose it could file its own facts under it. `source_turn_id` is null, which is
     §11.2's provenance saying truthfully that no turn produced this — the student did.
 
-    What it depends on is theirs to say (§11.7): `general` unless the body names a university
-    or major, which is tied to the one their profile holds now.
+    What it depends on is theirs to say (§11.7). A stated `depends_on` is final: it ties the
+    fact to the university or major their profile holds now, or to nothing. Unstated, the fact
+    is tied to whichever of the two its words name (`service.bound`), so a fact about where they
+    study retires with the context when they move, as the judge's facts do.
 
     **At `PER_USER_CEILING` it is refused, `409 memory_full`** (§11.5, §32.77). The student
     asked for this fact; making room would mean quietly superseding another, which leaves the
@@ -190,9 +193,15 @@ async def create_memory(
         if student is None:  # pragma: no cover — the principal is an account
             raise errors.not_found()
         context = service.context_of(student)
-        refusal = _unmet(body.depends_on, context)
-        if refusal is not None:
-            raise refusal
+        if body.depends_on is not None:
+            refusal = _unmet(body.depends_on, context)
+            if refusal is not None:
+                raise refusal
+            anchored_to = service.tie(body.depends_on, context)
+        else:
+            anchored_to = await service.binding(
+                session, StudentContext(university_id=None, major_id=None), body.content, context
+            )
         try:
             memory = await service.add(
                 session,
@@ -200,7 +209,8 @@ async def create_memory(
                 content=body.content,
                 category=MemoryCategory.PREFERENCE,
                 source_turn_id=None,
-                anchored_to=service.tie(body.depends_on, context),
+                anchored_to=anchored_to,
+                standing=body.applies_to_every_answer,
             )
         except service.MemoryFullError as full:
             # Refused, never paid for by giving up another fact (§32.77): the student asked
@@ -227,7 +237,9 @@ async def edit_memory(
     A new text clears the embedding and recomputes it asynchronously; the row stays readable
     and rankable on its other arms in the interim (§11.4, §11.5). Changing only what it
     depends on leaves the embedding, because the words are the same — and is how a fact set
-    aside by a move is brought back (`general`) or re-tied to where the student is now.
+    aside by a move is brought back (`general`) or re-tied to where the student is now. A new
+    text with no `depends_on` keeps what the fact depended on, and is tied as well to the
+    present university or major it names (`service.bound`); a stated `depends_on` is final.
     """
     memory = await _owned(request, memory_id, principal.user_id)
     if memory is None:
@@ -244,8 +256,21 @@ async def edit_memory(
             if refusal is not None:
                 raise refusal
             anchored_to = service.tie(patch.depends_on, context)
+        elif patch.content is not None:
+            anchored_to = await service.binding(
+                session,
+                StudentContext(university_id=memory.university_id, major_id=memory.major_id),
+                patch.content,
+                context,
+            )
         merged = await session.merge(memory)
-        await service.edit(session, merged, content=patch.content, anchored_to=anchored_to)
+        await service.edit(
+            session,
+            merged,
+            content=patch.content,
+            anchored_to=anchored_to,
+            standing=patch.applies_to_every_answer,
+        )
         await session.refresh(merged)
         [rendered] = await _render(
             session,

@@ -21,13 +21,5 @@
     "name the record's digest and the tree's exactly is inert, so it cannot outlive the state it",
     "describes or be widened to cover an edit it was not reviewed for."
   ],
-  "modules": {
-    "eulen/knowledge/routing.py": {
-      "measured": "ffead4aa37461dcbede15f28081ff70a7941a05c8c4e9a0947078202d16f5784",
-      "current": "92f9d2804cb47cdca21a5e997a2516fb2da5a222182191d5775dfeb4e3a23821",
-      "commit": "b6b49fc4dbe8a6f77d19543d089480866e707ba0",
-      "surface": "b44cd2525ca629a3828fc405dad82faa7cb1f4f1172f3b84c298f76e02752205",
-      "reason": "C4 (§10.7.1) resolves a candidate's language from its own text and adds the router's own observability. Neither changes a measured turn. The classification request is unchanged, so is the response schema, the instruction in both its forms and the source menu; and the language every measured turn retrieves in is its own, which is what SourceRequest.language resolved to before the change as well, because detected_language was null on every measured decision."
-    }
-  }
+  "modules": {}
 }

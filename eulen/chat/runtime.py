@@ -44,6 +44,7 @@ from eulen.inference.runtime import InferenceRuntime
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
 from eulen.knowledge.runtime import KnowledgeRuntime
+from eulen.memory.service import Lexing
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +168,9 @@ def build_chat_runtime(
             stream=stream,
             knowledge=knowledge,
             context_budget=settings.context_budget_tokens,
+            memory_lexing=memory_lexing(settings),
             embed=embed,
+            embedding_model=settings.embedding_model if embed is not None else None,
             diagram_max_characters=settings.diagram_max_characters,
         ),
         metered=inference.metered,
@@ -184,6 +187,14 @@ def build_chat_runtime(
         embed=embed,
         queue=queue,
         queue_of=queue_of,
+    )
+
+
+def memory_lexing(settings: AppSettings) -> Lexing:
+    """The text-search configurations memory's keyword arm lexes with: the corpus's (§10.5)."""
+    return Lexing(
+        english=settings.retrieval_text_search_config_en,
+        arabic=settings.retrieval_text_search_config_ar,
     )
 
 

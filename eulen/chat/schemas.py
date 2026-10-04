@@ -382,6 +382,10 @@ class MemoryResponse(BaseModel):
     a client can group such facts and say "from when you were at …" without a second call.
     All three describe the fact; none is a setting the client may write except through
     `MemoryCreate` and `MemoryPatch`'s `depends_on`.
+
+    `applies_to_every_answer` says whether the fact is standing — how the student wants every
+    answer shaped — which every turn includes rather than ranks (§11.5). Eulen sets it on what
+    it learns; the student sets it on create and patch.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -395,6 +399,7 @@ class MemoryResponse(BaseModel):
     university: str | None
     major: str | None
     applies_now: bool
+    applies_to_every_answer: bool
 
 
 class MemoryCreate(BaseModel):
@@ -405,10 +410,14 @@ class MemoryCreate(BaseModel):
     value with a precedence implication. A student's own entry is a `preference` — what
     they are telling Eulen is what they want it to know.
 
-    `depends_on` is what the student says the fact depends on (§11.7), `general` unless they
-    say otherwise: Eulen decides this for facts it learns from a conversation, and the
-    student decides it for facts they write. Naming a university or major the profile does
-    not yet hold is refused rather than filed under nothing.
+    `depends_on` is what the student says the fact depends on (§11.7): Eulen decides this for
+    facts it learns from a conversation, and the student decides it for facts they write.
+    Stated, it is final; naming a university or major the profile does not yet hold is
+    refused rather than filed under nothing. Left out, the fact is tied to the present
+    university or major its words name, and to nothing otherwise (B6 D11).
+
+    `applies_to_every_answer` marks a fact about how every answer should be shaped ("always
+    answer in Arabic"), which every turn then includes (§11.5); false unless they say so.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -416,11 +425,13 @@ class MemoryCreate(BaseModel):
     content: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_FACT_LENGTH)
     ]
-    depends_on: MemoryAnchor = MemoryAnchor.GENERAL
+    depends_on: MemoryAnchor | None = None
+    applies_to_every_answer: bool = False
 
 
 class MemoryPatch(BaseModel):
-    """`PATCH /v1/memories/{id}` — editing a fact's text, what it depends on, or both.
+    """`PATCH /v1/memories/{id}` — editing a fact's text, what it depends on, whether it
+    applies to every answer, or any of them.
 
     `depends_on` re-files the fact under the student's present university and major (or
     under neither): a fact that no longer applies because they moved, but is still true of
@@ -438,11 +449,19 @@ class MemoryPatch(BaseModel):
         | None
     ) = None
     depends_on: MemoryAnchor | None = None
+    applies_to_every_answer: bool | None = None
 
     @model_validator(mode="after")
     def _names_something_to_change(self) -> MemoryPatch:
-        if self.content is None and self.depends_on is None:
-            raise ValueError("A memory edit changes its text, what it depends on, or both.")
+        if (
+            self.content is None
+            and self.depends_on is None
+            and self.applies_to_every_answer is None
+        ):
+            raise ValueError(
+                "A memory edit changes its text, what it depends on, or whether it applies to "
+                "every answer."
+            )
         return self
 
 

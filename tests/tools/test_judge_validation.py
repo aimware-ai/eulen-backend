@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,8 @@ import pytest
 
 from eulen.analytics.activity import Activity
 from eulen.knowledge.evaluation import tier2
-from tools import judge_validation
+from tests.conftest import REPOSITORY_ROOT
+from tools import economics_calibration, judge_validation
 
 
 def _sample(pair_id: str) -> tier2.Sample:
@@ -168,7 +170,14 @@ class TestAgree:
         target = directory / judge_validation.VALIDATION_DIR
         target.mkdir(parents=True, exist_ok=True)
         (target / judge_validation.JUDGE_SCORES).write_text(
-            json.dumps({"judge_model": "m", "samples": ["a", "b"], "scores": judge}),
+            json.dumps(
+                {
+                    "judge_model": "m",
+                    "embedding_model": "e/m",
+                    "samples": ["a", "b"],
+                    "scores": judge,
+                }
+            ),
             encoding="utf-8",
         )
         (target / judge_validation.EVALUATOR_SCORES).write_text(
@@ -188,6 +197,10 @@ class TestAgree:
         written = json.loads((tmp_path / tier2.AGREEMENT_FILE).read_text(encoding="utf-8"))
         assert written["agreement"]["ar"] == 1.0
         assert written["evaluator"] == "e"
+        assert tier2.read_validated_configuration(tmp_path) == {
+            "judge_model": "m",
+            "embedding_model": "e/m",
+        }
 
     def test_the_gate_file_publishes_a_metric_that_fell_below_the_floor(
         self, tmp_path: Path
@@ -270,6 +283,67 @@ class TestAgree:
         assert judge_validation.EVALUATOR_SCORES in str(payload["error"])
 
 
+class TestRatedSample:
+    def _write(self, directory: Path, pair_ids: list[str]) -> None:
+        target = directory / judge_validation.VALIDATION_DIR
+        target.mkdir(parents=True, exist_ok=True)
+        (target / judge_validation.EVALUATOR_SCORES).write_text(
+            json.dumps(
+                {"scores": [{"pair_id": p, "metric": "faithfulness", "value": 1} for p in pair_ids]}
+            ),
+            encoding="utf-8",
+        )
+
+    def _samples(self, pair_ids: list[str]) -> tuple[tier2.Sample, ...]:
+        return tuple(
+            tier2.Sample(
+                pair_id=p,
+                language="ar",
+                question="q",
+                answer="a",
+                retrieved_contexts=("c",),
+                reference="r",
+            )
+            for p in pair_ids
+        )
+
+    def test_a_re_validation_scores_exactly_what_the_rater_scored(self, tmp_path: Path) -> None:
+        """Not a fresh draw: the set changed since the rater scored, so a draw would differ."""
+        self._write(tmp_path, ["ar-1", "ar-4"])
+        samples = self._samples(["ar-1", "ar-2", "ar-3", "ar-4"])
+
+        rated = judge_validation.rated_sample(tmp_path, samples)
+
+        assert rated is not None
+        assert [sample.pair_id for sample in rated] == ["ar-1", "ar-4"]
+
+    def test_with_no_rater_yet_the_sample_is_drawn(self, tmp_path: Path) -> None:
+        assert judge_validation.rated_sample(tmp_path, self._samples(["ar-1"])) is None
+
+    def test_a_rated_sample_the_set_lost_is_refused(self, tmp_path: Path) -> None:
+        self._write(tmp_path, ["ar-1", "ar-9"])
+
+        with pytest.raises(ValueError, match="ar-9"):
+            judge_validation.rated_sample(tmp_path, self._samples(["ar-1"]))
+
+
+class TestPopulationFloor:
+    def test_the_floor_is_the_margin_beneath_the_worse_language(self) -> None:
+        """The rule `manifest.json` states, on the two populations it was set from."""
+        assert judge_validation.population_floor({"ar": 0.661, "en": 0.5624}) == 0.46
+        assert judge_validation.population_floor({"ar": 0.5376, "en": 0.522}) == 0.42
+
+    def test_the_floor_rounds_down_rather_than_nearer_the_mean(self) -> None:
+        assert judge_validation.population_floor({"ar": 0.70, "en": 0.5799}) == 0.47
+        assert judge_validation.population_floor({"ar": 0.70, "en": 0.58}) == 0.48
+
+    def test_each_embedding_model_s_population_has_its_own_file(self, tmp_path: Path) -> None:
+        first = judge_validation.population_file(tmp_path, "BAAI/bge-m3")
+        second = judge_validation.population_file(tmp_path, "Qwen/Qwen3-Embedding-0.6B")
+        assert first != second
+        assert first.name == "population-BAAI--bge-m3.json"
+
+
 class TestLoadSamples:
     def _answers(self, directory: Path, rows: list[dict[str, Any]]) -> None:
         (directory / "answers.jsonl").write_text(
@@ -296,6 +370,16 @@ class TestLoadSamples:
         )
 
         assert [s.pair_id for s in judge_validation.load_samples(tmp_path)] == ["ar-1"]
+
+    def test_the_population_reads_every_answer_in_both_languages(self, tmp_path: Path) -> None:
+        """Relevancy needs no retrieved context, so its population is every answer."""
+        self._answers(
+            tmp_path,
+            [self._row("en-1", "en", []), self._row("ar-1", "ar", ["c"])],
+        )
+
+        drawn = judge_validation.load_samples(tmp_path, grounded_only=False, language=None)
+        assert [s.pair_id for s in drawn] == ["ar-1", "en-1"]
 
     def test_turns_that_retrieved_nothing_are_excluded(self, tmp_path: Path) -> None:
         """Three of the four metrics ask about the retrieved contexts, so a turn with none
@@ -504,25 +588,6 @@ class TestUnrunnable:
             assert status == judge_validation.EXIT_UNRUNNABLE
             assert "not configured" in str(payload["error"])
 
-    def test_a_judge_missing_a_metric_is_unrunnable_rather_than_narrower(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        self._grounded(tmp_path)
-
-        class _Settings:
-            inference_base_url = "https://provider.invalid"
-            inference_model = "model"
-            inference_api_key = "key"
-            embedding_model = None
-
-        monkeypatch.setattr(judge_validation, "load_settings", lambda _environment: _Settings())
-
-        status, payload = asyncio.run(judge_validation.emit(tmp_path, size=5))
-
-        assert status == judge_validation.EXIT_UNRUNNABLE
-        assert "answer_relevancy" in str(payload["error"])
-        assert not (tmp_path / judge_validation.VALIDATION_DIR).exists()
-
     def test_agreeing_before_the_judge_has_scored_is_unrunnable(self, tmp_path: Path) -> None:
         status, payload = judge_validation.agree(tmp_path, write=True)
 
@@ -568,3 +633,123 @@ class TestCommandLine:
 
         assert status == judge_validation.EXIT_UNRUNNABLE
         assert json.loads(capsys.readouterr().out)["arabic_rows"] == 0
+
+
+class TestCommittedValidation:
+    """The published Arabic agreement is what `agree` computes from the committed scores, on
+    the judge configuration Tier 2 runs — not a figure carried forward by hand."""
+
+    GOLD = REPOSITORY_ROOT / "eval" / "gold" / "v2"
+
+    def test_the_gate_file_is_what_agree_computes(self, tmp_path: Path) -> None:
+        target = tmp_path / judge_validation.VALIDATION_DIR
+        target.mkdir()
+        for name in (judge_validation.JUDGE_SCORES, judge_validation.EVALUATOR_SCORES):
+            shutil.copy(self.GOLD / judge_validation.VALIDATION_DIR / name, target / name)
+
+        status, _ = judge_validation.agree(tmp_path, write=True)
+
+        assert status == judge_validation.EXIT_OK
+        for produced, committed in (
+            (tmp_path / tier2.AGREEMENT_FILE, self.GOLD / tier2.AGREEMENT_FILE),
+            (
+                target / judge_validation.AGREEMENT_EVIDENCE,
+                self.GOLD / judge_validation.VALIDATION_DIR / judge_validation.AGREEMENT_EVIDENCE,
+            ),
+        ):
+            mine = json.loads(produced.read_text(encoding="utf-8"))
+            theirs = json.loads(committed.read_text(encoding="utf-8"))
+            assert {key: theirs.get(key) for key in mine} == mine
+
+    def test_the_validation_is_of_the_judge_tier_two_runs(self) -> None:
+        """The deployment's model as the judge, and the instrument's own embedding model."""
+        assert tier2.read_validated_configuration(self.GOLD) == {
+            "judge_model": economics_calibration.declared_configuration()["inference_model"],
+            "embedding_model": tier2.JUDGE_EMBEDDING_MODEL,
+        }
+
+
+class TestPopulation:
+    """`population`: answer relevancy over every answer, the floor reported beside it."""
+
+    def _wire(self, monkeypatch: Any, tmp_path: Path, languages: tuple[str, ...]) -> None:
+        rows = [
+            {
+                "pair_id": f"{language}-{index}",
+                "language": language,
+                "question": "q",
+                "answer": "a",
+                "retrieved_contexts": [],
+                "reference": "r",
+            }
+            for language in languages
+            for index in range(2)
+        ]
+        (tmp_path / "answers.jsonl").write_text(
+            "".join(json.dumps(row) + chr(10) for row in rows), encoding="utf-8"
+        )
+        (tmp_path / "manifest.json").write_text(
+            json.dumps({"version": "v", "thresholds": {"tier2_answer_relevancy": 0.46}}),
+            encoding="utf-8",
+        )
+
+        class _Settings:
+            inference_base_url = "https://provider.invalid"
+            inference_model = "model"
+            inference_api_key = "key"
+
+        class _Client:
+            def __init__(self, inner: Any) -> None:
+                self.client = inner
+                self.usage = tier2.JudgeUsage(calls=4)
+
+        asked: list[str | None] = []
+
+        def _judge(**kwargs: Any) -> dict[str, object]:
+            asked.append(kwargs["embedding_model"])
+            return {tier2.ANSWER_RELEVANCY: object()}
+
+        async def _score(_name: str, _metric: Any, sample: Any) -> float:
+            return 0.62 if sample.language == "ar" else 0.5687
+
+        async def _record(_settings: Any, usage: tier2.JudgeUsage) -> dict[str, object]:
+            return usage.as_json()
+
+        monkeypatch.setattr(judge_validation, "load_settings", lambda _environment: _Settings())
+        monkeypatch.setattr(tier2, "MeasuredClient", _Client)
+        monkeypatch.setattr(tier2, "build_judge", _judge)
+        monkeypatch.setattr(tier2, "score_one", _score)
+        monkeypatch.setattr(judge_validation, "record_tier2_spend", _record)
+        self.asked = asked
+
+    def test_every_answer_is_scored_and_the_floor_derived(
+        self, monkeypatch: Any, tmp_path: Path
+    ) -> None:
+        self._wire(monkeypatch, tmp_path, ("ar", "en"))
+
+        status, payload = asyncio.run(judge_validation.population(tmp_path))
+
+        assert status == judge_validation.EXIT_OK
+        assert payload["means"] == {"ar": 0.62, "en": 0.5687}
+        assert payload["derived_floor"] == 0.46
+        assert payload["previous_floor"] == 0.46
+        assert payload["embedding_model"] == tier2.JUDGE_EMBEDDING_MODEL
+        assert self.asked == [tier2.JUDGE_EMBEDDING_MODEL]
+        written = judge_validation.population_file(tmp_path, tier2.JUDGE_EMBEDDING_MODEL)
+        assert len(json.loads(written.read_text(encoding="utf-8"))["scores"]) == 4
+
+    def test_a_population_missing_a_language_is_unrunnable(
+        self, monkeypatch: Any, tmp_path: Path
+    ) -> None:
+        self._wire(monkeypatch, tmp_path, ("en",))
+
+        status, payload = asyncio.run(judge_validation.population(tmp_path))
+
+        assert status == judge_validation.EXIT_UNRUNNABLE
+        assert "Both languages" in payload["error"]
+
+    def test_no_answers_is_unrunnable(self, tmp_path: Path) -> None:
+        status, payload = asyncio.run(judge_validation.population(tmp_path))
+
+        assert status == judge_validation.EXIT_UNRUNNABLE
+        assert "gold_answers" in payload["error"]

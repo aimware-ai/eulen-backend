@@ -58,7 +58,7 @@ from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat.models import Generation, MessageCitation
-from eulen.chat.runtime import build_embedder
+from eulen.chat.runtime import build_embedder, memory_lexing
 from eulen.chat.streaming import GenerationStream
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
@@ -369,7 +369,9 @@ async def sweep(
                         stream=GenerationStream(redis),
                         knowledge=knowledge,
                         context_budget=scratch.context_budget_tokens,
+                        memory_lexing=memory_lexing(scratch),
                         embed=build_embedder(scratch, inference),
+                        embedding_model=scratch.embedding_model,
                     )
 
                 queue: asyncio.Queue[tuple[str, str, str]] = asyncio.Queue()

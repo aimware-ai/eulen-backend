@@ -11,6 +11,7 @@
   "below_floor_metrics": [],
   "measured_at": "2026-09-09",
   "judge_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "embedding_model": "BAAI/bge-m3",
   "evaluator": "Claude Opus 5 (independent evaluator)",
   "statistic": "three-band judgment agreement",
   "judgments": 160,

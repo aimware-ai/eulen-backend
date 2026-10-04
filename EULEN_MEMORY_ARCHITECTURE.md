@@ -189,3 +189,13 @@ on Supabase, with the lifecycle/precedence/reliability design above. What it doe
 embedding model/dimensionality, the specific relevance-scoring weights, numeric
 caps on stored-fact count per user, and the exact extraction-prompt design — all
 genuine implementation-phase engineering work, not further product decisions.
+
+*Settled 2026-10-03 by B6 on §10.13's memory arm (`EULEN_BACKEND_ARCHITECTURE.md` §11.5's
+table and §32.79; the record is `eval/launch/memory_parameters.json`).* Two of the
+outcomes were founder decisions on the measurement's escalations: the embedding model
+changed for memory and the corpus together, and a fact that says how every answer should
+be shaped is now always included rather than ranked, with a `standing` column and an
+`embedding_model` column added to the table in §2.1. A fact stating where or what the
+student studies retires by context rather than by the judge's inference: it is tied at
+write to the university or major its words name, and set aside when the student moves
+(B6 D11, 2026-10-04).

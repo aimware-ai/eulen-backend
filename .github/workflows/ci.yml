@@ -75,6 +75,38 @@ on:
         required: false
         default: false
         type: boolean
+      memory_eval:
+        description: >-
+          Measure §10.13's memory arm against the live provider (B6, eval/memory/). `tune`
+          embeds the memory gold set with every candidate model, lexes it, times the memory
+          functions and puts the tuning cases to the judge; `holdout` scores the held-out
+          cases once; `confirm` scores D10's confirmation cases once; `d11` scores every case of
+          all three splits. Spends provider credit, so it is never implied by a push.
+        required: false
+        default: none
+        type: choice
+        options: [none, tune, followup, tune-extraction, holdout, confirm, d11, report]
+      judge_validation:
+        description: >-
+          Re-validate the Arabic Tier-2 judge on the committed configuration (§32.45): score
+          the validation sample, compare it with the recorded second rater, and measure answer
+          relevancy over every answer for its floor. Spends provider credit, so it is never
+          implied by a push.
+        required: false
+        default: false
+        type: boolean
+      memory_arms:
+        description: The extraction arms a memory evaluation runs (tools/memory_eval.py).
+        required: false
+        default: P0-recent,P0-similar
+        type: string
+      memory_similar_vectors:
+        description: >-
+          The recorded vectors the similar comparison ordering ranks with, MODEL or
+          MODEL:VARIANT (tools/memory_eval.py).
+        required: false
+        default: BAAI/bge-m3
+        type: string
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -285,6 +317,14 @@ jobs:
       - name: Retrieval evaluation (Tier 1)
         run: uv run --frozen python -m tools.retrieval_eval --tier 1
 
+      # B6's decision record, re-derived from the committed evidence under the pre-registered
+      # rules and compared byte for byte (`eval/launch/memory_parameters.json`). Deterministic and
+      # network-free, and a step rather than a test because its grid search under coverage tracing
+      # would outrun any per-test timeout; the agreement between the record and the product's
+      # constants is the test half (`tests/tools/test_memory_parameters.py`).
+      - name: Memory decision record (B6)
+        run: uv run --frozen python -m tools.memory_eval report --check
+
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
         with:
@@ -394,6 +434,175 @@ jobs:
           git checkout -b "$branch"
           git add --force eval/economics/holds eulen/accounts/pricing/calibration
           git commit --message "Hold calibration run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: measure, derive, check"
+          git push origin "$branch"
+
+  # §10.13's memory arm, on an explicit dispatch only (`memory_eval`, B6). It reaches the live
+  # provider — embeddings for each candidate model and the extraction judge — so it spends money
+  # and never runs because a push did. Like `calibrate`, its evidence leaves the runner as a
+  # commit to a branch of its own (`memory-evidence/<run>`), written whether the measurement
+  # succeeded or not, and `report` derives the decision record from that evidence in the same
+  # job so the commit carries the tool's own bytes.
+  memory-eval:
+    name: Memory evaluation
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.memory_eval != 'none' }}
+    needs: type-check
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 120
+    permissions:
+      contents: write
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: eulen
+          POSTGRES_PASSWORD: eulen
+          POSTGRES_DB: eulen
+          POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8"
+        options: >-
+          --health-cmd "pg_isready -U eulen"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+
+    env:
+      DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      # The serving configuration is the committed one the hold calibration also runs under,
+      # so the judge measured is the deployment's. The stage and arms reach the shell as
+      # environment variables, never as interpolated script.
+      # `report` re-derives the record from the committed evidence and measures nothing.
+      - name: Measure
+        if: ${{ inputs.memory_eval != 'report' }}
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          MEMORY_STAGE: ${{ inputs.memory_eval }}
+          MEMORY_ARMS: ${{ inputs.memory_arms }}
+          MEMORY_SIMILAR_VECTORS: ${{ inputs.memory_similar_vectors }}
+        run: |
+          case "$MEMORY_STAGE" in
+            tune) set -- --embeddings --lexemes --latency --extraction tune ;;
+            followup) set -- --production-forms --corpus --latency --extraction tune ;;
+            tune-extraction) set -- --extraction tune ;;
+            confirm) set -- --extraction confirm ;;
+            d11) set -- --extraction tune,holdout,confirm ;;
+            *) set -- --extraction holdout ;;
+          esac
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.memory_eval measure "$@" --arms "$MEMORY_ARMS" \
+              --similar-vectors "$MEMORY_SIMILAR_VECTORS" --run "$GITHUB_RUN_ID"
+
+      - name: Derive the decision record
+        run: uv run --frozen python -m tools.memory_eval report
+
+      - name: Preserve the evidence and the record
+        if: ${{ always() }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="memory-evidence/${GITHUB_RUN_ID}"
+          git checkout -b "$branch"
+          git add --force eval/memory/v1/evidence
+          git add --force eval/launch/memory_parameters.json || true
+          git commit --message "Memory evaluation run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: measure, report"
+          git push origin "$branch"
+
+  # §32.45's judge validation, on an explicit dispatch only (`judge_validation`). An agreement
+  # rate describes the judge and embedding models it was measured on, and Tier 2 refuses Arabic
+  # on any other (`tier2.require_validated_judge`), so a change to either is followed by this.
+  # It calls the live provider under the committed serving configuration, the hold
+  # calibration's, and its evidence leaves the runner as a commit to `judge-evidence/<run>`,
+  # written whether the rate cleared the floor or not.
+  judge-validation:
+    name: Judge validation
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.judge_validation }}
+    needs: type-check
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 120
+    permissions:
+      contents: write
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: eulen
+          POSTGRES_PASSWORD: eulen
+          POSTGRES_DB: eulen
+          POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8"
+        options: >-
+          --health-cmd "pg_isready -U eulen"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:8-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 6379:6379
+
+    env:
+      DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
+      REDIS_URL: redis://127.0.0.1:6379
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: Score the validation sample
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+        run: |
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.judge_validation emit
+
+      - name: Compare with the second rater
+        run: uv run --frozen python -m tools.judge_validation agree
+
+      - name: Answer relevancy over every answer
+        if: ${{ always() }}
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+        run: |
+          uv run --frozen --env-file eval/economics/calibration.env \
+            python -m tools.judge_validation population
+
+      - name: Preserve the evidence
+        if: ${{ always() }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="judge-evidence/${GITHUB_RUN_ID}"
+          git checkout -b "$branch"
+          git add --force eval/gold/v2/validation eval/gold/v2/judge_agreement.json
+          git commit --message "Judge validation run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: emit, agree, population"
           git push origin "$branch"
 
   # Evidence, on dispatch only. The evaluation records a decision cites are produced by the

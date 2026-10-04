@@ -38,6 +38,12 @@ from eulen.memory.models import (
 
 pytestmark = pytest.mark.usefixtures("database")
 
+LEXING = service.Lexing(english="english", arabic="arabic")
+"""The corpus's default text-search configurations, which the keyword arm lexes with."""
+
+MODEL = "test/embedding-model"
+"""The model every stored and query vector here is attributed to (§32.14)."""
+
 
 @pytest.fixture
 async def student(database: Database) -> uuid.UUID:
@@ -67,6 +73,7 @@ async def _add(
             category=category,
             source_turn_id=learned_from,
             embedding=embedding,
+            embedding_model=MODEL if embedding is not None else None,
             anchored_to=anchored_to,
         )
         session.expunge(memory)
@@ -113,7 +120,7 @@ async def _contents(database: Database, student: uuid.UUID, *, query: str = "") 
     owns.
     """
     async with database.session() as session:
-        ranked = await service.retrieve(session, student, query=query, top_k=50)
+        ranked = await service.retrieve(session, student, lexing=LEXING, query=query, top_k=50)
     return sorted(entry.content for entry in ranked)
 
 
@@ -138,7 +145,9 @@ async def test_a_safety_sensitive_row_never_reaches_a_turn(
     )
 
     async with database.session() as session:
-        ranked = await service.retrieve(session, student, query="worked examples", top_k=8)
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="worked examples", top_k=8
+        )
 
     contents = [entry.content for entry in ranked]
     assert "ordinary preference about worked examples" in contents
@@ -163,7 +172,7 @@ async def test_the_conflict_is_resolved_silently(database: Database, student: uu
     await _add(database, student, "withheld", MemoryCategory.SAFETY_SENSITIVE)
 
     async with database.session() as session:
-        ranked = await service.retrieve(session, student, query="withheld", top_k=8)
+        ranked = await service.retrieve(session, student, lexing=LEXING, query="withheld", top_k=8)
 
     assert ranked == ()
 
@@ -177,7 +186,9 @@ async def test_retrieval_is_capped_at_top_k(database: Database, student: uuid.UU
         await _add(database, student, f"fact number {index} about engineering")
 
     async with database.session() as session:
-        ranked = await service.retrieve(session, student, query="engineering", top_k=5)
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="engineering", top_k=5
+        )
 
     assert len(ranked) == 5
 
@@ -191,7 +202,7 @@ async def test_keyword_overlap_ranks_the_relevant_fact_first(
 
     async with database.session() as session:
         ranked = await service.retrieve(
-            session, student, query="worked examples in mechanics please", top_k=2
+            session, student, lexing=LEXING, query="worked examples in mechanics please", top_k=2
         )
 
     assert ranked[0].content == "prefers worked examples in mechanics"
@@ -205,7 +216,7 @@ async def test_ranking_without_an_embedding_still_ranks(
 
     async with database.session() as session:
         ranked = await service.retrieve(
-            session, student, query="mechanical engineering", top_k=5, embedding=None
+            session, student, lexing=LEXING, query="mechanical engineering", top_k=5, embedding=None
         )
 
     assert len(ranked) == 1
@@ -222,9 +233,11 @@ async def test_a_row_without_an_embedding_still_ranks_beside_one_that_has_it(
         ranked = await service.retrieve(
             session,
             student,
+            lexing=LEXING,
             query="studies engineering",
             top_k=5,
             embedding=[0.1] * EMBEDDING_DIMENSIONS,
+            embedding_model=MODEL,
         )
 
     assert len(ranked) == 2
@@ -242,8 +255,12 @@ async def test_the_selection_is_stable_between_identical_turns(
         await _add(database, student, f"unrelated fact {index}")
 
     async with database.session() as session:
-        first = await service.retrieve(session, student, query="something else", top_k=4)
-        second = await service.retrieve(session, student, query="something else", top_k=4)
+        first = await service.retrieve(
+            session, student, lexing=LEXING, query="something else", top_k=4
+        )
+        second = await service.retrieve(
+            session, student, lexing=LEXING, query="something else", top_k=4
+        )
 
     assert [entry.id for entry in first] == [entry.id for entry in second]
 
@@ -262,9 +279,174 @@ async def test_recency_breaks_a_tie_toward_the_newer_fact(
         await session.flush()
 
     async with database.session() as session:
-        ranked = await service.retrieve(session, student, query="identical wording here", top_k=2)
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="identical wording here", top_k=2
+        )
 
     assert ranked[0].id == new.id
+
+
+async def _stand(
+    database: Database, student: uuid.UUID, content: str, *, age_days: int
+) -> UserMemory:
+    """A standing fact (§11.5, B6), last updated `age_days` ago."""
+    async with database.session() as session:
+        memory = await service.add(
+            session,
+            student,
+            content=content,
+            category=MemoryCategory.PREFERENCE,
+            source_turn_id=None,
+            standing=True,
+        )
+        memory.updated_at = datetime.now(UTC) - timedelta(days=age_days)
+        await session.flush()
+        session.expunge(memory)
+        return memory
+
+
+async def test_standing_facts_are_always_included_ahead_of_the_ranked_selection(
+    database: Database, student: uuid.UUID
+) -> None:
+    """B6 D3: relevance cannot find "always show the units", so it is never ranked for."""
+    await _stand(database, student, "Wants units carried through every calculation", age_days=90)
+    for index in range(5):
+        await _add(database, student, f"statics beam load note {index}")
+
+    async with database.session() as session:
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="statics beam load note", top_k=2
+        )
+
+    assert [entry.standing for entry in ranked] == [True, False, False]
+    assert ranked[0].content == "Wants units carried through every calculation"
+
+
+async def test_the_standing_slot_keeps_the_most_recent_and_ranks_the_rest(
+    database: Database, student: uuid.UUID
+) -> None:
+    """At most `STANDING_LIMIT` are pinned, newest first; an older one competes like any fact."""
+    limit = service.STANDING_LIMIT
+    stood = [
+        await _stand(database, student, f"answer style rule {index}", age_days=index + 1)
+        for index in range(limit + 1)
+    ]
+
+    async with database.session() as session:
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="nothing in common", top_k=1
+        )
+
+    pinned = [entry.id for entry in ranked if entry.standing]
+    assert pinned == [memory.id for memory in stood[:limit]]
+    assert [entry.id for entry in ranked if not entry.standing] == [stood[limit].id]
+
+
+async def test_the_keyword_arm_matches_an_inflected_word(
+    database: Database, student: uuid.UUID
+) -> None:
+    """Lexed by Postgres's own configuration (§10.5), so "studies" meets "studying"."""
+    await _add(database, student, "Studies thermodynamics problems at night")
+    await _add(database, student, "Lives near the campus gate")
+
+    async with database.session() as session:
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="I am studying a thermodynamic problem", top_k=1
+        )
+
+    assert ranked[0].content == "Studies thermodynamics problems at night"
+
+
+async def test_the_keyword_arm_lexes_arabic_with_the_arabic_configuration(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§22.1: both languages are equal, so Arabic is lexed by the Arabic configuration.
+
+    The query shares no word with the other fact: Postgres's stock `arabic` configuration keeps
+    particles such as «في», so a shared particle would count as overlap — a property of the
+    configuration the corpus's lexical arm uses too, measured on §10.13's memory arm.
+    """
+    await _add(database, student, "يدرس مادة الإشارات والأنظمة")
+    await _add(database, student, "يسكن في الزرقاء")
+
+    async with database.session() as session:
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="أراجع الإشارات اليوم", top_k=1
+        )
+
+    assert ranked[0].content == "يدرس مادة الإشارات والأنظمة"
+
+
+async def test_a_vector_from_another_model_never_ranks_a_fact(
+    database: Database, student: uuid.UUID
+) -> None:
+    """§32.14: two models' vectors are not comparable, so a stale one is not used at all."""
+    vector = [1.0] + [0.0] * (EMBEDDING_DIMENSIONS - 1)
+    async with database.session() as session:
+        stale = await service.add(
+            session,
+            student,
+            content="alpha",
+            category=MemoryCategory.PREFERENCE,
+            source_turn_id=None,
+            embedding=vector,
+            embedding_model="an/older-model",
+        )
+        current = await service.add(
+            session,
+            student,
+            content="beta",
+            category=MemoryCategory.PREFERENCE,
+            source_turn_id=None,
+            embedding=vector,
+            embedding_model=MODEL,
+        )
+        same_instant = datetime.now(UTC) - timedelta(days=1)
+        stale.updated_at = same_instant
+        current.updated_at = same_instant
+        await session.flush()
+
+    async with database.session() as session:
+        ranked = await service.retrieve(
+            session,
+            student,
+            lexing=LEXING,
+            query="unrelated",
+            top_k=2,
+            embedding=vector,
+            embedding_model=MODEL,
+        )
+
+    assert ranked[0].content == "beta"
+    assert ranked[0].score - ranked[1].score == pytest.approx(service.VECTOR_WEIGHT, abs=1e-6)
+
+
+async def test_a_vector_is_never_stored_without_the_model_that_made_it(
+    database: Database, student: uuid.UUID
+) -> None:
+    async with database.session() as session:
+        with pytest.raises(ValueError, match="model that made it"):
+            await service.add(
+                session,
+                student,
+                content="x",
+                category=MemoryCategory.PREFERENCE,
+                source_turn_id=None,
+                embedding=[0.1] * EMBEDDING_DIMENSIONS,
+            )
+
+
+async def test_editing_the_text_forgets_which_model_embedded_it(
+    database: Database, student: uuid.UUID
+) -> None:
+    memory = await _add(database, student, "old words", embedding=[0.5] * EMBEDDING_DIMENSIONS)
+    async with database.session() as session:
+        stored = await session.get(UserMemory, memory.id)
+        assert stored is not None
+        await service.edit(session, stored, content="new words", standing=True)
+        assert stored.embedding is None
+        assert stored.embedding_model is None
+        assert stored.standing is True
 
 
 # ---------------------------------------- the two deletions (§4.6, §11.3, §29.2) ---
@@ -387,7 +569,13 @@ async def test_the_panel_read_lists_a_fact_that_is_set_aside_and_says_so(
 
     async with database.session() as session:
         entries = await service.held(session, student)
-        applied = await service.applicable_now(session, student)
+        applied = await service.comparison_set(
+            session,
+            student,
+            message="the library",
+            limit=10,
+            lexing=LEXING,
+        )
 
     assert {entry.memory.content: entry.applies_now for entry in entries} == {
         "the library closes at ten": False,
@@ -415,7 +603,7 @@ async def test_a_fact_from_another_context_does_not_take_a_selection_slot(
 
     async with database.session() as session:
         ranked = await service.retrieve(
-            session, student, query="statics beam bending moment note", top_k=1
+            session, student, lexing=LEXING, query="statics beam bending moment note", top_k=1
         )
 
     assert [entry.content for entry in ranked] == ["prefers short answers"]
@@ -816,7 +1004,13 @@ async def test_an_add_at_the_ceiling_supersedes_the_least_recent(
         await _add(database, student, f"fact {index}", learned_from=uuid.uuid4())
 
     async with database.session() as session:
-        shown = lifecycle.comparison_set(await service.applicable_now(session, student))
+        shown = await service.comparison_set(
+            session,
+            student,
+            message="a new fact",
+            limit=lifecycle.COMPARISON_LIMIT,
+            lexing=LEXING,
+        )
         assert len(shown) < service.PER_USER_CEILING, "the judge sees only part of the store"
         outcome = await lifecycle.apply(
             session,
@@ -881,3 +1075,105 @@ async def test_a_fact_from_another_context_makes_room_before_one_that_applies(
     assert victim is not None
     assert victim.content == "from another context, newest"
     assert victim.status is MemoryStatus.SUPERSEDED
+
+
+# ------------------------------------------ facts that name a context (§11.7, B6 D11) ---
+
+
+def test_a_fact_names_a_reference_entity_as_whole_words_however_it_was_typed() -> None:
+    yarmouk = uuid.uuid4()
+    names = {"yarmouk university": yarmouk, "جامعه اليرموك": yarmouk, "law": uuid.uuid4()}
+
+    assert service.naming("Studied at Yarmouk University before.", names) == {yarmouk}
+    assert service.naming("كانت تدرس في جامعة اليرموك", names) == {yarmouk}
+    assert service.naming("Likes lawn tennis", names) == frozenset()
+
+
+# ------------------------------- how a stale fact retires: binding at write (B6 D11) ---
+
+
+def test_a_fact_is_bound_to_the_present_university_or_major_its_words_name() -> None:
+    yarmouk, law, hashemite = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    names = {"yarmouk university": yarmouk, "law": law, "hashemite university": hashemite}
+    present = StudentContext(university_id=yarmouk, major_id=law)
+    free = StudentContext()
+
+    def bound(text: str, start: StudentContext = free, at: StudentContext = present) -> object:
+        return service.bound(start, text, at, names)
+
+    assert bound("Is in the debate club at Yarmouk University") == StudentContext(yarmouk)
+    assert bound("Has a law exam on Sunday") == StudentContext(major_id=law)
+    assert bound("Studies law at Yarmouk University") == StudentContext(yarmouk, law)
+    assert bound("Studied at Hashemite University before transferring") == free, "history"
+    assert bound("Prefers short answers") == free
+    assert bound("Prefers short answers", StudentContext(yarmouk)) == StudentContext(yarmouk)
+    assert bound("The library at Yarmouk University closes at ten", at=free) == free, "no guess"
+
+
+async def test_a_fact_naming_where_they_study_retires_when_they_move_and_returns_with_them(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The stale-profile fact, retired by context rather than by inference: the judge filed it
+    as general, its words name the university the student is at, so it is tied there — and a
+    move sets it aside without a model call or a write, while a fact about another university
+    the student once attended stays with them."""
+    yarmouk = await _university(database, "Yarmouk University")
+    hashemite = await _university(database, "Hashemite University")
+    await _studies(database, student, university=yarmouk)
+
+    async def learn(content: str) -> UserMemory:
+        async with database.session() as session:
+            outcome = await lifecycle.apply(
+                session,
+                student,
+                lifecycle.MemoryJudgement(
+                    action=lifecycle.MemoryAction.ADD,
+                    content=content,
+                    category=MemoryCategory.PROFILE_FACT,
+                    anchor=MemoryAnchor.GENERAL,
+                ),
+                source_turn_id=uuid.uuid4(),
+                existing=(),
+                context=StudentContext(university_id=yarmouk),
+            )
+            assert outcome.memory is not None
+            session.expunge(outcome.memory)
+            return outcome.memory
+
+    club = await learn("Is in the robotics club at Yarmouk University")
+    history = await learn("Studied at Hashemite University before transferring")
+    assert _ids(club) == (yarmouk, None)
+    assert _ids(history) == (None, None)
+
+    await _studies(database, student, university=hashemite)
+    assert await _contents(database, student) == [history.content]
+
+    await _studies(database, student, university=yarmouk)
+    assert await _contents(database, student) == sorted([club.content, history.content])
+
+
+async def test_a_judges_revision_naming_where_they_study_is_tied_there(
+    database: Database, student: uuid.UUID
+) -> None:
+    yarmouk = await _university(database, "Yarmouk University")
+    await _studies(database, student, university=yarmouk)
+    original = await _add(database, student, "Is in a robotics club")
+
+    async with database.session() as session:
+        stored = await session.get(UserMemory, original.id)
+        assert stored is not None
+        outcome = await lifecycle.apply(
+            session,
+            student,
+            lifecycle.MemoryJudgement(
+                action=lifecycle.MemoryAction.UPDATE,
+                content="Leads the robotics club at Yarmouk University",
+                target_id=original.id,
+            ),
+            source_turn_id=uuid.uuid4(),
+            existing=(stored,),
+            context=StudentContext(university_id=yarmouk),
+        )
+
+    assert outcome.memory is not None
+    assert _ids(outcome.memory) == (yarmouk, None)

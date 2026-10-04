@@ -43,7 +43,7 @@ from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import conductor, service, titles
 from eulen.chat.models import Generation, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
-from eulen.chat.runtime import ChatRuntime
+from eulen.chat.runtime import ChatRuntime, memory_lexing
 from eulen.chat.turn import wire_history
 from eulen.inference.client import InferenceError, InferenceRequest
 from eulen.inference.reasoning import effort_for
@@ -125,7 +125,8 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
         message = await session.get(MessageRow, turn_id)
         if message is None:
             return "missing"
-        if lifecycle.candidate_from(message) is None:
+        candidate = lifecycle.candidate_from(message)
+        if candidate is None:
             return "not_a_candidate"
         thread = await session.get(Thread, message.thread_id)
         if thread is None:  # pragma: no cover — a message always has its thread
@@ -144,7 +145,6 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             # before anything is spent, and the claim above keeps it declined.
             logger.info("Memory extraction skipped; the student's context changed since the turn")
             return "context_changed"
-        existing = lifecycle.comparison_set(await memory_service.applicable_now(session, user_id))
         path = await service.lineage(session, message)
         subscription = await resolve_subscription(session, user_id)
         reservation_id = await _reservation_for(session, turn_id)
@@ -162,6 +162,31 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
         # that nor platform cost.
         logger.info("No reservation for this turn; memory extraction skipped")
         return "unattributable"
+
+    # The judge compares the message against the facts closest to it (§11.3, B6), which needs
+    # the message's vector. Post-turn work of the turn that said it, so charged to that
+    # turn's retention like the fact's own embedding; without one the ranking keeps its
+    # keyword and recency arms (§11.6).
+    vector: list[float] | None = None
+    if runtime.embed is not None:
+        embedded = await runtime.embed(candidate)
+        await runtime.metered.credits.charge_post_turn(
+            reservation_id=reservation_id,
+            calls=tuple(Recorded(call=call) for call in embedded.calls),
+            at=datetime.now(UTC),
+        )
+        vector = embedded.vectors[0] if embedded.vectors else None
+    async with runtime.database.session() as session:
+        existing = await memory_service.comparison_set(
+            session,
+            user_id,
+            message=candidate,
+            limit=lifecycle.COMPARISON_LIMIT,
+            lexing=memory_lexing(runtime.settings),
+            embedding=vector,
+            embedding_model=runtime.settings.embedding_model if vector is not None else None,
+        )
+        session.expunge_all()
 
     request = InferenceRequest(
         messages=(
@@ -354,8 +379,10 @@ async def embed_memory(ctx: dict[str, Any], memory_id: str, *, panel: bool = Fal
 
     async with runtime.database.session() as session:
         stored = await session.get(UserMemory, identifier)
-        if stored is not None:
-            await memory_service.apply_embedding(session, stored, vector)
+        if stored is not None and runtime.settings.embedding_model is not None:
+            await memory_service.apply_embedding(
+                session, stored, vector, model=runtime.settings.embedding_model
+            )
     return "embedded"
 
 
@@ -404,7 +431,7 @@ async def _embed_for_the_panel(
                 if stored is None:
                     outcome = "missing"
                 else:
-                    await memory_service.apply_embedding(session, stored, vector)
+                    await memory_service.apply_embedding(session, stored, vector, model=model)
                     outcome = "embedded"
     finally:
         calls = tuple(Recorded(call=call) for call in embedded.calls)

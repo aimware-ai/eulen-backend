@@ -39,5 +39,11 @@ Group D), so evaluation cost is visible rather than buried in a CI bill.
 (§32.45's standing obligation). Judging Arabic answers with an English-tuned judge model is
 not obviously sound; `tier2` refuses to report an Arabic score until an agreement rate
 against a human-scored sample has been recorded, because an unvalidated Arabic judge
-produces numbers that look like evidence and are not.
+produces numbers that look like evidence and are not — and refuses again when the judge or
+embedding model being run is not the one that rate was measured on.
+
+**The memory arm** (`memory`, B6) holds §11's memory layer to the same discipline: an authored
+bilingual gold set, a Tier-1 gate over the product's own retrieval and comparison set that reads
+recorded vectors rather than calling a provider, and floors and a decision record
+(`eval/launch/memory_parameters.json`) that the gate must reproduce.
 """

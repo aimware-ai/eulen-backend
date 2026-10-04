@@ -555,6 +555,43 @@ async def test_a_fact_that_depends_on_nothing_applies_wherever_the_student_is(
     assert (await _panel(api))["I live in Irbid"]["applies_now"] is True
 
 
+async def test_a_students_fact_naming_where_they_study_is_tied_there_unless_they_say_otherwise(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """B6 D11: left unstated, a fact whose words name the university the student is at
+    depends on it, and retires with it when they move; a stated dependency is final."""
+    await _profile(api, university="Yarmouk University")
+    unstated = await api.post(
+        "/v1/memories",
+        json={"content": "The library at Yarmouk University closes at ten"},
+        headers=bearer(TOKEN),
+    )
+    stated = await api.post(
+        "/v1/memories",
+        json={"content": "I chose Yarmouk University for its scholarship", "depends_on": "general"},
+        headers=bearer(TOKEN),
+    )
+    edited = await api.post(
+        "/v1/memories", json={"content": "I am in a robotics club"}, headers=bearer(TOKEN)
+    )
+    renamed = await api.patch(
+        f"/v1/memories/{edited.json()['id']}",
+        json={"content": "I am in the robotics club at Yarmouk University"},
+        headers=bearer(TOKEN),
+    )
+
+    assert unstated.json()["depends_on"] == "university"
+    assert stated.json()["depends_on"] == "general"
+    assert edited.json()["depends_on"] == "general"
+    assert renamed.json()["depends_on"] == "university"
+
+    await _profile(api, university="Hashemite University")
+    panel = await _panel(api)
+    assert panel["The library at Yarmouk University closes at ten"]["applies_now"] is False
+    assert panel["I am in the robotics club at Yarmouk University"]["applies_now"] is False
+    assert panel["I chose Yarmouk University for its scholarship"]["applies_now"] is True
+
+
 async def test_a_fact_cannot_depend_on_a_university_the_profile_does_not_name(
     api: httpx2.AsyncClient, student: uuid.UUID
 ) -> None:

@@ -43,7 +43,7 @@ import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from config import Environment, load_settings
 from config.base import AppSettings
@@ -52,9 +52,11 @@ from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import ModelCall, Purpose
 from eulen.analytics.activity import Activity
 from eulen.analytics.tinybird import build_cost_ledger_stream
+from eulen.chat.runtime import memory_lexing
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.evaluation import gold as gold_set
+from eulen.knowledge.evaluation import memory as memory_set
 from eulen.knowledge.evaluation import tier1, tier2
 from tools import clients
 from tools.scratch import ScratchDatabase
@@ -80,6 +82,12 @@ async def _run_tier1(directory: Path, database_url: str, k: int) -> tuple[int, d
     harness run must never truncate a developer's working data.
     """
     gold = gold_set.load(directory)
+    memory_gold = memory_set.load(memory_set.default_directory(REPOSITORY_ROOT))
+    record = json.loads(MEMORY_RECORD.read_text(encoding="utf-8"))
+    shipped = record["decisions"]["embedding"]["shipped"]
+    vectors = memory_set.load_vectors(
+        memory_set.vector_file(memory_gold_directory(), shipped["model"], shipped["variant"])
+    )
     scratch_database = ScratchDatabase(database_url, prefix="eulen_eval")
     await scratch_database.create()
     try:
@@ -92,19 +100,80 @@ async def _run_tier1(directory: Path, database_url: str, k: int) -> tuple[int, d
                 await tier1.load_corpus(session, gold)
             async with database.session() as session:
                 report = await tier1.score(session, gold, k=k)
+            memory_report = await memory_set.score(
+                database,
+                memory_gold,
+                vectors,
+                model=shipped["model"],
+                lexing=memory_lexing(settings),
+            )
         finally:
             await database.dispose()
     finally:
         await scratch_database.drop()
 
-    breaches = report.failures(gold.manifest.thresholds)
+    breaches = (
+        *report.failures(gold.manifest.thresholds),
+        *memory_report.failures(memory_gold.thresholds()),
+        *memory_disagreements(memory_report, record["production"]),
+    )
     payload: dict[str, object] = {
         "tier": 1,
         "counts": gold_set.counts(gold),
         **report.as_json(),
+        "memory": memory_report.as_json(),
         "breaches": list(breaches),
     }
     return (EXIT_BREACH if breaches else EXIT_OK), payload
+
+
+MEMORY_RECORD: Final = REPOSITORY_ROOT / "eval" / "launch" / "memory_parameters.json"
+"""B6's decision record, whose `production` block Tier 1 must reproduce through the product."""
+
+MEMORY_TOLERANCE: Final = 0.005
+"""How far a Tier-1 memory number may sit from the record's before they disagree.
+
+Not zero, for one measured reason: the product multiplies a stored `float32` vector by the
+query's `float64` values in NumPy's precision, and the record's replica in Python's, so a
+cosine can differ in its eighth digit — enough to swap two facts whose scores tie to that
+digit, and nothing else. A disagreement wider than this is a real one: the product no longer
+ranks the way the decision says it does.
+"""
+
+
+def memory_gold_directory() -> Path:
+    return memory_set.default_directory(REPOSITORY_ROOT)
+
+
+def memory_disagreements(report: memory_set.Report, production: dict[str, Any]) -> tuple[str, ...]:
+    """Where the product's memory layer departs from what B6 decided (§11.5).
+
+    The decision record says which cap, ranking and comparison set ship and what each scores on
+    the gold set; Tier 1 measures what the product actually does. A difference means the code or
+    the configuration moved without the decision moving with it.
+    """
+    found: list[str] = []
+    if report.k != production["k"]:
+        found.append(f"memory cap {report.k} != decided {production['k']}")
+    if report.comparison_limit != production["comparison_limit"]:
+        found.append(
+            f"comparison limit {report.comparison_limit} != decided "
+            f"{production['comparison_limit']}"
+        )
+    for key, decided in sorted(production["cells"].items()):
+        measured = report.cells.get(key)
+        if measured is None:
+            found.append(f"memory {key} was not measured")
+            continue
+        for metric in ("ndcg", "recall"):
+            value = getattr(measured, metric)
+            if abs(value - decided[metric]) > MEMORY_TOLERANCE:
+                found.append(f"memory {key} {metric} {value:.4f} != decided {decided[metric]:.4f}")
+    for key, decided_share in sorted(production["comparison"].items()):
+        cases_share = report.comparison.get(key)
+        if cases_share is None or abs(cases_share[1] - decided_share) > MEMORY_TOLERANCE:
+            found.append(f"memory comparison {key} departs from the decided {decided_share:.4f}")
+    return tuple(found)
 
 
 async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, dict[str, object]]:
@@ -117,7 +186,13 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
     rather than the one that ships.
     """
     gold = gold_set.load(directory)
-    agreement = tier2.require_validated_judge(directory, languages)
+    settings = load_settings(Environment.LOCAL)
+    agreement = tier2.require_validated_judge(
+        directory,
+        languages,
+        judge_model=settings.inference_model,
+        embedding_model=tier2.JUDGE_EMBEDDING_MODEL,
+    )
 
     samples_path = directory / "answers.jsonl"
     if not samples_path.exists():
@@ -129,7 +204,6 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
             ),
         }
 
-    settings = load_settings(Environment.LOCAL)
     # A key is part of being configured: the SDK refuses to build a client without one,
     # which would otherwise surface as its traceback rather than this refusal.
     if (
@@ -148,7 +222,7 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
     metrics = tier2.build_judge(
         client=client.client,
         model=settings.inference_model,
-        embedding_model=settings.embedding_model,
+        embedding_model=tier2.JUDGE_EMBEDDING_MODEL,
     )
     samples = tuple(
         tier2.Sample(
@@ -272,6 +346,7 @@ def main(argv: list[str] | None = None) -> int:
             # reporting the missing variable instead would send a reader looking for the
             # wrong problem.
             gold_set.load(directory)
+            memory_set.load(memory_gold_directory())
             settings = load_settings(Environment.LOCAL)
             if settings.database_url is None:
                 print(  # noqa: T201 — this is a CLI, and stdout is its output
@@ -289,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             languages = tuple(arguments.language or gold_set.LANGUAGES)
             status, payload = asyncio.run(_run_tier2(directory, languages))
-    except gold_set.GoldSetError as invalid:
+    except (gold_set.GoldSetError, memory_set.MemoryGoldError) as invalid:
         print(json.dumps({"error": str(invalid)}))  # noqa: T201
         return EXIT_UNRUNNABLE
     except (

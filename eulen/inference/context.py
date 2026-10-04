@@ -15,8 +15,9 @@ own words by the student, memory content by the memory layer, and the retrieved-
 block by `knowledge/passages.py`, which this module positions but does not write.
 
 **Token effect:** about 30 tokens of framing per turn, plus whatever region B's contents
-cost — a bounded profile line and up to `MEMORY_TOP_K` remembered facts, so on the order
-of 150 tokens in total for a student Eulen knows well, and near zero for a new one. A
+cost — a bounded profile line, up to `memory.service.STANDING_LIMIT` standing facts and up
+to `MEMORY_TOP_K` ranked ones, about 14 tokens each, so on the order of 400 tokens for a
+student whose store has grown toward its ceiling, and near zero for a new one. A
 grounded turn adds the passage block on top of that, which is the largest single item in
 an assembled context and is bounded by `retrieval_top_k` and by priority-4 truncation
 below. A shared thread adds about 90 tokens of framing and privacy instruction, one line
@@ -212,18 +213,19 @@ def attributed(content: str, author: str) -> str:
     return f"[from {author}]\n{content}"
 
 
-MEMORY_TOP_K: Final = 8
-"""How many remembered facts may enter region B on one turn (§11.5, §8.4 priority 5).
+MEMORY_TOP_K: Final = 20
+"""How many ranked remembered facts may enter region B on one turn (§11.5, §8.4 priority 5).
 
 **Capped before the assembler ever sees them**, which is what §11.5 means by "never
 inject everything stored about this student" — the cap is a property of the selection,
-not a consequence of the budget running out. Eight is a working figure: enough that a
-student who has told Eulen a dozen things is recognised, small enough that the selection
-changes rarely between turns, which is what keeps region B cacheable.
+not a consequence of the budget running out. The student's standing facts come first and
+are bounded separately (`memory.service.STANDING_LIMIT`); this bounds the ranked rest.
 
-§11.5 delegates this explicitly — the cap, the ranking weights and the per-user ceiling
-are "implementation-phase engineering, explicitly not product decisions" — and §10.13's
-harness is where it gets tuned against evidence rather than judgement.
+Decided by B6 on §10.13's memory arm (`eval/launch/memory_parameters.json`,
+`decisions.cap`): the smallest cap whose held-out topical recall is within 0.02 of recall at
+twenty in both languages. Recall was still rising at twenty, so the cap sits at the edge of
+the range searched — more facts would still find a little more — and each costs about 14
+tokens; priority-5 trimming drops ranked facts before standing ones when a turn runs short.
 """
 
 GroundingFn = Callable[[int], str | None]

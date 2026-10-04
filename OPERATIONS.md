@@ -397,7 +397,10 @@ with no configured price is reported as **unpriced units**, never as zero: `regi
 | thinking level — third judge | `uv run python -m tools.thinking_subagent emit --split primary`, then launch the sub-agents, then `... ingest --split primary` | Judge C is an independent Claude sub-agent rather than a purchased model (founder decision, `PREREGISTRATION.md` §12b), so it costs no provider credit. `emit` writes blinded batches carrying the same system prompt and rubric the other two judges see; the arm-to-id map stays in `manifest.json`, which no sub-agent is given. `ingest` validates every score through the same `parse_judgment` the models go through |
 | thinking level — statistics | `uv run python -m tools.thinking_report --split primary` | Applies `eval/thinking/PREREGISTRATION.md` §9–§10 to the raw rows. Network-free, so the arithmetic can be re-checked without re-spending. `--cost-ceiling` supplies §10 step 4's founder-approved ceiling; without it the run reports the candidate and flags the decision as pending |
 | §18.9's register | `uv run python -m tools.ledger --report register --days 30` | Product cost against development cost |
-| §10.13 Tier 1 | `uv run python -m tools.retrieval_eval --tier 1` | Merge gate; per language |
+| §10.13 Tier 1 | `uv run python -m tools.retrieval_eval --tier 1` | Merge gate; per language; includes the memory arm, which must also reproduce `eval/launch/memory_parameters.json`'s production scores |
+| B6 — memory parameters, live | `gh workflow run ci.yml --ref <branch> -f memory_eval=<tune\|followup\|tune-extraction\|holdout\|confirm\|d11> -f memory_arms=<arms> -f memory_similar_vectors=<MODEL[:VARIANT]> -f tests=<a short selection>` | **Settled 2026-10-03** — `eval/launch/memory_parameters.json`. Embeds, lexes, times and judges the memory gold set, preserving its evidence as a commit to `memory-evidence/<run>`. Spends provider credit (B6's memory measurements in full: about $0.35) |
+| B6 — decision record | `uv run python -m tools.memory_eval report --check` (CI runs it beside Tier 1) | Re-derives every memory decision from the committed evidence; `report` without `--check` writes it. `-f memory_eval=report` re-derives in CI without measuring |
+| Embedding-model change | `python -m eulen.knowledge.reembed`, from the `ingest` image, after the deploy that changes `EMBEDDING_MODEL` | Gives every stored fact and current corpus chunk the configured model's vector, as Eulen's cost (§18.9 Group C). Until it has run, those vectors are never ranked with: facts rank on keyword and recency, chunks on the lexical arm. Safe to re-run |
 | §32.45 generation pass | `uv run python -m tools.gold_answers` | Writes `answers.jsonl` — the answers Tier 2 judges |
 | §32.45 judge validation | `uv run python -m tools.judge_validation emit` then `agree` | The Arabic judge's agreement rate |
 | §10.13 Tier 2 | `uv run python -m tools.retrieval_eval --tier 2` | Release gate; **refuses Arabic until the judge is validated** |
@@ -813,7 +816,17 @@ differently, and the judge is markedly harsher than the rater (0.764 against 0.9
 
 **When to re-run it.** The rate is recorded beside the gold set because it is only
 meaningful for the set it was measured over. Re-run after a change to the gold set, to
-`INFERENCE_MODEL`, to `EMBEDDING_MODEL`, or to the judge prompts.
+`INFERENCE_MODEL`, to `tier2.JUDGE_EMBEDDING_MODEL`, or to the judge prompts. Two of those are enforced:
+the file records the judge and embedding models it was measured on, and Tier 2 refuses Arabic
+when either differs from the one Tier 2 runs (`JudgeConfigurationChangedError`). The embedding
+model is the instrument's own, `tier2.JUDGE_EMBEDDING_MODEL` (`BAAI/bge-m3`), not
+`EMBEDDING_MODEL`: re-validated on the product's Qwen model after B6, `answer_relevancy` agreement
+fell from 0.80 to 0.625, so the judge was kept on the model it was tuned on (founder decision,
+2026-10-03; `eval/gold/v2/validation/relevancy/README.md`). Re-run in CI —
+`gh workflow run ci.yml --ref <branch> -f judge_validation=true -f tests=<a short selection>` —
+which scores the sample (`emit`), compares it with the recorded second rater (`agree`), measures
+answer relevancy over every answer (`population`, the basis for `tier2_answer_relevancy`), and
+commits the evidence to `judge-evidence/<run>`. It spends provider credit (about $0.10).
 
 ### 7b. Arabic `answer_relevancy` — how 0.50 became 0.80
 

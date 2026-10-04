@@ -1,0 +1,58 @@
+{
+  "run": "37096994475",
+  "commit": "a845e538decd7787f18bdef03485740b1de4c96e",
+  "measured_at": "2026-10-03T04:37:17.831250+00:00",
+  "gold_version": "v1",
+  "gold_digest": "998b7777b5a84a9dd94dd408e24febbfd5abc8ea0e578efcde4b9344833ccab8",
+  "inference_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "embedding_model": "BAAI/bge-m3",
+  "provider_prices": {
+    "Qwen/Qwen3-Embedding-0.6B": {
+      "input_tokens": 0.01
+    },
+    "BAAI/bge-m3": {
+      "input_tokens": 0.01
+    },
+    "deepseek-ai/DeepSeek-V4-Flash-0731": {
+      "input_tokens": 0.060000000000000005,
+      "output_tokens": 0.18,
+      "cache_read_tokens": 0.015000000000000001
+    },
+    "intfloat/multilingual-e5-large": {
+      "input_tokens": 0.01
+    }
+  },
+  "extraction": {
+    "stage": "tune",
+    "arms": [
+      "P1c-similar"
+    ],
+    "repetitions": 3,
+    "calls": 192,
+    "failed": 0,
+    "comparison_limit": 20,
+    "ranking": {
+      "keyword": "lexeme",
+      "keyword_weight": 0.45,
+      "vector_weight": 0.45,
+      "recency_weight": 0.1,
+      "recency_half_life_days": 120
+    },
+    "similar_vectors": "Qwen/Qwen3-Embedding-0.6B (plain)",
+    "prompt_digests": {
+      "P1c": "e88a35e23e4721e4606e8fa40d5fa9d00d8386f94dabdb5fa4ef41f85bd88663"
+    }
+  },
+  "spend": {
+    "activity": "retrieval_eval_tier2",
+    "calls": 230,
+    "input_tokens": 180361,
+    "cached_input_tokens": 226816,
+    "output_tokens": 122404,
+    "real_cost_usd": "0.03625662",
+    "vendor_calls": 0,
+    "vendors": [],
+    "vendor_cost_usd": "0",
+    "recorded_to_stream": false
+  }
+}

@@ -253,6 +253,39 @@ def test_a_judgement_may_name_an_anchor_and_only_a_real_one() -> None:
         )
 
 
+def test_the_judge_is_told_every_field_it_fills_by_name() -> None:
+    """B6: an instruction that asked for "its id" and "what it depends on" without naming the
+    fields left them empty, and production dropped the answer (`decisions.extraction`)."""
+    instruction = lifecycle.EXTRACTION_INSTRUCTION
+    for field in lifecycle.MemoryJudgement.model_fields:
+        assert field in instruction, field
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"action": "add"},
+        {"action": "update", "target_id": "00000000-0000-0000-0000-000000000001"},
+        {"action": "update", "content": "x"},
+        {"action": "delete"},
+    ],
+)
+def test_an_answer_production_could_not_carry_out_is_refused(answer: dict[str, str]) -> None:
+    """Refused here, it goes back through §9.6's retry instead of being dropped by `apply`."""
+    with pytest.raises(ValidationError):
+        lifecycle.MemoryJudgement.model_validate(answer)
+
+
+def test_the_judge_sees_which_facts_apply_to_every_answer() -> None:
+    standing = _fact(None, None, text="wants units in every answer")
+    standing.standing = True
+
+    rendered = lifecycle.render_comparison([standing, _fact(None, None, text="lives in Irbid")])
+
+    assert "[profile_fact; general; every answer] wants units in every answer" in rendered
+    assert "[profile_fact; general] lives in Irbid" in rendered
+
+
 # --------------------------------------------------------- a turn from before a move ---
 
 

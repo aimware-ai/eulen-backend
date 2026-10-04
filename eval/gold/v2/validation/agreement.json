@@ -8,6 +8,7 @@
   ],
   "minimum_agreement": 0.7,
   "judge_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "embedding_model": "BAAI/bge-m3",
   "evaluator": "Claude Opus 5 (independent evaluator)",
   "judgments": 160,
   "matches": 139,

@@ -475,35 +475,67 @@ async def test_the_capability_fixtures_force_each_condition() -> None:
 
 # ------------------------------------------------------- Tier 2's standing obligation ---
 
+_JUDGE = {"judge_model": "judge/model", "embedding_model": "embedding/model"}
+
 
 def test_an_arabic_run_is_refused_without_a_recorded_judge_agreement(tmp_path: Path) -> None:
     """§32.45's obligation, refused rather than warned about: an unvalidated Arabic judge
     produces numbers that look like evidence and are not."""
     with pytest.raises(tier2.ArabicJudgeUnvalidatedError):
-        tier2.require_validated_judge(tmp_path, ["en", "ar"])
+        tier2.require_validated_judge(tmp_path, ["en", "ar"], **_JUDGE)
 
 
 def test_an_english_run_needs_no_agreement_file(tmp_path: Path) -> None:
     """The asymmetry is the obligation's own: the judge prompts and the models behind them
     are tuned and published in English."""
-    assert tier2.require_validated_judge(tmp_path, ["en"]) == {}
+    assert tier2.require_validated_judge(tmp_path, ["en"], **_JUDGE) == {}
 
 
 def test_a_judge_below_the_floor_is_refused(tmp_path: Path) -> None:
     (tmp_path / tier2.AGREEMENT_FILE).write_text(
-        json.dumps({"agreement": {"ar": 0.4}}), encoding="utf-8"
+        json.dumps({"agreement": {"ar": 0.4}, **_JUDGE}), encoding="utf-8"
     )
 
     with pytest.raises(tier2.JudgeNotCalibratedError):
-        tier2.require_validated_judge(tmp_path, ["ar"])
+        tier2.require_validated_judge(tmp_path, ["ar"], **_JUDGE)
 
 
 def test_a_validated_judge_is_accepted(tmp_path: Path) -> None:
     (tmp_path / tier2.AGREEMENT_FILE).write_text(
+        json.dumps({"agreement": {"ar": 0.82}, **_JUDGE}), encoding="utf-8"
+    )
+
+    assert tier2.require_validated_judge(tmp_path, ["ar"], **_JUDGE) == {"ar": 0.82}
+
+
+@pytest.mark.parametrize(
+    "configured",
+    [
+        {**_JUDGE, "embedding_model": "another/embedding"},
+        {**_JUDGE, "judge_model": "another/judge"},
+    ],
+)
+def test_a_judge_validated_on_another_configuration_is_refused(
+    tmp_path: Path, configured: dict[str, str]
+) -> None:
+    """A rate describes the judge and embedding models it was measured on; running either
+    model changed would score Arabic on a validation of something else."""
+    (tmp_path / tier2.AGREEMENT_FILE).write_text(
+        json.dumps({"agreement": {"ar": 0.82}, **_JUDGE}), encoding="utf-8"
+    )
+
+    with pytest.raises(tier2.JudgeConfigurationChangedError):
+        tier2.require_validated_judge(tmp_path, ["ar"], **configured)
+    assert tier2.require_validated_judge(tmp_path, ["en"], **configured) == {"ar": 0.82}
+
+
+def test_a_validation_that_names_no_configuration_is_refused(tmp_path: Path) -> None:
+    (tmp_path / tier2.AGREEMENT_FILE).write_text(
         json.dumps({"agreement": {"ar": 0.82}}), encoding="utf-8"
     )
 
-    assert tier2.require_validated_judge(tmp_path, ["ar"]) == {"ar": 0.82}
+    with pytest.raises(tier2.JudgeConfigurationChangedError):
+        tier2.require_validated_judge(tmp_path, ["ar"], **_JUDGE)
 
 
 # ------------------------------------------------------------------ the judge itself ---

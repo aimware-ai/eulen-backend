@@ -1,0 +1,220 @@
+{
+  "version": "v1",
+  "description": "Eulen memory gold set v1 (B6, §10.13's memory arm). 16 students at Jordanian universities, 8 writing in English and 8 in Arabic, each holding 30 facts in the shape the extraction judge writes (one sentence, a category, what it depends on, and an age in days against 2026-10-01T00:00:00Z); 160 monolingual queries labelling the facts a good answer would use (grade 2), with each student's four standing preferences relevant to all of their queries (grade 1); 32 cross-language queries as a reported slice; 128 extraction-judge cases. Students p01-p04 of each language are the tuning split and p05-p08 the held-out split. Authored for this evaluation on 2026-10-03, not collected: see eval/memory/README.md and eval/memory/PREREGISTRATION.md.",
+  "reference_entities_note": "Stands in for the deployment's reference tables (eulen.accounts.models University and Major) for D8's named-fact rule: every university and major the set's students and stale-profile cases name, in English and Arabic. The real tables hold more entities, so the set under-counts how many ordinary facts a major's one-word name matches.",
+  "reference_entities": [
+    {
+      "id": "u-just",
+      "kind": "university",
+      "en": "Jordan University of Science and Technology",
+      "ar": "جامعة العلوم والتكنولوجيا الأردنية"
+    },
+    {
+      "id": "u-uj",
+      "kind": "university",
+      "en": "University of Jordan",
+      "ar": "الجامعة الأردنية"
+    },
+    {
+      "id": "u-psut",
+      "kind": "university",
+      "en": "Princess Sumaya University for Technology",
+      "ar": "جامعة الأميرة سمية للتكنولوجيا"
+    },
+    {
+      "id": "u-hu",
+      "kind": "university",
+      "en": "Hashemite University",
+      "ar": "الجامعة الهاشمية"
+    },
+    {
+      "id": "u-gju",
+      "kind": "university",
+      "en": "German Jordanian University",
+      "ar": "الجامعة الألمانية الأردنية"
+    },
+    {
+      "id": "u-yu",
+      "kind": "university",
+      "en": "Yarmouk University",
+      "ar": "جامعة اليرموك"
+    },
+    {
+      "id": "u-bau",
+      "kind": "university",
+      "en": "Al-Balqa Applied University",
+      "ar": "جامعة البلقاء التطبيقية"
+    },
+    {
+      "id": "u-mutah",
+      "kind": "university",
+      "en": "Mutah University",
+      "ar": "جامعة مؤتة"
+    },
+    {
+      "id": "u-aabu",
+      "kind": "university",
+      "en": "Al al-Bayt University",
+      "ar": "جامعة آل البيت"
+    },
+    {
+      "id": "u-zuj",
+      "kind": "university",
+      "en": "Al-Zaytoonah University",
+      "ar": "جامعة الزيتونة"
+    },
+    {
+      "id": "u-uop",
+      "kind": "university",
+      "en": "University of Petra",
+      "ar": "جامعة البترا"
+    },
+    {
+      "id": "m-me",
+      "kind": "major",
+      "en": "Mechanical Engineering",
+      "ar": "الهندسة الميكانيكية"
+    },
+    {
+      "id": "m-pharm",
+      "kind": "major",
+      "en": "Pharmacy",
+      "ar": "الصيدلة"
+    },
+    {
+      "id": "m-cs",
+      "kind": "major",
+      "en": "Computer Science",
+      "ar": "علم الحاسوب"
+    },
+    {
+      "id": "m-med",
+      "kind": "major",
+      "en": "Medicine",
+      "ar": "الطب"
+    },
+    {
+      "id": "m-ce",
+      "kind": "major",
+      "en": "Civil Engineering",
+      "ar": "الهندسة المدنية"
+    },
+    {
+      "id": "m-ba",
+      "kind": "major",
+      "en": "Business Administration",
+      "ar": "إدارة الأعمال"
+    },
+    {
+      "id": "m-eng",
+      "kind": "major",
+      "en": "English Language and Literature",
+      "ar": "اللغة الإنجليزية وآدابها"
+    },
+    {
+      "id": "m-nur",
+      "kind": "major",
+      "en": "Nursing",
+      "ar": "التمريض"
+    },
+    {
+      "id": "m-ee",
+      "kind": "major",
+      "en": "Electrical Engineering",
+      "ar": "الهندسة الكهربائية"
+    },
+    {
+      "id": "m-law",
+      "kind": "major",
+      "en": "Law",
+      "ar": "القانون"
+    },
+    {
+      "id": "m-dent",
+      "kind": "major",
+      "en": "Dentistry",
+      "ar": "طب الأسنان"
+    },
+    {
+      "id": "m-acc",
+      "kind": "major",
+      "en": "Accounting",
+      "ar": "المحاسبة"
+    },
+    {
+      "id": "m-arch",
+      "kind": "major",
+      "en": "Architecture",
+      "ar": "الهندسة المعمارية"
+    },
+    {
+      "id": "m-psy",
+      "kind": "major",
+      "en": "Psychology",
+      "ar": "علم النفس"
+    },
+    {
+      "id": "m-math",
+      "kind": "major",
+      "en": "Mathematics",
+      "ar": "الرياضيات"
+    },
+    {
+      "id": "m-chem",
+      "kind": "major",
+      "en": "Chemistry",
+      "ar": "الكيمياء"
+    },
+    {
+      "id": "m-mid",
+      "kind": "major",
+      "en": "Midwifery",
+      "ar": "القبالة"
+    },
+    {
+      "id": "m-jour",
+      "kind": "major",
+      "en": "Journalism",
+      "ar": "الصحافة"
+    },
+    {
+      "id": "m-gd",
+      "kind": "major",
+      "en": "Graphic Design",
+      "ar": "التصميم الجرافيكي"
+    },
+    {
+      "id": "m-phys",
+      "kind": "major",
+      "en": "Physics",
+      "ar": "الفيزياء"
+    }
+  ],
+  "tier1_note": "Tier-1 floors for the memory arm, set about 0.03 beneath the lower of the two languages in the decision record's production block (eval/launch/memory_parameters.json, `production`), which Tier 1 must also reproduce within 0.005 (tools/retrieval_eval.py, MEMORY_TOLERANCE). Measured at the decided parameters: hybrid nDCG 0.722/0.724 at 30 facts and 0.688/0.689 at 200 (en/ar); without a query vector 0.692/0.707 and 0.611/0.636; recall of the whole selection 1.000/0.994 and 0.965/0.966 hybrid, 0.987/0.993 and 0.895/0.918 without a vector; the judge's comparison set (the ranking's ten closest facts, D11) reaches every case's stored fact at 30 facts and at 200. Tier 1 also checks D11's write path exactly: every stale fact set aside by a move, every past-tense control kept. A floor moves when the set or a decision does, in the same change.",
+  "tier1": {
+    "ndcg": {
+      "hybrid": {
+        "30": 0.69,
+        "200": 0.65
+      },
+      "no_vector": {
+        "30": 0.66,
+        "200": 0.58
+      }
+    },
+    "recall": {
+      "hybrid": {
+        "30": 0.96,
+        "200": 0.93
+      },
+      "no_vector": {
+        "30": 0.95,
+        "200": 0.86
+      }
+    },
+    "comparison_recall": {
+      "30": 0.95,
+      "200": 0.93
+    }
+  }
+}

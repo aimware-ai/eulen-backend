@@ -38,7 +38,7 @@ from eulen.chat.models import (
     TurnRequest,
     TurnRequestStatus,
 )
-from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
+from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime, memory_lexing
 from eulen.chat.streaming import EventKind
 from eulen.chat.turn import TurnRunner
 from eulen.knowledge.corpus import Embedded
@@ -283,6 +283,7 @@ def _cramped(runtime: ChatRuntime) -> ChatRuntime:
             stream=runtime.stream,
             knowledge=runtime.knowledge,
             context_budget=32,
+            memory_lexing=memory_lexing(runtime.settings),
             embed=None,
         ),
     )
@@ -553,7 +554,9 @@ def _embedding(runtime: ChatRuntime, embed: object) -> ChatRuntime:
             stream=runtime.stream,
             knowledge=runtime.knowledge,
             context_budget=262_144,
+            memory_lexing=memory_lexing(runtime.settings),
             embed=embed,  # type: ignore[arg-type]
+            embedding_model="test/embedding-model",
         ),
     )
 

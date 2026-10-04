@@ -21,6 +21,7 @@ import pytest
 from config.base import AppSettings
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation.gold import GoldPair
+from eulen.memory.service import Lexing
 from tests.tools.product_path import Provider, harness_settings, recorded_route
 from tools import gold_answers
 
@@ -54,6 +55,7 @@ def _runner() -> gold_answers.RecordingRunner:
         stream=None,
         knowledge=None,
         context_budget=0,
+        memory_lexing=Lexing(english="english", arabic="arabic"),
     )
 
 

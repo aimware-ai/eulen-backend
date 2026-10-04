@@ -60,7 +60,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -101,6 +101,17 @@ still looked successful, which is the shape of a number nobody notices is missin
 
 Generous rather than exact, because the cost of being slightly too high is a few unused
 tokens and the cost of being too low is a metric that disappears without saying so.
+"""
+
+JUDGE_EMBEDDING_MODEL: Final = "BAAI/bge-m3"
+"""The embedding model answer relevancy reads — the instrument's, not the deployment's.
+
+An instrument that moved whenever the product did would measure the product with something
+new every time. Relevancy was tuned on this model (`relevancy.py`) and its Arabic agreement was
+validated on it (0.80); re-validated on the product's `Qwen/Qwen3-Embedding-0.6B` after B6 it
+fell to 0.625, beneath `MINIMUM_AGREEMENT` (`eval/gold/v2/validation/relevancy/`). So the judge
+keeps this model whatever `EMBEDDING_MODEL` names (founder decision, B6, 2026-10-03), and a
+change to it is a change to the instrument that `tools.judge_validation` must re-validate.
 """
 
 FAITHFULNESS: Final = "faithfulness"
@@ -162,6 +173,32 @@ class JudgeNotCalibratedError(RuntimeError):
             f"The judge's recorded agreement with human scoring on {language} is "
             f"{rate:.2f}, below the {MINIMUM_AGREEMENT:.2f} floor. Its scores are not "
             "evidence about this language until the configuration is corrected."
+        )
+
+
+class JudgeConfigurationChangedError(RuntimeError):
+    """The judge being run is not the configuration its recorded agreement was measured on.
+
+    A rate describes a judge model and the embedding model answer relevancy reads, so a change
+    to either leaves the recorded rate describing a judge that is no longer the one running —
+    and the gate open on a validation of something else. B6's change of `EMBEDDING_MODEL` was
+    exactly that case, which is why the configuration is checked rather than trusted.
+    """
+
+    def __init__(
+        self, recorded: Mapping[str, str | None], configured: Mapping[str, str | None]
+    ) -> None:
+        self.recorded = dict(recorded)
+        self.configured = dict(configured)
+        changed = ", ".join(
+            f"{key} {recorded.get(key)!r} is now {value!r}"
+            for key, value in sorted(configured.items())
+            if recorded.get(key) != value
+        )
+        super().__init__(
+            f"The Arabic judge's recorded agreement was measured on another configuration "
+            f"({changed}). Its scores are not evidence about the configured judge until "
+            "`tools.judge_validation` has been re-run on it."
         )
 
 
@@ -311,12 +348,26 @@ def read_agreement(directory: Path) -> dict[str, float]:
     return {str(language): float(rate) for language, rate in raw.get("agreement", {}).items()}
 
 
-def require_validated_judge(directory: Path, languages: Sequence[str]) -> dict[str, float]:
+def read_validated_configuration(directory: Path) -> dict[str, str | None]:
+    """The judge and embedding models the recorded agreement was measured on."""
+    path = directory / AGREEMENT_FILE
+    raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return {key: raw.get(key) for key in ("judge_model", "embedding_model")}
+
+
+def require_validated_judge(
+    directory: Path,
+    languages: Sequence[str],
+    *,
+    judge_model: str | None,
+    embedding_model: str | None,
+) -> dict[str, float]:
     """Refuse to score a language whose judge has not been validated (§32.45).
 
     English is exempt and Arabic is not, and the asymmetry is the obligation's own: the
     judge prompts and the models behind them are tuned and published in English, so an
-    English score is evidence by default and an Arabic one is a claim that has to be earned.
+    English score is evidence by default and an Arabic one is a claim that has to be earned —
+    by the judge and embedding models being run, not by whichever were run when it was.
     """
     agreement = read_agreement(directory)
     for language in languages:
@@ -327,6 +378,10 @@ def require_validated_judge(directory: Path, languages: Sequence[str]) -> dict[s
             raise ArabicJudgeUnvalidatedError(directory)
         if rate < MINIMUM_AGREEMENT:
             raise JudgeNotCalibratedError(language, rate)
+        recorded = read_validated_configuration(directory)
+        configured = {"judge_model": judge_model, "embedding_model": embedding_model}
+        if recorded != configured:
+            raise JudgeConfigurationChangedError(recorded, configured)
     return agreement
 
 
@@ -546,9 +601,11 @@ __all__ = [
     "CONTEXT_PRECISION",
     "CONTEXT_RECALL",
     "FAITHFULNESS",
+    "JUDGE_EMBEDDING_MODEL",
     "METRICS",
     "MINIMUM_AGREEMENT",
     "ArabicJudgeUnvalidatedError",
+    "JudgeConfigurationChangedError",
     "JudgeNotCalibratedError",
     "JudgeUsage",
     "LanguageScores",
@@ -559,6 +616,7 @@ __all__ = [
     "build_judge",
     "judge",
     "read_agreement",
+    "read_validated_configuration",
     "require_validated_judge",
     "score_one",
 ]

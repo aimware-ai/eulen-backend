@@ -33,6 +33,7 @@ the same way** — the judge scoring into a lower band than the rater, none high
 | `embeddings_rejected.json` | The embedding comparison, including the variant that scored highest and was rejected |
 | `heldout.json` | The confirmation on samples the development sample did not contain |
 | `population_211.json` | `answer_relevancy` over all 211 answers, the basis for the re-derived `tier2_answer_relevancy` floor |
+| `embedding_revalidation_qwen3_*.json`, `population-Qwen--*.json` | The B6 re-validation on the product's new embedding model, rejected — see below |
 
 ## The result
 
@@ -76,6 +77,26 @@ fresh blind rater.
 The floor is 0.70. The held-out figure is the one to trust, and the residual bias has
 changed sign — a metric that had simply been pushed upwards would still be
 one-directional.
+
+## Re-validated on the product's new embedding model, and kept on this one (B6)
+
+B6 moved the product's `EMBEDDING_MODEL` to `Qwen/Qwen3-Embedding-0.6B`, and the judge then read
+relevancy with it. Re-validated in CI on exactly the forty samples the rater scored (run
+37140314405), the four-metric rate stayed above the floor at **0.850**, but `answer_relevancy`
+alone fell from **0.800 to 0.625**, beneath 0.70, and its population moved (Arabic 0.636, English
+0.556). The development comparison above had already scored Qwen below `bge-m3` (0.725 against
+0.750).
+
+So the judge no longer reads the deployment's embedding model: `tier2.JUDGE_EMBEDDING_MODEL`
+fixes it at `bge-m3` (founder decision, 2026-10-03). The validation published in
+`../../judge_agreement.json` is again this configuration's, now recording its embedding model,
+and Tier 2 refuses Arabic on any other.
+
+| File | What it holds |
+|---|---|
+| `embedding_revalidation_qwen3_judge_scores.json` | The judge's scores with Qwen embeddings, on the rater's forty samples |
+| `embedding_revalidation_qwen3_agreement.json` | Their agreement with the rater, per metric |
+| `population-Qwen--Qwen3-Embedding-0.6B.json` | `answer_relevancy` over all 211 answers with Qwen embeddings |
 
 ## Reproducing it
 
