@@ -49,7 +49,7 @@ from typing import Any, Final
 
 from sqlalchemy import update
 
-from eulen.accounts.models import User
+from eulen.accounts.models import Major, University, User
 from eulen.accounts.reference import normalise
 from eulen.data.engine import Database
 from eulen.inference.context import MEMORY_TOP_K
@@ -529,15 +529,22 @@ def reference_names(gold: MemoryGold) -> dict[str, uuid.UUID]:
 def held_context(gold: MemoryGold, persona_id: str) -> StudentContext:
     """The reference entities a student's profile names: their university and major."""
     persona = gold.persona(persona_id)
+    return _context_naming(gold, persona.university, persona.major)
+
+
+def written_context(gold: MemoryGold, content: str) -> StudentContext:
+    """The profile a fact naming a university and major was written under: the ones it names."""
+    return _context_naming(gold, content, content)
+
+
+def _context_naming(gold: MemoryGold, university: str, major: str) -> StudentContext:
     names = reference_names(gold)
     kinds = {
         uuid.uuid5(_REFERENCE_NAMESPACE, str(entity["id"])): entity["kind"]
         for entity in gold.manifest.get("reference_entities", ())
     }
-    universities = [
-        e for e in service.naming(persona.university, names) if kinds[e] == "university"
-    ]
-    majors = [e for e in service.naming(persona.major, names) if kinds[e] == "major"]
+    universities = [e for e in service.naming(university, names) if kinds[e] == "university"]
+    majors = [e for e in service.naming(major, names) if kinds[e] == "major"]
     return StudentContext(
         university_id=universities[0] if len(universities) == 1 else None,
         major_id=majors[0] if len(majors) == 1 else None,
@@ -615,7 +622,9 @@ class Report:
 
     `cells` is keyed `mode/size/language` over the monolingual queries; `crosslingual` is the
     reported slice, which gates nothing; `comparison` is the share of cases naming a stored
-    fact whose fact the judge would be shown, keyed `size/language`.
+    fact whose fact the judge would be shown, keyed `size/language`; `retirement` is D11's
+    write-path check, `(cases, held)` for stale facts set aside by a move and past-tense
+    facts kept through one — both must hold for every case.
     """
 
     version: str
@@ -624,6 +633,7 @@ class Report:
     cells: dict[str, Scores]
     crosslingual: dict[str, Scores]
     comparison: dict[str, tuple[int, float]]
+    retirement: dict[str, tuple[int, int]]
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -637,6 +647,10 @@ class Report:
             "comparison": {
                 key: {"cases": cases, "recall": round(share, 4)}
                 for key, (cases, share) in sorted(self.comparison.items())
+            },
+            "retirement": {
+                key: {"cases": cases, "held": held}
+                for key, (cases, held) in sorted(self.retirement.items())
             },
         }
 
@@ -662,6 +676,10 @@ class Report:
                 breaches.append(f"memory comparison {key} has no configured floor")
             elif share < floor:
                 breaches.append(f"memory comparison {key} {share:.4f} < {floor:.4f}")
+        for key in RETIREMENT_CHECKS:
+            cases, held = self.retirement.get(key, (0, 0))
+            if not cases or held != cases:
+                breaches.append(f"memory retirement {key} held for {held} of {cases} cases")
         return tuple(breaches)
 
 
@@ -671,6 +689,82 @@ def _floor(thresholds: Mapping[str, Any], metric: str, mode: str | None, size: s
         block = block.get(mode) if isinstance(block, Mapping) else None
     value = block.get(size) if isinstance(block, Mapping) else None
     return float(value) if isinstance(value, int | float) else None
+
+
+RETIREMENT_CHECKS: Final[tuple[str, ...]] = ("set_aside", "kept")
+"""D11's two write-path properties: a stale fact is set aside by the move, a past fact kept."""
+
+
+async def _seed_reference(database: Database, gold: MemoryGold) -> None:
+    """The set's reference entities in the deployment's own tables, under the ids the set uses,
+    so the product reads them through `service.reference_names` as it would in production."""
+    async with database.session() as session:
+        for entity in gold.manifest.get("reference_entities", ()):
+            table = University if entity["kind"] == "university" else Major
+            identity = uuid.uuid5(_REFERENCE_NAMESPACE, str(entity["id"]))
+            if await session.get(table, identity) is None:
+                session.add(
+                    table(
+                        id=identity,
+                        match_key=f"memory-eval-{entity['id']}",
+                        canonical_name_en=str(entity["en"]),
+                        canonical_name_ar=str(entity["ar"]),
+                    )
+                )
+
+
+async def retirement(
+    database: Database, gold: MemoryGold, *, lexing: service.Lexing, k: int = MEMORY_TOP_K
+) -> dict[str, tuple[int, int]]:
+    """D11's write-path check: how stale facts retire, measured through the product.
+
+    Each `stale_profile` case's fact is written as a student's own entry with no stated
+    dependency, while their profile holds the university and major it names — `service.binding`
+    decides what it is tied to, as for any write. The student then moves to the profile the set
+    gives them, and the fact must not reach `service.retrieve` even for a query that is the
+    fact itself. Each `historical_context` control is written the same way under the profile the
+    student holds, and must still reach it. Deterministic: nothing here asks a model.
+    """
+    await _seed_reference(database, gold)
+    outcomes: dict[str, list[bool]] = {key: [] for key in RETIREMENT_CHECKS}
+    for case in gold.cases:
+        if case.kind not in ("stale_profile", "historical_context"):
+            continue
+        (fact,) = case.extra_facts
+        present = held_context(gold, case.persona)
+        stale = case.kind == "stale_profile"
+        then = written_context(gold, fact.content) if stale else present
+        async with database.session() as session:
+            student = User(
+                email=f"{case.id}-retirement@memory-eval.invalid",
+                university_id=then.university_id,
+                major_id=then.major_id,
+            )
+            session.add(student)
+            await session.flush()
+            memory = await service.add(
+                session,
+                student.id,
+                content=fact.content,
+                category=fact.category,
+                source_turn_id=None,
+                anchored_to=await service.binding(
+                    session, StudentContext(university_id=None, major_id=None), fact.content, then
+                ),
+            )
+            student.university_id, student.major_id = present.university_id, present.major_id
+            await session.flush()
+            selected = await service.retrieve(
+                session,
+                student.id,
+                query=fact.content,
+                top_k=k,
+                lexing=lexing,
+                now=REFERENCE_INSTANT,
+            )
+        reached = memory.id in {entry.id for entry in selected}
+        outcomes["set_aside" if stale else "kept"].append(reached is not stale)
+    return {key: (len(values), sum(values)) for key, values in outcomes.items()}
 
 
 async def _seed_store(
@@ -818,6 +912,7 @@ async def score(
         cells={key: summarise(rows) for key, rows in per_cell.items()},
         crosslingual={key: summarise(rows) for key, rows in per_cross.items()},
         comparison=comparison,
+        retirement=await retirement(database, gold, lexing=lexing, k=k),
     )
 
 
@@ -832,6 +927,7 @@ __all__ = [
     "MODES",
     "NO_VECTOR",
     "REFERENCE_INSTANT",
+    "RETIREMENT_CHECKS",
     "SEED",
     "STANDING_GRADE",
     "STORE_SIZES",
@@ -859,6 +955,7 @@ __all__ = [
     "ndcg",
     "recall",
     "reference_names",
+    "retirement",
     "score",
     "split_of",
     "standing_ids",
@@ -868,4 +965,5 @@ __all__ = [
     "validate",
     "vector_file",
     "write_vectors",
+    "written_context",
 ]

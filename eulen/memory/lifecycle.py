@@ -351,7 +351,9 @@ async def apply(
     fact from another context is not a row the judge can name. `context` is the student's
     present university and major: a fact the judge says depends on either is tied to the
     student's id for it (`service.tie`), and a fact it says depends on nothing — or on
-    something the profile does not name — is tied to nothing (§11.7).
+    something the profile does not name — is tied to nothing (§11.7). Whatever the judge
+    said, a fact whose words name the student's present university or major is tied to it
+    too (`service.bound`), which is what retires it when they move.
     """
     by_id = {memory.id: memory for memory in existing}
 
@@ -369,7 +371,12 @@ async def apply(
                 content=judgement.content,
                 category=judgement.category or MemoryCategory.PROFILE_FACT,
                 source_turn_id=source_turn_id,
-                anchored_to=service.tie(judgement.anchor or MemoryAnchor.GENERAL, context),
+                anchored_to=await service.binding(
+                    session,
+                    service.tie(judgement.anchor or MemoryAnchor.GENERAL, context),
+                    judgement.content,
+                    context,
+                ),
                 standing=bool(judgement.applies_to_every_answer),
             )
         except service.MemoryFullError as full:
@@ -385,17 +392,21 @@ async def apply(
         if target is None:
             logger.info("Memory update named no existing fact; treated as a no-op")
             return Outcome(action=MemoryAction.NOOP)
+        # Absent, the fact keeps what it depended on; a judge that says otherwise is
+        # re-filing it under the context the student is in now. Either way the new words
+        # may name where they study, and then the fact is tied to it.
+        start = (
+            service.tie(judgement.anchor, context)
+            if judgement.anchor is not None
+            else StudentContext(university_id=target.university_id, major_id=target.major_id)
+        )
         return Outcome(
             action=MemoryAction.UPDATE,
             memory=await service.edit(
                 session,
                 target,
                 content=judgement.content,
-                # Absent, the fact keeps what it depended on; a judge that says otherwise
-                # is re-filing it under the context the student is in now.
-                anchored_to=(
-                    service.tie(judgement.anchor, context) if judgement.anchor is not None else None
-                ),
+                anchored_to=await service.binding(session, start, judgement.content, context),
                 standing=judgement.applies_to_every_answer,
                 actor=service.ACTOR_SYSTEM,
             ),

@@ -289,3 +289,41 @@ def test_the_revision_is_measured_in_the_message_production_sends() -> None:
         memories, university=persona.university, major=persona.major
     )
     assert memory_eval.instruction_body(memory_eval.REVISION, memories, persona) == produced
+
+
+def test_p1e_is_p1c_without_the_retirement_sentence() -> None:
+    """D11 changes one thing in the instruction, and the schema not at all."""
+    assert memory_eval.AMENDED_INSTRUCTION.count(memory_eval.RETIREMENT) == 1
+    assert memory_eval.RETIREMENT not in memory_eval.UNRETIRING_INSTRUCTION
+    assert "Never remember either as a fact." in memory_eval.UNRETIRING_INSTRUCTION
+    assert len(memory_eval.UNRETIRING_INSTRUCTION) == len(memory_eval.AMENDED_INSTRUCTION) - len(
+        memory_eval.RETIREMENT
+    )
+    assert memory_eval.SCHEMAS["P1e"] is memory_eval.SCHEMAS["P1c"]
+
+
+def test_the_ranked_comparison_set_is_the_similar_one_without_named_facts() -> None:
+    """D11's ordering is D8's minus the facts it added for the judge to retire."""
+    gold = gold_set.load(gold_set.default_directory(REPOSITORY_ROOT))
+    case = next(case for case in gold.cases if case.kind == "stale_profile")
+    facts = gold.case_store(case)
+    ranking = memory_eval.production_ranking()
+    lexemes = memory_eval._read_lexemes()
+    args = (5, None, lexemes, ranking)
+
+    similar = memory_eval.shown_facts(gold, case, facts, "similar", *args)
+    ranked = memory_eval.shown_facts(gold, case, facts, "ranked", *args)
+
+    assert ranked == similar[:5]
+    assert case.extra_facts[0].id in similar
+    assert len(ranked) == 5
+
+
+def test_the_command_line_takes_several_splits_and_refuses_an_unknown_one(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    refused = memory_eval.main(
+        ["measure", "--run", "r", "--extraction", "tune,nowhere", "--arms", "P1e-ranked"]
+    )
+    assert refused == memory_eval.EXIT_UNRUNNABLE
+    assert "nowhere" in capsys.readouterr().out

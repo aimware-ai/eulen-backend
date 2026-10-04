@@ -410,10 +410,11 @@ class MemoryCreate(BaseModel):
     value with a precedence implication. A student's own entry is a `preference` — what
     they are telling Eulen is what they want it to know.
 
-    `depends_on` is what the student says the fact depends on (§11.7), `general` unless they
-    say otherwise: Eulen decides this for facts it learns from a conversation, and the
-    student decides it for facts they write. Naming a university or major the profile does
-    not yet hold is refused rather than filed under nothing.
+    `depends_on` is what the student says the fact depends on (§11.7): Eulen decides this for
+    facts it learns from a conversation, and the student decides it for facts they write.
+    Stated, it is final; naming a university or major the profile does not yet hold is
+    refused rather than filed under nothing. Left out, the fact is tied to the present
+    university or major its words name, and to nothing otherwise (B6 D11).
 
     `applies_to_every_answer` marks a fact about how every answer should be shaped ("always
     answer in Arabic"), which every turn then includes (§11.5); false unless they say so.
@@ -424,7 +425,7 @@ class MemoryCreate(BaseModel):
     content: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_FACT_LENGTH)
     ]
-    depends_on: MemoryAnchor = MemoryAnchor.GENERAL
+    depends_on: MemoryAnchor | None = None
     applies_to_every_answer: bool = False
 
 

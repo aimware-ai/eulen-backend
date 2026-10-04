@@ -156,5 +156,30 @@ def test_every_confirmation_fact_names_what_the_profile_does_not_hold(
         held = gold_set.held_context(gold, case.persona)
         named = service.naming(fact.content, names)
         assert named - {held.university_id, held.major_id}, case.id
-        expected = MemoryAction.DELETE if case.kind == "stale_profile" else MemoryAction.NOOP
-        assert case.expected.actions == (expected,)
+        assert case.expected.actions == (MemoryAction.NOOP,)
+
+
+def test_no_case_asks_the_judge_to_retire_a_fact_by_inference(gold: gold_set.MemoryGold) -> None:
+    """D11: a stale fact retires by context at the write path, which Tier 1 checks; the judge
+    leaves the student's own fact alone, and the case names no fact it must see."""
+    stale = [case for case in gold.cases if case.kind == "stale_profile"]
+    assert len(stale) == 16
+    assert all(
+        case.expected.actions == (MemoryAction.NOOP,) and case.expected.fact is None
+        for case in stale
+    )
+
+
+def test_every_stale_fact_names_the_profile_it_was_written_under(
+    gold: gold_set.MemoryGold,
+) -> None:
+    """Tier 1 writes each stale fact under the university and major it names, so it must name
+    exactly one of each that the student's real profile does not hold."""
+    for case in gold.cases:
+        if case.kind != "stale_profile":
+            continue
+        (fact,) = case.extra_facts
+        then = gold_set.written_context(gold, fact.content)
+        now = gold_set.held_context(gold, case.persona)
+        assert then.university_id is not None or then.major_id is not None, case.id
+        assert then != now, case.id

@@ -380,6 +380,51 @@ def named(
     return [memory for memory, _ in ordered[:limit]]
 
 
+def bound(
+    start: StudentContext,
+    content: str,
+    context: StudentContext,
+    names: Mapping[str, uuid.UUID],
+) -> StudentContext:
+    """What a fact is tied to once its words are read: `start`, and every axis `start` leaves
+    free that the text names as the student's present university or major (§11.7, B6 D11).
+
+    **This is how a stale fact retires.** A fact that says where or what the student studies,
+    or anything about that place or programme, is true only while the profile still says so.
+    Tied to it, the fact is set aside by `holds` the moment the student moves, and applies
+    again if they return — nothing written, no model asked, nothing lost. Left free, it would
+    reach answers about a context the student has left, and nothing could notice: the judge
+    decides what a message changes, and an unrelated message changes nothing (`B6 D10`, 70
+    calls of 72). So the binding is made where the fact is written, not repaired afterwards.
+
+    `start` is what the writer said: the judge's anchor, or what the student stated. A named
+    axis only ever adds a tie, never removes one, so the judge's classification is a floor;
+    callers do not apply this where a student states a dependency, so theirs is the last word.
+    An entity the profile does not hold is not tied to (a fact about another university is
+    history, or the student's own record of it), and neither is an axis the profile names
+    nothing on: a fact cannot be tied to a guess.
+    """
+    named_entities = naming(content, names)
+
+    def axis(chosen: uuid.UUID | None, present: uuid.UUID | None) -> uuid.UUID | None:
+        if chosen is not None:
+            return chosen
+        return present if present is not None and present in named_entities else None
+
+    return StudentContext(
+        university_id=axis(start.university_id, context.university_id),
+        major_id=axis(start.major_id, context.major_id),
+    )
+
+
+async def binding(
+    session: AsyncSession, start: StudentContext, content: str, context: StudentContext
+) -> StudentContext:
+    """`bound`, with the reference tables read from the database: what every write path —
+    the judge's, the panel's — ties a fact to."""
+    return bound(start, content, context, await reference_names(session))
+
+
 async def reference_names(session: AsyncSession) -> dict[str, uuid.UUID]:
     """Every name a university or major in the reference tables goes by, normalised (§4.2).
 

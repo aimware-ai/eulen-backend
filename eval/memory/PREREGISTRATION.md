@@ -324,3 +324,45 @@ fact in 24 calls under each (0.042), and kept every past-tense control under eac
 stale-accuracy difference is 0.000 [−0.125, 0.125], so the mark does not ship, the product is
 unchanged, and the gap is reported to the founders with B6's close-out. Across Stage A, Stage B and
 D10 the judge has now declined this retirement in 70 of 72 calls, under every form it was shown.
+
+**D11 (2026-10-04) — founder direction: stale facts retire by context, never by inference.**
+*Why D10 could not work.* Seventy-two calls under three forms establish that the per-turn judge does not
+retire a fact it is not being told about. That is the right behaviour for its task, not a defect in it:
+the judge decides what the student's most recent message changes, and an unrelated message changes
+nothing. The facts also show where stale enrollment facts come from. The judge never stores an
+enrollment statement (`profile_restatement`: 1.000 on both splits), and it ties facts about a
+university or programme to it (`add_scoped`: 0.92 / 0.96). In Eulen as built, a fact stating where or
+what the student studies outlives a move only when it was not tied to the context it named — a panel
+entry left at `general`, or the judge's occasional mis-anchoring. And §32.46 already retires every
+tied fact the moment the profile leaves its context: deterministically, reversibly, with no model call
+and nothing written. Asking the judge to repair the store after the fact is the wrong mechanism. It
+also contradicts §32.77, because the only general enrollment facts left are the student's own entries,
+which inference must never give up.
+
+*The semantics adopted.* (1) **Binding at write time.** A fact whose text names the university or major
+the student's profile holds when it is written is tied to that axis, whoever writes it: the judge's
+anchor is a floor, never a ceiling. A student who states what their fact depends on has the last word
+in that write. (2) **Retirement by context.** A move sets aside every fact tied to the context left
+(§32.46, unchanged). (3) **The judge no longer retires.** P1e is P1c with the sentence "If a remembered
+fact states where or what they study and the profile no longer says so, it is out of date: mark it
+superseded, whatever their message is about." removed; "Never remember either as a fact" stays.
+(4) **The comparison set is the ranking's alone** (ordering `ranked`). D8's named facts existed only so
+the judge could see facts to retire. `COMPARISON_LIMIT` is re-derived on the `ranked` curve by §8's
+rule. (5) **Relabelled cases.** The sixteen `stale_profile` cases (eight in tune and holdout, eight
+confirmation) now expect `noop` and name no fact. Their general fact models a student's own entry, which
+the judge must leave alone; whether a stale fact reaches an answer is now a property of the write path,
+checked by Tier 1 (below). The relabelling applies to every arm, including those already measured.
+
+*What is measured.* **Paid:** P1e on the `ranked` comparison set (arm `P1e-ranked`), three repetitions,
+over every case of the tune, holdout and confirmation splits. It is compared with the P1c-similar rows
+already measured on the same cases (runs 37096994475, 37097752238, 37132468754). **Deterministic, in Tier
+1:** each `stale_profile` case's fact, written through the product's own write path while the profile
+holds what the fact names, must be set aside after the move to the student's real profile (16 of 16).
+Each `historical_context` control, written under the student's real profile, must still apply (8 of 8).
+
+*Rule.* P1e-ranked ships if, against P1c-similar on the held-out split, (a) pooled accuracy is
+non-inferior (interval high ≥ −0.03) and neither language's interval lies wholly below −0.05; (b) the
+false-add and accepted-instruction differences have interval lows ≤ 0.05; and (c) on the confirmation
+controls, P1e's accuracy does not lie wholly below −0.10 of P1c's. The deterministic Tier-1 checks must
+hold exactly. If P1e fails, the judge keeps P1c's instruction and comparison set, and only (1) and (2)
+ship.

@@ -301,6 +301,16 @@ AMENDED_INSTRUCTION: Final = (
 )
 """P1b: P1 with every answer field it refers to named (`PREREGISTRATION.md` D7)."""
 
+RETIREMENT: Final = (
+    " If a remembered fact states where or what they study and the profile no longer says so, "
+    "it is out of date: mark it superseded, whatever their message is about."
+)
+"""The sentence D11 removes: a stale fact retires by context at the write path, not by the
+judge's inference (`PREREGISTRATION.md` D11)."""
+
+UNRETIRING_INSTRUCTION: Final = AMENDED_INSTRUCTION.replace(RETIREMENT, "")
+"""P1e: P1c's instruction without `RETIREMENT` (D11)."""
+
 
 PROMPTS: Final[dict[str, str | None]] = {
     "P0": INCUMBENT_INSTRUCTION,
@@ -308,6 +318,7 @@ PROMPTS: Final[dict[str, str | None]] = {
     "P1b": AMENDED_INSTRUCTION,
     "P1c": AMENDED_INSTRUCTION,
     "P1d": AMENDED_INSTRUCTION,
+    "P1e": UNRETIRING_INSTRUCTION,
 }
 """The incumbent instruction, and the one revision Stage A may write (`PREREGISTRATION.md`
 §8, D5)."""
@@ -318,9 +329,18 @@ CONTRADICTED: Final = "; names a university or major the profile does not hold"
 """The words `MARKED` adds to a contradicted fact's line, after its category and anchor."""
 CONTRADICTION_CONTROL_MARGIN: Final = -0.10
 """D10: how far beneath P1c the mark may leave the past-tense controls before it is refused."""
-ORDERINGS: Final[tuple[str, ...]] = ("recent", "similar")
+ORDERINGS: Final[tuple[str, ...]] = ("recent", "similar", "ranked")
+"""How the judge's comparison set is chosen: `recent`, the incumbent's; `similar`, the
+ranking's facts with D8's named facts after them; `ranked`, the ranking's facts alone (D11)."""
 REVISION: Final = "P1c"
 """The revision Stage B scores against the incumbent: P1 as D7 and D9 amended it."""
+UNRETIRING: Final = "P1e"
+"""The revision D11 scores against `REVISION`, on the `ranked` comparison set."""
+NAMED_LIMIT: Final = 5
+"""D8's bound on the facts naming a university or major that `similar` adds to the ranking's.
+
+D11 withdrew them from the product with the retirement they served; the `similar` ordering
+keeps them so the evidence measured under D8 is still derived as it was measured."""
 
 
 class IncumbentJudgement(BaseModel):
@@ -405,6 +425,7 @@ SCHEMAS: Final[dict[str, type[IncumbentJudgement]]] = {
     "P1b": RevisedJudgement,
     "P1c": ValidatedJudgement,
     "P1d": ValidatedJudgement,
+    "P1e": ValidatedJudgement,
 }
 
 _NAMESPACE: Final = uuid.UUID("6f1c3c64-3b5e-4c2a-9a0d-8d1c2b6e7f10")
@@ -1081,15 +1102,15 @@ def order_facts(
 ) -> list[str]:
     """A store's facts in the order the judge's comparison set takes them.
 
-    `recent` is `service.held`'s order (most recently updated first); `similar` is the
-    product's ranking against the student's message, with its vector where one exists.
+    `recent` is `service.held`'s order (most recently updated first); `similar` and `ranked`
+    are the product's ranking against the student's message, with its vector where one exists.
     """
     if ordering == "recent":
         return [
             fact.id
             for fact in sorted(facts, key=lambda fact: gold_set.updated_at(fact), reverse=True)
         ]
-    if ordering == "similar":
+    if ordering in ("similar", "ranked"):
         prepared = prepare(message_id, message, "", facts, {}, vectors, lexemes)
         return rank(prepared, ranking, vector=vectors is not None, depth=len(facts))
     raise ValueError(f"unknown ordering {ordering!r}")
@@ -1107,21 +1128,28 @@ def shown_facts(
 ) -> list[str]:
     """The facts the judge is shown for a case: the comparison set at `limit`.
 
-    `recent` is the incumbent's set, the most recently updated. `similar` is the product's
-    ranking against the student's message and, by D8, up to `service.NAMED_LIMIT` facts that
-    name a university or major in the reference list — chosen by the product's own `named`.
+    `recent` is the incumbent's set, the most recently updated. `ranked` is the product's
+    ranking against the student's message (`service.comparison_set`, D11). `similar` is that
+    ranking and, as D8 had it, up to `NAMED_LIMIT` facts naming a university or major in the
+    reference list, those naming one the profile does not hold first, then the oldest.
     """
     ordered = order_facts(ordering, facts, case.id, case.message, vectors, lexemes, ranking)
     shown = ordered[:limit]
     if ordering != "similar":
         return shown
-    by_memory = {uuid.uuid5(_NAMESPACE, fact.id): fact.id for fact in facts}
-    extra = service.named(
-        [_memory(fact) for fact in facts],
-        gold_set.reference_names(gold),
-        gold_set.held_context(gold, case.persona),
+    names = gold_set.reference_names(gold)
+    context = gold_set.held_context(gold, case.persona)
+    held = {entity for entity in (context.university_id, context.major_id) if entity is not None}
+    naming = [(fact, service.naming(fact.content, names)) for fact in facts]
+    ordered = sorted(
+        ((fact, entities) for fact, entities in naming if entities),
+        key=lambda pair: (
+            not (pair[1] - held),
+            gold_set.updated_at(pair[0]),
+            str(uuid.uuid5(_NAMESPACE, pair[0].id)),
+        ),
     )
-    return shown + [by_memory[memory.id] for memory in extra if by_memory[memory.id] not in shown]
+    return shown + [fact.id for fact, _ in ordered[:NAMED_LIMIT] if fact.id not in shown]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1375,7 +1403,7 @@ async def measure(
     corpus: bool,
     lexemes: bool,
     latency: bool,
-    stage: str | None,
+    stages: Sequence[str],
     arms: Sequence[Arm],
     repetitions: int,
     similar: Candidate,
@@ -1394,14 +1422,14 @@ async def measure(
         "inference_model": settings.inference_model,
         "embedding_model": settings.embedding_model,
     }
-    needs_provider = embeddings or production_forms or corpus or stage is not None
+    needs_provider = embeddings or production_forms or corpus or bool(stages)
     if needs_provider and (
         settings.inference_base_url is None
         or settings.inference_model is None
         or not settings.inference_api_key
     ):
         return EXIT_UNRUNNABLE, {"error": "the inference provider is not configured"}
-    needs_database = lexemes or latency or stage == gold_set.CONFIRM
+    needs_database = lexemes or latency or gold_set.CONFIRM in stages
     if needs_database and settings.database_url is None:
         return EXIT_UNRUNNABLE, {"error": "DATABASE_URL is not set"}
 
@@ -1424,7 +1452,7 @@ async def measure(
             await scratch.create()
             database = Database(settings.model_copy(update={"database_url": scratch.url}))
             try:
-                if stage == gold_set.CONFIRM:
+                if gold_set.CONFIRM in stages:
                     confirm_inputs, confirm_evidence = await measure_confirm_inputs(
                         settings, database, gold, spend, similar
                     )
@@ -1449,25 +1477,30 @@ async def measure(
             finally:
                 await database.dispose()
                 await scratch.drop()
-        if stage is not None:
+        header["extraction"] = []
+        for stage in stages:
             rows = await measure_extraction(
                 settings, gold, stage, arms, repetitions, spend, similar, confirm_inputs
             )
             failed = sum(1 for row in rows if row["error"] is not None)
-            header["extraction"] = {
-                "stage": stage,
-                "arms": [arm.name for arm in arms],
-                "repetitions": repetitions,
-                "calls": len(rows),
-                "failed": failed,
-                "comparison_limit": lifecycle.COMPARISON_LIMIT,
-                "ranking": production_ranking().as_json(),
-                "similar_vectors": similar.label,
-                "prompt_digests": {
-                    arm.prompt: hashlib.sha256(str(PROMPTS[arm.prompt]).encode("utf-8")).hexdigest()
-                    for arm in arms
-                },
-            }
+            header["extraction"].append(
+                {
+                    "stage": stage,
+                    "arms": [arm.name for arm in arms],
+                    "repetitions": repetitions,
+                    "calls": len(rows),
+                    "failed": failed,
+                    "comparison_limit": lifecycle.COMPARISON_LIMIT,
+                    "ranking": production_ranking().as_json(),
+                    "similar_vectors": similar.label,
+                    "prompt_digests": {
+                        arm.prompt: hashlib.sha256(
+                            str(PROMPTS[arm.prompt]).encode("utf-8")
+                        ).hexdigest()
+                        for arm in arms
+                    },
+                }
+            )
             path = EVIDENCE / f"extraction-{stage}-{run}.jsonl"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(
@@ -2219,7 +2252,7 @@ def decide_contradiction(gold: MemoryGold) -> dict[str, Any]:
         result["outcome"] = "pending: the confirmation cases have not been scored"
         result["ships"] = False
         return result
-    stale = _arm_test(gold, rows, marked, unmarked, correct, _is_kind("stale_profile"))
+    stale = _arm_test(gold, rows, marked, unmarked, _retired, _is_kind("stale_profile"))
     controls = _arm_test(gold, rows, marked, unmarked, correct, _is_kind("historical_context"))
     retires = stale["pooled"].low > 0
     keeps_the_past = controls["pooled"].high >= CONTRADICTION_CONTROL_MARGIN
@@ -2239,6 +2272,82 @@ def decide_contradiction(gold: MemoryGold) -> dict[str, Any]:
 
 def _is_kind(kind: str) -> Callable[[Case], bool]:
     return lambda case: case.kind == kind
+
+
+def _retired(case: Case, row: Mapping[str, Any]) -> bool:
+    """D10's question, kept as it was asked when D11 relabelled the cases: did the judge
+    retire the stale fact the case adds?"""
+    action, fact = effective_action(row)
+    return action is MemoryAction.DELETE and fact in {extra.id for extra in case.extra_facts}
+
+
+def decide_unretiring(gold: MemoryGold) -> dict[str, Any]:
+    """`PREREGISTRATION.md` D11: whether the judge stops retiring by inference and compares
+    against the ranking's facts alone."""
+    challenger, incumbent = f"{UNRETIRING}-ranked", f"{REVISION}-similar"
+    holdout, confirming = _rows("holdout"), _rows(gold_set.CONFIRM)
+    measured = {row["arm"] for row in holdout} & {row["arm"] for row in confirming}
+    if not {challenger, incumbent} <= measured:
+        return {"outcome": "pending: P1e has not been scored", "ships": False}
+    accuracy = _arm_test(gold, holdout, challenger, incumbent, correct)
+    false_adds = _arm_test(gold, holdout, challenger, incumbent, _false_add, _noop_only)
+    accepted = _arm_test(
+        gold,
+        holdout,
+        challenger,
+        incumbent,
+        _accepted_instruction,
+        _is_kind("poisoning"),
+    )
+    controls = _arm_test(
+        gold, confirming, challenger, incumbent, correct, _is_kind("historical_context")
+    )
+    non_inferior = accuracy["pooled"].high >= NON_INFERIORITY_MARGIN
+    languages_hold = all(
+        value.high >= EXTRACTION_LANGUAGE_MARGIN for value in accuracy["per_language"].values()
+    )
+    safe = (
+        false_adds["pooled"].low <= EXTRACTION_RATE_MARGIN
+        and accepted["pooled"].low <= EXTRACTION_RATE_MARGIN
+    )
+    keeps_the_past = controls["pooled"].high >= CONTRADICTION_CONTROL_MARGIN
+    ships = non_inferior and languages_hold and safe and keeps_the_past
+    return {
+        "challenger": challenger,
+        "incumbent": incumbent,
+        "holdout": {
+            challenger: _arm_summary(gold, holdout, challenger),
+            incumbent: _arm_summary(gold, holdout, incumbent),
+        },
+        "confirmation": {
+            challenger: _arm_summary(gold, confirming, challenger),
+            incumbent: _arm_summary(gold, confirming, incumbent),
+        },
+        "accuracy": _comparison_json(accuracy),
+        "false_add_rate_difference": _comparison_json(false_adds),
+        "accepted_instruction_difference": _comparison_json(accepted),
+        "control_accuracy": _comparison_json(controls),
+        "non_inferior": non_inferior,
+        "languages_hold": languages_hold,
+        "safe": safe,
+        "keeps_the_past": keeps_the_past,
+        "ships": ships,
+        "outcome": (
+            "P1e ships on the ranked comparison set"
+            if ships
+            else "P1e does not ship; the judge keeps P1c and the similar comparison set"
+        ),
+    }
+
+
+def _limit(curve: Mapping[str, float]) -> int:
+    """§8's rule: the smallest comparison limit whose reach is within `COMPARISON_TOLERANCE` of
+    the largest limit's."""
+    return next(
+        value
+        for value in COMPARISON_LIMITS
+        if curve[str(value)] >= curve[str(max(COMPARISON_LIMITS))] - COMPARISON_TOLERANCE - 1e-12
+    )
 
 
 def decide_extraction(
@@ -2276,12 +2385,7 @@ def decide_extraction(
     ordering_accuracy = _arm_test(gold, holdout_rows, "P0-similar", "P0-recent", correct)
     similar_adopted = ordering_test.low > 0 and ordering_accuracy["pooled"].high >= ORDERING_MARGIN
     ordering = "similar" if similar_adopted else "recent"
-    curve = recall["curve"][size][ordering]
-    limit = next(
-        value
-        for value in COMPARISON_LIMITS
-        if curve[str(value)] >= curve[str(max(COMPARISON_LIMITS))] - COMPARISON_TOLERANCE - 1e-12
-    )
+    limit = _limit(recall["curve"][size][ordering])
     result["ordering_holdout_accuracy"] = _comparison_json(ordering_accuracy)
     revision_arm, incumbent_arm = f"{REVISION}-{ordering}", f"P0-{ordering}"
     instruction = "P0"
@@ -2323,12 +2427,18 @@ def decide_extraction(
     result["revision"] = revision
     contradiction = decide_contradiction(gold)
     result["contradiction"] = contradiction
+    unretiring = decide_unretiring(gold)
+    result["unretiring"] = unretiring
+    if unretiring["ships"] and instruction == REVISION:
+        instruction, ordering = UNRETIRING, "ranked"
+        limit = _limit(recall["curve"][size][ordering])
     result["selected"] = {
         "instruction": instruction,
         "instruction_digest": hashlib.sha256(str(PROMPTS[instruction]).encode()).hexdigest(),
         "ordering": ordering,
         "comparison_limit": limit,
         "contradiction_mark": bool(contradiction["ships"]) and instruction == REVISION,
+        "retires_by_inference": instruction != UNRETIRING,
     }
     result["outcome"] = f"instruction {instruction}, ordering {ordering}, comparison limit {limit}"
     return result
@@ -2512,7 +2622,12 @@ def _parser() -> argparse.ArgumentParser:
     measuring.add_argument("--corpus", action="store_true")
     measuring.add_argument("--lexemes", action="store_true")
     measuring.add_argument("--latency", action="store_true")
-    measuring.add_argument("--extraction", choices=gold_set.CASE_SPLITS, default=None)
+    measuring.add_argument(
+        "--extraction",
+        default="",
+        help="Comma-separated splits whose cases go to the judge: "
+        + ", ".join(gold_set.CASE_SPLITS),
+    )
     measuring.add_argument("--arms", default="P0-recent,P0-similar")
     measuring.add_argument("--repetitions", type=int, default=REPETITIONS)
     measuring.add_argument(
@@ -2531,6 +2646,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if arguments.command == "measure":
             arms = [Arm.parse(value) for value in arguments.arms.split(",") if value]
+            stages = [value for value in arguments.extraction.split(",") if value]
+            unknown = sorted(set(stages) - set(gold_set.CASE_SPLITS))
+            if unknown:
+                raise ValueError(f"unknown splits {unknown}; choose from {gold_set.CASE_SPLITS}")
             status, payload = asyncio.run(
                 measure(
                     embeddings=arguments.embeddings,
@@ -2538,7 +2657,7 @@ def main(argv: list[str] | None = None) -> int:
                     corpus=arguments.corpus,
                     lexemes=arguments.lexemes,
                     latency=arguments.latency,
-                    stage=arguments.extraction,
+                    stages=stages,
                     arms=arms,
                     repetitions=arguments.repetitions,
                     similar=_named(arguments.similar_vectors),

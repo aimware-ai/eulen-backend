@@ -1120,3 +1120,93 @@ def test_named_facts_put_a_context_the_profile_left_first_then_the_oldest() -> N
     )
 
     assert chosen == [stale_old, stale_new]
+
+
+# ------------------------------- how a stale fact retires: binding at write (B6 D11) ---
+
+
+def test_a_fact_is_bound_to_the_present_university_or_major_its_words_name() -> None:
+    yarmouk, law, hashemite = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    names = {"yarmouk university": yarmouk, "law": law, "hashemite university": hashemite}
+    present = StudentContext(university_id=yarmouk, major_id=law)
+    free = StudentContext()
+
+    def bound(text: str, start: StudentContext = free, at: StudentContext = present) -> object:
+        return service.bound(start, text, at, names)
+
+    assert bound("Is in the debate club at Yarmouk University") == StudentContext(yarmouk)
+    assert bound("Has a law exam on Sunday") == StudentContext(major_id=law)
+    assert bound("Studies law at Yarmouk University") == StudentContext(yarmouk, law)
+    assert bound("Studied at Hashemite University before transferring") == free, "history"
+    assert bound("Prefers short answers") == free
+    assert bound("Prefers short answers", StudentContext(yarmouk)) == StudentContext(yarmouk)
+    assert bound("The library at Yarmouk University closes at ten", at=free) == free, "no guess"
+
+
+async def test_a_fact_naming_where_they_study_retires_when_they_move_and_returns_with_them(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The stale-profile fact, retired by context rather than by inference: the judge filed it
+    as general, its words name the university the student is at, so it is tied there — and a
+    move sets it aside without a model call or a write, while a fact about another university
+    the student once attended stays with them."""
+    yarmouk = await _university(database, "Yarmouk University")
+    hashemite = await _university(database, "Hashemite University")
+    await _studies(database, student, university=yarmouk)
+
+    async def learn(content: str) -> UserMemory:
+        async with database.session() as session:
+            outcome = await lifecycle.apply(
+                session,
+                student,
+                lifecycle.MemoryJudgement(
+                    action=lifecycle.MemoryAction.ADD,
+                    content=content,
+                    category=MemoryCategory.PROFILE_FACT,
+                    anchor=MemoryAnchor.GENERAL,
+                ),
+                source_turn_id=uuid.uuid4(),
+                existing=(),
+                context=StudentContext(university_id=yarmouk),
+            )
+            assert outcome.memory is not None
+            session.expunge(outcome.memory)
+            return outcome.memory
+
+    club = await learn("Is in the robotics club at Yarmouk University")
+    history = await learn("Studied at Hashemite University before transferring")
+    assert _ids(club) == (yarmouk, None)
+    assert _ids(history) == (None, None)
+
+    await _studies(database, student, university=hashemite)
+    assert await _contents(database, student) == [history.content]
+
+    await _studies(database, student, university=yarmouk)
+    assert await _contents(database, student) == sorted([club.content, history.content])
+
+
+async def test_a_judges_revision_naming_where_they_study_is_tied_there(
+    database: Database, student: uuid.UUID
+) -> None:
+    yarmouk = await _university(database, "Yarmouk University")
+    await _studies(database, student, university=yarmouk)
+    original = await _add(database, student, "Is in a robotics club")
+
+    async with database.session() as session:
+        stored = await session.get(UserMemory, original.id)
+        assert stored is not None
+        outcome = await lifecycle.apply(
+            session,
+            student,
+            lifecycle.MemoryJudgement(
+                action=lifecycle.MemoryAction.UPDATE,
+                content="Leads the robotics club at Yarmouk University",
+                target_id=original.id,
+            ),
+            source_turn_id=uuid.uuid4(),
+            existing=(stored,),
+            context=StudentContext(university_id=yarmouk),
+        )
+
+    assert outcome.memory is not None
+    assert _ids(outcome.memory) == (yarmouk, None)

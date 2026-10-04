@@ -80,12 +80,12 @@ on:
           Measure §10.13's memory arm against the live provider (B6, eval/memory/). `tune`
           embeds the memory gold set with every candidate model, lexes it, times the memory
           functions and puts the tuning cases to the judge; `holdout` scores the held-out
-          cases once; `confirm` scores D10's confirmation cases once. Spends provider credit,
-          so it is never implied by a push.
+          cases once; `confirm` scores D10's confirmation cases once; `d11` scores every case of
+          all three splits. Spends provider credit, so it is never implied by a push.
         required: false
         default: none
         type: choice
-        options: [none, tune, followup, tune-extraction, holdout, confirm, report]
+        options: [none, tune, followup, tune-extraction, holdout, confirm, d11, report]
       judge_validation:
         description: >-
           Re-validate the Arabic Tier-2 judge on the committed configuration (§32.45): score
@@ -498,6 +498,7 @@ jobs:
             followup) set -- --production-forms --corpus --latency --extraction tune ;;
             tune-extraction) set -- --extraction tune ;;
             confirm) set -- --extraction confirm ;;
+            d11) set -- --extraction tune,holdout,confirm ;;
             *) set -- --extraction holdout ;;
           esac
           uv run --frozen --env-file eval/economics/calibration.env \
