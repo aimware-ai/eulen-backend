@@ -16,7 +16,7 @@
   "scenarios": 18,
   "units": 108,
   "turns_indexed": 324,
-  "calls_collected": 1805,
+  "calls_collected": 1813,
   "calls_refused": 0,
   "seed": 20260921,
   "concurrency": 10,
@@ -24,10 +24,10 @@
   "service_tier": "standard",
   "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
   "revision": {
-    "commit": "c200397bf5896c807802d195329b99fdb28278ee",
+    "commit": "43bc83002aa26be12ee5814b1e5fe8df4d760522",
     "dirty": false
   },
-  "run": "37132939410",
+  "run": "37210381239",
   "inputs": {
     "configuration": {
       "provider": "deepinfra",
@@ -95,7 +95,7 @@
       },
       {
         "path": "eulen/memory/lifecycle.py",
-        "sha256": "cbbf5b128706cd7bd1e1226f7ab30a68fb42a47afc5080b157fde406318553dc"
+        "sha256": "d61ed963e7988324303e4cae783542990bcfc4fbf8cea36554c7730654b92d5c"
       },
       {
         "path": "eulen/retention/recap.py",
