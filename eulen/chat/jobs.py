@@ -183,8 +183,6 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             message=candidate,
             limit=lifecycle.COMPARISON_LIMIT,
             lexing=memory_lexing(runtime.settings),
-            names=await memory_service.reference_names(session),
-            context=context,
             embedding=vector,
             embedding_model=runtime.settings.embedding_model if vector is not None else None,
         )

@@ -373,3 +373,10 @@ of the cases that name a fact at 200 stored facts, short of 1.000 − 0.02, and 
 them (the `similar` curve is identical here). P1e-ranked is measured at ten. The P1c-similar rows it is
 compared with were measured at five, so the comparison is of the two configurations as each would
 ship, which is what the rule decides.
+
+*D11 outcome (run 37167555469).* **P1e ships on the ranked comparison set.** On the held-out split it
+was right on 0.979 of cases against P1c's 0.974: +0.005 [−0.010, 0.021], English +0.021 [0.000,
+0.052], Arabic −0.010 [−0.031, 0.000] — non-inferior in both languages. No false additions under
+either, no instruction aimed at the model accepted under either, and all eight past-tense controls
+kept under both. On the tuning split it was right on 0.953. The 432 calls cost $0.065. The product's
+judge now runs P1e on the ten facts the ranking puts closest to the message, and §32.79 records it.

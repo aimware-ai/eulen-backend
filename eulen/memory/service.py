@@ -339,19 +339,6 @@ def unmet(anchor: MemoryAnchor, context: StudentContext) -> tuple[str, ...]:
     return tuple(missing)
 
 
-NAMED_LIMIT: Final = 5
-"""The most facts naming a university or major the extraction judge is shown besides the
-ranked comparison set (§11.7, B6 D8).
-
-§11.7 asks the judge to retire a remembered fact that states where or what the student studies
-once the profile no longer says so. It cannot retire what it is not shown, and such a fact
-rarely ranks against an unrelated message — on §10.13's memory arm it was shown in one tuning
-case of four. So up to this many facts that name an entity in the reference tables are always
-added, those naming an entity the profile does not hold first, then the oldest. A student holds
-few facts of this kind; the bound keeps a store full of them from crowding the judge's prompt.
-"""
-
-
 def naming(content: str, names: Mapping[str, uuid.UUID]) -> frozenset[uuid.UUID]:
     """The reference entities a fact's text names, as whole words of its normalised form.
 
@@ -360,24 +347,6 @@ def naming(content: str, names: Mapping[str, uuid.UUID]) -> frozenset[uuid.UUID]
     """
     text = f" {normalise(content)} "
     return frozenset(entity for name, entity in names.items() if f" {name} " in text)
-
-
-def named(
-    memories: Sequence[UserMemory],
-    names: Mapping[str, uuid.UUID],
-    context: StudentContext,
-    *,
-    limit: int = NAMED_LIMIT,
-) -> list[UserMemory]:
-    """The facts that name a university or major, those naming one the profile does not hold
-    first, then the oldest — up to `limit` (§11.7, D8)."""
-    held = {entity for entity in (context.university_id, context.major_id) if entity is not None}
-    found = [(memory, naming(memory.content, names)) for memory in memories]
-    ordered = sorted(
-        ((memory, entities) for memory, entities in found if entities),
-        key=lambda pair: (not (pair[1] - held), pair[0].updated_at, str(pair[0].id)),
-    )
-    return [memory for memory, _ in ordered[:limit]]
 
 
 def bound(
@@ -620,8 +589,6 @@ async def comparison_set(
     message: str,
     limit: int,
     lexing: Lexing,
-    names: Mapping[str, uuid.UUID],
-    context: StudentContext,
     embedding: Sequence[float] | None = None,
     embedding_model: str | None = None,
     now: datetime | None = None,
@@ -629,10 +596,8 @@ async def comparison_set(
     """The facts the extraction judge compares a message against (§11.3, B6).
 
     The `limit` facts the production ranking puts closest to the message — what
-    `EULEN_MEMORY_ARCHITECTURE.md` §2.3 calls comparing against "existing similar memories" —
-    and, after them, up to `NAMED_LIMIT` facts that name a university or major (`named`), so
-    §11.7's retirement of a fact the profile contradicts has the fact in front of it. Every
-    fact that holds in the student's present context is a candidate, `safety_sensitive` ones
+    `EULEN_MEMORY_ARCHITECTURE.md` §2.3 calls comparing against "existing similar memories".
+    Every fact that holds in the student's present context is a candidate, `safety_sensitive` ones
     included: the judge may need to revise one, and it is the turn, not the judge, that a
     guardrail protects (§8.5).
 
@@ -648,14 +613,7 @@ async def comparison_set(
     ordered = sorted(
         zip(rows, scores, strict=True), key=lambda pair: (-pair[1], str(pair[0][0].id))
     )
-    shown = [memory for (memory, _), _ in ordered[:limit]]
-    chosen = {memory.id for memory in shown}
-    extra = [
-        memory
-        for memory in named([memory for memory, _ in rows], names, context)
-        if memory.id not in chosen
-    ]
-    return shown + extra
+    return [memory for (memory, _), _ in ordered[:limit]]
 
 
 async def add(

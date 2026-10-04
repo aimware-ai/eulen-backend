@@ -515,7 +515,7 @@ def vector_file(directory: Path, model: str, variant: str = "") -> Path:
 
 
 def reference_names(gold: MemoryGold) -> dict[str, uuid.UUID]:
-    """The reference list (`manifest.json`, `reference_entities`) as `service.named` reads the
+    """The reference list (`manifest.json`, `reference_entities`) as `service.naming` reads the
     deployment's tables: every English and Arabic name, normalised, to an entity id."""
     names: dict[str, uuid.UUID] = {}
     for entity in gold.manifest.get("reference_entities", ()):
@@ -891,8 +891,6 @@ async def score(
                     message=case.message,
                     limit=lifecycle.COMPARISON_LIMIT,
                     lexing=lexing,
-                    names=reference_names(gold),
-                    context=held_context(gold, case.persona),
                     embedding=vectors.get(case.id),
                     embedding_model=model if case.id in vectors else None,
                     now=REFERENCE_INSTANT,

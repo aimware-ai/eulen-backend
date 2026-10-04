@@ -195,4 +195,7 @@ table and §32.79; the record is `eval/launch/memory_parameters.json`).* Two of 
 outcomes were founder decisions on the measurement's escalations: the embedding model
 changed for memory and the corpus together, and a fact that says how every answer should
 be shaped is now always included rather than ranked, with a `standing` column and an
-`embedding_model` column added to the table in §2.1.
+`embedding_model` column added to the table in §2.1. A fact stating where or what the
+student studies retires by context rather than by the judge's inference: it is tied at
+write to the university or major its words name, and set aside when the student moves
+(B6 D11, 2026-10-04).

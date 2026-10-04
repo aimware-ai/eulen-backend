@@ -46,11 +46,20 @@ def test_the_judge_runs_the_decided_instruction_and_comparison_set() -> None:
     selected = DECISIONS["extraction"]["selected"]
 
     assert selected["comparison_limit"] == lifecycle.COMPARISON_LIMIT
-    assert selected["ordering"] == RECORD["production"]["comparison_ordering"] == "similar"
+    assert selected["ordering"] == RECORD["production"]["comparison_ordering"] == "ranked"
     assert (
         hashlib.sha256(lifecycle.EXTRACTION_INSTRUCTION.encode()).hexdigest()
         == selected["instruction_digest"]
     )
+    assert memory_eval.PROMPTS[selected["instruction"]] == lifecycle.EXTRACTION_INSTRUCTION
+
+
+def test_no_stale_fact_is_left_for_the_judge_to_retire() -> None:
+    """D11: the shipped judge is never asked to retire by inference; a stale fact retires by
+    context, which Tier 1 checks through the write path."""
+    assert DECISIONS["extraction"]["selected"]["retires_by_inference"] is False
+    assert memory_eval.RETIREMENT not in lifecycle.EXTRACTION_INSTRUCTION
+    assert not hasattr(service, "NAMED_LIMIT") and not hasattr(service, "named")
 
 
 def test_the_configured_embedding_model_is_the_one_decided() -> None:

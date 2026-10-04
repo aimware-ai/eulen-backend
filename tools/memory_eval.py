@@ -39,6 +39,7 @@ import hashlib
 import heapq
 import json
 import math
+import operator
 import random
 import statistics
 import sys
@@ -519,10 +520,16 @@ def whitespace_score(content: str, query: str) -> float:
 
 def cosine(left: Sequence[float], right: Sequence[float]) -> float:
     """Cosine similarity clamped into `[0, 1]` — pgvector's `1 - cosine_distance`, as the
-    product reads it (`service._similarity`); a zero vector has none."""
-    dot = math.fsum(a * b for a, b in zip(left, right, strict=True))
-    left_norm = math.sqrt(math.fsum(a * a for a in left))
-    right_norm = math.sqrt(math.fsum(b * b for b in right))
+    product reads it (`service._similarity`); a zero vector has none.
+
+    The products are formed by `map` rather than a generator: the same products summed in the
+    same order by `math.fsum`, so the value is identical, without a Python frame per dimension —
+    which under coverage tracing made the corpus decision alone run for hours."""
+    if len(left) != len(right):
+        raise ValueError(f"vectors of {len(left)} and {len(right)} dimensions")
+    dot = math.fsum(map(operator.mul, left, right))
+    left_norm = math.sqrt(math.fsum(map(operator.mul, left, left)))
+    right_norm = math.sqrt(math.fsum(map(operator.mul, right, right)))
     if left_norm == 0.0 or right_norm == 0.0:
         return 0.0
     return max(0.0, min(1.0, dot / (left_norm * right_norm)))

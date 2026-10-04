@@ -575,8 +575,6 @@ async def test_the_panel_read_lists_a_fact_that_is_set_aside_and_says_so(
             message="the library",
             limit=10,
             lexing=LEXING,
-            names={},
-            context=StudentContext(university_id=yarmouk),
         )
 
     assert {entry.memory.content: entry.applies_now for entry in entries} == {
@@ -1012,8 +1010,6 @@ async def test_an_add_at_the_ceiling_supersedes_the_least_recent(
             message="a new fact",
             limit=lifecycle.COMPARISON_LIMIT,
             lexing=LEXING,
-            names={},
-            context=StudentContext(),
         )
         assert len(shown) < service.PER_USER_CEILING, "the judge sees only part of the store"
         outcome = await lifecycle.apply(
@@ -1081,18 +1077,7 @@ async def test_a_fact_from_another_context_makes_room_before_one_that_applies(
     assert victim.status is MemoryStatus.SUPERSEDED
 
 
-# ------------------------------------------- facts that name a context (§11.7, B6 D8) ---
-
-
-def _transient(content: str, *, age_days: int) -> UserMemory:
-    return UserMemory(
-        id=uuid.uuid4(),
-        user_id=uuid.uuid4(),
-        content=content,
-        category=MemoryCategory.PROFILE_FACT,
-        status=MemoryStatus.ACTIVE,
-        updated_at=datetime.now(UTC) - timedelta(days=age_days),
-    )
+# ------------------------------------------ facts that name a context (§11.7, B6 D11) ---
 
 
 def test_a_fact_names_a_reference_entity_as_whole_words_however_it_was_typed() -> None:
@@ -1102,24 +1087,6 @@ def test_a_fact_names_a_reference_entity_as_whole_words_however_it_was_typed() -
     assert service.naming("Studied at Yarmouk University before.", names) == {yarmouk}
     assert service.naming("كانت تدرس في جامعة اليرموك", names) == {yarmouk}
     assert service.naming("Likes lawn tennis", names) == frozenset()
-
-
-def test_named_facts_put_a_context_the_profile_left_first_then_the_oldest() -> None:
-    held, left = uuid.uuid4(), uuid.uuid4()
-    names = {"hashemite university": held, "yarmouk university": left}
-    current = _transient("Takes the bus to the Hashemite University", age_days=300)
-    stale_new = _transient("Studies law at Yarmouk University", age_days=10)
-    stale_old = _transient("Joined Yarmouk University's choir", age_days=200)
-    unrelated = _transient("Prefers short answers", age_days=400)
-
-    chosen = service.named(
-        [current, stale_new, stale_old, unrelated],
-        names,
-        StudentContext(university_id=held),
-        limit=2,
-    )
-
-    assert chosen == [stale_old, stale_new]
 
 
 # ------------------------------- how a stale fact retires: binding at write (B6 D11) ---
