@@ -18,7 +18,7 @@ from decimal import Decimal
 
 import pytest
 
-from eulen.accounts.pricing.catalog import default_catalog
+from eulen.accounts.pricing.catalog import UnpricedVendorError, default_catalog
 from eulen.analytics.vendors import Vendor
 from tools import firecrawl_plan as tool
 
@@ -166,3 +166,21 @@ def test_the_cli_reads_the_plan_through_the_authenticated_sdk(
 
     assert tool.main([]) == expected.status
     assert seen == ["fc-plan-key"]
+
+
+async def test_a_catalog_without_a_firecrawl_price_is_underpriced_not_a_crash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The catalog in force always prices Firecrawl. Were that entry removed, `run` must say
+    the price is missing — append one — rather than let the pricing error escape to the CLI."""
+
+    class _Unpriced:
+        def vendor_price(self, vendor: Vendor, instant: datetime) -> object:
+            raise UnpricedVendorError(vendor, instant)
+
+    monkeypatch.setattr(tool, "default_catalog", lambda: _Unpriced())
+
+    verdict = await tool.run(_Account(5_000), NOW)
+
+    assert verdict.status == tool.EXIT_UNDERPRICED
+    assert verdict.report["catalogued_usd_per_1000"] is None
