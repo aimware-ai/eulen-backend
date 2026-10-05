@@ -1,5 +1,14 @@
 # Group 3 Repo Research — PixelRAG & Unlimited-OCR
 
+> **Status, 2026-10-04 — historical research, superseded on its central recommendation.** This
+> report recommended *deferring* pixel-space retrieval and testing it only as a bounded experiment
+> (§4.3). Two pre-registered evaluation runs then settled it the other way: the confirmatory run of
+> 2026-09-17 **adopted `visual+text`** — page images embedded for ranking, OCR text for quoting —
+> and it shipped as `library.VisualPageSource` over `corpus_page_embeddings`
+> (`EULEN_BACKEND_ARCHITECTURE.md` §33.1 item 5, §28; `eval/pixel/confirmatory-v1/`). Its
+> Unlimited-OCR conclusion stands and was corroborated by the OCR bake-off: not adopted. The
+> technical findings below remain the evidence base and are unchanged.
+
 **Scope.** Deep technical due-diligence on two repositories assigned as Group 3, plus the
 complementary OCR / document-layout / visual-retrieval package landscape, evaluated
 specifically against Eulen's retrieval and document-processing subsystems

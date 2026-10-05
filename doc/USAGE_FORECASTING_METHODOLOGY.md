@@ -224,7 +224,10 @@ general availability, is the *only* pre-launch method in this whole document tha
 *actual Eulen-specific usage data* rather than an analogy or an assumption, which makes it
 methodologically stronger than every other technique in this Part 2 *if* Aimware has the ability to
 run one. Whether a beta cohort is planned is outside this document's scope to assume — flagged as a
-question for the founders, not resolved here.
+question for the founders, not resolved here. **Note, 2026-10-04:** `EULEN_BACKEND_IMPLEMENTATION_PLAN.md`
+§0.2 records that the product has **no closed beta phase** — that is about feature gating, not about a
+go-to-market pilot cohort — so this stays a founder question about go-to-market rather than an
+engineering one, and the model rests on comparable benchmarks until a cohort exists.
 
 ### 2.5 Formal capacity-planning grounding for the aggregate case: queueing theory
 
@@ -707,6 +710,9 @@ depends on go-to-market decisions (which universities/programs Eulen launches wi
 this document's scope. **(3)** Whether Aimware plans a beta/pilot cohort before general availability
 (Part 2.4) — the only method in this whole document capable of producing genuine Eulen-specific data
 before full launch — is a founder decision this document surfaces but does not assume an answer to.
+No closed beta appears in `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` §0.2 (which governs feature gating,
+not go-to-market), so a pilot cohort remains undecided and the model rests on comparable benchmarks
+until one exists.
 
 ---
 

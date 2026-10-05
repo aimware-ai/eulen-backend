@@ -166,7 +166,7 @@ class PreferencesPatch(BaseModel):
     backend emits is resolved by (§22.1), so it has to be settable from the moment there
     are strings. `reasoning_default` **is** gated, and the gate is server-side: Idle may
     select Low or Medium, and a `high` sent anyway is refused rather than quietly stored
-    or quietly downgraded (§9.5). `web_search_enabled` arrives with Phase 8 on the same
+    or quietly downgraded (§9.5). `web_search_enabled` shipped with Phase 8 on the same
     discipline — a setter never ships before the mechanism that makes it mean something —
     and what makes it safe is not a tier gate but the separate quota it draws (§18.2): the
     capability is on every plan, and what differs is how much of it a window buys.
@@ -185,7 +185,7 @@ class PreferencesPatch(BaseModel):
     """
 
     timezone: str | None = Field(default=None, max_length=64)
-    """The student's IANA timezone (§14.2, §17.2), arriving with Phase 12.
+    """The student's IANA timezone (§14.2, §17.2), stored on the profile.
 
     **Set from the device, once, rather than sent per request.** §17.2 defines the streak's
     day boundary as the student's local day and names the profile timezone as its source;

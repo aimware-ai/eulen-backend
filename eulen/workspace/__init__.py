@@ -10,6 +10,4 @@ Arabic that renders wrongly in a submitted assignment is a product failure that 
 tests cannot see.
 
 Owns `library_items`, `documents`, `document_revisions`, `card_sets`, `exports` (§4.2).
-
-No code yet: Phase 1 establishes the boundary, not the contents.
 """

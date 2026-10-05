@@ -4,16 +4,16 @@
 the capacities directly. Those two were **1.95x apart** until the 2026-09-24
 reconciliation, when the simulator's assumed ceilings were re-derived from the decided
 capacities (`providers.py`) -- before that, the simulator's own generated report showed
-Idle at 277/85 credits against production's 541/166.
+Idle at 277/85 credits against production's then-541/166 (the capacities moved again to
+123/400 with the 2026-09-27 fixed-dollar credit).
 
 `economics/` is a separate package with its own test suite, so nothing else would notice
 them drifting apart again. This is the guard, and it lives in the root suite so the
 invariant is checked on every run that matters.
 
-The tolerance is 1%, not exact: production stores whole credits (541) while the simulator
-works in exact ones (541.01), and production's web-search caps are themselves rounded
-(152.7 against the simulator's 153.05). The residual is now under 0.3%; the divergence
-this guards against was 95%.
+The tolerance is 1%, not exact: production stores whole credits while the simulator works
+in exact ones, and production's web-search caps are themselves rounded. The residual is
+now under 0.3%; the divergence this guards against was 95%.
 """
 
 from __future__ import annotations

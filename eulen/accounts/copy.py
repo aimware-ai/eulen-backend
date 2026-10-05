@@ -180,12 +180,11 @@ def context_changed(
 # they are facts a client branches on rather than words a student reads.
 #
 # **The reset instant is deliberately not in the copy.** `EULEN_UX_BLUEPRINT.md` §10.4's
-# own example reads "Back at 4:20pm", and a local time is exactly what this backend
-# cannot honestly produce: `users.timezone` arrives with Phase 10's scheduler (§14.2),
-# and until it does, formatting an instant server-side would render a student's block in
-# the wrong timezone. The instant is carried exactly, and the client — which knows the
-# device's timezone — renders it. That split is what keeps the promise precise instead
-# of approximately right.
+# own example reads "Back at 4:20pm", and a local time is not this backend's to render:
+# `users.timezone` is stored (§14.2, migration 0009), but a reset is a per-device instant
+# and the device's zone is the honest one. The instant is carried exactly, and the client —
+# which knows the device's timezone — renders it. That split is what keeps the promise
+# precise instead of approximately right.
 #
 # **Two pools mean two exhaustion messages, and that is the point** (§18.2). "The UI
 # reflects two independent budgets, not one combined bar, so a student who is out of web

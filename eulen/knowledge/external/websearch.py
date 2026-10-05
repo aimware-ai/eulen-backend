@@ -52,15 +52,16 @@ between not asking and failing holds.
 gets `not_checked` with `not_entitled` — recorded, so an answer that could have been better
 with the web says so rather than being quietly worse.
 
-**It draws the separate web-search quota, not the general pool** (§18.2, §18.3). One call
-weighs 8.12 credits against a ~1-credit baseline message, and §18.2 shows the two budgets
+**It draws the separate web-search quota, not the general pool** (§18.2, §18.3). One call is
+charged its exact catalogued vendor price from that pool (Brave at $0.005 a call today), and
+§18.2 shows the two budgets
 independently *"so a student who is out of web search but not out of messages is never told
 they are out."* A spent quota is `not_checked` with `quota_exhausted` — a rung skipped, never
 a failed turn: the general pool paid for the turn and this pool paid for one optional source.
 
 **A web result is labelled as a web result, in the passage the model reads** (§22.4).
 `SourceKind.WEB_SEARCH`'s disclosure says "a general web page, not an academic source", and
-§10.7.2's hard rule is that a non-academic source is **never** presented as an academic one —
+§22.4's hard rule is that a non-academic source is **never** presented as an academic one —
 including when Eulen falls back to general web results for an Arabic query because the
 academic path returned nothing.
 
@@ -256,7 +257,7 @@ MAX_FETCHES: Final = 3
 Each fetch is a full trip down §32.43's ladder and through §21.4's pipeline, and the ladder's
 upper rungs cost real money per page (§18.9 Group F). Three is enough that one blocked or
 empty page does not lose the rung, and few enough that a web-search call has a bounded cost
-the 8.12-credit weight (§18.3) can honestly represent.
+the separate web-search quota (§18.2) can honestly represent.
 """
 
 
@@ -305,7 +306,7 @@ class WebSearch(Protocol):
 
 
 class TavilySearch:
-    """§32.11's primary provider, through `tavily-python`.
+    """§32.11's secondary provider, through `tavily-python`.
 
     **Its own `httpx` client, and that is a security requirement rather than a style
     choice.** See this module's docstring: `AsyncTavilyClient` mutates the client it is given
@@ -388,7 +389,7 @@ class TavilySearch:
 
 
 class BraveSearch:
-    """§32.11's secondary provider, over the shared `httpx2` client.
+    """§32.11's primary provider, over the shared `httpx2` client.
 
     No first-party SDK exists, so this is raw HTTP — and because it takes the shared client
     it inherits that client's connection pool, which is the ordinary arrangement for every

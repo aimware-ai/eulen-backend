@@ -3,8 +3,7 @@
 §1 area 3 — §8, §9, §20. Established in Phase 5; context assembly in Phase 6.
 
 The Eulen-owned serialization layer over the managed provider, reasoning temperature,
-admission control, and the metered path that composes them. Context assembly against one
-shared budget arrives in Phase 6 and is the only part of §8 not here.
+admission control, context assembly (§8) and the metered path that composes them.
 
 Four structural rules govern this package and each is enforced by test rather than by
 review:

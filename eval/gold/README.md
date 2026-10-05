@@ -27,7 +27,7 @@ uv run python -m tools.retrieval_eval --tier 2     # nightly and per release can
 | `manifest.json` | The version, what the set is, and the thresholds **Tier 1 and Tier 2** gate on |
 | `corpus.jsonl` | One document per line, with its chunks, its real source and its licence |
 | `pairs.jsonl` | One labelled query per line: the query, its relevant chunks, and a verbatim supporting quote |
-| `judge_agreement.json` | Written by the Arabic judge validation (§32.45). Tier 2 refuses to score Arabic while it is absent, or while the recorded rate is below 0.70 |
+| `judge_agreement.json` | Written by the Arabic judge validation (§32.45). Tier 2 refuses to score Arabic while it is absent, or while the recorded rate is below 0.70. **The `v1` file predates the `embedding_model` field** (added at B6, 2026-10-03, when the judge was pinned to the model it was validated on); the 2026-09-09 measurement it summarises was on `BAAI/bge-m3`, recorded beside it in `v1/validation/judge_scores.json` and `v1/validation/generation.json`, carried forward by the same measurement in the `v2` file, and documented in `evaluation/relevancy.py`'s calibration |
 | `answers.jsonl` | Answers produced by a real generation pass, for Tier 2 to judge. Written by `tools.gold_answers`. **Committed**, because the published agreement rate cannot be recomputed without the samples it was measured over |
 | `validation/` | The Arabic judge validation's raw evidence — both raters' per-judgment scores, the sheet they scored, the brief they scored against, the agreement arithmetic, and how the answers were generated |
 

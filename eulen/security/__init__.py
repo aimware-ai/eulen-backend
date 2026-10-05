@@ -19,9 +19,9 @@ then boilerplate extraction (§32.60).
 **Phase 3 ships the signup-side half.** Turnstile verification at §6.3's checkpoint,
 the email-domain classification of §5.1 and its scheduled list refresh, device-signal
 correlation and its escalation ladder, and the Redis-backed rate limiter. §21.4's
-retrieval-side choke point arrives in Phase 8.
+retrieval-side choke point shipped in Phase 8.
 
-**Phase 12 adds §21.7's transport and application hardening** — explicitly configured
+**Phase 12 added §21.7's transport and application hardening** — explicitly configured
 CORS and a strict security-header set, in `headers.py`. It is here rather than in
 `observability` for the reason this package exists: it is a security control, and
 `observability` holds the layer everything emits through rather than any policy of its

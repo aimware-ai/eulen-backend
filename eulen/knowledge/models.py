@@ -381,10 +381,11 @@ class CorpusDocument(Base):
     parse_engine: Mapped[str | None] = mapped_column(default=None)
     """Which engine produced this document's chunks (§10.3.4).
 
-    Text rather than an enum, and null until something parses: the engine choice is
-    `[OPEN]` pending the Arabic acceptance gate, the pipeline is built engine-agnostic
-    behind one `DocumentParser` protocol, and a native enum would turn the bake-off's
-    outcome into a migration over rows that were accurate when written.
+    Text rather than an enum, and null until something parses: §10.3.4's Arabic
+    acceptance gate has run and selected `azure-document-intelligence` (`config/base.py`'s
+    `ingestion_ocr_engine`), but the engine stays a configuration value and a string here
+    so a standing re-measurement (§33.1 item 1) can move it without a migration over rows
+    that were accurate when written.
     """
 
     content_sha256: Mapped[str | None] = mapped_column(default=None)

@@ -116,10 +116,10 @@ dependencies = [
     "curl-cffi>=0.16",
     "firecrawl-py>=4.40",
     "playwright>=1.62",
-    # Web search (§10.9, §32.11) — Tavily primary, Brave secondary, one `WebSearch`
-    # protocol. `tavily-python` is adopted rather than hand-rolled because the SDK carries
-    # the response schema and its own error mapping, and neither is Eulen's to maintain for
-    # a provider whose selection is still open (§33.1 item 7). Brave publishes no
+    # Web search (§10.9, §32.11) — **Brave primary, Tavily secondary** (settled
+    # 2026-09-17, §33.1 item 7), one `WebSearch` protocol. `tavily-python` is adopted
+    # rather than hand-rolled because the SDK carries the response schema and its own
+    # error mapping, and neither is Eulen's to maintain. Brave publishes no
     # first-party SDK, so its implementation is raw HTTP on the shared `httpx2` client.
     #
     # **The two are made comparable by sharing a policy, not a connection pool**, and the

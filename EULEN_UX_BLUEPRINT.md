@@ -6,9 +6,12 @@ backend implementation plan on.
 **Authority:** `AIMWARE_CONCEPT.md` §4 is the architecture this blueprint builds on
 top of — every `[DECIDED]` item there is a hard constraint here, never relitigated.
 Every `[BEST-JUDGMENT]` item there is refined into something concrete here. Every
-`[OPEN]` item there stays open here too (see §14) — this document does not close a
+`[OPEN]` item there stays open here too — this document does not close a
 backend-architecture question by writing UX around it, it designs the UX so that
-whichever answer that question eventually gets, the UX still holds.
+whichever answer that question eventually gets, the UX still holds. (The items this
+blueprint once tracked in §14 have since been resolved by founder decision; §14 records
+where each landed, and current open items live in the `EULEN_BACKEND_ARCHITECTURE.md`
+§33 register.)
 **Voice:** every piece of UI copy quoted below is written against `EULEN_VOICE.md`,
 which is the source of truth for *how* Eulen talks. This document is the source of
 truth for *what* Eulen does.
@@ -22,7 +25,8 @@ read §§4–12 and know what capabilities and state the API/data model must sup
 and so a frontend/design team can read the same sections and know what the product
 actually is before a single pixel gets placed. Where a decision is genuinely open
 upstream (in the concept doc), this document says so explicitly rather than quietly
-picking an answer — see §14.
+picking an answer; §14 records how the items it once tracked were resolved, and the
+current open items are the `EULEN_BACKEND_ARCHITECTURE.md` §33 register.
 
 ---
 
@@ -1262,9 +1266,17 @@ style Consensus already validated (`CONSENSUS_RESEARCH.md`). Imperfect, but real
 and free — the alternative (silence on credibility entirely) was explicitly not
 chosen.
 
-**No Arabic-language academic source with genuine public API access was found.**
-A real, verified gap given Eulen's bilingual scope, not a silent omission — flagged
-here for whoever designs the retrieval layer, not resolved.
+**Arabic-language academic sources: partially resolved 2026-08-21, narrowed 2026-09-30.**
+The original finding — "no Arabic-language academic source with genuine public API
+access was found" — proved too pessimistic as stated. Two sources already in the decided
+stack expose free, key-less Arabic-language filtering: **DOAJ** (`bibjson.language:ar`,
+624 journals / 227,968 articles) and **OpenAlex** (`filter=language:ar`, 822,171 works),
+both verified by live API call. What remains unreachable is an Arabic-*specialist* index
+— e-Marefa, Shamaa, Arcif — without a negotiated licence, the same class as
+Scopus/IEEE/ScienceDirect. Both upstream language flags are noisy (OpenAlex auto-detects;
+DOAJ reports the *journal's* language, not the article's), so Eulen resolves each
+candidate's language from its own text and, since 2026-09-30, relabels rather than drops.
+The authoritative record is `EULEN_BACKEND_ARCHITECTURE.md` §10.7.1 and §10.7.3.
 
 ---
 
@@ -1291,6 +1303,7 @@ handful the founder settled directly.
 | Weekly study recap | Retention (§11.4) | Dashboard + notification | Shareable card (§11.4) |
 | Council deliberation + synthesis | Council (§7.6) | Council surface | DOCX, PDF (synthesis only, by default) |
 | Bibliography / citation list | Writer, Library | Compiled from any conversation or document | BibTeX, RIS |
+| Diagram | Chat, Writer (§6.2) | Validated text specification the client renders | SVG, PNG; embedded in DOCX/PDF/PPTX |
 
 ### 13.2 Flashcards and quizzes — dedicated viewer
 
@@ -1312,18 +1325,19 @@ criticized for exactly the opposite).
 
 ---
 
-## 14. Open Items — Explicitly Deferred, Not Resolved Here
+## 14. Deferred Items — and Where Each Resolved
 
-Nothing above silently closes one of these. Listed so a backend or design team
-doesn't mistake "this document didn't mention it" for "this document decided it":
+Nothing above silently closed one of these. Listed so a backend or design team
+doesn't mistake "this document didn't mention it" for "this document decided it" —
+each row records how the item was subsequently resolved, or why it stays out of scope:
 
 | Item | Where it's tracked | What this blueprint does instead |
 |---|---|---|
-| Attachment type allowlist, literal list | `AIMWARE_CONCEPT.md` §4.7.6 — resolved 2026-08-20: ownership delegated to the implementation team; the literal list itself is still pending | Fixes only the UX consequence (§6.4) — no rejected-type failure state to design around |
+| ~~Attachment type allowlist, literal list~~ | **Resolved** — the day-one list is set (`EULEN_BACKEND_ARCHITECTURE.md` §7.6, founder 2026-08-21) and served by `GET /v1/capabilities/attachments` | Superseded — fixes the UX consequence (§6.4): no rejected-type failure state to design around |
 | Eulen's own visual identity (color, type, component system) | Not addressed in any governing document yet | Out of this blueprint's scope entirely — this is product/UX, not visual design; a separate workstream, the way `AIMWARE_VISUAL.md` was for Track A |
 | ~~Study-group permission model, invite mechanism, usage-window pooling~~ | §7.7 | **Resolved** — backend architecture §16.5 and §32.55 (A4, closed 2026-09-29): per-participant usage, never pooled; owner/contributor/reader; single-use expiring invites |
 | ~~University/major-change memory handling (blend vs. archive)~~ | §5.10 | **Resolved 2026-09-29** — kept distinguishable, never blended; `EULEN_BACKEND_ARCHITECTURE.md` §11.7, §32.46 |
-| Alternate-modality outputs (podcast-style audio summaries, generated diagrams/visuals) | `EULEN_BLUEPRINT_AUDIT.md` item 14 | §13.1's output taxonomy specifies text, document, spreadsheet, slide, and flashcard/quiz artifacts only — no audio or generated-visual output type is defined, and none is ruled out |
+| ~~Alternate-modality outputs (podcast-style audio summaries, generated diagrams/visuals)~~ | **Resolved 2026-08-21** — `EULEN_BACKEND_ARCHITECTURE.md` §16.4.1, §32.70 | **Diagrams in scope, generated as validated code and rendered client-side; audio summaries out of MVP scope**, named explicitly |
 
 ---
 
@@ -1353,5 +1367,6 @@ doesn't mistake "this document didn't mention it" for "this document decided it"
 - **Scope, deliberately held:** no plagiarism-evasion tooling, no systematic-review
   workflows, no journal auto-formatting, no exam-topic prediction — all explicitly
   considered and explicitly declined, not silently absent.
-- **What's still open stays open** — nothing here quietly resolves a backend
-  decision that belongs to the founders or the implementation-phase team.
+- **Nothing here closed a backend decision** — the items §14 once deferred were
+  resolved by founder decision and are recorded there (§14); current open items are the
+  `EULEN_BACKEND_ARCHITECTURE.md` §33 register.

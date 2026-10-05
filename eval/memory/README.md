@@ -19,7 +19,7 @@ explicit CI dispatch (`memory_eval`), never on a push.
 |---|---|
 | `v1/personas.jsonl` | 16 students, each with 30 facts: content, category, what it depends on, age in days, and whether it is a standing preference |
 | `v1/queries.jsonl` | 160 queries in each student's language, labelling the facts a good answer would use; 32 cross-language queries as a reported slice |
-| `v1/extraction.jsonl` | 128 extraction-judge cases: the message, its earlier turns, any extra stored fact, and what a correct judge does |
+| `v1/extraction.jsonl` | 144 extraction-judge cases (the 128 baseline plus the 16 `split: confirm` D10 cases): the message, its earlier turns, any extra stored fact, and what a correct judge does |
 | `v1/manifest.json` | The version, and the Tier-1 floors the memory arm gates on |
 | `v1/evidence/` | Written by the live measurement: each candidate model's vectors, the Postgres lexemes, the latency and storage timings, and every judge call |
 

@@ -469,10 +469,13 @@ context-length operating point is not.
   Featherless support before treating either number as reliable.
 - No throughput/latency benchmark found in this pass was measured at Eulen's actual 256K
   context-length operating point — load-test the recommended DeepInfra endpoint at realistic
-  RAG-loaded prompt lengths before production commitment (§4.3).
-- This document did not find a published DeepInfra concurrent-request ceiling. **Resolved
-  2026-08-20**: the founders have since confirmed DeepInfra's concurrency capacity directly
-  (`AIMWARE_CONCEPT.md` §4.8.1); no specific figure or source was supplied to record here.
+  RAG-loaded prompt lengths before production commitment (§4.3). **Resolved 2026-09-30**: the
+  load test ran at the 256K input point (`eval/launch/load_test_256k/`;
+  `EULEN_BACKEND_ARCHITECTURE.md` §33.1 item 3).
+- This document did not find a published DeepInfra concurrent-request ceiling. **Resolved**: the
+  founders confirmed DeepInfra's concurrency capacity on 2026-08-20 (`AIMWARE_CONCEPT.md` §4.8.1),
+  and DeepInfra's published default of **200 concurrent requests per model**
+  (`docs.deepinfra.com/account/rate-limits`) is adopted directly as §20.2's account ceiling.
 - The Pro parameter-count conflict (862B vs. 1.6T total) across sources was not resolved — does
   not change the pricing/recommendation but is worth a clean answer if it ever matters for a
   self-hosting comparison later.

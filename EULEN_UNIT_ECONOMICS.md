@@ -420,10 +420,12 @@ already anticipates at the infrastructure layer. The methodology
 absorbs that. This is a real relief (Eulen isn't on the hook for over- or under-provisioning its
 own hardware for an exam-week spike it can't yet size precisely) but it moves the risk rather
 than removing it: **Eulen is exposed to DeepInfra's own concurrency limits and uptime during its
-peak**, and `doc/INFERENCE_PROVIDER_COMPARISON.md` found no published rate-limit numbers for
-DeepInfra (a real gap, flagged there). Confirming DeepInfra's actual concurrent-request ceiling —
-and whether it can be raised via a support conversation ahead of a known exam-period spike — is a
-concrete, actionable follow-up this document surfaces but cannot resolve alone.
+peak.** The concurrency limit is a published default of **200 concurrent requests per model**
+(`docs.deepinfra.com/account/rate-limits`), adopted directly as §20.2's account ceiling — so the
+figure is documented, not the open unknown this section once flagged. What this document surfaces
+but cannot resolve alone is demand-side: whether Eulen's projected peak sits beneath that per-model
+ceiling at each scale, and where it would not, arranging a raised limit via support ahead of a known
+exam-period spike.
 
 ### 6.4 Direct answer to which risk matters more
 
@@ -507,13 +509,17 @@ this document pretends otherwise:
 - Real expected Deep Research and Council call volume per active user (ASSUMED, §2.2) —
   this one matters more than it might look, given §5.4's finding that Deep Research's affordability
   is highly sensitive to this input.
-- Whether a beta/pilot cohort is planned before general availability
-  (`USAGE_FORECASTING_METHODOLOGY.md` §2.4) — the only method identified anywhere in this research
-  program capable of producing real Eulen-specific usage data before full launch.
-- **DeepInfra's own concurrent-request ceiling** (§6.3, §11.2) — a provider-side confirmation, not
-  something the growth model can supply. **Resolved 2026-08-20**: the founders have confirmed
-  DeepInfra's concurrency capacity (`AIMWARE_CONCEPT.md` §4.8.1); no specific figure or source is
-  recorded in this document, since none was supplied at the time of this update.
+- ~~Whether a beta/pilot cohort is planned before general availability~~
+  (`USAGE_FORECASTING_METHODOLOGY.md` §2.4) — **the engineering plan contains no closed beta
+  phase** (`EULEN_BACKEND_IMPLEMENTATION_PLAN.md` §0.2, founder 2026-08-21); a go-to-market
+  pilot cohort is not decided anywhere and stays a founder question. It remains the only method
+  identified in this research program capable of producing real Eulen-specific usage data before
+  full launch, so until one exists the model rests on comparable-product benchmarks.
+- **DeepInfra's own concurrent-request ceiling** (§6.3, §11.2) — a provider-side figure, not
+  something the growth model can supply. **Resolved**: DeepInfra documents a default of **200
+  concurrent requests per model** (`docs.deepinfra.com/account/rate-limits`), which §20.2 adopts
+  directly as the account ceiling (`AIMWARE_CONCEPT.md` §4.8.1). What remains demand-side is whether
+  Eulen's projected peak stays beneath it at each adoption milestone.
 
 Two further questions this document had left open at their source in `AIMWARE_CONCEPT.md` are
 resolved there as of 2026-08-20:
@@ -532,8 +538,12 @@ pricing, the actual algorithm/methodology recommendations) — never invented to
 
 ## §10. The usage-limit decision record
 
-**This section is the authoritative record of Eulen's credit values and the decisions behind
-them** (`AIMWARE_CONCEPT.md` §4.8.1). §1–§9 above carry the cost method and flag every input
+**This section is the peg-era record of Eulen's credit values and of the decisions behind
+them** (`AIMWARE_CONCEPT.md` §4.8.1). The credit magnitudes below were superseded by the
+fixed-dollar credit on 2026-09-27 (the banner at the top of this document, and §10.4); read them as
+history. The reasoning about window sizing, and the retained product decisions (Council's
+Escape-exclusivity, Deep Research's Mach/Escape split, the 3.25× bucket ratio), are what remain
+useful. §1–§9 above carry the cost method and flag every input
 that is still an assumption. This section rests on two things that method alone does not give:
 (1) an executable, tested simulation package that measures the *consequences* of a candidate set
 of inputs rather than computing them once by hand, and (2) real external comparable-product
@@ -748,10 +758,13 @@ active users at fixed behavioral assumptions), and they give a first-order sense
 self-hosting this load would cost (tens of pods at a modest Year-1 cohort, low thousands at
 Optimistic maturity).
 
-**The capacity question that actually binds Eulen is DeepInfra's, not a pod count.**
-`doc/INFERENCE_PROVIDER_COMPARISON.md` found no published concurrency ceiling for DeepInfra, and
-this growth model cannot supply one — it is a provider-side confirmation, not a demand-side
-projection. That gap is genuinely open (§6.3, §9).
+**The capacity question that actually binds Eulen is DeepInfra's, not a pod count.** DeepInfra
+publishes a default of **200 concurrent requests per model**
+(`docs.deepinfra.com/account/rate-limits`), adopted directly as §20.2's account ceiling, so the
+provider-side headroom is a documented figure rather than the open unknown this section once
+flagged. What this growth model cannot supply is the *demand-side* fit: whether the peak-session
+projections above stay beneath that per-model ceiling at each adoption milestone, and — where they
+would not — at what scale a raised limit should be arranged before a known exam-period spike.
 
 ### 11.3 Institutional volume-discount schedule
 

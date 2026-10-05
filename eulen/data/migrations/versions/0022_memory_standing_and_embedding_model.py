@@ -24,7 +24,7 @@ inserts `user_memories` without them, which the server default and null cover.
 **No backfill of `embedding_model`.** Which model produced an existing vector was never
 recorded, and a deployment's configuration at the time it was written is not something this
 migration can know. Null is the honest value: such a row ranks without its vector until the
-re-embedding job (`chat.jobs.reembed_memories`) gives it one from the configured model.
+re-embedding job (`eulen.knowledge.reembed.reembed_memories`) gives it one from the configured model.
 
 The rollback drops both. A standing mark written while the column existed is lost and the
 fact competes in the ranked selection again; a recorded model is lost and the vector is once

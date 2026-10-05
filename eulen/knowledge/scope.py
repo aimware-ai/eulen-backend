@@ -54,7 +54,7 @@ class ScopeKind(StrEnum):
     """
 
     LIBRARY_ITEM = "library_item"
-    """A saved Library item (§16.1). The rung that reads it arrives with Phase 11; the
+    """A saved Library item (§16.1). The rung that reads it shipped with Phase 11; the
     scope value is accepted from here because the wire shape is §10.6's, not a phase's."""
 
     ATTACHMENT = "attachment"

@@ -157,8 +157,9 @@ Phase 7 added grounding, and the citation promise stopped being a prompt:
 - **The source-priority hierarchy** (§10.1.1, §32.71) — sources registered with
   a priority and a health state, book library highest, descent bounded by a
   per-turn rung ceiling and a shared deadline. **The hierarchy is configuration,
-  not control flow**: an unsigned Elicit contract is a registration that reports
-  unavailable, not a branch anywhere in the descent.
+  not control flow**: a lapsed vendor contract is a registration that reports
+  unavailable, not a branch anywhere in the descent — Elicit's own removal on
+  2026-09-18 was the first exercise of it, and it cost a deleted registration.
 - **Capability states** (§10.11, §32.44) — `ok` / `empty` / `absent` / `error` /
   `not_checked` from every rung, recorded per turn in `retrieval_events` along
   with *why* a skipped rung was skipped. **`error` is never presented as
@@ -236,10 +237,7 @@ security boundary in front of all of them:
   grounding **entirely, not down-ranked**, consulted before ranking rather than
   as a penalty inside it, and refreshed by a scheduled Crossref sweep so a paper
   retracted after Eulen first saw it stops grounding answers.
-- **Web search** (§10.9, §32.11) — Tavily primary and Brave secondary behind one
-  protocol, drawing §18.2's **separate quota**: a spent web-search budget skips a
-  rung and never fails a turn, recorded as `quota_exhausted` rather than folded
-  into "not entitled".
+- **Web search** (§10.9, §32.11) — **Brave primary and Tavily secondary** (the bilingual evaluation ran 2026-09-17) behind one protocol, drawing §18.2's **separate quota**: a spent web-search budget skips a rung and never fails a turn, recorded as `quota_exhausted` rather than folded into "not entitled".
 - **The shared scraped-content cache** (§10.10) — keyed by URL hash,
   content-scoped and never user-scoped, with freshness from Firecrawl's own
   `changeTracking`. A `removed` page is kept and refused rather than deleted, so
@@ -295,10 +293,10 @@ opposite latency, quality and cost profiles:
   `eval/ocr/acceptance-v1`, both languages, all three modalities, every case
   labelled `native-digital` or `scan` so a page read from a text layer is never
   averaged into one read from paper. Fourteen engines were scored; the adopted one
-  reads Arabic typeset at 0.931 character fidelity against the previous default's
-  0.722, Arabic handwriting at 0.793 against 0.386, and is the **only engine ever to
-  clear §7.6's handwriting bar** — which is the *worse* of the two languages
-  against a 0.75 floor, because §22.1 makes them equal. Adopting it cost a settings
+  reads Arabic typeset at 0.929 character fidelity (0.931 on the original 86-case
+  set), and is the **only engine ever to clear §7.6's handwriting bar** — 0.808 on the
+  120-case re-score, the *worse* of the two languages against the 0.75 floor, because
+  §22.1 makes them equal. Adopting it cost a settings
   value, an adapter and a move between dependency groups; the pipeline did not
   change, which is the property the engine-agnostic design was built to buy.
   `eval/ocr/README.md` records the run, the losers and the limitations the numbers
@@ -393,8 +391,8 @@ gates that permit go-live:
   share of a turn, `tools/reconcile_invoice.py` putting the provider's invoice
   beside the ledger, and `tools/economics_calibration.py` deriving §18.5's hold
   calibration. Each records its own spend under its own `activity`.
-  Items 1, 3 and 4 have been **run**, and their reports are committed under
-  `eval/ocr/` and `eval/launch/`; item 2 is superseded by the exact charge. `OPERATIONS.md` carries the runbook, the measured results
+  Items 1, 3, 4, 5, 6 and 7 have been **run**, and their reports are committed under
+  `eval/ocr/`, `eval/pixel/` and `eval/launch/`; item 2 is superseded by the exact charge. `OPERATIONS.md` carries the runbook, the measured results
   and the secret-rotation procedure.
 
 Alongside the service, the repository holds the decision and specification
@@ -647,7 +645,7 @@ Variables the `api` service needs on the first deploy:
 | `EULEN_ENV` | `production` — the profile is never inferred, and an unset value falls back to `local` |
 | `SENTRY_DSN` | The project DSN. Scrubbing is configured unconditionally at initialisation (§21.7), so there is no follow-up step |
 | `SENTRY_RELEASE` | Optional; attaches an error to a specific deploy |
-| `DATABASE_URL`, `REDIS_URL`, `INFERENCE_API_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `TRACK_A_SHARED_SECRET` | Required — the process exits during settings construction without them, naming all that are missing in one error. They are required so that a deployment cannot silently be missing one later, whether or not the phase deployed today reads them |
+| `DATABASE_URL`, `REDIS_URL`, `INFERENCE_API_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `TRACK_A_SHARED_SECRET`, `INGESTION_OCR_ENDPOINT`, `INGESTION_OCR_API_KEY` | Required — the process exits during settings construction without them, naming all that are missing in one error. The OCR pair joined the set when the gate chose a hosted engine (§10.3.4): an absent endpoint is not a skipped rung, it is a scanned PDF accepted and then refused. They are required so that a deployment cannot silently be missing one later, whether or not the phase deployed today reads them |
 | `IDENTITY_ISSUER`, `IDENTITY_JWKS_URL`, `IDENTITY_AUDIENCE` | The OIDC coordinates of the identity provider (§5.2). Not narrowed to required, because a deployment without them is one nobody can sign in to rather than one that silently misbehaves — the failure names itself on the first request |
 | `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile's server-side key (§6.1). Absent means §6.3's challenge rung cannot be satisfied, which is the safe direction: configuration is not availability, and its absence is not a pass |
 | `DISPOSABLE_DOMAIN_LIST_URL`, `DISPOSABLE_DOMAIN_REFRESH_HOURS` | Where §5.1's maintained blocklist comes from and how often it refreshes. Both carry documented defaults; the list is a signal, never a rejection |
@@ -793,7 +791,7 @@ carrying the live numbers. See `economics/README.md`.
 
 ### `doc/`
 
-Sixteen underlying research reports. Six are the competitor passes feeding
+Eighteen underlying research reports. Six are the competitor passes feeding
 the synthesis above; the rest cover the knowledge layer, the inference
 provider comparison, usage limits and forecasting, and the memory-layer
 evaluations.
@@ -804,11 +802,13 @@ evaluations.
   "answer engine" that expanded into Deep Research, Labs, Spaces, and the
   Comet agentic browser; citation UX, pricing, and student go-to-market
   strategy.
-- **`ELICIT_RESEARCH.md`** — Elicit, which is more than a competitor: Eulen
-  invokes the real Elicit product natively as a conditional research tool.
-  Covers its multi-tool workflow structure, quote-anchored citation model,
-  MCP server, and an independent finding that Elicit's real-world search
-  recall falls well short of its own marketed benchmarks.
+- **`ELICIT_RESEARCH.md`** — Elicit, researched when it was more than a
+  competitor: Eulen invoked the real Elicit product natively as a conditional
+  research tool. **Removed as a dependency and as a candidate on 2026-09-18**
+  (architecture §10.8); the report is kept for its quote-anchored citation model,
+  MCP server, and an independent finding that Elicit's real-world search recall
+  falls well short of its own marketed benchmarks — a lesson that outlived the
+  vendor and still binds every academic source's grounding UX.
 - **`ANARA_RESEARCH.md`** — Anara, the founders' named UI/UX reference point.
   Covers its library/workspace interaction model, per-query
   Library/Web/Auto retrieval-scope toggle, and citation-grounded writing.

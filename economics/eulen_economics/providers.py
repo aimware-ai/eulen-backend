@@ -92,9 +92,10 @@ RUNPOD_A100_SELF_HOSTED = SelfHostedGpuEconomics(
 # or runs (AIMWARE_CONCEPT.md Sec 4.2.1). Kept for the provider-switching
 # code path's benefit, not as a plan.
 RUNPOD_MODEL_NAME = "Hypothetical self-hosted comparison (no active fine-tune plan)"
-RUNPOD_CONTEXT_WINDOW_TOKENS = 200_000  # AIMWARE_CONCEPT.md Sec 4.2.3's 128K-200K
-# figure, which that section itself flags as not derived against the actual serving
-# model -- and not re-derived for this hypothetical either.
+RUNPOD_CONTEXT_WINDOW_TOKENS = 200_000  # the 128K-200K band AIMWARE_CONCEPT.md Sec 4.2.3
+# committed to when this proxy was written; the ceiling is now 256K (EULEN_BACKEND_
+# ARCHITECTURE.md Sec 8.1), but this figure is the hypothetical self-hosted model's own
+# window and is not re-derived against it.
 
 
 # ---------------------------------------------------------------------------
@@ -184,9 +185,9 @@ def default_tiers() -> dict[str, TierEconomics]:
     # 1/6 split) -- accepted because real usage is heavy-tailed, not a
     # sustained worst-case (Sec 4 of EULEN_ECONOMIC_SIMULATION_RESULTS.md shows
     # mean cost/user under the "heavy" profile running at a small fraction of
-    # the COGS ceiling even before this change), and because the safety margin
-    # and overage-markup revenue -- not the bucket architecture alone -- are
-    # this model's actual backstops against a sustained-worst-case user. Re-run
+    # the COGS ceiling even before this change), and because overage-markup
+    # revenue -- not the bucket architecture alone -- is this model's actual
+    # backstop against a sustained-worst-case user. Re-run
     # after this change (Sec 4 of the regenerated report) to confirm margins
     # still hold; do not treat this literal as safe without that check.
     # **The ceilings below are DERIVED, not assumed.** The founders decided the

@@ -438,10 +438,12 @@ class AppSettings(BaseSettings):
     an N-times-larger bound that changes whenever the platform scales, which is not a
     bound. Load beyond it is **absorbed by queueing, never a hard failure** (§20.1).
 
-    **This figure is still unmeasured.** §33.1 item 3's 2026-09-30 run tested the 256K input
-    point at concurrency 1 and 8 only — two levels cannot show a throughput knee — so it
-    neither confirms nor contradicts 200, and the bound stays on DeepInfra's published limit
-    until a run walks enough levels to locate the knee."""
+    **The figure is the provider's documented limit, adopted directly — not an operating
+    point owed a measurement.** DeepInfra's published rate limits state a default of **200
+    concurrent requests per model**, so 200 is the account's ceiling; the semaphore is set
+    to it deliberately rather than to a fraction of it, and load beyond it queues (§20.1).
+    §33.1 item 3's 2026-09-30 run measured the separate 256K input-point question and is not
+    a semaphore measurement — nor was one owed."""
 
     inference_admission_aging_seconds: float = Field(default=30.0, gt=0.0)
     """§32.59's wait-time aging, as the one number the mechanism needs.
@@ -473,8 +475,9 @@ class AppSettings(BaseSettings):
     timeout, so the ceiling is practical and the earlier gap §20.4 named is closed for the
     input point. Eulen's estimator over-counts the provider by a stable ~1.94%, inside §8.7's
     tolerance and in the safe direction. It remains a variable so the value moves with a
-    configuration change rather than a release. What the run does **not** settle is §20.2's
-    semaphore size — see `inference_max_concurrency`.
+    configuration change rather than a release. §20.2's semaphore size is a separate question,
+    settled by decision rather than by any run — it is the provider's documented per-model
+    limit; see `inference_max_concurrency`.
 
     One shared total, never per-layer allocations (§8.1). What happens when it binds is
     §8.4's strict priority order, and region A is never what gives.
@@ -708,7 +711,7 @@ class AppSettings(BaseSettings):
 
     visual_embedding_request_timeout_seconds: float = Field(default=60.0, gt=0.0)
     """How long one page- or query-embedding call may take. Shorter than
-    `inference_request_timeout_seconds` (120s) because this is a single-image embedding
+    `inference_request_timeout_seconds` (600s) because this is a single-image embedding
     request, not a long-reasoning chat completion — the two calls have different latency
     profiles and a shared timeout would be tuned for the wrong one either way."""
 
@@ -1329,6 +1332,10 @@ class AppSettings(BaseSettings):
     **A configuration value precisely because §10.3.4's Arabic acceptance bake-off decides
     it, and this value is what the gate decided** -- `eval/ocr/acceptance-v1`, 86 cases
     across both languages and all three modalities, report fingerprint `32c80874da5d`.
+    The set has since been extended to **120 cases** and the adopted engine re-scored
+    (`acceptance-v1/report.json`, now fingerprint `145f3790a858`, ar typeset 0.929 /
+    handwriting bar 0.808), which is the run to quote; the table below is the original
+    86-case comparison.
     Fourteen engines were scored on identical cases behind one protocol; these are the
     three that ever led a measure, on Arabic:
 
@@ -1384,8 +1391,8 @@ class AppSettings(BaseSettings):
 
     **True, and it took fourteen engines to earn it.** The bar is the *worse* of the two
     languages against a 0.75 floor, because §22.1 makes them equal.
-    `azure-document-intelligence` reads Arabic handwriting at 0.793 and English at 0.808,
-    so the bar is 0.793 and it clears. Every other engine ever scored failed it --
+    `azure-document-intelligence` reads Arabic handwriting at 0.848 and English at 0.808
+    (120-case re-score), so the bar is 0.808 and it clears. Every other engine ever scored failed it --
     the best bar any of the other thirteen reached was `paddleocr-vl`'s 0.680, and the
     previous default measured 0.386.
 

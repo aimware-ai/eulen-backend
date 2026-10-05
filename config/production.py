@@ -13,7 +13,7 @@ or reporting to Track A over an unsigned channel. The rest of the surface degrad
 honestly instead: an absent Springer key is a skipped rung of §10.1.1's source hierarchy,
 not a broken deployment.
 
-**The OCR service is the eighth and ninth, added after §30.3 was written and by the same
+**The OCR service is the seventh and eighth, added after §30.3 was written and by the same
 test it states.** §30.3's list predates §10.3.4's acceptance gate: when it was written the
 OCR engine was `[OPEN]`, every candidate was a local library, and there was no OCR
 credential for it to name. The gate has since selected a hosted service as the exclusive

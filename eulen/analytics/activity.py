@@ -21,7 +21,7 @@ cost and development cost are therefore one `GROUP BY` apart rather than two sys
    stream, and adding it needed **no database migration at all**.
 
 **Declared closed and in full from the outset**, for the reason §9.4 declares `purpose`
-once: a value added later leaves every earlier row unclassifiable. The eight development
+once: a value added later leaves every earlier row unclassifiable. The nine development
 activities are §18.9 Group D's register exactly, plus `product` — the value every
 request-path call carries and the only one a student's turn can.
 
@@ -89,11 +89,11 @@ class Activity(StrEnum):
     """
 
     PIXEL_RETRIEVAL_EXPERIMENT = "pixel_retrieval_experiment"
-    """§33.1 item 5, if it is ever run.
+    """§33.1 item 5 — the pixel-retrieval experiment (discovery 2026-09-16, confirmatory
+    2026-09-17; `eval/pixel/`).
 
-    Declared although the experiment is not scheduled (§33.1 places it under "not
-    scheduled"), because the whole point of an up-front closed enum is that spend which
-    happens before its member exists cannot be classified afterwards.
+    Declared from the outset because an up-front closed enum is what lets spend that happens
+    before its member exists be classified afterwards; both runs are filed under it.
     """
 
 

@@ -85,6 +85,13 @@ so it was left alone.
 
 ## Resolved under the production-economics precedence rule (2026-09-24)
 
+> **Superseded on 2026-09-27 by the fixed-dollar credit.** The capacities named below
+> (Idle 166/541, Mach 416/1,353, Escape 999/3,248 at $0.00088/credit) were re-decided that
+> day to **Idle 123/400, Mach 203/660, Escape 627/2,040** against an exact worst case of half
+> the tier's price (`EULEN_BACKEND_ARCHITECTURE.md` §18.1, §31 #57). The reconciliation
+> reasoning below is preserved as the history of a different event — the 2026-09-24 alignment
+> of the simulator with the runtime — not as the current capacities.
+
 A follow-up directive made this branch's decided and measured economics authoritative over
 conflicting local documentation, assumptions, simulations and legacy values. The two items
 above were therefore closed rather than left open:

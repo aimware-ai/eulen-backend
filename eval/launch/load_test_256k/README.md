@@ -62,11 +62,11 @@ a fully cold load arm should vary the filler body itself per request, not just t
 **Resolved:** whether the 262,144-token input point is served, at what latency, with what
 failure rate, and whether the tokenizer reconciles at the ceiling.
 
-**Not resolved (and not attempted):**
+**Not resolved here (and not this run's question):**
 
-- **The §20.2 concurrency semaphore.** Two concurrency levels (1 and 8) cannot show a knee,
-  and 8 is two orders of magnitude from the configured 200. `INFERENCE_MAX_CONCURRENCY = 200`
-  remains founded on DeepInfra's published limit, not on this run.
+- **The §20.2 concurrency semaphore.** It is not measured by a load test. `INFERENCE_MAX_CONCURRENCY = 200`
+  is DeepInfra's documented default of **200 concurrent requests per model**, adopted directly as the
+  account ceiling (§20.2) — so there is no knee below the account limit to locate.
 - **Fleet-wide capacity / deployment-host behaviour.** This ran from a Windows dev host
   (`POLARIS`, Windows 10.0.19045), not the Railway deployment host; and one client cannot
   measure the provider's account ceiling.

@@ -15,7 +15,7 @@ by hand. This package makes that methodology executable, testable, and
 extensible to the full space of scenarios the founder asked to be able to
 test -- provider pricing changes, usage distributions, tier-eligibility
 questions ("should Deep Research be Mach-eligible or Escape-only?"),
-concurrency spikes, and safety-margin sensitivity -- so decisions are made
+concurrency spikes, and margin sensitivity -- so decisions are made
 against measured simulation output, not arbitrary numbers.
 
 ## Provider switching is first-class, not bolted on
@@ -44,7 +44,7 @@ more `ProviderPricing` instance in `providers.py`, nothing else.
 ## Real-time-configurable values, by design
 
 Every economically meaningful parameter -- provider, model, pricing, action
-costs, bucket-split fractions, tier entitlements, safety margin, overage
+costs, bucket-split fractions, tier entitlements, overage
 markup -- lives in `EulenEconomicConfig`, a frozen (immutable) Pydantic
 model. `EulenEconomicConfig.with_provider(...)` and
 `.with_tier_update(...)` are the pattern for producing a modified config
@@ -92,7 +92,7 @@ python run.py                       # run the full scenario suite, write EULEN_E
 
 It does not fabricate the business inputs no simulator can supply on its
 own -- real target margins, real message-size telemetry, real growth
-projections, a chosen safety-margin percentage, a chosen overage markup.
+projections, a chosen overage markup.
 Every one of these is an explicit `ASSUMED` default in `providers.py`, cited
 inline, and the generated report states plainly which figures are
 Observed/cited versus assumed. Running this package does not "finalize"

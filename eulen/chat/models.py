@@ -19,8 +19,8 @@ investigation, and no endpoint returns it. A deleted message that kept influenci
 answers would be the failure the rule exists to prevent, so §8's assembler filters on
 this column rather than trusting the caller to.
 
-**Which §4.2 columns are here, and which wait.** `threads.shared_thread_id` arrives with
-Phase 10, which owns study groups (§16.5) and is the phase that can populate it —
+**Which §4.2 columns are here.** `threads.shared_thread_id` arrived with
+Phase 10, which owns study groups (§16.5) and is the phase that populated it —
 following the practice `users` already set. `messages.detected_language` arrived on
 exactly those terms with §10.2's router, which is the thing that detects it (§7.8), and
 `messages.author_user_id` with the shared thread, which is the first place a message's

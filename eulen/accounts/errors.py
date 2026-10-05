@@ -489,8 +489,9 @@ def window_exhausted(
             "pool": pool,
             "binding_window": binding_window,
             # ISO-8601 with an offset, never a local time or a bare wall clock. The
-            # client renders it in the device's timezone; this backend does not yet know
-            # the student's (§14.2 brings `users.timezone` with the scheduler).
+            # client renders it in the device's timezone — a deliberate split (§10.4,
+            # `accounts/copy.py`), not a gap: `users.timezone` is stored (§14.2) but the
+            # device zone is what a per-device instant should render in.
             "reset_at": reset_at.isoformat() if reset_at is not None else None,
             "overage_available": overage_available,
             "remaining_5h": remaining_5h,

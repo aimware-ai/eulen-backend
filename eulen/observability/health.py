@@ -24,11 +24,10 @@ settings construction and never reaches readiness at all. A second check here co
 disagree with the first.
 
 **Registration belongs to the phase that owns the client.** This module ships the
-registry, the states and the endpoints; it registers nothing. Phase 2 registers Postgres,
-Redis and object storage alongside the clients that can genuinely probe them, and Phase 5
-registers provider reachability. Until then `/health/ready` reports an empty dependency
-map, which is the honest answer for a service that has no dependencies yet — not a
-placeholder for one.
+registry, the states and the endpoints; the phases register into it. Phase 2 registered
+Postgres, Redis and object storage alongside the clients that can genuinely probe them, and
+Phase 5 registered provider reachability, so `/health/ready` now reports the live dependency
+map rather than the empty one a service with no dependencies yet would honestly show.
 
 **Nothing here discloses internals.** A failing probe reports `failing` and nothing
 more; the exception is logged server-side, redacted (§25.1). The endpoint is

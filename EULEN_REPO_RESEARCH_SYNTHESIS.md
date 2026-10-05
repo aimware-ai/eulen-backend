@@ -792,8 +792,16 @@ the individual sub-reports.
   is language-dependent.
 
 ### 4.3 Document ingestion / OCR (book library + attachments)
+
+> **Status (2026-10-04).** The Arabic bake-off this subsection defers to has run: it selected
+> **Azure AI Document Intelligence** (`prebuilt-layout`) as the OCR engine, leaving **Docling**
+> the structural parser — so the "presumptive primary" framing below is settled, and the OCR
+> candidates listed (PaddleOCR-VL, QARI-OCR, Baseer, Surya/RapidOCR) did not carry it
+> (`EULEN_BACKEND_ARCHITECTURE.md` §10.3.4, §33.1 item 1; `eval/ocr/`). The licensing exclusions
+> at the foot of the list are unaffected and stand as written.
+
 - **`docling`** (MIT) — adopt as the presumptive primary structural parser
-  (§2.9), pending the Arabic bake-off (§2.6).
+  (§2.9); the bake-off (§2.6) has since run and left it the structural parser (status note above).
 - **`pdfplumber`** (MIT) — adopt as the diagnostic/ground-truth measurement
   harness for the Arabic bake-off itself.
 - **`pypdf`** (BSD-3) — adopt for object-level manipulation and upload
@@ -905,9 +913,9 @@ that §33.1 item 1 calls the irreversible variable (`eval/ocr/README.md`,
 ## 6. Open items this research touches but does not resolve
 
 Per `CLAUDE.md` §6.2, restated here as a single consolidated list so no reader
-mistakes any finding above for a resolution. **Status column added 2026-08-20**
-— four items below were open when this research was written and have since
-been resolved by founder decision in `AIMWARE_CONCEPT.md`; the "how this
+mistakes any finding above for a resolution. **Status column added 2026-08-20,
+completed 2026-10-04** — every item below was open when this research was written
+and has since been resolved or narrowed by a founder decision; the "how this
 research touches it" column is left as originally written, as a record of this
 research's own scope at the time.
 
@@ -916,9 +924,9 @@ research's own scope at the time.
 | Provider/model pairing permanence | Prefix-cache economics (§2.2) and pixel-space retrieval's VLM-reader requirement (§2.13) both bear on this criterion; neither resolves it | **Resolved** — fixed to DeepInfra serving DeepSeek-V4-Flash-0731 (`AIMWARE_CONCEPT.md` §4.2.1) |
 | Context-window ceiling (was 128K–200K) | The DeepSeek adapter's default context figure (§2.3) and extraction-quality-changes-token-consumption arguments (§2.5) touch allocation, not the ceiling itself | **Resolved** — fixed at exactly 256K tokens (`AIMWARE_CONCEPT.md` §4.2.3) |
 | Textbook copyright exposure | Referenced only as the reason the Arabic-ingestion question has real business weight (§2.6); **no legal opinion offered anywhere in this research** | **Resolved** — gated on prior legal clearance, no legal review required (`AIMWARE_CONCEPT.md` §4.3.2) |
-| Attachment-type allowlist | Capability-and-risk *signals* found (`inspectPdf`, `replacementCharRatio`, hidden-text flags, embedded-`/Filespec` detection) would inform the list; none enumerate or resolve it | **Resolved** — ownership delegated to the implementation team (`AIMWARE_CONCEPT.md` §4.7.6); the literal list itself is still pending |
-| Arabic-academic-source gap | Reinforced, not closed, by every document-processing finding in Groups 3 and 4 — the tooling side is verified weak for Arabic across every repo examined except by delegation (`pdf.js`'s bidi implementation) | **Still open** — not part of the 2026-08-20 founder-decision round |
-| Firecrawl server licensing (newly surfaced, not previously an `[OPEN]` item) | AGPL-3.0 server vs. MIT SDK (§2.8) — a real decision point worth recording explicitly if self-hosting is ever considered | **Still open** — not part of the 2026-08-20 founder-decision round |
+| Attachment-type allowlist | Capability-and-risk *signals* found (`inspectPdf`, `replacementCharRatio`, hidden-text flags, embedded-`/Filespec` detection) would inform the list; none enumerate or resolve it | **Resolved** — ownership delegated to the implementation team (`AIMWARE_CONCEPT.md` §4.7.6); the day-one list is set (`EULEN_BACKEND_ARCHITECTURE.md` §7.6, founder 2026-08-21) |
+| Arabic-academic-source gap | Reinforced, not closed, by every document-processing finding in Groups 3 and 4 — the tooling side is verified weak for Arabic across every repo examined except by delegation (`pdf.js`'s bidi implementation) | **Narrowed 2026-08-21, amended 2026-09-30** — DOAJ and OpenAlex both expose free, key-less Arabic-language filtering; what remains unreachable is an Arabic-*specialist* index without a negotiated licence (`EULEN_BACKEND_ARCHITECTURE.md` §10.7.1, §10.7.3) |
+| Firecrawl server licensing (newly surfaced, not previously an `[OPEN]` item) | AGPL-3.0 server vs. MIT SDK (§2.8) — a real decision point worth recording explicitly if self-hosting is ever considered | **Resolved 2026-08-21** — hosted API only, self-hosting architecturally excluded on AGPL §13 grounds (`EULEN_BACKEND_ARCHITECTURE.md` §32.42). Reopening is a founder decision, not a default |
 
 ---
 

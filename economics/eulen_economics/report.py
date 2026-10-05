@@ -304,10 +304,13 @@ def render_markdown(suite: FullScenarioSuite) -> str:
         w(f"- Within assumed capacity: {est.within_assumed_capacity}")
     else:
         w(
-            "- No capacity figure was supplied for comparison -- "
-            "`doc/INFERENCE_PROVIDER_COMPARISON.md` did not find a published "
-            "concurrency ceiling for DeepInfra; this is a real, unresolved gap, "
-            "not filled in here by assumption."
+            "- No tokens-per-second capacity figure was supplied for comparison. "
+            "DeepInfra's concurrency ceiling itself is documented rather than unknown "
+            "-- a default of 200 concurrent requests per model "
+            "(`docs.deepinfra.com/account/rate-limits`), adopted directly as the "
+            "account ceiling in `EULEN_BACKEND_ARCHITECTURE.md` Sec 20.2 -- but that "
+            "is a request ceiling, not the token-throughput figure this comparison "
+            "wants, which is why none is asserted here."
         )
     w("")
 
