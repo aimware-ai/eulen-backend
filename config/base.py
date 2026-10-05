@@ -1392,8 +1392,8 @@ class AppSettings(BaseSettings):
     **True, and it took fourteen engines to earn it.** The bar is the *worse* of the two
     languages against a 0.75 floor, because §22.1 makes them equal.
     `azure-document-intelligence` reads Arabic handwriting at 0.848 and English at 0.808
-    (120-case re-score), so the bar is 0.808 and it clears. Every other engine ever scored failed it --
-    the best bar any of the other thirteen reached was `paddleocr-vl`'s 0.680, and the
+    (120-case re-score), so the bar is 0.808 and it clears. Every other engine ever scored
+    failed it -- the best bar any of the other thirteen reached was `paddleocr-vl`'s 0.680, and the
     previous default measured 0.386.
 
     The two languages landing within 0.015 of each other is also what distinguishes
