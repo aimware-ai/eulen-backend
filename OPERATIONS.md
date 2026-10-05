@@ -367,9 +367,10 @@ against §32.72's `activity` dimension, so `tools.ledger --report register` repr
 **Both cost shapes, since the ledger learned to hold a vendor call** (§25.2). An item that buys
 tokens files them from the provider's own `usage`; an item that buys pages or requests — the OCR
 bake-off, the web-search comparison, the paper-rung discovery arms — files those, priced from the
-vendor's own reported charge where it gives one and from `VENDOR_PRICE_*` otherwise. A vendor
-with no configured price is reported as **unpriced units**, never as zero: `register` carries
-`fully_priced` and names the vendors whose spend the dollar total omits.
+vendor's own reported charge where it gives one and from the price catalog
+(`eulen/accounts/pricing/catalog.toml`) otherwise. A vendor with no configured price is
+reported as **unpriced units**, never as zero: `register` carries `fully_priced` and names
+the vendors whose spend the dollar total omits.
 
 | Item | Command | What it decides |
 |---|---|---|
