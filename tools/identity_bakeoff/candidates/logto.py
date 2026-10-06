@@ -194,6 +194,8 @@ class Logto(Candidate):
             raise ApiError(response.status_code, path, response.text[:500])
         if response.status_code == 204 or not response.content:
             return {}
+        if "json" not in response.headers.get("content-type", ""):
+            return {}
         return response.json()
 
     def _headers(self, endpoint: str) -> dict[str, str]:
@@ -509,7 +511,15 @@ class Logto(Candidate):
             )
             return _tokens(body)
         except ApiError as error:
-            raise SignInRefused(str(error)[:300]) from error
+            text = str(error).lower()
+            kind = (
+                "no_account"
+                if "not_exist" in text or "not exist" in text
+                else "invalid_credentials"
+                if "invalid_credentials" in text
+                else "other"
+            )
+            raise SignInRefused(str(error)[:300], kind) from error
         finally:
             if browser is not None:
                 await browser.aclose()

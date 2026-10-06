@@ -363,9 +363,12 @@ class Keycloak(Candidate):
             None,
         )
         if form is None:
+            kept = self.snapshot("registration-page", page_response)
             await browser.aclose()
             return SignUpOutcome(
-                "refused", f"no registration form: HTTP {page_response.status_code}"
+                "refused",
+                f"no registration form: HTTP {page_response.status_code} ({kept}); "
+                f"{_forms_summary(page_response.text)} cookies={browser.cookie_log[-6:]}",
             )
         fields = {**form.fields, "email": email, "password": password, "password-confirm": password}
         if "username" in fields:
@@ -407,7 +410,11 @@ class Keycloak(Candidate):
                 (f for f in parse_page(page_response.text).forms if "password" in f.fields), None
             )
             if form is None:
-                raise SignInRefused(f"no login form: HTTP {page_response.status_code}")
+                kept = self.snapshot("login-page", page_response)
+                raise SignInRefused(
+                    f"no login form: HTTP {page_response.status_code} ({kept}); "
+                    f"{_forms_summary(page_response.text)} cookies={browser.cookie_log[-6:]}"
+                )
             target = _absolute(url, form.action)
             response = await browser.request(
                 "POST", target, data={**form.fields, "username": email, "password": password}
@@ -418,9 +425,9 @@ class Keycloak(Candidate):
             if result.stopped_at is None:
                 text = _text_of(result).lower()
                 if "invalid" in text:
-                    raise SignInRefused("invalid_credentials")
+                    raise SignInRefused("invalid_credentials", "invalid_credentials")
                 if "verify" in text:
-                    raise SignInRefused("verify_email_required")
+                    raise SignInRefused("verify_email_required", "unverified")
                 raise SignInRefused(text[:200])
             landed = query_of(result.stopped_at)
             if "code" not in landed:
@@ -469,7 +476,12 @@ class Keycloak(Candidate):
             )
             outcome.hops = hops.hops
             if hops.stopped_at is None:
-                outcome.detail = _text_of(hops)[:300] or f"HTTP {first.status_code}"
+                kept = self.snapshot(f"social-{provider}-start", hops.response)
+                outcome.detail = (
+                    f"{_text_of(hops)[:300] or 'HTTP ' + str(first.status_code)} ({kept}); "
+                    f"hops: {[(h.status, h.url[:80]) for h in hops.hops]} "
+                    f"cookies={browser.cookie_log[-6:]}"
+                )
                 return outcome
             callback_url = hops.stopped_at
             if tamper_state:
@@ -638,3 +650,10 @@ def _text_of(result: FollowResult) -> str:
         return ""
     page = parse_page(result.response.text)
     return " ".join([page.title, *page.text]).strip()
+
+
+def _forms_summary(markup: str) -> str:
+    """What forms a page offers, for a failure message: `[(id, action, field names)]`."""
+    page = parse_page(markup)
+    forms = [(f.form_id, f.action[:60], sorted(f.fields)) for f in page.forms]
+    return f"title={page.title.strip()!r} forms={forms} text={' '.join(page.text)[:200]!r}"

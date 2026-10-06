@@ -728,6 +728,10 @@ class Mock:
             }
             if identity.get("email") and identity.get("email_claim", True):
                 claims["email"] = identity["email"]
+            if "xms_edov" in identity:
+                # The optional claim Microsoft documents for "the email's domain owner is
+                # verified"; absent unless the application configured it.
+                claims["xms_edov"] = identity["xms_edov"]
             id_token = self._id_token(
                 issuer=issuer,
                 audience=record["client_id"],

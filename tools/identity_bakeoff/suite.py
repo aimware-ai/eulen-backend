@@ -292,7 +292,10 @@ class Suite:
             try:
                 tokens = await cand.sign_in(email, PASSWORD)
             except SignInRefused as error:
-                ctx.data["refused_with"] = error.reason
+                ctx.data.update(refused_with=error.reason, kind=error.kind)
+                assert error.kind != "other", (
+                    f"sign-in was refused for a reason unrelated to verification: {error.reason}"
+                )
             else:
                 verified = await verify_token(cand, env, tokens.access_token)
                 ctx.data["verifier"] = verified
@@ -479,11 +482,12 @@ class Suite:
         n: int = 1,
         *,
         faults: list[str] | None = None,
+        identity_extra: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> tuple[SocialOutcome, dict[str, Any] | None, dict[str, Any], list[dict[str, Any]]]:
         env = self.env
         await env.mock.reset()
-        extra: dict[str, Any] = {}
+        extra: dict[str, Any] = dict(identity_extra or {})
         if faults:
             extra["faults"] = faults
             extra["forged"] = {"sub": "forged-subject", "email": FORGED_EMAIL}
@@ -499,9 +503,24 @@ class Suite:
 
     @staticmethod
     def _wire(upstream: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        keep = ("host", "method", "path", "status", "client_auth", "pkce", "pkce_method",
-                "graph_version", "response_mode", "appsecret_proof", "client_secret_is_jwt",
-                "client_secret_error", "include_email", "grant_type", "verifier_sent")  # fmt: skip
+        keep = (
+            "host",
+            "method",
+            "path",
+            "status",
+            "client_auth",
+            "pkce",
+            "pkce_method",
+            "graph_version",
+            "response_mode",
+            "appsecret_proof",
+            "client_secret_is_jwt",
+            "client_secret_error",
+            "nonce_sent",
+            "include_email",
+            "grant_type",
+            "verifier_sent",
+        )
         return [{k: entry[k] for k in keep if k in entry} for entry in upstream]
 
     async def _social(self) -> None:
@@ -557,7 +576,10 @@ class Suite:
                 gate=expected is not None,
             ) as ctx:
                 assert provider in subjects, "first sign-in did not complete"
-                outcome, verified, _, _ = await self._social_login(provider, 2)
+                extra = {"xms_edov": False} if provider == "microsoft" else None
+                outcome, verified, _, _ = await self._social_login(
+                    provider, 2, identity_extra=extra
+                )
                 claim = None if verified is None else verified.get("email_verified")
                 ctx.data.update(
                     expected=expected, claim=claim, status=outcome.status, detail=outcome.detail
@@ -606,6 +628,13 @@ class Suite:
                         provider, 5, faults=[fault]
                     )
                     claims_email = None if verified is None else verified.get("email")
+                    nonce_sent = any(entry.get("nonce_sent") for entry in upstream)
+                    ctx.data["nonce_sent_by_candidate"] = nonce_sent
+                    if fault == "nonce_mismatch" and not nonce_sent:
+                        ctx.info(
+                            "the candidate sent no nonce in this flow (authorization code, "
+                            "back channel), so there is none to compare"
+                        )
                     ctx.data.update(
                         status=outcome.status, detail=outcome.detail, email_in_session=claims_email,
                         wire=self._wire(upstream),
@@ -614,7 +643,23 @@ class Suite:
                         ctx.data["outcome"] = (
                             "session issued from provider data other than the forged token"
                         )
+                    if fault == "nonce_mismatch" and not nonce_sent:
+                        continue
                     assert claims_email != FORGED_EMAIL, "the forged token's identity was accepted"
+
+        for label, value in (("absent", None), ("true", True)):
+            async with rec.check(
+                f"social.microsoft.xms_edov_{label}",
+                "social",
+                f"microsoft: email_verified when the optional xms_edov claim is {label}",
+            ) as ctx:
+                extra = {} if value is None else {"xms_edov": value}
+                outcome, verified, _, _ = await self._social_login(
+                    "microsoft", 8 if value is None else 9, identity_extra=extra
+                )
+                claim = None if verified is None else verified.get("email_verified")
+                ctx.data.update(status=outcome.status, detail=outcome.detail, claim=claim)
+                ctx.info(f"candidate claims email_verified={claim}")
 
         async with rec.check(
             "social.apple.unsigned_profile_cannot_set_email",

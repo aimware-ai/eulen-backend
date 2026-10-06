@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from tools.identity_bakeoff import pki
 from tools.identity_bakeoff.candidates.base import (
+    CLIENT_ORIGIN,
     CLIENT_REDIRECT,
     Candidate,
     Environment,
@@ -347,7 +348,13 @@ class SupabaseAuth(Candidate):
         )
         body = response.json()
         if response.status_code != 200:
-            raise SignInRefused(str(body.get("error_code") or body.get("msg") or body))
+            code = str(body.get("error_code") or "")
+            kind = {
+                "email_not_confirmed": "unverified",
+                "invalid_credentials": "invalid_credentials",
+                "user_not_found": "no_account",
+            }.get(code, "other")
+            raise SignInRefused(str(code or body.get("msg") or body), kind)
         return _tokens(body)
 
     async def refresh(self, tokens: Tokens) -> Tokens:
@@ -358,7 +365,13 @@ class SupabaseAuth(Candidate):
         )
         body = response.json()
         if response.status_code != 200:
-            raise SignInRefused(str(body.get("error_code") or body.get("msg") or body))
+            code = str(body.get("error_code") or "")
+            kind = {
+                "email_not_confirmed": "unverified",
+                "invalid_credentials": "invalid_credentials",
+                "user_not_found": "no_account",
+            }.get(code, "other")
+            raise SignInRefused(str(code or body.get("msg") or body), kind)
         return _tokens(body)
 
     # ------------------------------------------------------------------ social
@@ -408,7 +421,7 @@ class SupabaseAuth(Candidate):
 
         response = await hit_callback()
         result = await browser.follow(
-            response, callback_url, stop=lambda u: u.startswith(CLIENT_REDIRECT)
+            response, callback_url, stop=lambda u: u.startswith(CLIENT_ORIGIN)
         )
         outcome.hops += result.hops
         if result.stopped_at is None:
@@ -438,7 +451,7 @@ class SupabaseAuth(Candidate):
         if replay_callback:
             again = await hit_callback()
             replayed = await browser.follow(
-                again, callback_url, stop=lambda u: u.startswith(CLIENT_REDIRECT)
+                again, callback_url, stop=lambda u: u.startswith(CLIENT_ORIGIN)
             )
             replay_landed = query_of(replayed.stopped_at) if replayed.stopped_at else {}
             outcome.detail = "replay: " + (

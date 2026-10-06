@@ -20,7 +20,8 @@ from tools.identity_bakeoff.dockerx import Container
 from tools.identity_bakeoff.flows import Browser, Hop, Mailpit, MockControl
 
 PROVIDERS: Final = ("google", "apple", "facebook", "microsoft", "x")
-CLIENT_REDIRECT: Final = "http://localhost:3000/callback"
+CLIENT_ORIGIN: Final = "http://localhost:3000"
+CLIENT_REDIRECT: Final = f"{CLIENT_ORIGIN}/callback"
 """Where the Eulen web client receives an authorization response. Nothing listens there; the
 driver reads the redirect instead of following it."""
 
@@ -28,10 +29,16 @@ PASSWORD: Final = "Correct-Horse-9-Battery"
 
 
 class SignInRefused(Exception):  # noqa: N818
-    """A candidate declined to issue tokens; `reason` is its own explanation."""
+    """A candidate declined to issue tokens.
 
-    def __init__(self, reason: str) -> None:
+    `reason` is its own explanation; `kind` is the harness's reading of it, one of `unverified`
+    (the address is not confirmed), `no_account` (nothing exists to sign in to),
+    `invalid_credentials`, or `other`.
+    """
+
+    def __init__(self, reason: str, kind: str = "other") -> None:
         self.reason = reason
+        self.kind = kind
         super().__init__(reason)
 
 
@@ -213,3 +220,15 @@ class Candidate(abc.ABC):
     # ------------------------------------------------------------------ shared helpers
     def discovery_url(self) -> str | None:
         return None
+
+    def snapshot(self, label: str, response: httpx2.Response | None) -> str:
+        """Keep a page for the evidence bundle and return where it was written."""
+        directory = self.env.work / "pages"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{self.name}-{label}.html"
+        if response is None:
+            path.write_text("(no response)", encoding="utf-8")
+        else:
+            head = f"<!-- HTTP {response.status_code} {response.url} -->\n"
+            path.write_text(head + response.text[:200_000], encoding="utf-8")
+        return path.name

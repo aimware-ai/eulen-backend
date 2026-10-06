@@ -57,11 +57,14 @@ class _FormParser(HTMLParser):
         self._current: Form | None = None
         self.title = ""
         self._in_title = False
+        self._skipping = 0
         self.text: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = {key: (value or "") for key, value in attrs}
-        if tag == "title":
+        if tag in ("script", "style"):
+            self._skipping += 1
+        elif tag == "title":
             self._in_title = True
         elif tag == "form":
             self._current = Form(
@@ -78,12 +81,16 @@ class _FormParser(HTMLParser):
                 self._current.fields.setdefault(name, values.get("value", ""))
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "title":
+        if tag in ("script", "style"):
+            self._skipping = max(0, self._skipping - 1)
+        elif tag == "title":
             self._in_title = False
         elif tag == "form":
             self._current = None
 
     def handle_data(self, data: str) -> None:
+        if self._skipping:
+            return
         if self._in_title:
             self.title += data
         elif data.strip():
@@ -120,18 +127,72 @@ class FollowResult:
         return parse_page(self.response.text)
 
 
+@dataclass(slots=True)
+class _Cookie:
+    name: str
+    value: str
+    path: str
+    host: str
+
+
 class Browser:
-    """A stateful, redirect-by-redirect HTTP client that can reach the mocked provider hosts."""
+    """A stateful, redirect-by-redirect HTTP client that can reach the mocked provider hosts.
+
+    Cookies are kept by this class rather than by the HTTP library's jar: the flows run against
+    `http://localhost`, where a real browser accepts a `Secure` cookie and a library jar does
+    not, so honouring `Secure` and `SameSite` here would make every candidate that sets them
+    look broken. The cookie's name, value, path and host are kept; its other attributes are
+    recorded in `cookie_log` as evidence of what each candidate asks a browser to do.
+    """
 
     def __init__(self, ca_file: Path, mock_tls_port: int) -> None:
         self._mock_port = mock_tls_port
         self.client = httpx2.AsyncClient(follow_redirects=False, verify=str(ca_file), timeout=60.0)
+        self._cookies: list[_Cookie] = []
+        self.cookie_log: list[str] = []
 
     async def aclose(self) -> None:
         await self.client.aclose()
 
     def clear_cookies(self) -> None:
-        self.client.cookies.clear()
+        self._cookies.clear()
+
+    def _cookie_header(self, host: str, path: str) -> str | None:
+        matching = [
+            cookie
+            for cookie in self._cookies
+            if cookie.host == host
+            and (
+                cookie.path == "/"
+                or path == cookie.path
+                or path.startswith(cookie.path if cookie.path.endswith("/") else cookie.path + "/")
+            )
+        ]
+        matching.sort(key=lambda cookie: len(cookie.path), reverse=True)
+        return "; ".join(f"{c.name}={c.value}" for c in matching) or None
+
+    def _ingest(self, host: str, request_path: str, response: httpx2.Response) -> None:
+        for raw in response.headers.get_list("set-cookie"):
+            pieces = [piece.strip() for piece in raw.split(";")]
+            name, _, value = pieces[0].partition("=")
+            attributes = {
+                key.lower(): rest for key, _, rest in (piece.partition("=") for piece in pieces[1:])
+            }
+            self.cookie_log.append(
+                f"{name} " + " ".join(sorted(key for key in attributes if key != "expires"))
+            )
+            path = attributes.get("path") or request_path.rsplit("/", 1)[0] or "/"
+            self._cookies = [
+                c
+                for c in self._cookies
+                if not (c.name == name and c.path == path and c.host == host)
+            ]
+            expired = value == "" or (
+                attributes.get("max-age", "1").lstrip("-").isdigit()
+                and int(attributes.get("max-age", "1")) <= 0
+            )
+            if not expired:
+                self._cookies.append(_Cookie(name, value, path, host))
 
     async def request(
         self,
@@ -146,12 +207,19 @@ class Browser:
         parts = urlsplit(url)
         send_headers = dict(headers or {})
         target = url
+        host = parts.netloc
         if parts.hostname in ALL_HOSTS:
             target = parts._replace(scheme="https", netloc=f"127.0.0.1:{self._mock_port}").geturl()
             send_headers["Host"] = parts.hostname or ""
-        return await self.client.request(
+        cookie = self._cookie_header(host, parts.path or "/")
+        if cookie is not None:
+            send_headers["Cookie"] = cookie
+        response = await self.client.request(
             method, target, data=data, json=json, headers=send_headers, params=params
         )
+        self._ingest(host, parts.path or "/", response)
+        self.client.cookies.clear()
+        return response
 
     async def follow(
         self,
