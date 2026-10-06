@@ -174,8 +174,9 @@ class AppSettings(BaseSettings):
     # ---------------------------------------------------------- redis (§4.4) — P2 ---
 
     redis_url: str | None = None
-    """Redis connection string, TLS (`rediss://`) in production (§32.6). Required in
-    production. Backs job queues, credit buckets, admission control, generation
+    """Redis connection string, encrypted in transit in production (§32.6): `rediss://`, or a
+    `redis://` address under `railway.internal`, which Railway's private network encrypts.
+    Required in production. Backs job queues, credit buckets, admission control, generation
     streams and the application cache."""
 
     # ------------------------------------------------- object storage (§4.3) — P2 ---

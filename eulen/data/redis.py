@@ -61,6 +61,22 @@ renders as a tree."""
 
 _TLS_SCHEME: Final = "rediss"
 
+_PRIVATE_NETWORK_DOMAIN: Final = "railway.internal"
+"""Railway's private network. "All inter-service communication uses Wireguard encryption"
+(docs.railway.com/networking/private-networking, read 2026-10-06), and a `*.railway.internal` name
+resolves only inside a project's own environment — so a `redis://` URL to one never crosses a
+network the application does not already trust, and the cleartext the TLS rule exists to refuse
+never reaches a wire that is not encrypted anyway."""
+
+
+def _is_encrypted_in_transit(url: str) -> bool:
+    """Whether `url` reaches Redis over TLS or over Railway's encrypted private network."""
+    parts = urlsplit(url)
+    if parts.scheme == _TLS_SCHEME:
+        return True
+    host = (parts.hostname or "").lower()
+    return host == _PRIVATE_NETWORK_DOMAIN or host.endswith(f".{_PRIVATE_NETWORK_DOMAIN}")
+
 
 class KeyRole(StrEnum):
     """§4.4's five roles, one key prefix each.
@@ -104,19 +120,20 @@ class RedisNotConfiguredError(RuntimeError):
 
 
 class InsecureRedisUrlError(ValueError):
-    """A production `REDIS_URL` does not use TLS.
+    """A production `REDIS_URL` is neither TLS nor on Railway's encrypted private network.
 
-    §4.4 and §32.6 make the instance TLS-only. The credential is in the URL, so a
-    `redis://` connection puts it on the wire in cleartext along with every credit
-    balance and generation chunk that follows it. Refusing at construction is the only
-    point at which this is cheap to notice.
+    §4.4 and §32.6 keep the connection encrypted in transit. The credential is in the URL, so a
+    `redis://` connection across any other network puts it on the wire in cleartext along with
+    every credit balance and generation chunk that follows it. Refusing at construction is the
+    only point at which this is cheap to notice. A `redis://` URL to a `*.railway.internal` host
+    is not that case: Railway encrypts its private network itself.
     """
 
     def __init__(self, scheme: str) -> None:
         self.scheme = scheme
         super().__init__(
-            f"REDIS_URL uses {scheme!r} in production, and the instance is TLS-only. "
-            "Use a rediss:// URL."
+            f"REDIS_URL uses {scheme!r} in production, and the connection must be encrypted. "
+            "Use a rediss:// URL, or a *.railway.internal address on Railway's private network."
         )
 
 
@@ -163,9 +180,10 @@ class RedisConnection:
         if settings.redis_url is None:
             return
 
-        scheme = urlsplit(settings.redis_url).scheme
-        if settings.environment is Environment.PRODUCTION and scheme != _TLS_SCHEME:
-            raise InsecureRedisUrlError(scheme)
+        if settings.environment is Environment.PRODUCTION and not _is_encrypted_in_transit(
+            settings.redis_url
+        ):
+            raise InsecureRedisUrlError(urlsplit(settings.redis_url).scheme)
 
         self._client = Redis.from_url(
             settings.redis_url,

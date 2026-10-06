@@ -87,6 +87,54 @@ def test_production_refuses_a_plaintext_redis_url() -> None:
     assert raised.value.scheme == "redis"
 
 
+def _production(redis_url: str) -> ProductionSettings:
+    return ProductionSettings(
+        database_url="postgresql://user:secret@host/eulen",
+        redis_url=redis_url,
+        inference_api_key="provider-key",
+        stripe_secret_key="stripe-key",
+        stripe_webhook_secret="stripe-webhook",
+        track_a_shared_secret="track-a",
+        ingestion_ocr_endpoint="https://eulen.test.cognitiveservices.azure.com/",
+        ingestion_ocr_api_key="ocr-key",
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "rediss://default:secret@cache.example.com:6379",
+        "redis://default:secret@redis.railway.internal:6379",
+        "redis://default:secret@Redis.Railway.Internal:6379/0",
+        "redis://default:secret@railway.internal:6379",
+    ],
+    ids=["tls", "railway-private", "railway-private-any-case", "railway-private-bare"],
+)
+def test_production_accepts_tls_or_railways_encrypted_private_network(url: str) -> None:
+    """Railway's private network is Wireguard-encrypted, so a `redis://` URL to a
+    `*.railway.internal` name puts nothing in cleartext on a network that is not already
+    encrypted; the rule it relaxes is about the wire, not about the scheme."""
+    assert RedisConnection(_production(url)).is_configured
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "redis://default:secret@redis.railway.app:6379",
+        "redis://default:secret@roundhouse.proxy.rlwy.net:6379",
+        "redis://default:secret@redis.railway.internal.evil.example:6379",
+        "redis://default:secret@notrailway.internal:6379",
+        "redis://default:secret@127.0.0.1:6379",
+    ],
+    ids=["public-domain", "tcp-proxy", "suffix-spoof", "lookalike", "loopback"],
+)
+def test_production_still_refuses_a_plaintext_url_to_anywhere_else(url: str) -> None:
+    """Only the private network's own names are exempt: Railway's public TCP proxy, a name that
+    merely contains `railway.internal`, and a bare address all cross a network nobody encrypts."""
+    with pytest.raises(InsecureRedisUrlError):
+        RedisConnection(_production(url))
+
+
 def test_local_development_may_use_a_plaintext_redis() -> None:
     """A developer running Redis on `localhost` has no certificate, and requiring one
     would make the local path unreachable rather than secure."""
