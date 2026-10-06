@@ -62,8 +62,10 @@ from eulen.accounts.pricing.bounds import billed_minutes
 from eulen.analytics.vendors import Vendor
 from eulen.knowledge.external import antibot, throttle
 from eulen.knowledge.external.boundary import RawResponse
+from eulen.knowledge.external.firecrawl import NAME as FIRECRAWL
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.external.guard import PinnedUrl, Resolver, resolve_and_pin, system_resolver
+from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.throttle import HostThrottle
 
 logger = logging.getLogger(__name__)
@@ -399,16 +401,24 @@ class FetchLadder:
         firecrawl: FirecrawlClient,
         browser: BrowserFetcher,
         resolver: Resolver = system_resolver,
+        pacer: ProviderPacer | None = None,
     ) -> None:
         self._policy = policy
         self._throttle = host_throttle
         self._firecrawl = firecrawl
         self._browser = browser
+        self._pacer = pacer
+        """The vendor-ceiling gate rung 2 passes (`pacing.POLICIES["firecrawl"]`). Optional so the
+        evaluation harnesses, which pace themselves, can build a ladder without a broker; the
+        product's own construction (`knowledge/runtime.py`) always supplies it."""
         self._resolver = resolver
         self._impersonating = ImpersonatingFetcher(policy, resolver=resolver)
 
-    async def fetch(self, url: str, *, meter: LadderMeter) -> RawResponse:
+    async def fetch(self, url: str, *, meter: LadderMeter, background: bool = False) -> RawResponse:
         """Walk the ladder until a rung produces something worth extracting.
+
+        `background` marks a fetch no student is waiting on (Deep Research's many batches), so
+        that it can never spend the vendor token a turn needs (`pacing.ProviderPolicy`).
 
         Raises rather than returning a sentinel, because there is no useful "empty
         response": a caller either has bytes to put through the boundary or has a reason to
@@ -422,7 +432,7 @@ class FetchLadder:
                 raise ThrottledError(decision.reason)
             pinned = resolve_and_pin(current, resolver=self._resolver)
 
-            response = await self._climb(pinned, meter)
+            response = await self._climb(pinned, meter, background=background)
             location = _redirect_target(response)
             if location is None:
                 return response
@@ -447,7 +457,9 @@ class FetchLadder:
         navigation and its read, each bounded by the rung timeout."""
         return billed_minutes(3 * self._policy.timeout_seconds)
 
-    async def _climb(self, pinned: PinnedUrl, meter: LadderMeter) -> RawResponse:
+    async def _climb(
+        self, pinned: PinnedUrl, meter: LadderMeter, *, background: bool
+    ) -> RawResponse:
         """Rung 1, then rung 2, then rung 3, each on the signal beneath it — each billed
         rung approved by `meter` before it is reached and reported to it after.
 
@@ -471,7 +483,7 @@ class FetchLadder:
                 "Escalating fetch to the hosted API",
                 extra={"fetch_rung": Rung.FIRECRAWL.value, "fetch_signal": signal},
             )
-            escalated, credits_used = await self._rung_two(pinned)
+            escalated, credits_used = await self._rung_two(pinned, background=background)
             meter.record(Vendor.FIRECRAWL, credits_used)
             if escalated is not None:
                 await self._observe(pinned, escalated)
@@ -552,10 +564,51 @@ class FetchLadder:
                 rung=Rung.IMPERSONATE.value,
             )
 
-    async def _rung_two(self, pinned: PinnedUrl) -> tuple[RawResponse | None, int]:
+    async def _rung_two(
+        self, pinned: PinnedUrl, *, background: bool
+    ) -> tuple[RawResponse | None, int]:
         """Rung 2's response, or `None` where it produced no usable HTML — and the credits
         Firecrawl billed for it either way. A call that raised returned no document, which
-        Firecrawl does not bill."""
+        Firecrawl does not bill.
+
+        **Past Eulen's own Firecrawl ceiling the rung is skipped, not queued** (`pacing.py`'s
+        `firecrawl` row: the Free plan's rate, its two concurrent browsers and its monthly
+        credits). Skipped is `(None, 0)`, which is what a failed scrape already is, so the ladder
+        climbs to the browser rung or settles for rung 1's response exactly as it would for a
+        scrape that returned nothing. The scrape holds its worst case in credits before it runs
+        and gives back what the response says it did not use; a call that raised keeps the hold,
+        because a scrape the client abandoned may still have been billed.
+        """
+        if self._pacer is None:
+            response, credits_used, _ = await self._scrape(pinned)
+            return response, credits_used
+        bound = self.scrape_bound
+        async with self._pacer.reserve(
+            FIRECRAWL,
+            timeout_seconds=self._policy.timeout_seconds,
+            background=background,
+            credit_hold=bound,
+        ) as decision:
+            if not decision.allowed:
+                logger.info(
+                    "The hosted scrape rung is at Eulen's own Firecrawl ceiling; skipped",
+                    extra={
+                        "fetch_rung": Rung.FIRECRAWL.value,
+                        "provider_refusal": (
+                            decision.refusal.value if decision.refusal is not None else ""
+                        ),
+                    },
+                )
+                return None, 0
+            response, credits_used, completed = await self._scrape(pinned)
+        if completed:
+            await self._pacer.refund(FIRECRAWL, bound - credits_used)
+        return response, credits_used
+
+    async def _scrape(self, pinned: PinnedUrl) -> tuple[RawResponse | None, int, bool]:
+        """One rung-2 scrape: its response, the credits it billed, and whether it *completed* —
+        answered, with a document or with the statement that there was none — as opposed to
+        raising, which leaves the credits it may have cost unknown."""
         try:
             page = await self._firecrawl.scrape(pinned.url, track_changes=True)
         except Exception as error:
@@ -564,11 +617,11 @@ class FetchLadder:
                 exc_info=error,
                 extra={"fetch_rung": Rung.FIRECRAWL.value},
             )
-            return None, 0
+            return None, 0, False
         if page is None:
-            return None, 0
+            return None, 0, True
         if not page.html:
-            return None, page.credits
+            return None, page.credits, True
         return (
             RawResponse(
                 url=page.url,
@@ -579,6 +632,7 @@ class FetchLadder:
                 change_status=page.change_status,
             ),
             page.credits,
+            True,
         )
 
 

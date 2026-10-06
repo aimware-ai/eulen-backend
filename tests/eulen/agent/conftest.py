@@ -214,11 +214,11 @@ async def fresh_pacing(api_settings: AppSettings) -> None:
     The runtime's pacer is the real one on the real broker, and its state is one key per
     vendor for the whole fleet — which, in a test run, is the whole suite. A monitoring check
     is background work and may only spend a Firecrawl token while two remain (the burst of
-    five less the interactive reserve, refilled at one a second), so a test that checks twice
-    passed or failed according to how many tokens the tests before it had spent and how long
-    the broker's round trips took to give them back: green against a remote broker, red on a
-    fast CI runner. Each test now starts from the state a quiet fleet would be in, which is
-    `test_pacing.py`'s own `fresh()` applied to every vendor.
+    five less the interactive reserve, refilled at one every twelve seconds, the Free plan's ten
+    a minute), so a test that checks twice passed or failed according to how many tokens the
+    tests before it had spent and how long the broker's round trips took to give them back:
+    green against a remote broker, red on a fast CI runner. Each test now starts from the state a
+    quiet fleet would be in, which is `test_pacing.py`'s own `fresh()` applied to every vendor.
     """
     connection = RedisConnection(api_settings)
     try:

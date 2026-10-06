@@ -113,7 +113,7 @@ class StubLadder:
     the only way to exercise the refusal without draining a real window to an exact sliver.
     """
 
-    async def fetch(self, url: str, *, meter: LadderMeter) -> RawResponse:
+    async def fetch(self, url: str, *, meter: LadderMeter, background: bool = False) -> RawResponse:
         self.fetched.append(url)
         if url in self.raises:
             raise self.raises[url]

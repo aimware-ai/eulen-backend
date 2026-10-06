@@ -654,6 +654,7 @@ async def _run_monitoring(
         FIRECRAWL,
         timeout_seconds=collaborators.settings.fetch_timeout_seconds,
         background=True,
+        credit_hold=collaborators.firecrawl.scrape_credit_bound,
     ) as decision:
         if not decision.allowed:
             # §14.3's degraded state, which is not §14.3's *lost target* state: "we did not
@@ -675,6 +676,11 @@ async def _run_monitoring(
         except BaseException:
             await _close(collaborators, subscription, scrape, turn=None, vendor=(), failed=True)
             raise
+    # The check completed, so the credits it held against Firecrawl's monthly ceiling and did not
+    # use go back (`pacing.ProviderPacer.refund`); one that raised keeps its hold.
+    await collaborators.knowledge.pacer.refund(
+        FIRECRAWL, collaborators.firecrawl.scrape_credit_bound - result.credits
+    )
     # What the vendor billed for the scrape, whatever it found: a returned document is billed
     # even when it held a block page, and `_close` decides whose cost that is.
     use = (

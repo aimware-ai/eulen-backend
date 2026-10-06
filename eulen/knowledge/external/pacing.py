@@ -20,7 +20,7 @@ and §30.3 makes vendor-named configuration a decided violation. So the ceiling 
 below with its derivation beside it, not nine variables a deployment can drift apart from the
 vendor's documentation.
 
-**Every number is derived, and the three derivations are distinguishable**:
+**Every number is derived, and the four derivations are distinguishable**:
 
 * `vendor` — the vendor publishes a figure and Eulen takes it, with a stated margin where the
   figure is ambiguous or the cost of being wrong is a block.
@@ -29,6 +29,9 @@ vendor's documentation.
 * `eulen-default` — the vendor publishes no figure at all. Then the ceiling is
   `EULEN_DEFAULT_REQUESTS_PER_SECOND`, which is §21.4's own norm of one request per second —
   a number this codebase already argues for — rather than a figure invented here.
+* `conservative` — the vendor's limit depends on a plan or a tier Eulen does not rely on, so the
+  ceiling is the lowest figure the vendor documents for any plan or registered tier (Firecrawl's
+  Free plan, CORE's lowest registered tiers) and moves only when a decision names the tier.
 
 **Why this is not `security.ratelimit.TokenBucket`, which exists and is correct.** A bucket
 answers one question: *is there a token?* This module's decision is five-part and must be
@@ -61,6 +64,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -124,6 +128,19 @@ class ProviderPolicy:
     single_flight: bool = False
     """Whether the vendor permits only one request in flight across all of Eulen's machines.
     arXiv is the only vendor that states this."""
+
+    max_in_flight: int = 0
+    """How many requests may be in flight at once across all of Eulen's machines, or `0` for no
+    bound. The general form of `single_flight` for a vendor whose plan states a number of
+    concurrent browsers or connections: each admitted call holds one slot until its context
+    exits, and a slot a dead process stranded expires with the call's own timeout. A refusal is
+    `CONCURRENCY` and, like every refusal here, spends nothing."""
+
+    monthly_credits: int | None = None
+    """Vendor credits Eulen may spend per UTC calendar month, fleet-wide, or `None`. Counted in
+    the vendor's own unit rather than in calls, because a call's price varies: a reservation
+    holds the credits it could consume (`reserve(credit_hold=…)`) and `refund` returns what the call
+    did not use. A call that holds no credits is never refused for the month's sake."""
 
     interactive_reserve: int = 1
     """Tokens a background caller may not spend. Zero where the vendor's own rule already
@@ -252,16 +269,32 @@ POLICIES: Final[Mapping[str, ProviderPolicy]] = {
     "crossref": ProviderPolicy(
         vendor="crossref", rate_per_second=EULEN_DEFAULT_REQUESTS_PER_SECOND, burst=2
     ),
-    # CORE publishes no rate in its v3 specification. Its responses carry `X-RateLimit-Limit: 500`
-    # with a `Remaining` that falls under concurrency (500 -> 498 across ten parallel requests) and
-    # recovers within seconds, and twenty sequential plus twenty parallel searches were all answered
-    # `200` (2026-09-30): a window far looser than this. So the vendor's figure is not taken from
-    # that header, whose window is unstated, and the ceiling is §21.4's norm. Burst 2 is the
-    # `crossref` derivation: a turn's token and one the background path may spend. A search is one
-    # request per rung and a consultation walks at most two, so a call is bounded by the same
-    # `max_calls` ceiling as OpenAlex's.
+    # CORE's API documentation (api.core.ac.uk/docs/v3, "Rate limits", read 2026-10-06) states a
+    # token allowance per registration tier: anonymous 100 a day and 10 a minute, a registered
+    # personal user 1,000 a day and 25 a minute, a registered academic user outside a supporting
+    # institution 5,000 a day and 10 a minute, and a supporting institution or a non-academic
+    # organisation "about 200k" a day on average. Which tier Eulen's key is on is not established,
+    # so the row holds to the **lowest figure the documentation gives each way**, and moves only
+    # when the tier is named: 10 a minute (the anonymous and the non-supporting academic tier) and
+    # 1,000 a day (the personal tier).
+    #
+    # **The unit is tokens, and one of Eulen's searches costs one.** A `200` from a field-expression
+    # search of exactly this shape cost one token in the `x-ratelimit-remaining` header (measured
+    # 2026-10-06, an AND of two `(title:… OR abstract:…)` clauses and a three-way OR), against the
+    # documentation's "3 to 5" for a complex call, so a call is counted as one and the daily figure
+    # is halved rather than the call weighted: a vendor that states its day in tokens without
+    # saying where the day starts may count a rolling 24 hours, and two consecutive UTC days of 500
+    # can never exceed 1,000 in any 24 hours. Burst 1, because a bucket that held two would admit
+    # twelve calls inside one minute. The rate is one per 6.6 s rather than one per 6: the vendor
+    # counts in its clock and Eulen spaces in a broker's, and a call that arrives early is a
+    # violation of a figure that is already a floor. `interactive_reserve` is 0 because one token
+    # cannot be shared with a background caller that may never spend it.
     "core": ProviderPolicy(
-        vendor="core", rate_per_second=EULEN_DEFAULT_REQUESTS_PER_SECOND, burst=2
+        vendor="core",
+        rate_per_second=1.0 / 6.6,
+        burst=1,
+        daily_calls=500,
+        interactive_reserve=0,
     ),
     # "The introductory rate limit for an API key is 1 RPS on all endpoints" (the product page,
     # 2026-09-30): cumulative across endpoints, so one row for every request to the host and one
@@ -294,16 +327,36 @@ POLICIES: Final[Mapping[str, ProviderPolicy]] = {
     "tavily": ProviderPolicy(
         vendor="tavily", rate_per_second=EULEN_DEFAULT_REQUESTS_PER_SECOND, burst=2
     ),
-    # Rung 4's vendor (§10.9). Its plan's published limit was not established when this table
-    # was written, so it takes the default rather than a guess, and the row exists so that no
-    # outbound content vendor is left unpaced. `requests_per_call` is 5 because one turn makes
-    # one `search_papers` and up to `papers.MAX_PAPERS_READ` calls to `read_paper`, so the
-    # burst has to cover all five or the rung would throttle itself.
+    # Firecrawl, held to its **Free** plan whatever plan the account is on (founder decision,
+    # 2026-10-06; the account is Standard — 100,000 credits a month, 25 concurrent browsers).
+    # The Free plan is the conservative ceiling: a plan lapsing or being downgraded, or a loop
+    # nobody has found, then meets a limit Eulen already keeps rather than a `429` or a `402`
+    # from the vendor, and the figures below are what docs.firecrawl.dev/rate-limits and
+    # docs.firecrawl.dev/billing publish for Free (read 2026-10-06). Rung 4's `search_papers` and
+    # `read_paper`, the fetch ladder's rung-2 scrape and §14.3's monitoring all pass this one row.
+    #
+    # * **Rate.** Free allows 10 requests a minute on `/scrape` and on `/search`, and publishes
+    #   no figure for the research index, so every call is counted against one bucket of 10. A
+    #   bucket of capacity `burst` that refills at `r` admits `burst + 60 r` calls in a minute, so
+    #   to never exceed 10 in any minute with a burst of 5 the refill is (10 - 5) / 60: five calls
+    #   at once for one turn's own `search_papers` and `read_paper` calls, then one every 12 s.
+    #   `requests_per_call` is 5 for that reason, and the burst may not be lower.
+    # * **Concurrency.** Free allows 2 concurrent browsers; a job past that waits in Firecrawl's
+    #   queue and the wait counts against the request's own timeout, so Eulen holds two slots
+    #   fleet-wide and skips rather than queues, like every other refusal here.
+    # * **Credits.** Free carries 1,000 credits a month. A scrape holds its worst case — the page
+    #   plus one per parseable PDF page (`FirecrawlClient.scrape_credit_bound`) — and gives back
+    #   what the response says it did not use; the research index bills nothing (measured at zero
+    #   across 500 calls, `eval/launch/price_catalog_evidence.json`) so it holds none. The month is
+    #   the UTC calendar month, not the account's billing cycle: this is Eulen's own ceiling, not
+    #   a reading of the vendor's meter, and on a Standard account nothing here is a vendor limit.
     "firecrawl": ProviderPolicy(
         vendor="firecrawl",
-        rate_per_second=EULEN_DEFAULT_REQUESTS_PER_SECOND,
+        rate_per_second=(10 - 5) / 60.0,
         burst=5,
         requests_per_call=5,
+        max_in_flight=2,
+        monthly_credits=1000,
     ),
 }
 """Every outbound content vendor Eulen calls, and the ceiling it is held to."""
@@ -346,6 +399,13 @@ class PacingRefusal(StrEnum):
     SINGLE_FLIGHT = "single_flight"
     """The vendor permits one request at a time and another replica is holding it."""
 
+    CONCURRENCY = "concurrency"
+    """Every slot of the vendor's concurrent-request allowance (`max_in_flight`) is held."""
+
+    MONTHLY_BUDGET = "monthly_budget"
+    """The credits this call would hold do not fit in what is left of the UTC month's allowance
+    (`monthly_credits`). Like `DAILY_BUDGET`, it will not clear within the hour."""
+
 
 @dataclass(frozen=True, slots=True)
 class PacingDecision:
@@ -371,6 +431,36 @@ class _Report(StrEnum):
     CANCELLED = "cancelled"
 
 
+_MONTH_OF: Final = """
+local function month_of(seconds)
+  local z = math.floor(seconds / 86400) + 719468
+  local era = math.floor(z / 146097)
+  local doe = z - era * 146097
+  local yoe = math.floor((doe - math.floor(doe / 1460) + math.floor(doe / 36524)
+    - math.floor(doe / 146096)) / 365)
+  local doy = doe - (365 * yoe + math.floor(yoe / 4) - math.floor(yoe / 100))
+  local mp = math.floor((5 * doy + 2) / 153)
+  local month = mp + 3
+  if mp >= 10 then
+    month = mp - 9
+  end
+  local year = yoe + era * 400
+  if month <= 2 then
+    year = year + 1
+  end
+  return year * 12 + month
+end
+"""
+"""A UTC calendar month as one integer (`year * 12 + month`), computed from the broker's own
+epoch seconds with Hinnant's civil-from-days arithmetic.
+
+Lua has no calendar, and a month is the one window here that is neither a fixed length nor
+aligned to a day index, so it is derived rather than approximated as 30 days: an allowance
+that reset on the wrong day would be a limit that is wrong by up to a month's worth of
+drift. Every operation is integer floor division on non-negative numbers, which Lua's doubles
+carry exactly.
+"""
+
 _RESERVE: Final = """
 local capacity = tonumber(ARGV[1])
 local refill = tonumber(ARGV[2])
@@ -379,15 +469,21 @@ local lease_ms = tonumber(ARGV[4])
 local metered = tonumber(ARGV[5])
 local background = tonumber(ARGV[6])
 local reserve = tonumber(ARGV[7])
+local slots = tonumber(ARGV[8])
+local slot_id = ARGV[9]
+local slot_ms = tonumber(ARGV[10])
+local monthly_cap = tonumber(ARGV[11])
+local credits = tonumber(ARGV[12])
 
 local t = redis.call('TIME')
 local seconds = tonumber(t[1])
 local now = seconds * 1000 + math.floor(tonumber(t[2]) / 1000)
 local day = math.floor(seconds / 86400)
-
+@@MONTH@@
 local state = redis.call(
   'HMGET', KEYS[1],
-  'tokens', 'at', 'day', 'used', 'lease_until', 'cooldown_until', 'fails'
+  'tokens', 'at', 'day', 'used', 'lease_until', 'cooldown_until', 'fails',
+  'month', 'month_used'
 )
 local tokens = tonumber(state[1])
 local at = tonumber(state[2])
@@ -396,10 +492,40 @@ local used = tonumber(state[4]) or 0
 local lease_until = tonumber(state[5]) or 0
 local cooldown_until = tonumber(state[6]) or 0
 local fails = tonumber(state[7]) or 0
+local stored_month = tonumber(state[8])
+local month_used = tonumber(state[9]) or 0
 
 if stored_day == nil or stored_day ~= day then
   stored_day = day
   used = 0
+end
+
+local month = 0
+if monthly_cap > 0 then
+  month = month_of(seconds)
+  if stored_month == nil or stored_month ~= month then
+    stored_month = month
+    month_used = 0
+  end
+end
+
+local in_flight = 0
+local soonest_slot = 0
+if slots > 0 then
+  local everything = redis.call('HGETALL', KEYS[1])
+  for i = 1, #everything, 2 do
+    if string.sub(everything[i], 1, 5) == 'slot:' then
+      local until_ms = tonumber(everything[i + 1])
+      if until_ms > now then
+        in_flight = in_flight + 1
+        if soonest_slot == 0 or until_ms < soonest_slot then
+          soonest_slot = until_ms
+        end
+      else
+        redis.call('HDEL', KEYS[1], everything[i])
+      end
+    end
+  end
 end
 
 if tokens == nil then
@@ -420,6 +546,11 @@ if cooldown_until > now then
 elseif lease_ms > 0 and lease_until > now then
   reason = 'single_flight'
   hint = lease_until - now
+elseif slots > 0 and in_flight >= slots then
+  reason = 'concurrency'
+  hint = soonest_slot - now
+elseif monthly_cap > 0 and credits > 0 and month_used + credits > monthly_cap then
+  reason = 'monthly_budget'
 elseif metered == 1 and daily_cap > 0 and used >= daily_cap then
   reason = 'daily_budget'
 else
@@ -438,6 +569,12 @@ else
     if lease_ms > 0 then
       lease_until = now + lease_ms
     end
+    if slots > 0 then
+      redis.call('HSET', KEYS[1], 'slot:' .. slot_id, now + slot_ms)
+    end
+    if monthly_cap > 0 and credits > 0 then
+      month_used = month_used + credits
+    end
   end
 end
 
@@ -447,6 +584,9 @@ redis.call(
   'at', at, 'day', stored_day, 'used', used,
   'lease_until', lease_until, 'cooldown_until', cooldown_until, 'fails', fails
 )
+if monthly_cap > 0 then
+  redis.call('HSET', KEYS[1], 'month', stored_month, 'month_used', month_used)
+end
 
 local ttl = math.max(
   (day + 1) * 86400000 - now + 60000,
@@ -454,10 +594,13 @@ local ttl = math.max(
   lease_until - now + 1000,
   60000
 )
+if monthly_cap > 0 then
+  ttl = math.max(ttl, 32 * 86400000)
+end
 redis.call('PEXPIRE', KEYS[1], ttl)
 
 return {allowed, reason, hint}
-"""
+""".replace("@@MONTH@@", _MONTH_OF)
 """The whole decision, evaluated atomically against one key.
 
 **A refusal spends nothing.** No token, no unit of the day's allowance, no lease — so a
@@ -487,6 +630,7 @@ local penalty_ms = tonumber(ARGV[1])
 local threshold = tonumber(ARGV[2])
 local kind = ARGV[3]
 local release = tonumber(ARGV[4])
+local slot_id = ARGV[5]
 
 local t = redis.call('TIME')
 local seconds = tonumber(t[1])
@@ -529,6 +673,9 @@ end
 if release == 1 then
   lease_until = 0
 end
+if slot_id ~= '' then
+  redis.call('HDEL', KEYS[1], 'slot:' .. slot_id)
+end
 
 redis.call(
   'HSET', KEYS[1],
@@ -558,6 +705,30 @@ lease below, which is what makes cancellation safe for arXiv.
 """
 
 
+_REFUND: Final = """
+@@MONTH@@
+local credits = tonumber(ARGV[1])
+
+local t = redis.call('TIME')
+local month = month_of(tonumber(t[1]))
+local state = redis.call('HMGET', KEYS[1], 'month', 'month_used')
+
+if tonumber(state[1]) ~= month then
+  return 0
+end
+
+local used = math.max(0, (tonumber(state[2]) or 0) - credits)
+redis.call('HSET', KEYS[1], 'month_used', used)
+return used
+""".replace("@@MONTH@@", _MONTH_OF)
+"""Gives credits back to this UTC month's allowance, never below zero.
+
+**Only within the month they were taken in.** A refund that lands after the month turned says
+nothing about the new month's allowance, so it is dropped rather than subtracted from credits
+it never held.
+"""
+
+
 class ProviderPacer:
     """The one gate every outbound content API call passes through.
 
@@ -582,6 +753,7 @@ class ProviderPacer:
         is spent, before the rate is even consulted."""
         self._take_script: AsyncScript | None = None
         self._record_script: AsyncScript | None = None
+        self._refund_script: AsyncScript | None = None
 
     def policy(self, vendor: str) -> ProviderPolicy:
         """One vendor's ceiling. Raises rather than defaulting, for `UnknownProviderError`'s
@@ -600,6 +772,7 @@ class ProviderPacer:
         metered: bool = True,
         background: bool = False,
         authenticated: bool = False,
+        credit_hold: int = 0,
     ) -> AsyncIterator[PacingDecision]:
         """Reserve the right to make one call, and report what happened to it.
 
@@ -611,6 +784,10 @@ class ProviderPacer:
         `timeout_seconds` is the caller's own bound on the call — its slice of the descent
         deadline, or a job's per-request timeout. It sizes the single-flight lease, which is
         why the lease cannot expire while a request is still running.
+
+        `credit_hold` is what the call could consume of the vendor's monthly allowance
+        (`ProviderPolicy.monthly_credits`), held now and returned by `refund` for whatever the
+        call turned out not to use. It is ignored for a vendor with no monthly allowance.
 
         `background` marks work that no student is waiting on: the retraction sweep, §14.3's
         recurring monitoring, Deep Research's many batches. It may not spend
@@ -627,6 +804,7 @@ class ProviderPacer:
         vendor outage.
         """
         policy = self.policy(vendor)
+        slot_id = uuid.uuid4().hex if policy.max_in_flight > 0 else ""
         account = billed_as(vendor)
         if (
             self._fuse is not None
@@ -641,6 +819,8 @@ class ProviderPacer:
             metered=metered,
             background=background,
             authenticated=authenticated,
+            credit_hold=credit_hold,
+            slot_id=slot_id,
         )
         if not decision.allowed:
             yield decision
@@ -667,7 +847,7 @@ class ProviderPacer:
             outcome = _Report.CANCELLED
             raise
         finally:
-            await self._report(policy, outcome, retry_after=retry_after)
+            await self._report(policy, outcome, retry_after=retry_after, slot_id=slot_id)
 
     async def _take(
         self,
@@ -677,11 +857,14 @@ class ProviderPacer:
         metered: bool,
         background: bool,
         authenticated: bool,
+        credit_hold: int,
+        slot_id: str,
     ) -> PacingDecision:
         if not self._connection.is_configured:
             return PacingDecision(allowed=True)
 
-        lease_ms = max(1000, int(timeout_seconds * 1000)) if policy.single_flight else 0
+        call_ms = max(1000, int(timeout_seconds * 1000))
+        lease_ms = call_ms if policy.single_flight else 0
         try:
             allowed, reason, hint = await self._taker()(
                 keys=[self._key(policy.vendor)],
@@ -693,6 +876,11 @@ class ProviderPacer:
                     1 if metered else 0,
                     1 if background else 0,
                     policy.interactive_reserve,
+                    policy.max_in_flight,
+                    slot_id,
+                    call_ms,
+                    policy.monthly_credits or 0,
+                    max(0, credit_hold),
                 ],
             )
         except Exception:
@@ -732,6 +920,7 @@ class ProviderPacer:
         outcome: _Report,
         *,
         retry_after: str | None,
+        slot_id: str,
     ) -> None:
         if not self._connection.is_configured:
             return
@@ -759,6 +948,7 @@ class ProviderPacer:
                     policy.failure_threshold,
                     kind.value,
                     1 if policy.single_flight else 0,
+                    slot_id,
                 ],
             )
         except Exception:
@@ -769,6 +959,25 @@ class ProviderPacer:
                 "A provider outcome could not be recorded against its pacing state",
                 exc_info=True,
                 extra={"provider_vendor": policy.vendor, "provider_outcome": outcome.value},
+            )
+
+    async def refund(self, vendor: str, unused: int) -> None:
+        """Return credits a call held but did not use to the vendor's monthly allowance.
+
+        Fails open and never raises, for `_report`'s reason: it runs after the call, and a broker
+        that cannot be reached must not turn a finished scrape into an error. The cost of a lost
+        refund is an allowance that is spent slightly early, which is the safe direction.
+        """
+        policy = self.policy(vendor)
+        if unused <= 0 or policy.monthly_credits is None or not self._connection.is_configured:
+            return
+        try:
+            await self._refunder()(keys=[self._key(vendor)], args=[unused])
+        except Exception:
+            logger.warning(
+                "A provider's unused credits could not be returned to its monthly allowance",
+                exc_info=True,
+                extra={"provider_vendor": vendor},
             )
 
     def _key(self, vendor: str) -> str:
@@ -783,6 +992,11 @@ class ProviderPacer:
         if self._take_script is None:
             self._take_script = self._connection.client.register_script(_RESERVE)
         return self._take_script
+
+    def _refunder(self) -> AsyncScript:
+        if self._refund_script is None:
+            self._refund_script = self._connection.client.register_script(_REFUND)
+        return self._refund_script
 
     def _recorder(self) -> AsyncScript:
         if self._record_script is None:

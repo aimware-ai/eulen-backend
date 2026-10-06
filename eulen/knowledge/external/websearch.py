@@ -791,7 +791,9 @@ class WebSearchSource:
             return ()
 
         now = datetime.now(UTC)
-        documents = await self._read(results[:MAX_FETCHES], now=now, meter=meter)
+        documents = await self._read(
+            results[:MAX_FETCHES], now=now, meter=meter, background=request.background
+        )
         if not documents:
             return ()
 
@@ -821,7 +823,12 @@ class WebSearchSource:
         return tuple(reranked[: max(1, request.wanted)])
 
     async def _read(
-        self, results: Sequence[SearchResult], *, now: datetime, meter: SearchMeter
+        self,
+        results: Sequence[SearchResult],
+        *,
+        now: datetime,
+        meter: SearchMeter,
+        background: bool,
     ) -> tuple[boundary.ExtractedDocument, ...]:
         """Cache, then ladder, then boundary — for each discovered URL (§10.10, §21.4).
 
@@ -852,7 +859,7 @@ class WebSearchSource:
                 # §10.10: a `removed` page is not served stale and not silently refetched.
                 continue
 
-            document = await self._fetch(result.url, meter)
+            document = await self._fetch(result.url, meter, background=background)
             if document is None:
                 continue
             documents.append(document)
@@ -860,7 +867,9 @@ class WebSearchSource:
                 await self._cache.store(session, document, now=now)
         return tuple(documents)
 
-    async def _fetch(self, url: str, meter: SearchMeter) -> boundary.ExtractedDocument | None:
+    async def _fetch(
+        self, url: str, meter: SearchMeter, *, background: bool
+    ) -> boundary.ExtractedDocument | None:
         """One URL, down the ladder and through the choke point.
 
         Every exception class here is a different honest outcome, and none of them is worth
@@ -870,7 +879,7 @@ class WebSearchSource:
         contributes nothing, and the rung continues.
         """
         try:
-            response = await self._ladder.fetch(url, meter=meter)
+            response = await self._ladder.fetch(url, meter=meter, background=background)
         except AuthenticationWallError:
             logger.info("A result is behind authentication; not bypassed", extra={"fetch_url": url})
             return None

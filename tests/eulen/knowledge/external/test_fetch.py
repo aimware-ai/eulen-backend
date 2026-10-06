@@ -14,6 +14,8 @@ defeated by a `302` to `http://169.254.169.254/`.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -35,6 +37,7 @@ from eulen.knowledge.external.fetch import (
 )
 from eulen.knowledge.external.firecrawl import ScrapedPage
 from eulen.knowledge.external.guard import PinnedUrl, SSRFRejectedError
+from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal
 from eulen.knowledge.external.throttle import ThrottleDecision
 
 ARTICLE = "<html><body><article><p>" + ("Real content here. " * 60) + "</p></article></body></html>"
@@ -211,6 +214,39 @@ class StubImpersonator:
         )
 
 
+@dataclass
+class StubPacer:
+    """The vendor-ceiling gate, admitting or refusing and recording what the ladder asked of it."""
+
+    allowed: bool = True
+    reserved: list[dict[str, object]] = field(default_factory=list)
+    refunded: list[tuple[str, int]] = field(default_factory=list)
+
+    @asynccontextmanager
+    async def reserve(
+        self,
+        vendor: str,
+        *,
+        timeout_seconds: float,
+        background: bool = False,
+        credit_hold: int = 0,
+    ) -> AsyncIterator[PacingDecision]:
+        self.reserved.append(
+            {
+                "vendor": vendor,
+                "timeout_seconds": timeout_seconds,
+                "background": background,
+                "credit_hold": credit_hold,
+            }
+        )
+        yield PacingDecision(
+            allowed=self.allowed, refusal=None if self.allowed else PacingRefusal.CONCURRENCY
+        )
+
+    async def refund(self, vendor: str, unused: int) -> None:
+        self.refunded.append((vendor, unused))
+
+
 def ladder(
     *,
     answers: list[RawResponse],
@@ -218,6 +254,7 @@ def ladder(
     browser: StubBrowser | None = None,
     throttle: StubThrottle | None = None,
     resolver: object = None,
+    pacer: StubPacer | None = None,
 ) -> tuple[FetchLadder, StubImpersonator]:
     """A ladder whose rung 1 is scripted and whose rungs 2 and 3 are stubs."""
     impersonator = StubImpersonator(answers=answers)
@@ -227,6 +264,7 @@ def ladder(
         firecrawl=firecrawl or StubFirecrawl(configured=False),  # type: ignore[arg-type]
         browser=browser or StubBrowser(),  # type: ignore[arg-type]
         resolver=resolver or (lambda host, port: ("93.184.216.34",)),  # type: ignore[arg-type]
+        pacer=pacer,  # type: ignore[arg-type]
     )
     built._impersonating = impersonator  # type: ignore[assignment]
     return built, impersonator
@@ -244,6 +282,84 @@ async def test_the_cheap_rung_answers_and_nothing_above_it_runs() -> None:
     assert result.rung == Rung.IMPERSONATE.value
     assert firecrawl.calls == []
     assert browser.calls == []
+
+
+async def test_a_scrape_holds_its_worst_case_in_credits_and_gives_back_what_it_did_not_use() -> (
+    None
+):
+    """Firecrawl's monthly ceiling is held in the vendor's own unit: the page and every parseable
+    PDF page up front (`scrape_credit_bound`, 5 here), then the difference back once the response
+    says what the scrape billed."""
+    firecrawl = StubFirecrawl(
+        page=ScrapedPage(url="https://example.org/p", html=ARTICLE, credits=1)
+    )
+    pacer = StubPacer()
+    walk, _ = ladder(answers=[response(CHALLENGE)], firecrawl=firecrawl, pacer=pacer)
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert result.rung == Rung.FIRECRAWL.value
+    assert pacer.reserved == [
+        {
+            "vendor": "firecrawl",
+            "timeout_seconds": POLICY.timeout_seconds,
+            "background": False,
+            "credit_hold": 5,
+        }
+    ]
+    assert pacer.refunded == [("firecrawl", 4)]
+
+
+async def test_a_scrape_that_returned_no_document_gives_back_its_whole_hold() -> None:
+    """Firecrawl does not bill a scrape that returned nothing, so none of the hold was used."""
+    firecrawl = StubFirecrawl(page=None)
+    pacer = StubPacer()
+    walk, _ = ladder(answers=[response(CHALLENGE)], firecrawl=firecrawl, pacer=pacer)
+
+    await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert pacer.refunded == [("firecrawl", 5)]
+
+
+async def test_a_scrape_that_raised_keeps_its_hold() -> None:
+    """A call the client abandoned may still have been billed, so its credits stay counted."""
+    firecrawl = StubFirecrawl(fails=True)
+    pacer = StubPacer()
+    walk, _ = ladder(answers=[response(CHALLENGE)], firecrawl=firecrawl, pacer=pacer)
+
+    await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert len(pacer.reserved) == 1
+    assert pacer.refunded == []
+
+
+async def test_past_eulens_own_firecrawl_ceiling_the_hosted_rung_is_skipped_not_queued() -> None:
+    """The scrape is not made, the browser rung is tried as it would be for a scrape that found
+    nothing, and a refusal gives nothing back because it held nothing."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=ARTICLE))
+    browser = StubBrowser(configured=True)
+    pacer = StubPacer(allowed=False)
+    walk, _ = ladder(
+        answers=[response(CHALLENGE)], firecrawl=firecrawl, browser=browser, pacer=pacer
+    )
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert firecrawl.calls == []
+    assert browser.calls == ["https://example.org/p"]
+    assert result.rung == Rung.BROWSER.value
+    assert pacer.refunded == []
+
+
+async def test_a_background_fetch_asks_for_the_background_class() -> None:
+    """Deep Research's fetches must not spend the vendor token a turn needs."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=ARTICLE))
+    pacer = StubPacer()
+    walk, _ = ladder(answers=[response(CHALLENGE)], firecrawl=firecrawl, pacer=pacer)
+
+    await walk.fetch("https://example.org/p", meter=RecordingMeter(), background=True)
+
+    assert pacer.reserved[0]["background"] is True
 
 
 async def test_a_challenge_escalates_to_the_hosted_api() -> None:

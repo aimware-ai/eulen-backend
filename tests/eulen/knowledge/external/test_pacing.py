@@ -49,6 +49,8 @@ def pacer(
     burst: int = 2,
     daily: int | None = None,
     single_flight: bool = False,
+    in_flight: int = 0,
+    monthly: int | None = None,
     reserve: int = 1,
     penalty: float = 60.0,
     threshold: int = 3,
@@ -65,6 +67,8 @@ def pacer(
                 burst=burst,
                 daily_calls=daily,
                 single_flight=single_flight,
+                max_in_flight=in_flight,
+                monthly_credits=monthly,
                 interactive_reserve=reserve,
                 penalty_seconds=penalty,
                 failure_threshold=threshold,
@@ -123,6 +127,35 @@ def test_the_table_is_internally_consistent() -> None:
             assert row.burst >= row.requests_per_call
         if row.daily_calls is not None:
             assert row.daily_calls > 0
+        assert row.max_in_flight >= 0
+        assert not (row.single_flight and row.max_in_flight > 0)
+        assert row.monthly_credits is None or row.monthly_credits > 0
+
+
+def test_firecrawl_is_held_to_the_free_plan_whatever_plan_the_account_is_on() -> None:
+    """Founder decision, 2026-10-06: Firecrawl's Free plan is Eulen's own ceiling. Free is 10
+    requests a minute, 2 concurrent browsers and 1,000 credits a month (docs.firecrawl.dev
+    `rate-limits` and `billing`), and the bucket is sized so that no minute can hold more than
+    10 calls: its burst plus a minute of refill."""
+    row = POLICIES["firecrawl"]
+
+    assert row.burst + row.rate_per_second * 60.0 <= 10.0 + 1e-9
+    assert row.max_in_flight == 2
+    assert row.monthly_credits == 1000
+    assert row.burst >= row.requests_per_call
+
+
+def test_core_is_held_to_the_lowest_registered_tier_the_documentation_states() -> None:
+    """CORE's tier is not established, so the row is the lowest figure its documentation gives
+    each way: 10 tokens a minute and 1,000 a day, one token per search. Two consecutive UTC days of
+    `daily_calls` must not exceed the day's tokens, which is what makes a rolling 24-hour window
+    safe as well as a calendar one."""
+    row = POLICIES["core"]
+
+    assert row.burst == 1
+    assert row.rate_per_second * 60.0 < 10.0
+    assert row.daily_calls is not None
+    assert 2 * row.daily_calls <= 1000
 
 
 async def test_the_openalex_allowance_is_the_one_row_an_operator_can_raise(
@@ -231,6 +264,156 @@ async def test_a_single_flight_vendor_admits_one_request_and_releases_it(
 
     # Released on the way out, so the next ask gets through rather than waiting for the TTL.
     assert await field(redis, "lease_until") == 0
+
+
+async def test_a_vendor_with_two_slots_admits_two_requests_and_refuses_the_third(
+    redis: RedisConnection,
+) -> None:
+    """Firecrawl's Free plan runs two concurrent browsers, so two calls may be in flight across
+    every replica and a third is skipped — and a refusal holds nothing."""
+    await fresh(redis)
+    gate = pacer(redis, rate=100.0, burst=10, in_flight=2, reserve=0)
+
+    async with (
+        gate.reserve(VENDOR, timeout_seconds=5.0) as first,
+        gate.reserve(VENDOR, timeout_seconds=5.0) as second,
+    ):
+        third = await take(gate)
+        assert first.allowed and second.allowed
+        assert third.refusal is PacingRefusal.CONCURRENCY
+        assert third.retry_in_ms is not None
+
+    # Both released on the way out, so the next ask is admitted at once.
+    assert (await take(gate)).allowed
+
+
+async def test_a_released_slot_is_reusable_while_the_other_is_still_held(
+    redis: RedisConnection,
+) -> None:
+    await fresh(redis)
+    gate = pacer(redis, rate=100.0, burst=10, in_flight=2, reserve=0)
+
+    async with gate.reserve(VENDOR, timeout_seconds=5.0):
+        async with gate.reserve(VENDOR, timeout_seconds=5.0):
+            pass
+        # One slot is free again though the outer call is still running.
+        async with gate.reserve(VENDOR, timeout_seconds=5.0) as again:
+            assert again.allowed
+
+
+async def test_a_slot_a_dead_process_stranded_expires_with_its_own_timeout(
+    redis: RedisConnection,
+) -> None:
+    """A process killed mid-call never reports, so its slot must not be held for ever: it carries
+    its own deadline, and the next reservation prunes it."""
+    await fresh(redis)
+    gate = pacer(redis, rate=100.0, burst=10, in_flight=1, reserve=0)
+    await store(redis, {"slot:dead": 1})  # a deadline in 1970
+
+    async with gate.reserve(VENDOR, timeout_seconds=5.0) as decision:
+        assert decision.allowed
+
+    assert await cast(Awaitable[Any], redis.client.hget(key(), "slot:dead")) is None
+
+
+async def test_a_refusal_for_concurrency_spends_no_token(redis: RedisConnection) -> None:
+    await fresh(redis)
+    gate = pacer(redis, rate=0.001, burst=2, in_flight=1, reserve=0)
+
+    async with gate.reserve(VENDOR, timeout_seconds=5.0):
+        refused = await take(gate)
+
+    assert refused.refusal is PacingRefusal.CONCURRENCY
+    # One token went to the held call and none to the refusal, so one is left.
+    assert (await take(gate)).allowed
+
+
+async def test_a_monthly_allowance_is_held_in_credits_and_refused_when_it_does_not_fit(
+    redis: RedisConnection,
+) -> None:
+    await fresh(redis)
+    gate = pacer(redis, rate=100.0, burst=10, monthly=1000, reserve=0)
+
+    async with gate.reserve(VENDOR, timeout_seconds=1.0, credit_hold=600) as first:
+        assert first.allowed
+    async with gate.reserve(VENDOR, timeout_seconds=1.0, credit_hold=600) as second:
+        assert second.refusal is PacingRefusal.MONTHLY_BUDGET
+
+    # The refusal spent nothing: the first hold is still the only one counted.
+    assert await field(redis, "month_used") == 600
+
+
+async def test_unused_credits_go_back_and_a_zero_credit_call_is_never_refused(
+    redis: RedisConnection,
+) -> None:
+    await fresh(redis)
+    gate = pacer(redis, rate=100.0, burst=10, monthly=1000, reserve=0)
+
+    async with gate.reserve(VENDOR, timeout_seconds=1.0, credit_hold=1000):
+        pass
+    assert await field(redis, "month_used") == 1000
+    async with gate.reserve(VENDOR, timeout_seconds=1.0, credit_hold=0) as free:
+        assert free.allowed
+
+    await gate.refund(VENDOR, 995)
+
+    assert await field(redis, "month_used") == 5
+    async with gate.reserve(VENDOR, timeout_seconds=1.0, credit_hold=990) as again:
+        assert again.allowed
+
+
+async def test_a_refund_never_goes_below_zero_and_a_stale_one_is_dropped(
+    redis: RedisConnection,
+) -> None:
+    await fresh(redis)
+    gate = pacer(redis, rate=100.0, burst=10, monthly=1000, reserve=0)
+    async with gate.reserve(VENDOR, timeout_seconds=1.0, credit_hold=10):
+        pass
+
+    await gate.refund(VENDOR, 500)
+    assert await field(redis, "month_used") == 0
+
+    # A refund arriving after the month turned says nothing about the new month.
+    async with gate.reserve(VENDOR, timeout_seconds=1.0, credit_hold=10):
+        pass
+    await store(redis, {"month": await field(redis, "month") - 1})
+    await gate.refund(VENDOR, 10)
+    assert await field(redis, "month_used") == 10
+
+
+async def test_the_monthly_allowance_resets_when_the_utc_month_turns(
+    redis: RedisConnection,
+) -> None:
+    await fresh(redis)
+    gate = pacer(redis, rate=100.0, burst=10, monthly=1000, reserve=0)
+    async with gate.reserve(VENDOR, timeout_seconds=1.0, credit_hold=1000):
+        pass
+
+    async with gate.reserve(VENDOR, timeout_seconds=1.0, credit_hold=0) as free:
+        assert free.allowed  # a call holding no credits is not stopped by the month
+    async with gate.reserve(VENDOR, timeout_seconds=1.0, credit_hold=1) as full:
+        assert full.refusal is PacingRefusal.MONTHLY_BUDGET
+
+    # The month index comes from the broker's clock, so the boundary is tested by rewinding the
+    # stored month rather than by waiting for the first of the month.
+    await store(redis, {"month": await field(redis, "month") - 1})
+
+    async with gate.reserve(VENDOR, timeout_seconds=1.0, credit_hold=1) as fresh_month:
+        assert fresh_month.allowed
+    assert await field(redis, "month_used") == 1
+
+
+async def test_a_vendor_with_no_monthly_allowance_ignores_a_hold_and_a_refund(
+    redis: RedisConnection,
+) -> None:
+    await fresh(redis)
+    gate = pacer(redis, rate=100.0, burst=10, reserve=0)
+
+    async with gate.reserve(VENDOR, timeout_seconds=1.0, credit_hold=10**6) as decision:
+        assert decision.allowed
+    await gate.refund(VENDOR, 5)
+
+    assert await field(redis, "month_used") == 0
 
 
 async def test_cancellation_releases_the_lease(redis: RedisConnection) -> None:

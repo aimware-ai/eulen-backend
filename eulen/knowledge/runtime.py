@@ -428,6 +428,7 @@ def build_knowledge_runtime(
                 policy=policy,
                 host_throttle=build_host_throttle(settings, redis),
                 firecrawl=firecrawl,
+                pacer=pacer,
                 # Rung 3 is billed per session minute; like the scraper above, a browser
                 # Eulen has no catalogued price for is never reached (§18.3).
                 browser=BrowserFetcher(
