@@ -15,12 +15,14 @@ re-ingested to fix, and nothing fails while it is being written.
 
 from __future__ import annotations
 
+import io
 from typing import Any, cast
 
 import azure.ai.documentintelligence as sdk
 import pytest
 from azure.ai.documentintelligence.models import AnalyzeResult
 from azure.core.exceptions import HttpResponseError, ServiceRequestError
+from PIL import Image
 
 from eulen.inference.client import CredentialReference
 from eulen.knowledge.ingestion import azure_ocr
@@ -69,6 +71,7 @@ def _analysis(
     lines: list[dict[str, Any]] | None = None,
     tables: list[dict[str, Any]] | None = None,
     width: float = float(WIDTH),
+    height: float | None = None,
     unit: str = "pixel",
     warnings: list[dict[str, Any]] | None = None,
 ) -> AnalyzeResult:
@@ -82,7 +85,7 @@ def _analysis(
                 {
                     "pageNumber": 1,
                     "width": width,
-                    "height": width * HEIGHT / WIDTH,
+                    "height": height if height is not None else width * HEIGHT / WIDTH,
                     "unit": unit,
                     "words": words or [],
                     "lines": lines or [],
@@ -290,6 +293,84 @@ def test_nothing_but_the_page_pixels_is_sent_to_the_service(service: _Service) -
     assert call["bytes"] == page.content
     assert call["kwargs"] == {}
     assert call["model_id"] == ANALYSIS_MODEL
+
+
+def test_a_page_within_the_side_limit_is_sent_byte_for_byte(service: _Service) -> None:
+    """10,000 pixels is the service's per-side maximum, so a page exactly at it is not touched."""
+    page = PageImage(number=1, content=png(width=10_000, height=60), width=10_000, height=60)
+
+    _engine().recognise((page,))
+
+    assert service.calls[0]["bytes"] == page.content
+
+
+@pytest.mark.parametrize(
+    ("width", "height", "sent"),
+    [
+        (1_080, 20_000, (540, 10_000)),
+        (12_000, 3_000, (10_000, 2_500)),
+        (10_001, 100, (10_000, 100)),
+    ],
+    ids=["a-long-screenshot", "a-panorama", "one-pixel-over"],
+)
+def test_a_page_with_a_side_over_the_limit_is_reduced_to_fit_with_its_proportions_kept(
+    service: _Service, width: int, height: int, sent: tuple[int, int]
+) -> None:
+    """Microsoft documents 50 to 10,000 pixels *per side*; Eulen's own cap is a pixel count, so
+    these pass it (21.6, 36 and 1.0 megapixels) and would have been refused by the service
+    after the upload was accepted."""
+    page = PageImage(number=1, content=png(width=width, height=height), width=width, height=height)
+
+    _engine().recognise((page,))
+
+    with Image.open(io.BytesIO(service.calls[0]["bytes"])) as received:
+        assert received.size == sent
+
+
+def test_a_reduced_page_still_lands_every_rectangle_where_the_full_size_page_would(
+    service: _Service,
+) -> None:
+    """**The reason the reduction is applied to the bytes sent and nowhere else.** The service
+    answers in the reduced image's pixels (540 x 10,000); the stored page is 1,080 x 20,000; the
+    rectangle a citation highlights is a fraction of the page, so both must give the same one."""
+    page = PageImage(number=1, content=png(width=1_080, height=20_000), width=1_080, height=20_000)
+    service.results = [
+        _analysis(
+            width=540.0,
+            height=10_000.0,
+            paragraphs=[
+                {
+                    "content": "Cell Structure",
+                    "boundingRegions": [{"pageNumber": 1, "polygon": _box(54, 1_000, 270, 3_000)}],
+                    "spans": [{"offset": 0, "length": 14}],
+                }
+            ],
+        )
+    ]
+
+    block = _engine().recognise((page,)).pages[0].blocks[0]
+
+    assert block.bbox is not None
+    assert block.bbox.left == pytest.approx(0.1)
+    assert block.bbox.width == pytest.approx(0.4)
+    assert block.bbox.top == pytest.approx(0.1)
+    assert block.bbox.height == pytest.approx(0.2)
+
+
+def test_a_page_too_thin_to_reduce_fails_before_the_upload_with_no_provider_words(
+    service: _Service,
+) -> None:
+    """40 x 12,000 would be 33 pixels wide at the limit, and a 40-pixel strip is under the 50 the
+    service reads at any length: neither is uploaded."""
+    for width, height in ((40, 12_000), (400, 40)):
+        page = PageImage(
+            number=1, content=png(width=width, height=height), width=width, height=height
+        )
+
+        with pytest.raises(DocumentParseError, match="under 50 pixels"):
+            _engine().recognise((page,))
+
+    assert service.calls == []
 
 
 def test_one_analysis_per_rendered_page(service: _Service) -> None:

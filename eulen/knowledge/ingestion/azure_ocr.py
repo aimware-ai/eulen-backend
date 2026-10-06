@@ -66,6 +66,7 @@ window rather than to a stored object.
 
 from __future__ import annotations
 
+import io
 import logging
 from collections.abc import Sequence
 from time import monotonic, sleep
@@ -131,6 +132,18 @@ whatever `Retry-After` the service sent, uncapped, inside a seven-day operation 
 throttled tier answers with exactly such a header, so one scanned page could hold an ingestion
 worker for as long as the service chose — measured, not supposed: a batch run sat at zero CPU
 inside azure-core's `_sleep_for_retry` for tens of minutes on a free-tier account.
+"""
+
+MAXIMUM_SIDE_PIXELS: Final = 10_000
+MINIMUM_SIDE_PIXELS: Final = 50
+"""The image dimensions Document Intelligence accepts: "between 50 pixels x 50 pixels and 10,000
+pixels x 10,000 pixels" (Microsoft Learn, *Document layout analysis*, input requirements for the
+2024-11-30 API, read 2026-10-06) — **each side**, not their product.
+
+Eulen's own bound on a rendered page is a pixel *count* (`ocr.MAXIMUM_RENDER_PIXELS`, 40
+megapixels, an allocation guard), so a long phone screenshot of 1,080 x 20,000 (21.6 MP) or a
+12,000 x 3,000 panorama passes it and was then refused by the service after the upload had been
+accepted. `_service_image` closes that gap for the bytes sent only.
 """
 
 RETRYABLE_STATUSES: Final[frozenset[int]] = frozenset({408, 429, 500, 502, 503, 504})
@@ -397,7 +410,52 @@ class AzureDocumentIntelligenceEngine:
         """
         from azure.ai.documentintelligence.models import AnalyzeDocumentRequest
 
-        return AnalyzeDocumentRequest(bytes_source=image.content)
+        return AnalyzeDocumentRequest(bytes_source=self._service_image(image))
+
+    def _service_image(self, image: PageImage) -> bytes:
+        """The page's pixels as the service accepts them: unchanged, or — where a side is over
+        `MAXIMUM_SIDE_PIXELS` — shrunk until the long side fits, proportions kept.
+
+        **Only the bytes that leave the process are resized.** The page Eulen retains (`page/`),
+        the one a student sees behind a citation, and every coordinate this engine stores stay at
+        full size, because `_scale` derives the ratio from the width the service *reports*
+        against the width of the page it was given: the service answers in the shrunk image's
+        pixels, and the ratio carries them back. A page that fits is returned byte-for-byte, so
+        every measurement taken on this engine still describes it and nothing is re-encoded that
+        did not have to be.
+
+        A page whose short side is under `MINIMUM_SIDE_PIXELS` — as sent, or once the long side has
+        been brought within the limit — is not an image the service can read at any size, and
+        fails here with an honest message rather than as a refusal after the upload.
+        """
+        longest = max(image.width, image.height)
+        ratio = min(1.0, MAXIMUM_SIDE_PIXELS / longest)
+        width = max(1, round(image.width * ratio))
+        height = max(1, round(image.height * ratio))
+        if min(width, height) < MINIMUM_SIDE_PIXELS:
+            raise DocumentParseError(
+                self.name,
+                f"the page is {image.width}x{image.height}, and the service reads no image whose "
+                f"side is under {MINIMUM_SIDE_PIXELS} pixels once none is over "
+                f"{MAXIMUM_SIDE_PIXELS}",
+            )
+        if ratio == 1.0:
+            return image.content
+
+        from PIL import Image
+
+        with Image.open(io.BytesIO(image.content)) as opened:
+            reduced = opened.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+        buffer = io.BytesIO()
+        reduced.save(buffer, format="PNG")
+        logger.info(
+            "A page was reduced to the service's side limit",
+            extra={
+                "ocr_original_pixels": [image.width, image.height],
+                "ocr_sent_pixels": [width, height],
+            },
+        )
+        return buffer.getvalue()
 
     def _submit(self, image: PageImage, deadline: float) -> Any:
         """Start one page's analysis, waiting out throttling only while the deadline allows.
@@ -530,6 +588,8 @@ __all__ = [
     "API_VERSION",
     "AZURE_DOCUMENT_INTELLIGENCE_ENGINE",
     "HEADING_ROLES",
+    "MAXIMUM_SIDE_PIXELS",
+    "MINIMUM_SIDE_PIXELS",
     "RETRYABLE_STATUSES",
     "AzureDocumentIntelligenceEngine",
 ]
