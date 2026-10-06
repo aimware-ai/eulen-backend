@@ -179,7 +179,8 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
         stream=sys.stdout,
     )
-    raise SystemExit(asyncio.run(run(args.candidate, args.out)))
+    # Docker bind mounts need absolute host paths; a relative one is read as a volume name.
+    raise SystemExit(asyncio.run(run(args.candidate, args.out.resolve())))
 
 
 if __name__ == "__main__":
