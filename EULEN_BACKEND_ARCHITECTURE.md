@@ -80,7 +80,7 @@ This backend serves the Eulen product and nothing else. Its functional areas:
 
 ### 2.1 Shape
 
-Eulen's backend is a **Python 3.13 / FastAPI application**, deployed as **one codebase running in three process roles** — an HTTP/SSE API process, an async worker process, and a scheduler process — against **Supabase Postgres** (primary store, with pgvector), **Redis** (queues, token buckets, cache, generation streams), **S3-compatible object storage** (attachments, page images, exports), and **Tinybird** (append-only event analytics). Book-library ingestion runs as a **separate, batch-scheduled worker image** with its own heavier dependency set (§10.3). **[DECIDED — Python/FastAPI: `AIMWARE_CONCEPT.md` §4.13; Supabase/Tinybird: §4.4.3; S3-compatible storage: §4.7.6. Process split and ingestion-image separation: ARCHITECTURE — §32.1]**
+Eulen's backend is a **Python 3.13 / FastAPI application**, deployed as **one codebase running in three process roles** — an HTTP/SSE API process, an async worker process, and a scheduler process — against **Railway Postgres** (primary store, the pgvector template), **Redis** (queues, token buckets, cache, generation streams), **S3-compatible object storage** (attachments, page images, exports), and **Tinybird** (append-only event analytics). Book-library ingestion runs as a **separate, batch-scheduled worker image** with its own heavier dependency set (§10.3). **[DECIDED — Python/FastAPI: `AIMWARE_CONCEPT.md` §4.13; Supabase/Tinybird: §4.4.3, the database having moved to Railway Postgres at launch (founder, 2026-10-06) with Supabase kept as the identity provider only; S3-compatible storage: §4.7.6. Process split and ingestion-image separation: ARCHITECTURE — §32.1]**
 
 This is deliberately **a modular monolith, not a service mesh**. The eleven functional areas in §1 are Python packages with explicit internal interfaces, not independently deployed services. `CLAUDE.md` §2 makes simplicity the default lens; nothing in Eulen's scale projection (§20.4) requires independently scaling one functional area against another, and a distributed system would multiply the failure modes a single team has to reason about. The one exception is the ingestion image, separated because its resource, latency and dependency characteristics are genuinely different — not because it is a different domain. **[ARCHITECTURE — §32.1]**
 
@@ -160,11 +160,11 @@ One-way, push-only, signed. Eulen sends usage and health events to Track A's rec
 | Language | Python **3.13** | [ARCHITECTURE — §32.2] |
 | Web framework | **FastAPI** (async), served by **uvicorn** | [DECIDED — §4.13] |
 | Validation / schemas | **Pydantic v2** | [DERIVED — FastAPI's native model layer] |
-| Primary database | **Managed Postgres + pgvector.** Supabase at launch; portable to Railway Postgres or any managed Postgres by connection string | [DECIDED — §4.4.3; ARCHITECTURE — §32.67] |
+| Primary database | **Railway Postgres (the pgvector template) over Railway's private network.** Supabase was the original plan; portable to any managed Postgres by connection string | [DECIDED — §4.4.3, superseded for the host by the founder's 2026-10-06 deployment; ARCHITECTURE — §32.67] |
 | DB access | **SQLAlchemy 2.x (async)** + **Alembic**; standard Postgres and pgvector only, no vendor-proprietary features | [ARCHITECTURE — §32.3, §32.67] |
 | Identity provider | **OIDC/JWT verification behind an internal interface.** Supabase Auth at launch (email/password, Google, Facebook); swappable without touching the domain model | [ARCHITECTURE — §32.4, §32.67] |
 | Object storage | **S3-compatible** — Cloudflare R2, **private**, short-lived presigned URLs | [DECIDED — §4.7.6 (S3-compatible); ARCHITECTURE — §32.5 (provider, access policy)] |
-| Cache / queues / buckets / streams | **Redis** (Upstash, TLS `rediss://`) | [ARCHITECTURE — §32.6] |
+| Cache / queues / buckets / streams | **Redis** (Railway service on the private network, `redis://` to a `*.railway.internal` host; TLS `rediss://` for any other provider) | [ARCHITECTURE — §32.6, amended 2026-10-06] |
 | Background jobs | **ARQ** (asyncio-native, Redis-backed) | [ARCHITECTURE — §32.7] |
 | Scheduling | **Postgres-backed durable schedule table** + dispatcher; never cron | [ARCHITECTURE — §32.8] |
 | Inference provider / model | **DeepInfra** serving **DeepSeek-V4-Flash-0731** | [DECIDED — §4.2.1] |
@@ -202,9 +202,9 @@ One-way, push-only, signed. Eulen sends usage and health events to Track A's rec
 
 ### 4.1 Primary database
 
-**Managed Postgres with pgvector enabled.** Supabase is the committed data layer (`AIMWARE_CONCEPT.md` §4.4.3) and ships pgvector natively, which is precisely why `EULEN_MEMORY_ARCHITECTURE.md` §2.1 could specify the memory layer with "zero new database technology." The same reasoning extends to retrieval: the book-library chunk store, its embeddings, the memory store, and every transactional table live in **one Postgres instance**, not a Postgres-plus-dedicated-vector-database split. **[DECIDED — §4.4.3; the single-store consequence is ARCHITECTURE — §32.20]**
+**Postgres with pgvector enabled.** Supabase was the committed data layer (`AIMWARE_CONCEPT.md` §4.4.3) and ships pgvector natively; the deployed database is Railway's pgvector template, reached over its private network, which Railway's default Postgres template is not (it carries no extensions), which is precisely why `EULEN_MEMORY_ARCHITECTURE.md` §2.1 could specify the memory layer with "zero new database technology." The same reasoning extends to retrieval: the book-library chunk store, its embeddings, the memory store, and every transactional table live in **one Postgres instance**, not a Postgres-plus-dedicated-vector-database split. **[DECIDED — §4.4.3; the single-store consequence is ARCHITECTURE — §32.20]**
 
-**Supabase is a managed Postgres host here, not a platform Eulen is built into.** The schema uses **only standard PostgreSQL plus the pgvector extension** — no Supabase-proprietary extensions, no `pg_net`, no database functions invoked as application logic, no PostgREST, and no RLS as an authorization boundary (§32.21). The database is therefore movable to Railway Postgres, or any managed Postgres offering pgvector, by changing `DATABASE_URL` and running the same migrations. **[ARCHITECTURE — §32.67]**
+**Supabase is not a platform Eulen is built into — and since 2026-10-06 it is not the database host at all, only the identity provider (`OPERATIONS.md` §7, *Identity: what Supabase is used for*).** The schema uses **only standard PostgreSQL plus the pgvector extension** — no Supabase-proprietary extensions, no `pg_net`, no database functions invoked as application logic, no PostgREST, and no RLS as an authorization boundary (§32.21). The database is therefore movable to Railway Postgres, or any managed Postgres offering pgvector, by changing `DATABASE_URL` and running the same migrations. **[ARCHITECTURE — §32.67]**
 
 Access is through **SQLAlchemy 2.x async** with **Alembic** migrations. Supabase's client libraries and its PostgREST surface are used for **nothing**: all database access goes through the application's own typed models over a direct Postgres connection. **[ARCHITECTURE — §32.3]**
 
@@ -282,7 +282,7 @@ Attachments are **content-addressed**: two students uploading the same PDF share
 
 ### 4.4 Redis
 
-One Upstash Redis instance, TLS-only, serving five roles under separate key prefixes:
+One Redis instance, encrypted in transit (Railway's private network, or TLS), serving five roles under separate key prefixes:
 
 1. **ARQ job queues** (§24), including per-tier priority classes.
 2. **Credit token buckets** — the atomic check-and-deduct path (§18.4), implemented as a Lua script so read-then-write is never non-atomic.
@@ -1884,7 +1884,7 @@ Queue priority by tier — Standard (Idle), Priority (Mach), Highest (Escape), w
 
 | Dependency | Bills | Borne by | Bounded by |
 |---|---|---|---|
-| **Upstash Redis** | per command ($0.20 per 100,000 on pay-as-you-go) | Eulen | the per-principal rate limit (§6.4); **founder-chosen pay-as-you-go with a monthly budget** — and a streamed answer is about two commands per token, about $0.021 a turn against $0.0011 of inference, so the plan is an open cost decision (`OPERATIONS.md` §7, *Vendor plans*) |
+| **Redis (Railway service)** | resources used: RAM $10 per GB-month, CPU $20 per vCPU-month, a volume $0.15 per GB-month; private-network traffic is not metered | Eulen | the per-principal rate limit (§6.4); `maxmemory` with `noeviction`. **Upstash was dropped on 2026-10-06**: a streamed answer is about two commands per token, about $0.021 a turn against $0.0011 of inference on pay-as-you-go, with a hard 10,000 commands a second (`OPERATIONS.md` §7, *Redis: Railway's own instance*) |
 | **Cloudflare R2** | storage $0.015/GB-month; writes $4.50 and reads $0.36 per million; free egress | Eulen, for as long as a file is kept (§4.6) | the per-account storage allowance (`STORAGE_ALLOWANCE_BYTES`, 5 GB across chat attachments and Library uploads, the same on every tier, with no upgrade wording — **[DECIDED — founder, 2026-09-28]**); the presigned `PUT` signs the declared length, so the size checked is the size stored; an object whose bytes do not match its content address is deleted |
 | **Railway** | compute and egress per second | Eulen | fixed process counts and the admission semaphore |
 | **Supabase** | plan, disk over 8 GB, egress over 250 GB, auth users over 100,000 | Eulen | signup abuse controls (§6); the spend cap left on |
@@ -2484,8 +2484,8 @@ Services:
 
 ### 30.2 Managed dependencies
 
-- **Supabase** — Postgres + pgvector, and the launch identity provider. **Neither role is exclusive**: the database moves on a connection string (§4.1) and the identity provider moves behind the §5.2 interface. Railway's own Postgres is a supported alternative for the database role, and the application does not care which one it is pointed at. **[ARCHITECTURE — §32.67]**
-- **Upstash Redis** — reached over the standard Redis protocol, TLS-only (`rediss://`), so the provider is purely a connection string. Same reasoning Track A recorded: a platform-bound add-on cannot be exercised from a developer machine or CI without that platform's project existing first, and the queue/bucket layer is untestable without a real broker. **[ARCHITECTURE — §32.6]**
+- **Supabase** — the launch identity provider only; the database is Railway's own Postgres. **Neither role is exclusive**: the database moves on a connection string (§4.1) and the identity provider moves behind the §5.2 interface, and the application does not care which one it is pointed at. **[ARCHITECTURE — §32.67]**
+- **Redis** — reached over the standard Redis protocol, encrypted in transit (`rediss://`, or `redis://` to a `*.railway.internal` host on Railway's private network), so the provider is purely a connection string; Upstash was the launch choice and is dropped (§32.6). Same reasoning Track A recorded: a platform-bound add-on cannot be exercised from a developer machine or CI without that platform's project existing first, and the queue/bucket layer is untestable without a real broker. **[ARCHITECTURE — §32.6]**
 - **Cloudflare R2** — S3-compatible, so the provider is endpoint plus credentials and can change without touching application code.
 - **Tinybird**, **DeepInfra**, **Stripe**, **Firecrawl**, the search provider, **Resend**, **Sentry** — all reached by configuration.
 
@@ -2518,7 +2518,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 5 | Authorization boundary | Application code, not RLS | ARCHITECTURE §32.21 |
 | 6 | Identity provider | OIDC/JWT behind an internal interface; Supabase Auth at launch; `users.id` is Eulen-owned | ARCHITECTURE §32.4, §32.67 |
 | 7 | Object storage | S3-compatible; Cloudflare R2; **private**, presigned reads; content-addressed | DECIDED §4.7.6 / ARCHITECTURE §32.5, §32.22 |
-| 8 | Redis | Upstash, TLS; queues, buckets, admission control, streams, cache | ARCHITECTURE §32.6 |
+| 8 | Redis | Railway service on the private network (was Upstash); queues, buckets, admission control, streams, cache | ARCHITECTURE §32.6 |
 | 9 | Background jobs | ARQ (asyncio-native) | ARCHITECTURE §32.7 |
 | 10 | Scheduling | Postgres-backed durable schedule + dispatcher; never cron | ARCHITECTURE §32.8 |
 | 11 | Inference provider/model | DeepInfra serving DeepSeek-V4-Flash-0731; identifier is configuration | DECIDED §4.2.1 |
@@ -2642,7 +2642,7 @@ Each record states the decision, the constraint that determines it, the alternat
 **Governs.** §3, §4.3.
 
 ### 32.6 Redis provider and roles
-**Decision.** One Upstash Redis instance over TLS, serving queues, token buckets, admission control, generation streams and cache.
+**Decision (amended 2026-10-06).** One Redis instance, run as a Railway service beside Postgres on the private network and encrypted in transit by it, serving queues, token buckets, admission control, generation streams and cache. The launch choice was Upstash over TLS; it is dropped because every streamed token is two commands (§7.5) — about $0.021 a turn on pay-as-you-go against $0.0011 of inference, and a hard 10,000 commands a second — and because the suite runs `redis:8`, which the Railway service is. The rationale, the comparison and the runbook are `OPERATIONS.md` §7, *Redis: Railway's own instance*.
 **Constraint.** The metering layer (§18.4) is untestable without a real Redis, and it must be exercisable from a developer machine and CI, not only from a deployed platform project. Upstash speaks the standard wire protocol, so provider choice is purely a connection string — the same reasoning §32.5 applies to object storage.
 **Ruled out.** A platform-bound managed add-on (cannot be reached before the platform project exists); a second stateful service for caching (reusing the required instance keeps the infrastructure footprint unchanged).
 **Governs.** §3, §4.4, §6.4, §30.2.

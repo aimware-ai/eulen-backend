@@ -579,7 +579,7 @@ environment, because those are the limits that still hold when Eulen's own proce
 | **Brave** | The dashboard's monthly usage limit near 30× its daily ceiling | Pay-as-you-go, like the next row |
 | **Tavily** | Pay-as-you-go with a monthly limit near 30× its daily ceiling; production key | Development keys are held to 100 requests a minute |
 | **Azure Document Intelligence** | An Azure budget alert on the resource | Book-library runs are large and planned — alert, do not cap |
-| **Upstash Redis** | Pay-as-you-go (founder, 2026-10-06) **with a monthly budget set**; read the cost note under *Vendor plans* below before launch | Pay-as-you-go bills every command, and **a streamed answer is about two commands per token** — a budget is the only thing that bounds the bill, and the database is rate-limited when it is reached |
+| **Redis (Railway)** | The Railway Redis service, private network only, `appendonly`, `noeviction`, `maxmemory` set — the runbook is *Redis: Railway's own instance* below. If Upstash is ever used again: pay-as-you-go **with a monthly budget** | Upstash bills every command and **a streamed answer is about two commands per token**; on Railway the cost is the instance's resources |
 | **Resend** | Pro (founder, 2026-10-06: 50,000 emails a month, no daily limit, $0.90 per 1,000 extra) | Resend's default 10 requests a second per team is not a plan limit; the mailer waits out a `rate_limit_exceeded` `429` twice and drops the email only after that, because the in-app notification already stands |
 | **Railway** | Pro; replica counts in *Vendor plans* below | Pro allows 42 replicas of up to 24 vCPU and 24 GB each; the numbers that bind are Postgres connections and Redis commands, not Railway |
 | **Supabase** | Auth only (the database is Railway's); spend cap **on** if the project is on Pro | Eulen reads Supabase for nothing but its JWKS document; sign-up, sign-in, e-mail verification and OAuth are the clients' calls to Supabase Auth, outside this repository |
@@ -630,27 +630,144 @@ live response read that day; the sources are listed at the end of this section.
 | Firecrawl | Standard (held to Free) | Standard: 500 requests/min, 25 browsers, 100,000 credits. Free: 10/min, 2 browsers, 1,000 credits | The Free figures, in code | **Closed** |
 | CORE | Not established | Anonymous 100 tokens a day / 10 a minute; personal 1,000 / 25; academic outside a supporting institution 5,000 / 10 | 10 a minute, 500 calls a day | **Closed at the lowest tier**; raise when a tier is named |
 | Resend | Pro | 10 requests/s per team; 50,000 a month; no daily limit; overage capped at 5× | A send at a time per job, two re-asks on `rate_limit_exceeded` | **Closed** |
-| Upstash | Pay-as-you-go | 10,000 commands/s, 100 GB, 10 MB a request; bandwidth free to 200 GB a month then $0.03/GB; **$0.20 per 100,000 commands** | See below | **Open: cost and commands/s** |
+| Redis | Railway's own service (replaces Upstash pay-as-you-go: 10,000 commands/s, $0.20 per 100,000) | None imposed; a node does 70,000 to 180,000 operations a second (redis.io); resources bill at RAM $10/GB-month, CPU $20/vCPU-month, volume $0.15/GB-month | AOF every second, `noeviction`; private network | **Closed** — see the decision record below |
 | Railway | Pro | 42 replicas a service, 24 vCPU and 24 GB each; a request lasts up to 15 minutes if bytes keep flowing, 5 minutes idle; 10,000 connections and 11,000 requests/s a domain | Replicas below; SSE keep-alive every 15 s and `Last-Event-ID` reattachment | **Closed** |
 | Railway Postgres | The template's own | `max_connections` 100 by default, 3 reserved for superusers (PostgreSQL docs); the template carries no pgvector (Railway docs), so the pgvector template is required | Pool of 5 and overflow of 5 a process | **Closed with the sizing below** |
-| Supabase | Auth only | The backend fetches the JWKS document at most once in ten minutes and twice a minute on an unknown key | `IDENTITY_JWKS_CACHE_SECONDS` 600 | **Closed** for the backend |
+| Supabase | Identity provider only; plan not established | Auth: 30 sign-ups or sign-ins per 5 minutes per IP, 2 built-in e-mails an hour; 50,000 (Free) or 100,000 (Pro) monthly active users. The backend fetches the JWKS at most once in ten minutes and twice a minute on an unknown key | `IDENTITY_JWKS_CACHE_SECONDS` 600 | **Closed** for the backend; **open** for the project itself — see the identity section below |
 | Sentry | Not needed | Developer 5,000 errors a month; Team and Business 50,000; quota exhaustion drops events | Traces off; scrubbing unconditional | **Closed** |
 
-**Streamed answers and Upstash — the one finding that changes a plan.** Every provider delta,
+**Streamed answers and Redis — the one finding that changed a plan.** Every provider delta,
 answer *and* reasoning, is appended to a Redis Stream and its expiry refreshed: **two commands per
 event** (`chat/streaming.py`), and DeepInfra streams "token by token" (its streaming docs). The
 production-path evidence (`eval/thinking`) has a default-dial turn average 5,302 output tokens, so a
 turn is about **10,600 commands: $0.021 at $0.20 per 100,000, against about $0.0011 of inference**.
 At the two hundred streams DeepInfra admits, at a median 32 tokens a second each, the stream alone
 is about 12,900 commands a second against Upstash's cap of 10,000 — Redis would saturate near 155
-simultaneous answers, before DeepInfra does. Two things move it without touching the product:
-a fixed plan (a flat fee, but the same 10,000 commands/s cap) and, in code, coalescing deltas into
-one stream entry per 50 to 100 ms with the `XADD` and `PEXPIRE` pipelined. The second is a founder
-decision (it changes what a client sees arrive, and what `Last-Event-ID` resumes), and it is open.
-An idle interactive worker costs too: ARQ polls once per `INTERACTIVE_WORKER_POLL_DELAY_SECONDS`
+simultaneous answers, before DeepInfra does. Two things move it without
+leaving a per-command provider: a fixed plan (a flat fee, but the same 10,000 commands/s cap) and,
+in code, coalescing deltas into one stream entry per 50 to 100 ms with the `XADD` and `PEXPIRE`
+pipelined. The founders chose the third way, which removes the per-command price and the cap
+together: Redis on Railway (below). An idle interactive worker would have cost too: ARQ polls once per `INTERACTIVE_WORKER_POLL_DELAY_SECONDS`
 (code default 0.05 s, so 20 `ZRANGEBYSCORE`s a second, about **$104 a month a replica** on
 pay-as-you-go); at 0.25 s it is about $21, for at most a quarter of a second more before a turn
 begins.
+
+### Redis: Railway's own instance, not Upstash — the decision and its runbook (2026-10-06)
+
+**Decision.** Run Redis as a Railway service beside Postgres (the official `redis` image, version
+pinned, on the private network) and retire Upstash. The founders asked for the objectively stronger
+architecture, preferring this one; the evidence below is why it is also the stronger.
+`REDIS_URL` is the only coupling, so Upstash stays a drop-in fallback.
+
+| | Upstash pay-as-you-go | Railway Redis (this decision) |
+|---|---|---|
+| **Cost of a streamed turn** | About 10,600 commands ≈ **$0.021** at $0.20 per 100,000 (two commands per token, §7.5), against $0.0011 of inference: 1,000 turns a day is about **$640 a month**, 10,000 about $6,400 | **No per-command price.** Billed on resources used: RAM $10 per GB-month, CPU $20 per vCPU-month, a volume $0.15 per GB-month (docs.railway.com/pricing/plans); a 2 GB instance with a 5 GB volume at launch scale is about **$25 a month** |
+| **Idle polling** | $104 a month for each interactive worker at the code's 0.05 s poll | The same polls cost a few percent of a core |
+| **Throughput** | **10,000 commands a second, a hard cap** on every plan below $800 a month; reached at about 155 simultaneous streams | None imposed. One Redis node does 70,000 to 180,000 operations a second unpipelined (redis.io benchmarks) and the uncoalesced stream peak is 12,900 |
+| **Latency** | A TLS round trip to a provider region | Railway's private network, in-region and unmetered: "lower latency", "no egress costs" (docs.railway.com) |
+| **Fidelity to CI** | Not what the suite runs: CI is `redis:8-alpine`, and the gate's Lua uses `TIME` inside scripts | **The same engine CI runs**, so what the suite proves is what production does |
+| **Persistence** | Replicated on every paid plan; encryption at rest, multi-zone and an uptime SLA only with Prod Pack at **$200 a month** a database | AOF on the service's volume: with `appendfsync everysec` "you can only lose one second worth of writes" (redis.io persistence); volume backups are native (docs.railway.com/volumes/backups) |
+| **Reliability** | No SLA below Prod Pack | A single container that Railway restarts and re-attaches to its volume; Sentinel high availability (a primary, replicas and HAProxy) is a one-click conversion later, on a pinned `redis:7` or `redis:8` image (docs.railway.com/databases/redis-ha) |
+| **Scaling** | Plans to 500 GB, but 16,000 commands a second at the very top | Vertical to 24 GB and 24 vCPU a replica on Pro; sharding is not offered, so the ceiling is a node's ~100,000 operations a second, about eight times today's peak |
+| **Operation** | Managed | **Unmanaged**: image upgrades, `maxmemory`, backups and monitoring are ours (docs.railway.com/databases/redis calls the template "unmanaged") |
+
+**Why the weaker managed reliability is acceptable here.** Redis is not the system of record
+(§4.4): a credit balance is mirrored in Postgres and re-read when Redis is unreachable, rate
+limiting and vendor pacing fail open, a lost generation stream costs a student the live view
+(the answer is written to `messages` when the turn finishes), the due-work table is Postgres, and
+`sweep_stalled_turns` closes a turn Redis forgot (§5, "Redis is unreachable"). What a lost
+instance costs is minutes of degraded service, which a restart on the same volume recovers; what
+Upstash's per-command bill costs is paid on every turn.
+
+**The one thing the code had to change.** `RedisConnection` refused any `redis://` URL in
+production, because the TLS rule assumed a public provider. Railway's private network is
+Wireguard-encrypted, so a `*.railway.internal` host now passes, and every other `redis://` host —
+Railway's public TCP proxy, a loopback, a name that merely contains `railway.internal` — is still
+refused (`eulen/data/redis.py`, `tests/eulen/data/test_redis.py`). **Never put the public proxy URL
+(`REDIS_PUBLIC_URL`) in `REDIS_URL`.**
+
+**Runbook, once per environment.**
+
+1. In the Railway project, add the Redis template, set its image to a **versioned** official tag
+   (`redis:8`), and attach a volume (5 GB is generous: the working set is streams that expire an
+   hour after completion). Leave **public access off**.
+2. Set the start command to
+   `redis-server --requirepass $REDISPASSWORD --appendonly yes --appendfsync everysec
+   --maxmemory 1500mb --maxmemory-policy noeviction`, with `maxmemory` about three quarters of the
+   memory the service is allowed. `noeviction` is deliberate: the queues and credit buckets must
+   never be evicted to make room, and a full instance refusing a write is an honest failure that
+   `/health/ready` reports. A custom start command blocks the one-click HA conversion until it is
+   reset to the template's default, so decide HA first if it is wanted at launch.
+3. On every service that reads it, set `REDIS_URL=${{Redis.REDIS_URL}}` as a reference variable, so
+   a rotated password follows; the template's own `REDIS_URL` is the private-network address
+   (docs.railway.com/databases/redis-ha), and it must be that one and never `REDIS_PUBLIC_URL`. A
+   legacy Railway environment resolves private names to IPv6 only; the clients connect outbound,
+   which works over either, so nothing else changes.
+4. Provision it **before** the first deploy that sets `REDIS_URL`; a service whose Redis is
+   unreachable boots and reports `failing` rather than refusing to start (§2).
+5. Watch `used_memory` against `maxmemory` for the first week (a streamed turn is about 100 bytes
+   an event; sixty-minute retention makes it the dominant key), and take a volume backup before
+   any image upgrade.
+
+**What would reopen this.** Peak streams beyond roughly 1,000 a second of events per node (coalesce
+deltas into one stream entry per 50 to 100 ms first, which divides the load by 3 to 6 and is a
+code change this decision does not need), a need for a multi-zone SLA, or an operator who would
+rather not run a database. Each is answered by Sentinel HA or by pointing `REDIS_URL` back at a
+managed provider.
+
+### Identity: what Supabase is used for, and what must be true of the project (2026-10-06)
+
+**What it is.** Supabase is Eulen's **identity provider and nothing else**. The database is Railway
+Postgres (`DATABASE_URL` is Railway's internal, direct connection; the pgvector template is
+required, because Railway's default Postgres template carries no extensions); Supabase hosts no
+data, no files, no queue and no function Eulen calls, and there is no Supabase client library
+anywhere in this backend.
+
+**Who calls it, and for what.**
+
+| Flow | Who calls Supabase | Depends on it? |
+|---|---|---|
+| Sign up, sign in, password reset, Google and Facebook OAuth, e-mail confirmation, refreshing an access token | **The client apps**, directly. This backend has no route for any of them (`accounts/router.py`: "no signup route, no sign-in route, no password-reset route and no OAuth callback") | Yes — nobody can obtain a token without it |
+| Every request outside the fourteen `PUBLIC_PATHS` (every `/v1/*` route but the two OAuth callbacks) | **The backend**, once per ten minutes at most: it fetches the project's JWKS (`.../auth/v1/.well-known/jwks.json`), caches it, and verifies each bearer token locally (signature, `exp`, `aud`, `iss`) | Only through the cached key set: a Supabase outage blocks sign-in and refresh but **does not stop a student whose token is still valid**, and a failed JWKS refresh keeps using the cached keys |
+| First request of a new student | The backend creates the account from the verified token's `sub` and `email` (`accounts/dependencies.py`), after the abuse ladder (§6.3) | Reads two claims, nothing more |
+| `/health`, `/webhooks/stripe`, `/internal/*`, the Zotero and Mendeley callbacks | Nobody | **No** — signature-authenticated, no token (`PUBLIC_PATHS`) |
+| Chat, library, billing, memory, agent, everything student-facing | Nobody directly | Transitively: each needs the principal above |
+
+**Is it required?** *An* OIDC provider is — with none configured every student-facing route fails
+(`IdentityProviderNotConfiguredError`; production does not require the three `IDENTITY_*`
+variables to boot, so this surfaces at the first request, not at start). *Supabase* is not: any
+provider that issues signed JWTs with `iss`, `aud`, `sub`, `email` and `email_verified`, and
+publishes a JWKS, works by changing three variables. Supabase is what the clients were built on
+(email and password, Google, Facebook), which is why replacing it is a client change as much as a
+backend one.
+
+**What must be true of the Supabase project, or no student can use Eulen.** Each of these is a
+dashboard setting the code cannot see:
+
+1. **Asymmetric JWT signing keys.** Eulen accepts RS256 and ES256 only (`identity.py`), by design,
+   so a project still signing with the legacy shared "JWT secret" (HS256) issues tokens that are
+   all refused. (`supabase.com/docs/guides/auth/signing-keys`)
+2. **`IDENTITY_AUDIENCE=authenticated`** and **`IDENTITY_ISSUER=https://<ref>.supabase.co/auth/v1`**
+   (`supabase.com/docs/guides/auth/jwt-fields`), and `IDENTITY_JWKS_URL` its `.well-known/jwks.json`.
+3. **An `email_verified` claim, which a stock Supabase token does not carry.** Eulen reads
+   `email_verified` at the top level of the token and treats its absence as *unverified*, and §4.15
+   makes an unverified account unable to spend credits. Supabase's documented access-token payload
+   has `email`, `phone`, `app_metadata` and `user_metadata` and no `email_verified`; its supported
+   way to add a claim is a **Custom Access Token Hook** (`supabase.com/docs/guides/auth/auth-hooks/
+   custom-access-token-hook`), which would set it from `auth.users.email_confirmed_at`. **Without
+   that hook every account would be created unverified and could not consume a credit.** This is the
+   single most important thing to confirm before launch; nothing in the repository proves it either
+   way, and the code has not been changed on a guess about a token it has not been shown.
+4. **"Confirm email" on**, so a token implies a confirmed address.
+5. **Custom SMTP (Resend)** for Supabase Auth's own e-mails: the built-in mailer is limited to
+   2 e-mails an hour (`supabase.com/docs/guides/auth/rate-limits`), which no sign-up volume survives.
+6. **CAPTCHA protection with Turnstile** on sign-up, which is where §6.1's check is enforced, and
+   the Auth rate limits raised for a campus: 30 sign-ups or sign-ins per five minutes per IP is the
+   default, and a lecture hall shares one address.
+
+**What the plan decides.** Free is 50,000 monthly active users and Pro 100,000 with $0.00325 for each
+beyond (`supabase.com/pricing`); a Free project is paused after a week without activity, which would
+stop sign-in. Custom Access Token hooks are included on Free (`supabase.com/pricing`). Neither plan matters to the backend, which makes no per-request call to Supabase.
 
 **Railway replicas, derived.** The constraints are the database's connections and Redis's commands,
 not Railway's limits.
