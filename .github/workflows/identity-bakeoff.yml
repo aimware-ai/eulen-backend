@@ -1,0 +1,99 @@
+# The identity-provider bake-off: three candidates, one suite, identical conditions.
+#
+# This workflow exists only on the `eval/identity-bakeoff` branch and runs on a push to it that
+# touches the harness; a commit message carrying `[skip ci]` does not run it. It is not part of
+# the merge gate and nothing in `ci.yml` depends on it.
+#
+# Each candidate runs in its own job on its own `namespace-profile-eulen` runner, so one
+# candidate's load cannot disturb another's measurement, and the runner profile (and therefore the
+# CPU and memory ceiling) is the same for all three. Inside a job the candidate's container is
+# limited to 2 CPUs and 2 GiB and its Postgres to 1 CPU and 1 GiB, whatever the runner offers.
+#
+# `tools/identity_bakeoff/__init__.py` describes what is measured and what cannot be.
+
+name: Identity bake-off
+
+on:
+  push:
+    branches: [eval/identity-bakeoff]
+    paths:
+      - tools/identity_bakeoff/**
+      - .github/workflows/identity-bakeoff.yml
+  workflow_dispatch:
+
+concurrency:
+  group: identity-bakeoff
+  cancel-in-progress: false
+
+env:
+  UV_VERSION: "0.11.21"
+
+jobs:
+  candidate:
+    name: ${{ matrix.candidate }}
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: [supabase, keycloak, logto]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Runner facts
+        run: |
+          nproc
+          free -m
+          docker version --format '{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}'
+          stat -fc %T /sys/fs/cgroup/
+          df -h / | tail -1
+
+      - name: Run the suite
+        run: |
+          uv run --no-project --python 3.13 --with "httpx2>=2.12" --with "pyjwt[crypto]>=2.10" \
+            python -m tools.identity_bakeoff.run ${{ matrix.candidate }} --out out
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: bakeoff-${{ matrix.candidate }}
+          path: |
+            out/*.json
+            out/logs/**
+          if-no-files-found: warn
+          retention-days: 30
+
+  report:
+    name: Report
+    needs: candidate
+    if: always()
+    runs-on: namespace-profile-eulen
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: bakeoff-*
+          path: results
+
+      - name: Compare
+        run: |
+          uv run --no-project --python 3.13 python -m tools.identity_bakeoff.report \
+            --runs results --out report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: bakeoff-report
+          path: |
+            report.md
+            report.json
