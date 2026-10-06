@@ -1892,7 +1892,7 @@ Queue priority by tier — Standard (Idle), Priority (Mach), Highest (Escape), w
 | **Sentry** | events beyond the plan's quota | Eulen | spike protection and a spend cap (`OPERATIONS.md` §7) |
 | **Resend** | emails beyond the plan | Eulen | one email per notification a student opted into, only to their own verified address, and every notification follows an action their windows already bound (§17.4) |
 
-**Transaction-billed — Stripe.** 2.9% + $0.30 a card payment, +1.5% international, +1% currency conversion. **An overage buyer bears the processing fee**: credits are granted on what settled (§18.7). **Eulen bears what a buyer cannot be charged**: the fee on a refunded payment, which Stripe does not return, and $15 for every dispute received — returned if won. A lost dispute ends that account's overage purchases, which bounds how often either can recur.
+**Transaction-billed — Stripe.** 2.9% + $0.30 a card payment, +1.5% international, +1% currency conversion. **An overage buyer bears the processing fee**: credits are granted on what settled (§18.7). **Eulen bears what a buyer cannot be charged**: the fee on a refunded payment, which Stripe does not return, and $15 for every dispute received, which Stripe never returns, plus a further $15 each time Eulen counters one, returned only if it wins (US schedule; `docs.stripe.com/disputes/how-disputes-work`, read 2026-10-06). A lost dispute ends that account's overage purchases, which bounds how often either can recur.
 
 **Free, and kept free.** Crossref, arXiv, DOAJ, PubMed, Springer's free tier, Turnstile, the self-hosted Grobid and the disposable-domain list cost nothing per call. Each still has a pacing row (§32.73), because a free API's limits are enforced by revocation.
 

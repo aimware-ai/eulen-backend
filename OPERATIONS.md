@@ -582,7 +582,7 @@ environment, because those are the limits that still hold when Eulen's own proce
 | **Upstash Redis** | A **fixed** plan, not pay-as-you-go | Pay-as-you-go bills every command, so a misbehaving client becomes a bill; fixed is flat |
 | **Supabase** | Spend cap **on** | Overage beyond the plan is then refused rather than billed |
 | **Sentry** | Spike protection and a spend cap | An error loop otherwise bills per event |
-| **Stripe** | Radar's default rules; the four overage webhook events above | A lost dispute costs $15 and ends that account's overage purchases |
+| **Stripe** | Radar's default rules; the four overage webhook events above | A dispute costs $15 on receipt, never returned, and $15 more if countered, returned only if won; a lost one ends that account's overage purchases |
 
 **The spend fuse's ceilings** (`SPEND_CEILINGS_USD`, a JSON object of dollars per UTC day)
 are sized so one runaway day costs at most about a month of the plan the account runs on;
@@ -1153,11 +1153,11 @@ and lives in code (§32.73, §30.3 — no vendor-named variables).
 | Control | Where it is set | Default | What it promises |
 |---|---|---|---|
 | Per-host fetch rate (§21.4) | `FETCH_HOST_REQUESTS_PER_MINUTE` | **60/min (1/s)** | that no single host sees more than a request a second from Eulen, fleet-wide, with a burst of 6 covering one turn's own fetches |
-| Search-vendor discovery rate (§32.11, §32.73) | `eulen/knowledge/external/pacing.py` `POLICIES` — no environment variable | **Brave 5/s, Tavily 1/s** | Brave an order of magnitude under its published 50 req/s; Tavily, which publishes no figure, at §21.4's one-a-second norm; the only bound on a burst of simultaneous turns |
+| Search-vendor discovery rate (§32.11, §32.73) | `eulen/knowledge/external/pacing.py` `POLICIES` — no environment variable | **Brave 5/s, Tavily 1/s** | Brave an order of magnitude under its published 50 req/s; Tavily at §21.4's one-a-second norm (60 a minute), under its published 100 a minute for a Development key and 1,000 for a Production key; the only bound on a burst of simultaneous turns |
 
 **Raising either is a politeness decision rather than a tuning one.** 60/min is the standing
-norm for an identified crawler that obeys `429`/`Retry-After`, and 5/s is a tenth of the only
-published vendor figure Eulen has. Neither is approached in normal operation, which is the
+norm for an identified crawler that obeys `429`/`Retry-After`, and 5/s is a tenth of Brave's
+published 50 req/s. Neither is approached in normal operation, which is the
 point: they exist for the burst, and a limit that is never reached is still doing its job.
 
 **A refusal looks different in the two cases, deliberately.** A per-host refusal drops that one
@@ -1182,15 +1182,15 @@ as *background* and can never spend the reserve a turn needs.
 | Vendor | Rate | Burst | Daily | Basis |
 |---|---|---|---|---|
 | OpenAlex | 1/s | 2 | 900 (`OPENALEX_DAILY_SEARCH_CALLS`) | $1/day ÷ $0.001 a search, less 10% |
-| DOAJ | 2/s | 5 | — | their documented "two requests per second ... bursts of up to five"; the earlier 1/s reading was measured wrong and earned `403`s (`pacing.py`) |
-| Crossref | 1/s | 2 | — | no published figure; §21.4's norm |
+| DOAJ | 2/s | 5 | — | their documented "two requests per second ... bursts of up to five"; the earlier 1/s reading was wrong, and the `403`s it was blamed for were DOAJ's edge refusing a `User-Agent` containing `bot`, not the rate (`pacing.py`; re-measured 2026-10-06: `403` with `bot`, `200` without) |
+| Crossref | 1/s | 2 | — | §21.4's norm, under every figure Crossref states: its API docs give 10/s polite and 5/s public, and its live response headers (read 2026-10-06) give 3/s and 3 concurrent with a `mailto`, 1/s and 1 concurrent without |
 | PubMed | 3/s | 2 | — | their unkeyed 3/s |
 | arXiv | 1 per 3 s | 1 | — | their stated rule, plus one request in flight |
 | Springer | 100/min | 2 | 400 | their 100/min and 500/day, less 20% |
 | CORE | 1/s | 2 | — | no stated window for its `X-RateLimit-Limit` of 500; §21.4's norm |
 | Semantic Scholar | 1 per 1.1 s | 1 | — | their "1 RPS on all endpoints" with a 10 % margin; one row for every request to the host. A `429` costs 1.1 s, not a minute: the gateway sheds load whatever the spacing (report §14.2) |
 | Brave | 5/s | 5 | — | 50/s published, less an order of magnitude |
-| Tavily | 1/s | 2 | — | no published figure; §21.4's norm |
+| Tavily | 1/s | 2 | — | §21.4's norm (60 a minute), under its published 100 a minute on a Development key and 1,000 on a Production key |
 | Firecrawl | 1/s | 5 | — | no published figure; §21.4's norm |
 
 **Elicit's row is gone, not just dead.** It carried a 50/min rate, penalty 300s (their stated

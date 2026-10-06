@@ -69,21 +69,16 @@ ARTICLES_ENDPOINT: Final = "https://doaj.org/api/search/articles"
 PAGE_SIZE_MAXIMUM: Final = 100
 """DOAJ's documented `pageSize` ceiling — "the page size limit is 100"."""
 
-RATE_PER_SECOND: Final = 2.0
-"""DOAJ's documented rate limit, quoted from its API FAQ.
-
-"a rate limit of two requests per second on all API routes", with bursts of "up to five requests
-per user ... queued by the system". Kept here as the vendor fact this module is about; the
-*enforcement* is `pacing.py`'s DOAJ row, which the academic rung consults before it calls this
-provider.
-
-**The `403`s this module's verification first met were not this limit** (C1, measured
-2026-09-29). They were DOAJ's edge rejecting any `User-Agent` containing the substring `bot`,
-which is a different mechanism with a different remedy — and, deliberately, not a rate-limit
-signal: `raise_for_status` classifies `403` as a rejection. Overrunning the rate limit itself
-was measured to produce a transient `502` that clears unaided, which is what the pacer exists to
-avoid provoking.
-"""
+# DOAJ's documented rate limit — "two requests per second on all API routes", with bursts of "up
+# to five requests per user" — is enforced by `pacing.py`'s DOAJ row, which the academic rung
+# consults before it calls this provider.
+#
+# **The `403`s this module's verification first met were not that limit** (C1, measured
+# 2026-09-29, re-measured 2026-10-06). They were DOAJ's edge rejecting any `User-Agent`
+# containing the substring `bot`, which is a different mechanism with a different remedy — and,
+# deliberately, not a rate-limit signal: `raise_for_status` classifies `403` as a rejection.
+# Overrunning the rate limit itself was measured to produce a transient `502` that clears
+# unaided, which is what the pacer exists to avoid provoking.
 
 
 class DoajProvider:

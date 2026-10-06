@@ -49,15 +49,10 @@ NAME: Final = "crossref"
 WORKS_ENDPOINT: Final = "https://api.crossref.org/works"
 
 ROWS_MAXIMUM: Final = 100
-"""Crossref's documented `rows` ceiling for `/works`."""
+"""The most rows one search asks `/works` for — Eulen's own page size, not Crossref's ceiling.
 
-RATE_PER_SECOND: Final = 3.0
-"""Crossref's polite-pool rate, taken from its own response headers.
-
-Every `/works` response carries `x-rate-limit-limit: 3` with `x-rate-limit-interval: 1s` and
-`x-concurrency-limit: 3`, and `x-api-pool: polite-array` when a `mailto` is present — which is
-the pool this provider selects. The number is therefore the vendor's, published on the response,
-and not an inference from prose.
+Crossref's API documentation lets a list request return up to 1,000 items; a search here never
+needs more than a rung's shortlist.
 """
 
 

@@ -204,10 +204,11 @@ POLICIES: Final[Mapping[str, ProviderPolicy]] = {
     ),
     # DOAJ's own API FAQ: "a rate limit of two requests per second on all API routes", with
     # bursts of up to five queued. This row previously held 1.0/2 on the reasoning that
-    # "system-wide" does not say whose system — but the cost of that reading was measured: an
-    # unpaced *probe* run against this endpoint earned `403` on every request afterwards, so the
-    # limit is enforced and being under it is the difference between a provider and no provider.
-    # The documented figure is used, with the documented burst.
+    # "system-wide" does not say whose system, and a probe run's `403`s were read as that limit
+    # being enforced. They were not: DOAJ's edge answers `403` to any `User-Agent` containing
+    # `bot` and `200` to one without it (re-measured 2026-10-06), and overrunning the rate
+    # itself produces a transient `502` (`providers/doaj.py`). The limit is still real, and the
+    # documented figure is used, with the documented burst.
     "doaj": ProviderPolicy(vendor="doaj", rate_per_second=2.0, burst=5),
     # NCBI's E-utilities usage guidelines: "no more than three URL requests per second" without a
     # key and "up to 10 requests per second by default" with one, each confirmed by the
@@ -222,8 +223,9 @@ POLICIES: Final[Mapping[str, ProviderPolicy]] = {
         requests_per_call=2,
         keyed_rate_per_second=10.0,
     ),
-    # §3.2: no per-second limit is published; the key is mandatory and $1/day buys 1,000
-    # search calls at $0.001. So the allowance is the documented constraint and the rate is
+    # §3.2: OpenAlex publishes 100 requests/second and Eulen is held far below it, so the
+    # constraint that binds is the money: the key is mandatory and $1/day buys 1,000 search
+    # calls at $0.001. So the allowance is the documented constraint and the rate is
     # §21.4's norm. 900 = 1,000 x 0.9, the margin covering counter-window differences, and
     # it caps spend at $0.90/day. Identifier lookups are free and reserve with
     # `metered=False`, so they never consume it (`openalex.py:140-145` against `:174-183`).
@@ -239,8 +241,11 @@ POLICIES: Final[Mapping[str, ProviderPolicy]] = {
     "springer": ProviderPolicy(
         vendor="springer", rate_per_second=100.0 / 60.0, burst=2, daily_calls=400
     ),
-    # §3.3: "no explicit published numeric rate limit"; the polite pool is entered by contact
-    # address, which this provider already sends. So §21.4's norm. Burst 2 is derived, not
+    # §3.3 found no numeric limit; Crossref's access docs now state one per pool (Public 5/s and
+    # 1 concurrent, Polite 10/s and 3) and its live response headers state 1/s and 1 concurrent
+    # without a `mailto`, 3/s and 3 with one (read 2026-10-06). The polite pool is entered by
+    # contact address, which this provider sends when `CROSSREF_CONTACT_EMAIL` is set. §21.4's
+    # norm is under every one of those. Burst 2 is derived, not
     # chosen: one token for the turn path and one the background sweep may spend, which is
     # what `interactive_reserve` means — the sweep therefore paces itself and can never take
     # a turn's token.
@@ -278,12 +283,14 @@ POLICIES: Final[Mapping[str, ProviderPolicy]] = {
         interactive_reserve=0,
         rate_limit_penalty_seconds=1.1,
     ),
-    # 50 req/s published on the Search tier. A tenth of it, because the pair is sized against
-    # Tavily's *unstated* limit and headroom on a call that happens once per turn is free.
+    # 50 req/s published on the Search plan. A tenth of it, because headroom on a call that
+    # happens once per turn is free.
     # Burst is one second of the rate, matching what the rung-5 gate already derived.
     "brave": ProviderPolicy(vendor="brave", rate_per_second=5.0, burst=5),
-    # No per-second figure is published on any Tavily plan, so the conservative default. The
-    # 5x gap to Brave is a real consequence of the provider choice and is recorded in §32.11.
+    # Tavily publishes 100 requests a minute for a Development key and 1,000 for a Production
+    # key (docs.tavily.com/documentation/rate-limits, read 2026-10-06); the conservative default
+    # of 60 a minute is under both. The gap to Brave is a real consequence of the provider
+    # choice and is recorded in §32.11.
     "tavily": ProviderPolicy(
         vendor="tavily", rate_per_second=EULEN_DEFAULT_REQUESTS_PER_SECOND, burst=2
     ),
