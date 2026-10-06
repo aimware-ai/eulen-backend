@@ -67,6 +67,11 @@ AUDIO_MAX_BYTES: Final = 200 * MEGABYTE
 
 `AIMWARE_CONCEPT.md` §4.7.6 states 200 MB for the largest accepted upload; §7.6's
 exclusion of video is what makes audio the type that reaches it.
+
+DeepInfra publishes no limit for its Whisper route, so one was measured (2026-10-06,
+`eval/launch/whisper_limits.json`): every container this registry accepts, and a single
+209,715,200-byte upload, were transcribed. The route is not what bounds the figure; the call's own
+600 s timeout is, at about 29 times real time.
 """
 
 
