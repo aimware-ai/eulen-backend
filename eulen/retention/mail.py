@@ -24,12 +24,14 @@ body, and reports whether the provider accepted them.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Final, Protocol
 
 import httpx2
 
 from config.base import AppSettings
+from eulen.knowledge.external.throttle import retry_after_delay
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +42,23 @@ SEND_TIMEOUT: Final = 10.0
 Short, because sending happens on a worker behind a notification that is already durable:
 a slow provider should cost this delivery, not the job's whole batch.
 """
+
+RATE_LIMITED: Final = "rate_limit_exceeded"
+"""The `name` Resend puts on a `429` that means "too many requests a second" (10 a second per
+team by default, `resend.com/docs/api-reference/rate-limit`). Its other two `429`s,
+`daily_quota_exceeded` and `monthly_quota_exceeded`, mean the plan's allowance is spent, which no
+wait within a job's lifetime changes."""
+
+sleep = asyncio.sleep
+"""The wait, as a module attribute so a test spends none of it."""
+
+RATE_LIMIT_RETRIES: Final = 2
+MAXIMUM_RATE_LIMIT_WAIT_SECONDS: Final = 5.0
+"""How a rate-limited send is re-asked: at most twice, after the `retry-after` Resend states
+(one second where it states none), never for longer than this. The weekly recap sweep sends a
+student at a time from one worker, so the limit is reached only when several workers send at
+once; a short wait clears it, and a longer one would hold a job whose delivery is the second of
+two channels for a fact the student can already read in the app."""
 
 
 class Mailer(Protocol):
@@ -83,12 +102,21 @@ class ResendMailer:
         if not self.is_configured:
             return False
         try:
-            response = await self._client.post(
-                RESEND_ENDPOINT,
-                json={"from": self._from_address, "to": [to], "subject": subject, "text": body},
-                headers={"Authorization": f"Bearer {self._api_key}"},
-                timeout=SEND_TIMEOUT,
-            )
+            retries = 0
+            while True:
+                response = await self._client.post(
+                    RESEND_ENDPOINT,
+                    json={"from": self._from_address, "to": [to], "subject": subject, "text": body},
+                    headers={"Authorization": f"Bearer {self._api_key}"},
+                    timeout=SEND_TIMEOUT,
+                )
+                if retries < RATE_LIMIT_RETRIES and _is_rate_limited(response):
+                    stated = retry_after_delay(response.headers.get("retry-after"))
+                    wait = stated.total_seconds() if stated is not None else 1.0
+                    await sleep(min(wait, MAXIMUM_RATE_LIMIT_WAIT_SECONDS))
+                    retries += 1
+                    continue
+                break
             response.raise_for_status()
         except (httpx2.HTTPError, httpx2.InvalidURL) as error:
             # No address and no subject in the log line: §25.1 redacts at the logging
@@ -100,6 +128,22 @@ class ResendMailer:
             )
             return False
         return True
+
+
+def _is_rate_limited(response: httpx2.Response) -> bool:
+    """Whether Resend refused for the rate, as opposed to a spent quota or anything else.
+
+    A `429` carries a JSON body whose `name` says which of its three it is; one that cannot be
+    read is not treated as the retryable kind, because a quota is the likelier cause of a `429`
+    nobody can explain and re-asking it only spends the allowance's remainder on attempts.
+    """
+    if response.status_code != httpx2.codes.TOO_MANY_REQUESTS:
+        return False
+    try:
+        payload = response.json()
+    except ValueError:
+        return False
+    return isinstance(payload, dict) and payload.get("name") == RATE_LIMITED
 
 
 class NullMailer:

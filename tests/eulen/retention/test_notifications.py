@@ -518,3 +518,94 @@ def test_the_process_mailer_is_null_where_nothing_is_configured() -> None:
     assert build_mailer(load_settings(Environment.TEST), httpx2.AsyncClient()).is_configured is (
         False
     )
+
+
+async def test_a_rate_limited_send_is_re_asked_after_the_wait_resend_states(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resend allows 10 requests a second per team and answers the 11th with a `429` named
+    `rate_limit_exceeded` and a `retry-after`; a short wait clears it, so the email is not lost."""
+    import httpx2
+
+    from eulen.retention import mail
+
+    waits: list[float] = []
+
+    async def record(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(mail, "sleep", record)
+    answers = [
+        httpx2.Response(429, headers={"retry-after": "2"}, json={"name": "rate_limit_exceeded"}),
+        httpx2.Response(200, json={"id": "re_1"}),
+    ]
+    mailer = ResendMailer(
+        httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _request: answers.pop(0))),
+        api_key="re_test",
+        from_address="eulen@example.com",
+    )
+
+    assert await mailer.send(to="student@example.edu.jo", subject="s", body="b") is True
+    assert waits == [2.0]
+
+
+async def test_a_spent_quota_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`daily_quota_exceeded` and `monthly_quota_exceeded` are also `429`s, and no wait inside a
+    job changes them."""
+    import httpx2
+
+    from eulen.retention import mail
+
+    waits: list[float] = []
+
+    async def record(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(mail, "sleep", record)
+    calls: list[int] = []
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        return httpx2.Response(429, json={"name": "monthly_quota_exceeded"})
+
+    mailer = ResendMailer(
+        httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+        api_key="re_test",
+        from_address="eulen@example.com",
+    )
+
+    assert await mailer.send(to="student@example.edu.jo", subject="s", body="b") is False
+    assert len(calls) == 1
+    assert waits == []
+
+
+async def test_a_rate_limit_that_persists_gives_up_after_two_retries_and_a_long_wait_is_capped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx2
+
+    from eulen.retention import mail
+
+    waits: list[float] = []
+
+    async def record(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(mail, "sleep", record)
+    calls: list[int] = []
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        return httpx2.Response(
+            429, headers={"retry-after": "600"}, json={"name": "rate_limit_exceeded"}
+        )
+
+    mailer = ResendMailer(
+        httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+        api_key="re_test",
+        from_address="eulen@example.com",
+    )
+
+    assert await mailer.send(to="student@example.edu.jo", subject="s", body="b") is False
+    assert len(calls) == mail.RATE_LIMIT_RETRIES + 1
+    assert waits == [mail.MAXIMUM_RATE_LIMIT_WAIT_SECONDS] * mail.RATE_LIMIT_RETRIES
