@@ -442,6 +442,12 @@ class AppSettings(BaseSettings):
     point owed a measurement.** DeepInfra's published rate limits state a default of **200
     concurrent requests per model**, so 200 is the account's ceiling; the semaphore is set
     to it deliberately rather than to a fraction of it, and load beyond it queues (§20.1).
+    `GET /v1/me/rate_limit` on the production key confirms it (`rate_limit` 200, read
+    2026-10-06) and also returns `tpm_rate_limit` 1,100,000, a per-model tokens-per-minute limit
+    DeepInfra's OpenAPI describes and its docs do not. Prompt tokens are not what it counts: the
+    256K load test sent about 8.2 million prompt tokens a minute with no `429`. At 200 streams
+    the production-path evidence puts total tokens near 0.6 million a minute, under it. A
+    raise is a request to `POST /v1/me/rate_limit/request`.
     §33.1 item 3's 2026-09-30 run measured the separate 256K input-point question and is not
     a semaphore measurement — nor was one owed."""
 
@@ -910,11 +916,15 @@ class AppSettings(BaseSettings):
     |---|---|---|---|
     | `deepinfra` | 150 | ~310 Escape students at their worst ($0.48 a day) | PAYG; raise with use |
     | `azure_document_intelligence` | 50 | 5,000 pages | book runs: raise for a run |
-    | `firecrawl` | 20 | 4,000 credits at $5 per 1,000 | Hobby, $19 a month |
+    | `firecrawl` | 20 | 4,000 credits at $5 per 1,000 | Standard, $99 a month |
     | `hosted_browser` | 10 | 5,000 minutes | $20 a month; no vendor cap |
     | `brave` | 25 | 5,000 searches | pay-as-you-go |
     | `tavily` | 25 | 3,125 basic searches | pay-as-you-go |
     | `openalex` | 2 | 2,000 searches; pacing stops at 900 | $1 a day free |
+
+    Firecrawl's account is Standard (2026-10-06), whose extra credits are $2.50 per 1,000 from
+    2026-10-08 (8,000 a day here), and `pacing.py` holds Firecrawl to Free's 1,000 credits a month
+    besides, so this fuse is the second line there.
 
     An account absent from the map has no fuse — the evaluation-only `exa` is never called by
     the product. An account nothing bills under is a boot failure, never a silent no-op.

@@ -574,14 +574,16 @@ environment, because those are the limits that still hold when Eulen's own proce
 | Vendor | Set | Why |
 |---|---|---|
 | **DeepInfra** | An account spending limit of about 30× `SPEND_CEILINGS_USD["deepinfra"]` a month | The last stop if the fuse cannot count (Redis down) |
-| **Firecrawl** | A **paid** plan, then `tools.firecrawl_plan` (below); auto-recharge **on** with a monthly cap near the plan fee | The Free plan cannot buy credits and answers `402` past 1,000 a month; auto-recharge off does the same at the plan's end; uncapped, it is unbounded |
-| **Browserbase** | Project session timeout **60 seconds**; keep-alive off | The vendor has **no caps and no cut-offs**, and a session a crashed process leaves open otherwise bills for up to six hours |
+| **Firecrawl** | **Standard** (founder-confirmed 2026-10-06: 100,000 credits a month, 25 concurrent browsers, $5 per 2,000 extra credits), then `tools.firecrawl_plan` (below); auto-recharge **on** with a monthly cap near the plan fee | The Free plan cannot buy credits and answers `402` past 1,000 a month; auto-recharge off does the same at the plan's end; uncapped, it is unbounded. **Eulen holds itself to Free's limits whatever the plan** (`pacing.py`), so the vendor's own limits are never what stops it |
+| **Browserbase** | Nothing, unless `BROWSER_CDP_URL` is set: no deployment path in this repository sets it, and the code names no vendor (a generic CDP URL through Playwright), so Browserbase is a dormant option and not an active dependency. If it is ever set: project session timeout **60 seconds**, keep-alive off | The vendor has **no caps and no cut-offs**, and a session a crashed process leaves open otherwise bills for up to six hours |
 | **Brave** | The dashboard's monthly usage limit near 30× its daily ceiling | Pay-as-you-go, like the next row |
 | **Tavily** | Pay-as-you-go with a monthly limit near 30× its daily ceiling; production key | Development keys are held to 100 requests a minute |
 | **Azure Document Intelligence** | An Azure budget alert on the resource | Book-library runs are large and planned — alert, do not cap |
-| **Upstash Redis** | A **fixed** plan, not pay-as-you-go | Pay-as-you-go bills every command, so a misbehaving client becomes a bill; fixed is flat |
-| **Supabase** | Spend cap **on** | Overage beyond the plan is then refused rather than billed |
-| **Sentry** | Spike protection and a spend cap | An error loop otherwise bills per event |
+| **Upstash Redis** | Pay-as-you-go (founder, 2026-10-06) **with a monthly budget set**; read the cost note under *Vendor plans* below before launch | Pay-as-you-go bills every command, and **a streamed answer is about two commands per token** — a budget is the only thing that bounds the bill, and the database is rate-limited when it is reached |
+| **Resend** | Pro (founder, 2026-10-06: 50,000 emails a month, no daily limit, $0.90 per 1,000 extra) | Resend's default 10 requests a second per team is not a plan limit; the mailer waits out a `rate_limit_exceeded` `429` twice and drops the email only after that, because the in-app notification already stands |
+| **Railway** | Pro; replica counts in *Vendor plans* below | Pro allows 42 replicas of up to 24 vCPU and 24 GB each; the numbers that bind are Postgres connections and Redis commands, not Railway |
+| **Supabase** | Auth only (the database is Railway's); spend cap **on** if the project is on Pro | Eulen reads Supabase for nothing but its JWKS document; sign-up, sign-in, e-mail verification and OAuth are the clients' calls to Supabase Auth, outside this repository |
+| **Sentry** | Spike protection and a spend cap | An error loop otherwise bills per event; Eulen's own volume is a few error-level log lines (§25.3 breaches, a tripped fuse, a failed job), and an exhausted quota drops events without affecting a request |
 | **Stripe** | Radar's default rules; the four overage webhook events above | A dispute costs $15 on receipt, never returned, and $15 more if countered, returned only if won; a lost one ends that account's overage purchases |
 
 **The spend fuse's ceilings** (`SPEND_CEILINGS_USD`, a JSON object of dollars per UTC day)
@@ -609,8 +611,82 @@ Scale) with the catalog's. Exit `0` matched; `1` **underpriced** — students ar
 than a credit costs: append an entry at the plan's price today; `2` overpriced — append one
 at the plan's price, effective from the day the account moved onto it; `3` unmeasured (no key,
 or an Enterprise allotment: catalogue the contract price); `4` the Free plan, which cannot buy
-credits and must not serve production. Until a paid plan is verified the catalog stays at
-Hobby's $5.00, which no self-serve plan exceeds.
+credits and must not serve production. The account is on Standard (founder, 2026-10-06), so
+the catalog carries an entry at Standard's $2.50 per 1,000 from 2026-10-08 — **deploy it before
+then**; until it takes effect the catalog is at Hobby's $5.00, which no self-serve plan exceeds.
+Run the tool once after the deploy: it should exit `0`.
+
+### Vendor plans and the limits they set — verified 2026-10-06
+
+What each production vendor's own pages say its plan allows, what Eulen assumes, and where they
+meet. Plans are the founders' (2026-10-06); every limit is from the vendor's primary page or a
+live response read that day; the sources are listed at the end of this section.
+
+| Vendor | Plan | The limits that matter | Eulen's setting | Verdict |
+|---|---|---|---|---|
+| DeepInfra | Pay-as-you-go; the measured key is production | 200 concurrent requests **per model** (docs); `GET /v1/me/rate_limit` returns `rate_limit` 200 and `tpm_rate_limit` 1,100,000 (**a per-model tokens-per-minute limit that DeepInfra's own OpenAPI describes and its docs never state**); `max_tokens` is "model-dependent, 16,384 on most models" in the docs, **384,000 for this model** on OpenRouter's catalogue of DeepInfra's endpoint and 1,048,576 in DeepInfra's own metadata; Whisper: no size limit is published and the vendor's two format lists disagree (mp3 and wav; mp3 and flac) | `INFERENCE_MAX_CONCURRENCY` 200; output bounds 16k / 32k / 48k / 64k | Concurrency and output **closed**; TPM and audio **below** |
+| Azure Document Intelligence | S0 | 15 analyze/s, 500 MB, 2,000 pages, **50 to 10,000 px per side** | One page per call; pages reduced to 10,000 px a side before they are sent | **Closed** |
+| Brave | Search | 50 requests/s, $5 per 1,000, `q` up to 600 characters and 75 words, `count` up to 20 | 5/s; queries ≤ 400 characters; ≤ 8 results | **Closed** |
+| Firecrawl | Standard (held to Free) | Standard: 500 requests/min, 25 browsers, 100,000 credits. Free: 10/min, 2 browsers, 1,000 credits | The Free figures, in code | **Closed** |
+| CORE | Not established | Anonymous 100 tokens a day / 10 a minute; personal 1,000 / 25; academic outside a supporting institution 5,000 / 10 | 10 a minute, 500 calls a day | **Closed at the lowest tier**; raise when a tier is named |
+| Resend | Pro | 10 requests/s per team; 50,000 a month; no daily limit; overage capped at 5× | A send at a time per job, two re-asks on `rate_limit_exceeded` | **Closed** |
+| Upstash | Pay-as-you-go | 10,000 commands/s, 100 GB, 10 MB a request; bandwidth free to 200 GB a month then $0.03/GB; **$0.20 per 100,000 commands** | See below | **Open: cost and commands/s** |
+| Railway | Pro | 42 replicas a service, 24 vCPU and 24 GB each; a request lasts up to 15 minutes if bytes keep flowing, 5 minutes idle; 10,000 connections and 11,000 requests/s a domain | Replicas below; SSE keep-alive every 15 s and `Last-Event-ID` reattachment | **Closed** |
+| Railway Postgres | The template's own | `max_connections` 100 by default, 3 reserved for superusers (PostgreSQL docs); the template carries no pgvector (Railway docs), so the pgvector template is required | Pool of 5 and overflow of 5 a process | **Closed with the sizing below** |
+| Supabase | Auth only | The backend fetches the JWKS document at most once in ten minutes and twice a minute on an unknown key | `IDENTITY_JWKS_CACHE_SECONDS` 600 | **Closed** for the backend |
+| Sentry | Not needed | Developer 5,000 errors a month; Team and Business 50,000; quota exhaustion drops events | Traces off; scrubbing unconditional | **Closed** |
+
+**Streamed answers and Upstash — the one finding that changes a plan.** Every provider delta,
+answer *and* reasoning, is appended to a Redis Stream and its expiry refreshed: **two commands per
+event** (`chat/streaming.py`), and DeepInfra streams "token by token" (its streaming docs). The
+production-path evidence (`eval/thinking`) has a default-dial turn average 5,302 output tokens, so a
+turn is about **10,600 commands: $0.021 at $0.20 per 100,000, against about $0.0011 of inference**.
+At the two hundred streams DeepInfra admits, at a median 32 tokens a second each, the stream alone
+is about 12,900 commands a second against Upstash's cap of 10,000 — Redis would saturate near 155
+simultaneous answers, before DeepInfra does. Two things move it without touching the product:
+a fixed plan (a flat fee, but the same 10,000 commands/s cap) and, in code, coalescing deltas into
+one stream entry per 50 to 100 ms with the `XADD` and `PEXPIRE` pipelined. The second is a founder
+decision (it changes what a client sees arrive, and what `Last-Event-ID` resumes), and it is open.
+An idle interactive worker costs too: ARQ polls once per `INTERACTIVE_WORKER_POLL_DELAY_SECONDS`
+(code default 0.05 s, so 20 `ZRANGEBYSCORE`s a second, about **$104 a month a replica** on
+pay-as-you-go); at 0.25 s it is about $21, for at most a quarter of a second more before a turn
+begins.
+
+**Railway replicas, derived.** The constraints are the database's connections and Redis's commands,
+not Railway's limits.
+
+- **Connections.** A process holds at most 10 (`engine.py`: 5 pooled plus 5 overflow); sessions are
+  short blocks, none spanning a provider stream (checked in `chat/turn.py`). PostgreSQL's default is
+  100 with 3 reserved: **97 usable, 85 once there is room for a migration and an operator**. So at
+  most 8 always-on processes may overflow together.
+- **Throughput.** DeepInfra admits 200 concurrent streams account-wide and one interactive worker
+  runs up to 200 jobs, so one process can host every stream; at 200 streams it is near a core's
+  worth of event handling, which is why two are worth having (headroom, and a deploy that does not
+  stop every answer at once). Launch scale is "hundreds of concurrent users" (§20.4), far below
+  Railway's 10,000 connections a domain.
+- **Recommended at launch — 8 processes, 80 connections at worst:**
+
+| Service | Replicas | Why |
+|---|---|---|
+| `api` | 2 | Availability across a deploy; stateless; each holds one `XREAD` for every stream it follows |
+| `worker-interactive` | 2 | Headroom at the 200-stream ceiling; every replica adds polling cost, so not more |
+| `worker-post-turn` | 1 | Seconds-long jobs and Stripe webhooks; the sweeper is the backstop |
+| `worker-long-running` | 1 | ARQ runs 10 jobs; raise `DIAGRAM_BROWSER_MAX_CLIENTS` with a second replica |
+| `worker-scheduled` | 1 | One or two, per §1 |
+| `scheduler` | 1 | A second is safe (§32.8) but adds 10 connections and a poll |
+| `worker-batch`, `ingest` | 0 | Run-and-release; each running adds 10 connections, which is **96 with both** — raise Postgres's `max_connections` to 200 (`ALTER SYSTEM`, restart) before a book run |
+
+Scale `api` or `worker-interactive` first, and only when CPU holds above about 70 % or a queue
+stays deep; re-sum the connections each time (10 a replica) and stay under 85.
+
+*Sources, all read 2026-10-06:* `docs.deepinfra.com/account/rate-limits` and `/chat/overview`,
+`api.deepinfra.com/openapi.json` and `/v1/me/rate_limit`, `openrouter.ai/api/v1/models/deepseek/deepseek-v4-flash-0731/endpoints`;
+Microsoft Learn *Service quotas and limits* and *Document layout analysis* (Document Intelligence v4.0);
+`brave.com/search/api`; `docs.firecrawl.dev/rate-limits` and `/billing`; `api.core.ac.uk/docs/v3`;
+`resend.com/docs/api-reference/rate-limit` and `/errors`, `resend.com/docs/knowledge-base/account-quotas-and-limits`;
+`upstash.com/docs/redis/overall/billing`; `docs.railway.com/pricing/plans`, `/networking/public-networking/specs-and-limits`,
+`/deployments/scaling` and `/databases/postgresql`; `postgresql.org/docs/current/runtime-config-connection.html`;
+`sentry.io/pricing`; `supabase.com/docs/guides/auth/rate-limits`.
 
 **Monthly, reconcile every invoice** — the models and each vendor:
 
@@ -1187,11 +1263,11 @@ as *background* and can never spend the reserve a turn needs.
 | PubMed | 3/s | 2 | — | their unkeyed 3/s |
 | arXiv | 1 per 3 s | 1 | — | their stated rule, plus one request in flight |
 | Springer | 100/min | 2 | 400 | their 100/min and 500/day, less 20% |
-| CORE | 1/s | 2 | — | no stated window for its `X-RateLimit-Limit` of 500; §21.4's norm |
+| CORE | 1 per 6.6 s | 1 | 500 | the lowest registered tier its documentation states, until a tier is named: 10 tokens a minute, 1,000 a day, one token per search (measured); the day is halved so a rolling 24 hours cannot exceed 1,000 |
 | Semantic Scholar | 1 per 1.1 s | 1 | — | their "1 RPS on all endpoints" with a 10 % margin; one row for every request to the host. A `429` costs 1.1 s, not a minute: the gateway sheds load whatever the spacing (report §14.2) |
 | Brave | 5/s | 5 | — | 50/s published, less an order of magnitude |
 | Tavily | 1/s | 2 | — | §21.4's norm (60 a minute), under its published 100 a minute on a Development key and 1,000 on a Production key |
-| Firecrawl | 1/s | 5 | — | no published figure; §21.4's norm |
+| Firecrawl | 1 per 12 s | 5 | — | the **Free** plan whatever the account is on (founder decision, 2026-10-06): 10 requests a minute (burst 5 plus a minute of refill never exceeds 10), 2 concurrent browsers (`max_in_flight`), 1,000 credits a UTC month (`monthly_credits`, held at a scrape's worst case and refunded to what it billed). Every Firecrawl call passes it: rung 4's `search_papers` and `read_paper`, the fetch ladder's rung-2 scrape and §14.3's monitoring |
 
 **Elicit's row is gone, not just dead.** It carried a 50/min rate, penalty 300s (their stated
 100/min-per-IP block, halved) until the 2026-09-18 removal (§10.8); the provider module, the
@@ -1212,6 +1288,8 @@ provider was refused is `not_checked`/`rate_limited` rather than `error` or `emp
 | `single_flight` | Another replica holds arXiv's one slot | Nothing. This is arXiv's rule working |
 | `cooldown` | The vendor signalled overload, or refused the credential | A `429`-driven cooldown clears itself. Repeated cooldowns with a `401`/`403` behind them are a key or plan problem, not load |
 | `daily_budget` | A metered allowance is spent for the UTC day | Nothing at launch volumes. Sustained means a free tier is being relied on past its allowance |
+| `concurrency` | Every slot of the vendor's concurrent-request allowance is held (`max_in_flight`: Firecrawl's two) | Nothing on its own; the call is skipped, not queued. Sustained means more simultaneous scrapes than the Free-plan ceiling Eulen keeps, which is a decision to raise the row, not a fault |
+| `monthly_budget` | The UTC month's credit allowance cannot hold this call (`monthly_credits`: Firecrawl's 1,000) | Nothing is wrong. Firecrawl rungs are skipped until the 1st; raising the row is a founder decision, because the ceiling was chosen |
 
 **To stop calling a vendor entirely**, set `DISABLED_RETRIEVAL_PROVIDERS` (§32.44) — a JSON
 array of vendor names — rather than editing a rate. An unrecognised name refuses to boot, so a
