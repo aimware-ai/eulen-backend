@@ -12,10 +12,11 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 import httpx2
+from arq.worker import Retry
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -211,13 +212,24 @@ async def import_zotero(ctx: dict[str, Any], user_id: str) -> str:
             username="",
         )
 
-    entries = await zotero.fetch_items(
-        jobs.http,
-        client_id=jobs.zotero_client_id,
-        client_secret=jobs.zotero_client_secret,
-        credentials=credentials,
-        max_entries=jobs.reference_manager_import_max_entries,
-    )
+    try:
+        entries = await zotero.fetch_items(
+            jobs.http,
+            client_id=jobs.zotero_client_id,
+            client_secret=jobs.zotero_client_secret,
+            credentials=credentials,
+            max_entries=jobs.reference_manager_import_max_entries,
+        )
+    except zotero.ZoteroRateLimitedError as asked:
+        if _last_attempt(ctx, jobs):
+            raise
+        # Zotero said how long to stay away, and a worker asleep for that long is a worker
+        # nobody else can use: hand the job back, deferred by exactly the instruction.
+        logger.warning(
+            "Zotero asked for a longer pause than a sync may sleep; the import is deferred",
+            extra={"zotero_wait_seconds": asked.retry_after_seconds},
+        )
+        raise Retry(defer=timedelta(seconds=asked.retry_after_seconds)) from asked
     return await _import(jobs, owner_id, ReferenceManagerVendor.ZOTERO, entries)
 
 

@@ -27,6 +27,7 @@ from eulen.workspace.models import (
     ReferenceManagerConnection,
     ReferenceManagerVendor,
 )
+from eulen.workspace.reference_manager import zotero
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.eulen.workspace.conftest import ctx, jobs_for
 from tests.eulen.workspace.reference_manager.test_file_import import RIS_SAMPLE
@@ -184,3 +185,45 @@ async def test_imported_entries_belong_to_their_owner(
         rows = list((await session.execute(select(ReferenceImportRecord))).scalars())
     assert rows
     assert {row.user_id for row in rows} == {owner}
+
+
+async def test_a_zotero_instruction_to_stay_away_defers_the_import_by_exactly_that(
+    api_app: FastAPI,
+    workspace: WorkspaceRuntime,
+    owner: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A wait longer than a sync may sleep is not slept: the job hands itself back, deferred by the
+    seconds Zotero stated, so no worker sits asleep for as long as Zotero cares to ask."""
+    from datetime import timedelta
+
+    from arq.worker import Retry
+
+    async def asked(*_args: object, **_kwargs: object) -> object:
+        raise zotero.ZoteroRateLimitedError(900.0)
+
+    monkeypatch.setattr(zotero, "fetch_items", asked)
+    await _connect(workspace, owner, "zotero")
+    jobs = _jobs(api_app, workspace, zotero_client_id="z-id", zotero_client_secret="z-s")
+
+    with pytest.raises(Retry) as deferred:
+        await workspace_jobs.import_zotero(ctx(jobs), str(owner))
+
+    assert deferred.value.defer_score == int(timedelta(seconds=900).total_seconds() * 1000)
+
+
+async def test_the_last_attempt_surfaces_the_rate_limit_instead_of_deferring_again(
+    api_app: FastAPI,
+    workspace: WorkspaceRuntime,
+    owner: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def asked(*_args: object, **_kwargs: object) -> object:
+        raise zotero.ZoteroRateLimitedError(900.0)
+
+    monkeypatch.setattr(zotero, "fetch_items", asked)
+    await _connect(workspace, owner, "zotero")
+    jobs = _jobs(api_app, workspace, zotero_client_id="z-id", zotero_client_secret="z-s")
+
+    with pytest.raises(zotero.ZoteroRateLimitedError):
+        await workspace_jobs.import_zotero(ctx(jobs, attempt=jobs.max_tries), str(owner))

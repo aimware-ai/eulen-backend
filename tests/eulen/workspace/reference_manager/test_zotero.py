@@ -146,3 +146,189 @@ async def test_fetch_items_stops_at_max_entries_across_pages() -> None:
         )
 
     assert len(entries) == 5
+
+
+# ------------------------------------------------------- Zotero's rate limiting rules ---
+
+
+CREDENTIALS = zotero.ZoteroCredentials(
+    access_token="at", access_token_secret="ats", user_id="123", username="student"
+)
+
+
+def _items(offset: int, count: int) -> list[dict[str, object]]:
+    return [
+        {
+            "key": f"K{offset + index}",
+            "data": {"itemType": "journalArticle", "title": f"Item {offset + index}"},
+        }
+        for index in range(count)
+    ]
+
+
+@pytest.fixture
+def slept(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The waits Zotero asked for, recorded rather than spent."""
+    waits: list[float] = []
+
+    async def record(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(zotero, "sleep", record)
+    return waits
+
+
+async def _import(
+    answers: list[httpx2.Response], *, max_entries: int = 100, seen: list[str] | None = None
+) -> tuple[object, ...]:
+    queue = list(answers)
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        if seen is not None:
+            seen.append(str(request.url))
+        return queue.pop(0)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        return await zotero.fetch_items(
+            http,
+            client_id="c",
+            client_secret="s",
+            credentials=CREDENTIALS,
+            max_entries=max_entries,
+        )
+
+
+async def test_a_429_is_waited_out_for_the_seconds_retry_after_states(slept: list[float]) -> None:
+    """Zotero: a client receiving a 429 "should wait at least the number of seconds indicated"."""
+    entries = await _import(
+        [
+            httpx2.Response(429, headers={"Retry-After": "7"}),
+            httpx2.Response(200, json=_items(0, 2)),
+        ]
+    )
+
+    assert len(entries) == 2
+    assert slept == [7.0]
+
+
+async def test_a_429_that_states_no_wait_backs_off_exponentially(slept: list[float]) -> None:
+    """Zotero asks for "an exponential backoff if `Retry-After` isn't provided"."""
+    entries = await _import(
+        [
+            httpx2.Response(429),
+            httpx2.Response(429),
+            httpx2.Response(429),
+            httpx2.Response(200, json=_items(0, 1)),
+        ]
+    )
+
+    assert len(entries) == 1
+    assert slept == [2.0, 4.0, 8.0]
+
+
+async def test_a_503_with_retry_after_is_waited_out_like_a_429(slept: list[float]) -> None:
+    entries = await _import(
+        [
+            httpx2.Response(503, headers={"Retry-After": "5"}),
+            httpx2.Response(200, json=_items(0, 1)),
+        ]
+    )
+
+    assert len(entries) == 1
+    assert slept == [5.0]
+
+
+async def test_every_attempt_is_signed_afresh(slept: list[float]) -> None:
+    """An OAuth 1.0a signature carries a nonce and a timestamp: replaying the first attempt's URL
+    would be a replay."""
+    urls: list[str] = []
+
+    await _import(
+        [
+            httpx2.Response(429, headers={"Retry-After": "1"}),
+            httpx2.Response(200, json=_items(0, 1)),
+        ],
+        seen=urls,
+    )
+
+    nonces = [_oauth_query(url)["oauth_nonce"] for url in urls]
+    assert len(nonces) == 2
+    assert nonces[0] != nonces[1]
+
+
+async def test_a_backoff_header_on_a_successful_page_pauses_before_the_next_one(
+    slept: list[float],
+) -> None:
+    """Zotero may send `Backoff` on any response, "including successful ones": the pages already
+    asked for are kept, and the next request waits."""
+    entries = await _import(
+        [
+            httpx2.Response(200, json=_items(0, 100), headers={"Backoff": "12"}),
+            httpx2.Response(200, json=_items(100, 20)),
+        ],
+        max_entries=500,
+    )
+
+    assert len(entries) == 120
+    assert slept == [12.0]
+
+
+async def test_no_pause_is_taken_after_the_last_page(slept: list[float]) -> None:
+    """A `Backoff` on the response that completes the import has nothing left to delay."""
+    await _import([httpx2.Response(200, json=_items(0, 5), headers={"Backoff": "30"})])
+
+    assert slept == []
+
+
+async def test_a_wait_longer_than_a_sync_may_sleep_is_handed_back_not_slept(
+    slept: list[float],
+) -> None:
+    with pytest.raises(zotero.ZoteroRateLimitedError) as asked:
+        await _import([httpx2.Response(429, headers={"Retry-After": "600"})])
+
+    assert asked.value.retry_after_seconds == 600.0
+    assert slept == []
+
+
+async def test_a_backoff_longer_than_a_sync_may_sleep_is_handed_back_after_the_page(
+    slept: list[float],
+) -> None:
+    with pytest.raises(zotero.ZoteroRateLimitedError) as asked:
+        await _import(
+            [httpx2.Response(200, json=_items(0, 100), headers={"Backoff": "120"})],
+            max_entries=500,
+        )
+
+    assert asked.value.retry_after_seconds == 120.0
+
+
+async def test_repeated_refusals_stop_the_run_instead_of_hammering(slept: list[float]) -> None:
+    refusals = [httpx2.Response(429) for _ in range(zotero.MAX_RATE_LIMIT_RETRIES + 1)]
+
+    with pytest.raises(zotero.ZoteroRateLimitedError):
+        await _import(refusals)
+
+    assert len(slept) == zotero.MAX_RATE_LIMIT_RETRIES
+
+
+async def test_the_total_a_sync_sleeps_is_bounded(slept: list[float]) -> None:
+    """Four waits of 50 s each would be 200 s against a 180 s allowance."""
+    pages = [
+        httpx2.Response(200, json=_items(offset, 100), headers={"Backoff": "50"})
+        for offset in range(0, 500, 100)
+    ]
+
+    with pytest.raises(zotero.ZoteroRateLimitedError):
+        await _import(pages, max_entries=1000)
+
+    assert sum(slept) <= zotero.MAX_TOTAL_WAIT_SECONDS
+
+
+async def test_any_other_failure_is_still_a_plain_error_with_no_retry(
+    slept: list[float],
+) -> None:
+    with pytest.raises(zotero.ZoteroError) as failed:
+        await _import([httpx2.Response(500)])
+
+    assert not isinstance(failed.value, zotero.ZoteroRateLimitedError)
+    assert slept == []

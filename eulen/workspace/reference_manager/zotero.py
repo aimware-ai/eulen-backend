@@ -16,6 +16,7 @@ how to call the API with it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Final
@@ -25,6 +26,7 @@ import httpx2
 from oauthlib.oauth1 import SIGNATURE_HMAC_SHA1, SIGNATURE_TYPE_QUERY
 from oauthlib.oauth1 import Client as OAuth1Client
 
+from eulen.knowledge.external.throttle import retry_after_delay
 from eulen.workspace.reference_manager.entries import Author, ImportedEntry
 
 logger = logging.getLogger(__name__)
@@ -38,8 +40,47 @@ ITEMS_PAGE_SIZE: Final = 100
 """Zotero's own maximum `limit` per page of `/users/{id}/items`."""
 
 
+MAX_WAIT_SECONDS: Final = 60.0
+"""The longest single wait a sync honours inside its own run.
+
+Zotero says how long to stay away (`Backoff`, `Retry-After`) and a client must obey. A wait this
+long or shorter is slept through, because the import is one student's own request and an
+answer a minute late beats a failed one; a longer one is handed back as
+`ZoteroRateLimitedError`, which the job turns into a deferred retry rather than a worker held
+asleep for as long as Zotero cares to ask."""
+
+MAX_TOTAL_WAIT_SECONDS: Final = 180.0
+"""The most one sync sleeps in all. A library of 2,000 entries is twenty pages, and a service
+that asks for a pause after every one of them is overloaded: the run stops there and is retried
+later, so it holds no worker (the queue's job timeout is 900 s) and no connection."""
+
+MAX_RATE_LIMIT_RETRIES: Final = 4
+"""Consecutive `429`s or `503`s one page is re-asked through before the run gives up on it."""
+
+INITIAL_BACKOFF_SECONDS: Final = 2.0
+"""The first exponential wait after a `429` that states none (2, 4, 8, 16 seconds). Zotero asks
+for "an exponential backoff if `Retry-After` isn't provided"."""
+
+
 class ZoteroError(RuntimeError):
     """A Zotero API or OAuth call did not succeed."""
+
+
+class ZoteroRateLimitedError(ZoteroError):
+    """Zotero asked Eulen to stay away for longer than a sync may sleep.
+
+    Carries what Zotero stated (or the next exponential step where it stated nothing) so the job
+    can defer its retry by exactly that, rather than by a generic backoff that may be shorter
+    than the instruction it is supposed to honour.
+    """
+
+    def __init__(self, retry_after_seconds: float) -> None:
+        self.retry_after_seconds = retry_after_seconds
+        super().__init__(f"Zotero asked for {retry_after_seconds:.0f}s before the next request")
+
+
+sleep = asyncio.sleep
+"""The wait, as a module attribute so a test spends none of it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +204,8 @@ async def fetch_items(
     )
     entries: list[ImportedEntry] = []
     start = 0
+    waits = _Waits()
+    pause = 0.0
     while len(entries) < max_entries:
         limit = min(ITEMS_PAGE_SIZE, max_entries - len(entries))
         query = urlencode(
@@ -174,10 +217,12 @@ async def fetch_items(
             }
         )
         items_uri = f"{API_BASE_URL}/users/{credentials.user_id}/items?{query}"
-        url, _headers, _body = client.sign(items_uri, http_method="GET")
-        response = await http.get(url)
-        if response.status_code != httpx2.codes.OK:
-            raise ZoteroError(f"Zotero items call failed: {response.status_code}")
+        # Zotero's `Backoff` asks for the fewest requests that keep the data consistent and then
+        # silence for the stated time. The next page is the next request this import needs, so
+        # it waits out the pause before it is made.
+        await waits.wait(pause)
+        response = await _get_signed(http, client, items_uri, waits)
+        pause = _backoff_seconds(response)
         page = response.json()
         if not isinstance(page, list) or not page:
             break
@@ -186,6 +231,66 @@ async def fetch_items(
             break
         start += limit
     return tuple(entries[:max_entries])
+
+
+class _Waits:
+    """What one sync has slept, held to `MAX_WAIT_SECONDS` a wait and `MAX_TOTAL_WAIT_SECONDS` in
+    all, so no instruction from Zotero can hold a worker for longer than a sync is worth."""
+
+    def __init__(self) -> None:
+        self._spent = 0.0
+
+    async def wait(self, seconds: float) -> None:
+        if seconds <= 0.0:
+            return
+        if seconds > MAX_WAIT_SECONDS or self._spent + seconds > MAX_TOTAL_WAIT_SECONDS:
+            raise ZoteroRateLimitedError(seconds)
+        logger.info("Zotero asked for a pause; waiting", extra={"zotero_wait_seconds": seconds})
+        self._spent += seconds
+        await sleep(seconds)
+
+
+def _backoff_seconds(response: httpx2.Response) -> float:
+    """The `Backoff` header as seconds — on any response, successful ones included — or `0`."""
+    delay = retry_after_delay(response.headers.get("backoff"))
+    return delay.total_seconds() if delay is not None else 0.0
+
+
+async def _get_signed(
+    http: httpx2.AsyncClient, client: OAuth1Client, uri: str, waits: _Waits
+) -> httpx2.Response:
+    """One authenticated read, re-asked through Zotero's `429` and `503` until it is answered.
+
+    **Signed afresh for every attempt.** An OAuth 1.0a signature carries a nonce and a timestamp,
+    so replaying the first attempt's URL is a replay Zotero is entitled to refuse; `client.sign`
+    mints a new pair each time.
+
+    A `429` or `503` is waited out for the seconds `Retry-After` states, or exponentially (2, 4,
+    8, 16) where it states none; a wait longer than a sync may sleep, or more refusals in a row
+    than `MAX_RATE_LIMIT_RETRIES`, raises `ZoteroRateLimitedError` for the job to defer. Any other
+    status that is not a success is a `ZoteroError`, as before.
+    """
+    refusals = 0
+    while True:
+        url, _headers, _body = client.sign(uri, http_method="GET")
+        response = await http.get(url)
+        if response.status_code == httpx2.codes.OK:
+            return response
+        if response.status_code not in (
+            httpx2.codes.TOO_MANY_REQUESTS,
+            httpx2.codes.SERVICE_UNAVAILABLE,
+        ):
+            raise ZoteroError(f"Zotero items call failed: {response.status_code}")
+        stated = retry_after_delay(response.headers.get("retry-after"))
+        wait = (
+            stated.total_seconds()
+            if stated is not None
+            else INITIAL_BACKOFF_SECONDS * 2.0**refusals
+        )
+        refusals += 1
+        if refusals > MAX_RATE_LIMIT_RETRIES:
+            raise ZoteroRateLimitedError(wait)
+        await waits.wait(wait)
 
 
 def _from_zotero_item(item: dict[str, object]) -> ImportedEntry:
@@ -234,6 +339,7 @@ __all__ = [
     "RequestToken",
     "ZoteroCredentials",
     "ZoteroError",
+    "ZoteroRateLimitedError",
     "exchange_verifier",
     "fetch_items",
     "request_authorization",
