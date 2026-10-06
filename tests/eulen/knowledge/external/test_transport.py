@@ -445,6 +445,22 @@ async def test_an_openalex_lookup_is_free_and_needs_a_key() -> None:
     assert provider.searches == 0
 
 
+async def test_an_openalex_lookup_asks_for_the_doi_form_that_is_not_billed() -> None:
+    """`/works/https://doi.org/<doi>` costs a credit and `/works/doi:<doi>` costs none, measured
+    from the response's `X-RateLimit-Credits-Used` (2026-10-06) — so the "free" in
+    `OpenAlexProvider.lookup` holds only for the second form."""
+    paths: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.path)
+        return httpx2.Response(200, json={"id": "https://openalex.org/W1", "cited_by_count": 7})
+
+    provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
+
+    assert await provider.lookup("https://doi.org/10.1234/X", timeout=1.0) is not None
+    assert paths == ["/works/doi:10.1234/x"]
+
+
 async def test_an_unkeyed_openalex_lookup_returns_nothing() -> None:
     provider = OpenAlexProvider(client(lambda r: httpx2.Response(200)), api_key=None, mailto=None)
 

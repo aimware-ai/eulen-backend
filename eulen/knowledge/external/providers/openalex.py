@@ -253,6 +253,12 @@ class OpenAlexProvider:
     async def lookup(self, doi: str, *, timeout: float) -> CredibilitySignals | None:
         """One work by DOI. **Free** — §10.7.2 bills search, not identifier lookup.
 
+        **Free only in the `doi:` form.** Measured live on 2026-10-06 from the response's own
+        `X-RateLimit-Credits-Used`: `/works/doi:<doi>` and `/works/<W-id>` cost 0, while
+        `/works/https://doi.org/<doi>` — the form this method used — cost 1 credit ($0.0001),
+        so a "free" lookup was billed and spent the day's budget the pacer counts only
+        searches against. Both forms return the same work.
+
         Used by the credibility refresh rather than by retrieval, which is why it returns
         signals rather than a candidate: what a refresh needs is a citation count and a year,
         not another copy of an abstract already in the corpus.
@@ -268,7 +274,7 @@ class OpenAlexProvider:
         payload = await get_json(
             self._client,
             NAME,
-            f"{WORKS_ENDPOINT}/https://doi.org/{normalised}",
+            f"{WORKS_ENDPOINT}/doi:{normalised}",
             params=params,
             timeout=timeout,
         )
