@@ -232,7 +232,13 @@ class TestUnpricedIsNotFree:
             Vendor.EXA
         }
         assert catalog.vendor_price(Vendor.OPENALEX, now).cost_usd(1_000) == Decimal(1)
-        assert catalog.vendor_price(Vendor.FIRECRAWL, now).cost_usd(1_000) == Decimal(5)
+        # Firecrawl's price follows the account's plan, so it is asserted on the two sides of the
+        # entry that moved it rather than at `now`, which a later entry would silently change:
+        # Hobby's $5 per 1,000 extra credits until 2026-10-08, the Standard plan's $2.50 from it.
+        before = datetime(2026, 10, 7, tzinfo=UTC)
+        after = datetime(2026, 10, 8, tzinfo=UTC)
+        assert catalog.vendor_price(Vendor.FIRECRAWL, before).cost_usd(1_000) == Decimal(5)
+        assert catalog.vendor_price(Vendor.FIRECRAWL, after).cost_usd(1_000) == Decimal("2.5")
         assert catalog.vendor_price(Vendor.TAVILY, now).cost_usd(1) == Decimal("0.008")
         assert catalog.vendor_price(Vendor.HOSTED_BROWSER, now).cost_usd(60) == Decimal("0.12")
 

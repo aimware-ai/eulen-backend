@@ -130,3 +130,12 @@ effective_from = "2026-10-03T00:00:00Z"
 input_per_million = "0.01"
 source = "DeepInfra's own models API, metadata.pricing.input_tokens; read 2026-10-03 during the memory evaluation that preceded its adoption (B6, founder decision D1)"
 evidence = "eval/memory/v1/evidence/measure-37076601408.json"
+
+# ------------------------------------------------ vendor entries added after launch ---
+
+[[vendor]]
+vendor = "firecrawl"
+effective_from = "2026-10-08T00:00:00Z"
+usd_per_1000 = "2.5"
+source = "firecrawl.dev/pricing and docs.firecrawl.dev/billing: the Standard plan's extra credits, 2,000 per 5 USD; the account's plan is Standard (founder, 2026-10-06), so a credit is priced at the plan's own extra-credit rate rather than at Hobby's, the highest of any self-serve plan"
+evidence = "eval/launch/price_catalog_evidence.json"
