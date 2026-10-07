@@ -1,6 +1,20 @@
-"""Run `python -m tools.identity_refresh_diag.diag --out out` against a Docker daemon.
+"""Measure GoTrue's refresh grant and attribute every millisecond of it.
 
-See `tools/identity_refresh_diag/__init__.py` for what each measurement is and why it is taken.
+See `tools/identity_refresh_diag/__init__.py` for the method. This second version exists because the
+first one isolated the resource ("one Postgres vCPU at about 79 ms of CPU per refresh, and a
+throughput that does not move from concurrency 1 to 32") while leaving the work unnamed. Five
+additions name it:
+
+* `pg_stat_statements`, with `shared_preload_libraries` set on the container this module starts, so
+  every statement is counted with its own execution time, block accesses and row counts. The view is
+  reset at the start of each window so its contents *are* the window.
+* `pg_stat_wal`, which is where commit durability is actually reported: WAL bytes, writes and syncs.
+  The earlier version read `pg_stat_io`, whose rows never carry a WAL object, and so reported zero
+  fsyncs for a run that committed 20 times per refresh.
+* `pg_stat_user_tables` and `pg_stat_user_indexes`, so a sequential scan is visible as a sequential
+  scan rather than inferred from a buffer count.
+* `pg_stat_database.active_time`, the database's own measure of time spent executing statements.
+* An idle control phase, which separates work the refresh asks for from work the server does anyway.
 """
 
 from __future__ import annotations
@@ -22,7 +36,7 @@ import httpx2
 
 from tools.identity_bakeoff import pki
 from tools.identity_bakeoff.candidates.base import PASSWORD, Environment, Tokens
-from tools.identity_bakeoff.candidates.supabase import _HOOK_SQL, SupabaseAuth
+from tools.identity_bakeoff.candidates.supabase import _HOOK_SQL, _ROLES_SQL, SupabaseAuth
 from tools.identity_bakeoff.dockerx import (
     CgroupReading,
     adocker,
@@ -44,9 +58,19 @@ WARMUPS_PER_CHAIN: Final = 2
 SAMPLE_SECONDS: Final = 2.0
 SAMPLER_APP: Final = "diag_sampler"
 
-# The hook the bake-off configures, with the body replaced by one that reads nothing. It separates
-# the hook's own query from the claim validation GoTrue runs around any hook call: both remain. The
-# language and the volatility are unchanged, so the body is the only difference.
+DATABASE_COMMAND: Final = (
+    "postgres",
+    "-c",
+    "shared_preload_libraries=pg_stat_statements",
+    "-c",
+    "pg_stat_statements.track=all",
+    "-c",
+    "track_io_timing=on",
+)
+"""`pg_stat_statements` is a postmaster-level library, so the diagnostic starts Postgres itself to
+preload it; everything else about the container — image, limits, network alias, roles and hook SQL —
+is the bake-off driver's own."""
+
 NOOP_HOOK_SQL: Final = """
 create or replace function public.custom_access_token_hook(event jsonb)
 returns jsonb language plpgsql stable as $$
@@ -57,9 +81,8 @@ $$;
 grant execute on function public.custom_access_token_hook to supabase_auth_admin;
 """
 
-# Every statement, so the database's share of a phase is measured rather than assumed. The volume is
-# bounded by the phase's operation count.
 INSTRUMENTATION: Final = (
+    "create extension if not exists pg_stat_statements",
     "alter system set log_min_duration_statement = 0",
     "alter system set log_line_prefix = '%m [%p] %a %u %d'",
     "alter system set track_io_timing = on",
@@ -71,20 +94,29 @@ SETTINGS_SQL: Final = (
     "select name || '=' || setting from pg_settings where name in ("
     "'synchronous_commit', 'log_min_duration_statement', 'track_io_timing', 'shared_buffers', "
     "'max_connections', 'wal_sync_method', 'fsync', 'full_page_writes', 'log_lock_waits', "
-    "'commit_delay', 'shared_preload_libraries', 'max_wal_size')"
-)
-IO_SQL: Final = (
-    # Every column is coalesced: a group whose IO happened before `track_io_timing` was turned on
-    # has NULL times, and `sum(NULL)` prints as an empty field rather than as zero.
-    "select backend_type, object, context, coalesce(sum(fsyncs), 0), "
-    "coalesce(sum(fsync_time), 0)::bigint, coalesce(sum(reads), 0), "
-    "coalesce(sum(read_time), 0)::bigint, coalesce(sum(writes), 0), "
-    "coalesce(sum(write_time), 0)::bigint from pg_stat_io "
-    "group by 1, 2, 3 order by 1, 2, 3"
+    "'commit_delay', 'shared_preload_libraries', 'max_wal_size', 'autovacuum')"
 )
 DATABASE_SQL: Final = (
-    "select xact_commit, xact_rollback, blks_read, blks_hit, temp_bytes, deadlocks "
+    "select xact_commit, xact_rollback, blks_read, blks_hit, temp_bytes, deadlocks, "
+    "blk_read_time::bigint, blk_write_time::bigint, active_time::bigint, session_time::bigint "
     "from pg_stat_database where datname = 'postgres'"
+)
+WAL_SQL: Final = (
+    "select wal_records, wal_fpi, wal_bytes, wal_buffers_full, wal_write, wal_sync, "
+    "wal_write_time::bigint, wal_sync_time::bigint from pg_stat_wal"
+)
+STATEMENTS_SQL: Final = (
+    "select calls, total_exec_time::bigint, mean_exec_time::bigint, rows, shared_blks_hit, "
+    r"shared_blks_read, left(regexp_replace(query, '\s+', ' ', 'g'), 150) "
+    "from pg_stat_statements where dbid = (select oid from pg_database where datname = 'postgres') "
+    "order by total_exec_time desc"
+)
+TABLES_SQL: Final = (
+    "select relname, seq_scan, seq_tup_read, coalesce(idx_scan, 0), n_tup_ins, n_tup_upd, "
+    "n_tup_del, n_tup_hot_upd from pg_stat_user_tables order by relname"
+)
+INDEXES_SQL: Final = (
+    "select indexrelname, coalesce(idx_scan, 0) from pg_stat_user_indexes order by indexrelname"
 )
 ACTIVITY_SQL: Final = (
     "select coalesce(state, '-'), coalesce(wait_event_type, '-'), coalesce(wait_event, '-'), "
@@ -96,10 +128,11 @@ DURATION_RE: Final = re.compile(
     r"^.*?\[\d+\] (?P<app>[^ ]*) (?P<user>[^ ]+) (?P<db>[^ ]+) LOG:\s+"
     r"duration: (?P<ms>[\d.]+) ms\s+(?P<rest>.*)$"
 )
+ANY_DURATION_RE: Final = re.compile(r"duration: (?P<ms>[\d.]+) ms\s+(?P<rest>.*)$")
 STATEMENT_RE: Final = re.compile(
     r"^(?:(?P<phase>parse|bind|execute) <[^>]*>|statement):\s*(?P<sql>.*)$"
 )
-LOCK_RE: Final = re.compile(r"(still waiting for [A-Za-z ]+|acquired [A-Za-z ]+after [\d.]+ ms)")
+LOCK_RE: Final = re.compile(r"((?:still waiting for|acquired) .*? after [\d.]+ ms)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,21 +146,22 @@ class Phase:
     hook: str = "current"
     sql_before: tuple[str, ...] = ()
     sql_after: tuple[str, ...] = ()
+    idle_seconds: float = 0.0
 
 
 PHASES: Final[tuple[Phase, ...]] = (
-    # The sweep. If one connection already takes about 1.1 s, the cost is paid per operation; if one
-    # connection takes tens of milliseconds and sixteen take about 1.1 s, one resource is shared.
+    # The control first, while nothing else has run: what does the server cost when nobody is asking
+    # it for anything? Anything the refresh phases cost *above* this is the refresh's own work.
+    Phase("idle_30s", 0, 1, idle_seconds=30.0),
+    # The sweep. A single connection already costs about 75 ms and the throughput does not move with
+    # concurrency, which is what a saturated single resource looks like.
     Phase("sweep_c1", 40, 1),
     Phase("sweep_c4", 80, 4),
     Phase("sweep_c16", 320, 16),
-    Phase("sweep_c32", 320, 32),
-    # The reference again, before anything has changed a server setting, so the pair brackets drift.
+    Phase("sweep_c32", 160, 32),
     Phase("sweep_c16_repeat", 320, 16),
     # Attribute the cost, one variable at a time.
     Phase("hook_off_c16", 320, 16, env={"GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED": "false"}),
-    Phase("hook_noop_c16", 320, 16, hook="noop"),
-    # Last: it is the only phase that changes a Postgres setting, and nothing after it reads one.
     Phase(
         "commit_off_c16",
         320,
@@ -139,11 +173,12 @@ PHASES: Final[tuple[Phase, ...]] = (
 
 
 class DiagAuth(SupabaseAuth):
-    """The bake-off's own driver with a per-phase environment overlay.
+    """The bake-off's driver, with the database preloaded for measurement and an env overlay.
 
-    Nothing else differs: the images, the container limits and every other variable in
-    `_environment()` come from the driver the bake-off scored, so an operation costs the same here
-    as it cost there.
+    `start` is the driver's own sequence — same image, limits, aliases, roles and hook SQL — with
+    one addition: the Postgres command that preloads `pg_stat_statements`. It cannot be enabled any
+    other way, and the alternative (editing the driver the bake-off scored) would change the thing
+    being measured.
     """
 
     def __init__(self, env: Environment) -> None:
@@ -154,6 +189,28 @@ class DiagAuth(SupabaseAuth):
         environment = super()._environment()
         environment.update(self.extra)
         return environment
+
+    async def start(self) -> dict[str, Any]:
+        boot: dict[str, Any] = {}
+        await self._db.start(
+            network=self.env.network,
+            aliases=["db"],
+            env={"POSTGRES_PASSWORD": "postgres", "POSTGRES_DB": "postgres"},
+            cpus=1.0,
+            memory="1g",
+            command=list(DATABASE_COMMAND),
+        )
+        self.containers.append(self._db)
+        for _ in range(60):
+            if "accepting" in await adocker(
+                "exec", self._db.name, "pg_isready", "-U", "postgres", check=False
+            ):
+                break
+            await asyncio.sleep(1.0)
+        await self._psql(_ROLES_SQL)
+        await self._psql(_HOOK_SQL)
+        boot["seconds_to_ready"] = round(await self._run_identity(), 2)
+        return boot
 
 
 # --------------------------------------------------------------------------------------- postgres
@@ -190,19 +247,8 @@ def rows(text: str) -> list[list[str]]:
     return [line.split("|") for line in text.strip().splitlines() if line.strip()]
 
 
-async def io_counters(cand: SupabaseAuth) -> dict[str, list[int]]:
-    counters: dict[str, list[int]] = {}
-    for row in rows(await query(cand, IO_SQL)):
-        counters[" | ".join(row[:3])] = [int(value) for value in row[3:]]
-    return counters
-
-
-async def database_counters(cand: SupabaseAuth) -> dict[str, int]:
-    parsed = rows(await query(cand, DATABASE_SQL))
-    if not parsed:
-        return {}
-    names = ("xact_commit", "xact_rollback", "blks_read", "blks_hit", "temp_bytes", "deadlocks")
-    return dict(zip(names, (int(value) for value in parsed[0]), strict=True))
+def numbers(row: list[str], start: int) -> list[int]:
+    return [int(value) for value in row[start:]]
 
 
 async def settings(cand: SupabaseAuth) -> dict[str, str]:
@@ -214,12 +260,72 @@ async def settings(cand: SupabaseAuth) -> dict[str, str]:
     return found
 
 
-class Sampler:
-    """Postgres's own view of its backends, sampled while a phase runs.
+async def database_counters(cand: SupabaseAuth) -> dict[str, int]:
+    parsed = rows(await query(cand, DATABASE_SQL))
+    if not parsed:
+        return {}
+    names = (
+        "xact_commit",
+        "xact_rollback",
+        "blks_read",
+        "blks_hit",
+        "temp_bytes",
+        "deadlocks",
+        "blk_read_time_ms",
+        "blk_write_time_ms",
+        "active_time_ms",
+        "session_time_ms",
+    )
+    return dict(zip(names, numbers(parsed[0], 0), strict=True))
 
-    Several samples of a twenty-second window describe a steady state; one would not. The cost is a
-    query every two seconds against a database limited to one CPU, which is under one per cent.
-    """
+
+async def wal_counters(cand: SupabaseAuth) -> dict[str, int]:
+    parsed = rows(await query(cand, WAL_SQL))
+    if not parsed:
+        return {}
+    names = (
+        "wal_records",
+        "wal_fpi",
+        "wal_bytes",
+        "wal_buffers_full",
+        "wal_write",
+        "wal_sync",
+        "wal_write_time_ms",
+        "wal_sync_time_ms",
+    )
+    return dict(zip(names, numbers(parsed[0], 0), strict=True))
+
+
+async def table_counters(cand: SupabaseAuth) -> dict[str, list[int]]:
+    counters: dict[str, list[int]] = {}
+    for row in rows(await query(cand, TABLES_SQL)):
+        counters[row[0]] = numbers(row, 1)
+    return counters
+
+
+async def index_counters(cand: SupabaseAuth) -> dict[str, list[int]]:
+    return {row[0]: numbers(row, 1) for row in rows(await query(cand, INDEXES_SQL))}
+
+
+async def statements(cand: SupabaseAuth) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    for row in rows(await query(cand, STATEMENTS_SQL)):
+        found.append(
+            {
+                "calls": int(row[0]),
+                "total_ms": int(row[1]),
+                "mean_ms": int(row[2]),
+                "rows": int(row[3]),
+                "blks_hit": int(row[4]),
+                "blks_read": int(row[5]),
+                "query": row[6],
+            }
+        )
+    return found
+
+
+class Sampler:
+    """Postgres's own view of its backends, sampled while a phase runs."""
 
     def __init__(self, cand: SupabaseAuth) -> None:
         self._cand = cand
@@ -244,7 +350,6 @@ class Sampler:
                 await self._task
 
     def summary(self) -> dict[str, int]:
-        """How often each `(state, wait type, wait event, application)` was seen."""
         counts: dict[str, int] = {}
         for sample in self.samples:
             for row in sample:
@@ -264,13 +369,18 @@ def parse_statements(text: str, *, exclude_app: str) -> dict[str, Any]:
     """Every statement Postgres timed in `text`, grouped by its normalized text."""
     statements: dict[str, dict[str, float]] = {}
     waits: dict[str, int] = {}
+    matched = 0
+    loose = 0
     for line in text.splitlines():
         match = DURATION_RE.match(line)
         if match is None:
+            if ANY_DURATION_RE.search(line) is not None:
+                loose += 1
             wait = LOCK_RE.search(line)
             if wait is not None:
                 waits[wait.group(1)] = waits.get(wait.group(1), 0) + 1
             continue
+        matched += 1
         if match.group("app") == exclude_app:
             continue
         parsed = STATEMENT_RE.match(match.group("rest"))
@@ -284,7 +394,13 @@ def parse_statements(text: str, *, exclude_app: str) -> dict[str, Any]:
         entry["calls"] += 1
         entry["total_ms"] += milliseconds
         entry["max_ms"] = max(entry["max_ms"], milliseconds)
-    return {"statements": statements, "lock_waits": waits}
+    return {
+        "statements": statements,
+        "lock_waits": waits,
+        "lines": len(text.splitlines()),
+        "matched": matched,
+        "loose_matches": loose,
+    }
 
 
 def parse_handler_durations(text: str) -> dict[str, Any]:
@@ -345,17 +461,6 @@ def cpu_reading(cpu_usec: int) -> CgroupReading:
     )
 
 
-async def snapshot(cand: SupabaseAuth) -> dict[str, Any]:
-    identity = await cand.identity_container.cgroup()
-    database = await cand.database_container.cgroup()
-    return {
-        "idp_cpu_usec": identity.cpu_usec if identity else 0,
-        "db_cpu_usec": database.cpu_usec if database else 0,
-        "io": await io_counters(cand),
-        "database": await database_counters(cand),
-    }
-
-
 async def sign_in_all(
     cand: SupabaseAuth, users: list[tuple[str, str]]
 ) -> tuple[list[float], list[Tokens]]:
@@ -388,88 +493,104 @@ async def run_phase(cand: DiagAuth, phase: Phase, index: int) -> dict[str, Any]:
         await query(cand, statement)
     effective = await settings(cand)
 
-    tag = f"{index}{phase.label}"
-    users = [(f"diag{tag}{n}@students.test", PASSWORD) for n in range(USERS)]
-    semaphore = asyncio.Semaphore(SIGN_IN_CONCURRENCY)
+    latencies: list[float] = []
+    failures: list[str] = []
+    sign_in_latencies: list[float] = []
+    requests = 0
+    chains = 0
+    per_chain = 0
+    if phase.idle_seconds:
+        operations = 0
+    else:
+        tag = f"{index}{phase.label}"
+        users = [(f"diag{tag}{n}@students.test", PASSWORD) for n in range(USERS)]
+        semaphore = asyncio.Semaphore(SIGN_IN_CONCURRENCY)
 
-    async def create(email: str, password: str) -> None:
-        async with semaphore:
-            await cand.create_user(email, password)
+        async def create(email: str, password: str) -> None:
+            async with semaphore:
+                await cand.create_user(email, password)
 
-    await asyncio.gather(*(create(email, password) for email, password in users))
-    sign_in_latencies, sessions = await sign_in_all(cand, users)
+        await asyncio.gather(*(create(email, password) for email, password in users))
+        sign_in_latencies, sessions = await sign_in_all(cand, users)
+        operations = min(phase.operations, phase.concurrency * USERS)
+        chains = min(phase.concurrency, USERS)
+        per_chain = max(1, operations // chains)
+        tokens = dict(zip(range(chains), sessions, strict=False))
 
-    chains = min(phase.concurrency, USERS)
-    per_chain = max(1, phase.operations // chains)
-    tokens = dict(zip(range(chains), sessions, strict=False))
+        async def warm(chain: int) -> None:
+            for _ in range(WARMUPS_PER_CHAIN):
+                tokens[chain] = await cand.refresh(tokens[chain])
 
-    async def warm(chain: int) -> None:
-        for _ in range(WARMUPS_PER_CHAIN):
-            tokens[chain] = await cand.refresh(tokens[chain])
-
-    await asyncio.gather(*(warm(chain) for chain in range(chains)))
+        await asyncio.gather(*(warm(chain) for chain in range(chains)))
 
     identity_log_lines = (await cand.identity_container.logs()).splitlines()
     database_log_lines = (await cand.database_container.logs()).splitlines()
-    before = await snapshot(cand)
+    await query(cand, "select pg_stat_statements_reset()")
+    identity_cpu_before = await cand.identity_container.cgroup()
+    database_cpu_before = await cand.database_container.cgroup()
+    before: dict[str, Any] = {
+        "database": await database_counters(cand),
+        "wal": await wal_counters(cand),
+        "tables": await table_counters(cand),
+        "indexes": await index_counters(cand),
+    }
     sampler = Sampler(cand)
     sampler.start()
 
-    latencies: list[float] = []
-    failures: list[str] = []
+    if phase.idle_seconds:
+        started = time.monotonic()
+        await asyncio.sleep(phase.idle_seconds)
+        wall_seconds = time.monotonic() - started
+        requests = 0
+    else:
 
-    async def chain_run(chain: int) -> None:
-        token = tokens[chain]
-        local: list[float] = []
-        for _ in range(per_chain):
-            started = time.monotonic()
-            try:
-                token = await cand.refresh(token)
-            except Exception as error:
-                failures.append(f"{type(error).__name__}: {error}"[:160])
-                break
-            local.append((time.monotonic() - started) * 1000)
-        latencies.extend(local)
+        async def chain_run(chain: int) -> None:
+            token = tokens[chain]
+            local: list[float] = []
+            for _ in range(per_chain):
+                started = time.monotonic()
+                try:
+                    token = await cand.refresh(token)
+                except Exception as error:
+                    failures.append(f"{type(error).__name__}: {error}"[:160])
+                    break
+                local.append((time.monotonic() - started) * 1000)
+            latencies.extend(local)
 
-    started = time.monotonic()
-    await asyncio.gather(*(chain_run(chain) for chain in range(chains)))
-    wall_seconds = time.monotonic() - started
+        started = time.monotonic()
+        await asyncio.gather(*(chain_run(chain) for chain in range(chains)))
+        wall_seconds = time.monotonic() - started
+        requests = len(latencies)
+
     await sampler.stop()
-    after = await snapshot(cand)
-    handler = parse_handler_durations(
-        "\n".join((await cand.identity_container.logs()).splitlines()[len(identity_log_lines) :])
-    )
-    statements = parse_statements(
+    identity_cpu_after = await cand.identity_container.cgroup()
+    database_cpu_after = await cand.database_container.cgroup()
+    after: dict[str, Any] = {
+        "database": await database_counters(cand),
+        "wal": await wal_counters(cand),
+        "tables": await table_counters(cand),
+        "indexes": await index_counters(cand),
+    }
+    statement_log = parse_statements(
         "\n".join((await cand.database_container.logs()).splitlines()[len(database_log_lines) :]),
         exclude_app=SAMPLER_APP,
+    )
+    handler = parse_handler_durations(
+        "\n".join((await cand.identity_container.logs()).splitlines()[len(identity_log_lines) :])
     )
     for statement in phase.sql_after:
         await query(cand, statement)
 
-    requests = len(latencies)
-    identity_cpu = cgroup_delta(
-        cpu_reading(before["idp_cpu_usec"]), cpu_reading(after["idp_cpu_usec"])
-    )
-    database_cpu = cgroup_delta(
-        cpu_reading(before["db_cpu_usec"]), cpu_reading(after["db_cpu_usec"])
-    )
-    total_statement_ms = sum(entry["total_ms"] for entry in statements["statements"].values())
-    execute_ms = sum(
-        entry["total_ms"]
-        for key, entry in statements["statements"].items()
-        if key.startswith("execute ")
-    )
-    io_delta = {
-        key: [after["io"][key][column] - before["io"][key][column] for column in range(6)]
-        for key in after["io"].keys() & before["io"].keys()
-    }
+    statements_found = await statements(cand)
+    identity_cpu = cgroup_delta(identity_cpu_before, identity_cpu_after)
+    database_cpu = cgroup_delta(database_cpu_before, database_cpu_after)
     divisor = max(requests, 1)
     result: dict[str, Any] = {
         "label": phase.label,
-        "concurrency": chains,
-        "operations_per_chain": per_chain,
+        "concurrency": phase.concurrency,
+        "operations_per_chain": 0 if phase.idle_seconds else per_chain,
+        "idle_seconds": phase.idle_seconds,
         "requests": requests,
-        "expected_requests": chains * per_chain,
         "failures": failures,
         "boot_seconds": round(boot_seconds, 2),
         "env_overrides": dict(phase.env),
@@ -484,43 +605,56 @@ async def run_phase(cand: DiagAuth, phase: Phase, index: int) -> dict[str, Any]:
         "database_cpu_seconds": database_cpu.get("cpu_seconds"),
         "identity_cpu_ms_per_op": round(identity_cpu.get("cpu_seconds", 0.0) * 1000 / divisor, 2),
         "database_cpu_ms_per_op": round(database_cpu.get("cpu_seconds", 0.0) * 1000 / divisor, 2),
-        "database_ms_per_op": round(total_statement_ms / divisor, 2),
-        "database_execute_ms_per_op": round(execute_ms / divisor, 2),
-        "fsyncs_per_op": round(sum(value[0] for value in io_delta.values()) / divisor, 3),
-        "fsync_ms_per_op": round(sum(value[1] for value in io_delta.values()) / divisor, 3),
-        "database_counters": {
+        "database_cpu_percent": round(
+            database_cpu.get("cpu_seconds", 0.0) / max(wall_seconds, 0.001) * 100, 1
+        ),
+        "identity_cpu_percent": round(
+            identity_cpu.get("cpu_seconds", 0.0) / max(wall_seconds, 0.001) * 100, 1
+        ),
+        "database": {
             key: after["database"][key] - before["database"][key]
             for key in after["database"].keys() & before["database"].keys()
         },
-        "io": io_delta,
-        "statements": statements["statements"],
-        "lock_waits": statements["lock_waits"],
+        "wal": {
+            key: after["wal"][key] - before["wal"][key]
+            for key in after["wal"].keys() & before["wal"].keys()
+        },
+        "tables": {
+            name: [
+                a - b for a, b in zip(after["tables"][name], before["tables"][name], strict=True)
+            ]
+            for name in after["tables"].keys() & before["tables"].keys()
+        },
+        "indexes": {
+            name: [
+                a - b for a, b in zip(after["indexes"][name], before["indexes"][name], strict=True)
+            ]
+            for name in after["indexes"].keys() & before["indexes"].keys()
+        },
+        "statements": statements_found,
+        "statement_log": statement_log,
         "activity": sampler.summary(),
         "activity_samples": len(sampler.samples),
     }
     logger.info(
-        "%s: %s ops in %.1fs = %s/s | client p50 %s | handler p50 %s | gotrue %s ms/op cpu | "
-        "postgres %s ms/op cpu | %s ms/op db | %s fsyncs/op",
+        "%s: %s ops in %.1fs | client p50 %s | postgres %s%% cpu, %s ms/op | gotrue %s%% cpu, "
+        "%s ms/op | commits %s | active_time %s ms | stmts %s",
         phase.label,
         requests,
         wall_seconds,
-        result["per_second"],
         result["client_ms"].get("p50"),
-        handler["handler_ms"].get("p50"),
-        result["identity_cpu_ms_per_op"],
+        result["database_cpu_percent"],
         result["database_cpu_ms_per_op"],
-        result["database_ms_per_op"],
-        result["fsyncs_per_op"],
+        result["identity_cpu_percent"],
+        result["identity_cpu_ms_per_op"],
+        result["database"].get("xact_commit"),
+        result["database"].get("active_time_ms"),
+        len(statements_found),
     )
     return result
 
 
 # ----------------------------------------------------------------------------------------- report
-
-PHASE_COLUMNS: Final = (
-    "| Phase | C | Ops | Per s | Client p50 | Handler p50 | Queue ms | Gotrue CPU ms/op | "
-    "Postgres CPU ms/op | DB ms/op | Fsyncs/op | Fsync ms/op |"
-)
 
 
 def render(phases: list[dict[str, Any]], postgres_settings: dict[str, str]) -> str:
@@ -529,53 +663,58 @@ def render(phases: list[dict[str, Any]], postgres_settings: dict[str, str]) -> s
         "",
         "## Phases",
         "",
-        PHASE_COLUMNS,
-        "|" + "---|" * 12,
+        "| Phase | C | Ops | Per s | Client p50 | Handler p50 | Gotrue CPU % | Postgres CPU % "
+        "| Postgres CPU ms/op | Commits/op | Active ms/op |",
+        "|" + "---|" * 11,
     ]
     for phase in phases:
-        client = phase["client_ms"].get("p50")
-        handler = phase["handler"]["handler_ms"].get("p50")
-        queue = None if client is None or handler is None else round(client - handler, 1)
+        divisor = phase["requests"] or 1
         lines.append(
             f"| {phase['label']} | {phase['concurrency']} | {phase['requests']} | "
-            f"{phase['per_second']} | {client} | {handler} | {queue} | "
-            f"{phase['identity_cpu_ms_per_op']} | {phase['database_cpu_ms_per_op']} | "
-            f"{phase['database_ms_per_op']} | {phase['fsyncs_per_op']} | "
-            f"{phase['fsync_ms_per_op']} |"
+            f"{phase['per_second']} | {phase['client_ms'].get('p50')} | "
+            f"{phase['handler']['handler_ms'].get('p50')} | {phase['identity_cpu_percent']} | "
+            f"{phase['database_cpu_percent']} | {phase['database_cpu_ms_per_op']} | "
+            f"{phase['database'].get('xact_commit', 0) / divisor:.2f} | "
+            f"{phase['database'].get('active_time_ms', 0) / divisor:.2f} |"
         )
     lines += ["", "## Postgres settings", ""]
     lines += [f"- `{key}` = `{value}`" for key, value in sorted(postgres_settings.items())]
     for phase in phases:
+        divisor = phase["requests"] or 1
+        idle = phase["idle_seconds"]
         lines += [
             "",
             f"## {phase['label']}",
             "",
-            f"- {phase['requests']} requests in {phase['wall_seconds']} s at concurrency "
-            f"{phase['concurrency']}; {phase['per_second']}/s; failures {phase['failures']}",
-            f"- client ms: {phase['client_ms']}",
-            f"- effective: synchronous_commit="
-            f"{phase['postgres_settings'].get('synchronous_commit')}, hook={phase['hook']}, "
-            f"environment overrides {phase['env_overrides']}",
-            f"- GoTrue handler ms: {phase['handler']['handler_ms']} over "
-            f"{phase['handler']['requests']} logged requests, "
-            f"statuses {phase['handler']['statuses']}",
-            f"- sign-in ms (40 at concurrency 8): {phase['sign_in_ms']}",
-            f"- commits: {phase['database_counters'].get('xact_commit')}, "
-            f"deadlocks: {phase['database_counters'].get('deadlocks')}, "
-            f"lock waits: {phase['lock_waits']}",
-            f"- activity samples: {phase['activity_samples']}; backends most seen first: "
-            + ", ".join(f"{key} x{value}" for key, value in list(phase["activity"].items())[:6]),
-            "",
-            "| Statement | Calls/op | Total ms/op | Max ms |",
-            "|---|---|---|---|",
+            f"- {phase['requests']} requests in {phase['wall_seconds']} s"
+            + (f"; idle control of {idle} s" if idle else f"; {phase['per_second']}/s"),
+            f"- failures: {phase['failures']}",
+            f"- client ms: {phase['client_ms']}; handler ms: {phase['handler']['handler_ms']} "
+            f"({phase['handler']['requests']} logged /token requests)",
+            f"- sign-in ms: {phase['sign_in_ms']}",
+            f"- Postgres: {phase['database']}",
+            f"- WAL: {phase['wal']}",
+            f"- tables (seq_scan, seq_tup_read, idx_scan, ins, upd, del, hot_upd): "
+            f"{json.dumps(phase['tables'])}",
+            f"- activity: {json.dumps(list(phase['activity'].items())[:6])}",
+            f"- statement log: {phase['statement_log']['lines']} lines, "
+            f"{phase['statement_log']['matched']} matched this module's pattern, "
+            f"{phase['statement_log']['loose_matches']} matched a looser one",
+            f"- lock waits: {json.dumps(phase['statement_log']['lock_waits'])}",
         ]
-        top = sorted(phase["statements"].items(), key=lambda item: -item[1]["total_ms"])[:18]
-        for key, entry in top:
-            divisor = phase["requests"] or 1
-            lines.append(
-                f"| `{key}` | {entry['calls'] / divisor:.2f} | "
-                f"{entry['total_ms'] / divisor:.2f} | {entry['max_ms']:.2f} |"
-            )
+        if phase["statements"]:
+            lines += [
+                "",
+                "| Statement | Calls/op | Total ms/op | Mean ms | Rows/op | Blks hit/op |",
+                "|---|---|---|---|---|---|",
+            ]
+            for statement in phase["statements"][:22]:
+                lines.append(
+                    f"| `{statement['query'][:110]}` | {statement['calls'] / divisor:.2f} | "
+                    f"{statement['total_ms'] / divisor:.1f} | {statement['mean_ms']} | "
+                    f"{statement['rows'] / divisor:.1f} | "
+                    f"{statement['blks_hit'] / divisor:.0f} |"
+                )
     lines.append("")
     return "\n".join(lines)
 
