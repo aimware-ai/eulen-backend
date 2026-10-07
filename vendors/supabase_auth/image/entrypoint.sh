@@ -182,17 +182,24 @@ run_rotation policy \
 # Postgres accepts connections some time after the container exists, and a migration run against a
 # server that is starting is a boot failure that looks like a schema problem.
 #
-# The connection travels in `PGDATABASE` rather than as `psql`'s argument, because an argument is in
-# `/proc/<pid>/cmdline`, which every process in this container can read — and the credentials here
-# are the database *owner's*, which may create roles. In the environment they are readable only by
-# this process's own user. (`PGDATABASE` takes a connection URI; if a future `psql` disagrees, the
-# fix is to pass the URL as the argument and accept that exposure knowingly, not to put the password
-# in a `PGPASSWORD` nobody can see either.)
+# The connection string is `psql`'s argument, and that is worth being explicit about: an argument is
+# in `/proc/<pid>/cmdline`, which every process in this container can read, and these credentials are
+# the database *owner's*, which may create roles. What makes it acceptable is the ordering, not the
+# channel. The only unprivileged process that has run before this point is the policy composition,
+# which has exited and never touches the database; both the URL and the password are cleared from the
+# environment before `auth` starts as the run user; so while the credential exists in an argument
+# list, there is no process in this container that is not root.
+#
+# `PGDATABASE` is not an alternative, which is what the first deployment attempt tried for 120
+# seconds: libpq reads it as a database *name*, so a URL there is a request for a database literally
+# called `postgres://...`.
+command -v psql >/dev/null 2>&1 ||
+    fatal "psql is missing from this image; the build should have installed the PostgreSQL client"
 _waited=0
-until PGDATABASE="$AUTH_DATABASE_ADMIN_URL" psql --no-psqlrc --quiet --command 'select 1' \
-    >/dev/null 2>&1; do
+_last_error=""
+until _last_error="$(psql "$AUTH_DATABASE_ADMIN_URL" --no-psqlrc --quiet --command 'select 1' 2>&1)"; do
     [ "$_waited" -lt "$AUTH_DATABASE_WAIT_SECONDS" ] ||
-        fatal "the database did not accept a connection within ${AUTH_DATABASE_WAIT_SECONDS}s"
+        fatal "the database did not accept a connection within ${AUTH_DATABASE_WAIT_SECONDS}s: ${_last_error}"
     sleep 2
     _waited=$((_waited + 2))
 done
@@ -200,9 +207,8 @@ done
 # Applied on every boot rather than once at provisioning: it is idempotent, and a bootstrap that
 # only ever ran once cannot heal a database somebody changed.
 for _file in "${AUTH_SQL_DIR}"/*.sql; do
-    PGDATABASE="$AUTH_DATABASE_ADMIN_URL" \
-        PGOPTIONS="-c eulen.auth_admin_password=${AUTH_DB_ADMIN_PASSWORD}" \
-        psql --no-psqlrc --set ON_ERROR_STOP=1 --quiet --file "$_file" >&2 ||
+    PGOPTIONS="-c eulen.auth_admin_password=${AUTH_DB_ADMIN_PASSWORD}" \
+        psql "$AUTH_DATABASE_ADMIN_URL" --no-psqlrc --set ON_ERROR_STOP=1 --quiet --file "$_file" >&2 ||
         fatal "applying ${_file} failed"
 done
 
@@ -242,16 +248,17 @@ printf 'auth-entrypoint: serving on port %s, rotating every %ss\n' "$PORT" \
 # what turns "we wrote a key set" into "the service is serving this key set". A failure here alarms
 # rather than exits: the service is up and answering, and taking it down would turn a rotation
 # problem into an outage.
-_ready=0
-while [ "$_ready" -lt "$AUTH_HEALTH_WAIT_SECONDS" ]; do
+_serving=""
+_waited=0
+while [ "$_waited" -lt "$AUTH_HEALTH_WAIT_SECONDS" ]; do
     if wget -q -O /dev/null "http://127.0.0.1:${PORT}/health" 2>/dev/null; then
-        _ready=1
-    else
-        sleep 2
-        _ready=$((_ready + 2))
+        _serving=yes
+        break
     fi
+    sleep 2
+    _waited=$((_waited + 2))
 done
-if [ "$_ready" -eq 0 ]; then
+if [ -z "$_serving" ]; then
     alarm "the service did not answer /health within ${AUTH_HEALTH_WAIT_SECONDS}s"
 else
     run_rotation apply --applied-by first-live-pass --timeout "$ROTATION_TIMEOUT" >&2 ||

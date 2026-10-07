@@ -209,18 +209,26 @@ def test_the_supervisor_keeps_rotating_while_the_server_runs(tmp_path: Path) -> 
 
 
 @posix_shell
-def test_the_database_owners_credentials_are_not_in_any_argument(tmp_path: Path) -> None:
-    """`/proc/<pid>/cmdline` is world-readable inside the container; GoTrue runs as another user.
+def test_the_owners_credentials_are_used_by_the_bootstrap_and_only_by_it(tmp_path: Path) -> None:
+    """The property is about *when* the credential exists, not about which channel carries it.
 
-    The owner may create roles, so its password must not be readable by the process that serves
-    requests. It travels in `PGDATABASE`, which is this process's environment.
+    `/proc/<pid>/cmdline` is world-readable inside the container, so `psql`'s argument is visible to
+    the service's own user — which is why `entrypoint.sh` argues the ordering instead: the bootstrap
+    runs before anything unprivileged is alive, and the credential is gone from the environment
+    before `auth` starts. What this test holds is the second half: the pass that serves requests
+    carries neither the owner's URL nor the owner's password. The neighbouring test holds the first
+    half, that the service's own environment sees `admin=<unset>`.
     """
     ran = _run(tmp_path)
     calls = _calls(tmp_path)
+    bootstrap = [call for call in calls if call.startswith("psql ")]
+    serving = [call for call in calls if " auth " in call]
 
     assert ran.returncode == 7
-    assert calls, "the run must have started something"
-    for call in calls:
+    assert bootstrap, "the bootstrap must have reached the database"
+    assert any(OWNER_PASSWORD in call for call in bootstrap), "the bootstrap needs the owner"
+    assert serving, "the service must have been started"
+    for call in serving:
         assert OWNER_PASSWORD not in call
         assert SERVICE_PASSWORD not in call
 
