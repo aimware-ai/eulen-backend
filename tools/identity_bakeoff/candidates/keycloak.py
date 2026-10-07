@@ -614,7 +614,7 @@ class Keycloak(Candidate):
         started = time.monotonic()
         await self._admin(
             "POST",
-            "/components",
+            f"/realms/{REALM}/components",
             json={
                 "name": "rsa-rotated",
                 "providerId": "rsa-generated",
