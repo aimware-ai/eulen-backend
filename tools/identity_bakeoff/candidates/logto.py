@@ -219,6 +219,23 @@ class Logto(Candidate):
             raise RuntimeError(f"no code in {result.stopped_at[:200]}")
         return landed["code"]
 
+    async def _resource_tokens(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Turn an authorization-code response into one whose access token is a JWT.
+
+        The code exchange returns an opaque access token whatever `resource` the authorization
+        request named; the JWT for the API resource comes from a second, refresh-token request
+        that names the resource again (RFC 8707). Every client has to do this round trip.
+        """
+        if str(body["access_token"]).count(".") == 2 or not body.get("refresh_token"):
+            return body
+        return await self._token(
+            ENDPOINT,
+            grant_type="refresh_token",
+            refresh_token=str(body["refresh_token"]),
+            client_id=self._app_id,
+            resource=RESOURCE,
+        )
+
     async def _token(self, endpoint: str, **form: str) -> dict[str, Any]:
         response = await self.env.http.post(f"{endpoint}/oidc/token", data=form)
         body: dict[str, Any] = response.json()
@@ -509,7 +526,7 @@ class Logto(Candidate):
                 client_id=self._app_id,
                 code_verifier=verifier,
             )
-            return _tokens(body)
+            return _tokens(await self._resource_tokens(body))
         except ApiError as error:
             text = str(error).lower()
             kind = (
@@ -575,11 +592,9 @@ class Logto(Candidate):
             if tamper_state:
                 data["state"] = "forged-state"
             if forge_user_email is not None and "user" in data:
-                forged = (
-                    data["user"] if isinstance(data["user"], dict) else json.loads(data["user"])
-                )
+                forged = json.loads(data["user"])
                 forged["email"] = forge_user_email
-                data["user"] = forged
+                data["user"] = json.dumps(forged)
             verification_id = created["verificationId"]
             verified = await self._api(
                 browser,
@@ -615,7 +630,7 @@ class Logto(Candidate):
                 client_id=self._app_id,
                 code_verifier=verifier,
             )
-            outcome.tokens = _tokens(body)
+            outcome.tokens = _tokens(await self._resource_tokens(body))
             outcome.status = "tokens"
             if replay_callback:
                 try:
@@ -699,9 +714,11 @@ class Logto(Candidate):
                 }
             },
         )
+        await self._mgmt("PATCH", "sign-in-exp", {"captchaPolicy": {"enabled": True}})
         self._captcha = True
         return {
-            "mechanism": "Management API: PUT /captcha-provider",
+            "mechanism": "Management API: PUT /captcha-provider, then PATCH /sign-in-exp "
+            "captchaPolicy.enabled",
             "downtime_seconds": 0.0,
             "provider": "turnstile",
             "applies_to": "sign-in, registration and password recovery (token on the interaction)",

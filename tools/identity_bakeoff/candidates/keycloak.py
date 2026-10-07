@@ -360,7 +360,7 @@ class Keycloak(Candidate):
         url = f"{OIDC}/registrations?{urlencode(self._auth_params(challenge))}"
         response = await browser.request("GET", url)
         current = url
-        known = {"email", "username", "password", "password-confirm"}
+        known = {"email", "username", "password", "password-new", "password-confirm"}
         for _ in range(4):
             page = parse_page(response.text)
             text = " ".join([page.title, *page.text])
@@ -381,6 +381,7 @@ class Keycloak(Candidate):
                 ("email", email),
                 ("username", email),
                 ("password", password),
+                ("password-new", password),
                 ("password-confirm", password),
             ):
                 if name in fields:

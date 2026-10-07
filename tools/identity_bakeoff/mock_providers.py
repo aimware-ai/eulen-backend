@@ -369,7 +369,8 @@ class Mock:
             "basic" if request.basic else "post" if "client_secret" in params else "none"
         )
         extra["verifier_sent"] = "code_verifier" in params
-        if params.get("grant_type") != "authorization_code" or record is None:
+        grant = params.get("grant_type") or ("authorization_code" if provider == "facebook" else "")
+        if grant != "authorization_code" or record is None:
             return None, Response.json({"error": "invalid_grant"}, 400)
         if record["provider"] != provider or record["used"]:
             return None, Response.json({"error": "invalid_grant", "reason": "replayed"}, 400)

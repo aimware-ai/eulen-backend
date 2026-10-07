@@ -67,7 +67,8 @@ VERIFICATIONS: Final = 2000
 
 def identity_for(provider: str, n: int = 1, **over: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
-        "sub": f"{provider}-subject-{n}",
+        # X's user ids are numeric, and one candidate's client parses them as such.
+        "sub": str(1_000_000_000 + n) if provider == "x" else f"{provider}-subject-{n}",
         "email": f"{provider}.user{n}@students.test",
         "name": "Ada Lovelace",
         "username": "ada",
