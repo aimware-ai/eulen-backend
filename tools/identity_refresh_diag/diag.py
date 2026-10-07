@@ -74,9 +74,9 @@ SETTINGS_SQL: Final = (
     "'commit_delay', 'shared_preload_libraries', 'max_wal_size')"
 )
 IO_SQL: Final = (
-    "select backend_type || '|' || object || '|' || context, sum(fsyncs), "
-    "sum(fsync_time)::bigint, sum(reads), sum(read_time)::bigint, sum(writes), "
-    "sum(write_time)::bigint from pg_stat_io group by 1 order by 1"
+    "select backend_type, object, context, sum(fsyncs), sum(fsync_time)::bigint, sum(reads), "
+    "sum(read_time)::bigint, sum(writes), sum(write_time)::bigint from pg_stat_io "
+    "group by 1, 2, 3 order by 1, 2, 3"
 )
 DATABASE_SQL: Final = (
     "select xact_commit, xact_rollback, blks_read, blks_hit, temp_bytes, deadlocks "
@@ -189,7 +189,7 @@ def rows(text: str) -> list[list[str]]:
 async def io_counters(cand: SupabaseAuth) -> dict[str, list[int]]:
     counters: dict[str, list[int]] = {}
     for row in rows(await query(cand, IO_SQL)):
-        counters[row[0]] = [int(value) for value in row[1:]]
+        counters[" | ".join(row[:3])] = [int(value) for value in row[3:]]
     return counters
 
 
