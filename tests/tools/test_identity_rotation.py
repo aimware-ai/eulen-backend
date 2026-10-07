@@ -134,6 +134,48 @@ def test_the_client_secret_carries_exactly_what_apple_documents(team_key: Path) 
     )
 
 
+def test_a_client_secret_is_checked_the_way_apple_checks_it(team_key: Path) -> None:
+    """Apple cannot be asked in advance, so the mint is checked here, before it is written.
+
+    Each of these is a way a mint could be wrong that would stop sign-ins the moment the provider
+    reloaded: another key, another team, another client, or a life that has already run out.
+    """
+    secret = apple.mint(
+        team_key.read_bytes(),
+        team_id="TEAM123456",
+        key_id="KEY1234567",
+        client_id="eulen.web",
+        lifetime_seconds=30 * DAY,
+        issued_at=NOW,
+    )
+    assert (
+        apple.verify(
+            secret,
+            team_key.read_bytes(),
+            team_id="TEAM123456",
+            client_id="eulen.web",
+            now=NOW,
+        )
+        == []
+    )
+    assert apple.verify(
+        secret, generate_team_key(), team_id="TEAM123456", client_id="eulen.web", now=NOW
+    ), "another key must be refused"
+    assert apple.verify(
+        secret, team_key.read_bytes(), team_id="OTHER", client_id="eulen.web", now=NOW
+    ), "another team must be refused"
+    assert apple.verify(
+        secret, team_key.read_bytes(), team_id="TEAM123456", client_id="other.web", now=NOW
+    ), "another client must be refused"
+    assert apple.verify(
+        secret,
+        team_key.read_bytes(),
+        team_id="TEAM123456",
+        client_id="eulen.web",
+        now=NOW + 31 * DAY,
+    ), "an expired secret must be refused"
+
+
 def test_a_lifetime_past_six_months_is_refused_rather_than_minted(team_key: Path) -> None:
     """Apple refuses such a secret at token exchange; failing here fails at deploy time instead."""
     with pytest.raises(ValueError, match="six months"):
@@ -405,6 +447,27 @@ async def test_a_renewed_secret_replaces_the_previous_one(
     )
     assert [step.action for step in renewed.steps] == ["apple-renewed"]
     assert store.read_config()[rotate.APPLE_SECRET_VARIABLE] != first
+
+
+async def test_a_mint_that_does_not_verify_is_never_written(
+    policy: rotate.Policy, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Apple has no endpoint to ask, so the check before the write is the whole safety net.
+
+    A mint that fails its own check must leave the document exactly as it was: the running provider
+    keeps the secret Apple would still accept, and the failure is reported rather than installed.
+    """
+    deployment = rotate.Deployment(store=store, policy=policy)
+    await rotate.apply(deployment, probe=DocumentProbe(store), now=NOW, timeout=1.0)
+    installed = store.read_config()[rotate.APPLE_SECRET_VARIABLE]
+    monkeypatch.setattr(apple, "verify", lambda *_, **__: ["refused by the checker"])
+    refused = await rotate.apply(
+        deployment, probe=DocumentProbe(store), now=NOW + 24 * DAY, timeout=1.0
+    )
+    assert not refused.ok
+    assert refused.failures == ["refused by the checker"]
+    assert [step.action for step in refused.steps] == []
+    assert store.read_config()[rotate.APPLE_SECRET_VARIABLE] == installed
 
 
 # ---------------------------------------------------------------------------------------- status

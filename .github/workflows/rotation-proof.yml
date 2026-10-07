@@ -1,0 +1,65 @@
+# The rotation proof: a real GoTrue, a real watch directory, a rotation applied while traffic runs.
+#
+# It exists only on the `eval/identity-bakeoff` branch and is triggered by its own directory, so
+# editing the rotation does not re-run the three-candidate bake-off. It is not part of the merge gate.
+#
+# The job starts Postgres, GoTrue (with `--config-dir`) and the provider mock itself, so it needs a
+# Docker daemon and nothing else. `tools/identity_rotation/__init__.py` says what is being rotated and
+# `tools/identity_rotation/proof.py` says what each assertion is for.
+
+name: Rotation proof
+
+on:
+  push:
+    branches: [eval/identity-bakeoff]
+    paths:
+      - tools/identity_rotation/**
+      - .github/workflows/rotation-proof.yml
+  workflow_dispatch:
+
+concurrency:
+  group: rotation-proof
+  cancel-in-progress: false
+
+env:
+  UV_VERSION: "0.11.21"
+
+jobs:
+  proof:
+    name: Rotation
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Runner facts
+        run: |
+          nproc
+          free -m
+          id
+          docker version --format '{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}'
+
+      - name: Prove
+        run: |
+          uv run --no-project --python 3.13 --with "httpx2>=2.12" --with "pyjwt[crypto]>=2.10" \
+            python -m tools.identity_rotation.proof --out out
+
+      - name: Report
+        if: always()
+        run: |
+          test -f out/proof.md && cat out/proof.md >> "$GITHUB_STEP_SUMMARY" || echo "no report" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: rotation-proof
+          path: |
+            out/proof.json
+            out/proof.md
+          if-no-files-found: warn
+          retention-days: 30

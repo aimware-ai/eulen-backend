@@ -310,14 +310,26 @@ async def apply(
     planned, steps = plan_keys(current, now=moment, policy=deployment.policy)
     steps = [*bootstrap, *steps]
     if plan_apple(secret, now=moment, policy=deployment.policy):
+        team_key = _read_apple_team_key(deployment.policy)
         secret = apple.mint(
-            _read_apple_team_key(deployment.policy),
+            team_key,
             team_id=deployment.policy.apple_team_id,
             key_id=deployment.policy.apple_key_id,
             client_id=deployment.policy.apple_client_id,
             lifetime_seconds=deployment.policy.apple_lifetime_seconds,
             issued_at=moment,
         )
+        # Checked before it is written, because Apple cannot be asked and a bad secret would stop
+        # sign-ins the moment the provider reloaded it. A refusal here writes nothing at all.
+        problems = apple.verify(
+            secret,
+            team_key,
+            team_id=deployment.policy.apple_team_id,
+            client_id=deployment.policy.apple_client_id,
+            now=moment,
+        )
+        if problems:
+            return Outcome(steps=steps, failures=problems, dry_run=dry_run)
         steps.append(
             Step(
                 "apple-renewed",

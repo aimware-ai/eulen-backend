@@ -103,6 +103,57 @@ def renew_due(secret: ClientSecret, *, now: int, renew_before_seconds: int) -> b
     return secret.expires_at - now <= renew_before_seconds
 
 
+def verify(
+    secret: ClientSecret,
+    private_key_pem: bytes,
+    *,
+    team_id: str,
+    client_id: str,
+    now: int,
+) -> list[str]:
+    """Check a minted secret the way Apple will, returning why it would be refused.
+
+    A JWT signing key can be checked against the running provider, because the provider publishes
+    its key set; Apple has no such endpoint, and the only way to ask Apple whether it accepts a
+    client secret is to attempt a sign-in with a real authorization code. So the gap is closed as
+    far as it can be closed: signature, algorithm and every claim Apple requires are checked here,
+    before the secret is written anywhere. A mint that fails is never installed, which leaves the
+    provider on the previous secret — and a rollback is something Apple accepts, because that
+    secret is still unexpired.
+    """
+    problems: list[str] = []
+    try:
+        public = (
+            serialization.load_pem_private_key(private_key_pem, password=None)
+            .public_key()
+            .public_bytes(
+                serialization.Encoding.PEM,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+        )
+        claims = jwt.decode(
+            secret.token,
+            public,
+            algorithms=["ES256"],
+            audience=AUDIENCE,
+            options={
+                "require": ["iss", "sub", "aud", "exp", "iat"],
+                "verify_iat": False,  # `iat` is this tool's own clock, not something to police
+            },
+        )
+    except Exception as error:  # pyjwt raises a family of errors; any means "not usable"
+        return [f"the minted client secret does not verify: {type(error).__name__}: {error}"]
+    if claims.get("iss") != team_id:
+        problems.append(f"iss is {claims.get('iss')!r}, not the team id {team_id!r}")
+    if claims.get("sub") != client_id:
+        problems.append(f"sub is {claims.get('sub')!r}, not the client id {client_id!r}")
+    if int(claims.get("exp", 0)) <= now:
+        problems.append("the minted client secret is already expired")
+    if int(claims.get("exp", 0)) - int(claims.get("iat", 0)) > MAX_LIFETIME_SECONDS:
+        problems.append("the minted client secret lives longer than Apple permits")
+    return problems
+
+
 def alarm(secret: ClientSecret, *, now: int, alarm_before_seconds: int) -> bool:
     """Whether a rotation that was due never happened, which is a failure rather than a schedule.
 

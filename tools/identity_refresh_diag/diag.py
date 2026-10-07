@@ -166,6 +166,11 @@ class Phase:
     identity provider involved, which is what separates "GoTrue asks for too little" from "every
     statement here is expensive"."""
 
+    postgres_cpus: float | None = None
+    """The CPU share to set on the Postgres container for this phase, when that is the variable
+    under test: throughput that tracks this number is a saturated CPU, and one that ignores it
+    is something else."""
+
 
 PHASES: Final[tuple[Phase, ...]] = (
     # What does the server cost when nobody is asking? Anything a load phase costs above this is the
@@ -174,21 +179,16 @@ PHASES: Final[tuple[Phase, ...]] = (
     # What does this environment charge for one statement in its own transaction, and for a commit?
     Phase("probe_select_200", 200, 1, probe="select 1"),
     Phase("probe_insert_200", 200, 1, probe="insert into public.diag_probe (n) values (1)"),
-    # The sweep. A single connection already costs about 75 ms and the throughput does not move with
-    # concurrency, which is what a saturated single resource looks like.
+    # The floor: one connection, no queueing, and the whole cost of one refresh visible at once.
     Phase("sweep_c1", 40, 1),
-    Phase("sweep_c4", 80, 4),
-    Phase("sweep_c16", 320, 16),
-    Phase("sweep_c16_repeat", 320, 16),
-    # Attribute the cost, one variable at a time.
-    Phase("hook_off_c16", 320, 16, env={"GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED": "false"}),
-    Phase(
-        "commit_off_c16",
-        320,
-        16,
-        sql_before=("alter system set synchronous_commit = off", "select pg_reload_conf()"),
-        sql_after=("alter system set synchronous_commit = on", "select pg_reload_conf()"),
-    ),
+    # The causal test. If each refresh costs a fixed amount of Postgres CPU, throughput is that
+    # share divided by that amount, and halving or doubling the share must halve or double the
+    # throughput. A phase that ignores its own limit would knock the explanation down.
+    Phase("postgres_half_c16", 320, 16, postgres_cpus=0.5),
+    Phase("postgres_one_c16", 320, 16, postgres_cpus=1.0),
+    Phase("postgres_two_c16", 320, 16, postgres_cpus=2.0),
+    Phase("postgres_four_c16", 320, 16, postgres_cpus=4.0),
+    Phase("postgres_one_c16_repeat", 320, 16, postgres_cpus=1.0),
 )
 
 
@@ -547,6 +547,18 @@ async def run_phase(cand: DiagAuth, phase: Phase, index: int) -> dict[str, Any]:
     boot_seconds = await cand._run_identity()
     for statement in phase.sql_before:
         await query(cand, statement)
+    # Set the share before any of the phase's traffic, and read it back, so the phase records the
+    # limit it actually ran under rather than the one it asked for.
+    postgres_cpus = None
+    if phase.postgres_cpus is not None:
+        await adocker("update", "--cpus", str(phase.postgres_cpus), cand.database_container.name)
+        nano = await adocker(
+            "inspect",
+            "--format",
+            "{{.HostConfig.NanoCpus}}",
+            cand.database_container.name,
+        )
+        postgres_cpus = round(int(nano.strip()) / 1e9, 2)
     effective = await settings(cand)
 
     latencies: list[float] = []
@@ -657,6 +669,7 @@ async def run_phase(cand: DiagAuth, phase: Phase, index: int) -> dict[str, Any]:
         "boot_seconds": round(boot_seconds, 2),
         "env_overrides": dict(phase.env),
         "hook": phase.hook,
+        "postgres_cpus": postgres_cpus,
         "postgres_settings": effective,
         "wall_seconds": round(wall_seconds, 3),
         "per_second": round(requests / max(wall_seconds, 0.001), 2),
@@ -726,8 +739,8 @@ def render(phases: list[dict[str, Any]], postgres_settings: dict[str, str]) -> s
         "## Phases",
         "",
         "| Phase | C | Ops | Per s | Client p50 | Handler p50 | Gotrue CPU % | Postgres CPU % "
-        "| Postgres CPU ms/op | Commits/op | Active ms/op |",
-        "|" + "---|" * 11,
+        "| Postgres CPU ms/op | Commits/op | Active ms/op | Pg CPUs |",
+        "|" + "---|" * 12,
     ]
     for phase in phases:
         divisor = phase["requests"] or 1
@@ -737,8 +750,30 @@ def render(phases: list[dict[str, Any]], postgres_settings: dict[str, str]) -> s
             f"{phase['handler']['handler_ms'].get('p50')} | {phase['identity_cpu_percent']} | "
             f"{phase['database_cpu_percent']} | {phase['database_cpu_ms_per_op']} | "
             f"{phase['database'].get('xact_commit', 0) / divisor:.2f} | "
-            f"{phase['database'].get('active_time_ms', 0) / divisor:.2f} |"
+            f"{phase['database'].get('active_time_ms', 0) / divisor:.2f} | "
+            f"{phase['postgres_cpus'] if phase['postgres_cpus'] is not None else '-'} |"
         )
+    share = [phase for phase in phases if phase["postgres_cpus"]]
+    if share:
+        lines += [
+            "",
+            "## Throughput against the Postgres CPU share",
+            "",
+            "| Phase | Pg CPUs | Per s | Postgres CPU ms/op | Gotrue CPU % | Client p50 |",
+            "|---|---|---|---|---|---|",
+        ]
+        for phase in share:
+            lines.append(
+                f"| {phase['label']} | {phase['postgres_cpus']} | {phase['per_second']} | "
+                f"{phase['database_cpu_ms_per_op']} | {phase['identity_cpu_percent']} | "
+                f"{phase['client_ms'].get('p50')} |"
+            )
+        lines += [
+            "",
+            "A fixed cost per refresh means throughput is the share divided by that cost, so these",
+            "rows should be proportional to the share. A share the throughput ignores would",
+            "falsify the whole explanation.",
+        ]
     lines += ["", "## Postgres settings", ""]
     lines += [f"- `{key}` = `{value}`" for key, value in sorted(postgres_settings.items())]
     for phase in phases:
