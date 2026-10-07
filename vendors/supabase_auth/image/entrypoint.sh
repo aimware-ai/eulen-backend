@@ -43,9 +43,10 @@ AUTH_CONFIG_DIR="${AUTH_CONFIG_DIR:-${AUTH_BASE_DIR}/conf}"
 AUTH_ROTATION_TEMPLATE="${AUTH_ROTATION_TEMPLATE:-/etc/auth/rotation.json}"
 AUTH_SQL_DIR="${AUTH_SQL_DIR:-/etc/auth/sql}"
 AUTH_DATABASE_WAIT_SECONDS="${AUTH_DATABASE_WAIT_SECONDS:-120}"
+AUTH_HEALTH_WAIT_SECONDS="${AUTH_HEALTH_WAIT_SECONDS:-120}"
 AUTH_ROTATION_POLL_SECONDS="${AUTH_ROTATION_POLL_SECONDS:-3600}"
 PORT="${PORT:-9999}"
-SWEEP="${AUTH_ROTATION_TIMEOUT_SECONDS:-120}"
+ROTATION_TIMEOUT="${AUTH_ROTATION_TIMEOUT_SECONDS:-120}"
 
 fatal() {
     printf 'auth-entrypoint: %s\n' "$1" >&2
@@ -206,8 +207,10 @@ for _file in "${AUTH_SQL_DIR}"/*.sql; do
 done
 
 # The first rotation is part of becoming ready: it creates the signing key if there is none, and a
-# service with no key can answer /health while refusing every token.
-run_rotation apply --applied-by bootstrap --timeout "$SWEEP" >&2 ||
+# service with no key can answer /health while refusing every token. It is the one offline pass —
+# nothing is listening yet, so there is no served document to adopt from or verify against — and the
+# live pass below is what confirms the document it wrote.
+run_rotation apply --applied-by bootstrap --offline --timeout "$ROTATION_TIMEOUT" >&2 ||
     fatal "the bootstrap rotation failed: there is no signing key to serve with"
 
 # ─────────────────────────────────────────────────────────────────── 4. supervision ─────
@@ -235,6 +238,26 @@ trap stop TERM INT
 printf 'auth-entrypoint: serving on port %s, rotating every %ss\n' "$PORT" \
     "$AUTH_ROTATION_POLL_SECONDS" >&2
 
+# The first live pass. The document was written before the server that reads it existed, so this is
+# what turns "we wrote a key set" into "the service is serving this key set". A failure here alarms
+# rather than exits: the service is up and answering, and taking it down would turn a rotation
+# problem into an outage.
+_ready=0
+while [ "$_ready" -lt "$AUTH_HEALTH_WAIT_SECONDS" ]; do
+    if wget -q -O /dev/null "http://127.0.0.1:${PORT}/health" 2>/dev/null; then
+        _ready=1
+    else
+        sleep 2
+        _ready=$((_ready + 2))
+    fi
+done
+if [ "$_ready" -eq 0 ]; then
+    alarm "the service did not answer /health within ${AUTH_HEALTH_WAIT_SECONDS}s"
+else
+    run_rotation apply --applied-by first-live-pass --timeout "$ROTATION_TIMEOUT" >&2 ||
+        alarm "the first live pass could not confirm what the service is serving"
+fi
+
 while kill -0 "$AUTH_PID" 2>/dev/null; do
     # A sleep that a signal can interrupt: shutdown must not wait out the interval. Started in the
     # background and waited on so the trap fires immediately.
@@ -244,7 +267,7 @@ while kill -0 "$AUTH_PID" 2>/dev/null; do
 
     kill -0 "$AUTH_PID" 2>/dev/null || break
 
-    run_rotation apply --applied-by daily-loop --timeout "$SWEEP" >&2 ||
+    run_rotation apply --applied-by daily-loop --timeout "$ROTATION_TIMEOUT" >&2 ||
         alarm "a rotation was due and did not complete; see the report above"
     run_rotation status >&2 ||
         alarm "the rotation reports an alarm: a credential is inside its margin"

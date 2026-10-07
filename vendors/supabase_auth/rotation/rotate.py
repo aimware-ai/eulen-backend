@@ -331,6 +331,7 @@ async def apply(
     timeout: float = PROBE_TIMEOUT,
     force: bool = False,
     retire: Sequence[str] = (),
+    offline: bool = False,
 ) -> Outcome:
     """Rotate what is due, verify it against the running provider, and roll back if it is not.
 
@@ -338,6 +339,11 @@ async def apply(
     needs: make a rotation due now, and stop trusting one specific key without waiting out its
     overlap. Both are recorded in the audit trail like any other run, because a rotation a person
     asked for is exactly the one whose reason somebody will want later.
+
+    `offline` is for the pass that runs before the service exists: a container's first rotation
+    hands GoTrue the key set it will read at startup, so at that moment there is no JWKS to adopt
+    from, no served document to compare against, and nothing to roll back to. Every later pass is a
+    live one, and this one says so in its outcome rather than reporting an empty verification.
     """
     moment = int(time.time()) if now is None else now
     state = deployment.store.load_state()
@@ -346,7 +352,7 @@ async def apply(
     # if this tool never minted it. Otherwise the first write would revoke live tokens.
     current, adopted = keys.adopt(
         current,
-        await probe.jwks(),
+        [] if offline else await probe.jwks(),
         now=moment,
         overlap_seconds=deployment.policy.overlap_seconds,
     )
@@ -412,7 +418,15 @@ async def apply(
     before = deployment.store.read_config()
     deployment.store.write_config(document)
     deployment.store.save_state(_state(planned, secret, moment))
-    verified, failures = await verify(probe=probe, planned=planned, timeout=timeout)
+    verified: list[str]
+    failures: list[str]
+    if offline:
+        # Nothing is running to ask yet. The first live pass is what confirms this document, and the
+        # audit trail records which of the two this was.
+        verified = ["not checked: this pass ran before the service was up"]
+        failures = []
+    else:
+        verified, failures = await verify(probe=probe, planned=planned, timeout=timeout)
     outcome.verified = verified
     outcome.failures = failures
     if failures:
@@ -716,6 +730,11 @@ def main() -> None:
         metavar="KID",
         help="stop publishing this key on this run, without waiting out its overlap (repeatable)",
     )
+    apply_parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="the service is not up yet: write the document, and let the next pass confirm it",
+    )
     policy_parser = sub.add_parser("policy", help="compose the effective policy from a template")
     policy_parser.add_argument("--template", type=Path, required=True)
     policy_parser.add_argument("--out", type=Path, required=True)
@@ -768,6 +787,7 @@ def main() -> None:
             timeout=args.timeout,
             force=args.force,
             retire=args.retire,
+            offline=args.offline,
         )
     )
     sys.stdout.write(_render(asyncio.run(_status_with_live_keys(deployment)), outcome))

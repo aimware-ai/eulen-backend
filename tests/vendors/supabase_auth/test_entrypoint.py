@@ -35,9 +35,10 @@ SERVICE_PASSWORD: Final = "servicepassword1234"
 
 PROVIDERS: Final = ("GOOGLE", "FACEBOOK", "APPLE", "AZURE", "X")
 
-# Each shim records what it was asked to do, and the two that would otherwise need a real program —
-# `su-exec` and `chown` — only pretend. `auth` stays alive for two seconds so the supervisor's loop
-# runs, then exits non-zero, which is the status the script has to propagate.
+# Each shim records what it was asked to do, and the two that would otherwise need a real
+# program — `su-exec` and `chown` — only pretend. `wget` stands in for the readiness probe
+# against the service, which has nothing to answer it here. `auth` stays alive for two seconds so
+# the supervisor's loop runs, then exits non-zero, which is the status the script has to propagate.
 SHIMS: Final = {
     "su-exec": 'shift\nprintf "su-exec %s\\n" "$*" >> "$AUTH_TEST_LOG"\n'
     'if [ "$1" = "auth" ]; then\n'
@@ -47,6 +48,7 @@ SHIMS: Final = {
     "python3": 'printf "python3 %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
     "auth": 'printf "auth %s\\n" "$*" >> "$AUTH_TEST_LOG"\nsleep 2\nexit 7\n',
     "chown": 'printf "chown %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
+    "wget": 'printf "wget %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
 }
 
 
@@ -178,6 +180,18 @@ def test_it_becomes_ready_in_order_and_then_supervises(tmp_path: Path) -> None:
     serving = next(index for index, call in enumerate(calls) if "auth --config-dir" in call)
 
     assert policy < probe < roles < hook < bootstrap < serving
+
+    # The bootstrap is the offline pass: nothing is listening when it writes the key set, and the
+    # pass after the server answers is what confirms the document it wrote.
+    assert "--offline" in calls[bootstrap]
+    live = next(
+        index
+        for index, call in enumerate(calls)
+        if " apply " in call and "--applied-by first-live-pass" in call
+    )
+    health = next(index for index, call in enumerate(calls) if "wget" in call)
+    assert serving < health < live
+    assert "--offline" not in calls[live]
 
     # The server is handed the directory GoTrue watches, not a mode where it cannot be rotated.
     assert f"--config-dir {tmp_path / 'auth' / 'conf'}" in calls[serving]

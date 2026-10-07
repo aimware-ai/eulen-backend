@@ -806,3 +806,30 @@ async def test_a_forced_rotation_and_an_immediate_retirement_can_both_be_asked_f
     assert "dropped" in keys_only(retired)
     assert "foreign" not in published_kids(store), "a retired kid leaves the document"
     assert any("foreign" in step.detail for step in retired.steps)
+
+
+async def test_an_offline_pass_writes_without_asking_the_service(
+    policy: rotate.Policy, store: Store
+) -> None:
+    """The bootstrap: the server does not exist yet, so there is nothing to adopt from or verify.
+
+    This is the pass a container runs before it starts GoTrue, and the reason it exists is that a
+    key set has to be in the watched directory before the server reads one.
+    """
+
+    class Unreachable:
+        async def jwks(self) -> list[dict[str, Any]]:
+            raise AssertionError("an offline pass must not ask the service for anything")
+
+    deployment = rotate.Deployment(store=store, policy=policy)
+
+    outcome = await rotate.apply(
+        deployment, probe=Unreachable(), now=NOW, timeout=0.01, offline=True
+    )
+
+    assert outcome.ok
+    assert [step.action for step in outcome.steps] == ["bootstrapped", "apple-renewed"]
+    assert outcome.verified, "an offline pass says so rather than reporting nothing"
+    assert "not checked" in outcome.verified[0]
+    assert rotate.JWT_KEYS_VARIABLE in store.read_config()
+    assert store.audit.read_text(encoding="utf-8"), "an offline pass is still an audited pass"

@@ -128,9 +128,11 @@ class SupabaseAuthDeployed(SupabaseAuth):
             "AUTH_APPLE_TEAM_KEY": (self.env.certs / pki.APPLE_PRIVATE_KEY_FILE).read_text(
                 encoding="utf-8"
             ),
-            # Mailpit asks for no password and the mock Turnstile asks for no secret, so the harness
-            # sets neither; the deployment requires both, and supplying them here is what makes the
-            # entrypoint's requirements part of what is being tested rather than skipped.
+            # Mailpit asks for no user, no password, and the mock Turnstile asks for no secret, so
+            # the harness sets none of the three; the deployment insists on all of them, and
+            # supplying them here is what makes the entrypoint's requirements part of what is being
+            # tested rather than skipped.
+            "GOTRUE_SMTP_USER": "mailpit",
             "GOTRUE_SMTP_PASS": "mailpit-needs-no-password",
             "GOTRUE_SECURITY_CAPTCHA_SECRET": "mock-secret-turnstile",
         }

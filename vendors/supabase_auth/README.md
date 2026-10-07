@@ -101,12 +101,18 @@ expires is nobody's calendar item.
 3. **Composes the policy** from `config/rotation.json.example`'s intervals and this deployment's
    identifiers, into `/var/lib/auth/rotation.json`.
 4. **Waits for the database**, applies `sql/0001_auth_roles.sql` and `sql/0002_email_verified_hook.sql`
-   (idempotent, every boot), and applies the first rotation. **This step is fatal if it fails:**
-   with no signing key there is nothing to serve with, so a container that started anyway would be
-   healthy and useless.
-5. **Starts GoTrue** as the unprivileged user with `auth --config-dir /var/lib/auth/conf`, and
-   supervises it: GoTrue's exit is the container's exit, and an hourly loop applies whatever
-   rotation is due.
+   (idempotent, every boot), and applies the first rotation — *offline*, because nothing is listening
+   yet: there is no served JWKS to adopt from and none of it can be verified against anything. **This
+   step is fatal if it fails:** with no signing key there is nothing to serve with, so a container
+   that started anyway would be healthy and useless.
+5. **Starts GoTrue** as the unprivileged user with `auth --config-dir /var/lib/auth/conf`, waits for
+   `/health`, and then takes the **first live pass**: the same rotation, this time checking the
+   document against what the running service actually publishes. It is the pass that turns "we wrote
+   a key set" into "the service is serving this key set", and it alarms rather than exits — the
+   service is answering, and taking it down would turn a rotation problem into an outage.
+6. **Supervises.** GoTrue's exit is the container's exit, and an hourly loop applies whatever rotation
+   is due and reports any alarm. The loop asks hourly rather than on a schedule of its own, because
+   what is due is decided by the material's own deadlines rather than by the clock on the wall.
 
 `/health` is GoTrue's own. A deployment whose rotation is failing is still *healthy* — by design.
 A rotation that cannot complete leaves GoTrue signing with keys that still work, and taking sign-in

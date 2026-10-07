@@ -84,6 +84,10 @@ SUPPLIED_BY_THE_ENTRYPOINT: Final = {
         "exported from AUTH_DATABASE_SERVICE_URL so the service never holds the database owner's "
         "credentials"
     ),
+    "GOTRUE_DB_DATABASE_URL": (
+        "the same value again: GoTrue prefers this over DATABASE_URL, and the entrypoint sets both "
+        "so neither can be the one somebody forgot"
+    ),
     "GOTRUE_API_PORT": "exported from the platform's PORT, which is the port the proxy routes to",
 }
 
@@ -174,15 +178,36 @@ def test_the_template_covers_every_provider_the_product_advertises() -> None:
             assert f"GOTRUE_EXTERNAL_{provider}_REDIRECT_URI" in documented
 
 
+def _required_by_the_entrypoint() -> set[str]:
+    """Every variable the entrypoint insists on, including the ones it names inside a loop.
+
+    Reading the script rather than listing the names here is the point. `for _name in
+    GOTRUE_SMTP_USER … ; do require "$_name"` is where a variable goes missing without anyone
+    noticing: it has no line of its own to review, and an extraction that only recognises
+    `require GOTRUE_…` cannot see it. The first `Identity deployed` run stopped on exactly that.
+    """
+    literal = {
+        match.group(1)
+        for match in re.finditer(
+            r"\brequire(?:_secret|_unquoted)?\s+\"?([A-Z][A-Z0-9_]*)\"?", SCRIPT
+        )
+        # The provider loops require `"GOTRUE_EXTERNAL_${_provider}_${_suffix}"`, whose static part
+        # is a prefix rather than a name; the provider test above covers the expansions.
+        if not match.group(1).endswith("_")
+    }
+    looped = {
+        name
+        for block in re.findall(r"for _name in \\\n(.*?); do", SCRIPT, re.S)
+        for name in re.findall(r"[A-Z][A-Z0-9_]{2,}", block)
+    }
+    asserted = set(re.findall(r"\bvalue_of ([A-Z][A-Z0-9_]*)", SCRIPT))
+    return literal | looped | asserted
+
+
 def test_the_template_covers_every_variable_the_entrypoint_requires() -> None:
     """The runbook and the code cannot disagree about what a deployment must set."""
     documented = template()
-    required = {
-        match.group(2)
-        for match in re.finditer(
-            r"^\s*(require|require_secret|require_unquoted)\s+([A-Z][A-Z0-9_]*)", SCRIPT, re.M
-        )
-    }
+    required = _required_by_the_entrypoint()
 
     assert required, "the entrypoint's required-variable checks must be findable here"
     assert required <= set(documented), (
