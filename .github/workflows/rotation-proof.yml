@@ -50,7 +50,8 @@ jobs:
 
       - name: Prove
         run: |
-          uv run --no-project --python 3.13 --with "httpx2>=2.12" --with "pyjwt[crypto]>=2.10" \
+          uv run --no-project --python 3.13 \
+            --with "httpx2>=2.12" --with "pyjwt[crypto]>=2.10" --with "sentry-sdk>=2.19" \
             python -m vendors.supabase_auth.rotation.proof --out out
 
       - name: Report

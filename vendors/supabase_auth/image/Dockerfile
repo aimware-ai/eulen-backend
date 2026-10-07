@@ -12,15 +12,14 @@
 # **Why a derived image rather than a stock one.** A rotation writes a file into a directory GoTrue
 # watches, and Railway attaches a volume to exactly one service, so the rotation has to run in the
 # same container as the server. A stock `supabase/gotrue` cannot do that — it has no Python and no
-# entrypoint — so the alternative would be restarting GoTrue to pick up a new key, which was
-# measured at 0.5-1.7 seconds of refusal per restart (rotation/proof.py) and is the outage this
-# whole mechanism exists to avoid.
+# entrypoint — so the alternative would be restarting GoTrue to pick up a new key, which the gate
+# battery measured at 0.5-1.7 seconds of refusal per rotation (`eval/identity_bakeoff/`, the
+# `keys.rotation` check's `downtime_seconds`) and is the outage this mechanism exists to avoid.
 #
 # **Upgrading upstream is one reviewed change**: the tag and digest here, `pins.py`, and a re-run of
-# the bake-off's gate battery against the rebuilt image (`identity-bakeoff.yml`'s
-# `supabase_deployed` job). `tests/vendors/supabase_auth/test_image_pins.py` fails the build the
-# moment the three disagree, and `test_rotation_runtime.py` fails it if a module the rotation
-# imports is neither in the COPY list below nor installed by pip.
+# the bake-off's gate battery against the rebuilt image (`identity-deployed.yml`). The tests beside
+# the package fail the change the moment the three disagree, and if a module the rotation imports is
+# neither in the COPY list below nor installed by pip.
 FROM supabase/gotrue:v2.197.0@sha256:1736a63078f5922b198c4cbe50f80ab9a2d3b54fe8b7b6cfb2e9dc5dbbc12c6b
 
 # The upstream image drops to its own unprivileged user; this one has to prepare the volume before
@@ -33,13 +32,14 @@ ARG POSTGRES_CLIENT_PACKAGE=postgresql17-client
 # `su-exec` lets the entrypoint start GoTrue as the user above rather than as root; `tini` is PID 1
 # so a redeploy's SIGTERM reaches the supervisor and orphaned children are reaped.
 #
-# Alpine renames the PostgreSQL client package with each major release, and the base image's Alpine
-# series is not part of this pin (the pin is the upstream image, not its base), so the name is
-# resolved rather than assumed. `POSTGRES_CLIENT_PACKAGE` is the first candidate.
+# Alpine names the PostgreSQL client package after its major version, and the base image's Alpine
+# series is not part of this pin — the pin is the upstream image, not its base. `postgresql17-client`
+# is the name the base this pin resolves to carries (Alpine 3.24, verified by the build that
+# published the deployment's own image), and it is an ARG because an upstream bump that moves the
+# base series is the one change that can rename it.
 RUN set -eux; \
     apk add --no-cache python3 py3-pip su-exec tini; \
-    apk add --no-cache "${POSTGRES_CLIENT_PACKAGE}" \
-    || apk add --no-cache postgresql16-client
+    apk add --no-cache "${POSTGRES_CLIENT_PACKAGE}"
 
 # The rotation engine's runtime. These are separate processes from the application and cannot share
 # its virtualenv, so the only thing keeping the two in step is pinning the same numbers:

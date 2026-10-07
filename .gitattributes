@@ -26,3 +26,10 @@ eval/launch/free-stack-v2/*.json text eol=lf
 # (`free_stack_decide.py`), read from the working tree. Pinned LF so a Windows checkout hashes the
 # committed file rather than a CRLF rewrite of it.
 eval/papers/FREE_STACK_LANGUAGE_AGNOSTIC_PREREGISTRATION.md text eol=lf
+
+# The identity service's entrypoint is executed by a Linux container, where `#!/bin/sh\r` is not a
+# path the kernel can resolve, and the Dockerfile's `RUN` continuations are read the same way.
+# CI checks out on Linux and never saw the problem; a build from a Windows checkout would, and the
+# error says nothing about line endings.
+vendors/supabase_auth/image/entrypoint.sh text eol=lf
+vendors/supabase_auth/image/Dockerfile text eol=lf

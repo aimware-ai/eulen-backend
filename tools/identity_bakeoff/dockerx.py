@@ -211,10 +211,25 @@ async def remove_network(name: str) -> None:
     await adocker("network", "rm", name, check=False)
 
 
+async def _image_present(image: str) -> bool:
+    """Whether the daemon already has this tag, asked in a way that cannot raise."""
+    return bool(await adocker("image", "inspect", "--format", "{{.Id}}", image, check=False))
+
+
 async def pull(image: str) -> float:
-    """Pull an image and return how long it took."""
+    """Make an image available locally and return how long that took.
+
+    A tag this repository built itself has no registry to come from, so a failed pull is only an
+    error when the daemon does not already have the image: that is the deployment's own image, and
+    it is why this falls back rather than passing `check=False` and pretending it worked.
+    """
     started = time.monotonic()
-    await adocker("pull", "-q", image, timeout=1200.0)
+    try:
+        await adocker("pull", "-q", image, timeout=1200.0)
+    except DockerError:
+        if not await _image_present(image):
+            raise
+        logger.info("%s is not in a registry; using the copy this machine built", image)
     return time.monotonic() - started
 
 
