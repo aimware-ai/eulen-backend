@@ -1,0 +1,475 @@
+"""What the rotation must be true of, proved on the pure logic rather than argued in a comment.
+
+Each test here names the property it holds: the claims Apple requires, the overlap that keeps tokens
+already issued verifiable, the private material that must not outlive a key's signing life, the
+audit trail that must not carry material, the rollback that must leave a deployment as it was, and
+the alarms that make a missed rotation a failing check rather than a discovery at sign-in time.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import platform
+from pathlib import Path
+from typing import Any
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from tools.identity_rotation import apple, keys, rotate
+from tools.identity_rotation.store import Store
+
+NOW = 1_800_000_000
+DAY = 86_400
+
+
+def generate_team_key() -> bytes:
+    return ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+
+
+@pytest.fixture
+def team_key(tmp_path: Path) -> Path:
+    path = tmp_path / "apple_team_key.p8"
+    path.write_bytes(generate_team_key())
+    return path
+
+
+@pytest.fixture
+def policy(team_key: Path) -> rotate.Policy:
+    return rotate.Policy(
+        jwks_url="http://identity.test/.well-known/jwks.json",
+        apple_team_id="TEAM123456",
+        apple_key_id="KEY1234567",
+        apple_client_id="eulen.web",
+        apple_team_key_file=str(team_key),
+        key_lifetime_seconds=90 * DAY,
+        propagation_seconds=600,
+        overlap_seconds=keys.overlap_seconds(
+            access_token_lifetime=3600, jwks_cache_ttl=600, clock_skew=60
+        ),
+        apple_lifetime_seconds=30 * DAY,
+        apple_renew_before_seconds=7 * DAY,
+        apple_alarm_before_seconds=2 * DAY,
+    )
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Store:
+    return Store(base=tmp_path / "identity")
+
+
+class DocumentProbe:
+    """Answers as GoTrue would after a reload: the JWKS is the document the tool wrote."""
+
+    def __init__(self, store: Store) -> None:
+        self._store = store
+
+    async def jwks_kids(self) -> set[str]:
+        raw = self._store.read_config().get(rotate.JWT_KEYS_VARIABLE)
+        if raw is None:
+            return set()
+        return {str(entry["kid"]) for entry in json.loads(raw)}
+
+
+class BlindProbe:
+    """Never sees the new key, which is what a deployment that did not reload looks like."""
+
+    async def jwks_kids(self) -> set[str]:
+        return set()
+
+
+def state_keys(store: Store) -> list[keys.SigningKey]:
+    return [keys.from_state(entry) for entry in store.load_state()["keys"]]
+
+
+def keys_only(outcome: rotate.Outcome) -> list[str]:
+    """The steps that concern the signing keys, since an expired Apple secret renews on any run."""
+    return [step.action for step in outcome.steps if step.action != "apple-renewed"]
+
+
+# ------------------------------------------------------------------------------------ Apple secret
+
+
+def test_the_client_secret_carries_exactly_what_apple_documents(team_key: Path) -> None:
+    secret = apple.mint(
+        team_key.read_bytes(),
+        team_id="TEAM123456",
+        key_id="KEY1234567",
+        client_id="eulen.web",
+        lifetime_seconds=30 * DAY,
+        issued_at=NOW,
+    )
+    header = jwt.get_unverified_header(secret.token)
+    claims = jwt.decode(secret.token, options={"verify_signature": False})
+    assert header["alg"] == "ES256"
+    assert header["kid"] == "KEY1234567"
+    assert claims["iss"] == "TEAM123456"
+    assert claims["sub"] == "eulen.web"
+    assert claims["aud"] == apple.AUDIENCE
+    assert claims["iat"] == NOW
+    assert claims["exp"] - claims["iat"] == 30 * DAY
+    assert secret.expires_at == NOW + 30 * DAY
+    # The same check Apple makes: the team key's public half must verify the signature.
+    public = (
+        serialization.load_pem_private_key(team_key.read_bytes(), password=None)
+        .public_key()
+        .public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    )
+    assert (
+        jwt.decode(
+            secret.token,
+            public,
+            algorithms=["ES256"],
+            audience=apple.AUDIENCE,
+            options={"verify_iat": False},  # the mint is pinned to a fixed future moment
+        )["sub"]
+        == "eulen.web"
+    )
+
+
+def test_a_lifetime_past_six_months_is_refused_rather_than_minted(team_key: Path) -> None:
+    """Apple refuses such a secret at token exchange; failing here fails at deploy time instead."""
+    with pytest.raises(ValueError, match="six months"):
+        apple.mint(
+            team_key.read_bytes(),
+            team_id="T",
+            key_id="K",
+            client_id="c",
+            lifetime_seconds=apple.MAX_LIFETIME_SECONDS + 1,
+        )
+    with pytest.raises(ValueError, match="positive"):
+        apple.mint(
+            team_key.read_bytes(), team_id="T", key_id="K", client_id="c", lifetime_seconds=0
+        )
+
+
+def test_the_renewal_margin_and_the_alarm_are_different_moments(team_key: Path) -> None:
+    secret = apple.mint(
+        team_key.read_bytes(),
+        team_id="T",
+        key_id="K",
+        client_id="c",
+        lifetime_seconds=30 * DAY,
+        issued_at=NOW,
+    )
+    assert not apple.renew_due(secret, now=NOW + 1 * DAY, renew_before_seconds=7 * DAY)
+    assert apple.renew_due(secret, now=NOW + 24 * DAY, renew_before_seconds=7 * DAY)
+    assert not apple.alarm(secret, now=NOW + 24 * DAY, alarm_before_seconds=2 * DAY)
+    assert apple.alarm(secret, now=NOW + 29 * DAY, alarm_before_seconds=2 * DAY)
+
+
+def test_the_fingerprint_identifies_the_key_without_being_the_key(team_key: Path) -> None:
+    material = team_key.read_bytes()
+    first = apple.fingerprint(material)
+    assert first == apple.fingerprint(material)
+    assert first != apple.fingerprint(generate_team_key())
+    assert material.decode().strip() not in first
+
+
+# ----------------------------------------------------------------------------------------- keys
+
+
+def test_a_generated_key_is_es256_with_a_signing_private_half() -> None:
+    key = keys.generate("k1", created_at=NOW)
+    assert key.emitted()["alg"] == "ES256"
+    assert key.emitted()["key_ops"] == ["sign", "verify"]
+    assert "d" in key.emitted()
+    assert key.public_jwk["key_ops"] == ["verify"]
+    assert "d" not in key.public_jwk
+
+
+def test_the_document_holds_exactly_one_signing_key() -> None:
+    first = keys.generate("k1", created_at=NOW)
+    published = keys.publish([first], now=NOW, promote_at=NOW + 600)
+    document = json.loads(keys.keyset_json(published))
+    signing = [entry for entry in document if "sign" in entry["key_ops"]]
+    assert len(signing) == 1
+    assert signing[0]["kid"] == "k1"
+    # The pending key is in the document so a client can fetch it, but it has no private half.
+    pending = next(entry for entry in document if entry["kid"] != "k1")
+    assert "d" not in pending
+    assert pending["key_ops"] == ["verify"]
+
+
+def test_a_key_that_has_stopped_signing_keeps_no_private_material() -> None:
+    """A private half nothing signs with is material the identity provider has no reason to hold."""
+    first = keys.generate("k1", created_at=NOW)
+    published = keys.publish([first], now=NOW, promote_at=NOW + 600)
+    promoted = keys.promote(published, now=NOW + 600, overlap_seconds=4260)
+    active = keys.active(promoted)
+    retiring = next(key for key in promoted if key.state == keys.RETIRING)
+    assert active.kid != retiring.kid
+    assert retiring.private_jwk is None
+    assert "d" not in retiring.emitted()
+    assert "d" in active.emitted()
+    assert keys.keyset_json(promoted).count('"sign"') == 1
+
+
+def test_a_key_set_with_two_signers_is_refused() -> None:
+    with pytest.raises(ValueError, match="exactly one signing key"):
+        keys.assert_single_signing_key(
+            [keys.generate("k1", created_at=NOW), keys.generate("k2", created_at=NOW)]
+        )
+
+
+def test_promotion_waits_for_the_previous_key_to_be_dropped() -> None:
+    first = keys.generate("k1", created_at=NOW)
+    published = keys.publish([first], now=NOW, promote_at=NOW + 600)
+    promoted = keys.promote(published, now=NOW + 600, overlap_seconds=4260)
+    with pytest.raises(ValueError, match="not been dropped"):
+        keys.promote(promoted, now=NOW + 1200, overlap_seconds=4260)
+
+
+def test_the_overlap_covers_every_window_a_live_token_has() -> None:
+    overlap = keys.overlap_seconds(access_token_lifetime=3600, jwks_cache_ttl=600, clock_skew=60)
+    assert overlap == 4260
+    assert overlap > 3600 + 600
+
+
+def test_a_full_cycle_over_simulated_time(policy: rotate.Policy) -> None:
+    live = [keys.generate("k1", created_at=NOW)]
+    _, steps = rotate.plan_keys(live, now=NOW, policy=policy)
+    assert steps == []
+
+    # Old enough to replace: the next key goes into the document but does not sign yet.
+    live, steps = rotate.plan_keys(live, now=NOW + policy.key_lifetime_seconds, policy=policy)
+    assert [step.action for step in steps] == ["published"]
+    pending = next(key for key in live if key.state == keys.PENDING)
+    assert pending.promote_at == NOW + policy.key_lifetime_seconds + policy.propagation_seconds
+
+    # The propagation delay has passed: the pending key signs and the old one starts its overlap.
+    live, steps = rotate.plan_keys(
+        live, now=NOW + policy.key_lifetime_seconds + policy.propagation_seconds, policy=policy
+    )
+    assert [step.action for step in steps] == ["promoted"]
+    assert keys.active(live).kid == pending.kid
+    retiring = next(key for key in live if key.state == keys.RETIRING)
+    assert retiring.retire_after == (
+        NOW + policy.key_lifetime_seconds + policy.propagation_seconds + policy.overlap_seconds
+    )
+
+    # Nothing happens before the overlap elapses, and the key is dropped once it has.
+    live, steps = rotate.plan_keys(live, now=NOW + policy.key_lifetime_seconds + 100, policy=policy)
+    assert steps == []
+    live, steps = rotate.plan_keys(live, now=retiring.retire_after or 0, policy=policy)
+    assert [step.action for step in steps] == ["dropped"]
+    assert [key.kid for key in live] == [pending.kid]
+
+
+def test_a_key_round_trips_through_the_state_file() -> None:
+    key = keys.generate("k1", created_at=NOW)
+    assert keys.from_state(keys.as_state(key)) == key
+    with pytest.raises(ValueError, match="is not one of"):
+        keys.from_state({**keys.as_state(key), "state": "invented"})
+
+
+# ---------------------------------------------------------------------------------------- store
+
+
+def test_a_write_keeps_the_previous_document_and_no_partial_one(store: Store) -> None:
+    store.write_config({"GOTRUE_A": "1"})
+    store.write_config({"GOTRUE_A": "2"})
+    assert store.read_config() == {"GOTRUE_A": "2"}
+    # The watch directory holds GoTrue configuration and nothing else: a partial write would be a
+    # document the reloader might read, and a second `.json` would be configuration it never
+    # expected.
+    assert [path.name for path in store.config_directory.iterdir()] == [store.config_name]
+    assert json.loads(store.previous.read_text(encoding="utf-8")) == {"GOTRUE_A": "1"}
+
+
+def test_rollback_leaves_the_deployment_as_it_was(store: Store) -> None:
+    store.write_config({"GOTRUE_A": "1"})
+    assert store.rollback() is False
+    store.write_config({"GOTRUE_A": "2"})
+    assert store.rollback() is True
+    assert store.read_config() == {"GOTRUE_A": "1"}
+
+
+def test_the_audit_trail_is_append_only_and_carries_no_material(store: Store) -> None:
+    store.write_config({"GOTRUE_JWT_KEYS": json.dumps([{"kid": "k1", "d": "PRIVATE-VALUE"}])})
+    store.save_state({"keys": [{"kid": "k1", "d": "PRIVATE-VALUE"}]})
+    store.append_audit({"at": NOW, "action": "published", "kid": "k1"})
+    store.append_audit({"at": NOW + 1, "action": "promoted", "kid": "k1"})
+    records = store.read_audit()
+    assert [record["action"] for record in records] == ["published", "promoted"]
+    trail = store.audit.read_text(encoding="utf-8")
+    assert "PRIVATE-VALUE" not in trail
+    assert store.state.read_text(encoding="utf-8").count("PRIVATE-VALUE") == 1
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="Windows has no POSIX file modes")
+def test_material_is_readable_only_by_its_owner(store: Store) -> None:
+    store.write_config({"GOTRUE_JWT_KEYS": "[]"})
+    assert store.config.stat().st_mode & 0o077 == 0
+    assert store.state.parent.stat().st_mode & 0o077 == 0
+
+
+# ----------------------------------------------------------------------------------- the rotation
+
+
+async def test_a_first_run_installs_one_key(policy: rotate.Policy, store: Store) -> None:
+    outcome = await rotate.apply(
+        rotate.Deployment(store=store, policy=policy),
+        probe=DocumentProbe(store),
+        now=NOW,
+        timeout=1.0,
+    )
+    assert outcome.ok
+    assert [step.action for step in outcome.steps] == ["bootstrapped", "apple-renewed"]
+    live = state_keys(store)
+    assert len(live) == 1
+    assert live[0].state == keys.ACTIVE
+
+
+async def test_verification_failure_rolls_back_to_the_previous_document(
+    policy: rotate.Policy, store: Store
+) -> None:
+    deployment = rotate.Deployment(store=store, policy=policy)
+    await rotate.apply(deployment, probe=DocumentProbe(store), now=NOW, timeout=1.0)
+    good = store.read_config()
+    good_state = store.load_state()
+
+    # A key old enough to replace, and a provider that never serves the new document.
+    later = NOW + policy.key_lifetime_seconds
+    outcome = await rotate.apply(deployment, probe=BlindProbe(), now=later, timeout=0.01)
+
+    assert not outcome.ok
+    assert outcome.rolled_back
+    assert any("never listed" in failure for failure in outcome.failures)
+    assert store.read_config() == good
+    assert store.load_state() == good_state
+    record = store.read_audit()[-1]
+    assert record["rolled_back"] is True
+    assert record["failures"]
+
+
+async def test_a_rotation_is_verifiable_between_publish_and_promote(
+    policy: rotate.Policy, store: Store
+) -> None:
+    deployment = rotate.Deployment(store=store, policy=policy)
+    await rotate.apply(deployment, probe=DocumentProbe(store), now=NOW, timeout=1.0)
+    first = keys.active(state_keys(store)).kid
+
+    published = await rotate.apply(
+        deployment,
+        probe=DocumentProbe(store),
+        now=NOW + policy.key_lifetime_seconds,
+        timeout=1.0,
+    )
+    # Apple's secret is long expired by this point, so it renews in the same run; the keys side of
+    # the step list is what this test is about.
+    assert keys_only(published) == ["published"]
+    assert first in await DocumentProbe(store).jwks_kids()
+    assert len(await DocumentProbe(store).jwks_kids()) == 2
+
+    promoted_at = NOW + policy.key_lifetime_seconds + policy.propagation_seconds
+    promoted = await rotate.apply(
+        deployment, probe=DocumentProbe(store), now=promoted_at, timeout=1.0
+    )
+    assert keys_only(promoted) == ["promoted"]
+    # The key that signed before the rotation is still published, which is what keeps tokens it
+    # signed verifiable for as long as they can live.
+    assert first in await DocumentProbe(store).jwks_kids()
+    assert keys.active(state_keys(store)).kid != first
+
+
+async def test_the_apple_secret_is_installed_and_audited_without_its_token(
+    policy: rotate.Policy, store: Store
+) -> None:
+    deployment = rotate.Deployment(store=store, policy=policy)
+    await rotate.apply(deployment, probe=DocumentProbe(store), now=NOW, timeout=1.0)
+    document = store.read_config()
+    assert rotate.APPLE_SECRET_VARIABLE in document
+    token = document[rotate.APPLE_SECRET_VARIABLE]
+    assert jwt.decode(token, options={"verify_signature": False})["sub"] == policy.apple_client_id
+    trail = store.audit.read_text(encoding="utf-8")
+    assert token not in trail
+    assert policy.apple_key_id in trail
+
+
+async def test_a_renewed_secret_replaces_the_previous_one(
+    policy: rotate.Policy, store: Store
+) -> None:
+    deployment = rotate.Deployment(store=store, policy=policy)
+    await rotate.apply(deployment, probe=DocumentProbe(store), now=NOW, timeout=1.0)
+    first = store.read_config()[rotate.APPLE_SECRET_VARIABLE]
+    renewed = await rotate.apply(
+        deployment, probe=DocumentProbe(store), now=NOW + 24 * DAY, timeout=1.0
+    )
+    assert [step.action for step in renewed.steps] == ["apple-renewed"]
+    assert store.read_config()[rotate.APPLE_SECRET_VARIABLE] != first
+
+
+# ---------------------------------------------------------------------------------------- status
+
+
+def test_status_reports_what_is_due_and_what_is_overdue(
+    policy: rotate.Policy, store: Store
+) -> None:
+    deployment = rotate.Deployment(store=store, policy=policy)
+    fresh = rotate.status(deployment, now=NOW)
+    assert fresh.alarms == []
+    assert fresh.due == ["bootstrapped", "apple-renewed"]
+
+    asyncio.run(rotate.apply(deployment, probe=DocumentProbe(store), now=NOW, timeout=1.0))
+    healthy = rotate.status(deployment, now=NOW + 1 * DAY)
+    assert healthy.alarms == []
+    assert healthy.due == []
+
+    overdue = rotate.status(
+        deployment,
+        now=NOW + policy.key_lifetime_seconds + policy.propagation_seconds + 1,
+    )
+    assert any("did not happen" in alarm for alarm in overdue.alarms)
+
+    expiring = rotate.status(deployment, now=NOW + 29 * DAY)
+    assert any("Apple client secret" in alarm for alarm in expiring.alarms)
+    assert "apple-renewed" in expiring.due
+
+
+# ---------------------------------------------------------------------------------------- policy
+
+
+def test_a_policy_refuses_settings_it_cannot_honour(tmp_path: Path) -> None:
+    def write(**over: Any) -> Path:
+        settings: dict[str, Any] = {
+            "jwks_url": "http://identity.test/jwks",
+            "apple_team_id": "T",
+            "apple_key_id": "K",
+            "apple_client_id": "c",
+            "apple_team_key_file": "/run/secrets/apple.p8",
+            "key_lifetime_seconds": 100,
+            "propagation_seconds": 10,
+            "overlap_seconds": 10,
+            "apple_lifetime_seconds": 100,
+            "apple_renew_before_seconds": 10,
+            "apple_alarm_before_seconds": 5,
+        }
+        path = tmp_path / "rotation.json"
+        path.write_text(json.dumps({**settings, **over}), encoding="utf-8")
+        return path
+
+    with pytest.raises(rotate.ConfigError, match="unknown settings"):
+        rotate.Policy.load(write(invented=1))
+    incomplete = tmp_path / "incomplete.json"
+    incomplete.write_text(json.dumps({"jwks_url": "http://identity.test/jwks"}), encoding="utf-8")
+    with pytest.raises(rotate.ConfigError, match="missing settings"):
+        rotate.Policy.load(incomplete)
+    with pytest.raises(rotate.ConfigError, match="must not be empty"):
+        rotate.Policy.load(write(jwks_url=""))
+    with pytest.raises(rotate.ConfigError, match="exceed"):
+        rotate.Policy.load(write(apple_lifetime_seconds=apple.MAX_LIFETIME_SECONDS + 1))
+    with pytest.raises(rotate.ConfigError, match="not renewed"):
+        rotate.Policy.load(write(apple_renew_before_seconds=100))
+    with pytest.raises(rotate.ConfigError, match="leave time"):
+        rotate.Policy.load(write(apple_alarm_before_seconds=10))
+    with pytest.raises(rotate.ConfigError, match="positive"):
+        rotate.Policy.load(write(propagation_seconds=0))
+    assert rotate.Policy.load(write()).key_lifetime_seconds == 100

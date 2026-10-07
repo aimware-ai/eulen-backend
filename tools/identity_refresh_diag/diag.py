@@ -57,6 +57,10 @@ USERS: Final = 40
 WARMUPS_PER_CHAIN: Final = 2
 SAMPLE_SECONDS: Final = 2.0
 SAMPLER_APP: Final = "diag_sampler"
+PROBE_APP: Final = "diag_probe"
+MARKER: Final = "/* diag_refresh_diag */"
+"""Every statement this module issues carries `MARKER`, which is how the statement log excludes the
+instrument's own traffic by content, rather than by a log prefix the server may or may not have."""
 
 DATABASE_COMMAND: Final = (
     "postgres",
@@ -65,11 +69,14 @@ DATABASE_COMMAND: Final = (
     "-c",
     "pg_stat_statements.track=all",
     "-c",
+    "pg_stat_statements.track_planning=on",
+    "-c",
     "track_io_timing=on",
 )
 """`pg_stat_statements` is a postmaster-level library, so the diagnostic starts Postgres itself to
 preload it; everything else about the container — image, limits, network alias, roles and hook SQL —
-is the bake-off driver's own."""
+is the bake-off driver's own. `track_planning` is on because planning is not execution, and the
+refresh path's cost is not in execution."""
 
 NOOP_HOOK_SQL: Final = """
 create or replace function public.custom_access_token_hook(event jsonb)
@@ -83,6 +90,7 @@ grant execute on function public.custom_access_token_hook to supabase_auth_admin
 
 INSTRUMENTATION: Final = (
     "create extension if not exists pg_stat_statements",
+    "create table if not exists public.diag_probe (n int)",
     "alter system set log_min_duration_statement = 0",
     "alter system set log_line_prefix = '%m [%p] %a %u %d'",
     "alter system set track_io_timing = on",
@@ -92,9 +100,9 @@ INSTRUMENTATION: Final = (
 
 SETTINGS_SQL: Final = (
     "select name || '=' || setting from pg_settings where name in ("
-    "'synchronous_commit', 'log_min_duration_statement', 'track_io_timing', 'shared_buffers', "
-    "'max_connections', 'wal_sync_method', 'fsync', 'full_page_writes', 'log_lock_waits', "
-    "'commit_delay', 'shared_preload_libraries', 'max_wal_size', 'autovacuum')"
+    "'synchronous_commit', 'log_min_duration_statement', 'log_line_prefix', 'track_io_timing', "
+    "'shared_buffers', 'max_connections', 'wal_sync_method', 'fsync', 'full_page_writes', "
+    "'log_lock_waits', 'commit_delay', 'shared_preload_libraries', 'max_wal_size', 'autovacuum')"
 )
 DATABASE_SQL: Final = (
     "select xact_commit, xact_rollback, blks_read, blks_hit, temp_bytes, deadlocks, "
@@ -106,10 +114,12 @@ WAL_SQL: Final = (
     "wal_write_time::bigint, wal_sync_time::bigint from pg_stat_wal"
 )
 STATEMENTS_SQL: Final = (
-    "select calls, total_exec_time::bigint, mean_exec_time::bigint, rows, shared_blks_hit, "
-    r"shared_blks_read, left(regexp_replace(query, '\s+', ' ', 'g'), 150) "
+    "select calls, total_exec_time::bigint, mean_exec_time::bigint, "
+    "coalesce(total_plan_time, 0)::bigint, coalesce(mean_plan_time, 0)::bigint, "
+    "rows, shared_blks_hit, shared_blks_read, "
+    r"left(regexp_replace(query, '\s+', ' ', 'g'), 150) "
     "from pg_stat_statements where dbid = (select oid from pg_database where datname = 'postgres') "
-    "order by total_exec_time desc"
+    "order by total_exec_time + total_plan_time desc"
 )
 TABLES_SQL: Final = (
     "select relname, seq_scan, seq_tup_read, coalesce(idx_scan, 0), n_tup_ins, n_tup_upd, "
@@ -130,8 +140,11 @@ DURATION_RE: Final = re.compile(
 )
 ANY_DURATION_RE: Final = re.compile(r"duration: (?P<ms>[\d.]+) ms\s+(?P<rest>.*)$")
 STATEMENT_RE: Final = re.compile(
-    r"^(?:(?P<phase>parse|bind|execute) <[^>]*>|statement):\s*(?P<sql>.*)$"
+    r"^(?:(?P<phase>parse|bind|execute)\b[^:]*:|statement:)\s*(?P<sql>.*)$"
 )
+"""Postgres writes `parse <unnamed>: …`, `bind <unnamed>: …`, `execute <unnamed>: …`,
+`execute fetch from <unnamed>: …` or `statement: …` before the statement itself, so the phase is
+whatever word comes first and the statement is whatever follows the first colon."""
 LOCK_RE: Final = re.compile(r"((?:still waiting for|acquired) .*? after [\d.]+ ms)")
 
 
@@ -147,18 +160,25 @@ class Phase:
     sql_before: tuple[str, ...] = ()
     sql_after: tuple[str, ...] = ()
     idle_seconds: float = 0.0
+    probe: str = ""
+    """When set, the window runs this statement `operations` times from one psql connection in
+    autocommit mode. That prices the environment's own per-statement and per-commit cost with no
+    identity provider involved, which is what separates "GoTrue asks for too little" from "every
+    statement here is expensive"."""
 
 
 PHASES: Final[tuple[Phase, ...]] = (
-    # The control first, while nothing else has run: what does the server cost when nobody is asking
-    # it for anything? Anything the refresh phases cost *above* this is the refresh's own work.
+    # What does the server cost when nobody is asking? Anything a load phase costs above this is the
+    # load's own work.
     Phase("idle_30s", 0, 1, idle_seconds=30.0),
+    # What does this environment charge for one statement in its own transaction, and for a commit?
+    Phase("probe_select_200", 200, 1, probe="select 1"),
+    Phase("probe_insert_200", 200, 1, probe="insert into public.diag_probe (n) values (1)"),
     # The sweep. A single connection already costs about 75 ms and the throughput does not move with
     # concurrency, which is what a saturated single resource looks like.
     Phase("sweep_c1", 40, 1),
     Phase("sweep_c4", 80, 4),
     Phase("sweep_c16", 320, 16),
-    Phase("sweep_c32", 160, 32),
     Phase("sweep_c16_repeat", 320, 16),
     # Attribute the cost, one variable at a time.
     Phase("hook_off_c16", 320, 16, env={"GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED": "false"}),
@@ -219,8 +239,8 @@ class DiagAuth(SupabaseAuth):
 async def query(cand: SupabaseAuth, sql: str) -> str:
     """One statement, unaligned, through the candidate's Postgres.
 
-    `PGAPPNAME` marks these connections so their own statements can be excluded from a phase's
-    statement log, which is what keeps the instrument from measuring itself.
+    The statement carries `MARKER`, so a phase's statement log can drop the instrument's own traffic
+    by matching its text rather than by trusting a log prefix that the server may or may not have.
     """
     return await adocker(
         "exec",
@@ -239,7 +259,35 @@ async def query(cand: SupabaseAuth, sql: str) -> str:
         "-v",
         "ON_ERROR_STOP=1",
         "-c",
-        sql,
+        f"{MARKER} {sql}",
+    )
+
+
+async def probe(cand: SupabaseAuth, statement: str, count: int) -> None:
+    """Run `statement` `count` times from one connection in autocommit mode.
+
+    `psql -c` sends one command per simple-query message and, without
+    `--single-transaction`, each is its own transaction — exactly the shape the identity
+    provider's statements take.
+    """
+    repeated: list[str] = []
+    for _ in range(count):
+        repeated += ["-c", f"{MARKER} {statement}"]
+    await adocker(
+        "exec",
+        "-e",
+        f"PGAPPNAME={PROBE_APP}",
+        cand.database_container.name,
+        "psql",
+        "-U",
+        DATABASE_USER,
+        "-d",
+        DATABASE_NAME,
+        "-q",
+        "-t",
+        "-A",
+        *repeated,
+        timeout=300.0,
     )
 
 
@@ -315,10 +363,12 @@ async def statements(cand: SupabaseAuth) -> list[dict[str, Any]]:
                 "calls": int(row[0]),
                 "total_ms": int(row[1]),
                 "mean_ms": int(row[2]),
-                "rows": int(row[3]),
-                "blks_hit": int(row[4]),
-                "blks_read": int(row[5]),
-                "query": row[6],
+                "total_plan_ms": int(row[3]),
+                "mean_plan_ms": int(row[4]),
+                "rows": int(row[5]),
+                "blks_hit": int(row[6]),
+                "blks_read": int(row[7]),
+                "query": row[8],
             }
         )
     return found
@@ -365,8 +415,14 @@ def normalize(sql: str) -> str:
     return re.sub(r"\d+", "N", " ".join(sql.split()))[:110]
 
 
-def parse_statements(text: str, *, exclude_app: str) -> dict[str, Any]:
-    """Every statement Postgres timed in `text`, grouped by its normalized text."""
+def parse_statements(text: str, *, exclude: str) -> dict[str, Any]:
+    """Every statement Postgres timed in `text`, grouped by its normalized text.
+
+    Two counts are reported as well as the grouping: how many lines matched this module's
+    pattern for a prefixed line, and how many matched the bare `duration:` form. A zero in
+    the first with a large second says the server's `log_line_prefix` is not the one that
+    was configured.
+    """
     statements: dict[str, dict[str, float]] = {}
     waits: dict[str, int] = {}
     matched = 0
@@ -381,7 +437,7 @@ def parse_statements(text: str, *, exclude_app: str) -> dict[str, Any]:
                 waits[wait.group(1)] = waits.get(wait.group(1), 0) + 1
             continue
         matched += 1
-        if match.group("app") == exclude_app:
+        if exclude in line:
             continue
         parsed = STATEMENT_RE.match(match.group("rest"))
         if parsed is None:
@@ -499,8 +555,8 @@ async def run_phase(cand: DiagAuth, phase: Phase, index: int) -> dict[str, Any]:
     requests = 0
     chains = 0
     per_chain = 0
-    if phase.idle_seconds:
-        operations = 0
+    if phase.idle_seconds or phase.probe:
+        operations = phase.operations
     else:
         tag = f"{index}{phase.label}"
         users = [(f"diag{tag}{n}@students.test", PASSWORD) for n in range(USERS)]
@@ -542,6 +598,11 @@ async def run_phase(cand: DiagAuth, phase: Phase, index: int) -> dict[str, Any]:
         await asyncio.sleep(phase.idle_seconds)
         wall_seconds = time.monotonic() - started
         requests = 0
+    elif phase.probe:
+        started = time.monotonic()
+        await probe(cand, phase.probe, phase.operations)
+        wall_seconds = time.monotonic() - started
+        requests = phase.operations
     else:
 
         async def chain_run(chain: int) -> None:
@@ -573,7 +634,7 @@ async def run_phase(cand: DiagAuth, phase: Phase, index: int) -> dict[str, Any]:
     }
     statement_log = parse_statements(
         "\n".join((await cand.database_container.logs()).splitlines()[len(database_log_lines) :]),
-        exclude_app=SAMPLER_APP,
+        exclude=MARKER,
     )
     handler = parse_handler_durations(
         "\n".join((await cand.identity_container.logs()).splitlines()[len(identity_log_lines) :])
@@ -588,8 +649,9 @@ async def run_phase(cand: DiagAuth, phase: Phase, index: int) -> dict[str, Any]:
     result: dict[str, Any] = {
         "label": phase.label,
         "concurrency": phase.concurrency,
-        "operations_per_chain": 0 if phase.idle_seconds else per_chain,
+        "operations_per_chain": 0 if (phase.idle_seconds or phase.probe) else per_chain,
         "idle_seconds": phase.idle_seconds,
+        "probe": phase.probe,
         "requests": requests,
         "failures": failures,
         "boot_seconds": round(boot_seconds, 2),
@@ -703,17 +765,23 @@ def render(phases: list[dict[str, Any]], postgres_settings: dict[str, str]) -> s
             f"- lock waits: {json.dumps(phase['statement_log']['lock_waits'])}",
         ]
         if phase["statements"]:
+            exec_ms = sum(entry["total_ms"] for entry in phase["statements"])
+            plan_ms = sum(entry["total_plan_ms"] for entry in phase["statements"])
             lines += [
                 "",
-                "| Statement | Calls/op | Total ms/op | Mean ms | Rows/op | Blks hit/op |",
-                "|---|---|---|---|---|---|",
+                f"- statements: {exec_ms / divisor:.1f} ms execute + {plan_ms / divisor:.1f} ms "
+                f"plan per operation, plus the transactions and snapshots around them",
+                "",
+                "| Statement | Calls/op | Exec ms/op | Plan ms/op | Mean plan ms | Mean exec ms | "
+                "Rows/op |",
+                "|---|---|---|---|---|---|---|",
             ]
             for statement in phase["statements"][:22]:
                 lines.append(
-                    f"| `{statement['query'][:110]}` | {statement['calls'] / divisor:.2f} | "
-                    f"{statement['total_ms'] / divisor:.1f} | {statement['mean_ms']} | "
-                    f"{statement['rows'] / divisor:.1f} | "
-                    f"{statement['blks_hit'] / divisor:.0f} |"
+                    f"| `{statement['query'][:95]}` | {statement['calls'] / divisor:.2f} | "
+                    f"{statement['total_ms'] / divisor:.2f} | "
+                    f"{statement['total_plan_ms'] / divisor:.2f} | {statement['mean_plan_ms']} | "
+                    f"{statement['mean_ms']} | {statement['rows'] / divisor:.1f} |"
                 )
     lines.append("")
     return "\n".join(lines)
