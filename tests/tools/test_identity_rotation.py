@@ -315,6 +315,22 @@ def test_a_key_round_trips_through_the_state_file() -> None:
 # ---------------------------------------------------------------------------------------- store
 
 
+def test_the_store_owns_its_layout_from_construction(tmp_path: Path) -> None:
+    """The tool must create its directories before anything can be started against them.
+
+    Docker creates a missing bind-mount target itself, owned by root, and the next write then fails
+    on a path the tool believed it owned. That is precisely what the proof's first run hit, so the
+    layout is now part of constructing a store rather than a side effect of the first write.
+    """
+    store = Store(base=tmp_path / "identity")
+    assert store.config_directory.is_dir()
+    assert store.keys_directory.is_dir()
+    assert store.previous.parent.is_dir()
+    assert store.state.parent.is_dir()
+    if platform.system() != "Windows":
+        assert store.config_directory.stat().st_mode & 0o077 == 0
+
+
 def test_a_write_keeps_the_previous_document_and_no_partial_one(store: Store) -> None:
     store.write_config({"GOTRUE_A": "1"})
     store.write_config({"GOTRUE_A": "2"})

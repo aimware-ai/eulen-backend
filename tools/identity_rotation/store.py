@@ -40,6 +40,12 @@ class Store:
     base: Path
     config_name: str = CONFIG_NAME
 
+    def __post_init__(self) -> None:
+        # The layout exists from construction, before anything can be started against it: a
+        # container that bind-mounts a directory that is not there yet gets Docker's own directory,
+        # owned by root, and the first write then fails on a path the tool believed it owned.
+        self._prepare()
+
     @property
     def config(self) -> Path:
         return self.base / "config" / self.config_name
@@ -76,7 +82,6 @@ class Store:
     def write_config(self, values: Mapping[str, str]) -> str:
         """Replace the document, keeping the replaced one for rollback. Returns its digest."""
         self._prepare()
-        self.config_directory.mkdir(parents=True, exist_ok=True)
         if self.config.exists():
             self._atomic(self.previous, self.config.read_bytes())
         body = json.dumps(dict(sorted(values.items())), indent=1).encode("utf-8")
@@ -124,7 +129,12 @@ class Store:
 
     # ------------------------------------------------------------------ mechanics
     def _prepare(self) -> None:
-        for directory in (self.state.parent, self.previous.parent, self.keys_directory):
+        for directory in (
+            self.config_directory,
+            self.state.parent,
+            self.previous.parent,
+            self.keys_directory,
+        ):
             directory.mkdir(parents=True, exist_ok=True)
             directory.chmod(DIRECTORY_MODE)
 
