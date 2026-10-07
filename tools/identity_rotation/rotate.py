@@ -211,12 +211,8 @@ def plan_keys(
 ) -> tuple[list[SigningKey], list[Step]]:
     """Advance the key state machine through every transition that is due, in order.
 
-    Dropping is tried first, before promoting. A key whose overlap has elapsed is finished with, and
-    removing it is what lets the promotion proceed: `promote` refuses to run while any key is still
-    inside its overlap, because it replaces the whole set and would otherwise discard that
-    key. With the other order, a deployment whose overlap outlasts its propagation delay
-    would fail every apply from the publication until the overlap elapsed, instead of
-    waiting for the drop it is due.
+    Dropping is tried before promoting, so a key whose overlap has elapsed leaves the document at
+    the first opportunity rather than whenever some other transition happens to be due.
     """
     planned = list(current)
     steps: list[Step] = []

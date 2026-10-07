@@ -138,20 +138,24 @@ def publish(keys: Sequence[SigningKey], *, now: int, promote_at: int) -> list[Si
 def promote(keys: Sequence[SigningKey], *, now: int, overlap_seconds: int) -> list[SigningKey]:
     """Make the pending key the signer and start the previously active key's overlap.
 
-    The set this accepts is exactly `{active, pending}`: promoting while an earlier key is still
-    inside its overlap would leave the set with two non-signing keys and no way to tell which is
-    which, so it is refused rather than guessed at.
+    A key already inside its overlap is carried through unchanged, and there can be more
+    than one: a retiree exists so the tokens it signed stay verifiable, and a later
+    retirement cannot cancel an earlier promise. An earlier version refused to promote while
+    any key was inside its overlap, because it replaced the whole set — which made a
+    deployment whose overlap outlasts its key lifetime fail every promotion for as long as
+    the overlap lasted. The proof's timings reached that, and it is the difference between a
+    schedule and an outage.
     """
-    if any(key.state == RETIRING for key in keys):
-        raise ValueError("the previous key has not been dropped yet")
     pending = next(key for key in keys if key.state == PENDING)
+    previous = active(keys)
     # The private half goes with the signing duty: a key that no longer signs has no reason to leave
     # material behind, in this tool's state or in the identity provider's memory.
     retiring = replace(
-        active(keys), state=RETIRING, retire_after=now + overlap_seconds, private_jwk=None
+        previous, state=RETIRING, retire_after=now + overlap_seconds, private_jwk=None
     )
     promoted = replace(pending, state=ACTIVE, promote_at=None, retire_after=None)
-    return [promoted, retiring]
+    carried = [key for key in keys if key.kid not in {pending.kid, previous.kid}]
+    return [promoted, retiring, *carried]
 
 
 def drop_due(keys: Sequence[SigningKey], *, now: int) -> tuple[list[SigningKey], list[str]]:

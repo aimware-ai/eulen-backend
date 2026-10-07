@@ -130,8 +130,8 @@ class ProofAuth(SupabaseAuth):
     async def start(self) -> dict[str, Any]:
         boot: dict[str, Any] = {}
         # Pulled first, as the bake-off's own run does: a `docker run` that has to pull on a cold
-        # runner keeps Postgres from becoming ready inside the readiness window, which is how one run
-        # of this proof failed before it reached its first check.
+        # runner leaves Postgres unready for longer than the readiness window, which is how one
+        # run of this proof failed before it reached its first check.
         for image in (IMAGE, DATABASE_IMAGE, MOCK_IMAGE):
             boot[f"pull_{image}"] = round(await pull(image), 1)
         await self._db.start(

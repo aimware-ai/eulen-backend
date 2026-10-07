@@ -269,12 +269,24 @@ def test_a_key_set_with_two_signers_is_refused() -> None:
         )
 
 
-def test_promotion_waits_for_the_previous_key_to_be_dropped() -> None:
+def test_a_promotion_carries_a_previous_overlap_through() -> None:
+    """Two keys can be inside their overlaps at once, and both must stay published.
+
+    A retiree *is* a promise to the tokens its key signed, so a second retirement cannot
+    cancel it. An earlier version refused to promote while any key was inside its overlap,
+    which meant a deployment whose overlap outlasts its key lifetime failed every promotion
+    for as long as the overlap lasted: the proof's own timings hit it.
+    """
     first = keys.generate("k1", created_at=NOW)
-    published = keys.publish([first], now=NOW, promote_at=NOW + 600)
-    promoted = keys.promote(published, now=NOW + 600, overlap_seconds=4260)
-    with pytest.raises(ValueError, match="not been dropped"):
-        keys.promote(promoted, now=NOW + 1200, overlap_seconds=4260)
+    second = keys.publish([first], now=NOW, promote_at=NOW)
+    promoted = keys.promote(second, now=NOW, overlap_seconds=4260)
+    third = keys.publish(promoted, now=NOW + 10, promote_at=NOW + 10)
+    again = keys.promote(third, now=NOW + 10, overlap_seconds=4260)
+    assert keys.active(again).kid != "k1"
+    retiring = sorted(key.kid for key in again if key.state == keys.RETIRING)
+    assert len(retiring) == 2, f"both old keys stay published: {retiring}"
+    keys.assert_single_signing_key(again)
+    assert keys.keyset_json(again).count('"sign"') == 1
 
 
 def test_the_overlap_covers_every_window_a_live_token_has() -> None:
@@ -340,12 +352,11 @@ def test_the_store_owns_its_layout_from_construction(tmp_path: Path) -> None:
 
 
 def test_a_due_drop_is_taken_before_a_due_promotion(policy: rotate.Policy, store: Store) -> None:
-    """A key whose overlap has elapsed must be removable even when a promotion is also due.
+    """A key whose overlap has elapsed must leave the document even when a promotion is also due.
 
-    `promote` refuses to run while any key is inside its overlap, because it replaces the set. So if
-    the planner promoted first, a deployment whose overlap outlasts its propagation delay — an
-    adopted key's overlap is the usual way that happens — would fail every apply until the overlap
-    elapsed rather than take the drop it is due. The proof run that hit this failed exactly so.
+    A document carries what is still useful: a finished key stays published for exactly as long as
+    the tokens it signed can live, and no longer. Leaving that to another transition's timing would
+    leave the identity provider publishing keys that nothing needs.
     """
     store.save_state(
         {
