@@ -56,6 +56,8 @@ from tools.identity_bakeoff.candidates.supabase import (
     _ROLES_SQL,
     APPLE_CLIENT_ID,
     BASE,
+    DATABASE_IMAGE,
+    IMAGE,
     PORT,
     SupabaseAuth,
 )
@@ -63,6 +65,7 @@ from tools.identity_bakeoff.dockerx import (
     Container,
     adocker,
     create_network,
+    pull,
     remove_network,
     wait_http,
 )
@@ -126,6 +129,11 @@ class ProofAuth(SupabaseAuth):
 
     async def start(self) -> dict[str, Any]:
         boot: dict[str, Any] = {}
+        # Pulled first, as the bake-off's own run does: a `docker run` that has to pull on a cold
+        # runner keeps Postgres from becoming ready inside the readiness window, which is how one run
+        # of this proof failed before it reached its first check.
+        for image in (IMAGE, DATABASE_IMAGE, MOCK_IMAGE):
+            boot[f"pull_{image}"] = round(await pull(image), 1)
         await self._db.start(
             network=self.env.network,
             aliases=["db"],
@@ -134,7 +142,7 @@ class ProofAuth(SupabaseAuth):
             memory="2g",
         )
         self.containers.append(self._db)
-        for _ in range(60):
+        for _ in range(180):
             if "accepting" in await adocker(
                 "exec", self._db.name, "pg_isready", "-U", "postgres", check=False
             ):
