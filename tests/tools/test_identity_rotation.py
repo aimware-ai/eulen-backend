@@ -68,21 +68,28 @@ def store(tmp_path: Path) -> Store:
 class DocumentProbe:
     """Answers as GoTrue would after a reload: the JWKS is the document the tool wrote."""
 
-    def __init__(self, store: Store) -> None:
+    def __init__(self, store: Store, extra: list[dict[str, Any]] | None = None) -> None:
         self._store = store
+        self._extra = extra or []
 
-    async def jwks_kids(self) -> set[str]:
+    async def jwks(self) -> list[dict[str, Any]]:
         raw = self._store.read_config().get(rotate.JWT_KEYS_VARIABLE)
-        if raw is None:
-            return set()
-        return {str(entry["kid"]) for entry in json.loads(raw)}
+        published = json.loads(raw) if raw is not None else []
+        return [*published, *self._extra]
 
 
 class BlindProbe:
     """Never sees the new key, which is what a deployment that did not reload looks like."""
 
-    async def jwks_kids(self) -> set[str]:
-        return set()
+    async def jwks(self) -> list[dict[str, Any]]:
+        return []
+
+
+def published_kids(store: Store, extra: list[dict[str, Any]] | None = None) -> set[str]:
+    """The key ids the provider would be publishing, for a test that is not in a running loop."""
+    raw = store.read_config().get(rotate.JWT_KEYS_VARIABLE)
+    published = json.loads(raw) if raw is not None else []
+    return rotate.published_kids([*published, *(extra or [])])
 
 
 def state_keys(store: Store) -> list[keys.SigningKey]:
@@ -424,8 +431,8 @@ async def test_a_rotation_is_verifiable_between_publish_and_promote(
     # Apple's secret is long expired by this point, so it renews in the same run; the keys side of
     # the step list is what this test is about.
     assert keys_only(published) == ["published"]
-    assert first in await DocumentProbe(store).jwks_kids()
-    assert len(await DocumentProbe(store).jwks_kids()) == 2
+    assert first in published_kids(store)
+    assert len(published_kids(store)) == 2
 
     promoted_at = NOW + policy.key_lifetime_seconds + policy.propagation_seconds
     promoted = await rotate.apply(
@@ -434,8 +441,54 @@ async def test_a_rotation_is_verifiable_between_publish_and_promote(
     assert keys_only(promoted) == ["promoted"]
     # The key that signed before the rotation is still published, which is what keeps tokens it
     # signed verifiable for as long as they can live.
-    assert first in await DocumentProbe(store).jwks_kids()
+    assert first in published_kids(store)
     assert keys.active(state_keys(store)).kid != first
+
+
+async def test_a_key_the_provider_already_publishes_is_adopted_rather_than_dropped(
+    policy: rotate.Policy, store: Store
+) -> None:
+    """The first write replaces the whole key set, so it must not revoke keys it never minted.
+
+    A deployment whose provider was already signing with a key this tool had never seen would, on
+    the tool's first write, stop publishing that key — and every token already issued under it would
+    be refused as an unknown key for as long as it lived. That is an outage caused by the tool that
+    exists to prevent one, and the proof's first run hit it for real, through Eulen's own verifier.
+    """
+    foreign = keys.generate("foreign-key", created_at=NOW)
+    published = [foreign.emitted()]
+    deployment = rotate.Deployment(store=store, policy=policy)
+    outcome = await rotate.apply(
+        deployment, probe=DocumentProbe(store, extra=published), now=NOW, timeout=1.0
+    )
+    assert keys_only(outcome) == ["adopted", "bootstrapped"]
+    adopted = keys.find(state_keys(store), "foreign-key")
+    assert adopted.state == keys.RETIRING
+    assert adopted.retire_after == NOW + policy.overlap_seconds
+    assert adopted.private_jwk is None, "adoption must not take custody of a private half"
+    assert "foreign-key" in published_kids(store, published)
+
+
+def test_an_adopted_key_cannot_arrive_still_carrying_sign() -> None:
+    """GoTrue refuses a set with two signing keys, so adoption must not be able to create one.
+
+    A provider that publishes the private JWK of the key it signs with is exactly the case: adopted
+    verbatim, it would be a second signing key and the reload would be refused, leaving the rotation
+    stuck. It is re-emitted as a public, verify-only key whatever it arrived as.
+    """
+    signing = keys.generate("provider-key", created_at=NOW)
+    adopted, kids = keys.adopt(
+        [keys.generate("mine", created_at=NOW)],
+        [signing.emitted()],
+        now=NOW,
+        overlap_seconds=10,
+    )
+    assert kids == ["provider-key"]
+    keys.assert_single_signing_key(adopted)
+    assert [key.kid for key in adopted if key.state == keys.ACTIVE] == ["mine"]
+    re_emitted = keys.find(adopted, "provider-key").emitted()
+    assert re_emitted["key_ops"] == ["verify"]
+    assert "d" not in re_emitted
 
 
 async def test_the_apple_secret_is_installed_and_audited_without_its_token(

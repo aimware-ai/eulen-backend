@@ -55,12 +55,20 @@ class SigningKey:
     private_jwk: dict[str, Any] | None
 
     def emitted(self) -> dict[str, Any]:
-        """What GoTrue is given for this key: the private half only while it signs."""
+        """What GoTrue is given for this key: the private half only while it signs.
+
+        A key that is not signing is emitted as a public, verify-only JWK, whatever it arrived as:
+        a key adopted from a provider that published its *signing* key must not reach GoTrue still
+        carrying `sign`, because GoTrue refuses a set with two signing keys.
+        """
         if self.state == ACTIVE:
             if self.private_jwk is None:
                 raise ValueError(f"the active key {self.kid} has no private half to sign with")
             return dict(self.private_jwk)
-        return dict(self.public_jwk)
+        emitted = {name: value for name, value in self.public_jwk.items() if name != "d"}
+        emitted["use"] = "sig"
+        emitted["key_ops"] = ["verify"]
+        return emitted
 
 
 def generate(kid: str, *, created_at: int) -> SigningKey:
@@ -154,6 +162,43 @@ def drop_due(keys: Sequence[SigningKey], *, now: int) -> tuple[list[SigningKey],
         if key.state == RETIRING and key.retire_after is not None and key.retire_after <= now
     ]
     return [key for key in keys if key.kid not in dropped], dropped
+
+
+def adopt(
+    keys: Sequence[SigningKey],
+    published: Sequence[Mapping[str, Any]],
+    *,
+    now: int,
+    overlap_seconds: int,
+) -> tuple[list[SigningKey], list[str]]:
+    """Take in keys the provider is publishing that this tool did not mint.
+
+    The first write of a rotation replaces the whole key set. Without this, a deployment whose
+    provider was signing with a key the tool had never seen would stop publishing that key on the
+    tool's first write, and every token already issued under it would be refused as an unknown key
+    for as long as those tokens lived — an outage caused by the tool that exists to prevent one.
+    So an adopted key is treated exactly like a key that has just stopped signing: published, with
+    no private material, and dropped once the overlap covering the tokens it signed has elapsed.
+
+    Its `created_at` is the moment of adoption, the earliest this tool can honestly speak to about a
+    key it did not create. Adoption also delays the next promotion, because `promote` refuses to run
+    while any key is still inside its overlap.
+    """
+    known = {key.kid for key in keys}
+    adopted = [
+        SigningKey(
+            kid=str(jwk["kid"]),
+            state=RETIRING,
+            created_at=now,
+            promote_at=None,
+            retire_after=now + overlap_seconds,
+            public_jwk=dict(jwk),
+            private_jwk=None,
+        )
+        for jwk in published
+        if jwk.get("kid") and str(jwk["kid"]) not in known
+    ]
+    return [*keys, *adopted], [key.kid for key in adopted]
 
 
 def rotation_due(keys: Sequence[SigningKey], *, now: int, key_lifetime_seconds: int) -> bool:

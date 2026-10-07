@@ -33,7 +33,7 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, Protocol
@@ -143,23 +143,32 @@ class Policy:
 
 
 class Probe(Protocol):
-    """What the rotation asks the running identity provider, so a test can answer it instead."""
+    """What the rotation asks the running identity provider, so a test can answer it instead.
 
-    async def jwks_kids(self) -> set[str]: ...
+    It answers with the published key set, not just the key ids, because the rotation has to be able
+    to *adopt* keys it did not mint rather than replace them out of existence.
+    """
+
+    async def jwks(self) -> list[dict[str, Any]]: ...
 
 
 @dataclass(frozen=True, slots=True)
 class HttpProbe:
     jwks_url: str
 
-    async def jwks_kids(self) -> set[str]:
+    async def jwks(self) -> list[dict[str, Any]]:
         async with httpx2.AsyncClient(timeout=10.0) as client:
             response = await client.get(self.jwks_url)
         response.raise_for_status()
         document: Any = response.json()
         if not isinstance(document, Mapping) or not isinstance(document.get("keys"), list):
             raise ValueError(f"{self.jwks_url} did not answer with a JWKS")
-        return {str(key.get("kid")) for key in document["keys"]}
+        return [dict(key) for key in document["keys"] if isinstance(key, Mapping)]
+
+
+def published_kids(jwks: Sequence[Mapping[str, Any]]) -> set[str]:
+    """The key ids a published set carries, which is all a verification check needs."""
+    return {str(key["kid"]) for key in jwks if key.get("kid")}
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,7 +267,7 @@ async def wait_for_kids(
     deadline = time.monotonic() + timeout
     seen: set[str] = set()
     while time.monotonic() < deadline:
-        seen = await probe.jwks_kids()
+        seen = published_kids(await probe.jwks())
         if expected <= seen:
             return seen
         await asyncio.sleep(interval)
@@ -306,9 +315,26 @@ async def apply(
     moment = int(time.time()) if now is None else now
     state = deployment.store.load_state()
     current, bootstrap = bootstrap_keys(_load_keys(state), now=moment)
+    # Before anything is written: whatever the provider is already publishing stays published, even
+    # if this tool never minted it. Otherwise the first write would revoke live tokens.
+    current, adopted = keys.adopt(
+        current,
+        await probe.jwks(),
+        now=moment,
+        overlap_seconds=deployment.policy.overlap_seconds,
+    )
     secret = _load_apple(state)
     planned, steps = plan_keys(current, now=moment, policy=deployment.policy)
     steps = [*bootstrap, *steps]
+    if adopted:
+        steps.insert(
+            0,
+            Step(
+                "adopted",
+                f"{', '.join(adopted)} was already published and is kept until its overlap ends, "
+                f"because tokens signed under it are still in circulation",
+            ),
+        )
     if plan_apple(secret, now=moment, policy=deployment.policy):
         team_key = _read_apple_team_key(deployment.policy)
         secret = apple.mint(
@@ -389,13 +415,30 @@ class Status:
     alarms: list[str]
 
 
-def status(deployment: Deployment, *, now: int | None = None) -> Status:
-    """What is due and what is overdue, from the material's own deadlines."""
+def status(
+    deployment: Deployment,
+    *,
+    now: int | None = None,
+    published: Sequence[Mapping[str, Any]] = (),
+) -> Status:
+    """What is due and what is overdue, from the material's own deadlines.
+
+    `published` is the live key set when the caller has it, so the report counts the keys the
+    provider is publishing that this tool did not mint rather than appearing to have lost them.
+    """
     moment = int(time.time()) if now is None else now
     state = deployment.store.load_state()
     current, bootstrap = bootstrap_keys(_load_keys(state), now=moment)
+    current, adopted = keys.adopt(
+        current,
+        published,
+        now=moment,
+        overlap_seconds=deployment.policy.overlap_seconds,
+    )
     secret = _load_apple(state)
     due: list[str] = [step.action for step in bootstrap]
+    if adopted:
+        due.append("adopted")
     alarms: list[str] = []
     _, steps = plan_keys(current, now=moment, policy=deployment.policy)
     due.extend(step.action for step in steps)
@@ -577,7 +620,7 @@ def main() -> None:
     policy = Policy.load(_policy_path(base, args.policy))
     deployment = Deployment(store=Store(base=base), policy=policy)
     if args.command == "status":
-        current = status(deployment)
+        current = asyncio.run(_status_with_live_keys(deployment))
         sys.stdout.write(_render(current))
         raise SystemExit(2 if _has_alarm(current) else 0)
     outcome = asyncio.run(
@@ -589,8 +632,19 @@ def main() -> None:
             timeout=args.timeout,
         )
     )
-    sys.stdout.write(_render(status(deployment), outcome))
+    sys.stdout.write(_render(asyncio.run(_status_with_live_keys(deployment)), outcome))
     raise SystemExit(0 if outcome.ok else 1)
+
+
+async def _status_with_live_keys(deployment: Deployment) -> Status:
+    """What the provider is publishing now, so `status` counts keys this tool did not mint."""
+    probe = HttpProbe(deployment.policy.jwks_url)
+    try:
+        published = await probe.jwks()
+    except Exception as error:  # a status report is still useful when the provider is unreachable
+        logger.warning("the key set could not be read, reporting without it: %s", error)
+        published = []
+    return status(deployment, published=published)
 
 
 if __name__ == "__main__":

@@ -8,13 +8,20 @@ asserts, and why each one is worth an assertion:
 * **A rotation is invisible to traffic.** A continuous load of sign-ins and refreshes runs
   across the publish and the promote; not one request may fail. If a rotation can be noticed
   by a student, the design is wrong however correct the key material is.
+* **A key the tool never minted is adopted, not dropped.** The first write replaces the whole key
+  set, so a token signed by the provider's pre-existing key is checked after that write: this is the
+  outage the first version of this tool would have caused, and the run that found it was this proof.
 * **A token minted before the rotation still verifies after it.** That is the overlap's
   whole purpose, and it is checked through Eulen's own verifier
   (`eulen/accounts/identity.py`, loaded from the repository) rather than by a signature
   check of the harness's own devising.
-* **The new key signs, and the old key is still published**, observed from the live JWKS.
+* **The new key signs, and the old key is still published**, observed from the live JWKS — and
+  after the overlap elapses, the old one is gone.
 * **Apple's client secret is picked up without a restart**: a mock Apple sign-in that validates the
-  secret exactly as Apple documents succeeds *after* the secret is replaced.
+  secret exactly as Apple documents completes *after* the secret is replaced. That proves the
+  provider still holds a secret Apple would accept; it cannot tell the new secret from the
+  old one, because both are valid by design. What makes the replacement safe is the check
+  in `apple.verify` before the secret is written at all.
 * **A document GoTrue refuses cannot take authentication down.** A deliberately invalid key
   set — two signing keys, which `JwtKeysDecoder.Validate` rejects — is written into the
   watch directory; GoTrue must keep serving the configuration it already had, and the load
@@ -263,7 +270,10 @@ async def run(out: Path) -> int:
         apple_key_id=pki.APPLE_KEY_ID,
         apple_client_id=APPLE_CLIENT_ID,
         apple_team_key_file=str(certs / pki.APPLE_PRIVATE_KEY_FILE),
-        key_lifetime_seconds=5,
+        # Long enough that one apply advances the key state machine by exactly one step: a
+        # lifetime shorter than the gap between two applies would publish a second key in
+        # the same run and make the phase under test ambiguous.
+        key_lifetime_seconds=120,
         propagation_seconds=8,
         # Deliberately shorter than the access-token lifetime: the proof observes the
         # *mechanism* of retirement, while the constraint that a production overlap must
@@ -307,7 +317,9 @@ async def run(out: Path) -> int:
         users = [(f"rotation{i}@students.test", PASSWORD) for i in range(LOAD_USERS + 1)]
         for email, password in users:
             await cand.create_user(email, password)
-        before = await cand.sign_in(*users[0])
+        # Signed before the tool has written anything, so this token came from a key the tool has
+        # never seen. It is the token adoption has to keep verifiable.
+        foreign = await cand.sign_in(*users[0])
 
         deployment = rotate.Deployment(store=store, policy=policy)
         probe = rotate.HttpProbe(policy.jwks_url)
@@ -331,6 +343,8 @@ async def run(out: Path) -> int:
         load = Load(cand=cand, users=users[1:])
         load.start()
         await asyncio.wait_for(load.ready.wait(), timeout=60.0)
+        # Minted under the tool's own first key, so this one tests the overlap rather than adoption.
+        before_rotation = await cand.sign_in(*users[0])
 
         # Publish, then promote, both while the load runs.
         published_at = int(time.time()) + policy.key_lifetime_seconds
@@ -370,7 +384,10 @@ async def run(out: Path) -> int:
             f"token kid {fresh_kid}, promoted {pending_kid}",
         )
 
-        # The claim the overlap exists for, checked through Eulen's own verifier.
+        # The claim the overlap exists for, checked through Eulen's own verifier. Two
+        # tokens, because there are two guarantees: one minted before the tool ever wrote
+        # anything (adoption must keep its key published) and one minted between the
+        # publish and the promote (the overlap must keep its key published).
         provider = eulen.build_provider(
             http,
             provider="bakeoff",
@@ -378,7 +395,13 @@ async def run(out: Path) -> int:
             jwks_url=cand.jwks_url,
             audience=cand.audience,
         )
-        survivor = await eulen.verify(provider, before.access_token)
+        adopted_survivor = await eulen.verify(provider, foreign.access_token)
+        evidence.check(
+            "a token signed by a key the tool never minted still verifies after the first write",
+            bool(adopted_survivor.get("ok")),
+            f"Eulen's verifier said {json.dumps(adopted_survivor)[:200]}",
+        )
+        survivor = await eulen.verify(provider, before_rotation.access_token)
         evidence.check(
             "a token minted before the rotation still verifies after it",
             bool(survivor.get("ok")),
@@ -391,8 +414,12 @@ async def run(out: Path) -> int:
             f"Eulen's verifier said {json.dumps(newest)[:200]}",
         )
 
-        # Apple: replace the client secret and then use it, which is only possible if the reload
-        # picked it up. The mock validates the secret exactly as Apple documents.
+        # Apple: replace the client secret, then use Apple's flow again. The mock validates
+        # the presented secret Apple's way — signature against the team key, and the
+        # claims Apple requires — so a sign-in completing proves the provider still holds
+        # a secret Apple would take. It cannot tell the new secret from the old one,
+        # because both are valid by design; what makes the replacement safe is the check
+        # in `apple.verify` before it is ever written.
         first_secret = store.read_config()[rotate.APPLE_SECRET_VARIABLE]
         rotated = await rotate.apply(
             deployment, probe=probe, now=promoted_at + 24 * 86400, timeout=RELOAD_WAIT
@@ -408,7 +435,7 @@ async def run(out: Path) -> int:
         await environment.mock.queue("apple", **apple_identity)
         social = await cand.social("apple", email_hint="rotation-apple@students.test")
         evidence.check(
-            "a mock Apple sign-in succeeds with the replaced secret",
+            "a mock Apple sign-in succeeds after the secret is replaced",
             social.status == "tokens",
             f"status {social.status} {social.detail[:200]}",
         )
