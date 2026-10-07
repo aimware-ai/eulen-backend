@@ -1,4 +1,6 @@
-"""Prove the rotation against a running GoTrue: `python -m tools.identity_rotation.proof --out out`.
+"""Prove the rotation against a running GoTrue.
+
+Run it with `python -m vendors.supabase_auth.rotation.proof --out out`.
 
 The unit tests prove the arithmetic. This proves the mechanism end to end, in the configuration the
 deployment actually has: a GoTrue started with `--config-dir`, a rotation applied only by writing
@@ -72,10 +74,10 @@ from tools.identity_bakeoff.dockerx import (
 from tools.identity_bakeoff.flows import Browser, Mailpit, MockControl
 from tools.identity_bakeoff.mock_providers import ALL_HOSTS
 from tools.identity_bakeoff.suite import identity_for
-from tools.identity_rotation import keys, rotate
-from tools.identity_rotation.store import Store
+from vendors.supabase_auth.rotation import keys, rotate
+from vendors.supabase_auth.rotation.store import Store
 
-logger = logging.getLogger("identity_rotation.proof")
+logger = logging.getLogger("vendors.supabase_auth.rotation.proof")
 
 NETWORK: Final = "rotation-proof"
 CONFIG_MOUNT: Final = "/etc/auth/conf"
@@ -86,7 +88,7 @@ MOCK_COMMAND: Final = (
 )
 TLS_PORT: Final = 8443
 CONTROL_PORT: Final = 8081
-REPOSITORY: Final = Path(__file__).resolve().parents[2]
+REPOSITORY: Final = Path(__file__).resolve().parents[3]
 LOAD_USERS: Final = 3
 RELOAD_WAIT: Final = 40.0
 """GoTrue's reloader debounces for five seconds by default, so an observation made sooner than this

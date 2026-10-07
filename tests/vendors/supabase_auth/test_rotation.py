@@ -20,11 +20,13 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from tools.identity_rotation import apple, keys, rotate
-from tools.identity_rotation.store import Store
+from vendors.supabase_auth.rotation import apple, keys, rotate
+from vendors.supabase_auth.rotation.store import Store
 
 NOW = 1_800_000_000
 DAY = 86_400
+ROOT = Path(__file__).resolve().parents[3]
+"""The repository root: this file is `tests/vendors/supabase_auth/`, three directories down."""
 
 
 def generate_team_key() -> bytes:
@@ -653,3 +655,154 @@ def test_a_policy_refuses_settings_it_cannot_honour(tmp_path: Path) -> None:
     with pytest.raises(rotate.ConfigError, match="positive"):
         rotate.Policy.load(write(propagation_seconds=0))
     assert rotate.Policy.load(write()).key_lifetime_seconds == 100
+
+
+# --------------------------------------------------------------------------------- the operations
+
+
+def test_composing_a_policy_keeps_the_shipped_intervals_and_takes_the_deployment_identifiers(
+    tmp_path: Path, team_key: Path
+) -> None:
+    """The effective policy is the package's intervals plus this deployment's names.
+
+    Read from the file the package ships rather than restated here, so a template that stops
+    parsing or loses a value fails in this test rather than in a container at boot.
+    """
+    shipped = ROOT / "vendors" / "supabase_auth" / "config" / "rotation.json.example"
+    out = tmp_path / "rotation.json"
+
+    composed = rotate.compose_policy(
+        template=shipped,
+        out=out,
+        overrides={
+            "apple_team_id": "TEAM123456",
+            "apple_key_id": "KEY1234567",
+            "apple_client_id": "eulen.web",
+            "apple_team_key_file": str(team_key),
+            "jwks_url": "http://127.0.0.1:9999/.well-known/jwks.json",
+        },
+    )
+
+    assert composed.key_lifetime_seconds == 90 * DAY
+    assert composed.apple_lifetime_seconds == 30 * DAY
+    assert composed.overlap_seconds == keys.overlap_seconds(
+        access_token_lifetime=3600, jwks_cache_ttl=600, clock_skew=60
+    )
+    assert composed.apple_team_id == "TEAM123456"
+    assert composed.apple_client_id == "eulen.web"
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="Windows has no POSIX file modes")
+def test_the_composed_policy_is_private(tmp_path: Path, team_key: Path) -> None:
+    """It is not a secret, but it sits beside the state directory, so it is not readable either."""
+    shipped = ROOT / "vendors" / "supabase_auth" / "config" / "rotation.json.example"
+    out = tmp_path / "rotation.json"
+
+    rotate.compose_policy(
+        template=shipped,
+        out=out,
+        overrides={"apple_team_key_file": str(team_key), "apple_team_id": "TEAM123456"},
+    )
+
+    assert out.stat().st_mode & 0o077 == 0
+
+
+def test_composing_a_policy_refuses_a_template_that_is_not_an_object(tmp_path: Path) -> None:
+    broken = tmp_path / "broken.json"
+    broken.write_text('["not", "a", "policy"]', encoding="utf-8")
+
+    with pytest.raises(rotate.ConfigError, match="not a JSON object"):
+        rotate.compose_policy(template=broken, out=tmp_path / "out.json", overrides={})
+
+
+def test_a_forced_rotation_publishes_without_waiting_for_the_lifetime(
+    policy: rotate.Policy,
+) -> None:
+    """`--force` is "rotate now": the publish becomes due whatever the signer's age is."""
+    active = keys.generate("k1", created_at=NOW)
+
+    planned, steps = rotate.plan_keys([active], now=NOW, policy=policy, force=True)
+
+    assert [step.action for step in steps] == ["published"]
+    pending = next(key for key in planned if key.state == keys.PENDING)
+    assert pending.promote_at == NOW + policy.propagation_seconds
+    assert keys.active(planned).kid == "k1", "forcing publishes; it does not skip the propagation"
+
+
+def test_forcing_a_rotation_twice_does_not_publish_a_second_key(policy: rotate.Policy) -> None:
+    """A forced run with a key already waiting is a no-op, not two candidates for one turn."""
+    active = keys.generate("k1", created_at=NOW)
+    published, _ = rotate.plan_keys([active], now=NOW, policy=policy, force=True)
+
+    planned, steps = rotate.plan_keys(published, now=NOW, policy=policy, force=True)
+
+    assert steps == []
+    assert planned == published
+
+
+def test_retiring_a_key_now_drops_it_in_the_same_pass(policy: rotate.Policy) -> None:
+    """The compromise case: the overlap is a promise, and this is the one time it is not."""
+    first = keys.generate("k1", created_at=NOW)
+    promoted = keys.promote(
+        keys.publish([first], now=NOW, promote_at=NOW), now=NOW, overlap_seconds=4260
+    )
+    assert next(key for key in promoted if key.state == keys.RETIRING).retire_after == NOW + 4260
+
+    current, retired = keys.retire_now(promoted, kids=["k1"], now=NOW)
+    planned, steps = rotate.plan_keys(current, now=NOW, policy=policy)
+
+    assert retired == ["k1"]
+    assert [step.action for step in steps] == ["dropped"]
+    assert all(key.kid != "k1" for key in planned)
+
+
+def test_retiring_the_key_that_signs_is_refused() -> None:
+    """Half a rotation is worse than no rotation: there would be nothing to sign with."""
+    active = keys.generate("k1", created_at=NOW)
+
+    with pytest.raises(ValueError, match="is the key that signs"):
+        keys.retire_now([active], kids=["k1"], now=NOW)
+
+
+def test_retiring_a_key_that_has_not_signed_yet_is_refused() -> None:
+    active = keys.generate("k1", created_at=NOW)
+    pending = keys.publish([active], now=NOW, promote_at=NOW + 600)
+    kid = next(key.kid for key in pending if key.state == keys.PENDING)
+
+    with pytest.raises(ValueError, match="waiting to be promoted"):
+        keys.retire_now(pending, kids=[kid], now=NOW)
+
+
+def test_retiring_a_key_nobody_has_is_refused() -> None:
+    active = keys.generate("k1", created_at=NOW)
+
+    with pytest.raises(ValueError, match="no such key"):
+        keys.retire_now([active], kids=["k9"], now=NOW)
+
+
+async def test_a_forced_rotation_and_an_immediate_retirement_can_both_be_asked_for(
+    policy: rotate.Policy, store: Store
+) -> None:
+    """The compromise sequence, in the operator's own words: `--force`, then `--retire <kid>`.
+
+    The adopted key stands in for "a key the deployment was publishing and this tool then took
+    over", which is the key an operator retiring a compromise would be pointing at.
+    """
+    foreign = keys.generate("foreign", created_at=NOW)
+    probe = DocumentProbe(store, [foreign.emitted()])
+    deployment = rotate.Deployment(store=store, policy=policy)
+
+    first = await rotate.apply(deployment, probe=probe, now=NOW, timeout=1.0)
+    assert keys_only(first) == ["adopted", "bootstrapped"]
+    assert "foreign" in published_kids(store)
+
+    forced = await rotate.apply(deployment, probe=probe, now=NOW + 1, timeout=1.0, force=True)
+    assert "published" in keys_only(forced)
+
+    retired = await rotate.apply(
+        deployment, probe=probe, now=NOW + 2, timeout=1.0, retire=["foreign"]
+    )
+
+    assert "dropped" in keys_only(retired)
+    assert "foreign" not in published_kids(store), "a retired kid leaves the document"
+    assert any("foreign" in step.detail for step in retired.steps)

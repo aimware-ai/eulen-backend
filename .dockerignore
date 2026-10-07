@@ -1,0 +1,16 @@
+# What neither image needs. Both services in this repository build with the repository root as the
+# Docker context, and every COPY in both Dockerfiles names a real source path, so excluding the
+# virtualenv, the VCS history and the caches costs nothing and keeps the context small.
+.git
+.github
+.venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+.coverage.*
+htmlcov
+out
+eval

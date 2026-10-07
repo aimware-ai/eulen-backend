@@ -1,0 +1,254 @@
+#!/bin/sh
+# Supabase Auth's entrypoint for Eulen: become ready, then supervise.
+#
+# This script is **the environment boundary for this container**. Everything the rotation engine
+# and GoTrue need arrives here as a variable and leaves as a command-line argument, because
+# `vendors/supabase_auth/rotation/` reads nothing ambient — the same rule `config/` enforces for
+# the backend, applied to the one process group that does not run through it.
+#
+# It does four things, in this order, and the order is the design:
+#
+# 1. **Refuse to start on a configuration that cannot work.** A missing variable, a value still
+#    carrying the `<…>` placeholder from `config/auth.env.example`, a signing secret too short to
+#    be one — each is a failure here, named, rather than a GoTrue that boots into a state nobody
+#    can sign into. A deploy that copies the template and forgets to fill it in fails loudly.
+# 2. **Prepare the volume.** The directories are created `0700` and owned by the user GoTrue runs
+#    as, and the Apple team key is materialised from its variable at `0600`. A rotation writes the
+#    file GoTrue reads, so the two must agree on a user: a directory written by root is a directory
+#    the service cannot read, which is the failure the rotation engine's own proof hit first.
+# 3. **Become ready.** The role bootstrap and the `email_verified` hook are applied (idempotently),
+#    an effective rotation policy is composed, and a rotation is applied. **This is fatal if it
+#    fails**, unlike every later rotation: with no signing key there is no identity service at all,
+#    so a container that started anyway would be healthy and useless.
+# 4. **Supervise.** GoTrue runs in the background and its exit status is this script's; an hourly
+#    loop applies whatever rotation is due. That loop is never fatal — a rotation that fails leaves
+#    GoTrue signing with keys that still work, and taking sign-in down to report a stale-but-valid
+#    credential would trade a future problem for a present outage. It alarms instead: an error-level
+#    line here, and a Sentry message when a DSN is configured, which is where every other alert in
+#    this deployment goes.
+#
+# The hourly poll is not a calendar. What is *due* is decided by the policy from each secret's own
+# deadline (`config/rotation.json.example`), so the interval below only bounds how long after a
+# deadline the alarm is raised — and the alarm margins are days wide.
+#
+# SSH is not involved, no secret is written to a log, and no secret is passed as an argument: the
+# database's bootstrap password reaches `psql` through `PGOPTIONS` precisely so it never appears in
+# a process listing that another process in this container could read.
+
+set -eu
+
+AUTH_BASE_DIR="${AUTH_BASE_DIR:-/var/lib/auth}"
+AUTH_RUN_USER="${AUTH_RUN_USER:-supabase}"
+AUTH_CONFIG_DIR="${AUTH_CONFIG_DIR:-${AUTH_BASE_DIR}/conf}"
+AUTH_ROTATION_TEMPLATE="${AUTH_ROTATION_TEMPLATE:-/etc/auth/rotation.json}"
+AUTH_SQL_DIR="${AUTH_SQL_DIR:-/etc/auth/sql}"
+AUTH_DATABASE_WAIT_SECONDS="${AUTH_DATABASE_WAIT_SECONDS:-120}"
+AUTH_ROTATION_POLL_SECONDS="${AUTH_ROTATION_POLL_SECONDS:-3600}"
+PORT="${PORT:-9999}"
+SWEEP="${AUTH_ROTATION_TIMEOUT_SECONDS:-120}"
+
+fatal() {
+    printf 'auth-entrypoint: %s\n' "$1" >&2
+    exit 64
+}
+
+alarm() {
+    printf 'auth-entrypoint: ALARM %s\n' "$1" >&2
+}
+
+# Indirect expansion, which POSIX sh has no `${!name}` for.
+value_of() {
+    eval "printf '%s' \"\${$1:-}\""
+}
+
+require() {
+    _value="$(value_of "$1")"
+    [ -n "$_value" ] || fatal "$1 is required"
+    case "$_value" in
+        *'<'* | *'>'*)
+            fatal "$1 still carries a placeholder: fill it in, or remove it from the environment"
+            ;;
+    esac
+}
+
+# A secret is required *and* long enough to be one, because the failure this prevents is a
+# deployment that runs with something a person typed for convenience.
+require_secret() {
+    require "$1"
+    _value="$(value_of "$1")"
+    [ "${#_value}" -ge "$2" ] || fatal "$1 must be at least $2 characters"
+}
+
+# Whitespace or a quote in one of these two breaks either the `psql` setting it travels in or the
+# connection string it is also part of, and both failures look like a database problem.
+require_unquoted() {
+    require_secret "$1" "$2"
+    _value="$(value_of "$1")"
+    case "$_value" in
+        *[[:space:]]* | *"'"* | *'"'* | *=*)
+            fatal "$1 must not contain whitespace, a quote or '='"
+            ;;
+    esac
+}
+
+run_rotation() {
+    su-exec "$AUTH_RUN_USER" python3 -m vendors.supabase_auth.rotation.rotate \
+        --base "$AUTH_BASE_DIR" \
+        --sentry-dsn "${SENTRY_DSN:-}" \
+        "$@"
+}
+
+# ─────────────────────────────────────────────────────────────── 1. the configuration ─────
+for _name in \
+    AUTH_DATABASE_ADMIN_URL \
+    AUTH_DATABASE_SERVICE_URL \
+    API_EXTERNAL_URL \
+    GOTRUE_SITE_URL \
+    GOTRUE_JWT_ISSUER \
+    GOTRUE_JWT_AUD \
+    GOTRUE_SMTP_HOST \
+    GOTRUE_SMTP_USER \
+    GOTRUE_SMTP_ADMIN_EMAIL \
+    AUTH_APPLE_TEAM_ID \
+    AUTH_APPLE_KEY_ID; do
+    require "$_name"
+done
+
+for _name in \
+    AUTH_DB_ADMIN_PASSWORD \
+    GOTRUE_JWT_SECRET \
+    GOTRUE_SMTP_PASS \
+    AUTH_APPLE_TEAM_KEY \
+    GOTRUE_SECURITY_CAPTCHA_SECRET; do
+    require_secret "$_name" 16
+done
+
+# The database password is also part of a connection string; the others only travel in a setting.
+# `AUTH_DATABASE_SERVICE_URL`'s password is `AUTH_DB_ADMIN_PASSWORD` by construction — the
+# bootstrap sets the role's password from one and the service connects with the other, and the two
+# disagreeing is a service that cannot reach its own database.
+require_unquoted AUTH_DB_ADMIN_PASSWORD 16
+
+require GOTRUE_EXTERNAL_APPLE_CLIENT_ID
+
+# The five providers the product advertises. A provider left unconfigured is not a broken
+# deployment — `/settings` stops advertising it and the client stops offering the button — which is
+# exactly why a half-configured one is worse: five dead buttons and a deployment that looks healthy.
+# `GOTRUE_EXTERNAL_APPLE_SECRET` is deliberately absent from this list: the rotation mints it.
+for _provider in GOOGLE FACEBOOK APPLE AZURE X; do
+    for _suffix in ENABLED CLIENT_ID SECRET; do
+        require "GOTRUE_EXTERNAL_${_provider}_${_suffix}"
+    done
+done
+for _provider in GOOGLE FACEBOOK AZURE X; do
+    require "GOTRUE_EXTERNAL_${_provider}_REDIRECT_URI"
+done
+
+# The two settings that make the token fit Eulen's contract at all. Without the hook there is no
+# `email_verified` and §6.2 refuses every student a credit; without the asymmetric key set there is
+# no JWKS and every token is refused at the signature check (§5.2).
+[ "$(value_of GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED)" = "true" ] ||
+    fatal "GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED must be true: the hook is what adds email_verified"
+[ -n "$(value_of GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_URI)" ] ||
+    fatal "GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_URI is required"
+
+# ─────────────────────────────────────────────────────────────────── 2. the volume ─────
+mkdir -p "$AUTH_BASE_DIR" "$AUTH_CONFIG_DIR" "$AUTH_BASE_DIR/state" "$AUTH_BASE_DIR/keys"
+chown -R "$AUTH_RUN_USER" "$AUTH_BASE_DIR"
+chmod 0700 "$AUTH_BASE_DIR" "$AUTH_CONFIG_DIR" "$AUTH_BASE_DIR/state" "$AUTH_BASE_DIR/keys"
+
+APPLE_TEAM_KEY_FILE="${AUTH_BASE_DIR}/keys/apple_team_key.pem"
+printf '%s\n' "$AUTH_APPLE_TEAM_KEY" > "$APPLE_TEAM_KEY_FILE"
+chmod 0600 "$APPLE_TEAM_KEY_FILE"
+chown "$AUTH_RUN_USER" "$APPLE_TEAM_KEY_FILE"
+case "$(head -n 1 "$APPLE_TEAM_KEY_FILE")" in
+    *"PRIVATE KEY"*) : ;;
+    *) fatal "AUTH_APPLE_TEAM_KEY does not look like a PEM private key" ;;
+esac
+
+# ───────────────────────────────────────────────────────────────────── 3. readiness ─────
+# The policy the engine reads is composed here from the intervals this package ships and the
+# identifiers this deployment has, so no deployment carries its own copy of a 90-day lifetime.
+run_rotation policy \
+    --template "$AUTH_ROTATION_TEMPLATE" \
+    --out "${AUTH_BASE_DIR}/rotation.json" \
+    --apple-team-id "$AUTH_APPLE_TEAM_ID" \
+    --apple-key-id "$AUTH_APPLE_KEY_ID" \
+    --apple-client-id "$GOTRUE_EXTERNAL_APPLE_CLIENT_ID" \
+    --apple-team-key-file "$APPLE_TEAM_KEY_FILE" \
+    --jwks-url "http://127.0.0.1:${PORT}/.well-known/jwks.json" >&2
+
+# Postgres accepts connections some time after the container exists, and a migration run against a
+# server that is starting is a boot failure that looks like a schema problem.
+#
+# The connection travels in `PGDATABASE` rather than as `psql`'s argument, because an argument is in
+# `/proc/<pid>/cmdline`, which every process in this container can read — and the credentials here
+# are the database *owner's*, which may create roles. In the environment they are readable only by
+# this process's own user. (`PGDATABASE` takes a connection URI; if a future `psql` disagrees, the
+# fix is to pass the URL as the argument and accept that exposure knowingly, not to put the password
+# in a `PGPASSWORD` nobody can see either.)
+_waited=0
+until PGDATABASE="$AUTH_DATABASE_ADMIN_URL" psql --no-psqlrc --quiet --command 'select 1' \
+    >/dev/null 2>&1; do
+    [ "$_waited" -lt "$AUTH_DATABASE_WAIT_SECONDS" ] ||
+        fatal "the database did not accept a connection within ${AUTH_DATABASE_WAIT_SECONDS}s"
+    sleep 2
+    _waited=$((_waited + 2))
+done
+
+# Applied on every boot rather than once at provisioning: it is idempotent, and a bootstrap that
+# only ever ran once cannot heal a database somebody changed.
+for _file in "${AUTH_SQL_DIR}"/*.sql; do
+    PGDATABASE="$AUTH_DATABASE_ADMIN_URL" \
+        PGOPTIONS="-c eulen.auth_admin_password=${AUTH_DB_ADMIN_PASSWORD}" \
+        psql --no-psqlrc --set ON_ERROR_STOP=1 --quiet --file "$_file" >&2 ||
+        fatal "applying ${_file} failed"
+done
+
+# The first rotation is part of becoming ready: it creates the signing key if there is none, and a
+# service with no key can answer /health while refusing every token.
+run_rotation apply --applied-by bootstrap --timeout "$SWEEP" >&2 ||
+    fatal "the bootstrap rotation failed: there is no signing key to serve with"
+
+# ─────────────────────────────────────────────────────────────────── 4. supervision ─────
+# GoTrue connects as the service's own role, never as the owner this script bootstrapped with, and
+# the owner's credentials leave the environment before any process that serves a request inherits it.
+export DATABASE_URL="$AUTH_DATABASE_SERVICE_URL"
+export GOTRUE_DB_DATABASE_URL="$AUTH_DATABASE_SERVICE_URL"
+unset AUTH_DATABASE_ADMIN_URL AUTH_DB_ADMIN_PASSWORD
+
+# The service binds the port the platform routes to. `PORT` is what the platform injects and
+# `GOTRUE_API_PORT` is what GoTrue reads, and deriving the second from the first is what stops a
+# deployment that binds 9999 from being unreachable behind a proxy that forwards 8080.
+export GOTRUE_API_PORT="$PORT"
+
+su-exec "$AUTH_RUN_USER" auth --config-dir "$AUTH_CONFIG_DIR" &
+AUTH_PID=$!
+
+stop() {
+    kill -TERM "$AUTH_PID" 2>/dev/null || true
+    wait "$AUTH_PID" 2>/dev/null || true
+    exit 0
+}
+trap stop TERM INT
+
+printf 'auth-entrypoint: serving on port %s, rotating every %ss\n' "$PORT" \
+    "$AUTH_ROTATION_POLL_SECONDS" >&2
+
+while kill -0 "$AUTH_PID" 2>/dev/null; do
+    # A sleep that a signal can interrupt: shutdown must not wait out the interval. Started in the
+    # background and waited on so the trap fires immediately.
+    sleep "$AUTH_ROTATION_POLL_SECONDS" &
+    _sleeper=$!
+    wait "$_sleeper" 2>/dev/null || true
+
+    kill -0 "$AUTH_PID" 2>/dev/null || break
+
+    run_rotation apply --applied-by daily-loop --timeout "$SWEEP" >&2 ||
+        alarm "a rotation was due and did not complete; see the report above"
+    run_rotation status >&2 ||
+        alarm "the rotation reports an alarm: a credential is inside its margin"
+done
+
+# GoTrue exiting is this container exiting, with its status, so the platform restarts it.
+wait "$AUTH_PID"

@@ -40,7 +40,7 @@ capability, decided as such, so the vendor name is the honest name -- a variable
 `PAYMENT_PROCESSOR_KEY` would imply a swappability the architecture does not have.
 """
 
-SCANNED_PACKAGES = ("eulen", "tools")
+SCANNED_PACKAGES = ("eulen", "tools", "vendors")
 
 ENVIRONMENT_READS = (("os", "environ"), ("os", "getenv"))
 

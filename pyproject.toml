@@ -526,7 +526,11 @@ ban-relative-imports = "parents"
 [tool.mypy]
 python_version = "3.13"
 strict = true
-files = ["config", "eulen", "tests", "tools"]
+# `vendors/` is in here for the same reason `tools/` is: it is Python this repository ships, and a
+# third-party service's integration is where a mistake is most expensive. The rotation engine that
+# keeps the identity service's signing keys and Apple's client secret current is `mypy --strict`
+# code, and `tests/vendors/supabase_auth/` is what exercises it.
+files = ["config", "eulen", "tests", "tools", "vendors"]
 exclude = ['^economics/', '^\.claude/']
 warn_unreachable = true
 enable_error_code = ["redundant-expr", "possibly-undefined", "truthy-bool"]
@@ -660,7 +664,10 @@ addopts = "--strict-markers --strict-config"
 timeout = 300
 
 [tool.coverage.run]
-source = ["config", "eulen", "tools"]
+# `vendors/` is measured, not exempted. The rotation engine is the one piece of code in this
+# repository whose failure mode is "every student is signed out", so leaving it outside the floor
+# would be the hole the floor exists to close.
+source = ["config", "eulen", "tools", "vendors"]
 branch = true
 # SQLAlchemy's async layer runs its work in a greenlet, and a tracer that does not know
 # about greenlet switches silently loses the line events that follow one. The effect is

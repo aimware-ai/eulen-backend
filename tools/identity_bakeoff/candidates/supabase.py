@@ -227,6 +227,9 @@ class SupabaseAuth(Candidate):
             cpus=2.0,
             memory="2g",
         )
+        # The recreated container replaces the one in `containers`, which is what the evidence
+        # bundle reads logs from and what `stop` tears down, so it belongs in the list too.
+        self.containers.append(self._idp)
         return await wait_http(f"{BASE}/health", timeout=180.0)
 
     async def start(self) -> dict[str, Any]:

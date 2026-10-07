@@ -1,0 +1,198 @@
+"""The production configuration (`vendors/supabase_auth/config/auth.env.example`, §5.2).
+
+**The template is the artifact the 25 gates were earned with, in production values.** The gates
+were proven against a configuration the bake-off builds for its own harness — a mock provider
+behind a test CA, a mail sink, loopback URLs — and every variable in it that is not *harness-only*
+has to appear here too, or the deployment ships without something a gate depends on. That comparison
+is the point of this file: a variable the harness sets and the template forgets is a gate silently
+lost between "proven" and "deployed".
+
+Three kinds of difference are allowed, and each has to be written down with its reason:
+
+* harness-only — a value that exists to reach the mock provider or the test CA, which production
+  must not have (trusting a test CA is worse than trusting nothing);
+* deliberately not skipped — a check the harness disables for its mock and production keeps;
+* owned elsewhere — a variable the rotation writes into the watched directory instead of the
+  environment.
+
+**And the entrypoint only accepts what the template documents.** The reverse comparison — every
+variable `entrypoint.sh` refuses to start without must be in the template — is what keeps the
+runbook and the code from disagreeing about what a deployment needs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from pathlib import Path
+from typing import Final
+
+import httpx2
+
+from tools.identity_bakeoff import pki
+from tools.identity_bakeoff.candidates.base import Environment
+from tools.identity_bakeoff.candidates.supabase import SupabaseAuth
+from tools.identity_bakeoff.flows import Browser, Mailpit, MockControl
+from tools.identity_bakeoff.mock_providers import ALL_HOSTS
+
+ROOT = Path(__file__).resolve().parents[3]
+VENDOR = ROOT / "vendors" / "supabase_auth"
+TEMPLATE = (VENDOR / "config" / "auth.env.example").read_text(encoding="utf-8")
+SCRIPT = (VENDOR / "image" / "entrypoint.sh").read_text(encoding="utf-8")
+
+PROVIDERS: Final = ("GOOGLE", "FACEBOOK", "APPLE", "AZURE", "X")
+
+# A variable the harness sets, what it is for there, and why the deployment differs. Every entry is
+# a decision somebody made rather than an omission, which is the only reason this list is allowed to
+# exist at all.
+HARNESS_ONLY: Final = {
+    "SSL_CERT_FILE": (
+        "trusts the bake-off's own certificate authority; production trusts the system store"
+    ),
+    "GOTRUE_EXTERNAL_TWITTER_ENABLED": (
+        "the legacy OAuth 1.0a X provider, enabled by the harness only to record which of the two "
+        "X providers a candidate has; production offers the modern one"
+    ),
+    "GOTRUE_EXTERNAL_TWITTER_CLIENT_ID": "as above",
+    "GOTRUE_EXTERNAL_TWITTER_SECRET": "as above",
+    "GOTRUE_EXTERNAL_TWITTER_REDIRECT_URI": "as above",
+}
+
+# Not "harness-only": the harness disables a check its mock cannot satisfy, and the deployment is
+# proved to pass it without (`identity-bakeoff.yml` runs the battery against the built image).
+NOT_SKIPPED_IN_PRODUCTION: Final = {
+    "GOTRUE_EXTERNAL_FACEBOOK_SKIP_NONCE_CHECK": (
+        "a deployment does not skip an authentication check to satisfy a mock; the deployed gate "
+        "run is what proves Facebook passes without it"
+    ),
+}
+
+OWNED_BY_THE_ROTATION: Final = {
+    "GOTRUE_JWT_KEYS": (
+        "the rotation writes the signing key set into the watched directory, which overrides the "
+        "environment"
+    ),
+    "GOTRUE_EXTERNAL_APPLE_SECRET": (
+        "minted from the Apple team key by the rotation, 7 days before each 30-day life ends"
+    ),
+}
+
+# Derived by the entrypoint from something the platform supplies, so that one value cannot disagree
+# with another.
+SUPPLIED_BY_THE_ENTRYPOINT: Final = {
+    "DATABASE_URL": (
+        "exported from AUTH_DATABASE_SERVICE_URL so the service never holds the database owner's "
+        "credentials"
+    ),
+    "GOTRUE_API_PORT": "exported from the platform's PORT, which is the port the proxy routes to",
+}
+
+EXCUSED: Final = {
+    **HARNESS_ONLY,
+    **NOT_SKIPPED_IN_PRODUCTION,
+    **OWNED_BY_THE_ROTATION,
+    **SUPPLIED_BY_THE_ENTRYPOINT,
+}
+
+# A value a deployment must supply rather than the template. Placeholders are the reason the
+# entrypoint can refuse a deployment that copied the file and stopped.
+SECRET_NAME = re.compile(r"(SECRET|PASSWORD|PASS$|TEAM_KEY|_DSN$|_KEY$)")
+
+
+def template() -> dict[str, str]:
+    """The template's assignment lines: a flat `KEY=value` file, comments ignored."""
+    values: dict[str, str] = {}
+    for line in TEMPLATE.splitlines():
+        if line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.partition("=")
+        if name.strip():
+            values[name.strip()] = value.strip()
+    return values
+
+
+def proven_environment(tmp_path: Path) -> dict[str, str]:
+    """The bake-off's own configuration, built from the harness rather than restated here."""
+    certs = tmp_path / "certs"
+    pki.write_authority_and_server(certs, list(ALL_HOSTS))
+    pki.write_apple_team_key(certs)
+    http = httpx2.AsyncClient(timeout=30.0)
+    environment = Environment(
+        work=tmp_path,
+        certs=certs,
+        network="test",
+        mock_tls_port=8443,
+        browser=Browser(certs / pki.CA_FILE, 8443),
+        mail=Mailpit("http://127.0.0.1:8025"),
+        mock=MockControl("http://127.0.0.1:8081"),
+        http=http,
+    )
+    try:
+        return SupabaseAuth(environment)._environment()
+    finally:
+        asyncio.run(http.aclose())
+
+
+def test_every_variable_the_proven_configuration_sets_is_in_the_template(
+    tmp_path: Path,
+) -> None:
+    """A harness variable the template forgets is a gate lost between proven and deployed."""
+    proven = set(proven_environment(tmp_path))
+    documented = set(template())
+
+    missing = proven - documented - set(EXCUSED)
+
+    assert not missing, (
+        f"{sorted(missing)} is set by the configuration the 25 gates were proven against and is "
+        "neither in config/auth.env.example nor excused with a reason in this test"
+    )
+
+
+def test_the_excuses_are_still_excuses(tmp_path: Path) -> None:
+    """An excuse for a variable the harness no longer sets is a stale decision, not a decision."""
+    proven = set(proven_environment(tmp_path))
+
+    assert set(EXCUSED) <= proven, (
+        f"{sorted(set(EXCUSED) - proven)} is excused here and no longer set by the harness"
+    )
+
+
+def test_the_template_covers_every_provider_the_product_advertises() -> None:
+    """Five buttons in the product, five providers here, and X's is the modern OAuth 2.0 one.
+
+    Apple's `SECRET` is the exception, and the only one: it is not a variable a deployment sets,
+    because the rotation mints it (`rotation/apple.py`).
+    """
+    documented = template()
+
+    for provider in PROVIDERS:
+        for suffix in ("ENABLED", "CLIENT_ID", "SECRET"):
+            if provider == "APPLE" and suffix == "SECRET":
+                continue
+            assert f"GOTRUE_EXTERNAL_{provider}_{suffix}" in documented
+        if provider != "APPLE":
+            assert f"GOTRUE_EXTERNAL_{provider}_REDIRECT_URI" in documented
+
+
+def test_the_template_covers_every_variable_the_entrypoint_requires() -> None:
+    """The runbook and the code cannot disagree about what a deployment must set."""
+    documented = template()
+    required = {
+        match.group(2)
+        for match in re.finditer(
+            r"^\s*(require|require_secret|require_unquoted)\s+([A-Z][A-Z0-9_]*)", SCRIPT, re.M
+        )
+    }
+
+    assert required, "the entrypoint's required-variable checks must be findable here"
+    assert required <= set(documented), (
+        f"{sorted(required - set(documented))} is required by image/entrypoint.sh and absent from "
+        "config/auth.env.example"
+    )
+
+
+def test_no_secret_in_the_template_carries_a_usable_value() -> None:
+    """Every secret-named variable is a placeholder or empty, never a value somebody typed."""
+    for name, value in template().items():
+        if SECRET_NAME.search(name) and not name.endswith("_ENABLED"):
+            assert value == "" or "<" in value, f"{name} must be a placeholder, not a value"

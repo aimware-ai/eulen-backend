@@ -185,8 +185,9 @@ def adopt(
     no private material, and dropped once the overlap covering the tokens it signed has elapsed.
 
     Its `created_at` is the moment of adoption, the earliest this tool can honestly speak to about a
-    key it did not create. Adoption also delays the next promotion, because `promote` refuses to run
-    while any key is still inside its overlap.
+    key it did not create. An adopted key also starts inside its overlap, so the next promotion
+    carries it along rather than replacing it: `promote` preserves every key that is still inside
+    its overlap, and a set with two retirees is perfectly representable.
     """
     known = {key.kid for key in keys}
     adopted = [
@@ -203,6 +204,40 @@ def adopt(
         if jwk.get("kid") and str(jwk["kid"]) not in known
     ]
     return [*keys, *adopted], [key.kid for key in adopted]
+
+
+def retire_now(
+    keys: Sequence[SigningKey], *, kids: Sequence[str], now: int
+) -> tuple[list[SigningKey], list[str]]:
+    """Stop trusting a key at once, for the case the overlap is not a feature.
+
+    The overlap exists so tokens signed by a key that has stopped signing stay verifiable. That is
+    the right default and the wrong answer to a key somebody believes is compromised, where every
+    remaining second of publication is a second an attacker's forgery verifies. Setting a key's
+    retirement to now makes the next `drop_due`, in the same planning pass, remove it from the
+    document — after which the reload that follows cannot publish it again.
+
+    Refused for the signing key, and refused for a key that has not signed yet. Dropping the signer
+    would leave nothing to sign with until a replacement is promoted, so the sequence is: rotate
+    first (`apply --force` publishes a replacement, the next pass promotes it), then retire the old
+    kid. Half-done is worse than refused, so it is refused.
+    """
+    known = {key.kid for key in keys}
+    unknown = [kid for kid in kids if kid not in known]
+    if unknown:
+        raise ValueError(f"no such key: {', '.join(unknown)}")
+    signing = active(keys).kid
+    if signing in kids:
+        raise ValueError(
+            f"{signing} is the key that signs; publish and promote a replacement first "
+            "(`apply --force`, then the next pass), and retire this kid afterwards"
+        )
+    pending = [key.kid for key in keys if key.state == PENDING]
+    if any(kid in pending for kid in kids):
+        raise ValueError(
+            "a key that is waiting to be promoted is cancelled by dropping it, not by retiring it"
+        )
+    return [replace(key, retire_after=now) if key.kid in kids else key for key in keys], list(kids)
 
 
 def rotation_due(keys: Sequence[SigningKey], *, now: int, key_lifetime_seconds: int) -> bool:

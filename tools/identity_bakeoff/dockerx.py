@@ -104,6 +104,7 @@ class Container:
         aliases: list[str] | None = None,
         env: dict[str, str] | None = None,
         volumes: dict[str, str] | None = None,
+        writable_volumes: dict[str, str] | None = None,
         ports: dict[int, int] | None = None,
         cpus: float | None = None,
         memory: str | None = None,
@@ -118,6 +119,11 @@ class Container:
             args += ["-e", f"{key}={value}"]
         for host, target in (volumes or {}).items():
             args += ["-v", f"{host}:{target}:ro"]
+        # `volumes` are read-only: every use of them so far is a certificate authority. A volume
+        # that an identity provider writes its signing keys into is the other case, and it gets its
+        # own parameter rather than a mode flag, so a read-only mount stays the default.
+        for host, target in (writable_volumes or {}).items():
+            args += ["-v", f"{host}:{target}"]
         for host_port, container_port in (ports or {}).items():
             args += ["-p", f"127.0.0.1:{host_port}:{container_port}"]
         if cpus is not None:

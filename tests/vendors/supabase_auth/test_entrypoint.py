@@ -1,0 +1,246 @@
+"""`vendors/supabase_auth/image/entrypoint.sh`, run against stand-ins on `PATH`.
+
+The script is the environment boundary for this container and the only place a credential could leak
+into a place another process can read, so it is tested as behaviour rather than reviewed as text:
+every other program it starts is replaced by a shim that records what it was asked to do, and the
+assertions are about the *order*, the *arguments* and the *environment* those shims saw.
+
+What this cannot prove is that GoTrue accepts what it is given — that is `identity-bakeoff.yml`,
+which runs the built image through the contract battery. What it can prove is that the image's own
+startup path does the five things it claims to: refuse a broken configuration by name, write the key
+material private, apply the DDL before the rotation, rotate before the server starts, and hand the
+server the watch directory with the database owner's credentials gone from its environment.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+ENTRYPOINT = ROOT / "vendors" / "supabase_auth" / "image" / "entrypoint.sh"
+
+SHELL = shutil.which("sh")
+posix_shell = pytest.mark.skipif(
+    SHELL is None or os.name == "nt", reason="entrypoint.sh runs under a POSIX shell"
+)
+
+OWNER_PASSWORD: Final = "ownerpassword-distinctive"
+SERVICE_PASSWORD: Final = "servicepassword1234"
+
+PROVIDERS: Final = ("GOOGLE", "FACEBOOK", "APPLE", "AZURE", "X")
+
+# Each shim records what it was asked to do, and the two that would otherwise need a real program —
+# `su-exec` and `chown` — only pretend. `auth` stays alive for two seconds so the supervisor's loop
+# runs, then exits non-zero, which is the status the script has to propagate.
+SHIMS: Final = {
+    "su-exec": 'shift\nprintf "su-exec %s\\n" "$*" >> "$AUTH_TEST_LOG"\n'
+    'if [ "$1" = "auth" ]; then\n'
+    '  printf "auth-env admin=%s service=%s\\n" "${AUTH_DATABASE_ADMIN_URL:-<unset>}" '
+    '"${DATABASE_URL:-<unset>}" >> "$AUTH_TEST_LOG"\nfi\n"$@"\n',
+    "psql": 'printf "psql %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
+    "python3": 'printf "python3 %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
+    "auth": 'printf "auth %s\\n" "$*" >> "$AUTH_TEST_LOG"\nsleep 2\nexit 7\n',
+    "chown": 'printf "chown %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
+}
+
+
+def _environment(tmp_path: Path, **overrides: str) -> dict[str, str]:
+    """A valid deployment's environment, so each test can vary exactly one thing."""
+    variables: dict[str, str] = {
+        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        "AUTH_TEST_LOG": str(tmp_path / "calls.log"),
+        "AUTH_BASE_DIR": str(tmp_path / "auth"),
+        "AUTH_ROTATION_POLL_SECONDS": "1",
+        "AUTH_DATABASE_ADMIN_URL": f"postgres://owner:{OWNER_PASSWORD}@db:5432/auth",
+        "AUTH_DATABASE_SERVICE_URL": f"postgres://supabase_auth_admin:{SERVICE_PASSWORD}@db:5432/auth",
+        "AUTH_DB_ADMIN_PASSWORD": SERVICE_PASSWORD,
+        "API_EXTERNAL_URL": "https://auth.test",
+        "GOTRUE_SITE_URL": "https://app.test",
+        "GOTRUE_JWT_ISSUER": "https://auth.test",
+        "GOTRUE_JWT_AUD": "authenticated",
+        "GOTRUE_JWT_SECRET": "0123456789abcdef0123456789abcdef",
+        "GOTRUE_SMTP_HOST": "smtp.resend.com",
+        "GOTRUE_SMTP_USER": "resend",
+        "GOTRUE_SMTP_ADMIN_EMAIL": "no-reply@eulen.test",
+        "GOTRUE_SMTP_PASS": "re_0123456789abcdef",
+        "GOTRUE_SECURITY_CAPTCHA_SECRET": "turnstile-0123456789abcdef",
+        "AUTH_APPLE_TEAM_KEY": "-----BEGIN PRIVATE KEY-----\nTEAMKEY\n-----END PRIVATE KEY-----\n",
+        "AUTH_APPLE_TEAM_ID": "TEAM123456",
+        "AUTH_APPLE_KEY_ID": "KEY1234567",
+        "GOTRUE_EXTERNAL_APPLE_CLIENT_ID": "com.eulen.web",
+        "GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED": "true",
+        "GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_URI": "pg-functions://postgres/public/custom_access_token_hook",
+    }
+    for provider in PROVIDERS:
+        for suffix in ("ENABLED", "CLIENT_ID", "SECRET"):
+            variables[f"GOTRUE_EXTERNAL_{provider}_{suffix}"] = (
+                f"{provider.lower()}-{suffix.lower()}"
+            )
+        if provider != "APPLE":
+            variables[f"GOTRUE_EXTERNAL_{provider}_REDIRECT_URI"] = "https://auth.test/callback"
+    variables.update(overrides)
+    return variables
+
+
+def _shims(tmp_path: Path) -> None:
+    """Every external program the script starts, replaced by something that records the call."""
+    directory = tmp_path / "bin"
+    directory.mkdir(exist_ok=True)
+    for name, body in SHIMS.items():
+        shim = directory / name
+        shim.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+        shim.chmod(0o755)
+
+
+def _run_with(environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    assert SHELL is not None
+    return subprocess.run(
+        [SHELL, str(ENTRYPOINT)], env=environment, capture_output=True, text=True, check=False
+    )
+
+
+def _run(tmp_path: Path, **overrides: str) -> subprocess.CompletedProcess[str]:
+    _shims(tmp_path)
+    return _run_with(_environment(tmp_path, **overrides))
+
+
+def _calls(tmp_path: Path) -> list[str]:
+    log = tmp_path / "calls.log"
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+@posix_shell
+@pytest.mark.parametrize(
+    "variable",
+    ["AUTH_DATABASE_SERVICE_URL", "GOTRUE_JWT_ISSUER", "AUTH_APPLE_TEAM_ID", "GOTRUE_SMTP_PASS"],
+)
+def test_it_refuses_to_start_without_a_required_variable(tmp_path: Path, variable: str) -> None:
+    _shims(tmp_path)
+    environment = _environment(tmp_path)
+    del environment[variable]
+
+    ran = _run_with(environment)
+
+    assert ran.returncode == 64
+    assert variable in ran.stderr
+    assert _calls(tmp_path) == [], "nothing may be started before the configuration is accepted"
+
+
+@posix_shell
+def test_it_refuses_a_value_still_carrying_a_placeholder(tmp_path: Path) -> None:
+    ran = _run(tmp_path, API_EXTERNAL_URL="https://<domain>")
+
+    assert ran.returncode == 64
+    assert "placeholder" in ran.stderr
+
+
+@posix_shell
+def test_it_refuses_a_signing_secret_too_short_to_be_one(tmp_path: Path) -> None:
+    ran = _run(tmp_path, GOTRUE_JWT_SECRET="short")
+
+    assert ran.returncode == 64
+    assert "GOTRUE_JWT_SECRET" in ran.stderr
+
+
+@posix_shell
+def test_it_refuses_to_start_with_the_hook_disabled(tmp_path: Path) -> None:
+    """Without the hook there is no `email_verified`, so every student is unverified (§6.2)."""
+    ran = _run(tmp_path, GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED="false")
+
+    assert ran.returncode == 64
+    assert "email_verified" in ran.stderr
+
+
+@posix_shell
+def test_it_becomes_ready_in_order_and_then_supervises(tmp_path: Path) -> None:
+    ran = _run(tmp_path)
+    calls = _calls(tmp_path)
+    joined = "\n".join(calls)
+
+    assert ran.returncode == 7, ran.stderr + joined
+
+    # Composed, then the database, then the DDL, then the rotation, then the server.
+    policy = next(index for index, call in enumerate(calls) if " policy " in call)
+    probe = next(index for index, call in enumerate(calls) if "--command select 1" in call)
+    roles = next(index for index, call in enumerate(calls) if "0001_auth_roles.sql" in call)
+    hook = next(index for index, call in enumerate(calls) if "0002_email_verified_hook.sql" in call)
+    bootstrap = next(
+        index
+        for index, call in enumerate(calls)
+        if " apply " in call and "--applied-by bootstrap" in call
+    )
+    serving = next(index for index, call in enumerate(calls) if "auth --config-dir" in call)
+
+    assert policy < probe < roles < hook < bootstrap < serving
+
+    # The server is handed the directory GoTrue watches, not a mode where it cannot be rotated.
+    assert f"--config-dir {tmp_path / 'auth' / 'conf'}" in calls[serving]
+
+
+@posix_shell
+def test_the_supervisor_keeps_rotating_while_the_server_runs(tmp_path: Path) -> None:
+    """The loop is not decoration: the first pass after startup applies a rotation."""
+    ran = _run(tmp_path)
+    calls = _calls(tmp_path)
+
+    assert ran.returncode == 7
+    assert any("--applied-by daily-loop" in call for call in calls)
+    assert any(" status" in call for call in calls)
+
+
+@posix_shell
+def test_the_database_owners_credentials_are_not_in_any_argument(tmp_path: Path) -> None:
+    """`/proc/<pid>/cmdline` is world-readable inside the container; GoTrue runs as another user.
+
+    The owner may create roles, so its password must not be readable by the process that serves
+    requests. It travels in `PGDATABASE`, which is this process's environment.
+    """
+    ran = _run(tmp_path)
+    calls = _calls(tmp_path)
+
+    assert ran.returncode == 7
+    assert calls, "the run must have started something"
+    for call in calls:
+        assert OWNER_PASSWORD not in call
+        assert SERVICE_PASSWORD not in call
+
+
+@posix_shell
+def test_the_server_gets_the_service_credentials_and_not_the_owners(tmp_path: Path) -> None:
+    ran = _run(tmp_path)
+    calls = _calls(tmp_path)
+    auth_environment = next(call for call in calls if call.startswith("auth-env "))
+
+    assert ran.returncode == 7
+    assert "admin=<unset>" in auth_environment
+    assert (
+        f"service=postgres://supabase_auth_admin:{SERVICE_PASSWORD}@db:5432/auth"
+        in auth_environment
+    )
+
+
+@posix_shell
+def test_the_key_material_is_written_private(tmp_path: Path) -> None:
+    ran = _run(tmp_path)
+    base = tmp_path / "auth"
+
+    assert ran.returncode == 7
+    key = base / "keys" / "apple_team_key.pem"
+    assert key.read_text(encoding="utf-8").startswith("-----BEGIN PRIVATE KEY-----")
+    assert key.stat().st_mode & 0o077 == 0, "the team key is nobody else's to read"
+    for directory in (base, base / "conf", base / "state", base / "keys"):
+        assert directory.stat().st_mode & 0o077 == 0, f"{directory} holds private material"
+
+
+@posix_shell
+def test_a_team_key_that_is_not_a_key_is_refused(tmp_path: Path) -> None:
+    ran = _run(tmp_path, AUTH_APPLE_TEAM_KEY="not-a-pem-at-all-but-long-enough")
+
+    assert ran.returncode == 64
+    assert "AUTH_APPLE_TEAM_KEY" in ran.stderr

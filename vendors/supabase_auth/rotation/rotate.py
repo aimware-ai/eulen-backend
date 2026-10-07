@@ -20,8 +20,8 @@ rather than a discovery at sign-in time.
 
 Run it as:
 
-    python -m tools.identity_rotation.rotate --base /data/identity status
-    python -m tools.identity_rotation.rotate --base /data/identity apply
+    python -m vendors.supabase_auth.rotation.rotate --base /data/identity status
+    python -m vendors.supabase_auth.rotation.rotate --base /data/identity apply
 """
 
 from __future__ import annotations
@@ -30,7 +30,6 @@ import argparse
 import asyncio
 import json
 import logging
-import os
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -39,12 +38,13 @@ from pathlib import Path
 from typing import Any, Final, Protocol
 
 import httpx2
+import sentry_sdk
 
-from tools.identity_rotation import apple, keys
-from tools.identity_rotation.keys import SigningKey
-from tools.identity_rotation.store import Store, redact
+from vendors.supabase_auth.rotation import apple, keys
+from vendors.supabase_auth.rotation.keys import SigningKey
+from vendors.supabase_auth.rotation.store import Store, redact
 
-logger = logging.getLogger("identity_rotation")
+logger = logging.getLogger("vendors.supabase_auth.rotation")
 
 MAX_STEPS: Final = 4
 """A settled state machine needs three transitions at most (publish, promote, drop). More than this
@@ -92,28 +92,36 @@ class Policy:
 
     @classmethod
     def load(cls, path: Path) -> Policy:
-        """Read the policy document, refusing unknown keys: a typo must be loud, not ignored."""
+        """Read the policy document, refusing unknown keys: a typo must be loud, not ignored.
+
+        A key beginning with `_` is commentary and is skipped, which is what lets the example in
+        `config/rotation.json.example` carry the derivation of each number beside it. The
+        distinction is worth the five lines: a policy whose numbers are separated from their
+        reasons is a policy nobody can review, and one that accepts anything is a policy where a
+        misspelt `key_lifetime_seconds` silently keeps the default.
+        """
         loaded: Any = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(loaded, dict):
             raise ConfigError(f"{path} is not a JSON object")
-        unknown = sorted(set(loaded) - set(POLICY_FIELDS))
+        settings = {name: value for name, value in loaded.items() if not str(name).startswith("_")}
+        unknown = sorted(set(settings) - set(POLICY_FIELDS))
         if unknown:
             raise ConfigError(f"{path} has unknown settings: {unknown}")
-        missing = sorted(name for name in POLICY_FIELDS if name not in loaded)
+        missing = sorted(name for name in POLICY_FIELDS if name not in settings)
         if missing:
             raise ConfigError(f"{path} is missing settings: {missing}")
         policy = cls(
-            jwks_url=str(loaded["jwks_url"]),
-            apple_team_id=str(loaded["apple_team_id"]),
-            apple_key_id=str(loaded["apple_key_id"]),
-            apple_client_id=str(loaded["apple_client_id"]),
-            apple_team_key_file=str(loaded["apple_team_key_file"]),
-            key_lifetime_seconds=int(loaded["key_lifetime_seconds"]),
-            propagation_seconds=int(loaded["propagation_seconds"]),
-            overlap_seconds=int(loaded["overlap_seconds"]),
-            apple_lifetime_seconds=int(loaded["apple_lifetime_seconds"]),
-            apple_renew_before_seconds=int(loaded["apple_renew_before_seconds"]),
-            apple_alarm_before_seconds=int(loaded["apple_alarm_before_seconds"]),
+            jwks_url=str(settings["jwks_url"]),
+            apple_team_id=str(settings["apple_team_id"]),
+            apple_key_id=str(settings["apple_key_id"]),
+            apple_client_id=str(settings["apple_client_id"]),
+            apple_team_key_file=str(settings["apple_team_key_file"]),
+            key_lifetime_seconds=int(settings["key_lifetime_seconds"]),
+            propagation_seconds=int(settings["propagation_seconds"]),
+            overlap_seconds=int(settings["overlap_seconds"]),
+            apple_lifetime_seconds=int(settings["apple_lifetime_seconds"]),
+            apple_renew_before_seconds=int(settings["apple_renew_before_seconds"]),
+            apple_alarm_before_seconds=int(settings["apple_alarm_before_seconds"]),
         )
         policy.validate()
         return policy
@@ -207,12 +215,17 @@ def bootstrap_keys(current: list[SigningKey], *, now: int) -> tuple[list[Signing
 
 
 def plan_keys(
-    current: list[SigningKey], *, now: int, policy: Policy
+    current: list[SigningKey], *, now: int, policy: Policy, force: bool = False
 ) -> tuple[list[SigningKey], list[Step]]:
     """Advance the key state machine through every transition that is due, in order.
 
     Dropping is tried before promoting, so a key whose overlap has elapsed leaves the document at
     the first opportunity rather than whenever some other transition happens to be due.
+
+    `force` is for the operator who needs a new signing key now rather than in ninety days — a
+    suspected compromise, or a scheduled rotation that was missed. It only makes the *publish* due
+    early; the key still waits out its propagation before it signs, because the window between
+    publication and use is what protects a client whose cached JWKS is older than this change.
     """
     planned = list(current)
     steps: list[Step] = []
@@ -233,14 +246,16 @@ def plan_keys(
                 )
             )
             continue
-        if keys.rotation_due(planned, now=now, key_lifetime_seconds=policy.key_lifetime_seconds):
+        waiting = any(key.state == keys.PENDING for key in planned)
+        due = keys.rotation_due(planned, now=now, key_lifetime_seconds=policy.key_lifetime_seconds)
+        if not waiting and (force or due):
             planned = keys.publish(planned, now=now, promote_at=now + policy.propagation_seconds)
             pending = next(key for key in planned if key.state == keys.PENDING)
             steps.append(
                 Step(
                     "published",
                     f"{pending.kid} is in the JWKS and signs from {pending.promote_at}, "
-                    f"{policy.propagation_seconds}s from now",
+                    f"{policy.propagation_seconds}s from now" + (" (forced)" if force else ""),
                 )
             )
             continue
@@ -314,8 +329,16 @@ async def apply(
     dry_run: bool = False,
     applied_by: str = "scheduler",
     timeout: float = PROBE_TIMEOUT,
+    force: bool = False,
+    retire: Sequence[str] = (),
 ) -> Outcome:
-    """Rotate what is due, verify it against the running provider, and roll back if it is not."""
+    """Rotate what is due, verify it against the running provider, and roll back if it is not.
+
+    `force` and `retire` are the two things a schedule cannot express and an operator occasionally
+    needs: make a rotation due now, and stop trusting one specific key without waiting out its
+    overlap. Both are recorded in the audit trail like any other run, because a rotation a person
+    asked for is exactly the one whose reason somebody will want later.
+    """
     moment = int(time.time()) if now is None else now
     state = deployment.store.load_state()
     current, bootstrap = bootstrap_keys(_load_keys(state), now=moment)
@@ -327,9 +350,18 @@ async def apply(
         now=moment,
         overlap_seconds=deployment.policy.overlap_seconds,
     )
+    requested: list[Step] = []
+    if retire:
+        try:
+            current, retired_kids = keys.retire_now(current, kids=retire, now=moment)
+        except ValueError as error:
+            raise ConfigError(str(error)) from error
+        requested = [
+            Step("retiring", f"{kid} stops being published on this run") for kid in retired_kids
+        ]
     secret = _load_apple(state)
-    planned, steps = plan_keys(current, now=moment, policy=deployment.policy)
-    steps = [*bootstrap, *steps]
+    planned, steps = plan_keys(current, now=moment, policy=deployment.policy, force=force)
+    steps = [*bootstrap, *requested, *steps]
     if adopted:
         steps.insert(
             0,
@@ -599,20 +631,99 @@ def _policy_path(base: Path, given: Path | None) -> Path:
     return candidate
 
 
+def compose_policy(
+    *,
+    template: Path,
+    out: Path,
+    overrides: Mapping[str, str],
+) -> Policy:
+    """Write the effective policy: the shipped intervals, with this deployment's identifiers.
+
+    The two halves are kept apart on purpose. The *intervals* are a property of the design — a
+    90-day key lifetime, an overlap derived from the access-token lifetime — and they ship with the
+    package so that they cannot drift per deployment. The *identifiers* are a property of the
+    deployment: an Apple team id, a key id, a Services ID, a path, and the local JWKS URL. A policy
+    file carrying both would make every deployment's copy of the lifetime a value somebody has to
+    keep in step with the documentation, which is how a rotation interval silently becomes 30 days
+    in one environment and 90 in another.
+
+    Written `0600` because the composed document is not a secret but sits beside the state
+    directory, and a readable-by-anyone file in that tree invites the next one to be.
+    """
+    document: Any = json.loads(template.read_text(encoding="utf-8"))
+    if not isinstance(document, dict):
+        raise ConfigError(f"{template} is not a JSON object")
+    composed = {**document, **{name: value for name, value in overrides.items() if value}}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(composed, indent=2) + "\n", encoding="utf-8")
+    out.chmod(0o600)
+    return Policy.load(out)
+
+
+def _configure_alarms(dsn: str | None) -> bool:
+    """Send alarms where the rest of the deployment sends them (§32.17).
+
+    Everywhere else in this repository an alert *is* an error-level log
+    (`eulen/analytics/metrics.py`), and Sentry is what turns those into something a person sees.
+    This process runs in the identity service's own container, with no logger wired to the backend's
+    handler, so it is given the same project's DSN and reports directly.
+
+    Absent means the alarm is this container's own error log, which the platform retains and shows
+    — quieter, and never silent: the alarm is written at `error` either way, and the command's exit
+    status is non-zero, which is what makes an overdue rotation a failing check rather than a
+    discovery at sign-in time.
+
+    No scrubbing is configured because nothing here carries a credential: an alarm names a key id,
+    a fingerprint and an expiry instant. The DSN is the only secret in this process and it is read
+    from a command-line flag the entrypoint supplies, never from the environment directly.
+    """
+    if not dsn:
+        return False
+    sentry_sdk.init(dsn=dsn, traces_sample_rate=0.0, send_default_pii=False)
+    return True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, required=True, help="the deployment's identity root")
     parser.add_argument(
         "--policy", type=Path, default=None, help="defaults to <base>/rotation.json"
     )
+    parser.add_argument(
+        "--sentry-dsn",
+        default=None,
+        help="where an alarm goes; absent leaves it in this container's error log",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("status")
     apply_parser = sub.add_parser("apply")
     apply_parser.add_argument("--dry-run", action="store_true")
-    apply_parser.add_argument(
-        "--applied-by", default=os.environ.get("ROTATION_APPLIED_BY", "scheduler")
-    )
+    # Who asked for this, for the audit trail. A flag rather than an environment variable, because
+    # this package reads nothing ambient: its whole configuration is `--policy` and this command
+    # line, which is what lets a rotation be reproduced exactly from its audit record. The daily
+    # loop passes `--applied-by daily-loop`; a person passes their own name.
+    apply_parser.add_argument("--applied-by", default="scheduler")
     apply_parser.add_argument("--timeout", type=float, default=PROBE_TIMEOUT)
+    apply_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="publish a new signing key now instead of when the lifetime says so",
+    )
+    apply_parser.add_argument(
+        "--retire",
+        action="append",
+        default=[],
+        metavar="KID",
+        help="stop publishing this key on this run, without waiting out its overlap (repeatable)",
+    )
+    policy_parser = sub.add_parser("policy", help="compose the effective policy from a template")
+    policy_parser.add_argument("--template", type=Path, required=True)
+    policy_parser.add_argument("--out", type=Path, required=True)
+    policy_parser.add_argument("--apple-team-id", required=True)
+    policy_parser.add_argument("--apple-key-id", required=True)
+    policy_parser.add_argument("--apple-client-id", required=True)
+    policy_parser.add_argument("--apple-team-key-file", required=True)
+    policy_parser.add_argument("--jwks-url", required=True)
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -620,12 +731,33 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
         stream=sys.stdout,
     )
+    alarms_wired = _configure_alarms(args.sentry_dsn)
+
+    if args.command == "policy":
+        composed = compose_policy(
+            template=args.template,
+            out=args.out,
+            overrides={
+                "apple_team_id": args.apple_team_id,
+                "apple_key_id": args.apple_key_id,
+                "apple_client_id": args.apple_client_id,
+                "apple_team_key_file": args.apple_team_key_file,
+                "jwks_url": args.jwks_url,
+            },
+        )
+        logger.info("policy composed at %s for Apple team %s", args.out, composed.apple_team_id)
+        return
+
     base: Path = args.base.resolve()
     policy = Policy.load(_policy_path(base, args.policy))
     deployment = Deployment(store=Store(base=base), policy=policy)
     if args.command == "status":
         current = asyncio.run(_status_with_live_keys(deployment))
         sys.stdout.write(_render(current))
+        for alarm in current.alarms:
+            logger.error("identity rotation alarm: %s", alarm)
+            if alarms_wired:
+                sentry_sdk.capture_message(f"identity rotation alarm: {alarm}", level="error")
         raise SystemExit(2 if _has_alarm(current) else 0)
     outcome = asyncio.run(
         apply(
@@ -634,9 +766,15 @@ def main() -> None:
             dry_run=args.dry_run,
             applied_by=args.applied_by,
             timeout=args.timeout,
+            force=args.force,
+            retire=args.retire,
         )
     )
     sys.stdout.write(_render(asyncio.run(_status_with_live_keys(deployment)), outcome))
+    if not outcome.ok:
+        for failure in outcome.failures:
+            if alarms_wired:
+                sentry_sdk.capture_message(f"identity rotation failed: {failure}", level="error")
     raise SystemExit(0 if outcome.ok else 1)
 
 

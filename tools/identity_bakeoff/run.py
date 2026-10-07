@@ -20,6 +20,7 @@ from tools.identity_bakeoff.candidates.base import Candidate, Environment
 from tools.identity_bakeoff.candidates.keycloak import Keycloak
 from tools.identity_bakeoff.candidates.logto import Logto
 from tools.identity_bakeoff.candidates.supabase import SupabaseAuth
+from tools.identity_bakeoff.candidates.supabase_deployed import SupabaseAuthDeployed
 from tools.identity_bakeoff.dockerx import (
     Container,
     Sampler,
@@ -39,6 +40,10 @@ CANDIDATES: dict[str, type[Candidate]] = {
     "supabase": SupabaseAuth,
     "keycloak": Keycloak,
     "logto": Logto,
+    # Not one of the three: the winner, rebuilt as the deployment ships it. Selected on its own by
+    # `.github/workflows/identity-deployed.yml`, which builds the image first, so a job that ran it
+    # beside the others would measure a build against three measurements.
+    "supabase-deployed": SupabaseAuthDeployed,
 }
 MAILPIT_IMAGE = "axllent/mailpit:v1.31.4"
 MOCK_IMAGE = "python:3.13-slim"
