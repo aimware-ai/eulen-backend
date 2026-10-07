@@ -121,8 +121,6 @@ async def run(name: str, out: Path) -> int:
             certs=certs,
             network=network,
             mock_tls_port=TLS_PORT,
-            mock_control_port=CONTROL_PORT,
-            mail_api_port=MAIL_PORT,
             browser=browser,
             mail=mailbox,
             mock=control,

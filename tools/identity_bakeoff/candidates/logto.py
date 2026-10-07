@@ -68,7 +68,6 @@ const getCustomJwtClaims = async ({ token, context, environmentVariables }) => {
 class Logto(Candidate):
     name = "logto"
     audience = RESOURCE
-    algorithms = ("RS256",)
     database_user = "postgres"
     database_name = "logto"
 
@@ -747,7 +746,6 @@ def _tokens(body: dict[str, Any]) -> Tokens:
         refresh_token=body.get("refresh_token"),
         id_token=body.get("id_token"),
         expires_in=body.get("expires_in"),
-        response_keys=sorted(body),
     )
 
 

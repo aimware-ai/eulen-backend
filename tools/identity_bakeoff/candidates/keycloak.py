@@ -57,7 +57,6 @@ APPLE_CLIENT_ID: Final = "eulen.web"
 class Keycloak(Candidate):
     name = "keycloak"
     audience = "eulen-api"
-    algorithms = ("RS256",)
     database_user = "keycloak"
     database_name = "keycloak"
 
@@ -673,7 +672,6 @@ def _tokens(body: dict[str, Any]) -> Tokens:
         refresh_token=body.get("refresh_token"),
         id_token=body.get("id_token"),
         expires_in=body.get("expires_in"),
-        response_keys=sorted(body),
     )
 
 

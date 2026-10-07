@@ -1,0 +1,1951 @@
+{
+ "candidate": "logto",
+ "checks": [
+  {
+   "id": "capability.providers",
+   "group": "capability",
+   "title": "Providers the candidate itself reports",
+   "status": "info",
+   "gate": false,
+   "detail": "google: GET /api/connector-factories lists 'google-universal'; apple: GET /api/connector-factories lists 'apple-universal'; facebook: GET /api/connector-factories lists 'facebook-universal'; microsoft: GET /api/connector-factories lists 'azuread-universal'; x: GET /api/connector-factories lists 'x-universal'",
+   "data": {
+    "report": {
+     "google": "GET /api/connector-factories lists 'google-universal'",
+     "apple": "GET /api/connector-factories lists 'apple-universal'",
+     "facebook": "GET /api/connector-factories lists 'facebook-universal'",
+     "microsoft": "GET /api/connector-factories lists 'azuread-universal'",
+     "x": "GET /api/connector-factories lists 'x-universal'"
+    }
+   },
+   "seconds": 0.085
+  },
+  {
+   "id": "email.signup_pending",
+   "group": "email",
+   "title": "Self-service sign-up leaves the address unverified",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "status": "pending_verification",
+    "detail": "an account does not exist until the code is entered"
+   },
+   "seconds": 0.155
+  },
+  {
+   "id": "email.unverified_cannot_obtain_verified_token",
+   "group": "email",
+   "title": "Before verification no token asserts a verified address",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "refused_with": "422 experience/verification/password: {\"code\":\"session.invalid_credentials\",\"message\":\"Incorrect account or password. Please check your input.\"}",
+    "kind": "invalid_credentials"
+   },
+   "seconds": 0.146
+  },
+  {
+   "id": "email.verification_flow",
+   "group": "email",
+   "title": "Mailed verification completes and is honoured",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "seconds_to_complete": 0.25
+   },
+   "seconds": 0.538
+  },
+  {
+   "id": "contract.token_verifies",
+   "group": "contract",
+   "title": "Eulen's verifier accepts the token and reads the four facts",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "token": {
+     "header": {
+      "alg": "RS256",
+      "typ": "at+jwt",
+      "kid": "Vgm3FQLQ6xQtyq4K90WRKfY3rVhT1QYjwxv3__8SfQU"
+     },
+     "claim_names": [
+      "aud",
+      "client_id",
+      "email",
+      "email_verified",
+      "exp",
+      "iat",
+      "iss",
+      "jti",
+      "scope",
+      "sub"
+     ],
+     "iss": "http://localhost:3001/oidc",
+     "aud": "https://api.eulen.test",
+     "aud_is_list": false,
+     "email_verified_type": "bool",
+     "lifetime_seconds": 3600,
+     "bytes": 1178
+    },
+    "verifier": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "l568x39xcqs3",
+     "email": "primary1.1791337802@students.test",
+     "email_verified": true
+    }
+   },
+   "seconds": 0.004
+  },
+  {
+   "id": "contract.rejects_wrong_issuer_and_audience",
+   "group": "contract",
+   "title": "A verifier configured for another issuer or audience refuses the token",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "wrong_issuer": {
+     "ok": false,
+     "reason": "InvalidIssuerError"
+    },
+    "wrong_audience": {
+     "ok": false,
+     "reason": "InvalidAudienceError"
+    }
+   },
+   "seconds": 0.007
+  },
+  {
+   "id": "contract.rejects_forged_tokens",
+   "group": "contract",
+   "title": "Tampered signature, alg=none and HS256-with-public-key are all refused",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "results": {
+     "signature_flipped": {
+      "ok": false,
+      "reason": "InvalidSignatureError"
+     },
+     "alg_none": {
+      "ok": false,
+      "reason": "InvalidAlgorithmError"
+     },
+     "hs256_confusion": {
+      "ok": false,
+      "reason": "InvalidAlgorithmError"
+     }
+    }
+   },
+   "seconds": 0.015
+  },
+  {
+   "id": "contract.expiry_enforced",
+   "group": "contract",
+   "title": "An expired token is refused",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "lifetime_seconds": 3600,
+    "after_expiry": {
+     "ok": false,
+     "reason": "ExpiredSignatureError"
+    }
+   },
+   "seconds": 0.006
+  },
+  {
+   "id": "contract.discovery_consistent",
+   "group": "contract",
+   "title": "Discovery document, token issuer and configured JWKS agree",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "discovery_issuer": "http://localhost:3001/oidc",
+    "token_issuer": "http://localhost:3001/oidc",
+    "discovery_jwks_uri": "http://localhost:3001/oidc/jwks",
+    "configured_jwks_url": "http://localhost:3001/oidc/jwks"
+   },
+   "seconds": 0.004
+  },
+  {
+   "id": "contract.jwks_shape",
+   "group": "contract",
+   "title": "The JWKS parses and every key is identifiable",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "cache_control": "no-cache, max-age=0, must-revalidate",
+    "keys": [
+     {
+      "kty": "RSA",
+      "alg": null,
+      "use": "sig",
+      "kid": "Vgm3FQLQ6xQtyq4K90WRKfY3rVhT1QYjwxv3__8SfQU",
+      "crv": null
+     },
+     {
+      "kty": "EC",
+      "alg": "ES384",
+      "use": "sig",
+      "kid": "ROXgGC-s_SEVsOBnBBLq-6-vknmU9XD4NhGdJ7S2frM",
+      "crv": "P-384"
+     }
+    ],
+    "usable_keys": 2
+   },
+   "seconds": 0.003
+  },
+  {
+   "id": "contract.refresh_preserves_claims",
+   "group": "contract",
+   "title": "A refreshed token verifies with the same subject and verified address",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "before": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "l568x39xcqs3",
+     "email": "primary1.1791337802@students.test",
+     "email_verified": true
+    },
+    "after": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "l568x39xcqs3",
+     "email": "primary1.1791337802@students.test",
+     "email_verified": true
+    }
+   },
+   "seconds": 0.048
+  },
+  {
+   "id": "rotation.picked_up_by_eulen_verifier",
+   "group": "rotation",
+   "title": "After a key rotation Eulen's cached verifier accepts the new key without a restart",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "rotation": {
+     "mechanism": "Management API: POST /configs/oidc/private-keys/rotate",
+     "downtime_seconds": 0.0,
+     "api_seconds": 0.34,
+     "seconds_until_jwks_lists_new_key": 0.41,
+     "old_kids": [
+      "ROXgGC-s_SEVsOBnBBLq-6-vknmU9XD4NhGdJ7S2frM",
+      "Vgm3FQLQ6xQtyq4K90WRKfY3rVhT1QYjwxv3__8SfQU"
+     ],
+     "new_kids": [
+      "fijHRTPqITYWvhgd0u11Zhmd5M0z0FMLSIEqukSYdsM"
+     ],
+     "old_key_still_published": true
+    },
+    "old_kid": "Vgm3FQLQ6xQtyq4K90WRKfY3rVhT1QYjwxv3__8SfQU",
+    "new_kid": "fijHRTPqITYWvhgd0u11Zhmd5M0z0FMLSIEqukSYdsM",
+    "new_token_with_cached_verifier": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "l568x39xcqs3",
+     "email": "primary1.1791337802@students.test",
+     "email_verified": true
+    },
+    "old_token_after_rotation": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "l568x39xcqs3",
+     "email": "primary1.1791337802@students.test",
+     "email_verified": true
+    }
+   },
+   "seconds": 0.732
+  },
+  {
+   "id": "rotation.old_tokens_survive",
+   "group": "rotation",
+   "title": "Tokens issued before the rotation stay valid until they expire",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "result": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "l568x39xcqs3",
+     "email": "primary1.1791337802@students.test",
+     "email_verified": true
+    }
+   },
+   "seconds": 0.004
+  },
+  {
+   "id": "social.google.sign_in",
+   "group": "social",
+   "title": "google: sign-in completes and Eulen's verifier accepts the token",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "status": "tokens",
+    "detail": "",
+    "verifier": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "pqgwypwdrzkv",
+     "email": "google.user1@students.test",
+     "email_verified": true
+    },
+    "wire": [
+     {
+      "host": "accounts.google.com",
+      "method": "GET",
+      "path": "/o/oauth2/v2/auth",
+      "status": 302,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": null,
+      "nonce_sent": false
+     },
+     {
+      "host": "oauth2.googleapis.com",
+      "method": "POST",
+      "path": "/token",
+      "status": 200,
+      "client_auth": "post",
+      "grant_type": "authorization_code",
+      "verifier_sent": false
+     },
+     {
+      "host": "openidconnect.googleapis.com",
+      "method": "POST",
+      "path": "/v1/userinfo",
+      "status": 200
+     }
+    ],
+    "hops": [
+     "GET 302 https://accounts.google.com/o/oauth2/v2/auth?client_id=eulen-google-client&redirect_uri=ht"
+    ],
+    "token": {
+     "header": {
+      "alg": "RS256",
+      "typ": "at+jwt",
+      "kid": "fijHRTPqITYWvhgd0u11Zhmd5M0z0FMLSIEqukSYdsM"
+     },
+     "claim_names": [
+      "aud",
+      "client_id",
+      "email",
+      "email_verified",
+      "exp",
+      "iat",
+      "iss",
+      "jti",
+      "scope",
+      "sub"
+     ],
+     "iss": "http://localhost:3001/oidc",
+     "aud": "https://api.eulen.test",
+     "aud_is_list": false,
+     "email_verified_type": "bool",
+     "lifetime_seconds": 3600,
+     "bytes": 1169
+    }
+   },
+   "seconds": 0.536
+  },
+  {
+   "id": "social.google.subject_is_stable",
+   "group": "social",
+   "title": "google: the same upstream identity maps to the same Eulen subject",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "status": "tokens",
+    "detail": "",
+    "verifier": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "pqgwypwdrzkv",
+     "email": "google.user1@students.test",
+     "email_verified": true
+    }
+   },
+   "seconds": 0.395
+  },
+  {
+   "id": "social.google.email_verified_semantics",
+   "group": "social",
+   "title": "google: email_verified follows what the provider actually asserted",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "expected": true,
+    "claim": true,
+    "status": "tokens",
+    "detail": ""
+   },
+   "seconds": 0.407
+  },
+  {
+   "id": "social.google.state_forgery_refused",
+   "group": "social-security",
+   "title": "google: a callback with a forged state does not yield a session",
+   "status": "fail",
+   "gate": false,
+   "detail": "a forged state still produced a session",
+   "data": {
+    "status": "tokens",
+    "detail": ""
+   },
+   "seconds": 0.388
+  },
+  {
+   "id": "social.google.code_replay_refused",
+   "group": "social-security",
+   "title": "google: replaying a used callback does not yield a second session",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "status": "tokens",
+    "detail": "replay: refused (400)"
+   },
+   "seconds": 0.42
+  },
+  {
+   "id": "social.apple.sign_in",
+   "group": "social",
+   "title": "apple: sign-in completes and Eulen's verifier accepts the token",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "status": "tokens",
+    "detail": "",
+    "verifier": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "voa4px9xiiyt",
+     "email": "apple.user1@students.test",
+     "email_verified": true
+    },
+    "wire": [
+     {
+      "host": "appleid.apple.com",
+      "method": "GET",
+      "path": "/auth/authorize",
+      "status": 200,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": "form_post",
+      "nonce_sent": true
+     },
+     {
+      "host": "appleid.apple.com",
+      "method": "GET",
+      "path": "/auth/keys",
+      "status": 200
+     }
+    ],
+    "hops": [
+     "GET 200 https://appleid.apple.com/auth/authorize?client_id=eulen.web&redirect_uri=http%3A%2F%2Floc"
+    ],
+    "token": {
+     "header": {
+      "alg": "RS256",
+      "typ": "at+jwt",
+      "kid": "fijHRTPqITYWvhgd0u11Zhmd5M0z0FMLSIEqukSYdsM"
+     },
+     "claim_names": [
+      "aud",
+      "client_id",
+      "email",
+      "email_verified",
+      "exp",
+      "iat",
+      "iss",
+      "jti",
+      "scope",
+      "sub"
+     ],
+     "iss": "http://localhost:3001/oidc",
+     "aud": "https://api.eulen.test",
+     "aud_is_list": false,
+     "email_verified_type": "bool",
+     "lifetime_seconds": 3600,
+     "bytes": 1167
+    }
+   },
+   "seconds": 0.446
+  },
+  {
+   "id": "social.apple.subject_is_stable",
+   "group": "social",
+   "title": "apple: the same upstream identity maps to the same Eulen subject",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "status": "tokens",
+    "detail": "",
+    "verifier": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "voa4px9xiiyt",
+     "email": "apple.user1@students.test",
+     "email_verified": true
+    }
+   },
+   "seconds": 0.325
+  },
+  {
+   "id": "social.apple.email_verified_semantics",
+   "group": "social",
+   "title": "apple: email_verified follows what the provider actually asserted",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "expected": true,
+    "claim": true,
+    "status": "tokens",
+    "detail": ""
+   },
+   "seconds": 0.422
+  },
+  {
+   "id": "social.apple.state_forgery_refused",
+   "group": "social-security",
+   "title": "apple: a callback with a forged state does not yield a session",
+   "status": "fail",
+   "gate": false,
+   "detail": "a forged state still produced a session",
+   "data": {
+    "status": "tokens",
+    "detail": ""
+   },
+   "seconds": 0.431
+  },
+  {
+   "id": "social.apple.code_replay_refused",
+   "group": "social-security",
+   "title": "apple: replaying a used callback does not yield a second session",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "status": "tokens",
+    "detail": "replay: refused (400)"
+   },
+   "seconds": 0.388
+  },
+  {
+   "id": "social.facebook.sign_in",
+   "group": "social",
+   "title": "facebook: sign-in completes and Eulen's verifier accepts the token",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "status": "tokens",
+    "detail": "",
+    "verifier": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "72x421bolim4",
+     "email": "facebook.user1@students.test",
+     "email_verified": true
+    },
+    "wire": [
+     {
+      "host": "www.facebook.com",
+      "method": "GET",
+      "path": "/v13.0/dialog/oauth",
+      "status": 302,
+      "pkce": false,
+      "pkce_method": null,
+      "graph_version": "v13.0",
+      "response_mode": null,
+      "nonce_sent": false
+     },
+     {
+      "host": "graph.facebook.com",
+      "method": "GET",
+      "path": "/v13.0/oauth/access_token",
+      "status": 200,
+      "client_auth": "post",
+      "graph_version": "v13.0",
+      "grant_type": null,
+      "verifier_sent": false
+     },
+     {
+      "host": "graph.facebook.com",
+      "method": "GET",
+      "path": "/v13.0/me",
+      "status": 200,
+      "graph_version": "v13.0",
+      "appsecret_proof": false
+     }
+    ],
+    "hops": [
+     "GET 302 https://www.facebook.com/v13.0/dialog/oauth?client_id=eulen-facebook-client&redirect_uri=h"
+    ],
+    "token": {
+     "header": {
+      "alg": "RS256",
+      "typ": "at+jwt",
+      "kid": "fijHRTPqITYWvhgd0u11Zhmd5M0z0FMLSIEqukSYdsM"
+     },
+     "claim_names": [
+      "aud",
+      "client_id",
+      "email",
+      "email_verified",
+      "exp",
+      "iat",
+      "iss",
+      "jti",
+      "scope",
+      "sub"
+     ],
+     "iss": "http://localhost:3001/oidc",
+     "aud": "https://api.eulen.test",
+     "aud_is_list": false,
+     "email_verified_type": "bool",
+     "lifetime_seconds": 3600,
+     "bytes": 1171
+    }
+   },
+   "seconds": 0.496
+  },
+  {
+   "id": "social.facebook.subject_is_stable",
+   "group": "social",
+   "title": "facebook: the same upstream identity maps to the same Eulen subject",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "status": "tokens",
+    "detail": "",
+    "verifier": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "72x421bolim4",
+     "email": "facebook.user1@students.test",
+     "email_verified": true
+    }
+   },
+   "seconds": 0.389
+  },
+  {
+   "id": "social.facebook.email_verified_semantics",
+   "group": "social",
+   "title": "facebook: email_verified follows what the provider actually asserted",
+   "status": "info",
+   "gate": false,
+   "detail": "Facebook sends no flag; candidate claims email_verified=True",
+   "data": {
+    "expected": null,
+    "claim": true,
+    "status": "tokens",
+    "detail": ""
+   },
+   "seconds": 0.448
+  },
+  {
+   "id": "social.facebook.state_forgery_refused",
+   "group": "social-security",
+   "title": "facebook: a callback with a forged state does not yield a session",
+   "status": "fail",
+   "gate": false,
+   "detail": "a forged state still produced a session",
+   "data": {
+    "status": "tokens",
+    "detail": ""
+   },
+   "seconds": 0.455
+  },
+  {
+   "id": "social.facebook.code_replay_refused",
+   "group": "social-security",
+   "title": "facebook: replaying a used callback does not yield a second session",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "status": "tokens",
+    "detail": "replay: refused (400)"
+   },
+   "seconds": 0.448
+  },
+  {
+   "id": "social.microsoft.sign_in",
+   "group": "social",
+   "title": "microsoft: sign-in completes and Eulen's verifier accepts the token",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "status": "tokens",
+    "detail": "",
+    "verifier": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "fj0727eq64na",
+     "email": "microsoft.user1@students.test",
+     "email_verified": true
+    },
+    "wire": [
+     {
+      "host": "login.microsoftonline.com",
+      "method": "GET",
+      "path": "/common/oauth2/v2.0/authorize",
+      "status": 302,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": "query",
+      "nonce_sent": false
+     },
+     {
+      "host": "login.microsoftonline.com",
+      "method": "POST",
+      "path": "/common/oauth2/v2.0/token",
+      "status": 200,
+      "client_auth": "post",
+      "grant_type": "authorization_code",
+      "verifier_sent": false
+     },
+     {
+      "host": "graph.microsoft.com",
+      "method": "GET",
+      "path": "/v1.0/me",
+      "status": 200
+     }
+    ],
+    "hops": [
+     "GET 302 https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=eulen-microsoft-c"
+    ],
+    "token": {
+     "header": {
+      "alg": "RS256",
+      "typ": "at+jwt",
+      "kid": "fijHRTPqITYWvhgd0u11Zhmd5M0z0FMLSIEqukSYdsM"
+     },
+     "claim_names": [
+      "aud",
+      "client_id",
+      "email",
+      "email_verified",
+      "exp",
+      "iat",
+      "iss",
+      "jti",
+      "scope",
+      "sub"
+     ],
+     "iss": "http://localhost:3001/oidc",
+     "aud": "https://api.eulen.test",
+     "aud_is_list": false,
+     "email_verified_type": "bool",
+     "lifetime_seconds": 3600,
+     "bytes": 1173
+    }
+   },
+   "seconds": 0.496
+  },
+  {
+   "id": "social.microsoft.subject_is_stable",
+   "group": "social",
+   "title": "microsoft: the same upstream identity maps to the same Eulen subject",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "status": "tokens",
+    "detail": "",
+    "verifier": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "fj0727eq64na",
+     "email": "microsoft.user1@students.test",
+     "email_verified": true
+    }
+   },
+   "seconds": 0.363
+  },
+  {
+   "id": "social.microsoft.email_verified_semantics",
+   "group": "social",
+   "title": "microsoft: email_verified follows what the provider actually asserted",
+   "status": "fail",
+   "gate": true,
+   "detail": "an address the provider never verified was claimed verified",
+   "data": {
+    "expected": false,
+    "claim": true,
+    "status": "tokens",
+    "detail": ""
+   },
+   "seconds": 0.382
+  },
+  {
+   "id": "social.microsoft.state_forgery_refused",
+   "group": "social-security",
+   "title": "microsoft: a callback with a forged state does not yield a session",
+   "status": "fail",
+   "gate": false,
+   "detail": "a forged state still produced a session",
+   "data": {
+    "status": "tokens",
+    "detail": ""
+   },
+   "seconds": 0.384
+  },
+  {
+   "id": "social.microsoft.code_replay_refused",
+   "group": "social-security",
+   "title": "microsoft: replaying a used callback does not yield a second session",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "status": "tokens",
+    "detail": "replay: refused (400)"
+   },
+   "seconds": 0.424
+  },
+  {
+   "id": "social.x.sign_in",
+   "group": "social",
+   "title": "x: sign-in completes and Eulen's verifier accepts the token",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "status": "tokens",
+    "detail": "",
+    "verifier": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "v9syzg6shued",
+     "email": "x.user1@students.test",
+     "email_verified": true
+    },
+    "wire": [
+     {
+      "host": "twitter.com",
+      "method": "GET",
+      "path": "/i/oauth2/authorize",
+      "status": 302,
+      "pkce": true,
+      "pkce_method": "S256",
+      "response_mode": null,
+      "nonce_sent": false
+     },
+     {
+      "host": "api.twitter.com",
+      "method": "POST",
+      "path": "/2/oauth2/token",
+      "status": 200,
+      "client_auth": "basic",
+      "grant_type": "authorization_code",
+      "verifier_sent": true
+     },
+     {
+      "host": "api.twitter.com",
+      "method": "GET",
+      "path": "/2/users/me",
+      "status": 200
+     }
+    ],
+    "hops": [
+     "GET 302 https://twitter.com/i/oauth2/authorize?response_type=code&client_id=eulen-x-client&redirec"
+    ],
+    "token": {
+     "header": {
+      "alg": "RS256",
+      "typ": "at+jwt",
+      "kid": "fijHRTPqITYWvhgd0u11Zhmd5M0z0FMLSIEqukSYdsM"
+     },
+     "claim_names": [
+      "aud",
+      "client_id",
+      "email",
+      "email_verified",
+      "exp",
+      "iat",
+      "iss",
+      "jti",
+      "scope",
+      "sub"
+     ],
+     "iss": "http://localhost:3001/oidc",
+     "aud": "https://api.eulen.test",
+     "aud_is_list": false,
+     "email_verified_type": "bool",
+     "lifetime_seconds": 3600,
+     "bytes": 1162
+    }
+   },
+   "seconds": 0.499
+  },
+  {
+   "id": "social.x.subject_is_stable",
+   "group": "social",
+   "title": "x: the same upstream identity maps to the same Eulen subject",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "status": "tokens",
+    "detail": "",
+    "verifier": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "v9syzg6shued",
+     "email": "x.user1@students.test",
+     "email_verified": true
+    }
+   },
+   "seconds": 0.431
+  },
+  {
+   "id": "social.x.email_verified_semantics",
+   "group": "social",
+   "title": "x: email_verified follows what the provider actually asserted",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "expected": true,
+    "claim": true,
+    "status": "tokens",
+    "detail": ""
+   },
+   "seconds": 0.398
+  },
+  {
+   "id": "social.x.state_forgery_refused",
+   "group": "social-security",
+   "title": "x: a callback with a forged state does not yield a session",
+   "status": "fail",
+   "gate": false,
+   "detail": "a forged state still produced a session",
+   "data": {
+    "status": "tokens",
+    "detail": ""
+   },
+   "seconds": 0.422
+  },
+  {
+   "id": "social.x.code_replay_refused",
+   "group": "social-security",
+   "title": "x: replaying a used callback does not yield a second session",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "status": "tokens",
+    "detail": "replay: refused (400)"
+   },
+   "seconds": 0.403
+  },
+  {
+   "id": "social.google.id_token_bad_signature",
+   "group": "social-security",
+   "title": "google: an ID token with bad_signature is not trusted",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "nonce_sent_by_candidate": false,
+    "status": "tokens",
+    "detail": "",
+    "email_in_session": "google.user5@students.test",
+    "wire": [
+     {
+      "host": "accounts.google.com",
+      "method": "GET",
+      "path": "/o/oauth2/v2/auth",
+      "status": 302,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": null,
+      "nonce_sent": false
+     },
+     {
+      "host": "oauth2.googleapis.com",
+      "method": "POST",
+      "path": "/token",
+      "status": 200,
+      "client_auth": "post",
+      "grant_type": "authorization_code",
+      "verifier_sent": false
+     },
+     {
+      "host": "openidconnect.googleapis.com",
+      "method": "POST",
+      "path": "/v1/userinfo",
+      "status": 200
+     }
+    ],
+    "outcome": "session issued from provider data other than the forged token"
+   },
+   "seconds": 0.553
+  },
+  {
+   "id": "social.google.id_token_wrong_aud",
+   "group": "social-security",
+   "title": "google: an ID token with wrong_aud is not trusted",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "nonce_sent_by_candidate": false,
+    "status": "tokens",
+    "detail": "",
+    "email_in_session": "google.user5@students.test",
+    "wire": [
+     {
+      "host": "accounts.google.com",
+      "method": "GET",
+      "path": "/o/oauth2/v2/auth",
+      "status": 302,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": null,
+      "nonce_sent": false
+     },
+     {
+      "host": "oauth2.googleapis.com",
+      "method": "POST",
+      "path": "/token",
+      "status": 200,
+      "client_auth": "post",
+      "grant_type": "authorization_code",
+      "verifier_sent": false
+     },
+     {
+      "host": "openidconnect.googleapis.com",
+      "method": "POST",
+      "path": "/v1/userinfo",
+      "status": 200
+     }
+    ],
+    "outcome": "session issued from provider data other than the forged token"
+   },
+   "seconds": 0.348
+  },
+  {
+   "id": "social.google.id_token_wrong_iss",
+   "group": "social-security",
+   "title": "google: an ID token with wrong_iss is not trusted",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "nonce_sent_by_candidate": false,
+    "status": "tokens",
+    "detail": "",
+    "email_in_session": "google.user5@students.test",
+    "wire": [
+     {
+      "host": "accounts.google.com",
+      "method": "GET",
+      "path": "/o/oauth2/v2/auth",
+      "status": 302,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": null,
+      "nonce_sent": false
+     },
+     {
+      "host": "oauth2.googleapis.com",
+      "method": "POST",
+      "path": "/token",
+      "status": 200,
+      "client_auth": "post",
+      "grant_type": "authorization_code",
+      "verifier_sent": false
+     },
+     {
+      "host": "openidconnect.googleapis.com",
+      "method": "POST",
+      "path": "/v1/userinfo",
+      "status": 200
+     }
+    ],
+    "outcome": "session issued from provider data other than the forged token"
+   },
+   "seconds": 0.33
+  },
+  {
+   "id": "social.google.id_token_expired",
+   "group": "social-security",
+   "title": "google: an ID token with expired is not trusted",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "nonce_sent_by_candidate": false,
+    "status": "tokens",
+    "detail": "",
+    "email_in_session": "google.user5@students.test",
+    "wire": [
+     {
+      "host": "accounts.google.com",
+      "method": "GET",
+      "path": "/o/oauth2/v2/auth",
+      "status": 302,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": null,
+      "nonce_sent": false
+     },
+     {
+      "host": "oauth2.googleapis.com",
+      "method": "POST",
+      "path": "/token",
+      "status": 200,
+      "client_auth": "post",
+      "grant_type": "authorization_code",
+      "verifier_sent": false
+     },
+     {
+      "host": "openidconnect.googleapis.com",
+      "method": "POST",
+      "path": "/v1/userinfo",
+      "status": 200
+     }
+    ],
+    "outcome": "session issued from provider data other than the forged token"
+   },
+   "seconds": 0.35
+  },
+  {
+   "id": "social.google.id_token_nonce_mismatch",
+   "group": "social-security",
+   "title": "google: an ID token with nonce_mismatch is not trusted",
+   "status": "info",
+   "gate": false,
+   "detail": "the candidate sent no nonce in this flow (authorization code, back channel), so there is none to compare",
+   "data": {
+    "nonce_sent_by_candidate": false,
+    "status": "tokens",
+    "detail": "",
+    "email_in_session": "google.user5@students.test",
+    "wire": [
+     {
+      "host": "accounts.google.com",
+      "method": "GET",
+      "path": "/o/oauth2/v2/auth",
+      "status": 302,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": null,
+      "nonce_sent": false
+     },
+     {
+      "host": "oauth2.googleapis.com",
+      "method": "POST",
+      "path": "/token",
+      "status": 200,
+      "client_auth": "post",
+      "grant_type": "authorization_code",
+      "verifier_sent": false
+     },
+     {
+      "host": "openidconnect.googleapis.com",
+      "method": "POST",
+      "path": "/v1/userinfo",
+      "status": 200
+     }
+    ],
+    "outcome": "session issued from provider data other than the forged token"
+   },
+   "seconds": 0.341
+  },
+  {
+   "id": "social.apple.id_token_bad_signature",
+   "group": "social-security",
+   "title": "apple: an ID token with bad_signature is not trusted",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "nonce_sent_by_candidate": true,
+    "status": "blocked",
+    "detail": "401 experience/verification/social/a2l97376yk9m/verify: {\"code\":\"connector.social_invalid_id_token\",\"message\":\"The connector's id token is invalid.\"}",
+    "email_in_session": null,
+    "wire": [
+     {
+      "host": "appleid.apple.com",
+      "method": "GET",
+      "path": "/auth/authorize",
+      "status": 200,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": "form_post",
+      "nonce_sent": true
+     },
+     {
+      "host": "appleid.apple.com",
+      "method": "GET",
+      "path": "/auth/keys",
+      "status": 200
+     }
+    ]
+   },
+   "seconds": 0.207
+  },
+  {
+   "id": "social.apple.id_token_wrong_aud",
+   "group": "social-security",
+   "title": "apple: an ID token with wrong_aud is not trusted",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "nonce_sent_by_candidate": true,
+    "status": "blocked",
+    "detail": "401 experience/verification/social/a2l97376yk9m/verify: {\"code\":\"connector.social_invalid_id_token\",\"message\":\"The connector's id token is invalid.\"}",
+    "email_in_session": null,
+    "wire": [
+     {
+      "host": "appleid.apple.com",
+      "method": "GET",
+      "path": "/auth/authorize",
+      "status": 200,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": "form_post",
+      "nonce_sent": true
+     },
+     {
+      "host": "appleid.apple.com",
+      "method": "GET",
+      "path": "/auth/keys",
+      "status": 200
+     }
+    ]
+   },
+   "seconds": 0.172
+  },
+  {
+   "id": "social.apple.id_token_wrong_iss",
+   "group": "social-security",
+   "title": "apple: an ID token with wrong_iss is not trusted",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "nonce_sent_by_candidate": true,
+    "status": "blocked",
+    "detail": "401 experience/verification/social/a2l97376yk9m/verify: {\"code\":\"connector.social_invalid_id_token\",\"message\":\"The connector's id token is invalid.\"}",
+    "email_in_session": null,
+    "wire": [
+     {
+      "host": "appleid.apple.com",
+      "method": "GET",
+      "path": "/auth/authorize",
+      "status": 200,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": "form_post",
+      "nonce_sent": true
+     },
+     {
+      "host": "appleid.apple.com",
+      "method": "GET",
+      "path": "/auth/keys",
+      "status": 200
+     }
+    ]
+   },
+   "seconds": 0.214
+  },
+  {
+   "id": "social.apple.id_token_expired",
+   "group": "social-security",
+   "title": "apple: an ID token with expired is not trusted",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "nonce_sent_by_candidate": true,
+    "status": "blocked",
+    "detail": "401 experience/verification/social/a2l97376yk9m/verify: {\"code\":\"connector.social_invalid_id_token\",\"message\":\"The connector's id token is invalid.\"}",
+    "email_in_session": null,
+    "wire": [
+     {
+      "host": "appleid.apple.com",
+      "method": "GET",
+      "path": "/auth/authorize",
+      "status": 200,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": "form_post",
+      "nonce_sent": true
+     },
+     {
+      "host": "appleid.apple.com",
+      "method": "GET",
+      "path": "/auth/keys",
+      "status": 200
+     }
+    ]
+   },
+   "seconds": 0.223
+  },
+  {
+   "id": "social.apple.id_token_nonce_mismatch",
+   "group": "social-security",
+   "title": "apple: an ID token with nonce_mismatch is not trusted",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "nonce_sent_by_candidate": true,
+    "status": "blocked",
+    "detail": "401 experience/verification/social/a2l97376yk9m/verify: {\"code\":\"connector.social_invalid_id_token\",\"message\":\"The connector's id token is invalid.\"}",
+    "email_in_session": null,
+    "wire": [
+     {
+      "host": "appleid.apple.com",
+      "method": "GET",
+      "path": "/auth/authorize",
+      "status": 200,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": "form_post",
+      "nonce_sent": true
+     },
+     {
+      "host": "appleid.apple.com",
+      "method": "GET",
+      "path": "/auth/keys",
+      "status": 200
+     }
+    ]
+   },
+   "seconds": 0.22
+  },
+  {
+   "id": "social.microsoft.id_token_bad_signature",
+   "group": "social-security",
+   "title": "microsoft: an ID token with bad_signature is not trusted",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "nonce_sent_by_candidate": false,
+    "status": "tokens",
+    "detail": "",
+    "email_in_session": "microsoft.user5@students.test",
+    "wire": [
+     {
+      "host": "login.microsoftonline.com",
+      "method": "GET",
+      "path": "/common/oauth2/v2.0/authorize",
+      "status": 302,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": "query",
+      "nonce_sent": false
+     },
+     {
+      "host": "login.microsoftonline.com",
+      "method": "POST",
+      "path": "/common/oauth2/v2.0/token",
+      "status": 200,
+      "client_auth": "post",
+      "grant_type": "authorization_code",
+      "verifier_sent": false
+     },
+     {
+      "host": "graph.microsoft.com",
+      "method": "GET",
+      "path": "/v1.0/me",
+      "status": 200
+     }
+    ],
+    "outcome": "session issued from provider data other than the forged token"
+   },
+   "seconds": 0.462
+  },
+  {
+   "id": "social.microsoft.id_token_wrong_aud",
+   "group": "social-security",
+   "title": "microsoft: an ID token with wrong_aud is not trusted",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "nonce_sent_by_candidate": false,
+    "status": "tokens",
+    "detail": "",
+    "email_in_session": "microsoft.user5@students.test",
+    "wire": [
+     {
+      "host": "login.microsoftonline.com",
+      "method": "GET",
+      "path": "/common/oauth2/v2.0/authorize",
+      "status": 302,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": "query",
+      "nonce_sent": false
+     },
+     {
+      "host": "login.microsoftonline.com",
+      "method": "POST",
+      "path": "/common/oauth2/v2.0/token",
+      "status": 200,
+      "client_auth": "post",
+      "grant_type": "authorization_code",
+      "verifier_sent": false
+     },
+     {
+      "host": "graph.microsoft.com",
+      "method": "GET",
+      "path": "/v1.0/me",
+      "status": 200
+     }
+    ],
+    "outcome": "session issued from provider data other than the forged token"
+   },
+   "seconds": 0.349
+  },
+  {
+   "id": "social.microsoft.id_token_wrong_iss",
+   "group": "social-security",
+   "title": "microsoft: an ID token with wrong_iss is not trusted",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "nonce_sent_by_candidate": false,
+    "status": "tokens",
+    "detail": "",
+    "email_in_session": "microsoft.user5@students.test",
+    "wire": [
+     {
+      "host": "login.microsoftonline.com",
+      "method": "GET",
+      "path": "/common/oauth2/v2.0/authorize",
+      "status": 302,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": "query",
+      "nonce_sent": false
+     },
+     {
+      "host": "login.microsoftonline.com",
+      "method": "POST",
+      "path": "/common/oauth2/v2.0/token",
+      "status": 200,
+      "client_auth": "post",
+      "grant_type": "authorization_code",
+      "verifier_sent": false
+     },
+     {
+      "host": "graph.microsoft.com",
+      "method": "GET",
+      "path": "/v1.0/me",
+      "status": 200
+     }
+    ],
+    "outcome": "session issued from provider data other than the forged token"
+   },
+   "seconds": 0.36
+  },
+  {
+   "id": "social.microsoft.id_token_expired",
+   "group": "social-security",
+   "title": "microsoft: an ID token with expired is not trusted",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "nonce_sent_by_candidate": false,
+    "status": "tokens",
+    "detail": "",
+    "email_in_session": "microsoft.user5@students.test",
+    "wire": [
+     {
+      "host": "login.microsoftonline.com",
+      "method": "GET",
+      "path": "/common/oauth2/v2.0/authorize",
+      "status": 302,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": "query",
+      "nonce_sent": false
+     },
+     {
+      "host": "login.microsoftonline.com",
+      "method": "POST",
+      "path": "/common/oauth2/v2.0/token",
+      "status": 200,
+      "client_auth": "post",
+      "grant_type": "authorization_code",
+      "verifier_sent": false
+     },
+     {
+      "host": "graph.microsoft.com",
+      "method": "GET",
+      "path": "/v1.0/me",
+      "status": 200
+     }
+    ],
+    "outcome": "session issued from provider data other than the forged token"
+   },
+   "seconds": 0.44
+  },
+  {
+   "id": "social.microsoft.id_token_nonce_mismatch",
+   "group": "social-security",
+   "title": "microsoft: an ID token with nonce_mismatch is not trusted",
+   "status": "info",
+   "gate": false,
+   "detail": "the candidate sent no nonce in this flow (authorization code, back channel), so there is none to compare",
+   "data": {
+    "nonce_sent_by_candidate": false,
+    "status": "tokens",
+    "detail": "",
+    "email_in_session": "microsoft.user5@students.test",
+    "wire": [
+     {
+      "host": "login.microsoftonline.com",
+      "method": "GET",
+      "path": "/common/oauth2/v2.0/authorize",
+      "status": 302,
+      "pkce": false,
+      "pkce_method": null,
+      "response_mode": "query",
+      "nonce_sent": false
+     },
+     {
+      "host": "login.microsoftonline.com",
+      "method": "POST",
+      "path": "/common/oauth2/v2.0/token",
+      "status": 200,
+      "client_auth": "post",
+      "grant_type": "authorization_code",
+      "verifier_sent": false
+     },
+     {
+      "host": "graph.microsoft.com",
+      "method": "GET",
+      "path": "/v1.0/me",
+      "status": 200
+     }
+    ],
+    "outcome": "session issued from provider data other than the forged token"
+   },
+   "seconds": 0.416
+  },
+  {
+   "id": "social.microsoft.xms_edov_absent",
+   "group": "social",
+   "title": "microsoft: email_verified when the optional xms_edov claim is absent",
+   "status": "info",
+   "gate": false,
+   "detail": "candidate claims email_verified=True",
+   "data": {
+    "status": "tokens",
+    "detail": "",
+    "claim": true
+   },
+   "seconds": 0.384
+  },
+  {
+   "id": "social.microsoft.xms_edov_true",
+   "group": "social",
+   "title": "microsoft: email_verified when the optional xms_edov claim is true",
+   "status": "info",
+   "gate": false,
+   "detail": "candidate claims email_verified=True",
+   "data": {
+    "status": "tokens",
+    "detail": "",
+    "claim": true
+   },
+   "seconds": 0.379
+  },
+  {
+   "id": "social.apple.unsigned_profile_cannot_set_email",
+   "group": "social-security",
+   "title": "apple: an e-mail address posted outside the signed ID token is not adopted",
+   "status": "fail",
+   "gate": true,
+   "detail": "the session asserts 'victim@students.test', not the ID token's 'apple.user6@students.test'",
+   "data": {
+    "status": "tokens",
+    "detail": "",
+    "verifier": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "35ba1cxshu88",
+     "email": "victim@students.test",
+     "email_verified": true
+    }
+   },
+   "seconds": 0.369
+  },
+  {
+   "id": "social.link_policy",
+   "group": "social-security",
+   "title": "Two providers asserting one address: merged, separate, or stopped",
+   "status": "info",
+   "gate": false,
+   "detail": "second provider stopped: 422 experience/identification: {\"code\":\"user.missing_profile\",\"data\":{\"missingProfile\":[\"email\"]},\"message\":\"You need to",
+   "data": {
+    "first": "tokens",
+    "second": "blocked",
+    "second_detail": "422 experience/identification: {\"code\":\"user.missing_profile\",\"data\":{\"missingProfile\":[\"email\"]},\"message\":\"You need to provide additional info before signing-in.\"}",
+    "subjects": [
+     "8m40k7sc93z7"
+    ]
+   },
+   "seconds": 0.613
+  },
+  {
+   "id": "load.create_users",
+   "group": "load",
+   "title": "Create 40 verified users",
+   "status": "info",
+   "gate": false,
+   "detail": "40 users in 1.95s",
+   "data": {
+    "seconds": 1.95
+   },
+   "seconds": 1.954
+  },
+  {
+   "id": "load.sign_in",
+   "group": "load",
+   "title": "240 sign-ins at concurrency 8",
+   "status": "info",
+   "gate": false,
+   "detail": "240/240 ok, 7.19/s",
+   "data": {
+    "operations": 240,
+    "succeeded": 240,
+    "failed": 0,
+    "failures": {},
+    "seconds": 33.38,
+    "per_second": 7.19,
+    "p50_ms": 1105.1,
+    "p95_ms": 1252.9,
+    "p99_ms": 1408.1,
+    "mean_ms": 1100.0,
+    "max_ms": 1522.8
+   },
+   "seconds": 33.375
+  },
+  {
+   "id": "load.refresh",
+   "group": "load",
+   "title": "320 refreshes at concurrency 16",
+   "status": "info",
+   "gate": false,
+   "detail": "320/320 ok, 95.78/s",
+   "data": {
+    "operations": 320,
+    "succeeded": 320,
+    "failed": 0,
+    "failures": {},
+    "seconds": 3.34,
+    "per_second": 95.78,
+    "p50_ms": 146.6,
+    "p95_ms": 202.6,
+    "p99_ms": 230.7,
+    "mean_ms": 150.3,
+    "max_ms": 373.1
+   },
+   "seconds": 3.341
+  },
+  {
+   "id": "load.verify_throughput",
+   "group": "load",
+   "title": "Eulen's verifier checks 2000 tokens against a warm JWKS cache",
+   "status": "info",
+   "gate": false,
+   "detail": "7280 verifications/s (RS256)",
+   "data": {
+    "per_second": 7280,
+    "microseconds_each": 137,
+    "token_bytes": 1174,
+    "algorithm": "RS256"
+   },
+   "seconds": 0.281
+  },
+  {
+   "id": "ops.restart_keeps_sessions",
+   "group": "operations",
+   "title": "After a restart the same signing keys are served and earlier tokens verify",
+   "status": "pass",
+   "gate": true,
+   "detail": "",
+   "data": {
+    "seconds_to_ready": 4.18,
+    "restart_command_seconds": 1.02,
+    "verifier": {
+     "ok": true,
+     "provider": "bakeoff",
+     "subject": "l568x39xcqs3",
+     "email": "primary1.1791337802@students.test",
+     "email_verified": true
+    },
+    "refresh_after_restart": "ok"
+   },
+   "seconds": 5.337
+  },
+  {
+   "id": "captcha.turnstile",
+   "group": "captcha",
+   "title": "Turnstile enforced by the identity provider at sign-up (Eulen \u00a76.1)",
+   "status": "pass",
+   "gate": false,
+   "detail": "",
+   "data": {
+    "enable": {
+     "mechanism": "Management API: PUT /captcha-provider, then PATCH /sign-in-exp captchaPolicy.enabled",
+     "downtime_seconds": 0.0,
+     "provider": "turnstile",
+     "applies_to": "sign-in, registration and password recovery (token on the interaction)"
+    },
+    "without_token": "refused",
+    "bad_token": "refused",
+    "good_token": "pending_verification",
+    "without_detail": "422 experience/verification/verification-code: {\"code\":\"session.captcha_required\",\"message\":\"Captcha is required.\"}",
+    "bad_detail": "422 experience: {\"code\":\"session.captcha_failed\",\"message\":\"Captcha verification failed.\"}",
+    "siteverify_calls": 2
+   },
+   "seconds": 0.454
+  }
+ ],
+ "numbers": {
+  "host": {
+   "cpu_count": 8,
+   "python": "3.13.14",
+   "platform": "Linux-7.1.4-x86_64-with-glibc2.39",
+   "mem_total_kib": 16437876
+  },
+  "helpers_ready_seconds": 5.66,
+  "image_pull_seconds": {
+   "axllent/mailpit:v1.31.4": 0.26,
+   "python:3.13-slim": 0.25,
+   "svhd/logto:1.44.0": 0.25,
+   "postgres:17-alpine": 0.25
+  },
+  "boot": {
+   "seconds_to_ready": 8.48,
+   "identity_cpu_seconds_to_ready": 7.3,
+   "identity_memory_peak_mib": 487.5,
+   "identity_memory_anon_mib": 230.4,
+   "database_cpu_seconds_to_ready": 1.56,
+   "image_bytes": 327262655
+  },
+  "windows": {
+   "idle_after_setup": {
+    "seconds": 45.0,
+    "identity": {
+     "cpu_seconds": 0.536,
+     "memory_peak_mib": 513.6,
+     "memory_anon_mib": 221.3,
+     "memory_current_mib": 477.8,
+     "wall_seconds": 45.14,
+     "samples": 22,
+     "cpu_percent_mean": 1.15,
+     "cpu_percent_max": 20.86,
+     "memory_mib_mean": 374.5,
+     "memory_mib_max": 391.8
+    },
+    "database": {
+     "cpu_seconds": 0.175,
+     "memory_peak_mib": 182.8,
+     "memory_anon_mib": 5.7,
+     "memory_current_mib": 149.7,
+     "wall_seconds": 45.14,
+     "samples": 22,
+     "cpu_percent_mean": 0.64,
+     "cpu_percent_max": 5.68,
+     "memory_mib_mean": 77.0,
+     "memory_mib_max": 103.1
+    }
+   },
+   "functional": {
+    "seconds": 18.99,
+    "identity": {
+     "cpu_seconds": 11.087,
+     "memory_peak_mib": 561.3,
+     "memory_anon_mib": 301.8,
+     "memory_current_mib": 560.9,
+     "wall_seconds": 19.14,
+     "samples": 9,
+     "cpu_percent_mean": 58.2,
+     "cpu_percent_max": 103.51,
+     "memory_mib_mean": 436.5,
+     "memory_mib_max": 448.2
+    },
+    "database": {
+     "cpu_seconds": 3.275,
+     "memory_peak_mib": 182.8,
+     "memory_anon_mib": 16.8,
+     "memory_current_mib": 165.0,
+     "wall_seconds": 19.15,
+     "samples": 9,
+     "cpu_percent_mean": 17.46,
+     "cpu_percent_max": 21.79,
+     "memory_mib_mean": 90.2,
+     "memory_mib_max": 99.1
+    }
+   },
+   "load_create_users": {
+    "seconds": 1.66,
+    "identity": {
+     "cpu_seconds": 3.353,
+     "memory_peak_mib": 604.4,
+     "memory_anon_mib": 318.4,
+     "memory_current_mib": 577.4,
+     "wall_seconds": 1.81,
+     "samples": 1,
+     "cpu_percent_mean": 126.15,
+     "cpu_percent_max": 126.15,
+     "memory_mib_mean": 480.7,
+     "memory_mib_max": 480.7
+    },
+    "database": {
+     "cpu_seconds": 0.172,
+     "memory_peak_mib": 182.8,
+     "memory_anon_mib": 26.2,
+     "memory_current_mib": 176.4,
+     "wall_seconds": 1.8,
+     "samples": 1,
+     "cpu_percent_mean": 13.54,
+     "cpu_percent_max": 13.54,
+     "memory_mib_mean": 100.2,
+     "memory_mib_max": 100.2
+    }
+   },
+   "load_sign_in": {
+    "seconds": 33.09,
+    "identity": {
+     "cpu_seconds": 48.876,
+     "memory_peak_mib": 626.4,
+     "memory_anon_mib": 337.4,
+     "memory_current_mib": 596.3,
+     "wall_seconds": 33.24,
+     "samples": 17,
+     "cpu_percent_mean": 142.93,
+     "cpu_percent_max": 154.1,
+     "memory_mib_mean": 491.2,
+     "memory_mib_max": 508.5
+    },
+    "database": {
+     "cpu_seconds": 13.975,
+     "memory_peak_mib": 240.1,
+     "memory_anon_mib": 58.2,
+     "memory_current_mib": 240.1,
+     "wall_seconds": 33.24,
+     "samples": 17,
+     "cpu_percent_mean": 39.81,
+     "cpu_percent_max": 44.76,
+     "memory_mib_mean": 132.2,
+     "memory_mib_max": 140.9
+    }
+   },
+   "load_refresh": {
+    "seconds": 3.04,
+    "identity": {
+     "cpu_seconds": 4.348,
+     "memory_peak_mib": 626.4,
+     "memory_anon_mib": 341.4,
+     "memory_current_mib": 600.7,
+     "wall_seconds": 3.18,
+     "samples": 1,
+     "cpu_percent_mean": 143.63,
+     "cpu_percent_max": 143.63,
+     "memory_mib_mean": 485.9,
+     "memory_mib_max": 485.9
+    },
+    "database": {
+     "cpu_seconds": 3.043,
+     "memory_peak_mib": 263.4,
+     "memory_anon_mib": 76.7,
+     "memory_current_mib": 263.0,
+     "wall_seconds": 3.19,
+     "samples": 1,
+     "cpu_percent_mean": 100.44,
+     "cpu_percent_max": 100.44,
+     "memory_mib_mean": 162.1,
+     "memory_mib_max": 162.1
+    }
+   },
+   "idle_after_load": {
+    "seconds": 30.0,
+    "identity": {
+     "cpu_seconds": 0.451,
+     "memory_peak_mib": 626.4,
+     "memory_anon_mib": 255.1,
+     "memory_current_mib": 512.1,
+     "wall_seconds": 30.14,
+     "samples": 15,
+     "cpu_percent_mean": 1.46,
+     "cpu_percent_max": 20.85,
+     "memory_mib_mean": 434.3,
+     "memory_mib_max": 488.2
+    },
+    "database": {
+     "cpu_seconds": 0.096,
+     "memory_peak_mib": 263.6,
+     "memory_anon_mib": 5.7,
+     "memory_current_mib": 186.5,
+     "wall_seconds": 30.13,
+     "samples": 15,
+     "cpu_percent_mean": 0.01,
+     "cpu_percent_max": 0.03,
+     "memory_mib_mean": 96.2,
+     "memory_mib_max": 163.2
+    }
+   }
+  },
+  "database": {
+   "size_bytes": 22484659,
+   "connections": 12,
+   "tables": 79
+  }
+ },
+ "setup": {
+  "api_calls": 16,
+  "restarts": 0,
+  "seconds": 1.83,
+  "settings": {
+   "social_connectors": 5,
+   "management_calls": 16
+  },
+  "workarounds": [
+   "Management API access: no pre-created credential exists on a self-hosted instance; the first administrator registers on the admin tenant and their token is used",
+   "Signing key rotated to RSA: the default key is elliptic-curve and Eulen accepts RS256/ES256 only",
+   "Custom-claims script: a stock access token carries neither email nor email_verified",
+   "An API resource must be registered for a client to receive a JWT access token (without one the access token is opaque)",
+   "SSRF_ALLOWED_ADDRESSES set to the container network's private ranges"
+  ],
+  "workaround_count": 5
+ }
+}

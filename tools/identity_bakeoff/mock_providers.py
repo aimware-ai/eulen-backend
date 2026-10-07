@@ -91,7 +91,6 @@ SECRETS: Final[dict[str, str]] = {
     "microsoft": "mock-secret-microsoft",
     "x": "mock-secret-x",
 }
-FAULTS: Final = ("bad_signature", "wrong_aud", "wrong_iss", "expired", "nonce_mismatch")
 _ID_TOKEN_TTL: Final = 3600
 
 

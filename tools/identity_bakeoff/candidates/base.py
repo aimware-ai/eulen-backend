@@ -9,7 +9,6 @@ not a special case.
 from __future__ import annotations
 
 import abc
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -52,7 +51,6 @@ class Tokens:
     refresh_token: str | None = None
     id_token: str | None = None
     expires_in: int | None = None
-    response_keys: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -83,8 +81,6 @@ class Environment:
     certs: Path
     network: str
     mock_tls_port: int
-    mock_control_port: int
-    mail_api_port: int
     browser: Browser
     mail: Mailpit
     mock: MockControl
@@ -104,7 +100,6 @@ class SetupReport:
     seconds: float = 0.0
     workarounds: list[str] = field(default_factory=list)
     settings: dict[str, Any] = field(default_factory=dict)
-    notes: list[str] = field(default_factory=list)
 
 
 class Candidate(abc.ABC):
@@ -112,7 +107,6 @@ class Candidate(abc.ABC):
 
     name: str
     audience: str
-    algorithms: tuple[str, ...]
     database_user: str
     database_name: str
 
@@ -120,7 +114,6 @@ class Candidate(abc.ABC):
         self.env = env
         self.containers: list[Container] = []
         self.setup = SetupReport()
-        self._calls_started = time.monotonic()
 
     # ------------------------------------------------------------------ coordinates
     @property
@@ -142,10 +135,6 @@ class Candidate(abc.ABC):
     @abc.abstractmethod
     def database_container(self) -> Container:
         """Its Postgres."""
-
-    @property
-    def image(self) -> str:
-        return self.identity_container.image
 
     # ------------------------------------------------------------------ lifecycle
     @abc.abstractmethod

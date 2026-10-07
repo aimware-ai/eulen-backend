@@ -106,7 +106,6 @@ def _verify_only(private_jwk: dict[str, Any]) -> dict[str, Any]:
 class SupabaseAuth(Candidate):
     name = "supabase"
     audience = "authenticated"
-    algorithms = ("ES256",)
     database_user = "postgres"
     database_name = "postgres"
 
@@ -503,7 +502,6 @@ def _tokens(body: dict[str, Any]) -> Tokens:
         access_token=str(body["access_token"]),
         refresh_token=body.get("refresh_token"),
         expires_in=body.get("expires_in"),
-        response_keys=sorted(body),
     )
 
 
