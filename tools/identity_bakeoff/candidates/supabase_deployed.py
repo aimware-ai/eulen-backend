@@ -181,7 +181,7 @@ class SupabaseAuthDeployed(SupabaseAuth):
         # Deliberately no `_psql(_ROLES_SQL)` and no `_psql(_HOOK_SQL)`: applying those is the
         # entrypoint's job, and a driver that did it for the container would be testing the harness.
         await self._start_identity()
-        boot["seconds_to_ready"] = round(await wait_http(f"{BASE}/health", timeout=300.0), 2)
+        boot["seconds_to_ready"] = round(await self._wait_for_health(), 2)
         return boot
 
     async def configure(self) -> SetupReport:
@@ -225,6 +225,20 @@ class SupabaseAuthDeployed(SupabaseAuth):
                 return True
             await asyncio.sleep(1.0)
         return False
+
+    async def _wait_for_health(self) -> float:
+        """Wait for the service, and on failure say what the container said.
+
+        The entrypoint refuses a bad configuration in its first second and names the variable it
+        wanted, where `wait_http` reports a five-minute `ConnectError` that reads like a networking
+        problem. Both failures this driver has had were of that shape, and each cost a round trip to
+        a log artifact to explain.
+        """
+        try:
+            return await wait_http(f"{BASE}/health", timeout=300.0)
+        except Exception as error:  # the point is to add the container's own account of it
+            logs = await self._idp.logs()
+            raise RuntimeError(f"{error}\n--- {self._idp.name} ---\n{logs}") from error
 
     async def rotate_keys(self) -> dict[str, Any]:
         """The real mechanism: a document in the watched directory, with the service up.
@@ -275,7 +289,7 @@ class SupabaseAuthDeployed(SupabaseAuth):
         """
         self._captcha = True
         await self._start_identity()
-        seconds = await wait_http(f"{BASE}/health", timeout=300.0)
+        seconds = await self._wait_for_health()
         self.setup.restarts += 1
         return {
             "mechanism": "GOTRUE_SECURITY_CAPTCHA_* in the environment and a container recreation",

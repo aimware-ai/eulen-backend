@@ -223,9 +223,10 @@ one reviewed change:
 1. Read the upstream release notes for the version you are moving to.
 2. Update the digest and tag in three places that a test keeps in agreement: `image/Dockerfile`,
    `pins.py`, and — if the bake-off's candidate still names it — `tools/identity_bakeoff`.
-3. Push. `test_image_pins.py` fails if they disagree, the image rebuilds, and
-   `identity-bakeoff.yml`'s `supabase_deployed` job runs the **25-gate contract battery against the
-   rebuilt image**, plus the rotation proof against the new upstream.
+3. Push. `test_image_pins.py` fails if the three disagree, the image rebuilds under
+   `.github/workflows/identity-deployed.yml`, and that job runs the **25-gate contract battery
+   against the built image** — the same battery that chose the provider, now measuring the artifact
+   this repository ships.
 4. Deploy. The volume and the database are untouched: a key is a key whatever binary reads it.
 
 Nothing in this integration patches upstream source, so an upgrade cannot conflict with our changes:
