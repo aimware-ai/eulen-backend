@@ -134,11 +134,7 @@ ACTIVITY_SQL: Final = (
     "where datname = 'postgres' group by 1, 2, 3, 4 order by 5 desc"
 )
 
-DURATION_RE: Final = re.compile(
-    r"^.*?\[\d+\] (?P<app>[^ ]*) (?P<user>[^ ]+) (?P<db>[^ ]+) LOG:\s+"
-    r"duration: (?P<ms>[\d.]+) ms\s+(?P<rest>.*)$"
-)
-ANY_DURATION_RE: Final = re.compile(r"duration: (?P<ms>[\d.]+) ms\s+(?P<rest>.*)$")
+DURATION_RE: Final = re.compile(r"duration: (?P<ms>[\d.]+) ms\s+(?P<rest>.*)$")
 STATEMENT_RE: Final = re.compile(
     r"^(?:(?P<phase>parse|bind|execute)\b[^:]*:|statement:)\s*(?P<sql>.*)$"
 )
@@ -418,27 +414,27 @@ def normalize(sql: str) -> str:
 def parse_statements(text: str, *, exclude: str) -> dict[str, Any]:
     """Every statement Postgres timed in `text`, grouped by its normalized text.
 
-    Two counts are reported as well as the grouping: how many lines matched this module's
-    pattern for a prefixed line, and how many matched the bare `duration:` form. A zero in
-    the first with a large second says the server's `log_line_prefix` is not the one that
-    was configured.
+    The pattern needs only `duration: <ms>` and whatever follows it. An earlier version also
+    required the `log_line_prefix` fields — pid, application name, user, database — to be in the
+    line, and in this environment they never were: the prefix was reported as configured
+    (`%m [%p] %a %u %d`) yet every line failed to match it, so the parser that "worked" was the
+    loose one and the strict one merely counted lines. A pattern that cannot match is worse than no
+    pattern, because it looks like evidence. `exclude` is the marker this module puts on its own
+    statements, which is what keeps the sampler's queries out of an attribution.
     """
     statements: dict[str, dict[str, float]] = {}
     waits: dict[str, int] = {}
     matched = 0
-    loose = 0
     for line in text.splitlines():
-        match = DURATION_RE.match(line)
+        match = DURATION_RE.search(line)
         if match is None:
-            if ANY_DURATION_RE.search(line) is not None:
-                loose += 1
             wait = LOCK_RE.search(line)
             if wait is not None:
                 waits[wait.group(1)] = waits.get(wait.group(1), 0) + 1
             continue
-        matched += 1
         if exclude in line:
             continue
+        matched += 1
         parsed = STATEMENT_RE.match(match.group("rest"))
         if parsed is None:
             kind, sql = "other", match.group("rest")
@@ -455,7 +451,6 @@ def parse_statements(text: str, *, exclude: str) -> dict[str, Any]:
         "lock_waits": waits,
         "lines": len(text.splitlines()),
         "matched": matched,
-        "loose_matches": loose,
     }
 
 
@@ -795,8 +790,7 @@ def render(phases: list[dict[str, Any]], postgres_settings: dict[str, str]) -> s
             f"{json.dumps(phase['tables'])}",
             f"- activity: {json.dumps(list(phase['activity'].items())[:6])}",
             f"- statement log: {phase['statement_log']['lines']} lines, "
-            f"{phase['statement_log']['matched']} matched this module's pattern, "
-            f"{phase['statement_log']['loose_matches']} matched a looser one",
+            f"{phase['statement_log']['matched']} carried a statement duration",
             f"- lock waits: {json.dumps(phase['statement_log']['lock_waits'])}",
         ]
         if phase["statements"]:

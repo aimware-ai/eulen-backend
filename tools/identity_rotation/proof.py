@@ -306,11 +306,10 @@ async def run(out: Path) -> int:
         # the same run and make the phase under test ambiguous.
         key_lifetime_seconds=120,
         propagation_seconds=8,
-        # Deliberately shorter than the access-token lifetime: the proof observes the
-        # *mechanism* of retirement, while the constraint that a production overlap must
-        # exceed `access_token_lifetime + jwks_cache_ttl + clock_skew` belongs to
-        # `keys.overlap_seconds` and its unit test, not to a CI-timed proof.
-        overlap_seconds=20,
+        # Longer than the key lifetime, because the proof drives the tool with synthetic clock jumps
+        # of a key lifetime: an overlap shorter than that would elapse during the jump, and the key
+        # the tool had just adopted would be retired before the token that needs it was verified.
+        overlap_seconds=600,
         apple_lifetime_seconds=30 * 86400,
         apple_renew_before_seconds=7 * 86400,
         apple_alarm_before_seconds=2 * 86400,

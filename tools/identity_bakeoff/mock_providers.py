@@ -562,7 +562,17 @@ class Mock:
                 )
             return self._callback(record, code, mode, front_channel)
         if path == "/auth/token":
-            secret = request.form.get("client_secret", "")
+            # Apple's client secret arrives under `secret`, not `client_secret`: GoTrue sets it
+            # itself (`internal/api/provider/apple.go`, `oauth2.SetAuthURLParam("secret", ...)`,
+            # which is the parameter Apple's own web flow documents). x/oauth2 may add
+            # `client_secret` as well, depending on the auth style it detected for this endpoint,
+            # and may retry with the other style. Reading only one of the two made this endpoint
+            # depend on that retry: the bake-off's Apple check passed on the *second* attempt, and a
+            # run whose first attempt was not retried failed. Either name is the secret; which one
+            # arrived is recorded.
+            field = "client_secret" if "client_secret" in request.form else "secret"
+            secret = request.form.get(field, "")
+            extra["client_secret_field"] = field if secret else None
             extra["client_secret_is_jwt"] = secret.count(".") == 2
             try:
                 secret_claims = jwt.decode(
