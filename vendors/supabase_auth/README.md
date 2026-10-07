@@ -77,8 +77,8 @@ None of this is in source control, and none of it can be derived:
 | `AUTH_DATABASE_SERVICE_URL` | the same database, user `supabase_auth_admin` |
 | `AUTH_DB_ADMIN_PASSWORD` | the password inside the URL above (the bootstrap sets it) |
 | `GOTRUE_JWT_SECRET` | 32+ random bytes; the credential for admin-API tokens only |
-| `GOTRUE_SMTP_*` | Resend: host `smtp.resend.com`, user `resend`, an API key as the password |
-| `GOTRUE_SECURITY_CAPTCHA_SECRET` | Cloudflare Turnstile |
+| `GOTRUE_SMTP_*` | Resend: host `smtp.resend.com`, user `resend`, an API key as the password. A relay that wants no AUTH sets neither `USER` nor `PASS`; a username without a password is refused, because GoTrue switches AUTH on the moment it sees one |
+| `GOTRUE_SECURITY_CAPTCHA_SECRET` | Cloudflare Turnstile. Required when `GOTRUE_SECURITY_CAPTCHA_ENABLED=true` — which is how the entrypoint keeps a captcha-free rollout possible |
 | `AUTH_APPLE_TEAM_KEY`, `AUTH_APPLE_TEAM_ID`, `AUTH_APPLE_KEY_ID` | the Apple Developer portal |
 | `GOTRUE_EXTERNAL_{GOOGLE,FACEBOOK,APPLE,AZURE,X}_{CLIENT_ID,SECRET}` | each provider's console |
 | `SENTRY_DSN` | optional; where an alarm goes |

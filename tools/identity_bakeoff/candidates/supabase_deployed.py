@@ -128,14 +128,16 @@ class SupabaseAuthDeployed(SupabaseAuth):
             "AUTH_APPLE_TEAM_KEY": (self.env.certs / pki.APPLE_PRIVATE_KEY_FILE).read_text(
                 encoding="utf-8"
             ),
-            # Mailpit asks for no user, no password, and the mock Turnstile asks for no secret, so
-            # the harness sets none of the three; the deployment insists on all of them, and
-            # supplying them here is what makes the entrypoint's requirements part of what is being
-            # tested rather than skipped.
-            "GOTRUE_SMTP_USER": "mailpit",
-            "GOTRUE_SMTP_PASS": "mailpit-needs-no-password",
-            "GOTRUE_SECURITY_CAPTCHA_SECRET": "mock-secret-turnstile",
+            # Nothing beyond the proven environment is invented here. An earlier version of this
+            # driver supplied a mail username, a password and a captcha secret because the entrypoint
+            # required them; they were the only difference from the harness's own configuration, and
+            # they failed three gates with "Error sending confirmation email" by switching SMTP AUTH
+            # on against a mail sink that wants none. The entrypoint now requires the mail credentials
+            # as a pair and the captcha secret only when Turnstile is switched on, so this driver
+            # carries exactly what the battery's own candidate carries — which is the parity the
+            # comparison rests on.
         }
+
 
     async def _start_identity(self) -> None:
         """(Re)create the identity container from the current environment, keeping the volume."""

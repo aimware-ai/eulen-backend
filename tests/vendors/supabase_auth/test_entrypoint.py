@@ -120,7 +120,13 @@ def _calls(tmp_path: Path) -> list[str]:
 @posix_shell
 @pytest.mark.parametrize(
     "variable",
-    ["AUTH_DATABASE_SERVICE_URL", "GOTRUE_JWT_ISSUER", "AUTH_APPLE_TEAM_ID", "GOTRUE_SMTP_PASS"],
+    [
+        "AUTH_DATABASE_SERVICE_URL",
+        "GOTRUE_JWT_ISSUER",
+        "AUTH_APPLE_TEAM_ID",
+        "GOTRUE_SMTP_USER",
+        "GOTRUE_SMTP_PASS",
+    ],
 )
 def test_it_refuses_to_start_without_a_required_variable(tmp_path: Path, variable: str) -> None:
     _shims(tmp_path)
@@ -132,6 +138,19 @@ def test_it_refuses_to_start_without_a_required_variable(tmp_path: Path, variabl
     assert ran.returncode == 64
     assert variable in ran.stderr
     assert _calls(tmp_path) == [], "nothing may be started before the configuration is accepted"
+
+
+@posix_shell
+def test_a_relay_that_wants_no_credentials_is_allowed_to_have_none(tmp_path: Path) -> None:
+    """The pair rule is what lets a deployment that needs no SMTP AUTH say so by saying nothing.
+
+    GoTrue switches AUTH on the moment it sees a username, so "neither" has to be a configuration a
+    deployment can express — and the battery's own candidate is one: it sends no credentials, which is
+    why the deployment's first gate run failed three checks by sending invented ones.
+    """
+    ran = _run(tmp_path, GOTRUE_SMTP_USER="", GOTRUE_SMTP_PASS="")
+
+    assert ran.returncode == 7, ran.stderr
 
 
 @posix_shell

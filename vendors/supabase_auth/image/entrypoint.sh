@@ -108,7 +108,6 @@ for _name in \
     GOTRUE_JWT_ISSUER \
     GOTRUE_JWT_AUD \
     GOTRUE_SMTP_HOST \
-    GOTRUE_SMTP_USER \
     GOTRUE_SMTP_ADMIN_EMAIL \
     AUTH_APPLE_TEAM_ID \
     AUTH_APPLE_KEY_ID; do
@@ -118,11 +117,29 @@ done
 for _name in \
     AUTH_DB_ADMIN_PASSWORD \
     GOTRUE_JWT_SECRET \
-    GOTRUE_SMTP_PASS \
-    AUTH_APPLE_TEAM_KEY \
-    GOTRUE_SECURITY_CAPTCHA_SECRET; do
+    AUTH_APPLE_TEAM_KEY; do
     require_secret "$_name" 16
 done
+
+# The mail provider's credentials are the deployment's to declare, and Resend's block in the template
+# sets both. The rule is that they arrive together, because a username with no password is a
+# configuration somebody half-finished — and it is a pair rule rather than a requirement because
+# GoTrue switches SMTP AUTH on the moment it sees a username, so a relay that wants none must be
+# able to say so by having neither. Requiring them would make every deployment invent credentials for
+# a relay that does not want any, which is how this was found: the deployment's own gate run failed
+# three checks with "Error sending confirmation email" because the driver supplied a username and a
+# throwaway password to a mail sink that needs neither.
+if [ -n "$(value_of GOTRUE_SMTP_USER)" ] || [ -n "$(value_of GOTRUE_SMTP_PASS)" ]; then
+    require GOTRUE_SMTP_USER
+    require_secret GOTRUE_SMTP_PASS 8
+fi
+
+# Turnstile's secret is required exactly when the check it belongs to is switched on. Requiring it
+# unconditionally would mean a deployment could not run with the captcha off, which is a legitimate
+# way to roll one out.
+if [ "$(value_of GOTRUE_SECURITY_CAPTCHA_ENABLED)" = "true" ]; then
+    require_secret GOTRUE_SECURITY_CAPTCHA_SECRET 16
+fi
 
 # The database password is also part of a connection string; the others only travel in a setting.
 # `AUTH_DATABASE_SERVICE_URL`'s password is `AUTH_DB_ADMIN_PASSWORD` by construction — the
