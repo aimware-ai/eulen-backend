@@ -10,6 +10,9 @@
 # limited to 2 CPUs and 2 GiB and its Postgres to 1 CPU and 1 GiB, whatever the runner offers.
 #
 # `tools/identity_bakeoff/__init__.py` describes what is measured and what cannot be.
+#
+# Repeat run 1 of 2 on the unchanged harness (run 7 was the first clean one): each repeat is a
+# push, so the three candidates are measured again on fresh runners under identical code.
 
 name: Identity bake-off
 
