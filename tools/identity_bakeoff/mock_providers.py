@@ -796,6 +796,8 @@ class Mock:
                 key, _, value = part.strip().partition("=")
                 if key == "oauth_callback":
                     callback = parse_qs("v=" + value.strip('"'))["v"][0]
+            # twitter4j sends the callback in the form body, others in the Authorization header.
+            callback = callback or request.params.get("oauth_callback", "")
             token = secrets.token_urlsafe(12)
             with self._lock:
                 self._oauth1_requests[token] = {"callback": callback}

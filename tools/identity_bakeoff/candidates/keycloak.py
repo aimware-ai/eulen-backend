@@ -354,39 +354,49 @@ class Keycloak(Candidate):
     async def sign_up(
         self, email: str, password: str, captcha_token: str | None = None
     ) -> SignUpOutcome:
+        """Registration is two pages in Keycloak 26 (profile, then password); fill whichever."""
         browser = self._new_browser()
         _, challenge = pkce_pair()
         url = f"{OIDC}/registrations?{urlencode(self._auth_params(challenge))}"
-        page_response = await browser.request("GET", url)
-        form = next(
-            (f for f in parse_page(page_response.text).forms if "password-confirm" in f.fields),
-            None,
-        )
-        if form is None:
-            kept = self.snapshot("registration-page", page_response)
-            await browser.aclose()
-            return SignUpOutcome(
-                "refused",
-                f"no registration form: HTTP {page_response.status_code} ({kept}); "
-                f"{_forms_summary(page_response.text)} cookies={browser.cookie_log[-6:]}",
+        response = await browser.request("GET", url)
+        current = url
+        known = {"email", "username", "password", "password-confirm"}
+        for _ in range(4):
+            page = parse_page(response.text)
+            text = " ".join([page.title, *page.text])
+            if "verify" in text.lower():
+                self._signups[email] = browser
+                return SignUpOutcome("pending_verification", text[:200])
+            form = next((f for f in page.forms if known & set(f.fields)), None)
+            if form is None:
+                kept = self.snapshot("registration-page", response)
+                await browser.aclose()
+                return SignUpOutcome(
+                    "refused",
+                    f"no registration form: HTTP {response.status_code} ({kept}); "
+                    f"{_forms_summary(response.text)} cookies={browser.cookie_log[-6:]}",
+                )
+            fields = dict(form.fields)
+            for name, value in (
+                ("email", email),
+                ("username", email),
+                ("password", password),
+                ("password-confirm", password),
+            ):
+                if name in fields:
+                    fields[name] = value
+            current = _absolute(current, form.action)
+            response = await browser.request("POST", current, data=fields)
+            result = await browser.follow(
+                response, current, stop=lambda u: u.startswith(CLIENT_REDIRECT)
             )
-        fields = {**form.fields, "email": email, "password": password, "password-confirm": password}
-        if "username" in fields:
-            fields["username"] = email
-        target = _absolute(url, form.action)
-        response = await browser.request("POST", target, data=fields)
-        result = await browser.follow(
-            response, target, stop=lambda u: u.startswith(CLIENT_REDIRECT)
-        )
-        if result.stopped_at is not None:
-            await browser.aclose()
-            return SignUpOutcome("tokens", "authorization code issued at registration")
-        text = _text_of(result)
-        if "verify" in text.lower():
-            self._signups[email] = browser
-            return SignUpOutcome("pending_verification", text[:200])
+            if result.stopped_at is not None:
+                await browser.aclose()
+                return SignUpOutcome("tokens", "authorization code issued at registration")
+            if result.response is not None:
+                response = result.response
         await browser.aclose()
-        return SignUpOutcome("refused", text[:300])
+        return SignUpOutcome("refused", "registration did not finish within four pages")
 
     async def complete_verification(self, email: str) -> None:
         browser = self._signups.pop(email, None) or self._new_browser()
@@ -523,10 +533,14 @@ class Keycloak(Candidate):
             outcome.tokens = await self._exchange(landed["code"], verifier)
             outcome.status = "tokens"
             if replay_callback:
-                again = await browser.request("GET", callback_url)
-                replayed = await browser.follow(
-                    again, callback_url, stop=lambda u: u.startswith(CLIENT_REDIRECT)
-                )
+                stranger = self._new_browser()
+                try:
+                    again = await stranger.request("GET", callback_url)
+                    replayed = await stranger.follow(
+                        again, callback_url, stop=lambda u: u.startswith(CLIENT_REDIRECT)
+                    )
+                finally:
+                    await stranger.aclose()
                 outcome.detail += " replay: " + (
                     "session issued" if replayed.stopped_at else "refused"
                 )

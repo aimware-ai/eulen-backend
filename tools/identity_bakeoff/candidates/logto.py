@@ -234,7 +234,7 @@ class Logto(Candidate):
             verifier, challenge = pkce_pair()
             await self._authorize(
                 browser, ADMIN_ENDPOINT, "admin-console", ADMIN_CALLBACK, challenge,
-                scope="openid offline_access all", resource=None,
+                scope="openid offline_access all", resource=MANAGEMENT_RESOURCE,
             )  # fmt: skip
             await self._api(
                 browser, ADMIN_ENDPOINT, "PUT", "experience", {"interactionEvent": "Register"}
