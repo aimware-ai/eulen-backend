@@ -22,6 +22,8 @@ from typing import Final
 
 import pytest
 
+from vendors.supabase_auth.rotation.store import Store
+
 ROOT = Path(__file__).resolve().parents[3]
 ENTRYPOINT = ROOT / "vendors" / "supabase_auth" / "image" / "entrypoint.sh"
 
@@ -145,8 +147,8 @@ def test_a_relay_that_wants_no_credentials_is_allowed_to_have_none(tmp_path: Pat
     """The pair rule is what lets a deployment that needs no SMTP AUTH say so by saying nothing.
 
     GoTrue switches AUTH on the moment it sees a username, so "neither" has to be a configuration a
-    deployment can express — and the battery's own candidate is one: it sends no credentials, which is
-    why the deployment's first gate run failed three checks by sending invented ones.
+    deployment can express — and the battery's own candidate is one: it sends no credentials,
+    which is why the deployment's first gate run failed three checks by sending invented ones.
     """
     ran = _run(tmp_path, GOTRUE_SMTP_USER="", GOTRUE_SMTP_PASS="")
 
@@ -213,7 +215,26 @@ def test_it_becomes_ready_in_order_and_then_supervises(tmp_path: Path) -> None:
     assert "--offline" not in calls[live]
 
     # The server is handed the directory GoTrue watches, not a mode where it cannot be rotated.
-    assert f"--config-dir {tmp_path / 'auth' / 'conf'}" in calls[serving]
+    assert f"--config-dir {tmp_path / 'auth' / 'config'}" in calls[serving]
+
+
+@posix_shell
+def test_the_directory_gotrue_watches_is_the_one_the_rotation_writes(tmp_path: Path) -> None:
+    """Both halves of the hot reload have to name the same directory.
+
+    The engine writes its document into `Store.config_directory`; the entrypoint tells GoTrue which
+    directory to watch. Those disagreed by one character for a whole container run — `conf` against
+    `config` — and the consequence was silent and total: GoTrue served the key set it had been given
+    in the environment, read no rotation at all, and the gate that drives one waited three minutes
+    for a key that could never appear. Neither half was wrong on its own, which is why this reads
+    the name from each of them instead of restating either in the test.
+    """
+    ran = _run(tmp_path)
+    assert ran.returncode == 7, ran.stderr
+    serving = next(call for call in _calls(tmp_path) if "auth --config-dir" in call)
+    watched = Path(serving.split("--config-dir ", 1)[1].strip())
+
+    assert watched == tmp_path / "auth" / Store(base=tmp_path / "layout").config_directory.name
 
 
 @posix_shell
@@ -275,7 +296,7 @@ def test_the_key_material_is_written_private(tmp_path: Path) -> None:
     key = base / "keys" / "apple_team_key.pem"
     assert key.read_text(encoding="utf-8").startswith("-----BEGIN PRIVATE KEY-----")
     assert key.stat().st_mode & 0o077 == 0, "the team key is nobody else's to read"
-    for directory in (base, base / "conf", base / "state", base / "keys"):
+    for directory in (base, base / "config", base / "state", base / "keys"):
         assert directory.stat().st_mode & 0o077 == 0, f"{directory} holds private material"
 
 

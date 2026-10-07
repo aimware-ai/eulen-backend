@@ -139,14 +139,16 @@ async def run(name: str, out: Path) -> int:
         sampler.start()
         await Suite(candidate, env, recorder, sampler).run()
         # The JSON was always the verdict; this makes the process one too. Every check's status has
-        # been written out all along, but the step stayed green while gates failed — which is how the
-        # deployment's own run reported success with two of its gates failed, and a step nobody can
-        # rely on is worse than no step.
+        # been written out all along, but the step stayed green while gates failed — which is how
+        # the deployment's own run reported success with two of its gates failed, and a step
+        # nobody can rely on is worse than no step.
         failed_gates = [
             check.id for check in recorder.checks if check.gate and check.status != PASS
         ]
         if failed_gates:
-            logger.error("[%s] gates that did not pass: %s", candidate.name, ", ".join(failed_gates))
+            logger.error(
+                "[%s] gates that did not pass: %s", candidate.name, ", ".join(failed_gates)
+            )
             exit_code = 1
     except Exception:
         logger.exception("the run stopped early")

@@ -129,15 +129,14 @@ class SupabaseAuthDeployed(SupabaseAuth):
                 encoding="utf-8"
             ),
             # Nothing beyond the proven environment is invented here. An earlier version of this
-            # driver supplied a mail username, a password and a captcha secret because the entrypoint
-            # required them; they were the only difference from the harness's own configuration, and
-            # they failed three gates with "Error sending confirmation email" by switching SMTP AUTH
-            # on against a mail sink that wants none. The entrypoint now requires the mail credentials
-            # as a pair and the captcha secret only when Turnstile is switched on, so this driver
-            # carries exactly what the battery's own candidate carries — which is the parity the
-            # comparison rests on.
+            # driver supplied a mail username, a password and a captcha secret because the
+            # entrypoint required them; they were the only difference from the harness's own
+            # configuration, and they failed three gates with "Error sending confirmation email"
+            # by switching SMTP AUTH on against a mail sink that wants none. The entrypoint now
+            # requires the mail credentials as a pair and the captcha secret only when Turnstile
+            # is switched on, so this driver carries exactly what the battery's own candidate
+            # carries — which is the parity the comparison rests on.
         }
-
 
     async def _start_identity(self) -> None:
         """(Re)create the identity container from the current environment, keeping the volume."""
@@ -273,7 +272,7 @@ class SupabaseAuthDeployed(SupabaseAuth):
         promoted_ok = await self._wait_until(signs_a_new_key)
         return {
             "mechanism": "a rotation through the watched directory; the service is not restarted",
-            "config_dir": f"{VOLUME_MOUNT}/conf",
+            "config_dir": f"{VOLUME_MOUNT}/config",
             "downtime_seconds": 0.0,
             "wall_seconds": round(time.monotonic() - started, 2),
             "old_kid": before_kid,

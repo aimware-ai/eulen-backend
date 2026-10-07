@@ -96,7 +96,7 @@ expires is nobody's calendar item.
 1. **Refuses a configuration that cannot work.** A missing variable, a value still carrying `<>`
    from the template, a secret shorter than 16 characters, the hook disabled, a provider
    half-configured — each exits 64 with the variable named.
-2. **Prepares the volume.** `conf/`, `state/`, `keys/` at `0700`, owned by the user GoTrue runs as,
+2. **Prepares the volume.** `config/`, `state/`, `keys/` at `0700`, owned by the user GoTrue runs as,
    and the Apple team key written `0600`.
 3. **Composes the policy** from `config/rotation.json.example`'s intervals and this deployment's
    identifiers, into `/var/lib/auth/rotation.json`.
@@ -105,7 +105,7 @@ expires is nobody's calendar item.
    yet: there is no served JWKS to adopt from and none of it can be verified against anything. **This
    step is fatal if it fails:** with no signing key there is nothing to serve with, so a container
    that started anyway would be healthy and useless.
-5. **Starts GoTrue** as the unprivileged user with `auth --config-dir /var/lib/auth/conf`, waits for
+5. **Starts GoTrue** as the unprivileged user with `auth --config-dir /var/lib/auth/config`, waits for
    `/health`, and then takes the **first live pass**: the same rotation, this time checking the
    document against what the running service actually publishes. It is the pass that turns "we wrote
    a key set" into "the service is serving this key set", and it alarms rather than exits — the
@@ -252,4 +252,4 @@ curl -s "$API_EXTERNAL_URL/settings"
 ```
 
 The rotation's records are the audit trail (`state/audit.jsonl`) and the document currently in force
-(`conf/50-managed.json`, which holds the private half of the signing key and is `0600`).
+(`config/50-managed.json`, which holds the private half of the signing key and is `0600`).
