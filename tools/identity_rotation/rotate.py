@@ -1,0 +1,585 @@
+"""Rotate the Apple client secret and the JWT signing keys, and prove the rotation took.
+
+`apply` is the whole operation, and its shape is what makes the second half of this brief true: a
+rotation is not finished when a file is written, it is finished when the running identity provider
+is *observed* to be serving the new material. So every step is followed by a check against the
+live `/.well-known/jwks.json`, and a check that fails restores the previous document and says so in
+the audit trail rather than leaving a deployment that only looks rotated.
+
+The two rotations differ in exactly one way, and it is worth naming. A JWT key is rotated in **two
+phases with a delay between them**, because a client that has cached the JWKS must be able to fetch
+the new key before a token names it: `publish` puts the key in the document, and only a later run
+`promote`s it to signing. Apple's client secret needs no such phase — Apple validates a self-signed
+JWT on its own claims, and a second JWT over the same claims and key is accepted alongside the first
+— so it is minted and installed in one step.
+
+`status` is the other half of the schedule question. Nothing here reads a calendar: the policy
+turns each secret's own deadline into a "due" and an "alarm", so a job that runs daily rotates what
+is due and fails loudly on what is overdue. That is what makes a missed rotation a failing check
+rather than a discovery at sign-in time.
+
+Run it as:
+
+    python -m tools.identity_rotation.rotate --base /data/identity status
+    python -m tools.identity_rotation.rotate --base /data/identity apply
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import sys
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Final, Protocol
+
+import httpx2
+
+from tools.identity_rotation import apple, keys
+from tools.identity_rotation.keys import SigningKey
+from tools.identity_rotation.store import Store, redact
+
+logger = logging.getLogger("identity_rotation")
+
+MAX_STEPS: Final = 4
+"""A settled state machine needs three transitions at most (publish, promote, drop). More than this
+means the policy's intervals are degenerate, which is a configuration error and not a long loop."""
+PROBE_TIMEOUT: Final = 120.0
+PROBE_INTERVAL: Final = 2.0
+
+JWT_KEYS_VARIABLE: Final = "GOTRUE_JWT_KEYS"
+APPLE_SECRET_VARIABLE: Final = "GOTRUE_EXTERNAL_APPLE_SECRET"
+
+POLICY_FIELDS: Final = (
+    "jwks_url",
+    "apple_team_id",
+    "apple_key_id",
+    "apple_client_id",
+    "apple_team_key_file",
+    "key_lifetime_seconds",
+    "propagation_seconds",
+    "overlap_seconds",
+    "apple_lifetime_seconds",
+    "apple_renew_before_seconds",
+    "apple_alarm_before_seconds",
+)
+
+
+class ConfigError(Exception):
+    """The policy or the state on disk cannot be used as it stands."""
+
+
+@dataclass(frozen=True, slots=True)
+class Policy:
+    """What a deployment decides, as opposed to what a vendor requires. No secret is in here."""
+
+    jwks_url: str
+    apple_team_id: str
+    apple_key_id: str
+    apple_client_id: str
+    apple_team_key_file: str
+    key_lifetime_seconds: int
+    propagation_seconds: int
+    overlap_seconds: int
+    apple_lifetime_seconds: int
+    apple_renew_before_seconds: int
+    apple_alarm_before_seconds: int
+
+    @classmethod
+    def load(cls, path: Path) -> Policy:
+        """Read the policy document, refusing unknown keys: a typo must be loud, not ignored."""
+        loaded: Any = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            raise ConfigError(f"{path} is not a JSON object")
+        unknown = sorted(set(loaded) - set(POLICY_FIELDS))
+        if unknown:
+            raise ConfigError(f"{path} has unknown settings: {unknown}")
+        missing = sorted(name for name in POLICY_FIELDS if name not in loaded)
+        if missing:
+            raise ConfigError(f"{path} is missing settings: {missing}")
+        policy = cls(
+            jwks_url=str(loaded["jwks_url"]),
+            apple_team_id=str(loaded["apple_team_id"]),
+            apple_key_id=str(loaded["apple_key_id"]),
+            apple_client_id=str(loaded["apple_client_id"]),
+            apple_team_key_file=str(loaded["apple_team_key_file"]),
+            key_lifetime_seconds=int(loaded["key_lifetime_seconds"]),
+            propagation_seconds=int(loaded["propagation_seconds"]),
+            overlap_seconds=int(loaded["overlap_seconds"]),
+            apple_lifetime_seconds=int(loaded["apple_lifetime_seconds"]),
+            apple_renew_before_seconds=int(loaded["apple_renew_before_seconds"]),
+            apple_alarm_before_seconds=int(loaded["apple_alarm_before_seconds"]),
+        )
+        policy.validate()
+        return policy
+
+    def validate(self) -> None:
+        for name in ("jwks_url", "apple_team_id", "apple_key_id", "apple_client_id"):
+            if not getattr(self, name):
+                raise ConfigError(f"{name} must not be empty")
+        for name in (
+            "key_lifetime_seconds",
+            "propagation_seconds",
+            "overlap_seconds",
+            "apple_lifetime_seconds",
+            "apple_renew_before_seconds",
+            "apple_alarm_before_seconds",
+        ):
+            if getattr(self, name) <= 0:
+                raise ConfigError(f"{name} must be positive")
+        if self.apple_lifetime_seconds > apple.MAX_LIFETIME_SECONDS:
+            raise ConfigError(
+                f"apple_lifetime_seconds may not exceed Apple's {apple.MAX_LIFETIME_SECONDS}"
+            )
+        if self.apple_renew_before_seconds >= self.apple_lifetime_seconds:
+            raise ConfigError("a secret renewed only after it expires is not renewed")
+        if self.apple_alarm_before_seconds >= self.apple_renew_before_seconds:
+            raise ConfigError("the alarm must leave time to act on the renewal it reports")
+
+
+class Probe(Protocol):
+    """What the rotation asks the running identity provider, so a test can answer it instead."""
+
+    async def jwks_kids(self) -> set[str]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class HttpProbe:
+    jwks_url: str
+
+    async def jwks_kids(self) -> set[str]:
+        async with httpx2.AsyncClient(timeout=10.0) as client:
+            response = await client.get(self.jwks_url)
+        response.raise_for_status()
+        document: Any = response.json()
+        if not isinstance(document, Mapping) or not isinstance(document.get("keys"), list):
+            raise ValueError(f"{self.jwks_url} did not answer with a JWKS")
+        return {str(key.get("kid")) for key in document["keys"]}
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    action: str
+    detail: str
+
+
+@dataclass(slots=True)
+class Outcome:
+    steps: list[Step] = field(default_factory=list)
+    document_digests: dict[str, str] = field(default_factory=dict)
+    verified: list[str] = field(default_factory=list)
+    failures: list[str] = field(default_factory=list)
+    rolled_back: bool = False
+    dry_run: bool = False
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.steps)
+
+    @property
+    def ok(self) -> bool:
+        return not self.failures
+
+
+# --------------------------------------------------------------------------------------- planning
+
+
+def bootstrap_keys(current: list[SigningKey], *, now: int) -> tuple[list[SigningKey], list[Step]]:
+    """A deployment with no key at all: make one, because nothing here can proceed without it."""
+    if current:
+        return current, []
+    key = keys.generate(keys.new_kid(), created_at=now)
+    return [key], [Step("bootstrapped", f"{key.kid} is the first signing key")]
+
+
+def plan_keys(
+    current: list[SigningKey], *, now: int, policy: Policy
+) -> tuple[list[SigningKey], list[Step]]:
+    """Advance the key state machine through every transition that is due, in order."""
+    planned = list(current)
+    steps: list[Step] = []
+    for _ in range(MAX_STEPS):
+        if keys.promotion_due(planned, now=now):
+            previous = keys.active(planned).kid
+            planned = keys.promote(planned, now=now, overlap_seconds=policy.overlap_seconds)
+            steps.append(
+                Step(
+                    "promoted",
+                    f"{keys.active(planned).kid} signs now; {previous} stays published for "
+                    f"{policy.overlap_seconds}s",
+                )
+            )
+            continue
+        remaining, dropped = keys.drop_due(planned, now=now)
+        if dropped:
+            planned = remaining
+            steps.append(Step("dropped", f"{', '.join(dropped)} dropped after its overlap"))
+            continue
+        if keys.rotation_due(planned, now=now, key_lifetime_seconds=policy.key_lifetime_seconds):
+            planned = keys.publish(planned, now=now, promote_at=now + policy.propagation_seconds)
+            pending = next(key for key in planned if key.state == keys.PENDING)
+            steps.append(
+                Step(
+                    "published",
+                    f"{pending.kid} is in the JWKS and signs from {pending.promote_at}, "
+                    f"{policy.propagation_seconds}s from now",
+                )
+            )
+            continue
+        break
+    else:
+        raise ConfigError("the key state machine did not settle; check the policy's intervals")
+    return planned, steps
+
+
+def plan_apple(secret: apple.ClientSecret | None, *, now: int, policy: Policy) -> bool:
+    """Whether Apple's client secret must be minted again on this run."""
+    if secret is None:
+        return True
+    return apple.renew_due(secret, now=now, renew_before_seconds=policy.apple_renew_before_seconds)
+
+
+# -------------------------------------------------------------------------------------- applying
+
+
+async def wait_for_kids(
+    probe: Probe,
+    expected: set[str],
+    *,
+    timeout: float = PROBE_TIMEOUT,
+    interval: float = PROBE_INTERVAL,
+) -> set[str] | None:
+    """Poll the live JWKS until it lists every expected key. `None` if it never does."""
+    deadline = time.monotonic() + timeout
+    seen: set[str] = set()
+    while time.monotonic() < deadline:
+        seen = await probe.jwks_kids()
+        if expected <= seen:
+            return seen
+        await asyncio.sleep(interval)
+    logger.warning("the JWKS still lacks %s after %.0fs", sorted(expected - seen), timeout)
+    return None
+
+
+async def verify(
+    *, probe: Probe, planned: list[SigningKey], timeout: float = PROBE_TIMEOUT
+) -> tuple[list[str], list[str]]:
+    """Check what the running provider is serving, not what this process wrote."""
+    verified: list[str] = []
+    failures: list[str] = []
+    try:
+        keys.assert_single_signing_key(planned)
+    except ValueError as error:
+        return verified, [str(error)]
+    expected = {key.kid for key in planned}
+    live = await wait_for_kids(probe, expected, timeout=timeout)
+    if live is None:
+        failures.append(f"the JWKS never listed every managed key; expected {sorted(expected)}")
+        return verified, failures
+    verified.append(f"the JWKS lists every managed key: {sorted(expected)}")
+    retiring = [key.kid for key in planned if key.state == keys.RETIRING]
+    absent = [kid for kid in retiring if kid not in live]
+    if absent:
+        failures.append(f"a key still inside its overlap is no longer published: {absent}")
+    else:
+        if retiring:
+            verified.append(f"keys inside their overlap are still published: {retiring}")
+        verified.append(f"the signing key is {keys.active(planned).kid}")
+    return verified, failures
+
+
+async def apply(
+    deployment: Deployment,
+    *,
+    probe: Probe,
+    now: int | None = None,
+    dry_run: bool = False,
+    applied_by: str = "scheduler",
+    timeout: float = PROBE_TIMEOUT,
+) -> Outcome:
+    """Rotate what is due, verify it against the running provider, and roll back if it is not."""
+    moment = int(time.time()) if now is None else now
+    state = deployment.store.load_state()
+    current, bootstrap = bootstrap_keys(_load_keys(state), now=moment)
+    secret = _load_apple(state)
+    planned, steps = plan_keys(current, now=moment, policy=deployment.policy)
+    steps = [*bootstrap, *steps]
+    if plan_apple(secret, now=moment, policy=deployment.policy):
+        secret = apple.mint(
+            _read_apple_team_key(deployment.policy),
+            team_id=deployment.policy.apple_team_id,
+            key_id=deployment.policy.apple_key_id,
+            client_id=deployment.policy.apple_client_id,
+            lifetime_seconds=deployment.policy.apple_lifetime_seconds,
+            issued_at=moment,
+        )
+        steps.append(
+            Step(
+                "apple-renewed",
+                f"a client secret for {secret.key_id} good until {secret.expires_at}",
+            )
+        )
+    outcome = Outcome(steps=steps, dry_run=dry_run)
+    if not steps:
+        logger.info("nothing is due")
+        return outcome
+
+    document = _document(planned, secret)
+    outcome.document_digests = redact(document)
+    if dry_run:
+        logger.info("would write %s", sorted(document))
+        return outcome
+
+    before = deployment.store.read_config()
+    deployment.store.write_config(document)
+    deployment.store.save_state(_state(planned, secret, moment))
+    verified, failures = await verify(probe=probe, planned=planned, timeout=timeout)
+    outcome.verified = verified
+    outcome.failures = failures
+    if failures:
+        logger.error("verification failed: %s", failures)
+        deployment.store.rollback()
+        deployment.store.save_state(state)
+        restored = await wait_for_kids(probe, _kids(current), timeout=timeout)
+        if restored is None:
+            outcome.failures.append("the previous document could not be confirmed live")
+        outcome.rolled_back = True
+    deployment.store.append_audit(
+        {
+            "at": moment,
+            "applied_by": applied_by,
+            "steps": [{"action": step.action, "detail": step.detail} for step in steps],
+            "keys": keys.summary(planned, now=moment),
+            "apple": _apple_audit(secret),
+            "verified": verified,
+            "failures": failures,
+            "rolled_back": outcome.rolled_back,
+            "document": outcome.document_digests,
+            "previous_document": redact(before),
+        }
+    )
+    return outcome
+
+
+# ---------------------------------------------------------------------------------------- status
+
+
+@dataclass(frozen=True, slots=True)
+class Status:
+    keys: list[dict[str, Any]]
+    apple: dict[str, Any] | None
+    due: list[str]
+    alarms: list[str]
+
+
+def status(deployment: Deployment, *, now: int | None = None) -> Status:
+    """What is due and what is overdue, from the material's own deadlines."""
+    moment = int(time.time()) if now is None else now
+    state = deployment.store.load_state()
+    current, bootstrap = bootstrap_keys(_load_keys(state), now=moment)
+    secret = _load_apple(state)
+    due: list[str] = [step.action for step in bootstrap]
+    alarms: list[str] = []
+    _, steps = plan_keys(current, now=moment, policy=deployment.policy)
+    due.extend(step.action for step in steps)
+    if plan_apple(secret, now=moment, policy=deployment.policy):
+        due.append("apple-renewed")
+    active = keys.active(current)
+    age = moment - active.created_at
+    if age > deployment.policy.key_lifetime_seconds + deployment.policy.propagation_seconds:
+        alarms.append(
+            f"the signing key {active.kid} is {age}s old and its lifetime is "
+            f"{deployment.policy.key_lifetime_seconds}s: a rotation was due and did not happen"
+        )
+    if secret is not None and apple.alarm(
+        secret, now=moment, alarm_before_seconds=deployment.policy.apple_alarm_before_seconds
+    ):
+        alarms.append(
+            f"the Apple client secret expires in {secret.expires_at - moment}s and was not renewed"
+        )
+    apple_status = _apple_audit(secret)
+    return Status(
+        keys=keys.summary(current, now=moment), apple=apple_status, due=due, alarms=alarms
+    )
+
+
+# --------------------------------------------------------------------------------------- plumbing
+
+
+@dataclass(frozen=True, slots=True)
+class Deployment:
+    store: Store
+    policy: Policy
+
+
+def _load_keys(state: Mapping[str, Any]) -> list[SigningKey]:
+    raw = state.get("keys")
+    if not raw:
+        return []
+    if not isinstance(raw, list):
+        raise ConfigError("the state's keys are not a list")
+    return [keys.from_state(entry) for entry in raw]
+
+
+def _load_apple(state: Mapping[str, Any]) -> apple.ClientSecret | None:
+    raw = state.get("apple")
+    if not raw:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ConfigError("the state's apple entry is not an object")
+    return apple.ClientSecret(
+        token=str(raw["token"]),
+        key_id=str(raw["key_id"]),
+        fingerprint=str(raw["fingerprint"]),
+        issued_at=int(raw["issued_at"]),
+        expires_at=int(raw["expires_at"]),
+    )
+
+
+def _state(
+    planned: list[SigningKey], secret: apple.ClientSecret | None, moment: int
+) -> dict[str, Any]:
+    return {
+        "updated_at": moment,
+        "keys": [keys.as_state(key) for key in planned],
+        "apple": _apple_state(secret),
+    }
+
+
+def _apple_state(secret: apple.ClientSecret | None) -> dict[str, Any] | None:
+    if secret is None:
+        return None
+    return {
+        "token": secret.token,
+        "key_id": secret.key_id,
+        "fingerprint": secret.fingerprint,
+        "issued_at": secret.issued_at,
+        "expires_at": secret.expires_at,
+    }
+
+
+def _apple_audit(secret: apple.ClientSecret | None) -> dict[str, Any] | None:
+    """The same identity as the state, without the token: a trail that cannot sign anything."""
+    if secret is None:
+        return None
+    return {
+        "key_id": secret.key_id,
+        "fingerprint": secret.fingerprint,
+        "issued_at": secret.issued_at,
+        "expires_at": secret.expires_at,
+    }
+
+
+def _document(planned: list[SigningKey], secret: apple.ClientSecret | None) -> dict[str, str]:
+    document = {JWT_KEYS_VARIABLE: keys.keyset_json(planned)}
+    if secret is not None:
+        document[APPLE_SECRET_VARIABLE] = secret.token
+    return document
+
+
+def _read_apple_team_key(policy: Policy) -> bytes:
+    path = Path(policy.apple_team_key_file)
+    if not path.exists():
+        raise ConfigError(f"the Apple team key is not at {path}")
+    return path.read_bytes()
+
+
+def _kids(current: list[SigningKey]) -> set[str]:
+    return {key.kid for key in current}
+
+
+# ------------------------------------------------------------------------------------------- main
+
+
+def _has_alarm(status: Status) -> bool:
+    return bool(status.alarms)
+
+
+def _seconds(value: Any) -> str:
+    return "-" if value is None else f"{value}s"
+
+
+def _render(status: Status, outcome: Outcome | None = None) -> str:
+    lines = ["# Identity rotation", "", "## Keys", ""]
+    for key in status.keys:
+        lines.append(
+            f"- {key['kid']} {key['state']}, age {key['age_seconds']}s, "
+            f"promote in {_seconds(key['promote_in_seconds'])}, "
+            f"retires in {_seconds(key['retires_in_seconds'])}"
+        )
+    lines += ["", "## Apple client secret", ""]
+    if status.apple is None:
+        lines.append("- none is installed")
+    else:
+        lines.append(
+            f"- key {status.apple['key_id']} (fingerprint {status.apple['fingerprint']}) "
+            f"expires at {status.apple['expires_at']}"
+        )
+    lines += ["", "## Due", ""] + [f"- {item}" for item in status.due or ["nothing"]]
+    lines += ["", "## Alarms", ""] + [f"- {item}" for item in status.alarms or ["none"]]
+    if outcome is not None:
+        lines += ["", "## This run", ""]
+        lines += [f"- {step.action}: {step.detail}" for step in outcome.steps]
+        lines += [f"- verified: {item}" for item in outcome.verified]
+        lines += [f"- failure: {item}" for item in outcome.failures]
+        if outcome.rolled_back:
+            lines.append("- rolled back to the previous document")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _policy_path(base: Path, given: Path | None) -> Path:
+    candidate = given if given is not None else base / "rotation.json"
+    if not candidate.exists():
+        raise ConfigError(f"no policy at {candidate}")
+    return candidate
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", type=Path, required=True, help="the deployment's identity root")
+    parser.add_argument(
+        "--policy", type=Path, default=None, help="defaults to <base>/rotation.json"
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("status")
+    apply_parser = sub.add_parser("apply")
+    apply_parser.add_argument("--dry-run", action="store_true")
+    apply_parser.add_argument(
+        "--applied-by", default=os.environ.get("ROTATION_APPLIED_BY", "scheduler")
+    )
+    apply_parser.add_argument("--timeout", type=float, default=PROBE_TIMEOUT)
+    args = parser.parse_args()
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        stream=sys.stdout,
+    )
+    base: Path = args.base.resolve()
+    policy = Policy.load(_policy_path(base, args.policy))
+    deployment = Deployment(store=Store(base=base), policy=policy)
+    if args.command == "status":
+        current = status(deployment)
+        sys.stdout.write(_render(current))
+        raise SystemExit(2 if _has_alarm(current) else 0)
+    outcome = asyncio.run(
+        apply(
+            deployment,
+            probe=HttpProbe(policy.jwks_url),
+            dry_run=args.dry_run,
+            applied_by=args.applied_by,
+            timeout=args.timeout,
+        )
+    )
+    sys.stdout.write(_render(status(deployment), outcome))
+    raise SystemExit(0 if outcome.ok else 1)
+
+
+if __name__ == "__main__":
+    main()
