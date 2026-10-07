@@ -137,7 +137,11 @@ def promote(keys: Sequence[SigningKey], *, now: int, overlap_seconds: int) -> li
     if any(key.state == RETIRING for key in keys):
         raise ValueError("the previous key has not been dropped yet")
     pending = next(key for key in keys if key.state == PENDING)
-    retiring = replace(active(keys), state=RETIRING, retire_after=now + overlap_seconds)
+    # The private half goes with the signing duty: a key that no longer signs has no reason to leave
+    # material behind, in this tool's state or in the identity provider's memory.
+    retiring = replace(
+        active(keys), state=RETIRING, retire_after=now + overlap_seconds, private_jwk=None
+    )
     promoted = replace(pending, state=ACTIVE, promote_at=None, retire_after=None)
     return [promoted, retiring]
 
