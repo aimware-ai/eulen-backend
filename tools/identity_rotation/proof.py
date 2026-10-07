@@ -233,6 +233,37 @@ async def wait_for_kids(url: str, expected: set[str], *, timeout: float) -> set[
     return seen
 
 
+async def wait_until_absent(url: str, kid: str, *, timeout: float) -> set[str]:
+    """Poll until a key leaves the JWKS: the retirement's effect, not the document asking for it."""
+    deadline = time.monotonic() + timeout
+    seen: set[str] = set()
+    while time.monotonic() < deadline:
+        seen = {str(key["kid"]) for key in await live_jwks(url)}
+        if kid not in seen:
+            return seen
+        await asyncio.sleep(1.0)
+    return seen
+
+
+async def wait_for_signer(
+    cand: SupabaseAuth, user: tuple[str, str], expected: str, *, timeout: float
+) -> tuple[str, Tokens]:
+    """Poll until a freshly minted token is signed by `expected`.
+
+    A key is published before it signs — that is the whole point of publishing first — so the JWKS
+    cannot say whether a promotion has taken effect. Which key signs a new token can.
+    """
+    deadline = time.monotonic() + timeout
+    tokens = await cand.sign_in(*user)
+    while time.monotonic() < deadline:
+        tokens = await cand.sign_in(*user)
+        kid = str(jwt.get_unverified_header(tokens.access_token).get("kid"))
+        if kid == expected:
+            return kid, tokens
+        await asyncio.sleep(1.0)
+    return str(jwt.get_unverified_header(tokens.access_token).get("kid")), tokens
+
+
 def write(policy: rotate.Policy, path: Path) -> None:
     path.write_text(
         json.dumps(
@@ -334,10 +365,13 @@ async def run(out: Path) -> int:
         first_kid = keys.active(
             [keys.from_state(entry) for entry in store.load_state()["keys"]]
         ).kid
+        foreign_kid = str(jwt.get_unverified_header(foreign.access_token).get("kid"))
+        served = await wait_for_kids(policy.jwks_url, {first_kid, foreign_kid}, timeout=RELOAD_WAIT)
         evidence.check(
-            "the provider serves the bootstrapped key",
-            first_kid in await wait_for_kids(policy.jwks_url, {first_kid}, timeout=RELOAD_WAIT),
-            f"kid {first_kid}",
+            "the provider serves the bootstrapped key and keeps the one it already had",
+            {first_kid, foreign_kid} <= served,
+            f"steps {[(step.action, step.detail) for step in first.steps]}, "
+            f"foreign kid {foreign_kid}, kids {sorted(served)}",
         )
 
         load = Load(cand=cand, users=users[1:])
@@ -376,8 +410,9 @@ async def run(out: Path) -> int:
             f"steps {[step.action for step in promoted.steps]}, kids {sorted(kids_after_promote)}",
         )
 
-        fresh = await cand.sign_in(*users[0])
-        fresh_kid = str(jwt.get_unverified_header(fresh.access_token)["kid"])
+        # A published key starts signing only when the provider next reloads, so the observable that
+        # the promotion took effect is which key signs a *new* token, not what the JWKS lists.
+        fresh_kid, fresh = await wait_for_signer(cand, users[0], pending_kid, timeout=RELOAD_WAIT)
         evidence.check(
             "new tokens are signed by the promoted key",
             fresh_kid == pending_kid,
@@ -414,6 +449,22 @@ async def run(out: Path) -> int:
             f"Eulen's verifier said {json.dumps(newest)[:200]}",
         )
 
+        # Retirement: after the overlap, the key that stopped signing leaves the document and
+        # the JWKS. Checked here rather than later, because a later apply advances the clock
+        # past the overlap and would drop it anyway.
+        dropped = await rotate.apply(
+            deployment,
+            probe=probe,
+            now=promoted_at + policy.overlap_seconds + 1,
+            timeout=RELOAD_WAIT,
+        )
+        kids_after_drop = await wait_until_absent(policy.jwks_url, first_kid, timeout=RELOAD_WAIT)
+        evidence.check(
+            "retirement removes the previous key once its overlap has elapsed",
+            first_kid not in kids_after_drop,
+            f"steps {[step.action for step in dropped.steps]}, kids {sorted(kids_after_drop)}",
+        )
+
         # Apple: replace the client secret, then use Apple's flow again. The mock validates
         # the presented secret Apple's way — signature against the team key, and the
         # claims Apple requires — so a sign-in completing proves the provider still holds
@@ -433,11 +484,18 @@ async def run(out: Path) -> int:
         )
         apple_identity = identity_for("apple", 1, email="rotation-apple@students.test")
         await environment.mock.queue("apple", **apple_identity)
+        log_before = len(await environment.mock.log())
         social = await cand.social("apple", email_hint="rotation-apple@students.test")
+        exchange = [
+            entry
+            for entry in await environment.mock.log(since=log_before)
+            if "token" in str(entry.get("path", ""))
+        ]
         evidence.check(
             "a mock Apple sign-in succeeds after the secret is replaced",
             social.status == "tokens",
-            f"status {social.status} {social.detail[:200]}",
+            f"status {social.status} {social.detail[:200]}; "
+            f"provider saw {json.dumps(exchange)[:300]}",
         )
 
         # A document GoTrue refuses must not become an incident.
@@ -462,21 +520,6 @@ async def run(out: Path) -> int:
         )
         store.write_config(good)
         await wait_for_kids(policy.jwks_url, {pending_kid}, timeout=RELOAD_WAIT)
-
-        # Retirement: after the overlap the key that stopped signing leaves the document.
-        dropped = await rotate.apply(
-            deployment,
-            probe=probe,
-            now=promoted_at + policy.overlap_seconds + 1,
-            timeout=RELOAD_WAIT,
-        )
-        kids_after_drop = {str(key["kid"]) for key in await live_jwks(policy.jwks_url)}
-        evidence.check(
-            "retirement removes the previous key after its overlap",
-            first_kid not in kids_after_drop
-            and any(step.action == "dropped" for step in dropped.steps),
-            f"steps {[step.action for step in dropped.steps]}, kids {sorted(kids_after_drop)}",
-        )
 
         evidence.check(
             "no request failed while the rotation was applied",
