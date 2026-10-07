@@ -74,8 +74,12 @@ SETTINGS_SQL: Final = (
     "'commit_delay', 'shared_preload_libraries', 'max_wal_size')"
 )
 IO_SQL: Final = (
-    "select backend_type, object, context, sum(fsyncs), sum(fsync_time)::bigint, sum(reads), "
-    "sum(read_time)::bigint, sum(writes), sum(write_time)::bigint from pg_stat_io "
+    # Every column is coalesced: a group whose IO happened before `track_io_timing` was turned on
+    # has NULL times, and `sum(NULL)` prints as an empty field rather than as zero.
+    "select backend_type, object, context, coalesce(sum(fsyncs), 0), "
+    "coalesce(sum(fsync_time), 0)::bigint, coalesce(sum(reads), 0), "
+    "coalesce(sum(read_time), 0)::bigint, coalesce(sum(writes), 0), "
+    "coalesce(sum(write_time), 0)::bigint from pg_stat_io "
     "group by 1, 2, 3 order by 1, 2, 3"
 )
 DATABASE_SQL: Final = (
