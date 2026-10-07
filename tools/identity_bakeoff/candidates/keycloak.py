@@ -68,6 +68,7 @@ class Keycloak(Candidate):
         self._admin_token = ""
         self._admin_token_at = 0.0
         self._signups: dict[str, Browser] = {}
+        self._passwords: dict[str, str] = {}
 
     # ------------------------------------------------------------------ coordinates
     @property
@@ -366,6 +367,7 @@ class Keycloak(Candidate):
             text = " ".join([page.title, *page.text])
             if "verify" in text.lower():
                 self._signups[email] = browser
+                self._passwords[email] = password
                 return SignUpOutcome("pending_verification", text[:200])
             form = next((f for f in page.forms if known & set(f.fields)), None)
             if form is None:
@@ -400,16 +402,46 @@ class Keycloak(Candidate):
         return SignUpOutcome("refused", "registration did not finish within four pages")
 
     async def complete_verification(self, email: str) -> None:
+        """Follow the mailed link, then set the password if Keycloak asks for one.
+
+        Keycloak 26's default registration page collects only the profile; the password is
+        requested after the address is verified, as an "Update password" required action.
+        """
         browser = self._signups.pop(email, None) or self._new_browser()
-        message = await self.env.mail.wait_for(email, timeout=45.0)
-        link = next((u for u in links_in(message) if "action-token" in u), None)
-        if link is None:
-            raise RuntimeError(f"no verification link in mail: {message.get('Text', '')[:300]}")
-        response = await browser.request("GET", link)
-        result = await browser.follow(response, link, stop=lambda u: u.startswith(CLIENT_REDIRECT))
-        await browser.aclose()
-        if result.stopped_at is None and "verified" not in _text_of(result).lower():
-            raise RuntimeError(f"verification page did not confirm: {_text_of(result)[:300]}")
+        password = self._passwords.pop(email, "")
+        try:
+            message = await self.env.mail.wait_for(email, timeout=45.0)
+            link = next((u for u in links_in(message) if "action-token" in u), None)
+            if link is None:
+                raise RuntimeError(f"no verification link in mail: {message.get('Text', '')[:300]}")
+            response = await browser.request("GET", link)
+            result = await browser.follow(
+                response, link, stop=lambda u: u.startswith(CLIENT_REDIRECT)
+            )
+            for _ in range(3):
+                if result.stopped_at is not None or result.response is None:
+                    break
+                form = next(
+                    (
+                        f
+                        for f in parse_page(result.response.text).forms
+                        if "password-new" in f.fields
+                    ),
+                    None,
+                )
+                if form is None:
+                    break
+                base = result.hops[-1].url
+                fields = {**form.fields, "password-new": password, "password-confirm": password}
+                target = _absolute(base, form.action)
+                response = await browser.request("POST", target, data=fields)
+                result = await browser.follow(
+                    response, target, stop=lambda u: u.startswith(CLIENT_REDIRECT)
+                )
+            if result.stopped_at is None and "verified" not in _text_of(result).lower():
+                raise RuntimeError(f"verification did not complete: {_text_of(result)[:300]}")
+        finally:
+            await browser.aclose()
 
     async def sign_in(self, email: str, password: str, captcha_token: str | None = None) -> Tokens:
         browser = self._new_browser()
