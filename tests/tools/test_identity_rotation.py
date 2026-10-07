@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import platform
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -336,6 +337,42 @@ def test_the_store_owns_its_layout_from_construction(tmp_path: Path) -> None:
     assert store.state.parent.is_dir()
     if platform.system() != "Windows":
         assert store.config_directory.stat().st_mode & 0o077 == 0
+
+
+def test_a_due_drop_is_taken_before_a_due_promotion(policy: rotate.Policy, store: Store) -> None:
+    """A key whose overlap has elapsed must be removable even when a promotion is also due.
+
+    `promote` refuses to run while any key is inside its overlap, because it replaces the set. So if
+    the planner promoted first, a deployment whose overlap outlasts its propagation delay — an
+    adopted key's overlap is the usual way that happens — would fail every apply until the overlap
+    elapsed rather than take the drop it is due. The proof run that hit this failed exactly so.
+    """
+    store.save_state(
+        {
+            "keys": [
+                keys.as_state(keys.generate("signing", created_at=NOW)),
+                keys.as_state(
+                    replace(
+                        keys.generate("finishing", created_at=NOW),
+                        state=keys.RETIRING,
+                        retire_after=NOW,
+                        private_jwk=None,
+                    )
+                ),
+                keys.as_state(
+                    replace(
+                        keys.generate("next", created_at=NOW),
+                        state=keys.PENDING,
+                        promote_at=NOW,
+                    )
+                ),
+            ]
+        }
+    )
+    planned, steps = rotate.plan_keys(state_keys(store), now=NOW, policy=policy)
+    assert [step.action for step in steps] == ["dropped", "promoted"]
+    assert keys.active(planned).kid == "next"
+    assert [key.kid for key in planned] == ["next", "signing"]
 
 
 def test_a_write_keeps_the_previous_document_and_no_partial_one(store: Store) -> None:

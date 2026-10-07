@@ -209,10 +209,23 @@ def bootstrap_keys(current: list[SigningKey], *, now: int) -> tuple[list[Signing
 def plan_keys(
     current: list[SigningKey], *, now: int, policy: Policy
 ) -> tuple[list[SigningKey], list[Step]]:
-    """Advance the key state machine through every transition that is due, in order."""
+    """Advance the key state machine through every transition that is due, in order.
+
+    Dropping is tried first, before promoting. A key whose overlap has elapsed is finished with, and
+    removing it is what lets the promotion proceed: `promote` refuses to run while any key is still
+    inside its overlap, because it replaces the whole set and would otherwise discard that
+    key. With the other order, a deployment whose overlap outlasts its propagation delay
+    would fail every apply from the publication until the overlap elapsed, instead of
+    waiting for the drop it is due.
+    """
     planned = list(current)
     steps: list[Step] = []
     for _ in range(MAX_STEPS):
+        remaining, dropped = keys.drop_due(planned, now=now)
+        if dropped:
+            planned = remaining
+            steps.append(Step("dropped", f"{', '.join(dropped)} dropped after its overlap"))
+            continue
         if keys.promotion_due(planned, now=now):
             previous = keys.active(planned).kid
             planned = keys.promote(planned, now=now, overlap_seconds=policy.overlap_seconds)
@@ -223,11 +236,6 @@ def plan_keys(
                     f"{policy.overlap_seconds}s",
                 )
             )
-            continue
-        remaining, dropped = keys.drop_due(planned, now=now)
-        if dropped:
-            planned = remaining
-            steps.append(Step("dropped", f"{', '.join(dropped)} dropped after its overlap"))
             continue
         if keys.rotation_due(planned, now=now, key_lifetime_seconds=policy.key_lifetime_seconds):
             planned = keys.publish(planned, now=now, promote_at=now + policy.propagation_seconds)

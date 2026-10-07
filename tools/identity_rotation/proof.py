@@ -301,18 +301,18 @@ async def run(out: Path) -> int:
         apple_key_id=pki.APPLE_KEY_ID,
         apple_client_id=APPLE_CLIENT_ID,
         apple_team_key_file=str(certs / pki.APPLE_PRIVATE_KEY_FILE),
-        # Long enough that one apply advances the key state machine by exactly one step: a
-        # lifetime shorter than the gap between two applies would publish a second key in
-        # the same run and make the phase under test ambiguous.
-        key_lifetime_seconds=120,
-        propagation_seconds=8,
-        # Longer than the key lifetime, because the proof drives the tool with synthetic clock jumps
-        # of a key lifetime: an overlap shorter than that would elapse during the jump, and the key
-        # the tool had just adopted would be retired before the token that needs it was verified.
-        overlap_seconds=600,
-        apple_lifetime_seconds=30 * 86400,
-        apple_renew_before_seconds=7 * 86400,
-        apple_alarm_before_seconds=2 * 86400,
+        # Short intervals and the real clock. Every apply is a real write and a real
+        # reload, so the proof observes the provider's own timing instead of racing it.
+        # The overlap must outlast every gap between two applies here, or a key would be retired
+        # between the write that publishes it and the check that needs it.
+        key_lifetime_seconds=10,
+        propagation_seconds=6,
+        overlap_seconds=25,
+        # Real-time intervals here too: a secret that lives twenty seconds is due for renewal five
+        # seconds after it is minted, so the proof does not need a synthetic clock to reach it.
+        apple_lifetime_seconds=20,
+        apple_renew_before_seconds=15,
+        apple_alarm_before_seconds=5,
     )
     write(policy, base / "rotation.json")
 
@@ -376,14 +376,28 @@ async def run(out: Path) -> int:
         load = Load(cand=cand, users=users[1:])
         load.start()
         await asyncio.wait_for(load.ready.wait(), timeout=60.0)
+        # The claim adoption exists for, checked while the adopted key is still inside its
+        # overlap and through Eulen's own verifier: a token signed before the tool wrote
+        # anything must still be accepted afterwards.
+        provider = eulen.build_provider(
+            http,
+            provider="bakeoff",
+            issuer=cand.issuer,
+            jwks_url=cand.jwks_url,
+            audience=cand.audience,
+        )
+        adopted_survivor = await eulen.verify(provider, foreign.access_token)
+        evidence.check(
+            "a token signed by a key the tool never minted still verifies after the first write",
+            bool(adopted_survivor.get("ok")),
+            f"Eulen's verifier said {json.dumps(adopted_survivor)[:200]}",
+        )
         # Minted under the tool's own first key, so this one tests the overlap rather than adoption.
         before_rotation = await cand.sign_in(*users[0])
 
-        # Publish, then promote, both while the load runs.
-        published_at = int(time.time()) + policy.key_lifetime_seconds
-        published = await rotate.apply(
-            deployment, probe=probe, now=published_at, timeout=RELOAD_WAIT
-        )
+        # Publish, then promote, both while the load runs and on the real clock.
+        await asyncio.sleep(policy.key_lifetime_seconds + 1)
+        published = await rotate.apply(deployment, probe=probe, timeout=RELOAD_WAIT)
         pending_kid = next(
             keys.from_state(entry).kid
             for entry in store.load_state()["keys"]
@@ -398,8 +412,10 @@ async def run(out: Path) -> int:
             f"steps {[step.action for step in published.steps]}, kids {sorted(kids_after_publish)}",
         )
 
-        promoted_at = published_at + policy.propagation_seconds
-        promoted = await rotate.apply(deployment, probe=probe, now=promoted_at, timeout=RELOAD_WAIT)
+        # Long enough for the promotion to be due *and* for the key adopted at the bootstrap to have
+        # finished its overlap, since `promote` will not run while any other key is inside one.
+        await asyncio.sleep(policy.propagation_seconds + policy.overlap_seconds)
+        promoted = await rotate.apply(deployment, probe=probe, timeout=RELOAD_WAIT)
         kids_after_promote = await wait_for_kids(
             policy.jwks_url, {first_kid, pending_kid}, timeout=RELOAD_WAIT
         )
@@ -418,23 +434,8 @@ async def run(out: Path) -> int:
             f"token kid {fresh_kid}, promoted {pending_kid}",
         )
 
-        # The claim the overlap exists for, checked through Eulen's own verifier. Two
-        # tokens, because there are two guarantees: one minted before the tool ever wrote
-        # anything (adoption must keep its key published) and one minted between the
-        # publish and the promote (the overlap must keep its key published).
-        provider = eulen.build_provider(
-            http,
-            provider="bakeoff",
-            issuer=cand.issuer,
-            jwks_url=cand.jwks_url,
-            audience=cand.audience,
-        )
-        adopted_survivor = await eulen.verify(provider, foreign.access_token)
-        evidence.check(
-            "a token signed by a key the tool never minted still verifies after the first write",
-            bool(adopted_survivor.get("ok")),
-            f"Eulen's verifier said {json.dumps(adopted_survivor)[:200]}",
-        )
+        # The other claim the overlap exists for: a token minted under the key that has just stopped
+        # signing is still accepted, because that key stays published.
         survivor = await eulen.verify(provider, before_rotation.access_token)
         evidence.check(
             "a token minted before the rotation still verifies after it",
@@ -448,15 +449,10 @@ async def run(out: Path) -> int:
             f"Eulen's verifier said {json.dumps(newest)[:200]}",
         )
 
-        # Retirement: after the overlap, the key that stopped signing leaves the document and
-        # the JWKS. Checked here rather than later, because a later apply advances the clock
-        # past the overlap and would drop it anyway.
-        dropped = await rotate.apply(
-            deployment,
-            probe=probe,
-            now=promoted_at + policy.overlap_seconds + 1,
-            timeout=RELOAD_WAIT,
-        )
+        # Retirement: once the overlap that covers the tokens it signed has elapsed, the key that
+        # stopped signing leaves the document and the JWKS.
+        await asyncio.sleep(policy.overlap_seconds + 1)
+        dropped = await rotate.apply(deployment, probe=probe, timeout=RELOAD_WAIT)
         kids_after_drop = await wait_until_absent(policy.jwks_url, first_kid, timeout=RELOAD_WAIT)
         evidence.check(
             "retirement removes the previous key once its overlap has elapsed",
@@ -471,9 +467,8 @@ async def run(out: Path) -> int:
         # because both are valid by design; what makes the replacement safe is the check
         # in `apple.verify` before it is ever written.
         first_secret = store.read_config()[rotate.APPLE_SECRET_VARIABLE]
-        rotated = await rotate.apply(
-            deployment, probe=probe, now=promoted_at + 24 * 86400, timeout=RELOAD_WAIT
-        )
+        await asyncio.sleep(policy.apple_lifetime_seconds - policy.apple_renew_before_seconds + 1)
+        rotated = await rotate.apply(deployment, probe=probe, timeout=RELOAD_WAIT)
         second_secret = store.read_config()[rotate.APPLE_SECRET_VARIABLE]
         evidence.check(
             "Apple's client secret is replaced",
