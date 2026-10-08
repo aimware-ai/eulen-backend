@@ -81,7 +81,7 @@ None of this is in source control, and none of it can be derived:
 | `GOTRUE_SECURITY_CAPTCHA_SECRET` | Cloudflare Turnstile. Required when `GOTRUE_SECURITY_CAPTCHA_ENABLED=true` — which is how the entrypoint keeps a captcha-free rollout possible |
 | `AUTH_APPLE_TEAM_KEY`, `AUTH_APPLE_TEAM_ID`, `AUTH_APPLE_KEY_ID` | the Apple Developer portal |
 | `GOTRUE_EXTERNAL_{GOOGLE,FACEBOOK,APPLE,AZURE,X}_{CLIENT_ID,SECRET}` | each provider's console |
-| `SENTRY_DSN` | optional; where an alarm goes |
+| `SENTRY_DSN` | where an alarm goes. Optional to boot, but without it the Apple secret's expiry alarm is an error line in the platform's log and nothing else — the backend's watch (§4) cannot see that credential |
 
 `GOTRUE_EXTERNAL_APPLE_SECRET` is **not** on that list. The rotation mints it from the team key and
 writes it into the watched directory before GoTrue starts, which is why an Apple client secret that
@@ -166,6 +166,28 @@ python3 -m vendors.supabase_auth.rotation.rotate --base /var/lib/auth apply --re
 `status` exits 2 when a credential is inside its alarm margin and `apply` exits non-zero when a
 rotation it attempted did not verify, so both are usable from a monitoring script as well as by
 hand.
+
+### Watched from outside
+
+The container's own alarms (an error line, and Sentry when `SENTRY_DSN` is set) are one half. The
+other is the backend's: `watch_identity_provider` (`eulen/accounts/jobs.py`) is a recurring
+system-owned row in `due_work` (§24.4) that the `scheduler` seeds and `worker-scheduled` runs every
+fifteen minutes, like every other piece of platform maintenance — Eulen has no cron, and this is not
+an exception to that.
+
+It does **not** run the rotation. The rotation's inputs are the volume and the Apple team key, which
+exist in this container and nowhere else, and giving the backend a way to command it would be a new
+credential-bearing control surface on the service that signs every token. So the scheduler's job is
+to look at the one thing a student's request depends on and the backend can see: the JWKS. It raises
+(and so reaches ARQ's failure record and Sentry) when the document is unreachable or unparseable, has
+no key the verifier accepts, has a key with no `kid` or a duplicated one, holds more than three keys
+(`MAX_PUBLISHED_KEYS` — a fourth is a key that should have been dropped), or carries any private
+member (`d`, `p`, `q`, `dp`, `dq`, `qi`, `k`) in a document that is public by definition. It reports
+nothing about the Apple client secret, which is not published anywhere: that expiry is this
+container's alarm alone, which is why §2 asks for `SENTRY_DSN` even though nothing refuses to boot without it.
+
+`worker-scheduled` therefore needs `IDENTITY_JWKS_URL` like `api` does; without it the job runs, finds
+no provider configured, and says so.
 
 ### The audit trail
 

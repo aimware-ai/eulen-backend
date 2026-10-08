@@ -150,6 +150,25 @@ def test_the_image_does_not_ship_the_harness() -> None:
     assert not any("proof.py" in line for line in copies)
 
 
+def test_the_image_does_not_name_the_directory_gotrue_watches() -> None:
+    """The watched directory is the rotation engine's to name, so no ENV in the image may.
+
+    `ENV AUTH_CONFIG_DIR=/var/lib/auth/conf` sat in this Dockerfile after the entrypoint's own
+    default had been corrected to `config`, and the Dockerfile's value won: GoTrue watched an empty
+    directory, so no rotation could reach it and the deployment's gate waited three minutes for a
+    key that could never be published. Every entrypoint test passed, because none of them runs
+    under the image's environment. This reads the image's environment instead.
+    """
+    environment = "\n".join(
+        line
+        for line in DOCKERFILE.splitlines()
+        if line.lstrip().startswith(("ENV", "AUTH_", "PYTHONPATH"))
+    )
+
+    assert "AUTH_CONFIG_DIR" not in environment
+    assert not re.search(r"/conf\b", environment)
+
+
 def test_the_service_manifest_builds_this_image() -> None:
     """One replica, no sleeping, and the healthcheck GoTrue actually answers."""
     assert MANIFEST["build"] == {

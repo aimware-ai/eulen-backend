@@ -44,8 +44,10 @@ PROVIDERS: Final = ("GOOGLE", "FACEBOOK", "APPLE", "AZURE", "X")
 SHIMS: Final = {
     "su-exec": 'shift\nprintf "su-exec %s\\n" "$*" >> "$AUTH_TEST_LOG"\n'
     'if [ "$1" = "auth" ]; then\n'
-    '  printf "auth-env admin=%s service=%s\\n" "${AUTH_DATABASE_ADMIN_URL:-<unset>}" '
-    '"${DATABASE_URL:-<unset>}" >> "$AUTH_TEST_LOG"\nfi\n"$@"\n',
+    '  printf "auth-env admin=%s service=%s keys=%s apple=%s\\n" '
+    '"${AUTH_DATABASE_ADMIN_URL:-<unset>}" "${DATABASE_URL:-<unset>}" '
+    '"${GOTRUE_JWT_KEYS:-<unset>}" "${GOTRUE_EXTERNAL_APPLE_SECRET:-<unset>}" '
+    '>> "$AUTH_TEST_LOG"\nfi\n"$@"\n',
     "psql": 'printf "psql %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
     "python3": 'printf "python3 %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
     "auth": 'printf "auth %s\\n" "$*" >> "$AUTH_TEST_LOG"\nsleep 2\nexit 7\n',
@@ -80,6 +82,12 @@ def _environment(tmp_path: Path, **overrides: str) -> dict[str, str]:
         "GOTRUE_EXTERNAL_APPLE_CLIENT_ID": "com.eulen.web",
         "GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED": "true",
         "GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_URI": "pg-functions://postgres/public/custom_access_token_hook",
+        # The rotation owns these two, and a deployment can easily inherit them from a hosted
+        # configuration. They are supplied here so that their removal is proven rather than assumed.
+        "GOTRUE_JWT_KEYS": (
+            '{"keys":[{"kty":"EC","kid":"inherited-from-an-environment","key_ops":["sign"]}]}'
+        ),
+        "GOTRUE_EXTERNAL_APPLE_SECRET": "an-inherited-apple-client-secret",
     }
     for provider in PROVIDERS:
         for suffix in ("ENABLED", "CLIENT_ID", "SECRET"):
@@ -238,6 +246,21 @@ def test_the_directory_gotrue_watches_is_the_one_the_rotation_writes(tmp_path: P
 
 
 @posix_shell
+def test_an_inherited_config_directory_cannot_misdirect_the_watch(tmp_path: Path) -> None:
+    """A platform or an image can hand this container any variable; the watch directory ignores it.
+
+    This is the failure the neighbouring test could not see: the entrypoint's own default was right
+    and the image's `ENV` overrode it. The directory is derived from the base now, so an inherited
+    value is not an input at all.
+    """
+    ran = _run(tmp_path, AUTH_CONFIG_DIR=str(tmp_path / "auth" / "conf"))
+    assert ran.returncode == 7, ran.stderr
+    serving = next(call for call in _calls(tmp_path) if "auth --config-dir" in call)
+
+    assert serving.split("--config-dir ", 1)[1].strip() == str(tmp_path / "auth" / "config")
+
+
+@posix_shell
 def test_the_supervisor_keeps_rotating_while_the_server_runs(tmp_path: Path) -> None:
     """The loop is not decoration: the first pass after startup applies a rotation."""
     ran = _run(tmp_path)
@@ -285,6 +308,27 @@ def test_the_server_gets_the_service_credentials_and_not_the_owners(tmp_path: Pa
         f"service=postgres://supabase_auth_admin:{SERVICE_PASSWORD}@db:5432/auth"
         in auth_environment
     )
+
+
+@posix_shell
+def test_the_settings_the_rotation_owns_do_not_reach_the_server(tmp_path: Path) -> None:
+    """GoTrue prefers the environment's value to the watched document's, so these two must be gone.
+
+    GoTrue's loader lets the watched document override the environment, so removal is not what
+    makes a rotation take effect; it is what makes a *misdirected* watch fail loudly. With an
+    inherited key set left in the environment, a service watching the wrong directory keeps signing
+    with the inherited keys and looks healthy while no rotation can ever reach it, which is exactly
+    what the deployment's gate run saw. The Apple client secret is owned by the same document, so it
+    goes for the same reason; and a signing key belongs on disk at 0600, which is where the document
+    puts it.
+    """
+    ran = _run(tmp_path)
+    calls = _calls(tmp_path)
+    auth_environment = next(call for call in calls if call.startswith("auth-env "))
+
+    assert ran.returncode == 7
+    assert "keys=<unset>" in auth_environment
+    assert "apple=<unset>" in auth_environment
 
 
 @posix_shell

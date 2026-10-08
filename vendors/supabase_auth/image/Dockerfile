@@ -74,13 +74,17 @@ COPY vendors/supabase_auth/sql /etc/auth/sql
 COPY vendors/supabase_auth/config/rotation.json.example /etc/auth/rotation.json
 COPY --chmod=0755 vendors/supabase_auth/image/entrypoint.sh /usr/local/bin/auth-entrypoint
 
-# AUTH_BASE_DIR is the volume: `conf/` is what GoTrue watches, `state/` is the rotation's records,
+# AUTH_BASE_DIR is the volume: `config/` is what GoTrue watches, `state/` is the rotation's records,
 # `keys/` is private material. AUTH_RUN_USER must be the user upstream drops to, because the
 # rotation writes the files GoTrue reads.
+#
+# The watched directory is deliberately *not* set here. It is derived from AUTH_BASE_DIR by the
+# entrypoint because the rotation engine decides its name, and an `ENV AUTH_CONFIG_DIR` in this file
+# once pointed GoTrue at `conf/` while the engine wrote `config/` — a mechanism switched off by one
+# character, in a place no test of the entrypoint could see.
 ENV PYTHONPATH=/app \
     AUTH_BASE_DIR=/var/lib/auth \
     AUTH_RUN_USER=supabase \
-    AUTH_CONFIG_DIR=/var/lib/auth/conf \
     AUTH_ROTATION_TEMPLATE=/etc/auth/rotation.json \
     AUTH_SQL_DIR=/etc/auth/sql
 

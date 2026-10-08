@@ -39,7 +39,13 @@ set -eu
 
 AUTH_BASE_DIR="${AUTH_BASE_DIR:-/var/lib/auth}"
 AUTH_RUN_USER="${AUTH_RUN_USER:-supabase}"
-AUTH_CONFIG_DIR="${AUTH_CONFIG_DIR:-${AUTH_BASE_DIR}/config}"
+# The directory GoTrue watches is a fact about the rotation engine, not a setting: the engine's
+# `Store` writes its document into `<base>/config`, so this is derived from the base and cannot be
+# overridden. It used to be a variable, and a stale `ENV AUTH_CONFIG_DIR=/var/lib/auth/conf` in the
+# Dockerfile outranked the script's own default for a whole container run — GoTrue watched an empty
+# directory, read no rotation, and kept serving whatever key set it had started with. A knob nothing
+# legitimately turns is a knob that can only be set wrongly.
+AUTH_CONFIG_DIR="${AUTH_BASE_DIR}/config"
 AUTH_ROTATION_TEMPLATE="${AUTH_ROTATION_TEMPLATE:-/etc/auth/rotation.json}"
 AUTH_SQL_DIR="${AUTH_SQL_DIR:-/etc/auth/sql}"
 AUTH_DATABASE_WAIT_SECONDS="${AUTH_DATABASE_WAIT_SECONDS:-120}"
@@ -242,6 +248,17 @@ run_rotation apply --applied-by bootstrap --offline --timeout "$ROTATION_TIMEOUT
 export DATABASE_URL="$AUTH_DATABASE_SERVICE_URL"
 export GOTRUE_DB_DATABASE_URL="$AUTH_DATABASE_SERVICE_URL"
 unset AUTH_DATABASE_ADMIN_URL AUTH_DB_ADMIN_PASSWORD
+
+# The two settings the rotation owns are removed from the environment, so the document in the
+# watched directory is their only source. GoTrue's loader does let that document override the
+# environment (`internal/conf/confload/loader.go`, `merge(..., true)`), so this is not what makes the
+# rotation take effect. It is what makes a wrong directory *loud*: with an inherited key set still in
+# the environment, a service watching the wrong directory keeps signing with the inherited keys and
+# looks healthy while no rotation can ever reach it, whereas with the variable gone it has no
+# asymmetric key at all and Eulen refuses every token at once. It is also the rule this script
+# already holds for the Apple team key — a private key belongs on disk at 0600, not in a process
+# environment that every child inherits and that a platform's dashboard displays.
+unset GOTRUE_JWT_KEYS GOTRUE_EXTERNAL_APPLE_SECRET
 
 # The service binds the port the platform routes to. `PORT` is what the platform injects and
 # `GOTRUE_API_PORT` is what GoTrue reads, and deriving the second from the first is what stops a

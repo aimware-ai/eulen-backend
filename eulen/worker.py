@@ -48,7 +48,7 @@ from config import get_settings
 from config.base import AppSettings, ServiceRole
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
-from eulen.accounts.jobs import CONTEXT_METERING, sweep_holds
+from eulen.accounts.jobs import CONTEXT_METERING, sweep_holds, watch_identity_provider
 from eulen.agent.jobs import CONTEXT_AGENT, run_council, run_deep_research
 from eulen.agent.runtime import build_agent_runtime
 from eulen.agent.tasks import CONTEXT_TASKS, TaskCollaborators, run_scheduled_task
@@ -410,6 +410,7 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         sweep_stalled_turns,
         sweep_holds,
         reconcile_cost_ledger,
+        watch_identity_provider,
     ),
     JobQueue.BATCH: (ingest_book_library,),
 }

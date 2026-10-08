@@ -31,7 +31,7 @@ from arq.worker import Function, Retry, Worker, func
 from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
 from eulen import worker as worker_module
-from eulen.accounts.jobs import sweep_holds
+from eulen.accounts.jobs import sweep_holds, watch_identity_provider
 from eulen.agent.jobs import run_council, run_deep_research
 from eulen.agent.tasks import run_scheduled_task
 from eulen.analytics.jobs import (
@@ -186,7 +186,9 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
 
     §18.5's hold sweep returns what metered work left open — a settled turn's retention, a
     hold a dead process stranded — and §25.2's nightly reconciliation compares the cost
-    ledger with its analytical copy.
+    ledger with its analytical copy. The identity watch inspects the key set the provider
+    publishes (§5.2), because the provider rotates inside its own container and that document
+    is the one thing a student's sign-in depends on that this deployment can observe.
     """
     assert QUEUE_FUNCTIONS[JobQueue.SCHEDULED] == (
         refresh_disposable_domains,
@@ -201,6 +203,7 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         sweep_stalled_turns,
         sweep_holds,
         reconcile_cost_ledger,
+        watch_identity_provider,
     )
 
 
