@@ -62,6 +62,9 @@ def _environment(tmp_path: Path, **overrides: str) -> dict[str, str]:
         "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
         "AUTH_TEST_LOG": str(tmp_path / "calls.log"),
         "AUTH_BASE_DIR": str(tmp_path / "auth"),
+        # The image keeps these at `/etc/auth/sql`; a runner has no such directory, and without
+        # one the loop applies a literal `*.sql` and the order test cannot find the files by name.
+        "AUTH_SQL_DIR": str(ROOT / "vendors" / "supabase_auth" / "sql"),
         "AUTH_ROTATION_POLL_SECONDS": "1",
         "AUTH_DATABASE_ADMIN_URL": f"postgres://owner:{OWNER_PASSWORD}@db:5432/auth",
         "AUTH_DATABASE_SERVICE_URL": f"postgres://supabase_auth_admin:{SERVICE_PASSWORD}@db:5432/auth",

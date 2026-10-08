@@ -150,6 +150,7 @@ to a job that exhausted its retries comes back on the next restart.
 | `sweep_superseded_chunks` | 24h (configurable) | In 24h | §10.3.6's retention: deletes superseded chunks past the horizon that **nothing cites** |
 | `sweep_holds` | 5m | Immediately | §18.5–§18.6: returns a settled turn's retention after `AUXILIARY_RETENTION_SECONDS` (30 min), and releases a hold a dead process stranded past `METERING_CONCURRENCY_LEASE_SECONDS` (2 h) — its work re-attributed to Eulen. Logs `retentions_closed=N holds_released=N` |
 | `reconcile_cost_ledger` | 24h | Next 02:00 UTC | §25.2: the previous UTC day's `ledger_lines` against Tinybird's daily totals. A difference logs at `error` naming each field; an unreadable stream logs at `warning` as **unreconciled**, never as agreed |
+| `watch_identity_provider` | 15m | Immediately | §5.2: fetches the identity provider's JWKS and raises (so ARQ records it and Sentry reports it) when the document is unreachable or unparseable, has no key the verifier accepts, has a key with no `kid` or a duplicated one, holds more than three keys, or carries any private member. Does nothing and says so when `IDENTITY_JWKS_URL` is unset. It does **not** run the provider's rotation — see the identity section |
 
 **Every one schedules its own successor before it does any work.** The dispatcher deletes
 a row once it has been enqueued, so a job that scheduled at the end would lose its schedule
@@ -633,7 +634,7 @@ live response read that day; the sources are listed at the end of this section.
 | Redis | Railway's own service (replaces Upstash pay-as-you-go: 10,000 commands/s, $0.20 per 100,000) | None imposed; a node does 70,000 to 180,000 operations a second (redis.io); resources bill at RAM $10/GB-month, CPU $20/vCPU-month, volume $0.15/GB-month | AOF every second, `noeviction`; private network | **Closed** — see the decision record below |
 | Railway | Pro | 42 replicas a service, 24 vCPU and 24 GB each; a request lasts up to 15 minutes if bytes keep flowing, 5 minutes idle; 10,000 connections and 11,000 requests/s a domain | Replicas below; SSE keep-alive every 15 s and `Last-Event-ID` reattachment | **Closed** |
 | Railway Postgres | The template's own | `max_connections` 100 by default, 3 reserved for superusers (PostgreSQL docs); the template carries no pgvector (Railway docs), so the pgvector template is required | Pool of 5 and overflow of 5 a process | **Closed with the sizing below** |
-| Supabase | Identity provider only; plan not established | Auth: 30 sign-ups or sign-ins per 5 minutes per IP, 2 built-in e-mails an hour; 50,000 (Free) or 100,000 (Pro) monthly active users. The backend fetches the JWKS at most once in ten minutes and twice a minute on an unknown key | `IDENTITY_JWKS_CACHE_SECONDS` 600 | **Closed** for the backend; **open** for the project itself — see the identity section below |
+| Supabase Auth (self-hosted) | None: Eulen runs it, so there is no vendor plan. A Railway service, its own Postgres and a volume | GoTrue's own limits are raised to 100,000 (`GOTRUE_RATE_LIMIT_*`) because a campus shares one address, and the backend's per-principal limit (§6.4) is the one that binds. Measured on a 2 vCPU container with a 1 vCPU Postgres: about 20 sign-ins/s and about 13 refreshes/s, **Postgres-CPU-bound** (`eval/identity_bakeoff/`) | `IDENTITY_JWKS_CACHE_SECONDS` 600; the rotation's overlap is derived from it | **Closed** in CI on the image this repository builds; **not yet deployed to Railway** — see the identity section below |
 | Sentry | Not needed | Developer 5,000 errors a month; Team and Business 50,000; quota exhaustion drops events | Traces off; scrubbing unconditional | **Closed** |
 
 **Streamed answers and Redis — the one finding that changed a plan.** Every provider delta,
@@ -715,59 +716,74 @@ code change this decision does not need), a need for a multi-zone SLA, or an ope
 rather not run a database. Each is answered by Sentinel HA or by pointing `REDIS_URL` back at a
 managed provider.
 
-### Identity: what Supabase is used for, and what must be true of the project (2026-10-06)
+### Identity: self-hosted Supabase Auth (2026-10-07)
 
-**What it is.** Supabase is Eulen's **identity provider and nothing else**. The database is Railway
-Postgres (`DATABASE_URL` is Railway's internal, direct connection; the pgvector template is
-required, because Railway's default Postgres template carries no extensions); Supabase hosts no
-data, no files, no queue and no function Eulen calls, and there is no Supabase client library
-anywhere in this backend.
+**What it is.** Eulen's identity provider is `supabase/auth` (GoTrue) v2.197.0, run as one Railway
+service from `vendors/supabase_auth/image/Dockerfile` with a Postgres of its own and a volume at
+`/var/lib/auth`. It was chosen by measurement, not preference: against Eulen's own verifier it met
+**25 of 25** contract checks, against Logto OSS's 23 and Keycloak's 21, identically in three clean
+runs (`eval/identity_bakeoff/report.md`). The runbook for operating it — provisioning, startup, rotation,
+recovery, upgrade, diagnosis — is `vendors/supabase_auth/README.md`; this section is what the rest of
+the operation needs to know. The database is Railway Postgres and is not this service's: the identity
+service has its own database (the refresh grant costs about twenty transactions, and a sign-in storm
+should not queue against Eulen's own queries), and **this backend never reads it and never calls its
+admin API**.
+
+**Status, stated exactly.** Proven in CI on the image this repository builds: the 25 contract checks
+against the built artifact, started by the shipped entrypoint (`identity-deployed.yml`, run
+37710952602); the rotation against a live GoTrue, 14 of 14 claims, 1,678 refreshes and zero failures
+across a full rotation (`rotation-proof.yml`, run 37710952571). **Not done: a Railway service has not
+been created**, so nothing below has been observed on Railway itself, and the operator's variables in
+the runbook's §2 table are all still to be supplied.
 
 **Who calls it, and for what.**
 
-| Flow | Who calls Supabase | Depends on it? |
+| Flow | Who calls it | Depends on it? |
 |---|---|---|
-| Sign up, sign in, password reset, Google and Facebook OAuth, e-mail confirmation, refreshing an access token | **The client apps**, directly. This backend has no route for any of them (`accounts/router.py`: "no signup route, no sign-in route, no password-reset route and no OAuth callback") | Yes — nobody can obtain a token without it |
-| Every request outside the fourteen `PUBLIC_PATHS` (every `/v1/*` route but the two OAuth callbacks) | **The backend**, once per ten minutes at most: it fetches the project's JWKS (`.../auth/v1/.well-known/jwks.json`), caches it, and verifies each bearer token locally (signature, `exp`, `aud`, `iss`) | Only through the cached key set: a Supabase outage blocks sign-in and refresh but **does not stop a student whose token is still valid**, and a failed JWKS refresh keeps using the cached keys |
+| Sign up, sign in, password reset, Google, Apple, Facebook, Microsoft and X OAuth, e-mail confirmation, refreshing an access token | **The client apps**, directly. This backend has no route for any of them (`accounts/router.py`: "no signup route, no sign-in route, no password-reset route and no OAuth callback") | Yes — nobody can obtain a token without it |
+| Every request outside the fourteen `PUBLIC_PATHS` | **The backend**, once per ten minutes at most: it fetches the JWKS (`<issuer>/.well-known/jwks.json`), caches it, and verifies each bearer token locally (signature, `exp`, `aud`, `iss`) | Only through the cached key set: an outage blocks sign-in and refresh but **does not stop a student whose token is still valid**, and a failed JWKS refresh keeps using the cached keys |
 | First request of a new student | The backend creates the account from the verified token's `sub` and `email` (`accounts/dependencies.py`), after the abuse ladder (§6.3) | Reads two claims, nothing more |
 | `/health`, `/webhooks/stripe`, `/internal/*`, the Zotero and Mendeley callbacks | Nobody | **No** — signature-authenticated, no token (`PUBLIC_PATHS`) |
 | Chat, library, billing, memory, agent, everything student-facing | Nobody directly | Transitively: each needs the principal above |
 
-**Is it required?** *An* OIDC provider is — with none configured every student-facing route fails
-(`IdentityProviderNotConfiguredError`; production does not require the three `IDENTITY_*`
-variables to boot, so this surfaces at the first request, not at start). *Supabase* is not: any
-provider that issues signed JWTs with `iss`, `aud`, `sub`, `email` and `email_verified`, and
-publishes a JWKS, works by changing three variables. Supabase is what the clients were built on
-(email and password, Google, Facebook), which is why replacing it is a client change as much as a
-backend one.
+**The four backend settings** must agree with the service's, byte for byte, and `worker-scheduled`
+needs them as well as `api` (the watch reads `IDENTITY_JWKS_URL`):
 
-**What must be true of the Supabase project, or no student can use Eulen.** Each of these is a
-dashboard setting the code cannot see:
+| Backend | Service | Must be |
+|---|---|---|
+| `IDENTITY_ISSUER` | `GOTRUE_JWT_ISSUER` | equal, no trailing slash. Self-hosted GoTrue serves at the root, so this is the service's own origin — **not** hosted Supabase's `…/auth/v1` |
+| `IDENTITY_AUDIENCE` | `GOTRUE_JWT_AUD` | equal (`authenticated`) |
+| `IDENTITY_JWKS_URL` | — | `<issuer>/.well-known/jwks.json` |
+| `IDENTITY_JWKS_CACHE_SECONDS` | — | 600; the rotation's key overlap (4260 s) is derived from it |
 
-1. **Asymmetric JWT signing keys.** Eulen accepts RS256 and ES256 only (`identity.py`), by design,
-   so a project still signing with the legacy shared "JWT secret" (HS256) issues tokens that are
-   all refused. (`supabase.com/docs/guides/auth/signing-keys`)
-2. **`IDENTITY_AUDIENCE=authenticated`** and **`IDENTITY_ISSUER=https://<ref>.supabase.co/auth/v1`**
-   (`supabase.com/docs/guides/auth/jwt-fields`), and `IDENTITY_JWKS_URL` its `.well-known/jwks.json`.
-3. **An `email_verified` claim, which a stock Supabase token does not carry.** Eulen reads
-   `email_verified` at the top level of the token and treats its absence as *unverified*, and §4.15
-   makes an unverified account unable to spend credits. Supabase's documented access-token payload
-   has `email`, `phone`, `app_metadata` and `user_metadata` and no `email_verified`; its supported
-   way to add a claim is a **Custom Access Token Hook** (`supabase.com/docs/guides/auth/auth-hooks/
-   custom-access-token-hook`), which would set it from `auth.users.email_confirmed_at`. **Without
-   that hook every account would be created unverified and could not consume a credit.** This is the
-   single most important thing to confirm before launch; nothing in the repository proves it either
-   way, and the code has not been changed on a guess about a token it has not been shown.
-4. **"Confirm email" on**, so a token implies a confirmed address.
-5. **Custom SMTP (Resend)** for Supabase Auth's own e-mails: the built-in mailer is limited to
-   2 e-mails an hour (`supabase.com/docs/guides/auth/rate-limits`), which no sign-up volume survives.
-6. **CAPTCHA protection with Turnstile** on sign-up, which is where §6.1's check is enforced, and
-   the Auth rate limits raised for a campus: 30 sign-ups or sign-ins per five minutes per IP is the
-   default, and a lecture hall shares one address.
+**What the entrypoint guarantees before it serves** (each is a test in `tests/vendors/supabase_auth/`
+and a gate in the deployed run, not a dashboard setting to remember): asymmetric signing keys only
+(Eulen refuses HS256); an `email_verified` claim from the Custom Access Token hook (without it §4.15
+leaves every account unable to spend a credit); the hook enabled; every provider fully configured or the
+container refuses to start; e-mail through the configured relay, with the pair of credentials required
+together; Turnstile's secret required when the captcha is on; the owner's database credentials gone from
+the environment before the service starts; `GOTRUE_JWT_KEYS` and the Apple client secret removed from
+the environment so that the rotation's document is their only source.
 
-**What the plan decides.** Free is 50,000 monthly active users and Pro 100,000 with $0.00325 for each
-beyond (`supabase.com/pricing`); a Free project is paused after a week without activity, which would
-stop sign-in. Custom Access Token hooks are included on Free (`supabase.com/pricing`). Neither plan matters to the backend, which makes no per-request call to Supabase.
+**Rotation is automatic and needs no restart.** GoTrue is started with `--config-dir <volume>/config`;
+the rotation engine writes the key set and Apple's client secret there, and GoTrue's reloader swaps its
+configuration in place. Signing keys move publish → promote → drop with an overlap of 4260 s; Apple's
+client secret is re-minted seven days before its thirty-day life ends and checked before it is written;
+a rotation that the running service is not observed serving is rolled back automatically. The container
+runs the engine hourly itself, because the state it reads is on a volume only that container can see.
+**The backend's scheduler therefore cannot run the rotation**, and giving it a way to would add a
+control surface to the service that signs every token; what the scheduler does instead is
+`watch_identity_provider` (§3), the independent check on the one thing it can see.
+
+**Alarms.** The container writes an error line and, when `SENTRY_DSN` is set, a Sentry message for a
+failed rotation or a credential inside its alarm margin. **Set `SENTRY_DSN` on this service:** Apple's
+client secret is published nowhere, so its expiry is visible only from inside, and without a DSN the
+alarm is a line in the platform's log that nobody is paged by. `status` exits 2 on an alarm, so a
+monitoring script can use it too.
+
+**Admin API.** `GOTRUE_JWT_SECRET` is the credential for admin-API tokens only, and the rotation keeps an
+HS256 entry for it in the key set (never published). The admin API is how a student's identity record is
+deleted on an erasure request; the backend does not call it.
 
 **Railway replicas, derived.** The constraints are the database's connections and Redis's commands,
 not Railway's limits.
