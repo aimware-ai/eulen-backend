@@ -283,6 +283,7 @@ def write(policy: rotate.Policy, path: Path) -> None:
                 "apple_key_id": policy.apple_key_id,
                 "apple_client_id": policy.apple_client_id,
                 "apple_team_key_file": policy.apple_team_key_file,
+                "legacy_hmac_file": policy.legacy_hmac_file,
                 "key_lifetime_seconds": policy.key_lifetime_seconds,
                 "propagation_seconds": policy.propagation_seconds,
                 "overlap_seconds": policy.overlap_seconds,
@@ -311,6 +312,7 @@ async def run(out: Path) -> int:
         apple_key_id=pki.APPLE_KEY_ID,
         apple_client_id=APPLE_CLIENT_ID,
         apple_team_key_file=str(certs / pki.APPLE_PRIVATE_KEY_FILE),
+        legacy_hmac_file="",
         # Short intervals and the real clock. Every apply is a real write and a real
         # reload, so the proof observes the provider's own timing instead of racing it.
         # The overlap must outlast every gap between two applies here, or a key would be retired

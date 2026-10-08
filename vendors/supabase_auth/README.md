@@ -76,7 +76,7 @@ None of this is in source control, and none of it can be derived:
 | `AUTH_DATABASE_ADMIN_URL` | the database's owner connection |
 | `AUTH_DATABASE_SERVICE_URL` | the same database, user `supabase_auth_admin` |
 | `AUTH_DB_ADMIN_PASSWORD` | the password inside the URL above (the bootstrap sets it) |
-| `GOTRUE_JWT_SECRET` | 32+ random bytes; the credential for admin-API tokens only |
+| `GOTRUE_JWT_SECRET` | 32+ random bytes; the credential for admin-API tokens only. The entrypoint also writes it to `keys/jwt_secret` (`0600`) so the rotation can keep an HS256 entry in the key set — without one GoTrue refuses every admin call with `signing method HS256 is invalid`, and the admin API is how a student's identity record is deleted on an erasure request |
 | `GOTRUE_SMTP_*` | Resend: host `smtp.resend.com`, user `resend`, an API key as the password. A relay that wants no AUTH sets neither `USER` nor `PASS`; a username without a password is refused, because GoTrue switches AUTH on the moment it sees one |
 | `GOTRUE_SECURITY_CAPTCHA_SECRET` | Cloudflare Turnstile. Required when `GOTRUE_SECURITY_CAPTCHA_ENABLED=true` — which is how the entrypoint keeps a captcha-free rollout possible |
 | `AUTH_APPLE_TEAM_KEY`, `AUTH_APPLE_TEAM_ID`, `AUTH_APPLE_KEY_ID` | the Apple Developer portal |
@@ -97,7 +97,9 @@ expires is nobody's calendar item.
    from the template, a secret shorter than 16 characters, the hook disabled, a provider
    half-configured — each exits 64 with the variable named.
 2. **Prepares the volume.** `config/`, `state/`, `keys/` at `0700`, owned by the user GoTrue runs as,
-   and the Apple team key written `0600`.
+   and the Apple team key and the admin credential (`jwt_secret`) written `0600`. The watched
+   directory is always `<volume>/config`: it is derived, not configurable, because the rotation
+   engine decides its name.
 3. **Composes the policy** from `config/rotation.json.example`'s intervals and this deployment's
    identifiers, into `/var/lib/auth/rotation.json`.
 4. **Waits for the database**, applies `sql/0001_auth_roles.sql` and `sql/0002_email_verified_hook.sql`

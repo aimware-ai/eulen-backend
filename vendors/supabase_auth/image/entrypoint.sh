@@ -190,6 +190,15 @@ case "$(head -n 1 "$APPLE_TEAM_KEY_FILE")" in
     *) fatal "AUTH_APPLE_TEAM_KEY does not look like a PEM private key" ;;
 esac
 
+# `GOTRUE_JWT_SECRET` reaches GoTrue through its environment, as it always has; the rotation engine
+# needs the same bytes so that the key set it writes still admits HS256, which is the only thing that
+# lets a token signed with that secret — the admin API's credential — through GoTrue's validation of
+# a set that is otherwise asymmetric. No newline: the bytes must be exactly the secret.
+LEGACY_HMAC_FILE="${AUTH_BASE_DIR}/keys/jwt_secret"
+printf '%s' "$GOTRUE_JWT_SECRET" > "$LEGACY_HMAC_FILE"
+chmod 0600 "$LEGACY_HMAC_FILE"
+chown "$AUTH_RUN_USER" "$LEGACY_HMAC_FILE"
+
 # ───────────────────────────────────────────────────────────────────── 3. readiness ─────
 # The policy the engine reads is composed here from the intervals this package ships and the
 # identifiers this deployment has, so no deployment carries its own copy of a 90-day lifetime.
@@ -199,7 +208,7 @@ run_rotation policy \
     --apple-team-id "$AUTH_APPLE_TEAM_ID" \
     --apple-key-id "$AUTH_APPLE_KEY_ID" \
     --apple-client-id "$GOTRUE_EXTERNAL_APPLE_CLIENT_ID" \
-    --apple-team-key-file "$APPLE_TEAM_KEY_FILE" \
+    --apple-team-key-file "$APPLE_TEAM_KEY_FILE"     --legacy-hmac-file "$LEGACY_HMAC_FILE" \
     --jwks-url "http://127.0.0.1:${PORT}/.well-known/jwks.json" >&2
 
 # Postgres accepts connections some time after the container exists, and a migration run against a

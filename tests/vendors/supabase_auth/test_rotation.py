@@ -9,6 +9,7 @@ the alarms that make a missed rotation a failing check rather than a discovery a
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import platform
 from dataclasses import replace
@@ -52,6 +53,7 @@ def policy(team_key: Path) -> rotate.Policy:
         apple_key_id="KEY1234567",
         apple_client_id="eulen.web",
         apple_team_key_file=str(team_key),
+        legacy_hmac_file="",
         key_lifetime_seconds=90 * DAY,
         propagation_seconds=600,
         overlap_seconds=keys.overlap_seconds(
@@ -627,6 +629,7 @@ def test_a_policy_refuses_settings_it_cannot_honour(tmp_path: Path) -> None:
             "apple_key_id": "K",
             "apple_client_id": "c",
             "apple_team_key_file": "/run/secrets/apple.p8",
+            "legacy_hmac_file": "",
             "key_lifetime_seconds": 100,
             "propagation_seconds": 10,
             "overlap_seconds": 10,
@@ -833,3 +836,79 @@ async def test_an_offline_pass_writes_without_asking_the_service(
     assert "not checked" in outcome.verified[0]
     assert rotate.JWT_KEYS_VARIABLE in store.read_config()
     assert store.audit.read_text(encoding="utf-8"), "an offline pass is still an audited pass"
+
+
+# ------------------------------------------------------------------------- the legacy HS256 entry
+
+
+LEGACY_SECRET = b"0123456789abcdef0123456789abcdef"
+
+
+def test_a_legacy_secret_is_appended_as_a_symmetric_entry_that_cannot_sign() -> None:
+    first = keys.generate("k1", created_at=NOW)
+    published = keys.publish([first], now=NOW, promote_at=NOW + 600)
+
+    document = json.loads(keys.keyset_json(published, legacy_hmac=LEGACY_SECRET))
+
+    assert document[-1] == {
+        "kty": "oct",
+        "alg": "HS256",
+        "k": base64.urlsafe_b64encode(LEGACY_SECRET).rstrip(b"=").decode(),
+    }
+    # GoTrue refuses two signing keys; a symmetric entry with no `key_ops` is not a second one.
+    assert [entry["kid"] for entry in document if "sign" in entry.get("key_ops", [])] == ["k1"]
+    assert "key_ops" not in document[-1]
+
+
+def test_no_legacy_secret_means_no_symmetric_entry() -> None:
+    published = keys.publish([keys.generate("k1", created_at=NOW)], now=NOW, promote_at=NOW + 600)
+
+    assert all(entry["kty"] != "oct" for entry in json.loads(keys.keyset_json(published)))
+    assert all(
+        entry["kty"] != "oct" for entry in json.loads(keys.keyset_json(published, legacy_hmac=b""))
+    )
+
+
+async def test_the_document_carries_the_secret_the_policy_names_and_the_trail_does_not(
+    policy: rotate.Policy, store: Store, tmp_path: Path
+) -> None:
+    secret_file = tmp_path / "jwt_secret"
+    secret_file.write_bytes(LEGACY_SECRET)
+    named = replace(policy, legacy_hmac_file=str(secret_file))
+
+    outcome = await rotate.apply(
+        rotate.Deployment(store=store, policy=named),
+        probe=DocumentProbe(store),
+        now=NOW,
+        timeout=1.0,
+        offline=True,
+    )
+
+    assert outcome.ok
+    written = json.loads(store.read_config()[rotate.JWT_KEYS_VARIABLE])
+    assert [entry["kty"] for entry in written].count("oct") == 1
+    encoded = base64.urlsafe_b64encode(LEGACY_SECRET).rstrip(b"=").decode()
+    assert encoded in store.config.read_text(encoding="utf-8")
+    assert encoded not in store.audit.read_text(encoding="utf-8")
+    assert LEGACY_SECRET.decode() not in store.audit.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("content", [None, b""], ids=["missing", "empty"])
+async def test_a_policy_that_names_a_legacy_secret_it_cannot_read_is_refused(
+    policy: rotate.Policy, store: Store, tmp_path: Path, content: bytes | None
+) -> None:
+    secret_file = tmp_path / "jwt_secret"
+    if content is not None:
+        secret_file.write_bytes(content)
+    named = replace(policy, legacy_hmac_file=str(secret_file))
+
+    with pytest.raises(rotate.ConfigError, match="legacy HMAC secret"):
+        await rotate.apply(
+            rotate.Deployment(store=store, policy=named),
+            probe=DocumentProbe(store),
+            now=NOW,
+            timeout=1.0,
+            offline=True,
+        )
+
+    assert not store.config.exists(), "nothing is written for a configuration that cannot be met"

@@ -19,6 +19,7 @@ one window in which something already in the world still depends on the key bein
 
 from __future__ import annotations
 
+import base64
 import json
 import uuid
 from collections.abc import Mapping, Sequence
@@ -93,12 +94,33 @@ def new_kid() -> str:
     return str(uuid.uuid4())
 
 
-def keyset_json(keys: Sequence[SigningKey]) -> str:
+def legacy_hmac_jwk(secret: bytes) -> dict[str, Any]:
+    """The symmetric entry Supabase's own self-hosting tooling appends to the set.
+
+    It is not a signing key (no `key_ops`, so the single-signing-key rule is untouched) and it is
+    never published: GoTrue's JWKS handler skips `oct` keys. What it does is put HS256 into the
+    methods GoTrue will *validate*, which is what lets a token signed with `GOTRUE_JWT_SECRET` —
+    the credential for the admin API — be accepted at all. Without it, a service whose key set is
+    asymmetric-only answers every admin call with `signing method HS256 is invalid`, and the
+    operations that need the admin API (deleting a student's identity record on an erasure request
+    among them) have no credential that works.
+    """
+    return {
+        "kty": "oct",
+        "k": base64.urlsafe_b64encode(secret).rstrip(b"=").decode("ascii"),
+        "alg": "HS256",
+    }
+
+
+def keyset_json(keys: Sequence[SigningKey], *, legacy_hmac: bytes | None = None) -> str:
     """`GOTRUE_JWT_KEYS`. Raises if the set would not satisfy GoTrue's own validation."""
     assert_single_signing_key(keys)
     order = {ACTIVE: 0, PENDING: 1, RETIRING: 2}
     ordered = sorted(keys, key=lambda key: (order[key.state], key.created_at, key.kid))
-    return json.dumps([key.emitted() for key in ordered])
+    emitted = [key.emitted() for key in ordered]
+    if legacy_hmac:
+        emitted.append(legacy_hmac_jwk(legacy_hmac))
+    return json.dumps(emitted)
 
 
 def assert_single_signing_key(keys: Sequence[SigningKey]) -> None:

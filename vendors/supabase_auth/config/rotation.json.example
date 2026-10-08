@@ -13,6 +13,9 @@
   "apple_team_key_file": "/var/lib/auth/keys/apple_team_key.pem",
   "_apple_team_key_file": "Where the entrypoint writes AUTH_APPLE_TEAM_KEY, at 0600. Read-only to the engine: it signs with this key and never writes it.",
 
+  "legacy_hmac_file": "/var/lib/auth/keys/jwt_secret",
+  "_legacy_hmac_file": "Where the entrypoint writes GOTRUE_JWT_SECRET, at 0600. The engine appends it to the key set as an HS256 `oct` entry — not a signing key, never published — because without one GoTrue validates asymmetric tokens only and answers every admin-API call, which is signed with this secret, with `signing method HS256 is invalid`. Empty means the deployment has no use for the admin API.",
+
   "key_lifetime_seconds": 7776000,
   "_key_lifetime_seconds": "90 days, measured from publication. A signing key's lifetime is a review cadence as much as a security control: it bounds how long a key that leaked unnoticed is useful, and 90 days is short enough to matter and long enough that the rotation is not itself a source of incidents. Long enough, too, that the two-phase publish/promote below leaves the key signing for ~89 days.",
 

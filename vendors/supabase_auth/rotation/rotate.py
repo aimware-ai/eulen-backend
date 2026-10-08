@@ -61,6 +61,7 @@ POLICY_FIELDS: Final = (
     "apple_key_id",
     "apple_client_id",
     "apple_team_key_file",
+    "legacy_hmac_file",
     "key_lifetime_seconds",
     "propagation_seconds",
     "overlap_seconds",
@@ -83,6 +84,7 @@ class Policy:
     apple_key_id: str
     apple_client_id: str
     apple_team_key_file: str
+    legacy_hmac_file: str
     key_lifetime_seconds: int
     propagation_seconds: int
     overlap_seconds: int
@@ -116,6 +118,7 @@ class Policy:
             apple_key_id=str(settings["apple_key_id"]),
             apple_client_id=str(settings["apple_client_id"]),
             apple_team_key_file=str(settings["apple_team_key_file"]),
+            legacy_hmac_file=str(settings["legacy_hmac_file"]),
             key_lifetime_seconds=int(settings["key_lifetime_seconds"]),
             propagation_seconds=int(settings["propagation_seconds"]),
             overlap_seconds=int(settings["overlap_seconds"]),
@@ -409,7 +412,7 @@ async def apply(
         logger.info("nothing is due")
         return outcome
 
-    document = _document(planned, secret)
+    document = _document(planned, secret, _read_legacy_hmac(deployment.policy))
     outcome.document_digests = redact(document)
     if dry_run:
         logger.info("would write %s", sorted(document))
@@ -580,11 +583,33 @@ def _apple_audit(secret: apple.ClientSecret | None) -> dict[str, Any] | None:
     }
 
 
-def _document(planned: list[SigningKey], secret: apple.ClientSecret | None) -> dict[str, str]:
-    document = {JWT_KEYS_VARIABLE: keys.keyset_json(planned)}
+def _document(
+    planned: list[SigningKey],
+    secret: apple.ClientSecret | None,
+    legacy_hmac: bytes | None,
+) -> dict[str, str]:
+    document = {JWT_KEYS_VARIABLE: keys.keyset_json(planned, legacy_hmac=legacy_hmac)}
     if secret is not None:
         document[APPLE_SECRET_VARIABLE] = secret.token
     return document
+
+
+def _read_legacy_hmac(policy: Policy) -> bytes | None:
+    """`GOTRUE_JWT_SECRET`'s bytes, from the file the entrypoint wrote them to; none if unset.
+
+    The setting is optional because a deployment that never calls the admin API has no use for the
+    entry. An empty path means that; a path that does not exist, or a file that is empty, is a
+    configuration that meant to carry the entry and cannot, which is an error and not a shrug.
+    """
+    if not policy.legacy_hmac_file:
+        return None
+    path = Path(policy.legacy_hmac_file)
+    if not path.exists():
+        raise ConfigError(f"the legacy HMAC secret is not at {path}")
+    secret = path.read_bytes()
+    if not secret:
+        raise ConfigError(f"the legacy HMAC secret at {path} is empty")
+    return secret
 
 
 def _read_apple_team_key(policy: Policy) -> bytes:
@@ -742,6 +767,11 @@ def main() -> None:
     policy_parser.add_argument("--apple-key-id", required=True)
     policy_parser.add_argument("--apple-client-id", required=True)
     policy_parser.add_argument("--apple-team-key-file", required=True)
+    policy_parser.add_argument(
+        "--legacy-hmac-file",
+        default="",
+        help="file holding GOTRUE_JWT_SECRET; adds the entry the admin API needs",
+    )
     policy_parser.add_argument("--jwks-url", required=True)
     args = parser.parse_args()
 
@@ -761,6 +791,7 @@ def main() -> None:
                 "apple_key_id": args.apple_key_id,
                 "apple_client_id": args.apple_client_id,
                 "apple_team_key_file": args.apple_team_key_file,
+                "legacy_hmac_file": args.legacy_hmac_file,
                 "jwks_url": args.jwks_url,
             },
         )

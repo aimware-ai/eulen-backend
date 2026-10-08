@@ -345,6 +345,30 @@ def test_the_key_material_is_written_private(tmp_path: Path) -> None:
 
 
 @posix_shell
+def test_the_admin_credential_reaches_the_rotation_through_a_file_and_never_an_argument(
+    tmp_path: Path,
+) -> None:
+    """The key set the rotation writes must still admit HS256, or the admin API has no credential.
+
+    Without that entry GoTrue validates asymmetric tokens only and refuses every admin call with
+    `signing method HS256 is invalid` — which the deployment's gate run found the moment the key set
+    stopped being inherited from the environment. The secret therefore travels to the engine as a
+    `0600` file whose bytes are exactly the secret, named by an argument; the secret itself is never
+    an argument, where every process in the container could read it.
+    """
+    ran = _run(tmp_path)
+    base = tmp_path / "auth"
+    secret_file = base / "keys" / "jwt_secret"
+
+    assert ran.returncode == 7, ran.stderr
+    assert secret_file.read_bytes() == b"0123456789abcdef0123456789abcdef"
+    assert secret_file.stat().st_mode & 0o077 == 0
+    policy = next(call for call in _calls(tmp_path) if " policy " in call)
+    assert f"--legacy-hmac-file {secret_file}" in policy
+    assert all("0123456789abcdef0123456789abcdef" not in call for call in _calls(tmp_path))
+
+
+@posix_shell
 def test_a_team_key_that_is_not_a_key_is_refused(tmp_path: Path) -> None:
     ran = _run(tmp_path, AUTH_APPLE_TEAM_KEY="not-a-pem-at-all-but-long-enough")
 
