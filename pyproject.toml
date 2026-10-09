@@ -668,6 +668,17 @@ timeout = 300
 # repository whose failure mode is "every student is signed out", so leaving it outside the floor
 # would be the hole the floor exists to close.
 source = ["config", "eulen", "tools", "vendors"]
+# The harnesses that only ever run inside Docker, in a workflow of their own that fails on any
+# regression: the identity bake-off (`identity-bakeoff.yml`, `identity-deployed.yml`), the refresh
+# diagnostic (`refresh-diag.yml`) and the rotation proof (`rotation-proof.yml`). They produce
+# evidence rather than ship in a process role, and unit tests of their orchestration would test
+# fakes. The rotation engine itself (`rotate.py`, `keys.py`, `store.py`, `apple.py`) stays measured.
+# Measured from run 37964365987's coverage.xml: 90.20% with them, 95.43% without.
+omit = [
+    "tools/identity_bakeoff/**",
+    "tools/identity_refresh_diag/**",
+    "vendors/supabase_auth/rotation/proof.py",
+]
 branch = true
 # SQLAlchemy's async layer runs its work in a greenlet, and a tracer that does not know
 # about greenlet switches silently loses the line events that follow one. The effect is
