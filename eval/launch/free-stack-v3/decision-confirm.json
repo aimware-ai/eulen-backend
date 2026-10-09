@@ -213,24 +213,24 @@
       },
       "core": {
         "policy": {
-          "rate_per_second": 1.0,
+          "rate_per_second": 0.15151515151515152,
           "requests_per_call": 1,
-          "daily_calls": null,
-          "burst": 2,
+          "daily_calls": 500,
+          "burst": 1,
           "single_flight": false
         },
         "loads": {
           "1000": {
-            "sustained_participation": 1.0,
-            "peak_participation": 1.0
+            "sustained_participation": 0.5,
+            "peak_participation": 0.5
           },
           "10000": {
-            "sustained_participation": 1.0,
-            "peak_participation": 0.864
+            "sustained_participation": 0.05,
+            "peak_participation": 0.05
           },
           "100000": {
-            "sustained_participation": 0.864,
-            "peak_participation": 0.0864
+            "sustained_participation": 0.005,
+            "peak_participation": 0.005
           }
         }
       },
@@ -390,10 +390,10 @@
         "availability": false,
         "latency": true,
         "citable_text": true,
-        "capacity_at_target": true,
+        "capacity_at_target": false,
         "eligible": false,
         "sole_capable": false,
-        "fallback_only": false
+        "fallback_only": true
       },
       "crossref": {
         "availability": true,
