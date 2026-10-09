@@ -161,7 +161,9 @@ def test_the_cli_reads_the_plan_through_the_authenticated_sdk(
 
     monkeypatch.setattr("firecrawl.AsyncFirecrawl", _Sdk)
 
-    catalogued = default_catalog().vendor_price(Vendor.FIRECRAWL, NOW).usd_per_1000
+    # The tool prices a credit as of the day it runs, so the expectation is read the same way:
+    # a fixed date would pin the test to whichever catalog entry was current when it was written.
+    catalogued = default_catalog().vendor_price(Vendor.FIRECRAWL, datetime.now(UTC)).usd_per_1000
     expected = tool.judge(5_000, catalogued)
 
     assert tool.main([]) == expected.status

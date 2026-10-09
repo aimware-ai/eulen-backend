@@ -39,7 +39,10 @@ PROVIDERS: Final = ("GOOGLE", "FACEBOOK", "APPLE", "AZURE", "X")
 
 # Each shim records what it was asked to do, and the two that would otherwise need a real
 # program — `su-exec` and `chown` — only pretend. `wget` stands in for the readiness probe
-# against the service, which has nothing to answer it here. `auth` stays alive for two seconds so
+# against the service, and a real service answers only once it has been started, so this one
+# waits (at most ten seconds) for the server's shim to have logged before it does: the script
+# starts the server in the background and probes at once, and on a loaded runner the two log
+# lines otherwise land in either order. `auth` stays alive for two seconds so
 # the supervisor's loop runs, then exits non-zero, which is the status the script has to propagate.
 SHIMS: Final = {
     "su-exec": 'shift\nprintf "su-exec %s\\n" "$*" >> "$AUTH_TEST_LOG"\n'
@@ -52,7 +55,10 @@ SHIMS: Final = {
     "python3": 'printf "python3 %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
     "auth": 'printf "auth %s\\n" "$*" >> "$AUTH_TEST_LOG"\nsleep 2\nexit 7\n',
     "chown": 'printf "chown %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
-    "wget": 'printf "wget %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
+    "wget": "waited=0\n"
+    'while [ "$waited" -lt 100 ] && ! grep -q "auth --config-dir" "$AUTH_TEST_LOG"; do\n'
+    "  sleep 0.1\n  waited=$((waited + 1))\ndone\n"
+    'printf "wget %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
 }
 
 
