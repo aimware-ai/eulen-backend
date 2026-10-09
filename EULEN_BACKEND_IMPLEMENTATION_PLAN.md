@@ -159,7 +159,7 @@ Established in Phase 1, and every later phase extends rather than re-litigates t
 - `profile.context_changed` signal on university/major change — **a fixed, voice-reviewed string, not a model call** (§5.6, §32.25).
 - Account soft-delete (§4.6).
 
-**Provisioning.** Supabase Auth (Google and Facebook OAuth applications); Cloudflare Turnstile; Resend for transactional email.
+**Provisioning.** Supabase Auth, self-hosted as its own Railway service from `vendors/supabase_auth/` (the provider applications for Google, Facebook, Apple, Microsoft and X, and the variables in that runbook's §2); Cloudflare Turnstile; Resend for transactional email.
 
 **Verification.**
 - Every route rejects unauthenticated access; a per-endpoint authorization test suite, since §32.21 makes application code the security boundary.

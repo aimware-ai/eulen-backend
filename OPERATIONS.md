@@ -583,7 +583,7 @@ environment, because those are the limits that still hold when Eulen's own proce
 | **Redis (Railway)** | The Railway Redis service, private network only, `appendonly`, `noeviction`, `maxmemory` set — the runbook is *Redis: Railway's own instance* below. If Upstash is ever used again: pay-as-you-go **with a monthly budget** | Upstash bills every command and **a streamed answer is about two commands per token**; on Railway the cost is the instance's resources |
 | **Resend** | Pro (founder, 2026-10-06: 50,000 emails a month, no daily limit, $0.90 per 1,000 extra) | Resend's default 10 requests a second per team is not a plan limit; the mailer waits out a `rate_limit_exceeded` `429` twice and drops the email only after that, because the in-app notification already stands |
 | **Railway** | Pro; replica counts in *Vendor plans* below | Pro allows 42 replicas of up to 24 vCPU and 24 GB each; the numbers that bind are Postgres connections and Redis commands, not Railway |
-| **Supabase** | Auth only (the database is Railway's); spend cap **on** if the project is on Pro | Eulen reads Supabase for nothing but its JWKS document; sign-up, sign-in, e-mail verification and OAuth are the clients' calls to Supabase Auth, outside this repository |
+| **Supabase Auth** | None to set: self-hosted since 2026-10-07 (identity section below), so there is no Supabase project, plan or spend cap; its cost is the Railway service, database and volume it runs on | Eulen reads the service for nothing but its JWKS document; sign-up, sign-in, e-mail verification and OAuth are the clients' calls to it, outside this repository. What *is* the founders' to set: the service's `SENTRY_DSN` and the provider credentials in `vendors/supabase_auth/README.md` §2 |
 | **Sentry** | Spike protection and a spend cap | An error loop otherwise bills per event; Eulen's own volume is a few error-level log lines (§25.3 breaches, a tripped fuse, a failed job), and an exhausted quota drops events without affecting a request |
 | **Stripe** | Radar's default rules; the four overage webhook events above | A dispute costs $15 on receipt, never returned, and $15 more if countered, returned only if won; a lost one ends that account's overage purchases |
 
@@ -819,7 +819,7 @@ Microsoft Learn *Service quotas and limits* and *Document layout analysis* (Docu
 `resend.com/docs/api-reference/rate-limit` and `/errors`, `resend.com/docs/knowledge-base/account-quotas-and-limits`;
 `upstash.com/docs/redis/overall/billing`; `docs.railway.com/pricing/plans`, `/networking/public-networking/specs-and-limits`,
 `/deployments/scaling` and `/databases/postgresql`; `postgresql.org/docs/current/runtime-config-connection.html`;
-`sentry.io/pricing`; `supabase.com/docs/guides/auth/rate-limits`.
+`sentry.io/pricing`.
 
 **Monthly, reconcile every invoice** — the models and each vendor:
 
