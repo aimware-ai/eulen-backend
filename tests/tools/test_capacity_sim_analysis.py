@@ -175,6 +175,11 @@ def test_queueing_saturation_and_provider_join(run: Path) -> None:
     queueing = phase["queueing"]
     assert queueing["admission_waiting"]["max"] == 3
     assert queueing["provider_in_flight"]["max"] == 10
+    # Leases 5 against 10 in flight before t=50, then 10 against 4: the mean of -5 and +6
+    # weighted by 40 and 50 samples of the window.
+    assert queueing["leased_but_idle_at_provider"]["mean"] == pytest.approx(
+        (40 * -5 + 50 * 6) / 90, abs=1e-3
+    )
     # Samples at t = 10..49 are at the limit of 10: 40 of the 90 in the window.
     assert queueing["share_of_time_at_limit"] == pytest.approx(40 / 90, abs=1e-4)
     assert queueing["turns_announcing_queued"] == 1

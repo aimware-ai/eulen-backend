@@ -222,6 +222,22 @@ def _series(samples: Sequence[Mapping[str, Any]], *path: str) -> list[float]:
     return values
 
 
+def idle_leases(samples: Sequence[Mapping[str, Any]]) -> list[float]:
+    """Per sample, admission leases held minus requests the provider has in flight.
+
+    A lease is §20.2's unit of provider capacity. When this is well above zero the backend is
+    holding capacity it is not using — admitted work that is not yet, or no longer, talking to
+    the provider — so the provider's limit is not what bounds throughput.
+    """
+    gaps: list[float] = []
+    for sample in samples:
+        leases = (sample.get("admission") or {}).get("leases")
+        in_flight = ((sample.get("provider") or {}).get("in_flight") or {}).get(CHAT_MODEL)
+        if isinstance(leases, int | float) and isinstance(in_flight, int | float):
+            gaps.append(float(leases) - float(in_flight))
+    return gaps
+
+
 def queueing(
     samples: Sequence[Mapping[str, Any]], turns: Sequence[Mapping[str, Any]], limit: int
 ) -> dict[str, Any]:
@@ -237,6 +253,7 @@ def queueing(
         "unclaimed_generations": _summary(_series(samples, "generations", "queued")),
         "streaming_generations": _summary(_series(samples, "generations", "streaming")),
         "provider_in_flight": _summary(in_flight),
+        "leased_but_idle_at_provider": _summary(idle_leases(samples)),
         "share_of_time_at_limit": (
             round(sum(1 for value in in_flight if value >= limit) / len(in_flight), 4)
             if in_flight

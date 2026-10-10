@@ -41,14 +41,18 @@ jobs:
     runs-on: namespace-profile-eulen
     outputs:
       scenarios: ${{ steps.read.outputs.scenarios }}
+      reanalyse: ${{ steps.read.outputs.reanalyse }}
     steps:
       - uses: actions/checkout@v5
       - id: read
-        run: echo "scenarios=$(jq -c .scenarios tools/capacity_sim/ci.json)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "scenarios=$(jq -c '.scenarios // []' tools/capacity_sim/ci.json)" >> "$GITHUB_OUTPUT"
+          echo "reanalyse=$(jq -c '.reanalyse // []' tools/capacity_sim/ci.json)" >> "$GITHUB_OUTPUT"
 
   scenario:
     name: ${{ matrix.scenario }}
     needs: plan
+    if: ${{ needs.plan.outputs.scenarios != '[]' }}
     runs-on: namespace-profile-eulen
     timeout-minutes: 240
     permissions:
@@ -186,3 +190,66 @@ jobs:
           path: capacity-out/${{ matrix.scenario }}
           if-no-files-found: ignore
           retention-days: 30
+
+  # Re-derives every figure from evidence already committed by earlier runs, with the analysis
+  # code at this commit, so a published table never mixes two versions of the analysis. The
+  # runs to re-derive are listed in `tools/capacity_sim/ci.json` as `"<run id>/<scenario>"`.
+  reanalyse:
+    name: Re-analyse committed evidence
+    needs: plan
+    if: ${{ needs.plan.outputs.reanalyse != '[]' }}
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      REFS: ${{ needs.plan.outputs.reanalyse }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: Gather the evidence
+        run: |
+          mkdir -p reanalysed
+          for ref in $(echo "$REFS" | jq -r '.[]'); do
+            git fetch --quiet origin "capacity-evidence/${ref}"
+            git archive FETCH_HEAD "eval/launch/capacity_sim/runs/${ref}" | tar -x
+            scenario="${ref#*/}"
+            rm -rf "reanalysed/${scenario}"
+            cp -r "eval/launch/capacity_sim/runs/${ref}" "reanalysed/${scenario}"
+            rm -rf "reanalysed/${scenario}/report" "reanalysed/${scenario}/analysis.json"
+            echo "$ref" > "reanalysed/${scenario}/SOURCE"
+          done
+
+      - name: Analyse and report
+        run: |
+          .venv/bin/python -m tools.capacity_sim.report --runs reanalysed --out reanalysed/report
+          cat reanalysed/report/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Preserve the report
+        run: |
+          target="eval/launch/capacity_sim/report/${GITHUB_RUN_ID}"
+          mkdir -p "$target"
+          cp reanalysed/report/* "$target"/
+          for dir in reanalysed/*/; do
+            name="$(basename "$dir")"
+            [ "$name" = report ] && continue
+            cp "$dir/analysis.json" "$target/analysis-${name}.json"
+            cp "$dir/SOURCE" "$target/source-${name}.txt"
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="capacity-report/${GITHUB_RUN_ID}"
+          git checkout -b "$branch"
+          git add --force "$target"
+          git commit --quiet --message "Capacity report, run ${GITHUB_RUN_ID} at ${GITHUB_SHA}"
+          git push origin "$branch"
