@@ -63,8 +63,8 @@ class Interval:
         }
 
 
-def cluster_bootstrap(
-    clusters: Mapping[object, Sequence[float]],
+def cluster_bootstrap[K](
+    clusters: Mapping[K, Sequence[float]],
     statistic: Callable[[Sequence[float]], float],
     *,
     resamples: int = 1000,

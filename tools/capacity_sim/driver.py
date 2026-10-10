@@ -35,6 +35,7 @@ from typing import IO, Any, Final
 
 import httpx
 
+from eulen.inference.tokens import count_text
 from tools.capacity_sim.identity import SigningKey
 from tools.capacity_sim.seed import Student
 from tools.capacity_sim.workload import Mix, Phase, PhaseKind, Scenario
@@ -73,28 +74,41 @@ FILLER: Final = (
     "attendance figures for the laboratory sessions diverged from the lecture figures by a margin "
     "that the previous report had not explained. "
 )
-CHARACTERS_PER_TOKEN: Final = 4.3
-"""Characters per token of `FILLER` under the backend's tokenizer, measured by the unit test that
-pins it (`test_capacity_sim_driver.py`), so a large message is sized in the unit the context
-budget is counted in."""
+CHARACTERS_PER_TOKEN: Final = 5.1
+"""A first estimate of `FILLER`'s characters per backend token (5.08 to 5.21 across 10K to 240K
+tokens, measured with `eulen.inference.tokens.count_text`). `large_document` corrects it with
+one measurement of its own output, so the estimate only has to be close."""
 
 
 def marked(text: str, nonce: str) -> str:
     return f"{text} [sim:{nonce}]"
 
 
-def large_document(tokens: int) -> str:
-    """A pasted document of about `tokens` tokens, varied so no two paragraphs are identical."""
+DOCUMENT_REQUEST: Final = "Please summarise the key findings of this report:\n\n"
+
+
+def _filler(characters: int) -> str:
     paragraphs: list[str] = []
     size = 0
-    target = int(tokens * CHARACTERS_PER_TOKEN)
     for n in itertools.count(1):
         paragraph = FILLER.format(n=n)
         paragraphs.append(paragraph)
         size += len(paragraph)
-        if size >= target:
+        if size >= characters:
             break
-    return "Please summarise the key findings of this report:\n\n" + "".join(paragraphs)
+    return DOCUMENT_REQUEST + "".join(paragraphs)
+
+
+def large_document(tokens: int) -> str:
+    """A pasted document of `tokens` backend tokens (within a few percent), varied so no two
+    paragraphs are identical.
+
+    Sized in the unit §8.1's context budget is counted in: built from an estimate, measured with
+    the backend's own tokenizer, and rebuilt once at the corrected length.
+    """
+    estimate = int(tokens * CHARACTERS_PER_TOKEN)
+    measured = count_text(_filler(estimate))
+    return _filler(int(estimate * tokens / max(measured, 1)))
 
 
 @dataclass(slots=True)
