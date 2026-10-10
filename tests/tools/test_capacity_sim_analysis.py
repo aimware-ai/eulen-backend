@@ -236,3 +236,22 @@ def test_the_report_renders_every_run(
 def test_main_writes_analysis(run: Path) -> None:
     assert analysis.main([str(run)]) == 0
     assert json.loads((run / "analysis.json").read_text("utf-8"))["scenario"] == "synthetic"
+
+
+def test_refusal_retries_are_traced_per_turn_and_purpose() -> None:
+    calls = [
+        {"t": 1.0, "nonce": "a", "purpose": "chat", "outcome": "busy_429"},
+        {"t": 1.6, "nonce": "a", "purpose": "chat", "outcome": "ok"},
+        {"t": 2.0, "nonce": "b", "purpose": "router", "outcome": "outage_503"},
+        {"t": 3.0, "nonce": "c", "purpose": "chat", "outcome": "ok"},
+        {"t": 4.0, "nonce": "d", "purpose": "chat", "outcome": "busy_429"},
+        {"t": 4.5, "nonce": "d", "purpose": "chat", "outcome": "busy_429"},
+        {"t": 5.0, "purpose": "chat", "outcome": "busy_429"},
+    ]
+    traced = analysis.refusal_retries(calls)
+    assert traced == {
+        "calls_refused": 3,
+        "retried": 2,
+        "answered_after_retry": 1,
+        "attempts_from_first_refusal": {"1": 1, "2": 2},
+    }

@@ -296,16 +296,62 @@ def provider_outcomes(
         "chat_route_outcomes": dict(outcomes),
         "by_purpose": dict(Counter(str(call.get("purpose")) for call in chat)),
         "answer_calls_per_completed_turn": {str(k): v for k, v in sorted(attempts.items())},
+        "refusal_retries": refusal_retries(chat),
         "embedding_outcomes": dict(
             Counter(str(call["outcome"]) for call in calls if call.get("route") == "embeddings")
         ),
     }
 
 
+def refusal_retries(chat: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """What happened after each refused call: was the same turn's same purpose asked again?
+
+    The backend's client retries a 429 or 5xx itself (`inference_max_retries`); the provider's
+    record shows that as the same turn and purpose arriving again. A refused call that never
+    reappears was not retried; one that reappears and is answered was retried successfully.
+    """
+    by_call: dict[tuple[str, str], list[Mapping[str, Any]]] = defaultdict(list)
+    for call in chat:
+        if call.get("nonce"):
+            by_call[(str(call["nonce"]), str(call.get("purpose")))].append(call)
+    met, retried, answered = 0, 0, 0
+    attempts: Counter[int] = Counter()
+    for calls in by_call.values():
+        ordered = sorted(calls, key=lambda call: float(call["t"]))
+        first = next(
+            (
+                i
+                for i, call in enumerate(ordered)
+                if str(call["outcome"]).endswith(("429", "503")) or call["outcome"] == "error_5xx"
+            ),
+            None,
+        )
+        if first is None:
+            continue
+        met += 1
+        later = ordered[first + 1 :]
+        attempts[len(ordered) - first] += 1
+        if later:
+            retried += 1
+        if any(call["outcome"] == "ok" for call in later):
+            answered += 1
+    return {
+        "calls_refused": met,
+        "retried": retried,
+        "answered_after_retry": answered,
+        "attempts_from_first_refusal": {str(k): v for k, v in sorted(attempts.items())},
+    }
+
+
 def occupancy(
     requests: Sequence[Mapping[str, Any]], turns: Sequence[Mapping[str, Any]]
 ) -> dict[str, Any] | None:
-    """Seconds of provider slot each completed turn's calls held, from the provider's record."""
+    """Seconds of provider slot each completed turn's calls held, from the provider's record.
+
+    Joined over every provider record, not the phase's window: a turn sent late in a phase runs
+    its answer and post-turn calls after the phase ends, and a windowed join would drop exactly
+    the long turns and understate occupancy where load is highest.
+    """
     held: dict[str, float] = defaultdict(float)
     by_purpose: dict[str, list[float]] = defaultdict(list)
     for request in requests:
@@ -448,8 +494,8 @@ def phase_report(
         "errors": errors(sent),
         "queueing": queueing(in_window, sent, limit),
         "provider": provider_outcomes(calls, sent),
-        "occupancy": occupancy(calls, sent),
-        "admission_gap_by_tier": admission_gaps(calls, sent),
+        "occupancy": occupancy(requests, sent),
+        "admission_gap_by_tier": admission_gaps(requests, sent),
         "resources": resources(in_window),
         "over_platform_request_limit": sum(
             1

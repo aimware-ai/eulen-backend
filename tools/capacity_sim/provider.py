@@ -422,19 +422,21 @@ def build_app(provider: Provider, *, run_dir: Path | None = None) -> Starlette:
             "stream": stream,
             "in_flight_at_arrival": provider.ledger.in_flight[model_name],
         }
+        # Read before admission, so a refused call carries its turn too: a retry is then the
+        # same turn and purpose arriving again, which is how the analysis traces retries.
+        messages = _messages(body)
+        entry["nonce"] = turn_marker(messages)
         refused = provider.admit(model_name)
         if refused is not None:
             provider.record({**entry, "outcome": refused})
             return refusal(refused)
         try:
-            messages = _messages(body)
             prompt = count_messages(messages)
             plan = plan_call(provider, model_name, purpose, effort, prompt, max_tokens)
         except Exception:
             provider.release(model_name)
             raise
         entry.update(
-            nonce=turn_marker(messages),
             prompt_tokens=prompt,
             output_tokens=plan.output_tokens,
             reasoning_tokens=plan.reasoning_tokens,
