@@ -1,0 +1,123 @@
+{
+  "scenario": {
+    "name": "smoke",
+    "purpose": "Proves the harness end to end before any result is read; not a result.",
+    "phases": [
+      {
+        "name": "smoke",
+        "kind": "closed",
+        "seconds": 360.0,
+        "level": 10,
+        "warmup_seconds": 60.0,
+        "mix": {
+          "council_share": 0.5,
+          "large_context_share": 0.0,
+          "large_context_tokens": [
+            100000,
+            240000
+          ]
+        },
+        "provider": {}
+      }
+    ],
+    "shape": {
+      "mean_turns": 3.0,
+      "mean_think_seconds": 60.0,
+      "max_turns": 12
+    },
+    "tier_shares": {
+      "idle": 0.3333333333333333,
+      "mach": 0.3333333333333333,
+      "escape": 0.3333333333333333
+    },
+    "users": 0,
+    "drain_seconds": 600
+  },
+  "seed": 20261010,
+  "started_at": "2026-10-10T19:25:51.868673+00:00",
+  "runner": {
+    "host": "8hkpqf0rofpk2",
+    "platform": "Linux-7.1.4-x86_64-with-glibc2.39",
+    "python": "3.13.14",
+    "cpus_logical": 8,
+    "cpus_physical": 4,
+    "memory_total": 16832385024,
+    "git_revision": "68bba80104cbf9a97d3a602d8bb0ac3a51e6149f",
+    "github_run_id": "38079705490"
+  },
+  "evidence": [
+    {
+      "path": "eval/economics/holds/calls.jsonl",
+      "sha256": "15d7388e073ea65d391a1bc6cb4609df7b8752e3ce89bc9539d0ab1a04627d16",
+      "lines": 1813
+    },
+    {
+      "path": "eval/thinking/runs/primary.jsonl",
+      "sha256": "1e41808eef2354e43786a737699e87d5712d581523d7bc85e0f48df20abc2c19",
+      "lines": 622
+    },
+    {
+      "path": "eval/thinking/runs/holdout.jsonl",
+      "sha256": "b44a6baee855184c03414c9636c236219f111fff530d1f2c16099ff921a4a0e0",
+      "lines": 252
+    },
+    {
+      "path": "eval/launch/load_test_256k/observations.jsonl",
+      "sha256": "530ad4a1bad07e3370f233f04b4c61c41ed325ba1f4e762e97907cc46e5efb2c",
+      "lines": 240
+    }
+  ],
+  "topology": [
+    "api-1",
+    "api-2",
+    "worker-interactive-1",
+    "worker-interactive-2",
+    "worker-post-turn",
+    "worker-long-running",
+    "worker-scheduled",
+    "scheduler"
+  ],
+  "egress": {
+    "1.1.1.1:443": "refused:ConnectionRefusedError",
+    "api.deepinfra.com:443": "refused:ConnectionRefusedError"
+  },
+  "students": {
+    "count": 90,
+    "seconds": 0.6
+  },
+  "preflight": {
+    "seconds": 76.28,
+    "events": 2725
+  },
+  "exited_during_run": [],
+  "exit_codes": {
+    "provider": -9,
+    "api-1": -15,
+    "api-2": -15,
+    "worker-interactive-1": 0,
+    "worker-interactive-2": 0,
+    "worker-post-turn": 0,
+    "worker-long-running": 0,
+    "worker-scheduled": 0,
+    "scheduler": 0
+  },
+  "database": {
+    "generations": {
+      "complete": 29
+    },
+    "failed_generation_codes": {},
+    "turn_requests": {
+      "done": 29
+    },
+    "credit_ledger": {
+      "released": 1,
+      "settled": 30
+    },
+    "council_sessions": {
+      "completed": 1,
+      "failed": 1
+    }
+  },
+  "sweeper_closures": 0,
+  "finished_at": "2026-10-10T19:43:14.281433+00:00"
+}
