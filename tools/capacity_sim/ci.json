@@ -1,8 +1,11 @@
 {
   "scenarios": ["saturation", "faults"],
   "reanalyse": [
+    "38081153198/stepped",
     "38081153198/stepped-replicate",
     "38081153198/sustained",
-    "38081153198/soak"
+    "38081153198/spike",
+    "38081153198/soak",
+    "38081153198/mixed"
   ]
 }
