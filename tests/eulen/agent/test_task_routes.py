@@ -123,8 +123,10 @@ async def test_a_monitoring_task_names_what_one_check_costs_when_it_can_run_one(
     agent: AgentRuntime,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """§18.8: a standing charge names its cost before it is committed. A deployment that cannot
-    run a check has no price to quote, and a task that is not monitoring has none either."""
+    """§18.8: a standing charge names its cost before it is committed. The figure is the
+    ceiling for a page that needs the hosted fetch; a deployment without one promises exactly
+    what it can deliver — pages the cheap rung reads, for nothing — and a task that is not
+    monitoring has no check to price."""
     await _escape(api, identity, subscribe)
     thread_id = await open_thread(api, TOKEN)
     prep = _monitoring(
@@ -140,7 +142,7 @@ async def test_a_monitoring_task_names_what_one_check_costs_when_it_can_run_one(
     preparation = await _create(api, prep)
     listed = await api.get("/v1/tasks", headers=bearer(TOKEN))
 
-    assert without_fetch.json()["check_credits"] is None
+    assert Decimal(without_fetch.json()["check_credits"]) == 0
     expected = agent.credits.vendor_credits(Vendor.FIRECRAWL, 1, datetime.now(UTC))
     assert Decimal(with_fetch.json()["check_credits"]) == expected > 0
     assert preparation.json()["check_credits"] is None

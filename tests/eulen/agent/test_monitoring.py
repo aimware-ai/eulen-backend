@@ -23,7 +23,8 @@ from eulen.knowledge.external.guard import PinnedUrl
 from eulen.knowledge.external.throttle import ThrottleDecision
 
 URL = "https://example.edu/syllabus"
-PAGE = "<html><body><p>" + ("Course policy text. " * 20) + "</p></body></html>"
+# Past the ladder's unrendered-content floor (400 readable characters), or rung 1 escalates it.
+PAGE = "<html><body><p>" + ("Course policy text. " * 40) + "</p></body></html>"
 POLICY = FetchPolicy(
     user_agent="Eulen/1.0 (+https://eulen.ai)", timeout_seconds=5.0, max_bytes=1_000_000
 )

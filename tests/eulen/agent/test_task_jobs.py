@@ -38,7 +38,7 @@ from eulen.accounts.metering import (
     LedgerStatus,
 )
 from eulen.accounts.subscriptions import Subscription, Tier
-from eulen.agent import tasks
+from eulen.agent import monitoring, tasks
 from eulen.agent.models import (
     DeepResearchRun,
     ScheduledTask,
@@ -815,17 +815,21 @@ async def test_an_internal_failure_is_recorded_and_counted_rather_than_raised(
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A failed occurrence must not stop the schedule: it is recorded, counted towards
     §14.3's self-pause, and the next occurrence is still booked."""
     await _student(api, identity, subscribe)
     task_id, _ = await _task(api)
 
-    class _Broken(_Firecrawl):
-        async def scrape(self, url: str, *, track_changes: bool = False) -> ScrapedPage | None:
-            raise RuntimeError("an unexpected failure inside the check")
+    async def broken(*args: Any, **kwargs: Any) -> Any:
+        # Not a vendor failure — the ladder absorbs those as a degraded result — but a defect
+        # inside the check itself, which must stop this run and nothing else.
+        raise RuntimeError("an unexpected failure inside the check")
 
-    assert await _run_next(agent, task_id, _collaborators(agent, _Broken(None))) == "failed"
+    monkeypatch.setattr(monitoring, "check", broken)
+
+    assert await _run_next(agent, task_id, _collaborators(agent, _Firecrawl(None))) == "failed"
 
     [run, following] = await _runs(agent, task_id)
     assert run.status is TaskRunStatus.FAILED
