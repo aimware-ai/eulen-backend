@@ -118,6 +118,8 @@ class Scenario:
     student needs a second session inside one credit window."""
     drain_seconds: float = 900.0
     """How long, after the last phase, in-flight work is given to finish before the run stops."""
+    seed: int = 20261010
+    """Every random choice in the run — students, arrivals, the provider's draws — follows it."""
 
     def __post_init__(self) -> None:
         if not self.phases:
@@ -194,6 +196,18 @@ SCENARIOS: Final[Mapping[str, Scenario]] = {
                 _closed(f"step-{sessions}", sessions, 14, 6)
                 for sessions in (50, 100, 200, 300, 400, 600)
             ),
+        ),
+        Scenario(
+            name="stepped-replicate",
+            purpose=(
+                "The stepped scenario again on its own runner with its own seed, so the knee's "
+                "position is checked between independent runs and not only within one."
+            ),
+            phases=tuple(
+                _closed(f"step-{sessions}", sessions, 14, 6)
+                for sessions in (50, 100, 200, 300, 400, 600)
+            ),
+            seed=7919,
         ),
         Scenario(
             name="sustained",

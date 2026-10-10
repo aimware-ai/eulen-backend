@@ -96,7 +96,7 @@ def run(tmp_path: Path) -> Path:
             "t": float(t),
             "admission": {"leases": 5 if t < 50 else 10, "waiting": 3 if t < 60 else 0},
             "broker": {"interactive": 1 if t < 60 else 0, "post_turn": 0, "long_running": 0},
-            "generations": {"queued": 0, "streaming": 5},
+            "generations": {"queued": 1 if t < 60 else 0, "streaming": 5},
             "provider": {"in_flight": {CHAT_MODEL: 10 if t < 50 else 4}},
             "redis": {"commands_per_sec": 1000.0, "cpu_percent": 10.0, "used_memory": 2**20},
             "postgres": {"total": 40, "lock_waiting": 0},
@@ -180,7 +180,7 @@ def test_queueing_saturation_and_provider_join(run: Path) -> None:
     assert queueing["turns_announcing_queued"] == 1
     provider = phase["provider"]
     assert provider["chat_route_outcomes"] == {"ok": 60, "busy_429": 1}
-    assert provider["answer_calls_per_completed_turn"] == pytest.approx(31 / 30, abs=1e-4)
+    assert provider["answer_calls_per_completed_turn"] == {"1": 30}
     occupancy = phase["occupancy"]
     assert occupancy["slot_seconds_per_turn"]["estimate"] == 19.0
     assert occupancy["turns"] == 30
@@ -191,7 +191,8 @@ def test_queueing_saturation_and_provider_join(run: Path) -> None:
 
 def test_recovery_and_resources(run: Path) -> None:
     phase = analysis.analyse(run)["phases"][0]
-    # Waiting and backlog are zero from t=60; thirty quiet seconds later it counts from 60.
+    # Admission waiters and unclaimed turns are zero from t=60; thirty quiet seconds later it
+    # counts from 60.
     assert phase["recovery"]["recovered_after_seconds"] == 60.0
     resources = phase["resources"]
     assert resources["processes"]["driver"]["cpu_percent"]["max"] == 30.0

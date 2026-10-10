@@ -343,7 +343,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("scenario")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--seed", type=int, default=20261010)
+    parser.add_argument("--seed", type=int, default=None, help="Overrides the scenario's.")
     parser.add_argument("--allow-egress", action="store_true")
     arguments = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -351,6 +351,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
     scenario = scenario_named(arguments.scenario)
+    if arguments.seed is None:
+        arguments.seed = scenario.seed
     out: Path = arguments.out
     logs = out / "logs"
     logs.mkdir(parents=True, exist_ok=True)

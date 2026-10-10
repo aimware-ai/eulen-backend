@@ -63,7 +63,7 @@ from tools.capacity_sim.stats import (
 BATCHES: Final = 10
 PERCENTILES: Final = (0.50, 0.95, 0.99)
 RECOVERY_QUIET_SECONDS: Final = 30
-"""How long the admission queue and the interactive backlog must both stay empty to count as
+"""How long the admission queue and the unclaimed turns must both stay empty to count as
 recovered — long enough that one lull between arrivals is not mistaken for a clear queue."""
 SLOT_PURPOSES: Final = frozenset(
     {"router", "chat", "memory_lifecycle", "title", "compaction",
@@ -279,14 +279,23 @@ def provider_calls(
     return [request for request in requests if window.holds(float(request["t"]) - offset)]
 
 
-def provider_outcomes(calls: Sequence[Mapping[str, Any]], completed: int) -> dict[str, Any]:
+def provider_outcomes(
+    calls: Sequence[Mapping[str, Any]], turns: Sequence[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """Every answer the provider gave, and how many answer calls each completed turn needed.
+
+    Joined on the turn marker, so a count above one is a call the backend made again for the
+    same turn — a retry after a refusal or a regeneration — not a window-boundary artefact.
+    """
     chat = [call for call in calls if call.get("route") == "chat"]
     outcomes = Counter(str(call["outcome"]) for call in chat)
-    answers = sum(1 for call in chat if call.get("purpose") == "chat")
+    per_nonce = Counter(str(call.get("nonce")) for call in chat if call.get("purpose") == "chat")
+    completed = [str(turn["nonce"]) for turn in turns if turn.get("terminal") == "done"]
+    attempts = Counter(per_nonce.get(nonce, 0) for nonce in completed)
     return {
         "chat_route_outcomes": dict(outcomes),
         "by_purpose": dict(Counter(str(call.get("purpose")) for call in chat)),
-        "answer_calls_per_completed_turn": round(answers / completed, 4) if completed else None,
+        "answer_calls_per_completed_turn": {str(k): v for k, v in sorted(attempts.items())},
         "embedding_outcomes": dict(
             Counter(str(call["outcome"]) for call in calls if call.get("route") == "embeddings")
         ),
@@ -355,7 +364,8 @@ def admission_gaps(
 
 
 def recovery(window: Window, samples: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Seconds from the window's start until admission and the interactive backlog stayed empty."""
+    """Seconds from the window's start until no request waited for a slot and no started turn
+    waited for a worker, for `RECOVERY_QUIET_SECONDS` together."""
     quiet = 0
     for sample in samples:
         t = float(sample["t"])
@@ -364,7 +374,7 @@ def recovery(window: Window, samples: Sequence[Mapping[str, Any]]) -> dict[str, 
         if t >= window.end:
             break
         waiting = (sample.get("admission") or {}).get("waiting")
-        backlog = (sample.get("broker") or {}).get("interactive")
+        backlog = (sample.get("generations") or {}).get("queued")
         if waiting == 0 and backlog == 0:
             quiet += 1
             if quiet >= RECOVERY_QUIET_SECONDS:
@@ -437,7 +447,7 @@ def phase_report(
         "latency_first_token": latency(done, "first_token"),
         "errors": errors(sent),
         "queueing": queueing(in_window, sent, limit),
-        "provider": provider_outcomes(calls, rate["completed"]),
+        "provider": provider_outcomes(calls, sent),
         "occupancy": occupancy(calls, sent),
         "admission_gap_by_tier": admission_gaps(calls, sent),
         "resources": resources(in_window),

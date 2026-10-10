@@ -4,7 +4,8 @@
   (`eulen/inference/admission.py`) — §20.2's semaphore in use and §25.3's queue depth, the same
   counts `in_flight()` and `waiting()` read.
 - `broker.<queue>`: ARQ's queue sorted set per `JobQueue` — work dispatched to a worker class
-  and not yet picked up.
+  and not yet finished (ARQ keeps a job in that set while it runs, so this is queued plus
+  running, not a backlog; `generations.queued` is the backlog of turns no worker has claimed).
 - `generations.<status>`: `generations` created during the run — turns claimed and streaming
   against turns dispatched and unclaimed.
 - `redis.*`: `INFO` — commands per second, CPU seconds, memory, clients; Redis carries every
@@ -37,6 +38,7 @@ from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from eulen.chat.models import GenerationStatus
 from eulen.data.engine import normalise_database_url
 from eulen.data.redis import KeyRole, namespaced_key
 from eulen.inference.admission import DEFAULT_NAMESPACE
@@ -166,7 +168,9 @@ class Sampler:
                     await connection.execute(text(GENERATIONS), {"since": self.run_started_at})
                 ).all()
                 activity = (await connection.execute(text(ACTIVITY))).all()
-            sample["generations"] = {str(row.status): int(row.n) for row in rows}
+            sample["generations"] = {status.value: 0 for status in GenerationStatus} | {
+                str(row.status): int(row.n) for row in rows
+            }
             sample["postgres"] = {
                 "by_state": {str(row.state): int(row.n) for row in activity},
                 "total": sum(int(row.n) for row in activity),

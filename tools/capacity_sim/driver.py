@@ -35,6 +35,7 @@ from typing import IO, Any, Final
 
 import httpx
 
+from eulen.accounts.entitlements import MATRIX
 from eulen.inference.tokens import count_text
 from tools.capacity_sim.identity import SigningKey
 from tools.capacity_sim.seed import Student
@@ -46,6 +47,8 @@ TERMINAL_EVENTS: Final = frozenset({"done", "error", "stopped", "withdrawn"})
 TOKEN_EVENTS: Final = frozenset({"reasoning", "delta"})
 COUNCIL_TERMINAL: Final = frozenset({"completed", "cancelled", "failed"})
 COUNCIL_POLL_SECONDS: Final = 5.0
+COUNCIL_TIERS: Final = frozenset(tier.value for tier, rights in MATRIX.items() if rights.council)
+"""The plans §13's Council is open to, read from the product's own entitlement matrix."""
 ARRIVAL_SPREAD_SECONDS: Final = 30.0
 """New closed-phase sessions start uniformly within this window of their phase's start."""
 TURN_CEILING_SECONDS: Final = 1800.0
@@ -374,7 +377,7 @@ class Driver:
         client = self.clients[next(self._next_client)]
         headers = {"Authorization": f"Bearer {self.key.token(student.subject, student.email)}"}
         try:
-            if student.tier in ("mach", "escape") and self.rng.random() < mix.council_share:
+            if student.tier in COUNCIL_TIERS and self.rng.random() < mix.council_share:
                 self._spawn(self._council(client, headers, student, number))
             created = await client.post("/v1/threads", headers=headers)
             if created.status_code != 201:
