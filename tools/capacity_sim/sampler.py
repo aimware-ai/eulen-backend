@@ -198,7 +198,7 @@ class Sampler:
                         "threads": process.num_threads(),
                         "fds": process.num_fds() if hasattr(process, "num_fds") else None,
                     }
-            except psutil.Error:
+            except (psutil.Error, OSError):
                 processes[role] = {"gone": True}
         sample["processes"] = processes
         sample["host"] = {

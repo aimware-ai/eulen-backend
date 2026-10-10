@@ -472,9 +472,7 @@ def invariants(
     peak = int((summary.get("peak_in_flight") or {}).get(CHAT_MODEL, 0))
     outcomes = summary.get("outcomes") or {}
     faulted = {window.name for window in phases if window.provider}
-    clean = [
-        turn for turn in turns if turn.get("phase") not in faulted and turn.get("index", 0) >= 0
-    ]
+    clean = [turn for turn in turns if turn.get("phase") not in faulted]
     failures = [
         turn
         for turn in clean

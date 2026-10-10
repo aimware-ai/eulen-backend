@@ -131,6 +131,26 @@ def backend_environment(database_url: str, redis_url: str) -> dict[str, str]:
     return environment
 
 
+def raise_open_file_limit() -> dict[str, int] | None:
+    """Raise this process's open-file limit to its hard limit; every child inherits it.
+
+    The load generator holds one socket per open answer stream, and an open-loop phase holds
+    more than a thousand at once â€” past the 1,024 soft limit a runner starts with, which ended
+    run 38081153198's saturation scenario on the generator's own `EMFILE`. The backend processes
+    inherit the same raised limit, so a production replica's own limit is a separate question
+    the report records rather than one this run answers.
+    """
+    if sys.platform == "win32":
+        return None
+    else:
+        # POSIX-only; the platform branch is what keeps this module importable on Windows.
+        import resource
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+        return {"soft_before": soft, "hard": hard}
+
+
 def egress_blocked() -> dict[str, str]:
     """Try each public endpoint; return what happened. Every one must fail."""
     results: dict[str, str] = {}
@@ -369,6 +389,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "evidence": [fingerprint(path) for path in EVIDENCE_FILES],
         "topology": ["api-1", "api-2", *(role for role, _ in TOPOLOGY)],
     }
+    manifest["open_files"] = raise_open_file_limit()
     egress = egress_blocked()
     manifest["egress"] = egress
     if any(result == "connected" for result in egress.values()) and not arguments.allow_egress:

@@ -374,6 +374,7 @@ class Driver:
         student = self.pool.take("escape" if large else self._tier())
         number = next(self.sessions)
         self.active_sessions += 1
+        opened = False
         client = self.clients[next(self._next_client)]
         headers = {"Authorization": f"Bearer {self.key.token(student.subject, student.email)}"}
         try:
@@ -386,6 +387,7 @@ class Driver:
                 )
                 return
             thread = created.json()["id"]
+            opened = True
             for index in range(turns):
                 content = self._content(large and index == 0)
                 record = await self._turn(client, headers, thread, number, index, student, content)
@@ -400,6 +402,11 @@ class Driver:
                 )
         except httpx.HTTPError as error:
             logger.warning("Session %s ended on a transport error: %r", number, error)
+            if not opened:
+                failed = self._failed_record(number, student, "thread", None)
+                failed.terminal = "transport_error"
+                failed.detail = type(error).__name__
+                self.turns.write(asdict(failed))
         finally:
             self.active_sessions -= 1
             self.pool.give_back(student)
@@ -413,7 +420,10 @@ class Driver:
             text = self.rng.choice(QUESTIONS)
         return marked(text, nonce), large, nonce
 
-    def _failed_record(self, session: int, student: Student, kind: str, status: int) -> TurnRecord:
+    def _failed_record(
+        self, session: int, student: Student, kind: str, status: int | None
+    ) -> TurnRecord:
+        """A session that ended before its first turn was sent: opening its thread failed."""
         now = self.clock()
         return TurnRecord(
             nonce="",
