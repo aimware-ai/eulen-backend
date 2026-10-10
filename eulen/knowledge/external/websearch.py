@@ -260,6 +260,17 @@ empty page does not lose the rung, and few enough that a web-search call has a b
 the separate web-search quota (§18.2) can honestly represent.
 """
 
+READ_SHARE: Final = 0.75
+"""The share of the time left after discovery that the pages are given to be read.
+
+The rest is for what comes after them, which is database writes and the reranker (itself
+bounded at three seconds). A page not read by then is dropped and the pages that were read go
+on; before §32.82 the rung had one deadline for everything, and a page that ran past it took
+the pages already read with it."""
+
+MINIMUM_READ_SECONDS: Final = 1.0
+"""The least a read phase is ever given, so a slow discovery does not leave it nothing."""
+
 
 @dataclass(frozen=True, slots=True)
 class SearchResult:
@@ -774,6 +785,7 @@ class WebSearchSource:
             )
 
     async def _consult(self, request: SourceRequest, meter: SearchMeter) -> tuple[Passage, ...]:
+        started = asyncio.get_running_loop().time()
         query = request.hint.strip() if request.hint else request.query
         results = await self._provider.search(
             query,
@@ -791,8 +803,13 @@ class WebSearchSource:
             return ()
 
         now = datetime.now(UTC)
+        remaining = request.deadline_seconds - (asyncio.get_running_loop().time() - started)
         documents = await self._read(
-            results[:MAX_FETCHES], now=now, meter=meter, background=request.background
+            results[:MAX_FETCHES],
+            now=now,
+            meter=meter,
+            background=request.background,
+            budget_seconds=max(MINIMUM_READ_SECONDS, remaining * READ_SHARE),
         )
         if not documents:
             return ()
@@ -829,6 +846,7 @@ class WebSearchSource:
         now: datetime,
         meter: SearchMeter,
         background: bool,
+        budget_seconds: float,
     ) -> tuple[boundary.ExtractedDocument, ...]:
         """Cache, then ladder, then boundary — for each discovered URL (§10.10, §21.4).
 
@@ -836,23 +854,31 @@ class WebSearchSource:
         saving: a page another student's turn already fetched costs nothing to reuse, and the
         text it stores has already been through §21.4's pipeline.
 
+        **The pages that are not cached are read at the same time, and the read has its own
+        deadline** (`budget_seconds`, §32.82). They used to be read one after another under the
+        rung's single deadline, so three pages cost the sum of three fetches and a third page
+        that ran long took the first two with it: over 284 real pages (median fetch 0.46 s,
+        95th percentile 1.8 s, 0.9 s to extract at the 95th) the rung was lost outright in 6.5%
+        of searches at a five-second read budget and 13% at four, and the median read phase was
+        2.5 s against 1.3 s. A page still unfinished at the deadline is cancelled; the pages
+        that finished are used. Results keep the provider's order.
+
         Every failure is per URL. A blocked page, an SSRF rejection, a throttled host or a
         login wall costs that result and not the rung — §10.1.1's tolerance for a missing
         source, one level down.
         """
-        documents: list[boundary.ExtractedDocument] = []
-        for result in results:
+        slots: list[boundary.ExtractedDocument | None] = [None] * len(results)
+        pending: dict[asyncio.Task[boundary.ExtractedDocument | None], int] = {}
+        for index, result in enumerate(results):
             async with self._database.session() as session:
                 cached = await self._cache.get(session, result.url, now=now)
             if cached is not None and cached.usable:
-                documents.append(
-                    boundary.ExtractedDocument(
-                        url=cached.url,
-                        title=result.title or cached.url,
-                        text=cached.text,
-                        chunks=boundary.chunk_text(cached.text),
-                        rung="cache",
-                    )
+                slots[index] = boundary.ExtractedDocument(
+                    url=cached.url,
+                    title=result.title or cached.url,
+                    text=cached.text,
+                    chunks=boundary.chunk_text(cached.text),
+                    rung="cache",
                 )
                 continue
             if cached is not None and not cached.usable:
@@ -860,14 +886,43 @@ class WebSearchSource:
                 # asked for again straight away. `WebCache.get` stops returning it once
                 # `GONE_TTL` has passed, and the next turn's fetch then decides.
                 continue
+            task = asyncio.create_task(
+                self._fetch(result.url, meter, background=background, now=now)
+            )
+            pending[task] = index
 
-            document = await self._fetch(result.url, meter, background=background, now=now)
-            if document is None:
-                continue
-            documents.append(document)
-            async with self._database.session() as session:
-                await self._cache.store(session, document, now=now)
-        return tuple(documents)
+        fetched: list[int] = []
+        if pending:
+            done, unfinished = await asyncio.wait(pending, timeout=budget_seconds)
+            for task in unfinished:
+                task.cancel()
+            if unfinished:
+                logger.warning(
+                    "Pages still being read at the read deadline were dropped",
+                    extra={
+                        "retrieval_source": self.kind.value,
+                        "read_unfinished": len(unfinished),
+                        "read_budget_seconds": round(budget_seconds, 2),
+                    },
+                )
+                await asyncio.gather(*unfinished, return_exceptions=True)
+                if not any(slots) and not any(task.result() for task in done):
+                    # Nothing came back and something was still being read: that is a rung
+                    # that did not finish, which §10.11 records as an error and not as a web
+                    # with nothing on it.
+                    raise TimeoutError("no page finished within the read deadline")
+            for task in done:
+                document = task.result()
+                if document is not None:
+                    slots[pending[task]] = document
+                    fetched.append(pending[task])
+
+        for index in sorted(fetched):
+            document = slots[index]
+            if document is not None:
+                async with self._database.session() as session:
+                    await self._cache.store(session, document, now=now)
+        return tuple(document for document in slots if document is not None)
 
     async def _fetch(
         self, url: str, meter: SearchMeter, *, background: bool, now: datetime
@@ -907,7 +962,11 @@ class WebSearchSource:
             return None
 
         try:
-            return boundary.extract(response)
+            # In a thread: extraction parses a document that can be megabytes of markup, and run
+            # on the loop it stalls every other request in the process for as long as it takes
+            # (a median 55 ms, a 95th percentile near 900 ms, ten seconds on a five-megabyte
+            # page). A response the ladder has already judged returns at once.
+            return await asyncio.to_thread(boundary.extract, response)
         except boundary.BlockedContentError as error:
             logger.info(
                 "A result was a block page and will not enter context",
@@ -936,6 +995,11 @@ class SearchMeter:
     request: SourceRequest
     reservation: Reservation
     uses: list[VendorUse] = field(default_factory=list)
+    _top_up_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    """Held across a top-up. The pages of a search are read together (§32.82), so two billed
+    reads can ask at once; each `top_up` extends the reservation it is given and the result
+    replaces `self.reservation`, so unserialised the second would extend the original and
+    overwrite the first's extension — a hold taken from the student's window and never settled."""
 
     async def approve(self, vendor: Vendor, bound: int) -> bool:
         user_id = principal(self.request)
@@ -950,11 +1014,13 @@ class SearchMeter:
             )
             return False
         amount = hold_credits(usd_of(self.credits.vendor_credits(vendor, bound, now)))
-        async with self.database.session() as session:
+        async with self._top_up_lock, self.database.session() as session:
             subscription = await subscriptions.resolve(session, user_id)
             extended = await self.credits.top_up(
                 session, subscription, reservation=self.reservation, amount=amount, now=now
             )
+            if extended is not None:
+                self.reservation = extended
         if extended is None:
             logger.info(
                 "The web-search window cannot hold another billed read; the ladder stops "
@@ -962,7 +1028,6 @@ class SearchMeter:
                 extra={"provider_vendor": vendor.value},
             )
             return False
-        self.reservation = extended
         return True
 
     def record(self, vendor: Vendor, units: int) -> None:

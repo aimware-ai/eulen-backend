@@ -126,6 +126,7 @@ def build_fetch_policy(settings: AppSettings) -> FetchPolicy:
         user_agent=settings.fetch_user_agent,
         timeout_seconds=settings.fetch_timeout_seconds,
         max_bytes=settings.fetch_max_bytes,
+        pdf_max_bytes=settings.fetch_pdf_max_bytes,
     )
 
 

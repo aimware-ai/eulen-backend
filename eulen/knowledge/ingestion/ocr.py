@@ -54,6 +54,7 @@ from eulen.knowledge.ingestion.parsers import (
     ParsedDocument,
     ParsedPage,
 )
+from eulen.knowledge.pdfium import PDFIUM_LOCK
 from eulen.knowledge.text import ARABIC_SUBTAG
 
 if TYPE_CHECKING:  # pragma: no cover - import-time typing only
@@ -103,6 +104,16 @@ class PageRenderError(DocumentParseError):
 def render_pages(
     data: bytes, *, pages: Sequence[int] | None = None, dpi: int = RENDER_DPI
 ) -> tuple[PageImage, ...]:
+    """Rasterise a PDF's pages to PNG, under the process-wide PDFium lock.
+
+    PDFium is not thread-safe and the web path reads PDFs in threads of its own
+    (`knowledge/pdfium.py`), so this takes the same lock they do.
+    """
+    with PDFIUM_LOCK:
+        return _render_pages(data, pages=pages, dpi=dpi)
+
+
+def _render_pages(data: bytes, *, pages: Sequence[int] | None, dpi: int) -> tuple[PageImage, ...]:
     """Rasterise a PDF's pages to PNG (§4.3's `page/`, §10.3.2's OCR route).
 
     `pages` names the 1-based pages to render, or `None` for all of them. **Naming them is

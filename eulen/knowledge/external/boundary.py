@@ -47,6 +47,17 @@ against retrieval and memory inside the same 256K budget (§8.1). It runs at `fa
 because the failure that matters here is not a missing paragraph, it is a nav menu the model
 quotes as though it were a source.
 
+**And when that pass finds nothing, the page is read again for recall** (2026-10-10, §32.82).
+Precision is the right default and the wrong last word: on 282 real pages it returned nothing
+for 25 that a person could read — a financial-reference site's articles, a link aggregator, two
+Arabic news sites — and every one of them was an article whose markup the precision heuristics
+did not recognise. `trafilatura`'s own recall mode read 21 of them (the other four were
+JavaScript shells), at a cost of a few more navigation lines per document (short-line share
+9.0% → 10.5%) and no change to any page the first pass had already read. The practice is
+Firecrawl's — main content first, the whole page when that is empty — expressed with the
+extractor Eulen already trusts, and it is the free answer to what used to be a paid
+escalation.
+
 **A blocked page raises and has no text at all** (§21.4, §10.11). Returning content with a
 `blocked=True` flag would be a flag somebody eventually forgets to read, and the cost of
 forgetting is a Cloudflare interstitial cited as a grounded source — which §10.12's enforcer
@@ -64,9 +75,9 @@ real PDF fetched by the cheap rung came out as 439 characters of compressed-stre
 across students. Both are the same defect — the pipeline answered *"can I get text out of
 this?"* when the question is *"is this a page, and did the origin say it was there?"* — and
 both are closed at the one place every byte passes. A response is a page only if its status is
-a success and its body is markup or plain text; a PDF is recognised as one (so the ladder can
-send it to the rung that parses PDFs), and a status that says the page is absent or broken is
-`empty`, not a document.
+a success and its body is markup or plain text; a PDF is recognised as one (so the ladder
+can read its text layer, or send a scan to the rung that can OCR it), and a status that says
+the page is absent or broken is `empty`, not a document.
 
 **Chunking is part of the pipeline, not after it** (§21.4's last stage). External passages
 must be real `corpus_chunks` rows before they can be cited — `message_citations.chunk_id` is
@@ -164,11 +175,11 @@ class Disposition(StrEnum):
     """What a response is, before anyone tries to read it (§21.4, §10.11).
 
     Five answers, because they lead to five different things: only `READABLE` goes on to the
-    block gate and the extractor; `PDF` is a document the cheap rung cannot read but the
-    hosted parser can; `GONE` is the origin saying the page does not exist, which is a fact
-    about the page worth remembering for a short while (`cache.mark_removed`); `FAILED` is any
-    other status that is not a page; and `UNSUPPORTED` is a body that is not markup or text at
-    all.
+    block gate and the extractor; `PDF` is a document that is read from its text layer
+    (`pdf.read_text_layer`), or by the hosted parser where it has none; `GONE` is the origin
+    saying the page does not exist, which is a fact about the page worth remembering for a
+    short while (`cache.mark_removed`); `FAILED` is any other status that is not a page; and
+    `UNSUPPORTED` is a body that is not markup or text at all.
     """
 
     READABLE = "readable"
@@ -298,6 +309,50 @@ class RawResponse:
     responses apart — a page that has nothing, and a page a rung Eulen did not have could have
     read — and §10.11 and §14.3 both forbid reporting the second as the first."""
 
+    payload: bytes = field(default=b"", repr=False, compare=False)
+    """The undecoded body of a response that is not text — a PDF the cheap rung downloaded —
+    for the ladder to read locally (`pdf.read_text_layer`). Empty for every markup response,
+    and emptied again once it has been read: a few megabytes of bytes are not carried further
+    than the decision they exist for."""
+
+    parsed: ParsedText | None = field(default=None, repr=False, compare=False)
+    """Text a local reader already took out of a non-markup body (a PDF's text layer). It is
+    still untrusted and still enters context only through `extract`, which strips what every
+    fetched text is stripped of; it skips only the stages whose input is markup."""
+
+    judgement: Judgement | None = field(default=None, repr=False, compare=False)
+    """`assess`'s answer for this exact response, kept so that the ladder, which has to know
+    whether the page was readable in order to decide whether to climb, and the caller, which
+    has to read it, do not each pay for the same extraction."""
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedText:
+    """Text a local reader extracted from a body that is not markup (§32.82)."""
+
+    text: str
+    title: str | None = None
+    pages: int = 0
+    """How many pages the document has, for telemetry; zero where the format has none."""
+
+    complete: bool = True
+    """Whether the reader vouches for the text as the document's content. `False` is a partial
+    read — a scan with a few text pages — and tells the ladder to climb to a rung that can do
+    better while keeping this as the fallback."""
+
+
+@dataclass(frozen=True, slots=True)
+class Judgement:
+    """What the pipeline made of one response: a document, a block, or nothing.
+
+    Three outcomes as a value rather than as a return and a raise, so that the fetch ladder can
+    ask the question "was this page readable?" — the question its third escalation signal is
+    — without catching exceptions, and without extracting twice. `extract` is this, unwrapped.
+    """
+
+    document: ExtractedDocument | None = None
+    blocked: BlockVerdict | None = None
+
 
 @dataclass(frozen=True, slots=True)
 class ExtractedDocument:
@@ -391,10 +446,34 @@ def extract(response: RawResponse) -> ExtractedDocument | None:
     (`antibot.structural`), then what the response *is* (`disposition`), and only then the two
     tiers that read the body — because running a regular expression over a megabyte of
     compressed stream to learn that it is not a page is the cost the order exists to avoid.
+
+    **CPU-bound, so callers on an event loop run it in a thread** (`asyncio.to_thread`): it
+    parses a document that can be megabytes of markup, and measured over 284 real pages it
+    takes a median 55 ms but a 95th percentile near 900 ms and, on a five-megabyte page, ten
+    seconds — each of which, run on the loop, stalls every other request in the process.
     """
+    judgement = assess(response)
+    if judgement.blocked is not None:
+        raise BlockedContentError(response.url, judgement.blocked)
+    return judgement.document
+
+
+def assess(response: RawResponse) -> Judgement:
+    """`extract`, as a value: the document, the block, or nothing (see `Judgement`)."""
+    if response.judgement is not None:
+        return response.judgement
+    try:
+        return Judgement(document=_run(response))
+    except BlockedContentError as error:
+        return Judgement(blocked=error.verdict)
+
+
+def _run(response: RawResponse) -> ExtractedDocument | None:
     structural = antibot.structural(response.status, response.headers)
     if structural.blocked:
         _blocked(response, structural)
+    if response.parsed is not None:
+        return _from_parsed(response)
     kind = disposition(response)
     if kind is not Disposition.READABLE:
         logger.info(
@@ -415,36 +494,94 @@ def extract(response: RawResponse) -> ExtractedDocument | None:
     if not sanitised:
         return None
 
-    # `trafilatura` deletes every format character, including the ones Arabic and Persian are
-    # written with (`sanitize.py`); they cross it as tokens and come back afterwards.
-    protected, key = sanitize.protect_orthography(sanitised)
-    extracted = trafilatura.extract(
-        protected,
-        url=response.url,
-        # Precision over recall: a missing paragraph costs an answer some depth, while a
-        # retained navigation rail is text the model may quote as though it were a source.
-        favor_precision=True,
-        # Comments are other people's text on someone else's page — the least attributable
-        # material on the web, and §21.3 already treats the page itself as untrusted.
-        include_comments=False,
-        # Tables carry the numbers a science or economics answer is actually about, and
-        # dropping them would silently make Eulen worse at exactly the questions where a
-        # citation matters most.
-        include_tables=True,
-        include_images=False,
-        include_links=False,
-        output_format="txt",
-    )
-    if extracted is None:
-        return None
-
-    text = sanitize.strip_invisible_characters(sanitize.restore_orthography(extracted, key)).strip()
+    text, pass_name = _extract_text(sanitised, response.url)
     if len(text) < MINIMUM_DOCUMENT_CHARACTERS:
         return None
+    if pass_name != PRECISION_PASS:
+        logger.info(
+            "The precision pass found no document; the recall pass did",
+            extra={"fetch_rung": response.rung, "extraction_pass": pass_name},
+        )
 
     return ExtractedDocument(
         url=response.url,
         title=_title(sanitised, response.url),
+        text=text,
+        chunks=chunk_text(text),
+        rung=response.rung,
+        change_status=response.change_status,
+    )
+
+
+PRECISION_PASS: Final = "precision"
+RECALL_PASS: Final = "recall"
+
+_EXTRACTION_PASSES: Final[tuple[tuple[str, bool], ...]] = (
+    # Precision over recall: a missing paragraph costs an answer some depth, while a
+    # retained navigation rail is text the model may quote as though it were a source.
+    (PRECISION_PASS, True),
+    # The same extractor reading for recall, run only when the pass above found nothing:
+    # at that point the choice is between a navigation line and no document at all, and a
+    # page a person can read is worth the line (module docstring).
+    (RECALL_PASS, False),
+)
+
+
+def _extract_text(sanitised: str, url: str) -> tuple[str, str]:
+    """The page's text and which pass produced it. The first pass to reach
+    `MINIMUM_DOCUMENT_CHARACTERS` wins; where none does, the last pass's text is returned and
+    the caller reports `empty`.
+
+    `trafilatura` deletes every format character, including the ones Arabic and Persian are
+    written with (`sanitize.py`); they cross it as tokens and come back afterwards.
+    """
+    protected, key = sanitize.protect_orthography(sanitised)
+    text = ""
+    pass_name = PRECISION_PASS
+    for name, precision in _EXTRACTION_PASSES:
+        pass_name = name
+        extracted = trafilatura.extract(
+            protected,
+            url=url,
+            # Comments are other people's text on someone else's page — the least
+            # attributable material on the web, and §21.3 already treats the page itself as
+            # untrusted.
+            include_comments=False,
+            # Tables carry the numbers a science or economics answer is actually about, and
+            # dropping them would silently make Eulen worse at exactly the questions where a
+            # citation matters most.
+            include_tables=True,
+            include_images=False,
+            include_links=False,
+            output_format="txt",
+            favor_precision=precision,
+            favor_recall=not precision,
+        )
+        text = sanitize.strip_invisible_characters(
+            sanitize.restore_orthography(extracted or "", key)
+        ).strip()
+        if len(text) >= MINIMUM_DOCUMENT_CHARACTERS:
+            break
+    return text, pass_name
+
+
+def _from_parsed(response: RawResponse) -> ExtractedDocument | None:
+    """A document a local reader already took out of a non-markup body.
+
+    Skips the stages whose input is markup — the block gate's text-to-markup ratio, the
+    sanitiser's hidden elements, the extractor — and keeps the one that is about characters:
+    a PDF's text layer can carry zero-width and bidirectional-control characters exactly as a
+    page can (§21.4). It is untrusted text and is fenced downstream like any other.
+    """
+    parsed = response.parsed
+    assert parsed is not None
+    text = sanitize.strip_invisible_characters(parsed.text).strip()
+    if len(text) < MINIMUM_DOCUMENT_CHARACTERS:
+        return None
+    title = sanitize.strip_invisible_characters(parsed.title or "").strip()
+    return ExtractedDocument(
+        url=response.url,
+        title=_bounded_title(title) if title else response.url,
         text=text,
         chunks=chunk_text(text),
         rung=response.rung,
@@ -526,10 +663,15 @@ __all__ = [
     "MINIMUM_CHUNK_CHARACTERS",
     "MINIMUM_DOCUMENT_CHARACTERS",
     "PDF_CONTENT_TYPES",
+    "PRECISION_PASS",
+    "RECALL_PASS",
     "BlockedContentError",
     "Disposition",
     "ExtractedDocument",
+    "Judgement",
+    "ParsedText",
     "RawResponse",
+    "assess",
     "chunk_text",
     "disposition",
     "extract",

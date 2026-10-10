@@ -218,7 +218,8 @@ security boundary in front of all of them:
   `playwright` as a **client** against a hosted Chromium over CDP, so rung 3
   exists without a browser binary in the image. Each rung is reached on a
   defined failure signal, never opportunistically: a refusal, a challenge, an
-  unrendered shell, or a PDF (which goes to rung 2, the only parser). A response
+  page the pipeline made no document of after a precision and a recall pass, or a PDF that is
+  mostly scan (a PDF with a text layer is read in-process; rung 2 is the only OCR). A response
   that is not a page — an error status, JSON, an image — never escalates and
   never becomes a document. Rung 1 is pinned to every validated address and
   ignores proxy environment variables; rung 3 is a second renderer (it clicks

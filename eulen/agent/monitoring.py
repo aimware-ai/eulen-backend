@@ -53,6 +53,7 @@ student their page had vanished because Eulen was at a limit.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -206,7 +207,7 @@ async def check(
         return lost
 
     try:
-        document = boundary.extract(response)
+        document = await asyncio.to_thread(boundary.extract, response)
     except boundary.BlockedContentError:
         return _unreadable(
             response,

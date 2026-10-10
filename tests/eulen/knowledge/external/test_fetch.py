@@ -40,6 +40,7 @@ from eulen.knowledge.external.firecrawl import ScrapedPage
 from eulen.knowledge.external.guard import PinnedUrl, SSRFRejectedError
 from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal
 from eulen.knowledge.external.throttle import ThrottleDecision
+from tests.eulen.knowledge.external.pdf_fixtures import make_pdf, prose_page
 
 ARTICLE = "<html><body><article><p>" + ("Real content here. " * 60) + "</p></article></body></html>"
 CHALLENGE = (
@@ -72,15 +73,16 @@ def response(
 
 @pytest.mark.parametrize(
     ("body", "status"),
-    [(ARTICLE, 403), (ARTICLE, 429), (ARTICLE, 503), (CHALLENGE, 200), (SHELL, 200), ("", 200)],
-    ids=["403", "429", "503", "challenge", "client-rendered-shell", "empty"],
+    [(ARTICLE, 403), (ARTICLE, 429), (ARTICLE, 503), (CHALLENGE, 200), (SHELL, 200)],
+    ids=["403", "429", "503", "challenge", "client-rendered-shell"],
 )
 def test_a_defined_failure_signal_escalates(body: str, status: int) -> None:
     """Each of §32.43's escalation signals, and each is a thing the rung above can fix.
 
     A refusal or an overload means the origin declined *this transport*; a challenge means
-    there is no content here to accept; an unrendered page means the article is in JavaScript
-    this rung does not run.
+    there is no content here to accept; a shell means the article is in JavaScript this rung
+    does not run. (A page that is simply empty is the third signal read from the outcome, and
+    is tested through the ladder below: `FetchLadder._judge`.)
     """
     assert needs_escalation(response(body, status=status)) is not None
 
@@ -212,6 +214,7 @@ class StubImpersonator:
             headers=answer.headers,
             body=answer.body,
             rung=answer.rung,
+            payload=answer.payload,
         )
 
 
@@ -1104,3 +1107,186 @@ async def test_the_browser_session_guards_every_request_and_refuses_the_rest(
     assert context.closed
     assert result.rung == Rung.BROWSER.value
     assert minutes >= 1
+
+
+# ------------------------------------------- the third signal is the outcome (§32.82) ---
+
+# A feed of linked rows: the precision pass finds no article in it and the recall pass reads it,
+# which is how a link aggregator and two Arabic news sites came back empty from the cheap rung.
+LINK_LIST = (
+    "<html><body><div id='feed'>"
+    + "".join(
+        f"<div class='row'><a class='t' href='/i{i}'>Photosynthesis converts light energy into "
+        f"chemical energy in chloroplasts and algae and plants, number {i}</a>"
+        f"<span class='meta'>{i} min</span></div>"
+        for i in range(12)
+    )
+    + "</div></body></html>"
+)
+
+# A short real page: about 260 characters of prose. The crude count that used to decide this
+# signal (400 characters of readable text) escalated it to a paid rung to learn it was short.
+SHORT_PAGE = (
+    "<html><body><article><p>"
+    "Photosynthesis converts light energy into chemical energy in the chloroplasts of "
+    "plants and algae, and it is the process that supports most of the life on earth, "
+    "which is why every introductory biology course begins with it."
+    "</p></article></body></html>"
+)
+
+
+async def test_a_page_the_pipeline_makes_no_document_of_escalates() -> None:
+    """The outcome, not a proxy for it: a `200` whose article is in JavaScript is a page the
+    extractor finds nothing in, after both passes."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=ARTICLE))
+    walk, _ = ladder(answers=[response("<html><body><p>Hi</p></body></html>")], firecrawl=firecrawl)
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert result.rung == Rung.FIRECRAWL.value
+    assert firecrawl.calls == ["https://example.org/p"]
+
+
+async def test_a_page_only_the_recall_pass_reads_does_not_escalate() -> None:
+    """The free second look is what makes the paid one unnecessary: this page used to come
+    back empty and, with a hosted rung configured, was sent to it."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=ARTICLE))
+    walk, _ = ladder(answers=[response(LINK_LIST)], firecrawl=firecrawl)
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert result.rung == Rung.IMPERSONATE.value
+    assert firecrawl.calls == []
+    document = extract(result)
+    assert document is not None
+    assert "Photosynthesis converts light energy" in document.text
+
+
+async def test_a_short_real_page_is_accepted_not_sent_to_a_paid_rung() -> None:
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=ARTICLE))
+    walk, _ = ladder(answers=[response(SHORT_PAGE)], firecrawl=firecrawl)
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert result.rung == Rung.IMPERSONATE.value
+    assert firecrawl.calls == []
+
+
+async def test_a_judged_response_is_not_extracted_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ladder had to extract to decide; the caller must not pay for it again."""
+    walk, _ = ladder(answers=[response(ARTICLE)])
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+    assert result.judgement is not None
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise AssertionError("extracted a second time")
+
+    monkeypatch.setattr("eulen.knowledge.external.boundary._run", fail)
+
+    assert extract(result) is not None
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "body"),
+    [
+        (404, {}, "<html><body><p>Not found</p></body></html>"),
+        (200, {"Content-Type": "application/json"}, '{"a": 1}'),
+    ],
+    ids=["gone", "not-markup"],
+)
+async def test_a_response_that_is_not_a_page_is_not_judged_or_escalated(
+    status: int, headers: dict[str, str], body: str
+) -> None:
+    """No rung makes a `404` or a JSON document a page; escalating would spend credits to
+    re-confirm it."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=ARTICLE))
+    walk, _ = ladder(answers=[response(body, status=status, headers=headers)], firecrawl=firecrawl)
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert result.rung == Rung.IMPERSONATE.value
+    assert firecrawl.calls == []
+
+
+# ------------------------------------------------ a PDF the process reads itself (§32.82) ---
+
+PDF_HEADERS = {"Content-Type": "application/pdf"}
+
+
+def pdf_response(data: bytes) -> RawResponse:
+    return RawResponse(
+        url="https://example.org/p",
+        status=200,
+        headers=PDF_HEADERS,
+        body=data[:1024].decode("latin-1"),
+        rung="impersonate",
+        payload=data,
+    )
+
+
+async def test_a_text_pdf_is_read_locally_and_costs_nothing() -> None:
+    """Four pages was all the paid parser read; the whole text layer, to the character bound,
+    takes milliseconds and no credit."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=ARTICLE))
+    browser = StubBrowser(configured=True)
+    walk, _ = ladder(
+        answers=[
+            pdf_response(make_pdf([prose_page(), prose_page()], title="Photosynthesis notes"))
+        ],
+        firecrawl=firecrawl,
+        browser=browser,
+    )
+    meter = RecordingMeter()
+
+    result = await walk.fetch("https://example.org/p", meter=meter)
+
+    assert result.rung == Rung.IMPERSONATE.value
+    assert result.payload == b""
+    assert firecrawl.calls == [] and browser.calls == [] and meter.asked == []
+    document = extract(result)
+    assert document is not None
+    assert document.title == "Photosynthesis notes"
+    assert "chloroplasts of plants" in document.text
+
+
+async def test_a_pdf_that_is_mostly_scan_climbs_to_the_parser_that_can_ocr_it() -> None:
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=ARTICLE))
+    walk, _ = ladder(
+        answers=[pdf_response(make_pdf([prose_page(), [], [], []]))], firecrawl=firecrawl
+    )
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert result.rung == Rung.FIRECRAWL.value
+    assert firecrawl.calls == ["https://example.org/p"]
+
+
+@pytest.mark.parametrize("firecrawl", [StubFirecrawl(configured=False), StubFirecrawl(page=None)])
+async def test_a_mostly_scanned_pdf_keeps_what_was_read_when_no_better_rung_answers(
+    firecrawl: StubFirecrawl,
+) -> None:
+    """Ambiguity biases toward keeping content: a refused or failed OCR rung must not turn
+    the one readable page into nothing."""
+    walk, _ = ladder(
+        answers=[pdf_response(make_pdf([prose_page(), [], [], []]))], firecrawl=firecrawl
+    )
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    document = extract(result)
+    assert document is not None
+    assert "chloroplasts of plants" in document.text
+
+
+async def test_a_pdf_that_cannot_be_opened_climbs_and_never_reaches_the_browser() -> None:
+    firecrawl = StubFirecrawl(page=None)
+    browser = StubBrowser(configured=True)
+    walk, _ = ladder(
+        answers=[pdf_response(b"%PDF-1.4 truncated")], firecrawl=firecrawl, browser=browser
+    )
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert firecrawl.calls == ["https://example.org/p"]
+    assert browser.calls == []
+    assert extract(result) is None

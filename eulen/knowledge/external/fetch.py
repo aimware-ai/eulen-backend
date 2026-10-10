@@ -7,10 +7,11 @@ one beneath it produced a defined failure signal, so the common case pays the ch
 and the hard case still gets an answer:
 
 1. **`impersonate`** — `curl-cffi`, TLS-fingerprint impersonation, no browser.
-   Milliseconds, negligible memory. Escalates on `403`/`429`/`503`, on a challenge, or on
-   content that plainly did not render.
+   Milliseconds, negligible memory. Decodes a body as a browser does, reads a PDF's text
+   layer itself (`pdf.py`), and escalates on `403`/`429`/`503`, on a challenge, on a PDF that is
+   mostly scan, or on a page the pipeline made no document of after both extraction passes.
 2. **`firecrawl`** — the hosted API: JS rendering, anti-bot handling and proxy rotation
-   behind one call (§32.42), and the only rung that parses a PDF. Reached on any escalation
+   behind one call (§32.42), and the only rung that can OCR a scanned PDF. Reached on any escalation
    signal rung 1 raised.
 3. **`browser`** — `playwright` as a **client**, driving a hosted Chromium over CDP. A second
    renderer, reached when rung 2 produced nothing acceptable (or is unavailable, or its
@@ -85,7 +86,18 @@ from curl_cffi.requests import AsyncSession
 from eulen.accounts.pricing.bounds import billed_minutes
 from eulen.analytics.vendors import Vendor
 from eulen.knowledge.external import antibot, throttle
-from eulen.knowledge.external.boundary import Disposition, RawResponse, disposition
+from eulen.knowledge.external.boundary import (
+    PDF_CONTENT_TYPES,
+    PDF_MAGIC,
+    Disposition,
+    ParsedText,
+    RawResponse,
+    assess,
+    disposition,
+    header_value,
+    media_type,
+)
+from eulen.knowledge.external.decode import decode_body
 from eulen.knowledge.external.firecrawl import NAME as FIRECRAWL
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.external.guard import (
@@ -97,6 +109,7 @@ from eulen.knowledge.external.guard import (
     system_resolver,
 )
 from eulen.knowledge.external.pacing import ProviderPacer
+from eulen.knowledge.external.pdf import read_text_layer
 from eulen.knowledge.external.throttle import HostThrottle
 
 logger = logging.getLogger(__name__)
@@ -122,16 +135,6 @@ Bounded because a redirect chain is attacker-controlled once the router has chos
 each hop costs a resolution, a validation and a request, and an unbounded chain is a cheap
 way to spend a turn's whole descent budget on one URL. Five covers every legitimate
 canonicalisation, `http`→`https` upgrade and country-redirect this stack meets.
-"""
-
-_UNRENDERED_TEXT_FLOOR: Final = 400
-"""Below this much readable text, rung 1 escalates rather than accepting the page.
-
-The "unrendered or empty content" signal. A client-rendered page returns `200 OK` with a
-skeleton and its content in JavaScript — nothing is *wrong*, there is simply no article in
-the bytes, and accepting it would ground an answer in a navigation menu. Set above
-`antibot.INTEGRITY_TEXT_FLOOR` on purpose: that floor answers "is this a block", this one
-answers "is this worth escalating for", and the second is a lower bar than the first.
 """
 
 
@@ -202,6 +205,11 @@ class FetchPolicy:
     max_bytes: int
     impersonate: str = IMPERSONATION_PROFILE
     max_redirects: int = MAX_REDIRECTS
+    pdf_max_bytes: int = 25_000_000
+    """The byte cap for a PDF, which is higher than `max_bytes` because a PDF cannot be read
+    truncated: its cross-reference table is at the end, and PDFium refuses a file cut anywhere
+    (measured at 5, 3 and 1 megabytes of a 6.7-megabyte paper). A cap that is right for a page
+    would send every PDF over five megabytes to the paid parser."""
 
     @property
     def headers(self) -> dict[str, str]:
@@ -467,20 +475,43 @@ class ImpersonatingFetcher:
                 # internal address outside the guard entirely.
                 allow_redirects=False,
             ) as response:
-                chunks: list[bytes] = []
-                size = 0
-                async for chunk in response.aiter_content():
-                    chunks.append(chunk)
-                    size += len(chunk)
-                    if size >= self._policy.max_bytes:
-                        break
-                encoding = response.encoding or "utf-8"
                 headers = {str(name): str(value) for name, value in response.headers.items()}
                 status = int(response.status_code)
+                chunks: list[bytes] = []
+                size = 0
+                cap = self._policy.pdf_max_bytes if _declares_pdf(headers) else None
+                async for chunk in response.aiter_content():
+                    if cap is None:
+                        # Decided on the first bytes: a PDF served as `application/octet-stream`
+                        # or `text/html` is still a PDF, and is capped as one.
+                        cap = (
+                            self._policy.pdf_max_bytes
+                            if chunk.lstrip().startswith(PDF_MAGIC.encode())
+                            else self._policy.max_bytes
+                        )
+                    chunks.append(chunk)
+                    size += len(chunk)
+                    if size >= cap:
+                        break
         finally:
             await session.close()
 
-        body = b"".join(chunks)[: self._policy.max_bytes].decode(encoding, errors="replace")
+        raw = b"".join(chunks)
+        if raw.lstrip().startswith(PDF_MAGIC.encode()) or _declares_pdf(headers):
+            # Not decoded: bytes of a compressed stream are not text, and decoding them (with
+            # detection, which reads the whole of it) is the cost of finding that out. The
+            # first kilobyte survives as text so `disposition` can still see `%PDF-`.
+            return RawResponse(
+                url=pinned.url,
+                status=status,
+                headers=headers,
+                body=raw[:1024].decode("latin-1"),
+                rung=Rung.IMPERSONATE.value,
+                payload=raw[: self._policy.pdf_max_bytes],
+            )
+        body = decode_body(
+            raw[: self._policy.max_bytes], content_type=header_value(headers, "content-type")
+        )
         return RawResponse(
             url=pinned.url,
             status=status,
@@ -490,15 +521,26 @@ class ImpersonatingFetcher:
         )
 
 
+def _declares_pdf(headers: dict[str, str]) -> bool:
+    return media_type(headers) in PDF_CONTENT_TYPES
+
+
 def needs_escalation(response: RawResponse) -> str | None:
     """Whether the rung above should be tried, and why — or `None` to accept (§32.43).
 
-    Three signals, and each names a different failure the next rung can actually fix:
+    The signals that can be read from the response without reading the page, each naming a
+    failure the next rung can actually fix:
 
     - **A refusal or an overload** (`403`, `429`, `503`): the origin declined this transport.
     - **A challenge**: `antibot` saw an interstitial, so there is no content here to accept.
-    - **Unrendered content**: `200 OK` with a skeleton, which is a page whose article is in
-      JavaScript that this rung does not run.
+    - **A PDF this process could not read** (below).
+
+    The third signal of §32.43 — *unrendered content*, a `200 OK` with a skeleton whose article is
+    in JavaScript this rung does not run — is not in this function and is no longer a count of
+    characters in the markup. It is `FetchLadder._judge`: whether the pipeline made a document of
+    the page, after both extraction passes. The count it replaced (400 characters of crude text)
+    escalated nine of 282 measured pages and none of them gained a document by it; the outcome
+    escalates four, and two of those gain one (§32.82).
 
     A `401`, `402` or `407` is deliberately **not** an escalation signal — the caller raises
     `AuthenticationWallError` before reaching this — because no rung of this ladder is
@@ -510,15 +552,16 @@ def needs_escalation(response: RawResponse) -> str | None:
     not markup (`boundary.disposition`): a JSON document or an image is not made readable by
     rendering it.
 
-    **A PDF is the exception among non-pages**, because one rung above can read it: the hosted
-    API parses PDFs (`FirecrawlClient.scrape` asks for them to be), and rung 1 cannot — it used
-    to hand the PDF's bytes to the extractor as though they were markup. `readable_text`
-    measured a real PDF at over a million "characters", so the unrendered-content check below
-    never fired either; the type is what escalates it.
+    **A PDF is the exception among non-pages**, because a rung can read it: this process reads a
+    text layer (`FetchLadder._read_pdf`), and the hosted API parses and OCRs PDFs
+    (`FirecrawlClient.scrape` asks for them to be). What reaches this function as a PDF is one
+    this process could not read, or read only in part — it used to hand the PDF's bytes to the
+    extractor as though they were markup, and `readable_text` measured a real PDF at over a
+    million "characters", so a count of characters could never have flagged it; the type does.
 
     **A redirect is never an escalation signal**, and testing is what put this line here: a
-    `301` body is a two-line stub, so the unrendered-content check below reads it as a page
-    that failed to render and escalates to a paid rung to re-fetch a `Location` header rung 1
+    `301` body is a two-line stub, which any check on how little a body says reads as a page
+    that failed to render, and escalates to a paid rung to re-fetch a `Location` header rung 1
     already has. The ladder follows the hop instead, re-validating it (`FetchLadder.fetch`).
     """
     if _redirect_target(response) is not None:
@@ -527,15 +570,13 @@ def needs_escalation(response: RawResponse) -> str | None:
         return f"HTTP {response.status}"
     kind = disposition(response)
     if kind is Disposition.PDF:
-        return "a PDF, which only the hosted parser can read"
+        return "a PDF this process could not read, which only the hosted parser can OCR"
     if kind is not Disposition.READABLE:
         # Not a page, and nothing a higher rung can change. The caller reports `empty`.
         return None
     verdict = antibot.detect(status=response.status, headers=response.headers, html=response.body)
     if verdict.blocked:
         return f"{verdict.tier}: {verdict.detail}"
-    if len(antibot.readable_text(response.body)) < _UNRENDERED_TEXT_FLOOR:
-        return "the page rendered no usable content"
     return None
 
 
@@ -634,7 +675,8 @@ class FetchLadder:
         await self._observe(pinned, response)
         if _redirect_target(response) is not None:
             return response, ()
-        signal = needs_escalation(response)
+        response = await self._read_pdf(response)
+        response, signal = await self._judge(response)
         if signal is None:
             return response, ()
         # A browser renders markup; it cannot parse a PDF, so a PDF that rung 2 does not
@@ -657,10 +699,13 @@ class FetchLadder:
                 skipped.append(Rung.FIRECRAWL.value)
             if escalated is not None:
                 await self._observe(pinned, escalated)
-                signal = needs_escalation(escalated)
+                escalated, signal = await self._judge(escalated)
                 if signal is None:
                     return escalated, ()
-                response = escalated
+                if response.parsed is None:
+                    # An unusable escalation does not replace text already read locally: a
+                    # partial document is worth more than a refusal.
+                    response = escalated
 
         if is_pdf:
             return response, tuple(skipped)
@@ -691,6 +736,75 @@ class FetchLadder:
             return response, tuple(skipped)
         meter.record(Vendor.HOSTED_BROWSER, minutes)
         return rendered, ()
+
+    async def _read_pdf(self, response: RawResponse) -> RawResponse:
+        """A PDF the cheap rung downloaded, read here (`pdf.read_text_layer`, §32.82).
+
+        The bytes are dropped from the response either way: they exist for this decision. A
+        file that cannot be opened, or has no text, is left as the PDF it is, and the ladder
+        climbs to the parser that can OCR it.
+        """
+        if not response.payload or disposition(response) is not Disposition.PDF:
+            return response
+        stripped = replace(response, payload=b"")
+        try:
+            layer = await asyncio.to_thread(read_text_layer, response.payload)
+        except Exception:
+            logger.warning("A PDF could not be read locally", exc_info=True)
+            return stripped
+        if layer is None or not layer.text:
+            logger.info("A PDF has no readable text layer", extra={"fetch_url": response.url})
+            return stripped
+        logger.info(
+            "A PDF was read locally",
+            extra={
+                "fetch_url": response.url,
+                "pdf_pages": layer.pages,
+                "pdf_pages_examined": layer.examined,
+                "pdf_pages_vouched": layer.vouched,
+                "pdf_complete": layer.complete,
+                "pdf_characters": len(layer.text),
+            },
+        )
+        return replace(
+            stripped,
+            parsed=ParsedText(
+                text=layer.text, title=layer.title, pages=layer.pages, complete=layer.complete
+            ),
+        )
+
+    async def _judge(self, response: RawResponse) -> tuple[RawResponse, str | None]:
+        """Whether to climb from this response, and why — and the response, now carrying
+        what the pipeline made of it so that nobody pays for that twice.
+
+        §32.43's three signals, the third read from the outcome. A text-layer PDF that read as
+        language is accepted; one that mostly did not is a scan, and only the hosted parser
+        can OCR a scan. For a page, the cheap signals come first (`needs_escalation`), and a
+        page that passes them is *run through the pipeline*, in a thread because it is CPU-bound:
+        if that produces no document — after the precision pass and the recall pass — it is
+        either a shell whose article is in JavaScript or a page with nothing on it, and only a
+        rendering rung can tell which. A response that is not a page at all (`404`, JSON, an
+        image) is not judged: no rung makes it one.
+        """
+        if response.parsed is not None:
+            if response.parsed.complete:
+                return response, None
+            return (
+                response,
+                "a PDF whose text layer is mostly missing; only the hosted parser can OCR it",
+            )
+        signal = needs_escalation(response)
+        if signal is not None:
+            return response, signal
+        if disposition(response) is not Disposition.READABLE:
+            return response, None
+        judged = await asyncio.to_thread(assess, response)
+        response = replace(response, judgement=judged)
+        if judged.blocked is not None:
+            return response, f"{judged.blocked.tier}: {judged.blocked.detail}"
+        if judged.document is None:
+            return response, "the page yielded no document"
+        return response, None
 
     async def _observe(self, pinned: PinnedUrl, response: RawResponse) -> None:
         """React to what one rung's response *says*, before deciding whether to climb.

@@ -32,6 +32,7 @@ from eulen.knowledge.external.fetch import (
     Rung,
 )
 from eulen.knowledge.external.guard import PinnedUrl
+from eulen.knowledge.external.pdf import read_text_layer
 from eulen.knowledge.external.providers import (
     AcademicProvider,
     ProviderError,
@@ -46,8 +47,11 @@ from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.doaj import DoajProvider
 from eulen.knowledge.external.providers.openalex import OpenAlexProvider
 from eulen.knowledge.external.providers.springer import SpringerProvider
+from tests.eulen.knowledge.external.pdf_fixtures import make_pdf, prose_page
 
 BODY = ("Chloroplasts convert light energy into chemical energy. " * 40).encode()
+PDF = make_pdf([prose_page() for _ in range(6)], title="Photosynthesis notes")
+ARABIC = "مرحبا بكم في موقعنا التعليمي. يشرح هذا الدرس مفهوم الرابطة الأيونية والتساهمية."
 
 
 def plan(text: str, *, language: str = "en", translated: tuple[str, ...] = ()) -> query.QueryPlan:
@@ -66,14 +70,28 @@ class _Handler(BaseHTTPRequestHandler):
     """Serves one fixed body, and a very large one at `/huge`."""
 
     def do_GET(self) -> None:
+        content_type = "text/html; charset=utf-8"
         if self.path == "/huge":
             payload = b"x" * 2_000_000
         elif self.path == "/empty":
             payload = b""
+        elif self.path == "/legacy-arabic":
+            # The charset is declared only in markup, as on a great many Arabic sites.
+            content_type = "text/html"
+            payload = (
+                '<html><head><meta charset="windows-1256"></head>'
+                f"<body><p>{ARABIC}</p></body></html>"
+            ).encode("windows-1256")
+        elif self.path == "/notes.pdf":
+            content_type = "application/pdf"
+            payload = PDF
+        elif self.path == "/mislabelled.pdf":
+            content_type = "text/html"
+            payload = PDF
         else:
             payload = b"<html><body><article><p>" + BODY + b"</p></article></body></html>"
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -555,3 +573,43 @@ async def test_an_environment_proxy_cannot_route_around_the_pin(
     response = await ImpersonatingFetcher(policy()).fetch(named(origin, "127.0.0.1"))
 
     assert response.status == 200
+
+
+async def test_a_page_that_declares_its_charset_only_in_markup_is_read_correctly(
+    origin: int,
+) -> None:
+    """The defect that read legacy Arabic sites as a row of replacement characters (§32.82),
+    through the real transport: the body arrives as windows-1256 bytes with no charset in the
+    header, and the text that comes out is Arabic."""
+    response = await ImpersonatingFetcher(policy()).fetch(pinned(origin, "/legacy-arabic"))
+
+    assert ARABIC in response.body
+    assert "\ufffd" not in response.body
+
+
+async def test_a_pdf_is_kept_as_bytes_for_the_ladder_to_read(origin: int) -> None:
+    """Not decoded: bytes of a compressed stream are not text. The first kilobyte survives as
+    text so `disposition` can see the `%PDF-`; the rest is the payload."""
+    response = await ImpersonatingFetcher(policy()).fetch(pinned(origin, "/notes.pdf"))
+
+    assert response.payload == PDF
+    assert response.body.startswith("%PDF-") and len(response.body) <= 1024
+
+
+async def test_a_pdf_is_capped_as_a_pdf_not_as_a_page(origin: int) -> None:
+    """A PDF cannot be read truncated, so the page cap would send every PDF over it to the
+    paid parser. Served here as `text/html`, which is the case a header-only check misses."""
+    for path in ("/notes.pdf", "/mislabelled.pdf"):
+        response = await ImpersonatingFetcher(policy(max_bytes=2_000)).fetch(pinned(origin, path))
+
+        assert response.payload == PDF, path
+        assert len(PDF) > 2_000
+
+
+async def test_a_pdf_past_the_pdf_cap_is_cut_and_therefore_unreadable(origin: int) -> None:
+    response = await ImpersonatingFetcher(policy(pdf_max_bytes=3_000)).fetch(
+        pinned(origin, "/notes.pdf")
+    )
+
+    assert len(response.payload) <= 3_000
+    assert read_text_layer(response.payload) is None

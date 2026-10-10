@@ -1029,7 +1029,11 @@ class AppSettings(BaseSettings):
     Firecrawl bills a credit per PDF page parsed on top of the page itself, so this is the
     bound on one scrape's cost, and a billed read is held at that bound before it is made
     (§18.5). `0` disables PDF parsing: a PDF then costs the page's one credit and yields
-    no text."""
+    no text.
+
+    Since §32.82 this is the cost of the *fallback*, not of PDFs in general: a PDF with a text
+    layer is read in-process (`knowledge/external/pdf.py`, up to 40,000 characters, for free)
+    and reaches the hosted parser only when it is mostly a scan."""
 
     web_search_provider: WebSearchProvider | None = None
     """Which implementation the web-search interface resolves to (§32.11)."""
@@ -1210,6 +1214,15 @@ class AppSettings(BaseSettings):
     megabytes is far above any article and far below what a hostile or misconfigured server
     can stream: without it, a URL the model chose is an unbounded allocation chosen by
     somebody else (§21.3's trust posture, applied to bytes rather than to text)."""
+
+    fetch_pdf_max_bytes: int = Field(default=25_000_000, gt=0)
+    """Largest PDF one fetch will read, in bytes.
+
+    Higher than `fetch_max_bytes` because a PDF cannot be read truncated: its cross-reference
+    table is at the end, and PDFium refuses a file cut anywhere (measured at 5, 3 and 1
+    megabytes of a 6.7-megabyte paper), so the page cap would send every larger PDF to the paid
+    parser. Twenty-five megabytes holds a long lecture-note set or a book chapter and is still
+    a bound on what an origin can make Eulen hold (§21.3)."""
 
     fetch_host_requests_per_minute: int = Field(default=60, gt=0)
     """§21.4's per-host rate limit, before adaptive throttling tightens it.

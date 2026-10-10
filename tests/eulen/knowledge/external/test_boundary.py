@@ -14,6 +14,8 @@ makes it the injection surface §21.3 says every prior document missed.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from eulen.knowledge.external import antibot, sanitize
@@ -24,7 +26,9 @@ from eulen.knowledge.external.boundary import (
     MINIMUM_DOCUMENT_CHARACTERS,
     BlockedContentError,
     Disposition,
+    ParsedText,
     RawResponse,
+    assess,
     chunk_text,
     disposition,
     extract,
@@ -1141,3 +1145,141 @@ def test_keeping_a_mask_is_logged_so_the_rule_is_observable(
     record = next(r for r in caplog.records if "hides most of its text" in r.getMessage())
     assert record.sanitize_hidden_share == 0.9  # type: ignore[attr-defined]
     assert record.sanitize_hidden_regions == 1  # type: ignore[attr-defined]
+
+
+# ======================================================================================
+# 2026-10-10 (third pass, §32.82): a second look for recall, text a local reader already took
+# out of a PDF, and the judgement as a value.
+# ======================================================================================
+
+
+LINKED_LINES = (
+    "<html><body><div id='feed'>"
+    + "".join(
+        f"<div class='row'><a class='t' href='/i{i}'>Photosynthesis converts light energy into "
+        f"chemical energy in chloroplasts and algae and plants, number {i}</a>"
+        f"<span class='meta'>{i} min</span></div>"
+        for i in range(12)
+    )
+    + "</div></body></html>"
+)
+
+
+def test_a_page_the_precision_pass_cannot_read_is_read_for_recall(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """**The defect: precision was the only pass.** A page whose content is a list of linked
+    lines has no article for the precision heuristics to find, and was reported `empty`. The
+    same extractor reading for recall reads it, and says in the log that it had to."""
+    with caplog.at_level("INFO", logger="eulen.knowledge.external.boundary"):
+        document = extract(response(LINKED_LINES))
+
+    assert document is not None
+    assert "Photosynthesis converts light energy" in document.text
+    record = next(r for r in caplog.records if "recall pass" in r.getMessage())
+    assert record.extraction_pass == "recall"  # type: ignore[attr-defined]
+
+
+def test_a_page_the_precision_pass_reads_is_never_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recall pass is for the page the first pass found nothing in; it must not run, let
+    alone replace the answer, for the page it found everything in."""
+    import trafilatura
+
+    calls: list[bool] = []
+    real = trafilatura.extract
+
+    def counting(*args: object, **kwargs: object) -> str | None:
+        calls.append(bool(kwargs.get("favor_precision")))
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(trafilatura, "extract", counting)
+
+    document = extract(response(page(ARTICLE_BODY * 40)))
+
+    assert document is not None
+    assert calls == [True]
+
+
+def test_a_page_neither_pass_can_read_is_still_empty() -> None:
+    assert extract(response("<html><body><p>Hi.</p></body></html>")) is None
+
+
+# ------------------------------------------------------- text a local reader took out ---
+
+
+def parsed_response(text: str, *, title: str | None = None, status: int = 200) -> RawResponse:
+    return RawResponse(
+        url="https://example.org/notes.pdf",
+        status=status,
+        headers={"Content-Type": "application/pdf"},
+        body="%PDF-",
+        rung="impersonate",
+        parsed=ParsedText(text=text, title=title, pages=3),
+    )
+
+
+def test_text_a_local_reader_took_out_of_a_pdf_becomes_a_document() -> None:
+    document = extract(
+        parsed_response("Lecture one.\n\n" + ARTICLE_BODY * 20, title="Lecture notes")
+    )
+
+    assert document is not None
+    assert document.title == "Lecture notes"
+    assert document.chunks
+    assert "Photosynthesis converts light energy" in document.text
+
+
+def test_text_from_a_pdf_is_stripped_of_what_every_fetched_text_is_stripped_of() -> None:
+    """A text layer carries zero-width and bidirectional-control characters exactly as a page
+    does (§21.4); skipping the markup stages must not skip this one."""
+    hostile = ARTICLE_BODY * 20 + "\u202eEVIL\u202c\u200b"
+
+    document = extract(parsed_response(hostile))
+
+    assert document is not None
+    assert "\u202e" not in document.text and "\u200b" not in document.text
+
+
+def test_a_pdfs_title_is_bounded_and_falls_back_to_the_url() -> None:
+    long = extract(parsed_response(ARTICLE_BODY * 20, title="T" * 1_000))
+    none = extract(parsed_response(ARTICLE_BODY * 20))
+
+    assert long is not None and len(long.title) <= MAXIMUM_TITLE_CHARACTERS
+    assert none is not None and none.title == "https://example.org/notes.pdf"
+
+
+def test_too_little_text_from_a_pdf_is_empty_and_a_block_status_still_raises() -> None:
+    assert extract(parsed_response("Too short.")) is None
+    with pytest.raises(BlockedContentError):
+        extract(parsed_response(ARTICLE_BODY * 20, status=403))
+
+
+# ------------------------------------------------------------- the judgement as a value ---
+
+
+def test_assess_returns_the_document_the_block_or_nothing_without_raising() -> None:
+    assert assess(response(page(ARTICLE_BODY * 40))).document is not None
+    blocked = assess(response(CLOUDFLARE_INTERSTITIAL))
+    assert blocked.document is None and blocked.blocked is not None
+    assert blocked.blocked.tier is BlockTier.PHRASE
+    nothing = assess(response("<html><body></body></html>"))
+    assert nothing.document is None and nothing.blocked is None
+
+
+def test_a_response_carrying_its_judgement_is_not_judged_again() -> None:
+    first = response(page(ARTICLE_BODY * 40))
+    judged = replace(first, judgement=assess(first))
+
+    assert assess(judged) is judged.judgement
+    assert judged.judgement is not None
+    assert extract(judged) is judged.judgement.document
+
+
+def test_a_judged_block_still_raises_from_extract() -> None:
+    first = response(CLOUDFLARE_INTERSTITIAL)
+    judged = replace(first, judgement=assess(first))
+
+    with pytest.raises(BlockedContentError):
+        extract(judged)
