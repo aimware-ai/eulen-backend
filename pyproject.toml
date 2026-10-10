@@ -698,6 +698,13 @@ omit = [
     "tools/identity_bakeoff/**",
     "tools/identity_refresh_diag/**",
     "vendors/supabase_auth/rotation/proof.py",
+    # The capacity simulation's process orchestration, load generator, sampler and seeding run
+    # only inside `capacity-sim.yml` against a live process topology; its timing model, provider
+    # contract, statistics, analysis and capacity model are pure and stay measured.
+    "tools/capacity_sim/run.py",
+    "tools/capacity_sim/driver.py",
+    "tools/capacity_sim/sampler.py",
+    "tools/capacity_sim/seed.py",
 ]
 branch = true
 # SQLAlchemy's async layer runs its work in a greenlet, and a tracer that does not know

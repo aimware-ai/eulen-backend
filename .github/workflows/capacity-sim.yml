@@ -1,0 +1,174 @@
+# The capacity simulation: Eulen's production processes against DeepInfra's documented contract,
+# answered on loopback (`tools/capacity_sim/__init__.py` says what is and is not measured).
+#
+# **It cannot bill, by construction, in three independent ways.** No secret is passed to any
+# step, so no process holds a provider credential. Every outbound retrieval vendor is disabled by
+# configuration. And before anything starts, every packet the simulation's processes send to a
+# public address is rejected by the kernel: the processes run with a dedicated primary group,
+# and an `iptables` owner match on that group accepts loopback and the private ranges the
+# Postgres and Redis service containers sit on, and rejects the rest. The run itself probes two
+# public endpoints first and refuses to start if either connects (`run.py`, `egress_blocked`).
+#
+# This workflow exists on the simulation's own branch and runs on a push that touches the
+# harness; the scenarios a push runs are listed in `tools/capacity_sim/ci.json`, so which
+# experiment ran is in the commit that ran it. It is not part of the merge gate.
+#
+# Each scenario runs in its own job on its own `namespace-profile-eulen` runner, so one
+# scenario's load never disturbs another's measurement. Evidence leaves the runner as a commit
+# to a branch of its own (`capacity-evidence/<run>/<scenario>`), the way `ci.yml`'s calibration
+# does, because the organisation's artifact quota has failed uploads before; an artifact upload
+# is attempted as well and allowed to fail.
+
+name: Capacity simulation
+
+on:
+  push:
+    branches: [eval/deepinfra-capacity-sim]
+    paths:
+      - tools/capacity_sim/**
+      - .github/workflows/capacity-sim.yml
+
+concurrency:
+  group: capacity-sim-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.11.21"
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: namespace-profile-eulen
+    outputs:
+      scenarios: ${{ steps.read.outputs.scenarios }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: read
+        run: echo "scenarios=$(jq -c .scenarios tools/capacity_sim/ci.json)" >> "$GITHUB_OUTPUT"
+
+  scenario:
+    name: ${{ matrix.scenario }}
+    needs: plan
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 240
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(needs.plan.outputs.scenarios) }}
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: eulen
+          POSTGRES_PASSWORD: eulen
+          POSTGRES_DB: eulen
+          POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8"
+        options: >-
+          --health-cmd "pg_isready -U eulen"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+      redis:
+        image: redis:8-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 6379:6379
+
+    env:
+      DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
+      REDIS_URL: redis://127.0.0.1:6379
+      OUT: ${{ github.workspace }}/capacity-out/${{ matrix.scenario }}
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: Runner facts
+        run: |
+          nproc
+          free -m
+          uname -a
+          docker ps --format '{{.Image}} {{.Ports}}'
+
+      # Production's Postgres default is 100 connections (`OPERATIONS.md`); the service image's
+      # default is the same, so the launch topology meets the same ceiling it would in production.
+      - name: Postgres connection ceiling
+        run: |
+          docker exec "$(docker ps -qf ancestor=pgvector/pgvector:pg18)" \
+            psql -U eulen -tAc 'SHOW max_connections'
+
+      - name: Block the simulation's outbound internet
+        run: |
+          sudo groupadd --force capsim
+          gid="$(getent group capsim | cut -d: -f3)"
+          for range in 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+            sudo iptables -A OUTPUT -m owner --gid-owner "$gid" -d "$range" -j ACCEPT
+          done
+          sudo iptables -A OUTPUT -m owner --gid-owner "$gid" -j REJECT
+          sudo ip6tables -A OUTPUT -m owner --gid-owner "$gid" -o lo -j ACCEPT
+          sudo ip6tables -A OUTPUT -m owner --gid-owner "$gid" -j REJECT
+          sudo iptables -S OUTPUT
+          echo "CAPSIM_GID=$gid" >> "$GITHUB_ENV"
+
+      - name: Run ${{ matrix.scenario }}
+        run: |
+          mkdir -p "$OUT"
+          sudo setpriv --reuid="$(id -u)" --regid="$CAPSIM_GID" --clear-groups -- \
+            /usr/bin/env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 \
+              DATABASE_URL="$DATABASE_URL" REDIS_URL="$REDIS_URL" \
+              GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+              "$GITHUB_WORKSPACE/.venv/bin/python" -m tools.capacity_sim.run \
+                "${{ matrix.scenario }}" --out "$OUT"
+
+      - name: Analyse
+        if: ${{ always() }}
+        run: |
+          if [ -f "$OUT/manifest.json" ]; then
+            .venv/bin/python -m tools.capacity_sim.analysis "$OUT"
+            .venv/bin/python -m tools.capacity_sim.report --runs "$(dirname "$OUT")" \
+              --out "$OUT/report"
+            cat "$OUT/report/report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Preserve the evidence
+        if: ${{ always() }}
+        run: |
+          [ -d "$OUT" ] || exit 0
+          find "$OUT" -type f \( -name '*.jsonl' -o -name '*.log' \) -exec gzip -9 {} +
+          evidence="eval/launch/capacity_sim/runs/${GITHUB_RUN_ID}/${{ matrix.scenario }}"
+          mkdir -p "$evidence"
+          cp -r "$OUT"/. "$evidence"/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="capacity-evidence/${GITHUB_RUN_ID}/${{ matrix.scenario }}"
+          git checkout -b "$branch"
+          git add --force "$evidence"
+          git commit --quiet --message \
+            "Capacity simulation ${{ matrix.scenario }}, run ${GITHUB_RUN_ID} at ${GITHUB_SHA}"
+          git push origin "$branch"
+
+      - name: Upload the evidence
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: capacity-${{ matrix.scenario }}
+          path: capacity-out/${{ matrix.scenario }}
+          if-no-files-found: ignore
+          retention-days: 30
