@@ -15,13 +15,16 @@ source is a robot detector.
   announce themselves: `403`, `429`, `503`, `cf-mitigated`.
 - **`phrase`** reads the body's visible text, and catches the `200 OK` challenge — which is
   most of them: an interstitial that returns success and asks the *browser* to prove itself.
-- **`integrity`** reads the ratio of readable text to markup, and catches the interstitial
-  nobody has a phrase for: a new vendor, a localised variant, a JS shell that renders
-  nothing server-side.
+- **`integrity`** reads how much readable text a large response yields, and its ratio to the
+  markup while that text is short, and catches the interstitial nobody has a phrase for: a
+  new vendor, a localised variant, a JS shell that renders nothing server-side.
 
 The third tier is the one that keeps this from being a blocklist that ages. Tiers 1 and 2
 enumerate; tier 3 measures, so a challenge page in a language nobody wrote a phrase for
 still fails on the fact that eighty kilobytes of markup produced forty characters of prose.
+It measures *volume of prose* first and density second, in that order of weight: density
+alone is a measure of how much script a page ships, and read at every volume it discarded
+real articles (`INTEGRITY_RATIO_TEXT_CEILING`).
 
 **Arabic phrases are here for the same reason the rest of this codebase carries them**
 (§22.1). An Arabic-language university site behind a regional WAF serves its interstitial in
@@ -148,12 +151,40 @@ catches a vendor no phrase in this module has heard of.
 """
 
 INTEGRITY_RATIO_FLOOR: Final = 0.01
-"""The least share of a large document's bytes that must be readable text.
+"""The least share of a short document's bytes that must be readable text.
 
-One percent. An ordinary article runs an order of magnitude above this even when heavily
-scripted; a document that is 99% markup and script is a shell that renders client-side —
-which is a genuine escalation signal for §32.43's ladder rather than an article, and is
-recorded as such rather than passed on as content.
+One percent, and it applies only below `INTEGRITY_RATIO_TEXT_CEILING`. A document that is
+99% markup and script *and* says almost nothing is a shell that renders client-side, which is
+a genuine escalation signal for §32.43's ladder rather than an article.
+
+**Measured 2026-10-10, on 320 pages and 21 constructed interstitials.** Among documents with
+200–999 characters of text, the densest interstitial or shell was at 0.0045 of its bytes
+(a localised Cloudflare challenge) and the sparsest legitimate page was at 0.0243 (a health
+service's condition page); one percent is the middle of that gap, so it stays. What was wrong
+was not the figure but that it was applied at every volume of text.
+"""
+
+INTEGRITY_RATIO_TEXT_CEILING: Final = 1_000
+"""At or above this much readable text, the ratio is not consulted.
+
+**The ratio measures how much script a page carries, which says nothing about whether it is a
+page.** A modern article is 0.3–1% prose because the page ships its framework, its tag
+manager and its consent library inline: measured on 1.5 MB of markup, a clinical-medicine
+news article with 4,590 characters of text read as 0.0030 and was discarded as "a
+client-rendered shell", along with a newsroom article (0.0082), a course page (0.0065) and a
+health publisher's article (0.0090). A block also escalates the fetch to a billed rung
+(`fetch.needs_escalation`), so the misjudgement cost a hosted read as well as the page.
+
+An interstitial is a sentence or two of chrome. The longest one measured carried 273
+characters (an Akamai access-denied page, which its phrase catches anyway) and the longest
+constructed one 257; 1,000 is four times that. Above it the extractor, not a byte count, is
+the judge: a page that yields less than `boundary.MINIMUM_DOCUMENT_CHARACTERS` is `empty`,
+which is honest, where a block is `error`, which is not.
+
+Nothing was observed between the longest interstitial (273 characters) and the shortest
+discarded page that still produced a document (1,055); 1,000 sits in that gap, nearer the pages
+than the interstitials, because a page lost to this test is lost silently and an interstitial
+that slips past it is caught by the extractor's own floor.
 """
 
 _TAG: Final = re.compile(r"<[^>]*>")
@@ -250,9 +281,11 @@ def integrity(html: str, text: str) -> BlockVerdict:
 
     Two conditions rather than one, because they describe different pages. An absolute floor
     catches the interstitial — a large response yielding a couple of sentences. A ratio
-    floor catches the client-rendered shell — a large response yielding text that is real
-    but is a rounding error against its own markup. Either is a page whose content is not
-    in the bytes Eulen was given.
+    floor catches the shell that says a little more than that — a challenge with a paragraph
+    of chrome, a login wall — but only while the text is short enough to be chrome
+    (`INTEGRITY_RATIO_TEXT_CEILING`): above that, a low ratio is a page that ships a lot of
+    script, and discarding it discards the article. Either condition is a page whose content
+    is not in the bytes Eulen was given.
     """
     if len(html) < INTEGRITY_MARKUP_FLOOR:
         return PASSED
@@ -261,6 +294,8 @@ def integrity(html: str, text: str) -> BlockVerdict:
             BlockTier.INTEGRITY,
             f"{len(text)} characters of text from {len(html)} bytes of markup",
         )
+    if len(text) >= INTEGRITY_RATIO_TEXT_CEILING:
+        return PASSED
     ratio = len(text) / len(html)
     if ratio < INTEGRITY_RATIO_FLOOR:
         return BlockVerdict(BlockTier.INTEGRITY, f"text is {ratio:.4f} of the response")
@@ -292,6 +327,7 @@ __all__ = [
     "CHALLENGE_PHRASES",
     "INTEGRITY_MARKUP_FLOOR",
     "INTEGRITY_RATIO_FLOOR",
+    "INTEGRITY_RATIO_TEXT_CEILING",
     "INTEGRITY_TEXT_FLOOR",
     "PASSED",
     "PHRASE_TEXT_CEILING",

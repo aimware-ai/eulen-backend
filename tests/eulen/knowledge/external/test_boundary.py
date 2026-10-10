@@ -928,3 +928,216 @@ def test_a_title_spread_over_lines_is_one_line() -> None:
 
     assert document is not None
     assert document.title == "A multi-line title"
+
+
+# ======================================================================================
+# 2026-10-10 (second pass): the integrity gate reads volume of prose before density, and a page
+# that hides most of itself is not hiding anything. Both were measured against real pages and a
+# real browser; the numbers are in `antibot.py` and `sanitize.py`.
+# ======================================================================================
+
+
+def script_heavy(body: str, *, kilobytes: int, title: str = "A Paper") -> str:
+    """A page whose markup is mostly inline script, as a framework-shipped page is."""
+    payload = "var a=1;" * (kilobytes * 128)
+    return (
+        f"<html><head><title>{title}</title><script>{payload}</script></head>"
+        f"<body>{body}</body></html>"
+    )
+
+
+# ------------------------------------------------- the gate reads volume before density ---
+
+
+def test_a_real_article_on_a_script_heavy_page_is_a_document_not_a_shell() -> None:
+    """**The defect: the density test was applied at every volume of text.** A clinical news
+    article of 4,600 characters on 1.5 MB of markup read as 0.3% prose and was discarded as "a
+    client-rendered shell", along with a newsroom article, a course page and a health
+    publisher's article. The ratio says how much script a page ships, not whether it is a
+    page."""
+    html = script_heavy(
+        f"<article><h1>Photosynthesis</h1><p>{ARTICLE_BODY * 60}</p></article>", kilobytes=1500
+    )
+    assert len(ARTICLE_BODY * 60) > antibot.INTEGRITY_RATIO_TEXT_CEILING
+    assert len(antibot.readable_text(html)) / len(html) < antibot.INTEGRITY_RATIO_FLOOR
+
+    document = extract(response(html))
+
+    assert document is not None
+    assert "Photosynthesis converts light energy" in document.text
+
+
+def test_a_localised_interstitial_on_a_script_heavy_page_is_still_a_shell() -> None:
+    """The other direction, and the reason the ratio is kept for short text: a Cloudflare
+    challenge in French is a sentence or two of chrome on tens of kilobytes of script, and none
+    of its wording is in the phrase list. Only the integrity tier can see it."""
+    html = script_heavy(
+        "<h1>example.org</h1><h2>Vérification que vous êtes humain. "
+        "Cela peut prendre quelques secondes.</h2>"
+        "<p>Ce site utilise un service de sécurité pour se protéger contre les attaques en ligne. "
+        "Veuillez patienter pendant la vérification de votre connexion.</p>"
+        "<p>Performance et sécurité par Cloudflare</p>",
+        kilobytes=45,
+        title="Un instant…",
+    )
+    text = antibot.readable_text(html)
+    assert antibot.phrase(text).tier is None
+    # Past the absolute floor, so the verdict below is the ratio's and nothing else's.
+    assert antibot.INTEGRITY_TEXT_FLOOR <= len(text) < antibot.INTEGRITY_RATIO_TEXT_CEILING
+
+    with pytest.raises(BlockedContentError) as raised:
+        extract(response(html))
+
+    assert raised.value.verdict.tier is BlockTier.INTEGRITY
+
+
+def test_the_ratio_is_not_consulted_at_or_above_the_text_ceiling() -> None:
+    """The boundary of the rule, on both sides: the same 0.25% density is a shell below the
+    ceiling and a page at it."""
+    markup = "x" * 400_000
+    below = "w" * (antibot.INTEGRITY_RATIO_TEXT_CEILING - 1)
+    at = "w" * antibot.INTEGRITY_RATIO_TEXT_CEILING
+
+    assert antibot.integrity(markup + below, below).tier is BlockTier.INTEGRITY
+    assert antibot.integrity(markup + at, at).tier is None
+
+
+def test_the_absolute_floor_still_applies_above_any_ratio() -> None:
+    """Under 200 characters a large response is a shell whatever its density: a dense 3 KB
+    stub of 199 characters of text is 6%, and still not a page."""
+    text = "w" * (antibot.INTEGRITY_TEXT_FLOOR - 1)
+
+    assert antibot.integrity("y" * 3_000 + text, text).tier is BlockTier.INTEGRITY
+    assert antibot.integrity("y" * 1_000, "w" * 10).tier is None  # small: no verdict at all
+
+
+def test_the_ratio_floor_sits_between_the_densest_shell_and_the_sparsest_short_page() -> None:
+    """The measured gap the one-percent figure sits in: the densest interstitial or shell
+    seen was 0.0045 of its bytes, the sparsest legitimate short page 0.0243."""
+    assert 0.0045 < antibot.INTEGRITY_RATIO_FLOOR < 0.0243
+    assert antibot.INTEGRITY_TEXT_FLOOR < 273 < antibot.INTEGRITY_RATIO_TEXT_CEILING
+
+
+# --------------------------------------------- a page that hides most of itself (the shield) ---
+
+
+def test_a_page_wrapped_in_a_hydration_mask_is_still_a_document() -> None:
+    """**The defect: the removal rule took the wrapper and so took the page.** One large study
+    site serves its articles inside `style="visibility:hidden"` until its framework has run;
+    the browser shows all of it a moment later. The sanitiser emptied every one of them."""
+    html = (
+        "<html><head><title>A Paper</title></head><body>"
+        "<div style='visibility:hidden;background-color:#fff;min-height:100vh'>"
+        f"<article><h1>Photosynthesis</h1><p>{ARTICLE_BODY * 12}</p></article></div>"
+        "</body></html>"
+    )
+
+    document = extract(response(html))
+
+    assert document is not None
+    assert "Photosynthesis converts light energy" in document.text
+
+
+def test_a_hidden_region_nested_inside_a_mask_is_still_removed() -> None:
+    """The mask is kept; what is hidden inside it is not the mask."""
+    kept = sanitize.strip_hidden_elements(
+        "<html><body><div style='visibility:hidden'>"
+        f"<p>{ARTICLE_BODY * 12}</p><nav style='display:none'>MEGA MENU PAYLOAD</nav>"
+        "</div></body></html>"
+    )
+
+    assert "Photosynthesis converts light energy" in kept
+    assert "MEGA MENU PAYLOAD" not in kept
+
+
+def test_streamed_placeholders_that_together_hold_the_page_are_kept() -> None:
+    """A streaming renderer hides each pending block with the `hidden` attribute and moves it
+    into place with a script. No single block is the majority; together they are the page."""
+    blocks = "".join(f"<div hidden id='S:{i}'><p>{ARTICLE_BODY * 4}</p></div>" for i in range(3))
+    html = f"<html><body><p>Loading.</p>{blocks}</body></html>"
+
+    kept = sanitize.strip_hidden_elements(html)
+
+    assert kept.count("Photosynthesis converts light energy") == 12
+
+
+def _share_page(visible: int, hidden: int, *, style: str = "visibility:hidden") -> str:
+    return (
+        "<html><body><article><p>"
+        + ("v" * visible)
+        + f"</p><div style='{style}'>"
+        + ("h" * hidden)
+        + "</div></article></body></html>"
+    )
+
+
+def test_concealment_below_the_shield_share_is_removed_and_at_it_is_kept() -> None:
+    """The threshold, tested at the knife-edge on both sides. Half of the page's text hidden
+    by its own markup is a mask; a minority is concealment."""
+    assert sanitize.SHIELD_SHARE == 0.5
+
+    removed = sanitize.strip_hidden_elements(_share_page(visible=501, hidden=499))
+    kept = sanitize.strip_hidden_elements(_share_page(visible=500, hidden=500))
+
+    assert "h" * 499 not in removed
+    assert "h" * 500 in kept
+
+
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        "<div aria-hidden='true'>{}</div>",
+        "<template>{}</template>",
+        "<noscript>{}</noscript>",
+        "<!-- {} -->",
+    ],
+)
+def test_the_shield_never_applies_to_the_other_ways_of_removing(wrapper: str) -> None:
+    """`aria-hidden`, comments and dropped tags are the page saying the text is not for a
+    reader; they are not a way of holding content back until a script shows it, so a page that
+    is entirely one of them is empty, not kept."""
+    html = "<html><body>" + wrapper.format("PAYLOAD " * 200) + "</body></html>"
+
+    assert "PAYLOAD" not in sanitize.strip_hidden_elements(html)
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "display:none",
+        "visibility:hidden;display:none",
+        "font-size:0",
+        "opacity:0",
+        "position:absolute;left:-9999px",
+        "clip:rect(0,0,0,0)",
+    ],
+)
+def test_text_taken_out_by_any_other_style_is_removed_even_when_it_is_the_whole_page(
+    style: str,
+) -> None:
+    """The shield forgives only the two idioms that exist to be lifted. A page that says
+    `display:none` (or a zero font, or an offset) has said the text is not there, and a page
+    that is nothing *but* such text is exactly the page an injection trap looks like: nothing
+    for a person, an instruction for a model. It stays empty."""
+    removed = sanitize.strip_hidden_elements(_share_page(visible=0, hidden=900, style=style))
+
+    assert "h" * 900 not in removed
+
+
+def test_a_document_that_hides_its_own_root_with_a_mask_is_kept_not_emptied() -> None:
+    kept = sanitize.strip_hidden_elements(
+        f"<html style='visibility:hidden'><body><p>{ARTICLE_BODY * 12}</p></body></html>"
+    )
+
+    assert "Photosynthesis converts light energy" in kept
+
+
+def test_keeping_a_mask_is_logged_so_the_rule_is_observable(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level("INFO", logger=sanitize.logger.name):
+        sanitize.strip_hidden_elements(_share_page(visible=100, hidden=900))
+
+    record = next(r for r in caplog.records if "hides most of its text" in r.getMessage())
+    assert record.sanitize_hidden_share == 0.9  # type: ignore[attr-defined]
+    assert record.sanitize_hidden_regions == 1  # type: ignore[attr-defined]

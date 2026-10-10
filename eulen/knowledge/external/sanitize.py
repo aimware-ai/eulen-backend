@@ -38,15 +38,47 @@ shape; a zero `clip` on anything that is *not* that shape is concealment and is 
 `aria-hidden="true"` is the mirror image and is removed: it is the page saying, in its own
 markup, that this content is not for a person.
 
+**A page that hides most of itself is not hiding anything from anyone** (`SHIELD_SHARE`,
+added 2026-10-10). Pages ship their content inside a hidden wrapper on purpose: a pre-hydration
+mask (`style="visibility:hidden"` until the framework has run, which is how one large study
+site serves most of its pages), a streamed placeholder (`<div hidden>` that a script moves
+into place). The browser shows the person all of it a moment later, and a removal rule that
+takes the wrapper takes the page. Measured against a real browser on 294 pages, the
+unconditional rule emptied 17 of them (5.8%) and lost 74,600 characters a person could read.
+Concealment is the exception on a page, not its bulk, so when the masks a page puts up hold
+at least half of its text they are kept, and the hidden regions *nested inside* one are still
+removed. Hiding by `aria-hidden`, a comment, a dropped tag or any other style is a different
+statement (the page says the text is not for a reader, or is not there) and is never subject
+to this.
+
+**Only the two idioms that exist to be lifted are masks**: the `hidden` attribute and
+`visibility:hidden`. A page that wants a region gone for good says `display:none`, a zero font
+or opacity, an off-screen offset or a clip. Restricting the rule to the two idioms recovered
+the same visible text as applying it to every kind of hiding and kept 927 fewer characters of
+hidden text, and it leaves the commonest hiding tricks removable even on a page that is
+nothing but hidden text.
+
+**The share is a threshold, and it was validated, not chosen.** Swept from 0.2 to 0.8 on that
+corpus (with a train/hold-out split by host, and again with the dominant host removed) the
+result is identical from 0.2 to 0.5, within 1,000 characters at 0.7, and first empties a page
+at 0.8; the one page still empty at every share is a page whose whole body really is
+`display:none`. A plateau that wide means the figure is not fitted, so a majority is used: it
+is the setting that can be stated in a sentence. The cost is real and bounded: text that is
+hidden with one of the two idioms, and really is concealment, survives on a page that hides the
+majority of itself, which needs the attacker to out-write the page; on such a page the text
+still reaches the model fenced as untrusted data like any other.
+
 **Inline styles only, and that boundary is deliberate.** Resolving a stylesheet would mean
 fetching every linked CSS file, parsing it, and computing cascade and specificity for every
-element — a rendering engine, on the request path, for a control whose remaining gap is
-covered by `antibot.integrity` (a page whose real content is all in classes has almost no
-inline text) and by `trafilatura` (which drops the low-text-density regions such tricks
-live in). Stating the limit is better than implying a completeness this does not have. The
-known residue is hiding by class or by colour contrast (`color` equal to the background):
-neither is decidable from the element alone, and both are concealment a human reviewer would
-also have to look at the rendered page to find.
+element — a rendering engine, on the request path. Measured 2026-10-10 against a real browser,
+what it would buy is not worth it: no page in a corpus of 94 hid text by colour contrast, a
+tiny font, a transparent ink or a zero-size box, and no hidden text carried an instruction;
+an embedded-stylesheet prototype caught 4.6% of the hidden text and removed 2.07 characters a
+reader could see for every hidden one it caught. The known residue is hiding by class or by
+colour contrast (`color` equal to the background): neither is decidable from the element alone,
+and both are concealment a human reviewer would also have to look at the rendered page to find.
+(Earlier text claimed `antibot.integrity` and `trafilatura` cover it. Neither does: the first
+reads the volume of prose and the second never sees a style.)
 
 **The Unicode rules take §22.1 seriously, and that constrains them.** The obvious
 implementation strips every invisible formatting character, and it is wrong: `U+200C`
@@ -74,6 +106,7 @@ survives an extractor upgrade.
 
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 import unicodedata
@@ -92,6 +125,8 @@ from tinycss2.ast import (
     PercentageToken,
 )
 
+logger = logging.getLogger(__name__)
+
 DROPPED_TAGS: Final[frozenset[str]] = frozenset(
     {"script", "style", "noscript", "template", "iframe", "object", "embed", "svg"}
 )
@@ -103,6 +138,15 @@ ordinary text. `script` and `style` are removed because their bodies are code th
 prose to a model, not because they are dangerous to Eulen — nothing here executes anything.
 `svg` goes because its `<title>`, `<desc>` and `<text>` children are text nobody reads as
 text, and `iframe`/`object`/`embed` because their content is not this document's.
+"""
+
+SHIELD_SHARE: Final = 0.5
+"""The share of a page's text that, hidden by its own markup, is a mask and not concealment.
+
+See the module docstring: the outermost masks (`_is_mask`) together hold at least this share
+of the text left after the unconditional removals, and they are kept. Half is inside a plateau
+on which the result does not move (0.2 to 0.5 identical, 0.7 within 1,000 characters, 0.8 the
+first to empty a page) and is the setting that can be stated in a sentence.
 """
 
 # ------------------------------------------------------------------ inline styles ---
@@ -397,23 +441,67 @@ def hidden_by_style(style: str) -> bool:
     return _is_offscreen(declared.get("text-indent"))
 
 
-def _is_hidden(element: HtmlElement) -> bool:
-    """Whether the page has said, in its own markup, that this is not for a person.
+def _is_aria_hidden(element: HtmlElement) -> bool:
+    """Whether the page has said, in its own markup, that this is not for a reader.
 
     `aria-hidden` is checked for the literal `"true"` rather than for presence, because
     `aria-hidden="false"` is a real and meaningful value — it re-exposes a subtree inside a
     hidden ancestor — and treating the attribute as a flag would remove content the page
     explicitly restored.
+    """
+    return str(element.get("aria-hidden")) == "true"
+
+
+def _is_concealed(element: HtmlElement) -> bool:
+    """Whether the element's own `hidden` attribute or inline style takes it out of view.
 
     The bare `hidden` attribute is presence-only by the HTML specification, so any value
-    including the empty string hides the element.
+    including the empty string hides the element. These are the two ways of hiding that a
+    page also uses to hold content back until a script shows it, which is why they — and not
+    `aria-hidden` — are subject to `SHIELD_SHARE`.
     """
-    if element.get("aria-hidden") == "true":
-        return True
     if element.get("hidden") is not None:
         return True
     style = element.get("style")
     return bool(style) and hidden_by_style(style)
+
+
+def _is_mask(element: HtmlElement) -> bool:
+    """Whether the element is hidden in one of the two ways a page holds content back until a
+    script lifts it: the `hidden` attribute (a streamed placeholder) or `visibility:hidden`
+    without `display:none` (a pre-hydration mask that keeps its layout).
+
+    Anything else a page hides with — `display:none`, a zero font, a zero opacity, an offset, a
+    clip — is the page taking the text out, not holding it. `_is_concealed` is true of all of
+    them; this is true of the two that `SHIELD_SHARE` may forgive.
+    """
+    if element.get("hidden") is not None:
+        return True
+    style = element.get("style")
+    if not style:
+        return False
+    declared = _cascaded(style)
+    return _keyword(declared.get("visibility")) in ("hidden", "collapse") and (
+        _keyword(declared.get("display")) != "none"
+    )
+
+
+def _is_removed_outright(node: object) -> bool:
+    """Comments, dropped tags and `aria-hidden` subtrees: removed whatever the page's size and
+    whatever else it hides, because none of them is a way of holding content back."""
+    if isinstance(node, HtmlComment):
+        return True
+    if not isinstance(node, HtmlElement):
+        return False
+    return (isinstance(node.tag, str) and node.tag.casefold() in DROPPED_TAGS) or _is_aria_hidden(
+        node
+    )
+
+
+def _text_length(element: HtmlElement) -> int:
+    """The characters of text under `element`, whitespace collapsed, so that a region and the
+    whole document are measured the same way however either is indented."""
+    return len(" ".join("".join(element.itertext()).split()))
 
 
 def strip_hidden_elements(html: str) -> str:
@@ -424,10 +512,13 @@ def strip_hidden_elements(html: str) -> str:
     two stages and lose the boilerplate removal that is the cheapest token lever in the
     product (§10.9).
 
-    **Removal is depth-first and bottom-up**, collected before mutating: `lxml` invalidates
-    an in-progress iteration when the tree changes underneath it, and a sanitiser that
-    silently skipped every sibling of a removed node would leave exactly the hidden content
-    it was asked to remove.
+    **Two passes, because the second needs the first's result.** Comments, dropped tags and
+    `aria-hidden` subtrees go unconditionally. What is left is measured, and the regions the
+    page hides with a `hidden` attribute or an inline style are removed, unless the masks among
+    them (`_is_mask`) together hold `SHIELD_SHARE` of it (the module docstring). Removal is
+    collected before mutating: `lxml` invalidates an in-progress iteration when the tree
+    changes underneath it, and a sanitiser that silently skipped every sibling of a removed
+    node would leave exactly the hidden content it was asked to remove.
 
     A document `lxml` cannot parse at all returns empty rather than raising. That is the
     honest outcome: unparseable markup is not a document, the caller records `error`, and
@@ -441,33 +532,51 @@ def strip_hidden_elements(html: str) -> str:
     except Exception:
         return ""
 
-    doomed: list[HtmlElement] = []
-    for node in tree.iter():
-        if isinstance(node, HtmlComment):
-            doomed.append(node)
-            continue
-        if not isinstance(node, HtmlElement):
-            continue
-        tag = node.tag
-        if isinstance(tag, str) and tag.casefold() in DROPPED_TAGS:
-            doomed.append(node)
-            continue
-        if _is_hidden(node):
-            doomed.append(node)
+    unconditional = [node for node in tree.iter() if _is_removed_outright(node)]
+    if not _drop(unconditional):
+        return ""
 
-    for node in doomed:
-        parent = node.getparent()
-        if parent is None:
-            # The root itself matched. Nothing can be removed from above it, and a
-            # document whose root is hidden has no visible content by its own account.
+    concealed = {
+        node for node in tree.iter() if isinstance(node, HtmlElement) and _is_concealed(node)
+    }
+    if concealed:
+        masks = {
+            node
+            for node in concealed
+            if _is_mask(node) and not any(a in concealed for a in node.iterancestors())
+        }
+        total = _text_length(tree)
+        hidden = sum(_text_length(node) for node in masks)
+        if total and hidden / total >= SHIELD_SHARE:
+            logger.info(
+                "A page that hides most of its text was kept, not emptied",
+                extra={
+                    "sanitize_hidden_share": round(hidden / total, 3),
+                    "sanitize_hidden_regions": len(masks),
+                },
+            )
+            concealed -= masks
+        if not _drop(list(concealed)):
             return ""
-        # `drop_tree` rather than `remove`, because `remove` discards the element's tail
-        # text — the characters *between* it and its next sibling, which belong to the
-        # parent and are ordinary visible prose. Dropping a hidden `<span>` must not take
-        # the sentence that followed it with it.
-        node.drop_tree()
 
     return str(tostring(tree, encoding="unicode"))
+
+
+def _drop(nodes: list[HtmlElement]) -> bool:
+    """Remove each node and its subtree, keeping the text that follows it. `False` when a node
+    is the root of the document, which cannot be removed from above.
+
+    `drop_tree` rather than `remove`, because `remove` discards the element's tail text — the
+    characters *between* it and its next sibling, which belong to the parent and are ordinary
+    visible prose. Dropping a hidden `<span>` must not take the sentence that followed it with
+    it. A document whose root is removed has no visible content by its own account, so the
+    caller returns empty.
+    """
+    for node in nodes:
+        if node.getparent() is None:
+            return False
+        node.drop_tree()
+    return True
 
 
 # ------------------------------------------------------------------- characters ---
@@ -596,6 +705,7 @@ __all__ = [
     "OFFSCREEN_PX",
     "ORTHOGRAPHIC_CHARACTERS",
     "PRESERVED_CONTROLS",
+    "SHIELD_SHARE",
     "TINY_TEXT_PX",
     "hidden_by_style",
     "protect_orthography",
