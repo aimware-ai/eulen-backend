@@ -113,6 +113,17 @@ jobs:
           docker exec "$(docker ps -qf ancestor=pgvector/pgvector:pg18)" \
             psql -U eulen -tAc 'SHOW max_connections'
 
+      # `tiktoken` downloads its encoding from a public blob store the first time a process
+      # counts tokens, and the backend ships no copy of it. Fetched here, before the lockdown,
+      # into a cache every simulated process is pointed at; with egress blocked a process that
+      # missed it fails its first turn, which is how this step came to exist.
+      - name: Pre-fetch the tokenizer encoding
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.tiktoken-cache"
+          TIKTOKEN_CACHE_DIR="$GITHUB_WORKSPACE/.tiktoken-cache" .venv/bin/python -c \
+            "import tiktoken; tiktoken.get_encoding('o200k_base')"
+          ls -la "$GITHUB_WORKSPACE/.tiktoken-cache"
+
       - name: Block the simulation's outbound internet
         run: |
           sudo groupadd --force capsim
@@ -132,12 +143,15 @@ jobs:
           sudo setpriv --reuid="$(id -u)" --regid="$CAPSIM_GID" --clear-groups -- \
             /usr/bin/env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 \
               DATABASE_URL="$DATABASE_URL" REDIS_URL="$REDIS_URL" \
+              TIKTOKEN_CACHE_DIR="$GITHUB_WORKSPACE/.tiktoken-cache" \
               GITHUB_RUN_ID="$GITHUB_RUN_ID" \
               "$GITHUB_WORKSPACE/.venv/bin/python" -m tools.capacity_sim.run \
                 "${{ matrix.scenario }}" --out "$OUT"
 
       - name: Analyse
         if: ${{ always() }}
+        env:
+          TIKTOKEN_CACHE_DIR: ${{ github.workspace }}/.tiktoken-cache
         run: |
           if [ -f "$OUT/manifest.json" ]; then
             .venv/bin/python -m tools.capacity_sim.analysis "$OUT"

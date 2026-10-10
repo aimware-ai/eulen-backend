@@ -347,6 +347,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--allow-egress", action="store_true")
     arguments = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    # One line per simulated request would be the load generator's largest CPU cost.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
     scenario = scenario_named(arguments.scenario)
     out: Path = arguments.out
