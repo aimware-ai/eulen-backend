@@ -116,11 +116,12 @@ class TaskResponse(BaseModel):
     deadline_at: datetime | None
     consecutive_failures: int
     check_credits: Decimal | None
-    """What one check of an ordinary page costs a student, in credits — set for a monitoring
-    task whose fetch capability is available and priced, and null otherwise (§18.8: a standing
-    charge names its cost before it is committed). A PDF costs this much again for every page
-    read, up to the deployment's cap. Charged only when a check completes, and a check that
-    finds nothing new completes."""
+    """The most one check of an ordinary page costs a student, in credits — set for a monitoring
+    task, null for any other kind (§18.8: a standing charge names its cost before it is
+    committed). It is a ceiling: a page a plain request can read costs nothing, and the figure
+    is what a page that needs the hosted fetch costs, `0` where this deployment has none. A PDF
+    costs this much again for every page read, up to the deployment's cap. Charged only when a
+    check completes, and a check that finds nothing new completes."""
 
 
 class TaskRunResponse(BaseModel):

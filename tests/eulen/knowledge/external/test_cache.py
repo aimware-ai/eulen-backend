@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.data.engine import Database
 from eulen.knowledge.external.boundary import ExtractedDocument, chunk_text
-from eulen.knowledge.external.cache import ChangeStatus, WebCache, url_hash
+from eulen.knowledge.external.cache import GONE_TTL, ChangeStatus, WebCache, url_hash
 from eulen.knowledge.external.models import WebCacheEntry
 from tests.conftest import until_waiting_on_a_lock
 
@@ -175,7 +175,7 @@ async def test_a_removed_page_is_kept_and_refused(session: AsyncSession) -> None
     store = cache()
     await store.store(session, document("https://example.org/a", BODY), now=NOW)
 
-    assert await store.mark_removed(session, "https://example.org/a")
+    assert await store.mark_removed(session, "https://example.org/a", now=NOW)
 
     hit = await store.get(session, "https://example.org/a", now=NOW)
     assert hit is not None
@@ -186,7 +186,77 @@ async def test_a_removed_page_is_kept_and_refused(session: AsyncSession) -> None
 async def test_marking_an_unknown_url_removed_reports_that_nothing_changed(
     session: AsyncSession,
 ) -> None:
-    assert not await cache().mark_removed(session, "https://example.org/never-seen")
+    assert not await cache().mark_removed(session, "https://example.org/never-seen", now=NOW)
+
+
+async def test_a_removed_page_is_honoured_for_a_bounded_time_and_then_asked_for_again(
+    session: AsyncSession,
+) -> None:
+    """**The defect this replaces: a removal was permanent, and shared.**
+
+    `get` returned a removed row before it looked at the clock and the search rung skipped any
+    row that was not usable, so one transient `404` withdrew a page from every student for
+    good. Absence is a fact about a moment: inside `GONE_TTL` the row is returned (so the
+    caller can say the page is gone), and at `GONE_TTL` it is an ordinary miss.
+    """
+    store = cache()
+    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+    await store.mark_removed(session, "https://example.org/a", now=NOW)
+
+    just_inside = NOW + GONE_TTL - timedelta(seconds=1)
+    assert (await store.get(session, "https://example.org/a", now=just_inside)) is not None
+    assert await store.get(session, "https://example.org/a", now=NOW + GONE_TTL) is None
+
+
+async def test_a_removal_recorded_before_removals_expired_lapses_at_once(
+    session: AsyncSession,
+) -> None:
+    """A tombstone written by the old code carries a live-page `expires_at`, days away. The
+    row's own `fetched_at` bounds it, so it lapses `GONE_TTL` after the origin last answered
+    rather than lingering for the page TTL — the migration is the read, not a data fix."""
+    store = cache(hours=168)
+    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+    entry = await session.get(WebCacheEntry, url_hash("https://example.org/a"))
+    assert entry is not None
+    entry.firecrawl_change_status = ChangeStatus.REMOVED.value  # as the old code left it
+    await session.flush()
+
+    assert await store.get(session, "https://example.org/a", now=NOW + timedelta(hours=1))
+    assert await store.get(session, "https://example.org/a", now=NOW + GONE_TTL) is None
+
+
+async def test_a_page_that_comes_back_clears_its_removal(session: AsyncSession) -> None:
+    """Fetched again by a rung that reports no verdict — which is every rung but Firecrawl's —
+    the page is back, and the stored `removed` is gone with it. It used to survive, because
+    only a non-null status was ever written."""
+    store = cache()
+    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+    await store.mark_removed(session, "https://example.org/a", now=NOW)
+
+    later = NOW + GONE_TTL + timedelta(minutes=1)
+    await store.store(session, document("https://example.org/a", BODY), now=later)
+
+    hit = await store.get(session, "https://example.org/a", now=later)
+    assert hit is not None
+    assert hit.usable
+    assert hit.change_status is None
+
+
+async def test_a_removed_verdict_arriving_with_a_document_is_stored_short_lived(
+    session: AsyncSession,
+) -> None:
+    """Firecrawl's own `removed` is honoured for `GONE_TTL` too, not for the week a live page
+    is kept: the vendor's verdict is exactly as perishable as the origin's `404`."""
+    store = cache(hours=168)
+    await store.store(
+        session,
+        document("https://example.org/a", BODY, change_status=ChangeStatus.REMOVED.value),
+        now=NOW,
+    )
+
+    entry = await session.get(WebCacheEntry, url_hash("https://example.org/a"))
+    assert entry is not None
+    assert entry.expires_at == NOW + GONE_TTL
 
 
 async def test_a_content_hash_match_is_treated_as_unchanged(session: AsyncSession) -> None:
@@ -207,23 +277,6 @@ async def test_a_content_hash_match_is_treated_as_unchanged(session: AsyncSessio
     after = await session.get(WebCacheEntry, url_hash("https://example.org/a"))
     assert after is not None
     assert after.content_hash == before.content_hash
-
-
-async def test_expired_entries_are_listed_oldest_first(session: AsyncSession) -> None:
-    """Expiry is a revalidation trigger rather than a deletion: §10.10's `same` path exists
-    precisely so a lapsed entry can be confirmed rather than re-extracted."""
-    store = cache(hours=1)
-    await store.store(session, document("https://example.org/old", BODY), now=NOW)
-    await store.store(
-        session, document("https://example.org/new", BODY), now=NOW + timedelta(hours=2)
-    )
-
-    # The old entry expires at NOW+1h and the new one at NOW+3h, so the sweep instant has to
-    # fall between them. `expires_at <= now` is inclusive, so asking at NOW+3h would return
-    # both — which is correct behaviour and a useless assertion.
-    lapsed = await store.expired(session, now=NOW + timedelta(hours=2), limit=10)
-
-    assert lapsed == ("https://example.org/old",)
 
 
 async def test_two_turns_caching_one_page_at_once_both_succeed(database: Database) -> None:

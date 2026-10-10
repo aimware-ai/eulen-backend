@@ -44,9 +44,10 @@ from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.external.boundary import RawResponse
-from eulen.knowledge.external.cache import WebCache
+from eulen.knowledge.external.cache import GONE_TTL, WebCache, url_hash
 from eulen.knowledge.external.fetch import AuthenticationWallError, LadderMeter, ThrottledError
 from eulen.knowledge.external.guard import SSRFRejectedError
+from eulen.knowledge.external.models import WebCacheEntry
 from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
 from eulen.knowledge.external.websearch import SearchResult, WebSearchSource
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
@@ -101,6 +102,9 @@ class StubLadder:
 
     bodies: dict[str, str] = field(default_factory=dict)
     raises: dict[str, Exception] = field(default_factory=dict)
+    statuses: dict[str, int] = field(default_factory=dict)
+    """A status other than 200 for a URL — the origin's own answer, which the boundary judges."""
+
     fetched: list[str] = field(default_factory=list)
     scrapes_hosted: bool = False
     """Whether every read goes through the billed hosted scraper, as the real ladder does on
@@ -122,7 +126,7 @@ class StubLadder:
             meter.record(Vendor.FIRECRAWL, 1)
         return RawResponse(
             url=url,
-            status=200,
+            status=self.statuses.get(url, 200),
             headers={},
             body=self.bodies.get(url, ARTICLE),
             rung="firecrawl" if hosted else "impersonate",
@@ -658,7 +662,8 @@ async def test_a_removed_page_is_not_served_stale(
     enabled_student: uuid.UUID,
 ) -> None:
     """§10.10: a `removed` entry is marked unusable for grounding and surfaced honestly rather
-    than served stale — and it is not re-fetched either, because the page is gone."""
+    than served stale — and it is not re-fetched while the removal is fresh, because the origin
+    has just said the page is gone."""
     provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
     ladder = StubLadder()
     source = rung(database=database, metering=metering, provider=provider, ladder=ladder)
@@ -666,12 +671,121 @@ async def test_a_removed_page_is_not_served_stale(
     await source.search(request(enabled_student))
 
     async with database.session() as db:
-        await WebCache(ttl=timedelta(hours=1)).mark_removed(db, "https://a.test/1")
+        await WebCache(ttl=timedelta(hours=1)).mark_removed(
+            db, "https://a.test/1", now=datetime.now(UTC)
+        )
 
     outcome = await source.search(request(enabled_student))
 
     assert outcome.state is CapabilityState.EMPTY
     assert ladder.fetched == ["https://a.test/1"]
+
+
+async def test_a_removed_page_is_asked_for_again_once_the_removal_has_lapsed(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+) -> None:
+    """**A removal is not permanent.** Past `GONE_TTL` the page is an ordinary miss: the next
+    turn fetches it, and a page that has come back grounds the answer again."""
+    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    ladder = StubLadder()
+    source = rung(database=database, metering=metering, provider=provider, ladder=ladder)
+
+    await source.search(request(enabled_student))
+    async with database.session() as db:
+        await WebCache(ttl=timedelta(hours=1)).mark_removed(
+            db, "https://a.test/1", now=datetime.now(UTC) - GONE_TTL - timedelta(minutes=1)
+        )
+
+    outcome = await source.search(request(enabled_student))
+
+    assert outcome.state is CapabilityState.OK
+    assert ladder.fetched == ["https://a.test/1", "https://a.test/1"]
+
+
+async def _expire(database: Database, url: str) -> None:
+    """Age a cached page past its TTL, as a week of real time would."""
+    async with database.session() as db:
+        entry = await db.get(WebCacheEntry, url_hash(url))
+        assert entry is not None
+        entry.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+
+
+async def test_an_origin_saying_a_cached_page_is_gone_withdraws_it_for_a_while(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+) -> None:
+    """**The only way a removal is recorded now is the origin saying so.**
+
+    The page was cached, its TTL lapsed, and the refetch came back `404`. The error page is
+    not a document (`boundary.disposition`), so nothing grounds the answer; and because Eulen
+    held a copy, the copy is withdrawn — so the next turn does not ask again for `GONE_TTL`.
+    """
+    url = "https://a.test/1"
+    provider = StubSearch(results=(SearchResult(url=url),))
+    ladder = StubLadder()
+    source = rung(database=database, metering=metering, provider=provider, ladder=ladder)
+    await source.search(request(enabled_student))
+    await _expire(database, url)
+
+    ladder.statuses[url] = 404
+    gone = await source.search(request(enabled_student))
+    again = await source.search(request(enabled_student))
+
+    assert gone.state is CapabilityState.EMPTY
+    assert again.state is CapabilityState.EMPTY
+    assert ladder.fetched == [url, url]  # the third turn did not ask
+    async with database.session() as db:
+        entry = await db.get(WebCacheEntry, url_hash(url))
+    assert entry is not None
+    assert entry.firecrawl_change_status == "removed"
+
+
+async def test_a_gone_page_nobody_had_cached_leaves_nothing_behind(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+) -> None:
+    """There is nothing to withdraw from a cache that never held the page, and a row for every
+    dead URL a search provider returns would be a table that grows with the web's rot."""
+    url = "https://a.test/dead"
+    provider = StubSearch(results=(SearchResult(url=url),))
+    ladder = StubLadder(statuses={url: 410})
+    source = rung(database=database, metering=metering, provider=provider, ladder=ladder)
+
+    outcome = await source.search(request(enabled_student))
+
+    assert outcome.state is CapabilityState.EMPTY
+    async with database.session() as db:
+        assert await db.get(WebCacheEntry, url_hash(url)) is None
+
+
+@pytest.mark.parametrize("status", [500, 502, 504])
+async def test_a_server_error_page_never_grounds_an_answer(
+    session: AsyncSession,
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+    status: int,
+) -> None:
+    """A `5xx` with a paragraph of apology text used to be extracted, cached, shared across
+    students and offered to the model. It is a failure to serve a page, not a page."""
+    url = "https://a.test/broken"
+    provider = StubSearch(results=(SearchResult(url=url),))
+    ladder = StubLadder(statuses={url: status})
+    source = rung(database=database, metering=metering, provider=provider, ladder=ladder)
+
+    outcome = await source.search(request(enabled_student))
+
+    assert outcome.state is CapabilityState.EMPTY
+    assert not outcome.passages
+    async with database.session() as db:
+        assert await db.get(WebCacheEntry, url_hash(url)) is None
 
 
 async def test_the_turns_language_reaches_the_provider(

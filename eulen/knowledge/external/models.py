@@ -238,7 +238,10 @@ class WebCacheEntry(Base):
 
     `removed` is the value this column exists for: §10.10 marks such an entry **unusable for
     grounding and surfaces that honestly rather than serving it stale**, which is §10.11's
-    `error`-is-never-`empty` discipline applied to a page that has gone away.
+    `error`-is-never-`empty` discipline applied to a page that has gone away. **For
+    `cache.GONE_TTL`, not for ever**: the origin's `404` is a fact about a moment, and the row
+    is an ordinary miss once that moment has passed. Every write sets this column, so a page
+    that returns by a rung with no verdict clears the old one.
     """
 
     expires_at: Mapped[datetime] = mapped_column(nullable=False)

@@ -47,10 +47,26 @@ question: whether this URL can be reached without reaching inside Eulen's own ne
 equivalent enforcement point. This is the in-process implementation; a deployment that adds
 such a proxy adds defence in depth rather than replacing this, because the pin also
 protects against the rebinding case a proxy that resolves independently would reintroduce.
+
+**Two entry points, because two callers need two different promises.** `resolve_and_pin` is
+the fetch-time check: it resolves, so its answer is true for the instant it was given and the
+`PinnedUrl` it returns is how that truth is carried to the connection. `admissible_url` is the
+syntax-only check — scheme, userinfo, host shape, internal namespace, control characters — and
+resolves nothing, which is what a URL accepted *for later* needs: a monitoring target is stored
+at creation and fetched on every occurrence, and a DNS answer taken at creation says nothing
+about the occurrence a week on. Each occurrence resolves again, at fetch time, inside the
+ladder; creation refuses only what can never be fetched.
+
+**Every validated address is pinned, not the first.** A name with a public IPv4 and a public
+IPv6 answer is routine, and pinning one while the host cannot reach it would turn a healthy
+page into a connection failure. libcurl's `--resolve` takes the whole list and falls back
+through it itself (measured: a dead first address, a working second, one request), and every
+entry in that list has passed `_is_globally_routable`, so falling back widens nothing.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import ipaddress
 import re
@@ -132,6 +148,23 @@ MAX_HOSTNAME_LENGTH: Final = 253
 """The longest a DNS name may be, per the protocol. A longer string is malformed rather
 than merely unusual, and rejecting it here keeps `getaddrinfo` from deciding."""
 
+MAX_URL_LENGTH: Final = 2_048
+"""The longest URL this guard admits.
+
+Two thousand and forty-eight is the figure browsers, CDNs and most origins converge on, and
+it is a bound on what a stored or model-visible URL can carry: a monitoring target is
+interpolated into a prompt on every occurrence, and an unbounded string there is an
+attacker-chosen paragraph. A URL longer than any origin accepts is not one a fetch can serve."""
+
+_NAT64_WELL_KNOWN: Final = ipaddress.ip_network("64:ff9b::/96")
+"""RFC 6052's well-known NAT64 prefix. An address under it *embeds* an IPv4 address in its last
+32 bits and a NAT64 gateway translates it, so `64:ff9b::7f00:1` is `127.0.0.1` for any host
+behind one. `ipaddress` calls the prefix global, so the check unwraps it."""
+
+_NAT64_LOCAL_USE: Final = ipaddress.ip_network("64:ff9b:1::/48")
+"""RFC 8215's local-use NAT64 prefix: by definition an operator's own translation range, so
+never a public destination."""
+
 
 class SSRFRejectedError(ValueError):
     """A URL was refused before any connection was attempted (§21.4).
@@ -151,13 +184,13 @@ class SSRFRejectedError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class PinnedUrl:
-    """A URL that has been validated, together with the address it must be fetched from.
+    """A URL that has been validated, together with the addresses it must be fetched from.
 
-    **The address is not advisory.** It is the output of the validation that permitted this
-    fetch at all, and a fetcher that resolved `host` again instead of connecting to
-    `address` would reintroduce exactly the rebinding window §21.4 extends the reference
-    implementation to close. `curl_options` below is how that obligation is discharged for
-    the one rung that connects from inside Eulen's network.
+    **The addresses are not advisory.** They are the output of the validation that permitted
+    this fetch at all, and a fetcher that resolved `host` again instead of connecting to one of
+    them would reintroduce exactly the rebinding window §21.4 extends the reference
+    implementation to close. `resolve_directive` below is how that obligation is discharged
+    for the one rung that connects from inside Eulen's network.
     """
 
     url: str
@@ -166,27 +199,39 @@ class PinnedUrl:
     host: str
     """The hostname, IDNA-encoded and lower-cased.
 
-    Kept alongside the address because TLS still needs it: certificate verification and SNI
+    Kept alongside the addresses because TLS still needs it: certificate verification and SNI
     are performed against the *name*, and connecting to a pinned address does not and must
     not weaken either. Pinning changes where the packets go, never what is trusted.
     """
 
-    address: str
-    """The validated IP literal this URL must be fetched from."""
+    addresses: tuple[str, ...]
+    """Every IP literal the name resolved to, each one validated. Never empty."""
 
     port: int
     scheme: str
 
     @property
-    def resolve_directive(self) -> str:
-        """The pin, in libcurl's `--resolve` vocabulary: `host:port:address`.
+    def address(self) -> str:
+        """The first validated address — the one a single-address consumer pins."""
+        return self.addresses[0]
 
-        libcurl reads this as a pre-seeded DNS cache entry, so the connection goes to the
+    @property
+    def resolve_directive(self) -> str:
+        """The pin, in libcurl's `--resolve` vocabulary: `host:port:addr[,addr…]`.
+
+        libcurl reads this as a pre-seeded DNS cache entry, so the connection goes to a
         validated address while SNI, `Host:` and certificate verification all still use
         `host`. That is precisely the semantics the pin needs, and getting it from the
         transport rather than reimplementing it is what keeps the TLS half correct.
+
+        IPv6 literals are bracketed, the spelling libcurl documents. Both spellings were
+        measured to work; the documented one does not depend on how a given libcurl splits a
+        colon-separated string.
         """
-        return f"{self.host}:{self.port}:{self.address}"
+        rendered = ",".join(
+            f"[{address}]" if ":" in address else address for address in self.addresses
+        )
+        return f"{self.host}:{self.port}:{rendered}"
 
 
 Resolver = Callable[[str, int], Sequence[str]]
@@ -245,7 +290,7 @@ def _as_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
 
 
 def _is_globally_routable(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """Whether an address is out on the public internet (§21.4).
+    """Whether an address is a unicast destination out on the public internet (§21.4).
 
     **One positive predicate rather than a list of exclusions.** `is_global` is false for
     loopback, private ranges, link-local — which is where `169.254.169.254` lives, the
@@ -253,13 +298,30 @@ def _is_globally_routable(address: ipaddress.IPv4Address | ipaddress.IPv6Address
     NAT range that `is_private` alone reports as false. Enumerating exclusions instead would
     mean the next reserved allocation is admitted until somebody notices.
 
-    An IPv4-mapped IPv6 address is unwrapped first. `::ffff:127.0.0.1` answers the v6
-    predicates correctly today, and relying on that is relying on a library detail to hold a
-    security boundary; unwrapping makes the check explicitly about the address that will
-    actually be reached.
+    Three cases `is_global` alone gets wrong for this purpose, each found by probing it:
+
+    - **Multicast.** `224.0.0.1` and `ff02::1` are "global" to the predicate and are not a
+      destination a fetch can have; admitting them makes the guard's answer depend on what
+      the transport does with a group address.
+    - **An IPv4-mapped IPv6 address** is unwrapped first. `::ffff:127.0.0.1` answers the v6
+      predicates correctly today, and relying on that is relying on a library detail to hold a
+      security boundary; unwrapping makes the check explicitly about the address that will
+      actually be reached.
+    - **NAT64.** `64:ff9b::/96` carries an IPv4 address in its last 32 bits, which a NAT64
+      gateway translates; the predicate calls the prefix global, so `64:ff9b::7f00:1` — the
+      loopback of whatever sits behind the gateway — was admitted. The embedded address is
+      what is validated. The local-use prefix `64:ff9b:1::/48` is an operator's own
+      translation range and is refused outright.
     """
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        return bool(address.ipv4_mapped.is_global)
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return _is_globally_routable(address.ipv4_mapped)
+        if address in _NAT64_WELL_KNOWN:
+            return _is_globally_routable(ipaddress.IPv4Address(address.packed[-4:]))
+        if address in _NAT64_LOCAL_USE:
+            return False
+    if address.is_multicast:
+        return False
     return bool(address.is_global)
 
 
@@ -283,23 +345,37 @@ def _check_hostname(url: str, host: str) -> None:
         raise SSRFRejectedError(url, "the host is a numeric address in a non-standard spelling")
 
 
-def resolve_and_pin(url: str, *, resolver: Resolver = system_resolver) -> PinnedUrl:
-    """Validate `url` and return the address it must be fetched from (§21.4).
+@dataclass(frozen=True, slots=True)
+class _Admitted:
+    """A URL that passed every check that needs no network: what is left to prove is where
+    its host points."""
 
-    The order is the name of the mechanism and it is not rearrangeable: **resolve**, then
-    **validate every answer**, then **pin the one that will be used**. Validating before
-    resolving would check a string; resolving after validating would check one answer and
-    connect to another.
+    url: str
+    scheme: str
+    host: str
+    port: int
+    literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None
 
-    An IP literal in the URL skips resolution and is validated directly — there is nothing
-    to rebind, and the pin is the literal itself.
 
-    Raises `SSRFRejectedError` for every refusal, with a stable reason. It never returns a
-    partially-validated result: a caller holding a `PinnedUrl` holds proof that every check
-    passed.
+def _admit(url: str) -> _Admitted:
+    """Every refusal that is a fact about the URL's *spelling* (§21.4), and nothing that
+    needs a resolver.
+
+    Shared by both entry points so that "admissible" means one thing: a URL `admissible_url`
+    accepted can still be refused at fetch time for where it resolves, but never for how it
+    is written.
     """
-    parts = urlsplit(url.strip())
-    if parts.scheme.lower() not in ALLOWED_SCHEMES:
+    candidate = url.strip()
+    if len(candidate) > MAX_URL_LENGTH:
+        raise SSRFRejectedError(url[:80], f"the URL is longer than {MAX_URL_LENGTH} characters")
+    if any(ord(character) <= 0x20 or ord(character) == 0x7F for character in candidate):
+        # `urlsplit` silently discards tab, carriage return and line feed, so a URL carrying
+        # them parses as a different string from the one that was stored or interpolated into
+        # a prompt. Refused rather than cleaned: nothing legitimate contains one.
+        raise SSRFRejectedError(url[:80], "the URL contains whitespace or control characters")
+    parts = urlsplit(candidate)
+    scheme = parts.scheme.lower()
+    if scheme not in ALLOWED_SCHEMES:
         raise SSRFRejectedError(url, f"scheme {parts.scheme!r} is not http or https")
     if parts.username is not None or parts.password is not None:
         # §21.4's first named rejection. A URL carrying userinfo is one a human reads as
@@ -321,37 +397,84 @@ def resolve_and_pin(url: str, *, resolver: Resolver = system_resolver) -> Pinned
         # `urlsplit` defers port parsing to attribute access, so a non-numeric port arrives
         # here rather than at construction. It is malformed input, not a policy rejection.
         raise SSRFRejectedError(url, "the port is not a number") from error
-    resolved_port = port if port is not None else (443 if parts.scheme.lower() == "https" else 80)
 
     literal = _as_ip(host)
     if literal is not None:
         if not _is_globally_routable(literal):
             raise SSRFRejectedError(url, f"{host} is not a globally routable address")
-        addresses: Sequence[str] = (str(literal),)
     else:
         _check_hostname(url, host)
+    return _Admitted(
+        url=normalise_url(candidate),
+        scheme=scheme,
+        host=host,
+        port=port if port is not None else (443 if scheme == "https" else 80),
+        literal=literal,
+    )
+
+
+def admissible_url(url: str) -> str:
+    """The normalised form of `url`, if nothing about how it is written makes it unfetchable.
+
+    The check for a URL accepted *now* and fetched *later* (§14.3's monitoring target). It
+    resolves nothing, deliberately — see this module's docstring — so it proves the URL is
+    well-formed, http(s), unambiguous about its host and not in an internal namespace, and says
+    nothing about where the host points today. Raises `SSRFRejectedError`.
+    """
+    return _admit(url).url
+
+
+def resolve_and_pin(url: str, *, resolver: Resolver = system_resolver) -> PinnedUrl:
+    """Validate `url` and return the addresses it must be fetched from (§21.4).
+
+    The order is the name of the mechanism and it is not rearrangeable: **resolve**, then
+    **validate every answer**, then **pin what was validated**. Validating before resolving
+    would check a string; resolving after validating would check one answer and connect to
+    another.
+
+    An IP literal in the URL skips resolution and is validated directly — there is nothing
+    to rebind, and the pin is the literal itself.
+
+    Raises `SSRFRejectedError` for every refusal, with a stable reason. It never returns a
+    partially-validated result: a caller holding a `PinnedUrl` holds proof that every check
+    passed.
+    """
+    admitted = _admit(url)
+    if admitted.literal is not None:
+        addresses: tuple[str, ...] = (str(admitted.literal),)
+    else:
         try:
-            addresses = resolver(host, resolved_port)
+            answers = tuple(dict.fromkeys(resolver(admitted.host, admitted.port)))
         except OSError as error:
             raise SSRFRejectedError(url, "the host could not be resolved") from error
-        if not addresses:
+        if not answers:
             raise SSRFRejectedError(url, "the host resolved to no addresses")
-        for candidate in addresses:
+        for candidate in answers:
             answer = _as_ip(candidate)
             if answer is None or not _is_globally_routable(answer):
                 # One private answer rejects the whole name. A resolver that returns a
                 # public address and an internal one is the multi-answer form of rebinding,
                 # and admitting the name because *an* answer was acceptable would make the
                 # outcome depend on which address the transport happened to try first.
-                raise SSRFRejectedError(url, f"{host} resolves to a non-routable address")
-
+                raise SSRFRejectedError(url, f"{admitted.host} resolves to a non-routable address")
+        addresses = answers
     return PinnedUrl(
-        url=normalise_url(url),
-        host=host,
-        address=addresses[0],
-        port=resolved_port,
-        scheme=parts.scheme.lower(),
+        url=admitted.url,
+        host=admitted.host,
+        addresses=addresses,
+        port=admitted.port,
+        scheme=admitted.scheme,
     )
+
+
+async def resolve_and_pin_async(url: str, *, resolver: Resolver = system_resolver) -> PinnedUrl:
+    """`resolve_and_pin`, off the event loop.
+
+    `getaddrinfo` is a blocking call, and the ladder runs it once per hop on a loop that is
+    also serving every other student: a slow or failing resolver stalled all of them for as
+    long as it took. A worker thread bounds that to the one fetch that asked.
+    """
+    return await asyncio.to_thread(resolve_and_pin, url, resolver=resolver)
 
 
 def normalise_url(url: str) -> str:
@@ -385,10 +508,13 @@ __all__ = [
     "BLOCKED_HOSTS",
     "BLOCKED_SUFFIXES",
     "MAX_HOSTNAME_LENGTH",
+    "MAX_URL_LENGTH",
     "PinnedUrl",
     "Resolver",
     "SSRFRejectedError",
+    "admissible_url",
     "normalise_url",
     "resolve_and_pin",
+    "resolve_and_pin_async",
     "system_resolver",
 ]

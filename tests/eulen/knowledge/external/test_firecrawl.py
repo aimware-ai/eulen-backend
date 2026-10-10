@@ -33,6 +33,7 @@ from eulen.knowledge.external.firecrawl import (
 class StubMetadata:
     credits_used: Any = None
     status_code: Any = None
+    url: Any = None
 
 
 @dataclass
@@ -49,8 +50,6 @@ class StubSdk:
     """Stands in for `AsyncFirecrawl`, recording what it was asked for."""
 
     document: Any = None
-    search_data: Any = None
-    map_data: Any = None
     papers: Any = None
     passages: Any = None
     scrape_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -58,12 +57,6 @@ class StubSdk:
     async def scrape(self, url: str, **kwargs: Any) -> Any:
         self.scrape_calls.append({"url": url, **kwargs})
         return self.document
-
-    async def search(self, query: str, **kwargs: Any) -> Any:
-        return self.search_data
-
-    async def map(self, url: str, **kwargs: Any) -> Any:
-        return self.map_data
 
     async def search_papers(self, query: str, **kwargs: Any) -> Any:
         _bind_like_the_sdk(research.search_papers, query, **kwargs)
@@ -276,72 +269,6 @@ def test_a_scraped_page_carries_no_text_property() -> None:
     from eulen.knowledge.external.firecrawl import ScrapedPage
 
     assert not hasattr(ScrapedPage(url="u", html="<html/>"), "text")
-
-
-# ------------------------------------------------------------------------ search ---
-
-
-@dataclass
-class StubSearchData:
-    web: list[Any] | None = None
-
-
-@dataclass
-class StubHit:
-    url: str | None
-    title: str | None = None
-    description: str | None = None
-
-
-async def test_search_returns_urls_rather_than_content() -> None:
-    """§10.9 uses `/search` *without* `scrapeOptions` here.
-
-    Asking for both in one call scrapes every result whether or not the ranking survives, and
-    the ladder exists precisely so a URL is read by the cheapest rung that can read it rather
-    than by the most expensive one that happened to find it.
-    """
-    sdk = StubSdk(
-        search_data=StubSearchData(
-            web=[StubHit("https://a.test/", "A", "snippet"), StubHit(None, "no url")]
-        )
-    )
-
-    hits = await build(sdk).search("photosynthesis", limit=5)
-
-    assert len(hits) == 1
-    assert hits[0].url == "https://a.test/"
-    assert hits[0].title == "A"
-
-
-async def test_a_search_with_no_web_results_is_empty() -> None:
-    assert await build(StubSdk(search_data=StubSearchData(web=None))).search("x", limit=5) == ()
-
-
-@dataclass
-class StubMapData:
-    links: list[Any] | None = None
-
-
-@dataclass
-class StubLink:
-    url: str
-
-
-async def test_map_returns_addresses_and_no_content() -> None:
-    """Discovery rather than retrieval: nothing it produces reaches a model without going down
-    the ladder and through the boundary first."""
-    sdk = StubSdk(map_data=StubMapData(links=[StubLink("https://a.test/1"), "https://a.test/2"]))
-
-    found = await build(sdk).map_site("https://a.test/", limit=10)
-
-    assert found == ("https://a.test/1", "https://a.test/2")
-
-
-async def test_an_empty_map_is_empty() -> None:
-    assert (
-        await build(StubSdk(map_data=StubMapData(links=None))).map_site("https://a.test/", limit=1)
-        == ()
-    )
 
 
 # ------------------------------------------------------------ the research methods ---
@@ -557,3 +484,27 @@ async def test_a_missing_paper_object_is_none_rather_than_a_crash() -> None:
 
     assert result.paper is None
     assert [p.text for p in result.passages] == ["still here"]
+
+
+@pytest.mark.parametrize(
+    ("reported", "landed"),
+    [
+        ("https://www.example.org/final", "https://www.example.org/final"),
+        ("  https://example.org/x  ", "https://example.org/x"),
+        (None, ""),
+        (42, ""),
+        ("", ""),
+    ],
+    ids=["named", "padded", "absent", "not-a-string", "blank"],
+)
+async def test_the_page_the_vendor_landed_on_is_carried_for_the_ladder_to_check(
+    reported: Any, landed: str
+) -> None:
+    """The vendor follows redirects on its own network. Where it says it ended up is what the
+    ladder checks against the SSRF guard's spelling rules; absent or malformed is no claim."""
+    sdk = StubSdk(document=StubDocument(raw_html="<html/>", metadata=StubMetadata(url=reported)))
+
+    page = await build(sdk).scrape("https://example.org/a")
+
+    assert page is not None
+    assert page.landed_url == landed

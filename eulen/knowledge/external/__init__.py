@@ -11,10 +11,13 @@ The descent, the telemetry and the citation guarantee are unchanged — that was
 §21.4 fixes the pipeline order and §32.60 makes it a single choke point:
 
 ```
-fetch → anti-bot / block gate → sanitize → trafilatura → chunk
+fetch → anti-bot / block gate → is it a page? → sanitize → trafilatura → chunk
 ```
 
-Nothing may reach the model by another route. That is why `boundary.py` is the only module
+"Is it a page?" (`boundary.disposition`, added 2026-10-10) is the check that a status of
+success and a body of markup or text is what arrived: an error page, a PDF's bytes or a JSON
+document is not a page however much text it holds. Nothing may reach the model by another
+route. That is why `boundary.py` is the only module
 that returns model-consumable text, why `cache.py` stores *post-pipeline* text rather than
 raw HTML, and why `fetch.py` returns bytes that are useless until the boundary has seen
 them. A second path to the model that skipped the gate would be the whole of the exposure
@@ -23,14 +26,14 @@ system prompt.
 
 | Module | Owns |
 |---|---|
-| `scrub` | §21.1's credential scrubbing on every tool exception, before the model or a log |
-| `guard` | §21.4's SSRF guard — resolve, validate, then **pin**, so DNS rebinding fails |
+| `scrub` | §21.1's credential scrubbing for evaluation evidence (see below) |
+| `guard` | §21.4's SSRF guard: resolve, validate, **pin every validated address** |
 | `antibot` | §21.4's three-tier block detection, so an interstitial is never cited |
-| `sanitize` | §21.4's hidden-content stripping: CSS-hidden, `aria-hidden`, zero-width |
-| `boundary` | The choke point itself: the fixed order above, and `trafilatura` |
+| `sanitize` | §21.4's hidden-content rules, read as declarations, and the character rules |
+| `boundary` | The choke point: the fixed order, `disposition`, and `trafilatura` |
 | `throttle` | §32.61's per-host limiting, adaptive backoff, and `429`/`Retry-After` |
 | `pacing` | §32.73's vendor policy table, and the gate every content API call passes |
-| `fetch` | §32.43's escalation ladder: `curl-cffi` → Firecrawl hosted → hosted browser over CDP |
+| `fetch` | §32.43's ladder: `curl-cffi` → Firecrawl → hosted browser, every request guarded |
 | `firecrawl` | The Firecrawl SDK boundary — hosted only (§32.42), typed at the edge |
 | `cache` | §10.10's shared scraped-content cache, content-scoped and never user-scoped |
 | `language` | §10.7.1's mandatory local re-verification of both noisy upstream Arabic flags |
@@ -43,6 +46,23 @@ system prompt.
 | `websearch` | Rung 5 — Brave primary, Tavily secondary (§32.11), behind one `WebSearch` protocol |
 | `models` | §4.2's `source_records` and `web_cache`, and the deterministic document identity |
 | `jobs` | §32.40's scheduled retraction sweep |
+
+**What the table does not fit** (reconciled 2026-10-10):
+
+- `scrub` is not on the product's request path, and need not be. The tool loop returns a fixed
+  string for a failed tool and never renders an exception to the model, and the logging
+  boundary redacts what it writes. Its caller is `tools/evidence.py`, which writes evaluation
+  evidence; a future caller that renders an exception into a conversation must route it here.
+- `guard` has two forms: `resolve_and_pin` at fetch time, and `admissible_url`, which resolves
+  nothing, for a URL stored to be fetched later (a monitoring target).
+- `sanitize` reads an inline `style` as declarations (property and value), not as text, and
+  decides the Unicode rules by category with the Arabic orthography as the stated exception —
+  carried across the extractor, which would otherwise delete it.
+- `fetch` is a ladder of three rungs, of which the third is a second renderer and not an
+  interaction layer, and is dormant until `BROWSER_CDP_URL` is set. Rung 3 validates every
+  request the browser makes; rung 1 ignores proxy environment variables, because a proxy
+  resolves the name itself and would make the pin decorative.
+- `firecrawl` wraps three calls: `scrape` (rung 2), `search_papers` and `read_paper` (rung 4).
 
 **Four rules travel with everything here and none is negotiable.**
 

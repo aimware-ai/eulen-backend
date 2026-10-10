@@ -217,7 +217,14 @@ security boundary in front of all of them:
 - **The escalation ladder** (§32.43) — `curl-cffi` → Firecrawl hosted →
   `playwright` as a **client** against a hosted Chromium over CDP, so rung 3
   exists without a browser binary in the image. Each rung is reached on a
-  defined failure signal, never opportunistically.
+  defined failure signal, never opportunistically: a refusal, a challenge, an
+  unrendered shell, or a PDF (which goes to rung 2, the only parser). A response
+  that is not a page — an error status, JSON, an image — never escalates and
+  never becomes a document. Rung 1 is pinned to every validated address and
+  ignores proxy environment variables; rung 3 is a second renderer (it clicks
+  and fills nothing), validates every request the browser makes, and is dormant
+  until `BROWSER_CDP_URL` is set. Recurring monitoring reads down the same
+  ladder (§14.3).
 - **The academic stack** (§10.7) — OpenAlex, DOAJ, Crossref, arXiv and
   Springer's free tier, fanned out concurrently behind one rung and fused by
   reciprocal rank. PubMed/PMC's open-access subset stays registered in the stack
@@ -240,8 +247,10 @@ security boundary in front of all of them:
 - **Web search** (§10.9, §32.11) — **Brave primary and Tavily secondary** (the bilingual evaluation ran 2026-09-17) behind one protocol, drawing §18.2's **separate quota**: a spent web-search budget skips a rung and never fails a turn, recorded as `quota_exhausted` rather than folded into "not entitled".
 - **The shared scraped-content cache** (§10.10) — keyed by URL hash,
   content-scoped and never user-scoped, with freshness from Firecrawl's own
-  `changeTracking`. A `removed` page is kept and refused rather than deleted, so
-  the next turn can say the page went away instead of reporting `empty`.
+  `changeTracking` where Firecrawl fetched the page and the local content hash
+  elsewhere. A page the origin reports gone (`404`, `410`) is kept and refused for
+  six hours rather than deleted, so the next turn can say the page went away
+  instead of reporting `empty` — and it is asked for again afterwards.
 
 Every external passage is written into `corpus_chunks` before it is returned, so
 a citation can reference it and §10.12 can verify a quotation against the stored

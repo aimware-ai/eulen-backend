@@ -55,6 +55,19 @@ retrieved. Every guarantee downstream is a guarantee about faithfulness to a sou
 them notices that the source is a robot detector. So the type system carries it: no
 `ExtractedDocument` exists for a page that failed the gate.
 
+**What counts as a page is decided before the bytes are read** (`disposition`, 2026-10-10).
+The gate used to look at the status only to find blocks, and at nothing about the body's type,
+so anything that was not a block became a document if it had two hundred characters in it: a
+real PDF fetched by the cheap rung came out as 439 characters of compressed-stream noise
+(`readable_text` measured 1,036,855 "characters" in it, so it did not even escalate), and a
+`404`, `410` or `500` page with a paragraph of apology text was grounded on, cached and shared
+across students. Both are the same defect — the pipeline answered *"can I get text out of
+this?"* when the question is *"is this a page, and did the origin say it was there?"* — and
+both are closed at the one place every byte passes. A response is a page only if its status is
+a success and its body is markup or plain text; a PDF is recognised as one (so the ladder can
+send it to the rung that parses PDFs), and a status that says the page is absent or broken is
+`empty`, not a document.
+
 **Chunking is part of the pipeline, not after it** (§21.4's last stage). External passages
 must be real `corpus_chunks` rows before they can be cited — `message_citations.chunk_id` is
 a foreign key and §10.12 verifies against the stored chunk — so text that stopped short of
@@ -68,7 +81,8 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Final
+from enum import StrEnum
+from typing import Final, NoReturn
 
 import trafilatura
 
@@ -110,6 +124,14 @@ A forty-character chunk is a heading or a caption. It ranks badly, it grounds no
 as a separate `corpus_chunks` row it is a citable passage that cannot support a citation.
 """
 
+MAXIMUM_TITLE_CHARACTERS: Final = 300
+"""The longest document title that reaches a citation.
+
+Three hundred characters is a long scholarly title with its subtitle; a title past it is a
+paragraph, and the passage header the model reads above every chunk is not the place for one.
+Whitespace is collapsed on the way, so a title cannot spread over lines the passage block
+reads as structure."""
+
 MINIMUM_DOCUMENT_CHARACTERS: Final = 200
 """The least extracted text a fetch must yield to count as a document.
 
@@ -138,6 +160,112 @@ class BlockedContentError(RuntimeError):
         super().__init__(f"{url} was blocked ({verdict.tier}): {verdict.detail}.")
 
 
+class Disposition(StrEnum):
+    """What a response is, before anyone tries to read it (§21.4, §10.11).
+
+    Five answers, because they lead to five different things: only `READABLE` goes on to the
+    block gate and the extractor; `PDF` is a document the cheap rung cannot read but the
+    hosted parser can; `GONE` is the origin saying the page does not exist, which is a fact
+    about the page worth remembering for a short while (`cache.mark_removed`); `FAILED` is any
+    other status that is not a page; and `UNSUPPORTED` is a body that is not markup or text at
+    all.
+    """
+
+    READABLE = "readable"
+    PDF = "pdf"
+    GONE = "gone"
+    FAILED = "failed"
+    UNSUPPORTED = "unsupported"
+
+
+MARKUP_CONTENT_TYPES: Final[frozenset[str]] = frozenset(
+    {"text/html", "application/xhtml+xml", "text/plain"}
+)
+"""The declared types whose body can be a page. `text/plain` is here because plain text is
+what a surprising number of academic hosts serve for a readable document, and `trafilatura`
+handles it; JSON, XML, feeds, images and `application/octet-stream` are not pages, whatever
+they contain."""
+
+PDF_CONTENT_TYPES: Final[frozenset[str]] = frozenset({"application/pdf", "application/x-pdf"})
+
+PDF_MAGIC: Final = "%PDF-"
+"""A PDF begins with this, whatever the server called it. Checked on the body as well as the
+header because a mislabelled PDF (`text/html`, or none) is common and is exactly the case a
+header-only check lets through."""
+
+_SNIFF_CHARACTERS: Final = 4_096
+"""How much of a body is inspected to decide whether it is binary. Binary formats announce
+themselves in their first block; reading further would cost the common case for nothing."""
+
+_BINARY_CONTROL_RATIO: Final = 0.01
+"""Above this share of C0 control characters (tab, newline, carriage return and form feed
+excepted) in the sniffed block, a body is binary. Markup and prose have none; a compressed
+stream is dense with them. One percent is two orders of magnitude from either."""
+
+BYTE_ORDER_AND_WHITESPACE: Final = "\ufeff \t\r\n"
+"""What may precede `%PDF-` without it being any less a PDF: a byte-order mark and whitespace."""
+
+_CONTROLS: Final = frozenset(chr(code) for code in range(0x20)) - frozenset("\t\n\r\f")
+
+
+def header_value(headers: Mapping[str, str], name: str) -> str | None:
+    """A response header by case-insensitive name, because HTTP header names are."""
+    wanted = name.lower()
+    for key, value in headers.items():
+        if key.lower() == wanted:
+            return value
+    return None
+
+
+def media_type(headers: Mapping[str, str]) -> str | None:
+    """The `Content-Type` as a bare lower-case `type/subtype`, parameters dropped."""
+    declared = header_value(headers, "content-type")
+    if declared is None:
+        return None
+    bare = declared.split(";", 1)[0].strip().lower()
+    return bare or None
+
+
+def _looks_binary(body: str) -> bool:
+    sample = body[:_SNIFF_CHARACTERS]
+    if not sample:
+        return False
+    controls = sum(1 for character in sample if character in _CONTROLS)
+    return controls / len(sample) > _BINARY_CONTROL_RATIO
+
+
+def disposition(response: RawResponse) -> Disposition:
+    """Whether `response` is a page, and if not, what it is instead (§21.4, §10.11).
+
+    Status first: the block statuses are the gate's business and are handled before this is
+    asked, so what reaches here as an error is an honest one. `404` and `410` are the origin
+    saying the page is not there; every other `4xx` and `5xx` is a failure to serve it; a
+    `204`, `205` or a redirect that was not followed has no body worth reading.
+
+    Then the body. A declared PDF, or a body that starts `%PDF-` whatever it was declared as,
+    is a PDF. A declared type outside `MARKUP_CONTENT_TYPES` is unsupported. A type that is
+    absent — which is every response from the hosted rungs, whose transport reports no headers
+    — is judged on the body alone, as is a markup type whose body is binary (a mislabelled
+    download).
+    """
+    status = response.status
+    if status in (404, 410):
+        return Disposition.GONE
+    if status >= 400:
+        return Disposition.FAILED
+    if status in (204, 205) or 300 <= status < 400:
+        return Disposition.FAILED
+    declared = media_type(response.headers)
+    body_start = response.body.lstrip(BYTE_ORDER_AND_WHITESPACE)
+    if declared in PDF_CONTENT_TYPES or body_start.startswith(PDF_MAGIC):
+        return Disposition.PDF
+    if declared is not None and declared not in MARKUP_CONTENT_TYPES:
+        return Disposition.UNSUPPORTED
+    if _looks_binary(response.body):
+        return Disposition.UNSUPPORTED
+    return Disposition.READABLE
+
+
 @dataclass(frozen=True, slots=True)
 class RawResponse:
     """What a fetch rung produces, before the gate has seen it.
@@ -159,6 +287,16 @@ class RawResponse:
     change_status: str | None = None
     """Firecrawl's `changeTracking` verdict where the fetch came from Firecrawl (§10.10);
     `None` from the rungs that have no such signal to report."""
+
+    unavailable: tuple[str, ...] = ()
+    """The rungs the ladder wanted for this fetch and was refused: configured, but declined by
+    the billing meter or past Eulen's own vendor ceiling. Empty for a fetch that was refused
+    nothing — including one that needed a rung the deployment simply does not have, which is
+    a fact about the deployment and not a refusal.
+
+    Carried on the response because it is the only way a caller can tell two unusable
+    responses apart — a page that has nothing, and a page a rung Eulen did not have could have
+    read — and §10.11 and §14.3 both forbid reporting the second as the first."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,28 +381,45 @@ def extract(response: RawResponse) -> ExtractedDocument | None:
     """§21.4's pipeline, in §21.4's order. The only route from bytes to text.
 
     Returns `None` where the page was reached and yielded nothing usable — `empty` in
-    §10.11's vocabulary, and a genuinely different fact from the block that raises. Raises
+    §10.11's vocabulary, and a genuinely different fact from the block that raises. That
+    covers a status that is not a page (`disposition`), a body that is not markup, and a
+    page that extracts to less than `MINIMUM_DOCUMENT_CHARACTERS`. Raises
     `BlockedContentError` where the gate fired, because a block says nothing about whether
     the material exists and must never be reported as absence (§32.44).
+
+    The order inside the gate is cheapest first and body last: the status and vendor headers
+    (`antibot.structural`), then what the response *is* (`disposition`), and only then the two
+    tiers that read the body — because running a regular expression over a megabyte of
+    compressed stream to learn that it is not a page is the cost the order exists to avoid.
     """
-    verdict = antibot.detect(status=response.status, headers=response.headers, html=response.body)
-    if verdict.blocked:
+    structural = antibot.structural(response.status, response.headers)
+    if structural.blocked:
+        _blocked(response, structural)
+    kind = disposition(response)
+    if kind is not Disposition.READABLE:
         logger.info(
-            "Fetched response was blocked and will not enter context",
+            "Fetched response is not a page and yields no document",
             extra={
                 "fetch_rung": response.rung,
-                "block_tier": verdict.tier.value if verdict.tier is not None else None,
-                "block_detail": verdict.detail,
+                "fetch_disposition": kind.value,
+                "fetch_status": response.status,
+                "fetch_content_type": media_type(response.headers),
             },
         )
-        raise BlockedContentError(response.url, verdict)
+        return None
+    verdict = antibot.detect(status=response.status, headers=response.headers, html=response.body)
+    if verdict.blocked:
+        _blocked(response, verdict)
 
     sanitised = sanitize.sanitize(response.body)
     if not sanitised:
         return None
 
+    # `trafilatura` deletes every format character, including the ones Arabic and Persian are
+    # written with (`sanitize.py`); they cross it as tokens and come back afterwards.
+    protected, key = sanitize.protect_orthography(sanitised)
     extracted = trafilatura.extract(
-        sanitised,
+        protected,
         url=response.url,
         # Precision over recall: a missing paragraph costs an answer some depth, while a
         # retained navigation rail is text the model may quote as though it were a source.
@@ -283,7 +438,7 @@ def extract(response: RawResponse) -> ExtractedDocument | None:
     if extracted is None:
         return None
 
-    text = sanitize.strip_invisible_characters(extracted).strip()
+    text = sanitize.strip_invisible_characters(sanitize.restore_orthography(extracted, key)).strip()
     if len(text) < MINIMUM_DOCUMENT_CHARACTERS:
         return None
 
@@ -297,6 +452,18 @@ def extract(response: RawResponse) -> ExtractedDocument | None:
     )
 
 
+def _blocked(response: RawResponse, verdict: BlockVerdict) -> NoReturn:
+    logger.info(
+        "Fetched response was blocked and will not enter context",
+        extra={
+            "fetch_rung": response.rung,
+            "block_tier": verdict.tier.value if verdict.tier is not None else None,
+            "block_detail": verdict.detail,
+        },
+    )
+    raise BlockedContentError(response.url, verdict)
+
+
 def _title(html: str, url: str) -> str:
     """What a citation will name this document (§10.12, §6.2).
 
@@ -304,20 +471,32 @@ def _title(html: str, url: str) -> str:
     non-null precisely so a passage a student cannot attribute never exists — and "Untitled"
     attributes nothing while the URL at least says where the claim came from.
 
-    Invisible characters are stripped from the title too. A title is model-visible text and
-    is rendered to the student beneath the answer, so it is exactly as much of an injection
-    surface as the body and gets exactly the same treatment.
+    Invisible characters are stripped from the title too, with the orthographic ones carried
+    across the metadata extractor exactly as in the body, and the result is bounded:
+    a title is model-visible text rendered above every passage and to the student beneath the
+    answer, so it is exactly as much of an injection surface as the body, and a page's `<h1>`
+    is as long as the page's author likes.
     """
+    protected, key = sanitize.protect_orthography(html)
     try:
-        metadata = trafilatura.extract_metadata(html)
+        metadata = trafilatura.extract_metadata(protected)
     except Exception:
         metadata = None
     candidate = getattr(metadata, "title", None) if metadata is not None else None
     if isinstance(candidate, str):
-        title = sanitize.strip_invisible_characters(candidate).strip()
+        title = sanitize.strip_invisible_characters(
+            sanitize.restore_orthography(candidate, key)
+        ).strip()
         if title:
-            return title
+            return _bounded_title(title)
     return url
+
+
+def _bounded_title(title: str) -> str:
+    collapsed = " ".join(title.split())
+    if len(collapsed) <= MAXIMUM_TITLE_CHARACTERS:
+        return collapsed
+    return collapsed[: MAXIMUM_TITLE_CHARACTERS - 1].rstrip() + "\u2026"
 
 
 def extract_all(responses: Sequence[RawResponse]) -> tuple[ExtractedDocument, ...]:
@@ -342,12 +521,19 @@ def extract_all(responses: Sequence[RawResponse]) -> tuple[ExtractedDocument, ..
 __all__ = [
     "CHUNK_OVERLAP_CHARACTERS",
     "CHUNK_TARGET_CHARACTERS",
+    "MARKUP_CONTENT_TYPES",
+    "MAXIMUM_TITLE_CHARACTERS",
     "MINIMUM_CHUNK_CHARACTERS",
     "MINIMUM_DOCUMENT_CHARACTERS",
+    "PDF_CONTENT_TYPES",
     "BlockedContentError",
+    "Disposition",
     "ExtractedDocument",
     "RawResponse",
     "chunk_text",
+    "disposition",
     "extract",
     "extract_all",
+    "header_value",
+    "media_type",
 ]

@@ -91,14 +91,20 @@ class KnowledgeRuntime:
     second Crossref client with a second contact address (§21.4's honest identification)."""
 
     firecrawl: FirecrawlClient
-    """§10.9's hosted client, held for the same reason `crossref` is: §14.3's recurring-
-    monitoring check (Phase 10) needs the same fetch-and-changeTracking capability the
-    paper-passages rung already holds, and building a second client would be a second
-    connection pool to the same external service for no reason."""
+    """§10.9's hosted client, held for the same reason `crossref` is: the paper-passages rung,
+    the fetch ladder's rung 2 and the monitoring task's configured-or-not answer all read the
+    one client, and building a second would be a second connection pool to the same external
+    service for no reason."""
 
     pacer: pacing.ProviderPacer
     """§32.73's gate, held so §32.40's sweep paces its walk through the same object the
     request path uses rather than through a second one with a second set of counters."""
+
+    ladder: FetchLadder
+    """§32.43's fetch ladder, held so §14.3's recurring monitoring reads a student's page down
+    the same path — the SSRF guard, the per-host throttle, the cheap rung first — that web search
+    reads a discovered one down. A check used to call the hosted scraper directly, which was the
+    one route from a URL a student typed to the network that skipped all three."""
 
     def budget(self) -> DescentBudget:
         """A fresh budget for one turn (§10.1.1 requirement 2).
@@ -363,6 +369,23 @@ def build_knowledge_runtime(
             rerank_ceiling=settings.retrieval_rerank_candidates,
         )
 
+    ladder = FetchLadder(
+        policy=policy,
+        host_throttle=build_host_throttle(settings, redis),
+        firecrawl=firecrawl,
+        pacer=pacer,
+        # Rung 3 is billed per session minute; like the scraper above, a browser Eulen has no
+        # catalogued price for is never reached (§18.3).
+        browser=BrowserFetcher(
+            (
+                settings.browser_cdp_url
+                if metering.prices_vendor(Vendor.HOSTED_BROWSER, datetime.now(UTC))
+                else None
+            ),
+            policy=policy,
+        ),
+    )
+
     registry = SourceRegistry()
     registry.register(
         library.book_library_visual(
@@ -424,22 +447,7 @@ def build_knowledge_runtime(
     registry.register(
         websearch.WebSearchSource(
             provider=search,
-            ladder=FetchLadder(
-                policy=policy,
-                host_throttle=build_host_throttle(settings, redis),
-                firecrawl=firecrawl,
-                pacer=pacer,
-                # Rung 3 is billed per session minute; like the scraper above, a browser
-                # Eulen has no catalogued price for is never reached (§18.3).
-                browser=BrowserFetcher(
-                    (
-                        settings.browser_cdp_url
-                        if metering.prices_vendor(Vendor.HOSTED_BROWSER, datetime.now(UTC))
-                        else None
-                    ),
-                    policy=policy,
-                ),
-            ),
+            ladder=ladder,
             cache=WebCache(ttl=timedelta(hours=settings.web_cache_ttl_hours)),
             database=database,
             reranker=reranker,
@@ -463,6 +471,7 @@ def build_knowledge_runtime(
         crossref=crossref,
         firecrawl=firecrawl,
         pacer=pacer,
+        ladder=ladder,
     )
 
 

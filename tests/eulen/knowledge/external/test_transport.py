@@ -105,7 +105,7 @@ def pinned(port: int, path: str = "/") -> PinnedUrl:
     return PinnedUrl(
         url=f"http://127.0.0.1:{port}{path}",
         host="127.0.0.1",
-        address="127.0.0.1",
+        addresses=("127.0.0.1",),
         port=port,
         scheme="http",
     )
@@ -192,7 +192,7 @@ async def test_an_unreachable_origin_raises_from_the_fetcher() -> None:
             PinnedUrl(
                 url="http://127.0.0.1:1/",
                 host="127.0.0.1",
-                address="127.0.0.1",
+                addresses=("127.0.0.1",),
                 port=1,
                 scheme="http",
             )
@@ -485,3 +485,73 @@ def test_the_event_loop_is_not_left_holding_anything() -> None:
     """A guard that the module's own fixtures shut their server down: a leaked thread would
     make a later test's port binding intermittent."""
     assert asyncio.get_event_loop_policy() is not None
+
+
+# ----------------------------------------------------------- the pin is what is used (F5) ---
+
+
+def named(port: int, *addresses: str) -> PinnedUrl:
+    """A pin for a *name* that exists nowhere in DNS, so the only way a request reaches the
+    server is through the pin."""
+    return PinnedUrl(
+        url=f"http://pintest.example:{port}/",
+        host="pintest.example",
+        addresses=addresses,
+        port=port,
+        scheme="http",
+    )
+
+
+async def test_the_request_goes_to_the_pinned_address_and_carries_the_hostname(
+    origin: int,
+) -> None:
+    """The name resolves nowhere, so a 200 proves libcurl used the pin; the `Host` header
+    proves TLS-style identity (SNI, `Host`, certificate checks) still follows the name."""
+    seen: list[str] = []
+
+    class Recording(_Handler):
+        def do_GET(self) -> None:
+            seen.append(self.headers.get("Host", ""))
+            super().do_GET()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Recording)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        port = int(server.server_address[1])
+        response = await ImpersonatingFetcher(policy()).fetch(named(port, "127.0.0.1"))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert response.status == 200
+    assert seen == [f"pintest.example:{port}"]
+
+
+async def test_a_dead_first_address_falls_back_to_the_next_validated_one(origin: int) -> None:
+    """**Every validated address is pinned.** A name with an IPv6 answer a host cannot reach
+    and an IPv4 one it can is routine; pinning only the first turned that page into a
+    connection failure. Measured: libcurl walks the list itself."""
+    response = await ImpersonatingFetcher(policy()).fetch(named(origin, "::1", "127.0.0.1"))
+
+    assert response.status == 200
+
+
+async def test_an_environment_proxy_cannot_route_around_the_pin(
+    origin: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """**The defect: libcurl reads `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` itself.** A
+    proxy resolves the name itself and connects to whatever it answers, so the validated
+    address was never the one used. The proxy here is a dead port: a session that honoured it
+    could not have reached the origin.
+
+    Worth stating because the obvious fix does not work: `curl-cffi`'s `trust_env=False` was
+    measured to leave the proxy in force. Only an empty `CURLOPT_PROXY` (or `NOPROXY "*"`)
+    stops libcurl, which is what the rung sets."""
+    for variable in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "HTTPS_PROXY"):
+        monkeypatch.setenv(variable, "http://127.0.0.1:9")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+
+    response = await ImpersonatingFetcher(policy()).fetch(named(origin, "127.0.0.1"))
+
+    assert response.status == 200

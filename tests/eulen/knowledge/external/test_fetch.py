@@ -22,10 +22,11 @@ from datetime import timedelta
 import pytest
 
 from eulen.analytics.vendors import Vendor
-from eulen.knowledge.external.boundary import RawResponse
+from eulen.knowledge.external.boundary import RawResponse, extract
 from eulen.knowledge.external.fetch import (
     AuthenticationWallError,
     BrowserFetcher,
+    BrowserRequestGuard,
     BrowserSessionError,
     FetchError,
     FetchLadder,
@@ -698,3 +699,408 @@ def test_every_rung_shares_one_identity() -> None:
         POLICY.headers
         == FetchPolicy(user_agent=POLICY.user_agent, timeout_seconds=1.0, max_bytes=1).headers
     )
+
+
+# ======================================================================================
+# 2026-10-10: what a response is before it is read (F3), what each rung promises about the
+# network (F5), and what the ladder reports about the rungs it was refused.
+# ======================================================================================
+
+PDF_BODY = "%PDF-1.5\n%binary\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n" + ("x\x01\x9c" * 300)
+PDF = {"Content-Type": "application/pdf"}
+
+
+# ---------------------------------------------------------------- a PDF escalates (F3) ---
+
+
+def test_a_pdf_escalates_to_the_rung_that_can_read_it() -> None:
+    """The cheap rung used to hand a PDF's bytes to the extractor as though they were markup,
+    and `readable_text` measured one at over a million characters, so the unrendered-content
+    check never fired. The type is what escalates it."""
+    assert needs_escalation(response(PDF_BODY, headers=PDF)) is not None
+    assert needs_escalation(response(PDF_BODY)) is not None  # mislabelled: judged by its bytes
+
+
+@pytest.mark.parametrize(
+    ("body", "status", "headers"),
+    [
+        ('{"text": "' + "x" * 600 + '"}', 200, {"Content-Type": "application/json"}),
+        ("<urlset></urlset>", 200, {"Content-Type": "application/xml"}),
+        ("\x89PNG" + "\x00" * 600, 200, {"Content-Type": "image/png"}),
+        (ARTICLE, 500, {}),
+        (ARTICLE, 410, {}),
+        (ARTICLE, 204, {}),
+    ],
+    ids=["json", "xml", "image", "500", "410", "204"],
+)
+def test_a_response_that_is_not_a_page_does_not_escalate(
+    body: str, status: int, headers: dict[str, str]
+) -> None:
+    """Nothing a higher rung does makes a JSON document, an image or an error page readable;
+    escalating would spend the expensive rungs re-confirming it."""
+    assert needs_escalation(response(body, status=status, headers=headers)) is None
+
+
+async def test_a_pdf_is_read_by_the_hosted_rung_and_never_by_the_browser() -> None:
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="x", html=ARTICLE, credits=3))
+    browser = StubBrowser(configured=True)
+    walk, _ = ladder(
+        answers=[response(PDF_BODY, headers=PDF)], firecrawl=firecrawl, browser=browser
+    )
+    meter = RecordingMeter()
+
+    result = await walk.fetch("https://example.org/paper.pdf", meter=meter)
+
+    assert result.rung == Rung.FIRECRAWL.value
+    assert firecrawl.calls == ["https://example.org/paper.pdf"]
+    assert browser.calls == []
+    assert meter.used == [(Vendor.FIRECRAWL, 3)]
+
+
+async def test_a_pdf_the_hosted_rung_could_not_parse_is_not_handed_to_a_browser() -> None:
+    """A browser renders markup. Handing it a PDF would bill session minutes to be shown the
+    browser's own PDF viewer, so the best response stays rung 1's — which the boundary then
+    reports as empty."""
+    browser = StubBrowser(configured=True)
+    walk, _ = ladder(
+        answers=[response(PDF_BODY, headers=PDF)],
+        firecrawl=StubFirecrawl(page=None),
+        browser=browser,
+    )
+
+    result = await walk.fetch("https://example.org/paper.pdf", meter=RecordingMeter())
+
+    assert browser.calls == []
+    assert result.rung == Rung.IMPERSONATE.value
+    assert result.body == PDF_BODY
+
+
+async def test_a_pdf_with_no_hosted_rung_is_returned_for_the_boundary_to_refuse() -> None:
+    walk, _ = ladder(
+        answers=[response(PDF_BODY, headers=PDF)],
+        firecrawl=StubFirecrawl(configured=False),
+        browser=StubBrowser(configured=True),
+    )
+
+    result = await walk.fetch("https://example.org/paper.pdf", meter=RecordingMeter())
+
+    assert result.rung == Rung.IMPERSONATE.value
+    assert extract(result) is None
+
+
+async def test_json_is_not_escalated_by_the_ladder() -> None:
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="x", html=ARTICLE))
+    walk, _ = ladder(
+        answers=[response("{}", headers={"Content-Type": "application/json"})],
+        firecrawl=firecrawl,
+    )
+
+    await walk.fetch("https://example.org/api", meter=RecordingMeter())
+
+    assert firecrawl.calls == []
+
+
+# ---------------------------------------------------- what the ladder was refused (F1) ---
+
+
+async def test_a_hosted_rung_past_eulens_own_ceiling_is_reported_as_refused() -> None:
+    """The only way a caller can tell 'the page has nothing' from 'the rung that could have
+    read it said no' — which §10.11 and §14.3 both forbid conflating."""
+    walk, _ = ladder(
+        answers=[response(CHALLENGE)],
+        firecrawl=StubFirecrawl(page=ScrapedPage(url="x", html=ARTICLE)),
+        pacer=StubPacer(allowed=False),
+    )
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert result.unavailable == (Rung.FIRECRAWL.value,)
+
+
+async def test_a_hosted_rung_the_meter_refused_is_reported_as_refused() -> None:
+    walk, _ = ladder(
+        answers=[response(CHALLENGE)],
+        firecrawl=StubFirecrawl(page=ScrapedPage(url="x", html=ARTICLE)),
+    )
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter(approves=False))
+
+    assert result.unavailable == (Rung.FIRECRAWL.value,)
+
+
+async def test_a_browser_the_meter_refused_is_reported_as_refused() -> None:
+    walk, _ = ladder(
+        answers=[response(SHELL)],
+        firecrawl=StubFirecrawl(configured=False),
+        browser=StubBrowser(configured=True),
+    )
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter(approves=False))
+
+    assert result.unavailable == (Rung.BROWSER.value,)
+
+
+async def test_a_rung_the_deployment_does_not_have_is_not_a_refusal() -> None:
+    """A permanent fact about the deployment, not a transient 'no' — reporting it would turn
+    every page a deployment without a hosted fetch cannot read into 'did not look'."""
+    walk, _ = ladder(
+        answers=[response(CHALLENGE)],
+        firecrawl=StubFirecrawl(configured=False),
+        browser=StubBrowser(configured=False),
+    )
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert result.unavailable == ()
+
+
+async def test_a_fetch_nothing_refused_reports_nothing() -> None:
+    walk, _ = ladder(answers=[response(ARTICLE)])
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert result.unavailable == ()
+
+
+# ------------------------------------------------ rung 2: where the vendor landed (F5) ---
+
+
+async def test_a_scrape_that_landed_on_an_internal_address_is_discarded_but_still_charged() -> None:
+    """The vendor follows redirects on its own network, where Eulen's private addresses do not
+    exist — but a page that *landed* on one is not a page to ground an answer on. It was
+    billed, and nothing it returned is used."""
+    firecrawl = StubFirecrawl(
+        page=ScrapedPage(
+            url="https://example.org/p",
+            html=ARTICLE,
+            credits=2,
+            landed_url="http://169.254.169.254/latest/meta-data/",
+        )
+    )
+    meter = RecordingMeter()
+    walk, _ = ladder(answers=[response(CHALLENGE)], firecrawl=firecrawl)
+
+    result = await walk.fetch("https://example.org/p", meter=meter)
+
+    assert result.rung == Rung.IMPERSONATE.value
+    assert meter.used == [(Vendor.FIRECRAWL, 2)]
+
+
+async def test_a_scrape_that_landed_somewhere_public_is_used() -> None:
+    firecrawl = StubFirecrawl(
+        page=ScrapedPage(
+            url="https://example.org/p", html=ARTICLE, landed_url="https://www.example.org/p"
+        )
+    )
+    walk, _ = ladder(answers=[response(CHALLENGE)], firecrawl=firecrawl)
+
+    result = await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert result.rung == Rung.FIRECRAWL.value
+
+
+# ------------------------------------------------------ rung 3: every request guarded ---
+
+
+def public_resolver(host: str, port: int) -> tuple[str, ...]:
+    """Every name is public except one that is not, as a split-horizon resolver would have it."""
+    return ("10.0.0.5",) if host == "internal.example" else ("93.184.216.34",)
+
+
+@dataclass
+class FakeRequest:
+    url: str
+    resource_type: str = "document"
+
+
+@dataclass
+class FakeRoute:
+    request: FakeRequest
+    verdict: str = ""
+
+    async def abort(self, code: str = "failed") -> None:
+        self.verdict = f"abort:{code}"
+
+    async def continue_(self) -> None:
+        self.verdict = "continue"
+
+
+async def test_the_browser_guard_lets_a_public_origin_through() -> None:
+    guard = BrowserRequestGuard(resolver=public_resolver)
+    route = FakeRoute(FakeRequest("https://cdn.example.org/app.js", "script"))
+
+    await guard.route(route)
+
+    assert route.verdict == "continue"
+    assert guard.refused == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://internal.example/admin",
+        "http://localhost:6379/",
+        "http://redis.railway.internal:6379/",
+        "http://[::1]/",
+        "ftp://example.org/file",
+    ],
+)
+async def test_the_browser_guard_aborts_a_request_to_an_address_eulen_will_not_reach(
+    url: str,
+) -> None:
+    """**What the guard on the first URL cannot see:** a redirect hop, a script's `fetch`, an
+    image tag. On a self-run Chromium inside Eulen's network each of these is a request from
+    inside it."""
+    guard = BrowserRequestGuard(resolver=public_resolver)
+    route = FakeRoute(FakeRequest(url, "fetch"))
+
+    await guard.route(route)
+
+    assert route.verdict == "abort:blockedbyclient"
+    assert guard.refused == [url]
+
+
+@pytest.mark.parametrize("kind", ["image", "media", "font", "websocket", "eventsource"])
+async def test_the_browser_never_loads_what_a_rendered_dom_does_not_need(kind: str) -> None:
+    """Pictures, audio and fonts add nothing to the DOM, bill session minutes, and are the
+    channels an injected page would use to talk to something other than its own origin."""
+    guard = BrowserRequestGuard(resolver=public_resolver)
+    route = FakeRoute(FakeRequest("https://cdn.example.org/x", kind))
+
+    await guard.route(route)
+
+    assert route.verdict == "abort:blockedbyclient"
+
+
+@pytest.mark.parametrize(
+    "url", ["data:text/html,hi", "blob:https://example.org/abc", "about:blank"]
+)
+async def test_hostless_schemes_name_nowhere_and_are_allowed(url: str) -> None:
+    guard = BrowserRequestGuard(resolver=public_resolver)
+    route = FakeRoute(FakeRequest(url, "document"))
+
+    await guard.route(route)
+
+    assert route.verdict == "continue"
+
+
+async def test_the_guard_resolves_an_origin_once_per_session() -> None:
+    calls: list[str] = []
+
+    def counting(host: str, port: int) -> tuple[str, ...]:
+        calls.append(host)
+        return ("93.184.216.34",)
+
+    guard = BrowserRequestGuard(resolver=counting)
+    for path in ("a.js", "b.css", "c.json"):
+        await guard.permits(f"https://cdn.example.org/{path}")
+
+    assert calls == ["cdn.example.org"]
+
+
+async def test_a_websocket_is_closed_not_opened() -> None:
+    closed: list[tuple[int, str]] = []
+
+    class Socket:
+        async def close(self, *, code: int, reason: str) -> None:
+            closed.append((code, reason))
+
+    await BrowserRequestGuard.refuse_websocket(Socket())
+
+    assert closed == [(1008, "blocked")]
+
+
+# --- the rung wires the guard in, against a stand-in for Playwright's own objects ---
+
+
+@dataclass
+class FakeResponse:
+    status: int = 200
+    headers: dict[str, str] = field(default_factory=lambda: {"content-type": "text/html"})
+
+
+@dataclass
+class FakePage:
+    visited: list[str] = field(default_factory=list)
+
+    async def goto(self, url: str, *, timeout: float, wait_until: str) -> FakeResponse:
+        self.visited.append(url)
+        return FakeResponse()
+
+    async def content(self) -> str:
+        return ARTICLE
+
+
+@dataclass
+class FakeContext:
+    kwargs: dict[str, object]
+    routes: list[tuple[str, object]] = field(default_factory=list)
+    sockets: list[tuple[str, object]] = field(default_factory=list)
+    page: FakePage = field(default_factory=FakePage)
+    closed: bool = False
+
+    async def route(self, pattern: str, handler: object) -> None:
+        self.routes.append((pattern, handler))
+
+    async def route_web_socket(self, pattern: str, handler: object) -> None:
+        self.sockets.append((pattern, handler))
+
+    async def new_page(self) -> FakePage:
+        return self.page
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+@dataclass
+class FakeBrowser:
+    contexts: list[FakeContext] = field(default_factory=list)
+
+    async def new_context(self, **kwargs: object) -> FakeContext:
+        self.contexts.append(FakeContext(kwargs))
+        return self.contexts[-1]
+
+    async def close(self) -> None:
+        return None
+
+
+async def test_the_browser_session_guards_every_request_and_refuses_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wiring, not the policy: a context is created with downloads and service workers
+    refused, every request goes through the guard, and WebSockets are closed."""
+    browser = FakeBrowser()
+
+    class Chromium:
+        async def connect_over_cdp(self, url: str, *, timeout: float) -> FakeBrowser:
+            return browser
+
+    class Driver:
+        chromium = Chromium()
+
+    @asynccontextmanager
+    async def fake_playwright() -> AsyncIterator[Driver]:
+        yield Driver()
+
+    monkeypatch.setattr("playwright.async_api.async_playwright", fake_playwright)
+    fetcher = BrowserFetcher("wss://connect.example/v1", policy=POLICY, resolver=public_resolver)
+    pinned = PinnedUrl(
+        url="https://example.org/p",
+        host="example.org",
+        addresses=("93.184.216.34",),
+        port=443,
+        scheme="https",
+    )
+
+    result, minutes = await fetcher.fetch(pinned)
+
+    [context] = browser.contexts
+    assert context.kwargs["accept_downloads"] is False
+    assert context.kwargs["service_workers"] == "block"
+    assert [pattern for pattern, _ in context.routes] == ["**/*"]
+    assert [pattern for pattern, _ in context.sockets] == ["**/*"]
+    assert context.page.visited == ["https://example.org/p"]
+    assert context.closed
+    assert result.rung == Rung.BROWSER.value
+    assert minutes >= 1

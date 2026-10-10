@@ -12,8 +12,16 @@ in this module takes a base URL.
 package ships no `py.typed`, so `mypy --strict` reads it as `Any`, and §10.9 records that
 its research methods *"return raw camelCase dicts rather than typed models"* — a fact about
 the SDK, not a gap in it. The narrowed mypy override in `pyproject.toml` is safe only
-because this module is where the untyped values stop: a `Document`, a `SearchData` and a
-research dict all become Eulen dataclasses before any caller sees them.
+because this module is where the untyped values stop: a `Document` and a research dict
+become Eulen dataclasses before any caller sees them.
+
+**Three calls, and only three** (reconciled 2026-10-10). `scrape` is rung 2 of the fetch
+ladder; `search_papers` and `read_paper` are rung 4. An earlier version also wrapped `/search`
+and `/map`, for consumers (Deep Research, recurring monitoring) that were built on other
+paths — web discovery is Brave/Tavily, and monitoring fetches down the ladder — so nothing
+ever called them, and a wrapper nothing calls is a vendor surface kept paid for in review and
+upgrade effort. They are gone; `/parse` was never wrapped. The SDK still carries all of them
+should a consumer arrive.
 
 **Scraping asks for raw HTML, never markdown, and that is a security requirement.** Firecrawl
 will happily return clean markdown, and taking it would skip §21.4's pipeline entirely:
@@ -26,8 +34,10 @@ pays a little extra extraction CPU to keep one security control instead of two.
 **`changeTracking` is Firecrawl's, not Eulen's** (§10.10). It returns `new | same | changed
 | removed` per URL with snapshots that persist, at no extra credit cost for the basic mode
 — so §10.10 uses it rather than a hand-rolled differ. `same` refreshes a cache TTL without
-re-extracting, `changed` re-extracts, and `removed` marks an entry unusable for grounding
-and is surfaced honestly rather than served stale.
+re-extracting, `changed` re-extracts, and `removed` marks an entry unusable for grounding for
+a bounded time (`cache.GONE_TTL`) and is surfaced honestly rather than served stale. It is
+requested on **every** rung-2 scrape, not only monitoring's, and it exists only on that rung:
+a page rungs 1 or 3 read carries no verdict, and the local content hash is what decides there.
 
 **Absent configuration is an unavailable rung, never a failure** (§10.1.1, §32.44). An unset
 `FIRECRAWL_API_KEY` makes `is_configured` false, the ladder stops at rung 1 and the
@@ -101,19 +111,12 @@ class ScrapedPage:
     document with no usable HTML was still billed, which is why `html` may be empty here
     rather than the whole page being `None`."""
 
-
-@dataclass(frozen=True, slots=True)
-class SearchHit:
-    """One result from Firecrawl `/search` — a URL to consider, not content.
-
-    §10.9 uses `/search` *"with `scrapeOptions` when content is needed, without when a
-    result list suffices"*. This is the without case: discovery produces ranked URLs, and
-    the fetch ladder decides what any of them costs to read.
-    """
-
-    url: str
-    title: str = ""
-    description: str = ""
+    landed_url: str = ""
+    """Where the vendor says the page actually came from (`metadata.url`), which differs from
+    `url` after a redirect the vendor followed. Empty where the response names none. The
+    ladder checks it against the SSRF guard's spelling rules (`fetch.FetchLadder._scrape`):
+    the vendor follows redirects on its own network, where Eulen's private addresses do not
+    exist, but a page that *landed* on one is not a page to ground an answer on."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,48 +288,8 @@ class FirecrawlClient:
             status=_status(metadata),
             change_status=_change_status(getattr(document, "change_tracking", None)),
             credits=_credits_used(metadata),
+            landed_url=_string(getattr(metadata, "url", None)),
         )
-
-    async def search(self, query: str, *, limit: int) -> tuple[SearchHit, ...]:
-        """Firecrawl `/search`, without `scrapeOptions` — a result list, not content (§10.9).
-
-        Without content deliberately: asking for both in one call scrapes every result
-        whether or not the ranking survives, and the ladder exists precisely so a URL is
-        read by the cheapest rung that can read it rather than by the most expensive one
-        that happened to find it.
-        """
-        data = await asyncio.wait_for(
-            self._require().search(query, limit=limit), timeout=self._timeout
-        )
-        hits: list[SearchHit] = []
-        for item in getattr(data, "web", None) or ():
-            url = _string(getattr(item, "url", None))
-            if not url:
-                continue
-            hits.append(
-                SearchHit(
-                    url=url,
-                    title=_string(getattr(item, "title", None)),
-                    description=_string(getattr(item, "description", None)),
-                )
-            )
-        return tuple(hits)
-
-    async def map_site(self, url: str, *, limit: int) -> tuple[str, ...]:
-        """Firecrawl `/map`: the URLs a site exposes (§10.9).
-
-        Discovery rather than retrieval — it returns addresses and no content, so nothing it
-        produces reaches a model without going down the ladder and through the boundary
-        first. Phase 10's Deep Research and §14.3's recurring monitoring are its consumers;
-        it is built here because the client is this phase's deliverable.
-        """
-        data = await asyncio.wait_for(self._require().map(url, limit=limit), timeout=self._timeout)
-        found: list[str] = []
-        for link in getattr(data, "links", None) or ():
-            address = _string(getattr(link, "url", None)) or _string(link)
-            if address:
-                found.append(address)
-        return tuple(found)
 
     async def search_papers(self, query: str, *, limit: int) -> tuple[PaperSearchHit, ...]:
         """Firecrawl `search_papers`: abstract-level candidate papers matching a query
@@ -563,5 +526,4 @@ __all__ = [
     "PaperRead",
     "PaperSearchHit",
     "ScrapedPage",
-    "SearchHit",
 ]

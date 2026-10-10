@@ -1183,6 +1183,14 @@ class AppSettings(BaseSettings):
     integration. **Absent means the rung is unavailable, never that the ladder failed** --
     the fetch stops at Firecrawl and records which rung answered (§32.44).
 
+    **A browser on a network that can reach Eulen's internals needs an egress policy.** Every
+    request the browser makes is validated by the SSRF guard before it is sent
+    (`fetch.BrowserRequestGuard`), which closes redirects, subresources and a page that names
+    an internal address. A browser resolves names itself, though, so the guard cannot pin the
+    connection it approves: against a resolver that answers differently the second time, only
+    a network control holds. A hosted browser on somebody else's network needs none; a
+    self-run one on Railway's private network does (OPERATIONS.md, rung 3).
+
     Treated as a secret in `eulen/observability/logging.py`: a hosted CDP endpoint carries
     its credential in the URL, and §21.1 makes a leaked credential in an indefinitely
     retained log a permanent record."""

@@ -91,9 +91,12 @@ dependencies = [
     # Chromium over CDP (`BROWSER_CDP_URL`) rather than launching a local browser, so
     # no browser binary and no OS-level dependency enters the image -- which is what
     # keeps §27's manifest, §28's licence register and §30's deployment honest about a
-    # rung §32.43 names but no prior document provisioned. Reached only where a page
-    # needs genuine interaction (click / fill / paginate); it never bypasses an
-    # authentication or paywall boundary, and it never solves a challenge (§21.4).
+    # rung §32.43 names but no prior document provisioned. A second renderer, reached
+    # when rung 2 gave nothing acceptable: it loads the URL and returns the DOM, and
+    # clicks, fills and paginates nothing (an earlier comment said it did). Every request
+    # it makes is validated by the SSRF guard first. It never bypasses an authentication
+    # or paywall boundary, and it never solves a challenge (§21.4). Dormant in every
+    # deployment until `BROWSER_CDP_URL` is set and `hosted_browser` is priced.
     #
     # Licences, per §28's standing check: trafilatura Apache-2.0, curl-cffi MIT,
     # firecrawl-py MIT, playwright Apache-2.0. Their transitive additions are permissive
@@ -113,6 +116,15 @@ dependencies = [
     # is the failure mode the stage exists to close. Declaring it makes the dependency
     # visible to §28's licence check rather than inherited by accident.
     "lxml>=6.1",
+    # `tinycss2` parses the inline `style` attribute the hidden-content sanitiser decides on
+    # (§21.4). The earlier rule matched substrings of the flattened attribute, so `min-width:0`
+    # (flex layout), `opacity:0.9` and `font-size:0.9em` all read as "hidden" and removed their
+    # whole subtree -- up to the entire article. A hiding rule has to be a statement about a
+    # declaration's *property and value*, which is what a CSS tokenizer gives and a substring
+    # test cannot. Already in the runtime tree through WeasyPrint (which parses CSS with it);
+    # declared directly because `sanitize.py` imports it directly, for the reason `lxml` is.
+    # Licence: BSD-3-Clause (§28's standing check).
+    "tinycss2>=1.4",
     "curl-cffi>=0.16",
     "firecrawl-py>=4.40",
     "playwright>=1.62",
@@ -554,6 +566,14 @@ ignore_missing_imports = true
 # and need no entry.
 [[tool.mypy.overrides]]
 module = ["firecrawl.*"]
+ignore_missing_imports = true
+
+# `tinycss2` ships no `py.typed` marker. Same narrowing, same reason: the boundary is
+# `eulen/knowledge/external/sanitize.py`, where its tokens are read for a keyword, a number or
+# a length and nothing else -- no tinycss2 object leaves that module, and every verdict it
+# supports is a `bool`.
+[[tool.mypy.overrides]]
+module = ["tinycss2.*"]
 ignore_missing_imports = true
 
 # `tavily-python` ships no `py.typed` marker either. Same narrowing, same reason: the

@@ -58,6 +58,18 @@ hosted-browser vendor — the reasoning is §16.4.1 of the architecture.
 4. **Never** point `BROWSER_CDP_URL` (§10.9's fetch ladder) at this service. That browser
    visits pages a turn chose on the open internet; this one sits beside the database.
 
+**If rung 3 is ever switched on, where its browser runs decides what it needs.** The ladder
+validates every request the browser makes (the navigation, each redirect hop, each subresource)
+against the SSRF guard, and refuses WebSockets, downloads, service workers and media. A browser
+resolves names itself, though, so that validation is a check at an instant and not a pin on
+the connection that follows. A **hosted browser on somebody else's network** (Browserbase) can
+reach nothing of Eulen's and needs nothing more. A **self-run Chromium on Railway's private
+network** can reach the database and Redis, and needs an egress policy on its own service: deny
+the private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fd00::/8`, `fe80::/10`,
+`169.254.0.0/16`) and `*.railway.internal` at the network layer, as §21.4 allows. The setting is
+refused nowhere in code, because the code cannot know where a URL points; this is the control
+that does.
+
 **Checking it works.** Export a Writer document containing a Mermaid diagram as PDF. The
 diagram is a picture, not its labelled source, and `worker-long-running` logs
 `Mermaid diagrams rendered` with `diagram_rendered` equal to `diagram_count` and a

@@ -17,13 +17,25 @@ extra credit cost for the basic mode — so Eulen reads a verdict rather than co
   needs neither.
 - **`changed`** is re-extracted and re-chunked.
 - **`removed`** marks the entry **unusable for grounding, surfaced honestly rather than
-  served stale**.
+  served stale** — for a bounded time (below).
 - **`new`** is an ordinary first fetch.
 
 **A `removed` entry is not deleted, and that distinction is §10.11's.** Deleting it would
 make the next turn's descent report `empty` — *we looked and there is nothing* — for a page
 that demonstrably had something and has been taken down. Keeping the row and refusing to
 serve it lets the caller say the true thing.
+
+**A `removed` entry expires, and until 2026-10-10 it did not.** `get` returned a removed row
+before it looked at the clock, and the search rung skipped any row that was not `usable`, so
+a page marked removed once was never fetched again: no sweep called `mark_removed` or
+`expired`, no write could reach the row, and the row is shared by every student. One transient
+`404` from an origin's CDN, seen once, took a page out of web grounding for good. Absence is a
+fact about a moment, so it is now recorded as one: a removal is honoured for `GONE_TTL`, after
+which the row is an ordinary miss and the next fetch decides — and a fetch that finds the page
+again clears the verdict (`store`). The row's own `fetched_at` bounds this too, so a tombstone
+written before the change, whose `expires_at` is days away, lapses at once instead of lingering.
+Removal is also only ever *recorded* now by an honest `404` or `410` (`boundary.disposition`)
+on a page the cache already held: a page nobody has cached has nothing to withdraw.
 
 **What is stored is post-pipeline text, never raw HTML**, and that is a security property
 rather than a storage choice. §21.4 requires every externally fetched byte to pass one
@@ -42,7 +54,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -51,6 +62,15 @@ from eulen.knowledge.external.guard import normalise_url
 from eulen.knowledge.external.models import WebCacheEntry
 
 logger = logging.getLogger(__name__)
+
+GONE_TTL = timedelta(hours=6)
+"""How long a removed verdict is honoured before the page is asked for again.
+
+Long enough that a dead URL a search provider keeps returning is not re-fetched on every turn
+for an afternoon, short enough that an origin's transient `404` is a few hours' loss of one
+page and not a permanent one. Independent of `web_cache_ttl_hours`, which is a freshness
+decision about live pages: how long to trust a page that exists and how long to trust a report
+that it does not are different questions with different costs of being wrong."""
 
 
 class ChangeStatus(StrEnum):
@@ -128,11 +148,14 @@ class WebCache:
             fetched_at=entry.fetched_at,
             change_status=entry.firecrawl_change_status,
         )
+        lapses = entry.expires_at
         if not page.usable:
-            # A removed page is returned so the caller can be honest about it, and
-            # `usable` is what stops it grounding anything.
-            return page
-        if entry.expires_at <= now:
+            # A removed page is returned so the caller can be honest about it, and `usable` is
+            # what stops it grounding anything — but only until `GONE_TTL` after the origin
+            # last answered, whatever `expires_at` says (a row written before removals
+            # expired carries a live-page TTL).
+            lapses = min(lapses, entry.fetched_at + GONE_TTL)
+        if lapses <= now:
             return None
         return page
 
@@ -154,7 +177,8 @@ class WebCache:
         key = url_hash(document.url)
         digest = document.content_hash
         entry = await session.get(WebCacheEntry, key)
-        expires = now + self._ttl
+        removed = document.change_status == ChangeStatus.REMOVED.value
+        expires = now + (GONE_TTL if removed else self._ttl)
 
         if entry is None:
             created = WebCacheEntry(
@@ -185,39 +209,30 @@ class WebCache:
             entry.extracted_text = document.text
         entry.fetched_at = now
         entry.expires_at = expires
-        if document.change_status is not None:
-            entry.firecrawl_change_status = document.change_status
+        # Always written, including when it is `None`: a page that was removed and has been
+        # fetched again, by a rung that reports no verdict, is a page that is back. Leaving the
+        # old verdict in place is how a withdrawn page stayed withdrawn after it returned.
+        entry.firecrawl_change_status = document.change_status
         await session.flush()
         return entry
 
-    async def mark_removed(self, session: AsyncSession, url: str) -> bool:
-        """Record that a page has gone away (§10.10).
+    async def mark_removed(self, session: AsyncSession, url: str, *, now: datetime) -> bool:
+        """Record that the origin said a page is gone, for `GONE_TTL` (§10.10).
 
         Returns whether an entry existed to mark. The row is kept — see this module's
         docstring: deleting it would make the next descent report `empty` for a page that
-        was taken down, and §10.11 does not permit that substitution.
+        was taken down, and §10.11 does not permit that substitution. `fetched_at` and
+        `expires_at` are set from `now` because the origin was reached just now and answered
+        just now, and the verdict's lifetime is counted from that answer.
         """
         entry = await session.get(WebCacheEntry, url_hash(url))
         if entry is None:
             return False
         entry.firecrawl_change_status = ChangeStatus.REMOVED.value
+        entry.fetched_at = now
+        entry.expires_at = now + GONE_TTL
         await session.flush()
         return True
 
-    async def expired(self, session: AsyncSession, *, now: datetime, limit: int) -> tuple[str, ...]:
-        """URLs whose entries have lapsed, oldest first.
 
-        Read rather than deleted, because expiry is a revalidation trigger rather than a
-        deletion: §10.10's `same` path exists precisely so a lapsed entry can be confirmed
-        rather than re-extracted.
-        """
-        rows = await session.execute(
-            select(WebCacheEntry.url)
-            .where(WebCacheEntry.expires_at <= now)
-            .order_by(WebCacheEntry.expires_at)
-            .limit(limit)
-        )
-        return tuple(rows.scalars())
-
-
-__all__ = ["CachedPage", "ChangeStatus", "WebCache", "url_hash"]
+__all__ = ["GONE_TTL", "CachedPage", "ChangeStatus", "WebCache", "url_hash"]

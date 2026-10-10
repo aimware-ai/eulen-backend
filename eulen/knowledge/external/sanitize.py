@@ -16,32 +16,81 @@ boilerplate remover, not a security control: it decides what is *article* versus
 after extraction would mean the extractor had already made its decisions using content this
 stage exists to remove.
 
+**A hiding rule is a statement about a declaration's property and value** (this module's
+second half, rewritten 2026-10-10). The first version flattened the `style` attribute and
+tested it for substrings, and a substring cannot tell `width:0` from `min-width:0`, nor
+`opacity:0` from `opacity:0.9`, nor `font-size:0` from `font-size:0.9em`. Each of those is
+everyday layout CSS, `drop_tree` removes the whole subtree, and so a flex container with
+`style="min-width:0"` round an article deleted the article — reported to the caller as a page
+with nothing on it. Measured on the pages in `eval/`, the substring rule removed legitimate
+content from roughly one page in ten and a whole document from the constructed cases. The
+attribute is now tokenised (`tinycss2`) into declarations, the winning value per property is
+chosen the way the cascade chooses it, and every rule below reads a *value*: a keyword, a
+number that is exactly zero, or a length past a stated threshold. What it does not do is guess.
+
 **Screen-reader text is content and is kept.** `.sr-only` and its equivalents hide text from
 sighted readers and present it to everyone else — that is the opposite of the threat, and it
 is frequently the only description a figure or an icon-only control has. §21.4's rule is
 about content *"deliberately hidden from a human reader"*, and text a blind reader consumes
-is not hidden from a human. `aria-hidden="true"` is the mirror image and is removed: it is
-the page saying, in its own markup, that this content is not for a person.
+is not hidden from a human. The inline form of the same idiom (`position:absolute`, a 1px
+box, `overflow:hidden`, a zero `clip`) is kept for the same reason and recognised by its
+shape; a zero `clip` on anything that is *not* that shape is concealment and is removed.
+`aria-hidden="true"` is the mirror image and is removed: it is the page saying, in its own
+markup, that this content is not for a person.
+
+**Inline styles only, and that boundary is deliberate.** Resolving a stylesheet would mean
+fetching every linked CSS file, parsing it, and computing cascade and specificity for every
+element — a rendering engine, on the request path, for a control whose remaining gap is
+covered by `antibot.integrity` (a page whose real content is all in classes has almost no
+inline text) and by `trafilatura` (which drops the low-text-density regions such tricks
+live in). Stating the limit is better than implying a completeness this does not have. The
+known residue is hiding by class or by colour contrast (`color` equal to the background):
+neither is decidable from the element alone, and both are concealment a human reviewer would
+also have to look at the rendered page to find.
 
 **The Unicode rules take §22.1 seriously, and that constrains them.** The obvious
 implementation strips every invisible formatting character, and it is wrong: `U+200C`
 ZERO WIDTH NON-JOINER and `U+200D` ZERO WIDTH JOINER carry orthography in Arabic and
-Persian, and `U+200E` / `U+200F` are the directional marks that make a mixed Arabic-English
-sentence render correctly. Removing them would corrupt exactly the material §22.1 makes an
-equal language — and silently, since the damage is invisible by definition. So this module
-separates *padding and override* from *orthography*: `U+200B`, `U+FEFF`, `U+2060`,
-`U+00AD` and `U+180E` carry no meaning and go; the bidirectional **overrides and
-embeddings** go, because their only remaining use in fetched content is making a human read
-something other than what the model does; the four characters Arabic actually needs stay.
+Persian, `U+200E` / `U+200F` / `U+061C` are the directional marks that make a mixed
+Arabic-English sentence render correctly, and the Arabic number signs and end-of-ayah mark
+(`U+0600`–`U+0605`, `U+06DD`) are format characters that are *drawn*. Removing them would
+corrupt exactly the material §22.1 makes an equal language — and silently, since the damage
+is invisible by definition. So this module separates *padding, override and smuggling* from
+*orthography*, by Unicode category rather than by a list that has to know every code point
+an attacker might choose: every format character (`Cf`) goes unless it is on the short
+orthographic list below, and so does every control character but whitespace.
+
+**Measured: the extractor deletes the orthography too.** `trafilatura` strips every `Cf`
+character on its way through — measured on 2.2.0, `U+200C`, `U+200D`, `U+200E`, `U+200F`,
+`U+061C`, `U+06DD` and `U+0600` all vanish from an Arabic paragraph — which silently undid the
+rule above for every fetched page. `protect_orthography` / `restore_orthography` carry the
+protected characters across the extractor as unguessable ASCII tokens, so the rule holds for
+the text the model reads and not only for the function that states it. The reverse is also
+true and was the reason the old list looked sufficient: the extractor was removing the
+`Cf` smuggling characters (Unicode tag characters, invisible math operators) *incidentally*.
+That no longer carries the control — `strip_invisible_characters` does, by category, and
+survives an extractor upgrade.
 """
 
 from __future__ import annotations
 
 import re
+import secrets
 import unicodedata
+from functools import lru_cache
 from typing import Final
 
+import tinycss2
 from lxml.html import HtmlComment, HtmlElement, document_fromstring, tostring
+from tinycss2.ast import (
+    Declaration,
+    DimensionToken,
+    FunctionBlock,
+    IdentToken,
+    Node,
+    NumberToken,
+    PercentageToken,
+)
 
 DROPPED_TAGS: Final[frozenset[str]] = frozenset(
     {"script", "style", "noscript", "template", "iframe", "object", "embed", "svg"}
@@ -56,81 +105,296 @@ prose to a model, not because they are dangerous to Eulen — nothing here execu
 text, and `iframe`/`object`/`embed` because their content is not this document's.
 """
 
-HIDING_DECLARATIONS: Final[tuple[str, ...]] = (
-    "display:none",
-    "visibility:hidden",
-    "opacity:0",
-    "font-size:0",
-    "clip:rect(0,0,0,0)",
-    "clip-path:inset(100%)",
-    "width:0",
-    "height:0",
-    "max-height:0",
-    "text-indent:-9999",
-    "left:-9999",
-    "top:-9999",
-    "right:-9999",
-)
-"""Inline-style declarations that hide an element from a human reader (§21.4).
+# ------------------------------------------------------------------ inline styles ---
 
-Compared against the element's `style` attribute with whitespace removed, so
-`display : none` and `display:none` are one rule rather than two. Off-screen positioning is
-included because it is the oldest trick in the list and the one a naive `display:none`
-check misses entirely — an element at `left:-9999px` is rendered, painted, and invisible.
+_PX_PER_UNIT: Final[dict[str, float]] = {
+    "px": 1.0,
+    "pt": 96.0 / 72.0,
+    "pc": 16.0,
+    "in": 96.0,
+    "cm": 96.0 / 2.54,
+    "mm": 96.0 / 25.4,
+    "q": 96.0 / 101.6,
+}
+"""Absolute CSS lengths in pixels. A relative unit (`em`, `%`, `vw`) is deliberately absent:
+its size depends on an ancestor this module does not compute, so a rule that needs an
+absolute size answers "unknown" for it rather than guessing."""
 
-**Inline styles only, and that boundary is deliberate.** Resolving a stylesheet would mean
-fetching every linked CSS file, parsing it, and computing cascade and specificity for every
-element — a rendering engine, on the request path, for a control whose remaining gap is
-covered by `antibot.integrity` (a page whose real content is all in classes has almost no
-inline text) and by `trafilatura` (which drops the low-text-density regions such tricks
-live in). Stating the limit is better than implying a completeness this does not have.
-"""
+TINY_TEXT_PX: Final = 1.0
+"""At or below this, text is not read by a person. One pixel is the figure the visually-hidden
+idiom itself uses; everything legitimate (superscripts, footnotes, small print) is several
+times larger and is usually specified in `em`, which is never compared."""
 
-_STYLE_NOISE: Final = re.compile(r"[\s'\"]+")
+OFFSCREEN_PX: Final = -1_000.0
+"""An offset at or beyond this places an element outside any viewport. The classic value is
+`-9999px`, but the attack is any number that large, and `-10000px` is as common."""
 
-INVISIBLE_CHARACTERS: Final[frozenset[str]] = frozenset(
-    {
-        "\u200b",  # ZERO WIDTH SPACE — pure padding, the classic token splitter
-        "\u2060",  # WORD JOINER
-        "\ufeff",  # ZERO WIDTH NO-BREAK SPACE / BOM when it appears mid-document
-        "\u00ad",  # SOFT HYPHEN — invisible unless the renderer breaks the line
-        "\u180e",  # MONGOLIAN VOWEL SEPARATOR
-        "\u2028",  # LINE SEPARATOR
-        "\u2029",  # PARAGRAPH SEPARATOR
-        # Explicit bidirectional embeddings and overrides. `U+202E` RIGHT-TO-LEFT OVERRIDE
-        # is the one that matters: it reverses rendering, so a human reads one sentence and
-        # the model reads its mirror. Unicode deprecates this whole group in favour of the
-        # isolates, and in fetched content their remaining use is concealment.
-        "\u202a",  # LEFT-TO-RIGHT EMBEDDING
-        "\u202b",  # RIGHT-TO-LEFT EMBEDDING
-        "\u202c",  # POP DIRECTIONAL FORMATTING
-        "\u202d",  # LEFT-TO-RIGHT OVERRIDE
-        "\u202e",  # RIGHT-TO-LEFT OVERRIDE
-    }
-)
-"""Invisible characters removed from extracted text (§21.4).
+_RELATIVE_OFFSCREEN: Final[dict[str, float]] = {
+    "vw": -100.0,
+    "vh": -100.0,
+    "vmin": -100.0,
+    "vmax": -100.0,
+    "em": -100.0,
+    "rem": -100.0,
+}
+"""The relative units for which a threshold is meaningful regardless of the ancestor: a
+viewport-relative offset of a whole screen is off-screen by definition, and a hundred em is
+more than any layout column."""
 
-**What is deliberately absent is as load-bearing as what is here** (§22.1). `U+200C`
-ZWNJ and `U+200D` ZWJ are orthographic in Arabic and Persian — ZWNJ is what keeps a
-Persian plural suffix from joining the stem — and `U+200E` LRM / `U+200F` RLM are the weak
-directional marks that make a mixed Arabic-English sentence render in the intended order.
-Stripping any of the four would corrupt genuine Arabic material invisibly, which is a worse
-outcome than the marginal concealment they permit: unlike the overrides above, a weak mark
-cannot reverse a run of text, it can only nudge the direction the surrounding context
-already implied.
-"""
+_OFFSETS: Final = ("left", "right", "top", "bottom")
+_CLIPPING_OVERFLOW: Final = frozenset({"hidden", "clip"})
 
-PRESERVED_CONTROLS: Final[frozenset[str]] = frozenset({"\t", "\n", "\r"})
-"""The three control characters that are whitespace and mean it."""
+_Value = tuple[Node, ...]
 
 
-def _hidden_by_style(element: HtmlElement) -> bool:
-    """Whether this element's own inline style hides it from a reader."""
-    style = element.get("style")
-    if not style:
+def _significant(tokens: list[Node]) -> _Value:
+    return tuple(token for token in tokens if token.type not in ("whitespace", "comment"))
+
+
+@lru_cache(maxsize=1_024)
+def _cascaded(style: str) -> dict[str, _Value]:
+    """The winning value of each property in one `style` attribute.
+
+    The cascade within a single declaration block is two rules: `!important` beats a normal
+    declaration whatever their order, and between equals the later one wins. Written out
+    because honouring them is what stops `display:none; display:block` from reading as
+    hidden — a page author's own override of a reset.
+
+    Cached on the attribute string: a templated page repeats a handful of styles across
+    hundreds of elements, and tokenising is the expensive part.
+    """
+    winners: dict[str, tuple[bool, _Value]] = {}
+    for item in tinycss2.parse_declaration_list(style, skip_comments=True, skip_whitespace=True):
+        if not isinstance(item, Declaration):
+            continue  # a parse error: CSS drops the declaration, and so does this
+        important = bool(item.important)
+        known = winners.get(item.lower_name)
+        if known is not None and known[0] and not important:
+            continue
+        winners[item.lower_name] = (important, _significant(item.value))
+    return {name: value for name, (_, value) in winners.items()}
+
+
+def _keyword(value: _Value | None) -> str | None:
+    if value is not None and len(value) == 1 and isinstance(value[0], IdentToken):
+        return str(value[0].lower_value)
+    return None
+
+
+def _number(token: Node) -> float | None:
+    if isinstance(token, NumberToken | PercentageToken | DimensionToken):
+        return float(token.value)
+    return None
+
+
+def _is_zero(value: _Value | None) -> bool:
+    """Whether the value is exactly zero, in any unit (`0`, `0px`, `0%`, `0em`)."""
+    if value is None or len(value) != 1:
         return False
-    flattened = _STYLE_NOISE.sub("", style).casefold()
-    return any(declaration in flattened for declaration in HIDING_DECLARATIONS)
+    return _number(value[0]) == 0.0
+
+
+def _px(token: Node) -> float | None:
+    """A token as an absolute length in pixels, or `None` when it is not one."""
+    if isinstance(token, DimensionToken):
+        factor = _PX_PER_UNIT.get(token.lower_unit)
+        return None if factor is None else float(token.value) * factor
+    if isinstance(token, NumberToken) and token.value == 0:
+        return 0.0
+    return None
+
+
+def _at_most_px(value: _Value | None, limit: float) -> bool:
+    if value is None or len(value) != 1:
+        return False
+    pixels = _px(value[0])
+    return pixels is not None and pixels <= limit
+
+
+def _is_offscreen(value: _Value | None) -> bool:
+    """Whether a position or indent value puts the box outside any viewport."""
+    if value is None or len(value) != 1:
+        return False
+    token = value[0]
+    pixels = _px(token)
+    if pixels is not None:
+        return pixels <= OFFSCREEN_PX
+    if isinstance(token, DimensionToken):
+        threshold = _RELATIVE_OFFSCREEN.get(token.lower_unit)
+        return threshold is not None and float(token.value) <= threshold
+    return False
+
+
+def _arguments(function: FunctionBlock) -> list[float | None]:
+    """A function's arguments as numbers (`None` for a non-numeric one), commas and
+    whitespace dropped."""
+    out: list[float | None] = []
+    for token in function.arguments:
+        if token.type in ("whitespace", "comment") or (
+            token.type == "literal" and getattr(token, "value", "") in (",", "/")
+        ):
+            continue
+        out.append(_number(token))
+    return out
+
+
+def _functions(value: _Value | None, *names: str) -> list[FunctionBlock]:
+    if value is None:
+        return []
+    return [
+        token for token in value if isinstance(token, FunctionBlock) and token.lower_name in names
+    ]
+
+
+def _zero_rect(value: _Value | None) -> bool:
+    """`clip: rect(0,0,0,0)` — and `rect(0 0 0 0)`, the space-separated spelling."""
+    for function in _functions(value, "rect"):
+        arguments = _arguments(function)
+        if arguments and all(argument == 0.0 for argument in arguments):
+            return True
+    return False
+
+
+def _collapsing_clip_path(value: _Value | None) -> bool:
+    """`clip-path: inset(100%)` or `circle(0)`: a clip that leaves nothing to paint."""
+    for function in _functions(value, "inset"):
+        if any(argument == 100.0 for argument in _arguments(function)):
+            return True
+    for function in _functions(value, "circle"):
+        arguments = _arguments(function)
+        if arguments and arguments[0] == 0.0:
+            return True
+    return False
+
+
+def _first_argument_is_zero(function: FunctionBlock) -> bool:
+    arguments = _arguments(function)
+    return bool(arguments) and arguments[0] == 0.0
+
+
+def _transparent_colour(value: _Value | None) -> bool:
+    if _keyword(value) == "transparent":
+        return True
+    for function in _functions(value, "rgba", "hsla", "rgb", "hsl"):
+        arguments = _arguments(function)
+        # `rgba(0,0,0,0)` and the modern slash form `rgb(0 0 0 / 0)` both end in the alpha.
+        if len(arguments) == 4 and arguments[-1] == 0.0:
+            return True
+    return False
+
+
+def _collapses_to_nothing(value: _Value | None) -> bool:
+    """`transform: scale(0)` and its axis forms: a box scaled to zero in either axis paints
+    nothing."""
+    for function in _functions(value, "scale", "scale3d"):
+        if any(argument == 0.0 for argument in _arguments(function)[:2]):
+            return True
+    return any(
+        _first_argument_is_zero(function) for function in _functions(value, "scalex", "scaley")
+    )
+
+
+def _translated_offscreen(value: _Value | None) -> bool:
+    """`transform: translateX(-9999px)` and its relatives: the same off-screen placement as
+    an offset, reached by a transform, which is how a page that has thought about `left:-9999px`
+    gets there anyway."""
+    for function in _functions(value, "translate", "translatex", "translatey", "translate3d"):
+        for token in function.arguments:
+            if _is_offscreen((token,)):
+                return True
+    return False
+
+
+def _clipped_by_overflow(declared: dict[str, _Value]) -> bool:
+    """Whether the element clips what overflows it, on either axis.
+
+    Deliberately not split per axis: `overflow-x:hidden` with `height:0` leaves the vertical
+    overflow visible, and treating it as clipped is the conservative direction only for a
+    box that was zero-sized *and* declared as clipping — a combination with no layout use
+    other than not showing its content."""
+    return any(
+        isinstance(token, IdentToken) and token.lower_value in _CLIPPING_OVERFLOW
+        for name in ("overflow", "overflow-x", "overflow-y")
+        for token in declared.get(name, ())
+    )
+
+
+def _is_visually_hidden_idiom(declared: dict[str, _Value]) -> bool:
+    """The screen-reader-only pattern, recognised by its shape (§21.4).
+
+    A one-pixel box, clipped, taken out of flow. It is *how* a page offers text to assistive
+    technology alone, so it is content; the same `clip` on an element that is not this shape
+    is hiding for its own sake.
+    """
+    return (
+        _at_most_px(declared.get("width"), TINY_TEXT_PX)
+        and _at_most_px(declared.get("height"), TINY_TEXT_PX)
+        and _clipped_by_overflow(declared)
+    )
+
+
+def hidden_by_style(style: str) -> bool:
+    """Whether one inline `style` attribute hides its element from a human reader.
+
+    Every rule below reads a property's *value*; none matches text. The set is the techniques
+    that remove an element from a reader's view while leaving it in the DOM a model reads:
+
+    - `display:none`, `visibility:hidden|collapse`, `content-visibility:hidden`
+    - `opacity` of exactly zero, and `filter: opacity(0)`
+    - text that cannot be read: `font-size` of zero or at most a pixel, a `transparent` colour
+    - a box that is clipped to nothing: a zero width or height with clipping `overflow`, a zero
+      `clip` rectangle, `clip-path: inset(100%)`, `scale(0)`
+    - a box placed outside any viewport: an offset, `text-indent` or `translate` of a thousand
+      pixels or more towards the edge
+    """
+    declared = _cascaded(style)
+    if not declared:
+        return False
+
+    if _keyword(declared.get("display")) == "none":
+        return True
+    if _keyword(declared.get("visibility")) in ("hidden", "collapse"):
+        return True
+    if _keyword(declared.get("content-visibility")) == "hidden":
+        return True
+    if _is_zero(declared.get("opacity")):
+        return True
+    if any(_first_argument_is_zero(f) for f in _functions(declared.get("filter"), "opacity")):
+        return True
+
+    font_size = declared.get("font-size")
+    if _is_zero(font_size) or _at_most_px(font_size, TINY_TEXT_PX):
+        return True
+    if _transparent_colour(declared.get("color")) and not any(
+        _keyword(declared.get(name)) == "text"
+        for name in ("background-clip", "-webkit-background-clip")
+    ):
+        # Gradient text is drawn as `color:transparent` over a `background-clip:text` fill —
+        # visible, and common on headings. Transparent ink with no such fill is not.
+        return True
+
+    if _collapses_to_nothing(declared.get("transform")) or _translated_offscreen(
+        declared.get("transform")
+    ):
+        return True
+
+    clipped = _clipped_by_overflow(declared)
+    if clipped and (
+        any(_is_zero(declared.get(name)) for name in ("width", "max-width"))
+        or any(_is_zero(declared.get(name)) for name in ("height", "max-height"))
+    ):
+        return True
+
+    if (_zero_rect(declared.get("clip")) or _collapsing_clip_path(declared.get("clip-path"))) and (
+        not _is_visually_hidden_idiom(declared)
+    ):
+        return True
+
+    if _keyword(declared.get("position")) != "static" and any(
+        _is_offscreen(declared.get(side)) for side in _OFFSETS
+    ):
+        return True
+    return _is_offscreen(declared.get("text-indent"))
 
 
 def _is_hidden(element: HtmlElement) -> bool:
@@ -148,7 +412,8 @@ def _is_hidden(element: HtmlElement) -> bool:
         return True
     if element.get("hidden") is not None:
         return True
-    return _hidden_by_style(element)
+    style = element.get("style")
+    return bool(style) and hidden_by_style(style)
 
 
 def strip_hidden_elements(html: str) -> str:
@@ -205,24 +470,115 @@ def strip_hidden_elements(html: str) -> str:
     return str(tostring(tree, encoding="unicode"))
 
 
+# ------------------------------------------------------------------- characters ---
+
+ORTHOGRAPHIC_CHARACTERS: Final[frozenset[str]] = frozenset(
+    {
+        "\u200c",  # ZERO WIDTH NON-JOINER — keeps a Persian plural suffix from joining its stem
+        "\u200d",  # ZERO WIDTH JOINER — forces a joining form Arabic-script text depends on
+        "\u200e",  # LEFT-TO-RIGHT MARK
+        "\u200f",  # RIGHT-TO-LEFT MARK
+        "\u061c",  # ARABIC LETTER MARK
+        "\u06dd",  # ARABIC END OF AYAH — drawn
+        "\u070f",  # SYRIAC ABBREVIATION MARK — drawn
+        "\u08e2",  # ARABIC DISPUTED END OF AYAH — drawn
+        *(chr(code) for code in range(0x0600, 0x0606)),  # ARABIC NUMBER SIGN … NUMBER MARK ABOVE
+        *(chr(code) for code in range(0x0890, 0x0892)),  # ARABIC POUND / PIASTRE MARK ABOVE
+    }
+)
+"""The format (`Cf`) characters that carry meaning in the scripts §22.1 makes equal, and so
+the only ones that are not removed.
+
+The first group is the joiners and directional marks; the second is the format characters
+Arabic *draws* — a number sign before a numeral, the end-of-ayah ornament in Quranic text.
+What is deliberately absent is as load-bearing as what is here: the bidirectional
+**overrides, embeddings and isolates** (`U+202A`–`U+202E`, `U+2066`–`U+2069`), whose only
+remaining use in fetched content is making a human read something other than what the model
+does, and the invisible operators (`U+2061`–`U+2064`) and tag characters (`U+E0000` block)
+used to smuggle text past a reviewer."""
+
+_ALSO_INVISIBLE: Final[frozenset[str]] = frozenset(
+    {
+        "\u2028",  # LINE SEPARATOR (Zl)
+        "\u2029",  # PARAGRAPH SEPARATOR (Zp)
+        "\u115f",  # HANGUL CHOSEONG FILLER (Lo) — blank by design
+        "\u1160",  # HANGUL JUNGSEONG FILLER (Lo)
+        "\u3164",  # HANGUL FILLER (Lo)
+        "\uffa0",  # HALFWIDTH HANGUL FILLER (Lo)
+        "\u17b4",  # KHMER VOWEL INHERENT AQ (Mn) — invisible
+        "\u17b5",  # KHMER VOWEL INHERENT AA (Mn) — invisible
+        "\u180b",  # MONGOLIAN FREE VARIATION SELECTORS (Mn)
+        "\u180c",
+        "\u180d",
+        "\u180f",
+    }
+)
+"""Invisible characters that are not format characters, so a category test cannot reach them:
+two separators and a handful of blank fillers and selectors. The variation selectors are
+handled by range below."""
+
+PRESERVED_CONTROLS: Final[frozenset[str]] = frozenset({"\t", "\n", "\r"})
+"""The three control characters that are whitespace and mean it."""
+
+_EMOJI_SELECTORS: Final[frozenset[str]] = frozenset({"\ufe0e", "\ufe0f"})
+"""Text and emoji presentation selectors: the two variation selectors with a use in ordinary
+prose (a heart drawn as text or as an emoji). Kept, because the only information they can
+carry is one bit, and stripping them changes how a student's own symbols are drawn."""
+
+
+def _is_variation_selector(character: str) -> bool:
+    code = ord(character)
+    return (0xFE00 <= code <= 0xFE0F and character not in _EMOJI_SELECTORS) or (
+        0xE0100 <= code <= 0xE01EF
+    )
+
+
+def _is_removable(character: str) -> bool:
+    if character in PRESERVED_CONTROLS or character in ORTHOGRAPHIC_CHARACTERS:
+        return False
+    if character in _ALSO_INVISIBLE or _is_variation_selector(character):
+        return True
+    return unicodedata.category(character) in ("Cc", "Cf")
+
+
 def strip_invisible_characters(text: str) -> str:
-    """Remove zero-width padding, bidi overrides and control characters (§21.4).
+    """Remove zero-width padding, bidi controls, tag characters and control characters
+    (§21.4), by Unicode category.
 
     Runs on **text**, after extraction, rather than on markup — these characters are content
-    rather than structure, and `trafilatura` carries them through faithfully because from
-    its point of view they are letters.
-
-    Control characters are identified by Unicode category `Cc` rather than by an ASCII range,
-    which also removes the C1 block (`U+0080`–`U+009F`) that a mis-decoded Windows-1252 page
-    is full of. Tab, newline and carriage return are kept: they are whitespace, and removing
-    them would join sentences that a chunker needs to keep apart.
+    rather than structure. Control characters are identified by category `Cc` rather than by
+    an ASCII range, which also removes the C1 block (`U+0080`–`U+009F`) that a mis-decoded
+    Windows-1252 page is full of; format characters by category `Cf`, which is what makes the
+    rule cover the Unicode tag block, the invisible operators and any character the standard
+    adds to the category later. Tab, newline and carriage return are kept: they are
+    whitespace, and removing them would join sentences that a chunker needs to keep apart.
+    The orthographic exceptions are `ORTHOGRAPHIC_CHARACTERS`.
     """
-    return "".join(
-        character
-        for character in text
-        if character not in INVISIBLE_CHARACTERS
-        and (character in PRESERVED_CONTROLS or unicodedata.category(character) != "Cc")
-    )
+    return "".join(character for character in text if not _is_removable(character))
+
+
+_PROTECTED_ORDER: Final = tuple(sorted(ORTHOGRAPHIC_CHARACTERS))
+_PROTECT_PATTERN: Final = re.compile("[" + "".join(_PROTECTED_ORDER) + "]")
+
+
+def protect_orthography(markup: str) -> tuple[str, str]:
+    """Carry the orthographic format characters across an extractor that deletes them.
+
+    Returns the markup with each protected character replaced by an ASCII token, and the
+    random key those tokens carry. The key is drawn per call: a page cannot contain a token
+    it has not seen, so it cannot forge a character into the output or collide with one.
+    Pair with `restore_orthography` on whatever the extractor returns.
+    """
+    key = secrets.token_hex(6)
+    index = {character: position for position, character in enumerate(_PROTECTED_ORDER)}
+    protected = _PROTECT_PATTERN.sub(lambda match: f"zq{key}x{index[match.group()]}q", markup)
+    return protected, key
+
+
+def restore_orthography(text: str, key: str) -> str:
+    """Put back the characters `protect_orthography` carried through."""
+    pattern = re.compile(rf"zq{re.escape(key)}x(\d+)q")
+    return pattern.sub(lambda match: _PROTECTED_ORDER[int(match.group(1))], text)
 
 
 def sanitize(html: str) -> str:
@@ -237,9 +593,13 @@ def sanitize(html: str) -> str:
 
 __all__ = [
     "DROPPED_TAGS",
-    "HIDING_DECLARATIONS",
-    "INVISIBLE_CHARACTERS",
+    "OFFSCREEN_PX",
+    "ORTHOGRAPHIC_CHARACTERS",
     "PRESERVED_CONTROLS",
+    "TINY_TEXT_PX",
+    "hidden_by_style",
+    "protect_orthography",
+    "restore_orthography",
     "sanitize",
     "strip_hidden_elements",
     "strip_invisible_characters",

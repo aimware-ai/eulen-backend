@@ -856,10 +856,12 @@ class WebSearchSource:
                 )
                 continue
             if cached is not None and not cached.usable:
-                # §10.10: a `removed` page is not served stale and not silently refetched.
+                # §10.10: a page the origin recently said is gone is not served stale and not
+                # asked for again straight away. `WebCache.get` stops returning it once
+                # `GONE_TTL` has passed, and the next turn's fetch then decides.
                 continue
 
-            document = await self._fetch(result.url, meter, background=background)
+            document = await self._fetch(result.url, meter, background=background, now=now)
             if document is None:
                 continue
             documents.append(document)
@@ -868,7 +870,7 @@ class WebSearchSource:
         return tuple(documents)
 
     async def _fetch(
-        self, url: str, meter: SearchMeter, *, background: bool
+        self, url: str, meter: SearchMeter, *, background: bool, now: datetime
     ) -> boundary.ExtractedDocument | None:
         """One URL, down the ladder and through the choke point.
 
@@ -894,6 +896,14 @@ class WebSearchSource:
             return None
         except Exception:
             logger.info("A result could not be fetched", exc_info=True, extra={"fetch_url": url})
+            return None
+
+        if boundary.disposition(response) is boundary.Disposition.GONE:
+            # The origin said the page is not there. If Eulen holds a copy, that is worth
+            # withdrawing for a while (`WebCache.mark_removed`); if it does not, there is
+            # nothing to withdraw and nothing is recorded — an absent page is not worth a row.
+            async with self._database.session() as session:
+                await self._cache.mark_removed(session, url, now=now)
             return None
 
         try:

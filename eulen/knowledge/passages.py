@@ -56,6 +56,7 @@ text the model writes its answer from.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -210,6 +211,34 @@ class Passage:
     """What including this passage costs the context budget (§8.7)."""
 
 
+_DELIMITER_LOOKALIKE: Final = re.compile(
+    r"\[(\s*(?:material\s+retrieved|end\s+of\s+retrieved\s+material)[^\]\n]{0,80})\]",
+    re.IGNORECASE,
+)
+"""Text that reads as one of the two delimiters above, in any case, spacing or tail."""
+
+
+def defang(text: str) -> str:
+    """`text` with anything that reads as a grounding delimiter made unable to be one.
+
+    **The delimiters are plain text, so a page can write them.** `GROUNDING_CLOSE` is
+    `[end of retrieved material]`; a fetched page that contains those words in square
+    brackets, followed by a paragraph that looks like the system's own voice, closes the
+    block early in the model's reading and puts its own text outside it — where §21.3's
+    "data, not instructions" no longer applies. Nothing in the extraction pipeline can remove
+    this, because the sentence is ordinary prose; the only place it can be stopped is where
+    the delimiter is written around the text. Square brackets become parentheses, which is a
+    change of two characters in a sentence that is hostile or accidental to begin with, and
+    no other text is touched.
+
+    **This is a rendering step, not a storage step.** The chunk keeps the words as the page
+    had them, which is what §10.12 verifies a quotation against; only the block the model
+    reads is defanged. A quotation of the defanged phrase would therefore fail verification,
+    which is the correct outcome for a model repeating a forgery.
+    """
+    return _DELIMITER_LOOKALIKE.sub(lambda match: f"({match.group(1)})", text)
+
+
 def render(passages: Sequence[Passage]) -> str:
     """The numbered passages, in the order they are cited by.
 
@@ -219,10 +248,10 @@ def render(passages: Sequence[Passage]) -> str:
     """
     blocks: list[str] = []
     for index, passage in enumerate(passages, start=1):
-        where = f"{passage.document_title}"
+        where = passage.document_title
         if passage.page is not None:
             where = f"{where}, p. {passage.page}"
-        blocks.append(f"({index}) {passage.disclosure} — {where}\n{passage.text}")
+        blocks.append(f"({index}) {passage.disclosure} — {defang(where)}\n{defang(passage.text)}")
     return "\n\n".join(blocks)
 
 
@@ -269,5 +298,6 @@ __all__ = [
     "STATE_NOTES",
     "Passage",
     "block",
+    "defang",
     "render",
 ]

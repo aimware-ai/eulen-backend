@@ -6,19 +6,31 @@ empty and the task reports "nothing new" forever — exactly the failure §14.1'
 forbids: *"the student always gets a real result or an honest 'nothing worth surfacing
 yet'"*. A restyled course page is the normal case here, not an edge case.
 
+**A check is a fetch down the same ladder as everything else Eulen reads** (rewritten
+2026-10-10). The first version called the hosted scraper directly, with the student's URL as
+given: no SSRF guard, no per-host throttle, no cheap rung, no content-type or status handling —
+the one place a URL a student typed reached the network without passing the boundary the rest
+of retrieval is built around. It also paid a hosted credit for every check, on every page,
+including the great majority a plain request reads for nothing. `check` now takes a
+`FetchLadder` and a meter and does what `WebSearchSource` does for a discovered URL:
+`resolve_and_pin` on every hop, the host throttle, rung 1 first and the hosted rung only on a
+defined failure signal, then `boundary.extract`. What it deliberately does *not* do is read the
+shared page cache: a monitoring check exists to find out what the page says *now*, and a
+cached copy is by construction not that.
+
 **Two signals, in order:**
 
-1. **Firecrawl `changeTracking`** (§10.10) — `new | same | changed | removed` per URL,
-   structural rather than selector-based, so a restyle does not read as "unchanged".
+1. **The origin's own answer.** A `404` or `410` is the page saying it is gone
+   (`boundary.disposition`), and Firecrawl's `changeTracking` verdict `removed`, where the
+   hosted rung supplied one, says the same. Either is a lost target, never "nothing new".
 2. **A local content fingerprint**, reusing `boundary.ExtractedDocument.content_hash`
    rather than inventing a second one — the same SHA-256 of extracted text §10.10 calls
    "the local confirmation of `changeTracking`". Comparing it against the value stored
    on the task row (`scheduled_tasks.monitoring_fingerprint`) is this backend's version
    of §14.3's "adaptive element relocation": if the page still extracts to *something*
    and that something differs from last time, the change is real content, not a
-   selector that broke; if the page no longer extracts to anything usable at all, or
-   Firecrawl itself reports the target `removed`, the task has lost its target and
-   says so honestly rather than reporting silence.
+   selector that broke; if the page no longer extracts to anything usable at all, the
+   task has lost its target and says so honestly rather than reporting silence.
 
 **Scoped narrowly to monitoring, never wired into Deep Research** (§14.3) — Deep
 Research has no pinned target for a relocation signal to be *about*.
@@ -26,26 +38,42 @@ Research has no pinned target for a relocation signal to be *about*.
 **What a check costs the student is decided by its outcome, here and nowhere else** (§18.9,
 §32.78). A check that *completed* — it read the page and could say what state it was in, which
 is `UNCHANGED` or `CHANGED` — is the service the student set up, so it is charged exactly what
-the scrape cost, silence included: verified silence is the product, and a check that costs
-nothing when nothing changed would be free polling at the five-minute floor. A check that
-could not read its target (`TARGET_LOST`) delivered nothing, so it is never charged; whatever
-the vendor billed for the attempt is Eulen's (§18.9 Group B).
+its hosted reads cost, silence included: verified silence is the product, and a check that
+costs nothing when nothing changed would be free polling at the five-minute floor. Since the
+ladder reads a page for nothing whenever a plain request can, that is usually *nothing* — the
+quoted figure is the ceiling for a page that needs the hosted rung. A check that could not read
+its target (`TARGET_LOST`) delivered nothing, so it is never charged; whatever the vendor
+billed for the attempt is Eulen's (§18.9 Group B).
+
+**"We did not look" is not "the page is gone"** (`NOT_ATTEMPTED`, §14.3). A page the cheap rung
+could not read, where the rung that could was refused — past Eulen's own vendor ceiling, or
+not configured — is a check that did not happen. Reporting it as a lost target would tell a
+student their page had vanished because Eulen was at a limit.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 
+from eulen.accounts.fuse import SpendFuse
+from eulen.analytics.vendors import Vendor
 from eulen.knowledge.external import boundary
-from eulen.knowledge.external.firecrawl import FirecrawlClient
+from eulen.knowledge.external.fetch import (
+    AuthenticationWallError,
+    FetchError,
+    FetchLadder,
+    ThrottledError,
+)
+from eulen.knowledge.external.guard import SSRFRejectedError
 
 
 class CheckOutcome(StrEnum):
     """What one monitoring check found (§14.1, §14.3).
 
-    Three states, not two — "nothing new" and "could not check" are different facts,
-    and §14.3 forbids the first standing in for the second.
+    Four states, not two — "nothing new", "could not read it" and "did not look" are
+    different facts, and §14.3 forbids any of them standing in for another.
     """
 
     UNCHANGED = "unchanged"
@@ -58,17 +86,21 @@ class CheckOutcome(StrEnum):
     """The task cannot locate what it is watching (§14.3) — never reported as
     `unchanged`."""
 
+    NOT_ATTEMPTED = "not_attempted"
+    """The check did not happen: the host asked to be left alone, or the one rung that could
+    read this page was not available to it. A fact about Eulen, not about the page."""
+
     @property
     def completed(self) -> bool:
         """Whether the check read the target and could state its condition (§18.9).
 
         The whole of the billing rule: a completed check is charged, whatever it found; one
-        that could not read its target is not. Reaching a page that reads the same is a
-        completed check — "nothing new" is an answer — while a blocked, removed, restyled or
-        unreachable page is no answer at all, and charging for it would charge for something
-        the student never received.
+        that could not read its target, or never ran, is not. Reaching a page that reads the
+        same is a completed check — "nothing new" is an answer — while a blocked, removed,
+        restyled or unreachable page is no answer at all, and charging for it would charge
+        for something the student never received.
         """
-        return self is not CheckOutcome.TARGET_LOST
+        return self in (CheckOutcome.UNCHANGED, CheckOutcome.CHANGED)
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,13 +115,47 @@ class CheckResult:
     """A short excerpt of what changed, for the digest a `CHANGED` outcome surfaces."""
 
     failure_reason: str | None = None
-    """Why the target was lost, for `TARGET_LOST` (§14.2's `task_runs.failure_reason`)."""
+    """Why the target was lost or the check did not run, for §14.2's
+    `task_runs.failure_reason`."""
 
     credits: int = 0
-    """The Firecrawl credits the check's scrape consumed, whatever it found — the vendor bills
-    a returned document even when it held a block page or nothing readable. Who bears them is
-    `outcome.completed`'s to say: the student for a completed check, Eulen for a lost target
-    (§18.9). `0` where Firecrawl returned no document, which it does not bill."""
+    """The Firecrawl credits the check's hosted reads consumed, whatever they found — the
+    vendor bills a returned document even when it held a block page or nothing readable. Who
+    bears them is `outcome.completed`'s to say: the student for a completed check, Eulen
+    otherwise (§18.9). `0` for a check the cheap rung read, which is most of them."""
+
+
+class MonitoringMeter:
+    """The `LadderMeter` of one check: it may spend hosted credits up to what the student's
+    hold already covers, and never opens a browser.
+
+    The hold (`tasks._run_monitoring`) is taken before the fetch at one hosted read's worst
+    case, so approving a read is a question of whether the check has *used* its hold, not of
+    asking the student's window again. A check that follows a redirect to a second page that
+    also needs the hosted rung finds the hold spent and the rung refused — which the ladder
+    reports as an unavailable rung, and `check` as a check that did not happen, rather than
+    spending Eulen's money unbounded on a chain of redirects.
+
+    The account fuse is consulted as it is everywhere a billed rung is reached: a vendor whose
+    daily ceiling has closed is not called, whoever's check it is.
+    """
+
+    def __init__(self, fuse: SpendFuse, *, ceiling: int) -> None:
+        self._fuse = fuse
+        self._ceiling = ceiling
+        self.credits = 0
+        """What the hosted rung has billed this check so far, in the vendor's own unit."""
+
+    async def approve(self, vendor: Vendor, bound: int) -> bool:
+        if vendor is not Vendor.FIRECRAWL:
+            return False
+        if self.credits + bound > self._ceiling:
+            return False
+        return not await self._fuse.closed(vendor.value, datetime.now(UTC))
+
+    def record(self, vendor: Vendor, units: int) -> None:
+        if vendor is Vendor.FIRECRAWL:
+            self.credits += units
 
 
 REMOVED_STATUS: str = "removed"
@@ -99,69 +165,105 @@ EXCERPT_CHARACTERS: int = 600
 
 
 async def check(
-    firecrawl: FirecrawlClient, url: str, *, known_fingerprint: str | None
+    ladder: FetchLadder, url: str, *, known_fingerprint: str | None, meter: MonitoringMeter
 ) -> CheckResult:
     """One monitoring check against `url` (§14.3).
 
     `known_fingerprint` is the task's own stored value from its previous run, or
     `None` on a task's first check — where anything found is, by definition, new.
     """
-    if not firecrawl.is_configured:
+    try:
+        response = await ladder.fetch(url, meter=meter, background=True)
+    except ThrottledError:
+        return CheckResult(
+            outcome=CheckOutcome.NOT_ATTEMPTED,
+            failure_reason="This page's site asked Eulen to slow down, so this check was "
+            "skipped rather than run.",
+            credits=meter.credits,
+        )
+    except AuthenticationWallError:
         return CheckResult(
             outcome=CheckOutcome.TARGET_LOST,
-            failure_reason="No fetch capability is configured for this deployment.",
+            failure_reason="The page is now behind a login or a payment, which Eulen does not "
+            "go past.",
+            credits=meter.credits,
         )
-
-    scraped = await firecrawl.scrape(url, track_changes=True)
-    if scraped is None or not scraped.html:
+    except SSRFRejectedError:
+        return CheckResult(
+            outcome=CheckOutcome.TARGET_LOST,
+            failure_reason="This address is not a public web page that Eulen can read.",
+            credits=meter.credits,
+        )
+    except FetchError:
         return CheckResult(
             outcome=CheckOutcome.TARGET_LOST,
             failure_reason="The page could not be fetched.",
-            credits=0 if scraped is None else scraped.credits,
-        )
-    if scraped.change_status == REMOVED_STATUS:
-        return CheckResult(
-            outcome=CheckOutcome.TARGET_LOST,
-            failure_reason="The watched page reports its content as removed.",
-            credits=scraped.credits,
+            credits=meter.credits,
         )
 
-    response = boundary.RawResponse(
-        url=scraped.url,
-        status=scraped.status,
-        headers={},
-        body=scraped.html,
-        rung="firecrawl",
-        change_status=scraped.change_status,
-    )
+    lost = _lost(response, meter)
+    if lost is not None:
+        return lost
+
     try:
         document = boundary.extract(response)
     except boundary.BlockedContentError:
-        return CheckResult(
-            outcome=CheckOutcome.TARGET_LOST,
-            failure_reason="The page returned a block or challenge page rather than content.",
-            credits=scraped.credits,
+        return _unreadable(
+            response,
+            meter,
+            "The page returned a block or challenge page rather than content.",
         )
     if document is None or not document.text.strip():
+        return _unreadable(
+            response,
+            meter,
+            "The page no longer extracts to any readable content — it may have been restyled.",
+        )
+    if document.change_status == REMOVED_STATUS:
         return CheckResult(
             outcome=CheckOutcome.TARGET_LOST,
-            failure_reason="The page no longer extracts to any readable content — it may "
-            "have been restyled.",
-            credits=scraped.credits,
+            failure_reason="The watched page reports its content as removed.",
+            credits=meter.credits,
         )
 
     fingerprint = document.content_hash
     if known_fingerprint is not None and fingerprint == known_fingerprint:
         return CheckResult(
-            outcome=CheckOutcome.UNCHANGED, fingerprint=fingerprint, credits=scraped.credits
+            outcome=CheckOutcome.UNCHANGED, fingerprint=fingerprint, credits=meter.credits
         )
 
     return CheckResult(
         outcome=CheckOutcome.CHANGED,
         fingerprint=fingerprint,
         excerpt=document.text[:EXCERPT_CHARACTERS],
-        credits=scraped.credits,
+        credits=meter.credits,
     )
 
 
-__all__ = ["CheckOutcome", "CheckResult", "check"]
+def _lost(response: boundary.RawResponse, meter: MonitoringMeter) -> CheckResult | None:
+    """The origin saying, in its own status, that the page is not there."""
+    if boundary.disposition(response) is boundary.Disposition.GONE:
+        return CheckResult(
+            outcome=CheckOutcome.TARGET_LOST,
+            failure_reason="The watched page no longer exists: the site reports it as gone.",
+            credits=meter.credits,
+        )
+    return None
+
+
+def _unreadable(response: boundary.RawResponse, meter: MonitoringMeter, reason: str) -> CheckResult:
+    """A response nothing could be read from: a lost target, unless a rung that might have
+    read it was not available — in which case the check did not happen."""
+    if response.unavailable:
+        return CheckResult(
+            outcome=CheckOutcome.NOT_ATTEMPTED,
+            failure_reason="This page needed a fetch that was not available to this check, so "
+            "it was skipped rather than run.",
+            credits=meter.credits,
+        )
+    return CheckResult(
+        outcome=CheckOutcome.TARGET_LOST, failure_reason=reason, credits=meter.credits
+    )
+
+
+__all__ = ["CheckOutcome", "CheckResult", "MonitoringMeter", "check"]

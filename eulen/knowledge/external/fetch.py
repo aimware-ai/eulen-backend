@@ -10,15 +10,38 @@ and the hard case still gets an answer:
    Milliseconds, negligible memory. Escalates on `403`/`429`/`503`, on a challenge, or on
    content that plainly did not render.
 2. **`firecrawl`** — the hosted API: JS rendering, anti-bot handling and proxy rotation
-   behind one call (§32.42). Escalates when the page needs genuine interaction — clicking,
-   filling, paginating — that a single scrape cannot express.
-3. **`browser`** — `playwright` as a **client**, driving a hosted Chromium over CDP.
+   behind one call (§32.42), and the only rung that parses a PDF. Reached on any escalation
+   signal rung 1 raised.
+3. **`browser`** — `playwright` as a **client**, driving a hosted Chromium over CDP. A second
+   renderer, reached when rung 2 produced nothing acceptable (or is unavailable, or its
+   ceiling is spent): it loads the URL and returns the rendered DOM. It does **not** click,
+   fill or paginate — nothing here drives a page, and the earlier description of this rung as
+   "for interaction" described a capability the code never had. It is **dormant in every
+   deployment** until `BROWSER_CDP_URL` is set and `hosted_browser` is priced.
 
 **Rung 3 launches no local browser.** `playwright` connects over CDP to a browser somebody
 else runs (`BROWSER_CDP_URL`), so no browser binary and no OS-level dependency enters
 Eulen's image. That is what lets §32.43's third rung exist at all without opening the
 dependency, licence and runtime-provisioning gaps a bundled Chromium would open in §27, §28
 and §30.
+
+**What each rung can and cannot promise about the network** (rewritten 2026-10-10; the
+earlier text said only that validation, not pinning, was the guard's job at rungs 2 and 3,
+and stopped there). Rung 1 connects from inside Eulen's network, so it is pinned: the
+validated addresses are the only ones libcurl may use, redirects are followed here rather than
+by the transport, and the session is told to use no proxy whatever the environment says
+(libcurl reads `HTTP_PROXY`/`ALL_PROXY` itself; an empty `CURLOPT_PROXY` is what stops it) —
+a proxy resolves the name itself, which would make the pin decorative. Rung 2 connects from
+the vendor's network, where Eulen's private addresses do not exist; what it owes Eulen is that
+the URL it is asked for is public and that the page it *landed on* is too, which is checked.
+Rung 3 connects from wherever the browser runs, and that may be somewhere Eulen's private
+addresses *do* exist (the setting allows "a self-run Chromium in another container"), so
+every request the browser makes — the navigation, each redirect hop, each subresource — is
+validated by the same guard before it is sent, and WebSockets, downloads, service workers and
+media are refused. A browser resolves names itself, so rung 3 cannot be *pinned*, and the
+validation is a check at an instant rather than a guarantee for the connection that follows;
+a browser on a network that can reach Eulen's internals therefore still needs the network
+control §21.4 names (an egress policy), and `OPERATIONS.md` says so.
 
 **No LLM-driven browsing, at any rung** (§32.43, §27). `browser-use`-style per-step
 navigation is rejected for MVP as the most expensive possible way to read a known URL: every
@@ -51,9 +74,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Final, Protocol
+from typing import Any, Final, Protocol
+from urllib.parse import urlsplit
 
 from curl_cffi import CurlOpt
 from curl_cffi.requests import AsyncSession
@@ -61,10 +85,17 @@ from curl_cffi.requests import AsyncSession
 from eulen.accounts.pricing.bounds import billed_minutes
 from eulen.analytics.vendors import Vendor
 from eulen.knowledge.external import antibot, throttle
-from eulen.knowledge.external.boundary import RawResponse
+from eulen.knowledge.external.boundary import Disposition, RawResponse, disposition
 from eulen.knowledge.external.firecrawl import NAME as FIRECRAWL
 from eulen.knowledge.external.firecrawl import FirecrawlClient
-from eulen.knowledge.external.guard import PinnedUrl, Resolver, resolve_and_pin, system_resolver
+from eulen.knowledge.external.guard import (
+    PinnedUrl,
+    Resolver,
+    SSRFRejectedError,
+    admissible_url,
+    resolve_and_pin_async,
+    system_resolver,
+)
 from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.throttle import HostThrottle
 
@@ -201,23 +232,111 @@ class AuthenticationWallError(FetchError):
     """
 
 
+LOCAL_SCHEMES: Final[frozenset[str]] = frozenset({"data", "blob", "about"})
+"""Schemes that name no host. A page uses them to embed what it already holds, and nothing
+leaves the browser through one, so there is nothing for the guard to resolve."""
+
+REFUSED_RESOURCE_TYPES: Final[frozenset[str]] = frozenset(
+    {"image", "media", "font", "websocket", "eventsource"}
+)
+"""What rung 3 never loads. The rung exists to read a rendered DOM: pictures, audio, fonts and
+long-lived sockets add nothing to it, cost session minutes (billed per minute, §18.9) and are
+the channels an injected page would use to talk to something other than its own origin."""
+
+
+class BrowserRequestGuard:
+    """Rung 3's per-request policy: the same guard rung 1 applies, applied to everything the
+    browser asks for (§21.4).
+
+    **Why a browser needs this and the other rungs do not.** Rung 1 follows redirects by hand
+    and rung 2 runs on the vendor's network; rung 3 hands a URL to a program that follows
+    redirects, runs the page's scripts and fetches its subresources on its own. A guard applied
+    to the URL Eulen chose stops at the first hop: a public page that redirects, or whose script
+    requests, `http://169.254.169.254/` or `http://redis.railway.internal:6379/` is a request
+    from wherever the browser sits. Where that is a hosted browser on somebody else's network
+    the exposure is nil; where it is a self-run Chromium on Eulen's private network — which
+    `BROWSER_CDP_URL` explicitly allows — it is the whole of the SSRF risk. So every request is
+    judged before it is sent, and a refused one is aborted.
+
+    **A verdict per origin, per session.** A page makes dozens of requests to a handful of
+    hosts; resolving each one would cost more than the page. The memo is scoped to one session,
+    so it never carries a decision from one student's fetch to another's.
+
+    **What it cannot do**, and the module docstring says so too: the browser resolves names
+    itself, so this checks an answer the browser may not receive. It closes redirects,
+    subresources and a hostile page that names an internal address outright; it cannot close
+    a resolver that answers differently the second time. That residue needs a network control.
+    """
+
+    def __init__(self, *, resolver: Resolver = system_resolver) -> None:
+        self._resolver = resolver
+        self._verdicts: dict[tuple[str, str, int | None], bool] = {}
+        self.refused: list[str] = []
+        """Every URL the guard turned away this session, for the log line the fetch writes."""
+
+    async def permits(self, url: str) -> bool:
+        parts = urlsplit(url)
+        scheme = parts.scheme.lower()
+        if scheme in LOCAL_SCHEMES:
+            return True
+        try:
+            origin = (scheme, (parts.hostname or "").casefold(), parts.port)
+        except ValueError:
+            self.refused.append(url)
+            return False
+        verdict = self._verdicts.get(origin)
+        if verdict is None:
+            try:
+                await resolve_and_pin_async(url, resolver=self._resolver)
+                verdict = True
+            except SSRFRejectedError as error:
+                logger.warning(
+                    "The hosted browser asked for an address Eulen will not reach; aborted",
+                    extra={"fetch_url": url, "ssrf_reason": error.reason},
+                )
+                verdict = False
+            self._verdicts[origin] = verdict
+        if not verdict:
+            self.refused.append(url)
+        return verdict
+
+    async def route(self, route: Any) -> None:
+        """The Playwright route handler: continue what is permitted, abort the rest."""
+        request = route.request
+        if request.resource_type in REFUSED_RESOURCE_TYPES or not await self.permits(request.url):
+            await route.abort("blockedbyclient")
+            return
+        await route.continue_()
+
+    @staticmethod
+    async def refuse_websocket(socket: Any) -> None:
+        """A socket is a channel the route handler cannot see into; none is opened."""
+        await socket.close(code=1008, reason="blocked")
+
+
 class BrowserFetcher:
     """Rung 3: a hosted Chromium, driven over CDP by `playwright` as a client (§32.43).
 
-    **The rung reached for interaction, not for locks.** A page that needs a click to reveal
-    its content, a paginated result list, a viewer that renders on scroll — those are pages
-    Eulen is entitled to read and cannot read in one request. A login form is not one of
-    them, and this rung has no credential store, no form-filling of authentication fields
-    and no challenge handling, which is §21.4's prohibition expressed as an absence of
-    capability rather than as a rule somebody has to remember.
+    **A second renderer, reached when rung 2 gave nothing acceptable.** It loads the URL,
+    waits for `domcontentloaded` and returns the DOM. Nothing here clicks, fills a form or
+    paginates, and this rung has no credential store and no challenge handling, which is
+    §21.4's prohibition on bypassing authentication expressed as an absence of capability
+    rather than as a rule somebody has to remember.
 
     **Unconfigured is an unavailable rung, never an error** (§32.44). With no
-    `BROWSER_CDP_URL` the ladder stops at Firecrawl and records which rung answered.
+    `BROWSER_CDP_URL` the ladder stops at Firecrawl and records which rung answered. Today that
+    is every deployment.
+
+    **Every request is guarded** (`BrowserRequestGuard`), and the session refuses downloads,
+    service workers, WebSockets and media.
     """
 
-    def __init__(self, cdp_url: str | None, *, policy: FetchPolicy) -> None:
+    def __init__(
+        self, cdp_url: str | None, *, policy: FetchPolicy, resolver: Resolver = system_resolver
+    ) -> None:
         self._cdp_url = cdp_url
         self._policy = policy
+        self._resolver = resolver
 
     @property
     def is_configured(self) -> bool:
@@ -236,6 +355,7 @@ class BrowserFetcher:
             raise FetchError("No browser is configured for rung 3.")
         from playwright.async_api import async_playwright
 
+        guard = BrowserRequestGuard(resolver=self._resolver)
         async with async_playwright() as driver:
             browser = await driver.chromium.connect_over_cdp(
                 self._cdp_url, timeout=self._policy.timeout_seconds * 1000
@@ -246,7 +366,11 @@ class BrowserFetcher:
                 context = await browser.new_context(
                     user_agent=self._policy.headers["User-Agent"],
                     extra_http_headers=self._policy.headers,
+                    accept_downloads=False,
+                    service_workers="block",
                 )
+                await context.route("**/*", guard.route)
+                await context.route_web_socket("**/*", guard.refuse_websocket)
                 page = await context.new_page()
                 response = await page.goto(
                     pinned.url,
@@ -267,6 +391,11 @@ class BrowserFetcher:
                 await browser.close()
             minutes = billed_minutes(time.monotonic() - opened)
 
+        if guard.refused:
+            logger.warning(
+                "The hosted browser was refused addresses during a fetch",
+                extra={"fetch_url": pinned.url, "browser_refused_count": len(guard.refused)},
+            )
         return (
             RawResponse(
                 url=pinned.url,
@@ -285,8 +414,8 @@ class ImpersonatingFetcher:
     **The only rung that connects from inside Eulen's own network, and therefore the only
     one where pinning means anything.** The pin is applied through libcurl's own
     `CURLOPT_RESOLVE`, which pre-seeds its DNS cache for one `host:port` pair — so the
-    connection goes to the validated address while SNI, the `Host` header and certificate
-    verification all still use the hostname. Taking that from the transport rather than
+    connection goes to one of the validated addresses while SNI, the `Host` header and
+    certificate verification all still use the hostname. Taking that from the transport rather than
     reimplementing it is what keeps the TLS half correct: an implementation that rewrote the
     URL to the IP literal would pin correctly and verify the certificate against the wrong
     name.
@@ -310,7 +439,21 @@ class ImpersonatingFetcher:
         limited only by memory.
         """
         session = AsyncSession(
-            curl_options={CurlOpt.RESOLVE: [pinned.resolve_directive]},
+            curl_options={
+                CurlOpt.RESOLVE: [pinned.resolve_directive],
+                # libcurl reads `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` itself, and
+                # `curl-cffi`'s `trust_env=False` does not stop it — measured: with the
+                # variable set, `trust_env=False` still connected through the proxy. An empty
+                # `PROXY` is libcurl's documented way to disable it, and `NOPROXY "*"` is the
+                # same statement from the other side. A proxy resolves the name itself and
+                # connects to whatever it answers, which would make the pin above decorative:
+                # the validated address is never the one used. This rung connects directly or
+                # not at all.
+                CurlOpt.PROXY: "",
+                CurlOpt.NOPROXY: "*",
+            },
+            trust_env=False,
+            verify=True,
         )
         try:
             async with session.stream(
@@ -362,7 +505,16 @@ def needs_escalation(response: RawResponse) -> str | None:
     permitted to get past a credential or a paywall (§21.4).
 
     A `404` is not one either: it is an honest answer about a page, and escalating would
-    spend the expensive rungs re-confirming that something is genuinely not there.
+    spend the expensive rungs re-confirming that something is genuinely not there. The same
+    holds for every other status that is not a page and not a block, and for a body that is
+    not markup (`boundary.disposition`): a JSON document or an image is not made readable by
+    rendering it.
+
+    **A PDF is the exception among non-pages**, because one rung above can read it: the hosted
+    API parses PDFs (`FirecrawlClient.scrape` asks for them to be), and rung 1 cannot — it used
+    to hand the PDF's bytes to the extractor as though they were markup. `readable_text`
+    measured a real PDF at over a million "characters", so the unrendered-content check below
+    never fired either; the type is what escalates it.
 
     **A redirect is never an escalation signal**, and testing is what put this line here: a
     `301` body is a two-line stub, so the unrendered-content check below reads it as a page
@@ -373,12 +525,15 @@ def needs_escalation(response: RawResponse) -> str | None:
         return None
     if response.status in antibot.BLOCKED_STATUSES:
         return f"HTTP {response.status}"
+    kind = disposition(response)
+    if kind is Disposition.PDF:
+        return "a PDF, which only the hosted parser can read"
+    if kind is not Disposition.READABLE:
+        # Not a page, and nothing a higher rung can change. The caller reports `empty`.
+        return None
     verdict = antibot.detect(status=response.status, headers=response.headers, html=response.body)
     if verdict.blocked:
         return f"{verdict.tier}: {verdict.detail}"
-    if response.status >= 400:
-        # An honest error page. Nothing above can fix it, and the caller reports `empty`.
-        return None
     if len(antibot.readable_text(response.body)) < _UNRENDERED_TEXT_FLOOR:
         return "the page rendered no usable content"
     return None
@@ -430,12 +585,12 @@ class FetchLadder:
             decision = await self._throttle.acquire(current)
             if not decision.allowed:
                 raise ThrottledError(decision.reason)
-            pinned = resolve_and_pin(current, resolver=self._resolver)
+            pinned = await resolve_and_pin_async(current, resolver=self._resolver)
 
-            response = await self._climb(pinned, meter, background=background)
+            response, skipped = await self._climb(pinned, meter, background=background)
             location = _redirect_target(response)
             if location is None:
-                return response
+                return replace(response, unavailable=skipped) if skipped else response
             # A hop re-enters the loop from the top: the throttle is consulted again for the
             # new host and `resolve_and_pin` runs against it. That is the property a guard
             # applied once to the original URL does not have.
@@ -459,9 +614,16 @@ class FetchLadder:
 
     async def _climb(
         self, pinned: PinnedUrl, meter: LadderMeter, *, background: bool
-    ) -> RawResponse:
+    ) -> tuple[RawResponse, tuple[str, ...]]:
         """Rung 1, then rung 2, then rung 3, each on the signal beneath it — each billed
         rung approved by `meter` before it is reached and reported to it after.
+
+        Returns the response and the rungs the walk **wanted and was refused** — configured,
+        but declined by the billing meter or past Eulen's own vendor ceiling. A rung the
+        deployment does not have at all is not listed: that is a permanent fact about the
+        deployment, not a refusal. A caller that reads an unusable response needs the list to
+        tell "the page has nothing" from "a rung that could have read it said no"
+        (`RawResponse.unavailable`).
 
         A redirect returns immediately: the caller follows the hop and re-enters the ladder
         against the new URL, so the cheap rung gets first refusal on the destination too.
@@ -471,53 +633,64 @@ class FetchLadder:
         response = await self._rung_one(pinned)
         await self._observe(pinned, response)
         if _redirect_target(response) is not None:
-            return response
+            return response, ()
         signal = needs_escalation(response)
         if signal is None:
-            return response
+            return response, ()
+        # A browser renders markup; it cannot parse a PDF, so a PDF that rung 2 does not
+        # deliver stays rung 1's response, which the boundary reports as empty.
+        is_pdf = disposition(response) is Disposition.PDF
+        skipped: list[str] = []
 
-        if self._firecrawl.is_configured and await meter.approve(
-            Vendor.FIRECRAWL, self.scrape_bound
-        ):
+        if not self._firecrawl.is_configured:
+            pass  # a capability this deployment does not have is not a rung that was refused
+        elif not await meter.approve(Vendor.FIRECRAWL, self.scrape_bound):
+            skipped.append(Rung.FIRECRAWL.value)
+        else:
             logger.info(
                 "Escalating fetch to the hosted API",
                 extra={"fetch_rung": Rung.FIRECRAWL.value, "fetch_signal": signal},
             )
-            escalated, credits_used = await self._rung_two(pinned, background=background)
+            escalated, credits_used, refused = await self._rung_two(pinned, background=background)
             meter.record(Vendor.FIRECRAWL, credits_used)
+            if refused:
+                skipped.append(Rung.FIRECRAWL.value)
             if escalated is not None:
                 await self._observe(pinned, escalated)
                 signal = needs_escalation(escalated)
                 if signal is None:
-                    return escalated
+                    return escalated, ()
                 response = escalated
 
-        if self._browser.is_configured and await meter.approve(
-            Vendor.HOSTED_BROWSER, self.browser_bound
-        ):
-            logger.info(
-                "Escalating fetch to the hosted browser",
-                extra={"fetch_rung": Rung.BROWSER.value, "fetch_signal": signal},
+        if is_pdf:
+            return response, tuple(skipped)
+        if not self._browser.is_configured:
+            return response, tuple(skipped)
+        if not await meter.approve(Vendor.HOSTED_BROWSER, self.browser_bound):
+            skipped.append(Rung.BROWSER.value)
+            return response, tuple(skipped)
+        logger.info(
+            "Escalating fetch to the hosted browser",
+            extra={"fetch_rung": Rung.BROWSER.value, "fetch_signal": signal},
+        )
+        try:
+            rendered, minutes = await self._browser.fetch(pinned)
+        except Exception as error:
+            # The last rung failing leaves the best response the ladder actually got,
+            # which the boundary will judge on its merits. Returning nothing instead
+            # would convert "the expensive rung was unavailable" into "the page had
+            # nothing", which is the `error`-as-`empty` collapse §10.11 forbids. A
+            # session that opened before it failed was billed, and is charged.
+            logger.warning(
+                "Hosted browser rung failed; keeping the best response so far",
+                exc_info=error,
+                extra={"fetch_rung": Rung.BROWSER.value},
             )
-            try:
-                rendered, minutes = await self._browser.fetch(pinned)
-            except Exception as error:
-                # The last rung failing leaves the best response the ladder actually got,
-                # which the boundary will judge on its merits. Returning nothing instead
-                # would convert "the expensive rung was unavailable" into "the page had
-                # nothing", which is the `error`-as-`empty` collapse §10.11 forbids. A
-                # session that opened before it failed was billed, and is charged.
-                logger.warning(
-                    "Hosted browser rung failed; keeping the best response so far",
-                    exc_info=error,
-                    extra={"fetch_rung": Rung.BROWSER.value},
-                )
-                if isinstance(error, BrowserSessionError):
-                    meter.record(Vendor.HOSTED_BROWSER, error.billed_minutes)
-                return response
-            meter.record(Vendor.HOSTED_BROWSER, minutes)
-            return rendered
-        return response
+            if isinstance(error, BrowserSessionError):
+                meter.record(Vendor.HOSTED_BROWSER, error.billed_minutes)
+            return response, tuple(skipped)
+        meter.record(Vendor.HOSTED_BROWSER, minutes)
+        return rendered, ()
 
     async def _observe(self, pinned: PinnedUrl, response: RawResponse) -> None:
         """React to what one rung's response *says*, before deciding whether to climb.
@@ -566,10 +739,10 @@ class FetchLadder:
 
     async def _rung_two(
         self, pinned: PinnedUrl, *, background: bool
-    ) -> tuple[RawResponse | None, int]:
-        """Rung 2's response, or `None` where it produced no usable HTML — and the credits
-        Firecrawl billed for it either way. A call that raised returned no document, which
-        Firecrawl does not bill.
+    ) -> tuple[RawResponse | None, int, bool]:
+        """Rung 2's response, or `None` where it produced no usable HTML — the credits
+        Firecrawl billed for it either way, and whether Eulen's own ceiling refused the call.
+        A call that raised returned no document, which Firecrawl does not bill.
 
         **Past Eulen's own Firecrawl ceiling the rung is skipped, not queued** (`pacing.py`'s
         `firecrawl` row: the Free plan's rate, its two concurrent browsers and its monthly
@@ -581,7 +754,7 @@ class FetchLadder:
         """
         if self._pacer is None:
             response, credits_used, _ = await self._scrape(pinned)
-            return response, credits_used
+            return response, credits_used, False
         bound = self.scrape_bound
         async with self._pacer.reserve(
             FIRECRAWL,
@@ -599,11 +772,11 @@ class FetchLadder:
                         ),
                     },
                 )
-                return None, 0
+                return None, 0, True
             response, credits_used, completed = await self._scrape(pinned)
         if completed:
             await self._pacer.refund(FIRECRAWL, bound - credits_used)
-        return response, credits_used
+        return response, credits_used, False
 
     async def _scrape(self, pinned: PinnedUrl) -> tuple[RawResponse | None, int, bool]:
         """One rung-2 scrape: its response, the credits it billed, and whether it *completed* —
@@ -622,6 +795,14 @@ class FetchLadder:
             return None, 0, True
         if not page.html:
             return None, page.credits, True
+        if page.landed_url and not _is_admissible(page.landed_url):
+            # The vendor followed a redirect to somewhere Eulen would not have fetched. It
+            # was billed, and nothing it returned is used.
+            logger.warning(
+                "The hosted scrape landed on an address Eulen will not read; discarded",
+                extra={"fetch_rung": Rung.FIRECRAWL.value, "fetch_url": pinned.url},
+            )
+            return None, page.credits, True
         return (
             RawResponse(
                 url=page.url,
@@ -634,6 +815,14 @@ class FetchLadder:
             page.credits,
             True,
         )
+
+
+def _is_admissible(url: str) -> bool:
+    try:
+        admissible_url(url)
+    except SSRFRejectedError:
+        return False
+    return True
 
 
 def _header(response: RawResponse, name: str) -> str | None:

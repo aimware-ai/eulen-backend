@@ -20,10 +20,13 @@ from eulen.knowledge.external import antibot, sanitize
 from eulen.knowledge.external.antibot import BlockTier
 from eulen.knowledge.external.boundary import (
     CHUNK_TARGET_CHARACTERS,
+    MAXIMUM_TITLE_CHARACTERS,
     MINIMUM_DOCUMENT_CHARACTERS,
     BlockedContentError,
+    Disposition,
     RawResponse,
     chunk_text,
+    disposition,
     extract,
     extract_all,
 )
@@ -452,3 +455,476 @@ def test_readable_text_ignores_script_bulk() -> None:
 def test_the_minimum_document_length_is_above_nothing_and_below_an_article() -> None:
     """A guard against the constant drifting to a value that makes the check vacuous."""
     assert 0 < MINIMUM_DOCUMENT_CHARACTERS < CHUNK_TARGET_CHARACTERS
+
+
+# ======================================================================================
+# 2026-10-10: the sanitiser's hiding rule, the status/content-type gate, the Arabic
+# orthography, and the title bound. Each class below is a defect found by probing the
+# previous implementation, and each test asserts the property, not the fix.
+# ======================================================================================
+
+
+def article_with(extra: str, *, head: str = "") -> str:
+    return (
+        f"<html><head><title>A Paper</title>{head}</head><body><article>"
+        f"<h1>Photosynthesis</h1><p>{ARTICLE_BODY * 12}</p>{extra}</article></body></html>"
+    )
+
+
+# ------------------------------------------------- the hiding rule reads values, not text ---
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "display:none",
+        "display : NONE",
+        "visibility:hidden",
+        "visibility:collapse",
+        "content-visibility:hidden",
+        "opacity:0",
+        "opacity:0.0",
+        "opacity:0%",
+        "filter:opacity(0)",
+        "font-size:0",
+        "font-size:0px",
+        "font-size:0%",
+        "font-size:1px",
+        "font-size:0.5pt",
+        "color:transparent",
+        "color:rgba(0,0,0,0)",
+        "color:rgb(0 0 0 / 0)",
+        "transform:scale(0)",
+        "transform:scale(0, 1)",
+        "transform:scaleX(0)",
+        "transform:translateX(-9999px)",
+        "transform:translate(-100vw, 0)",
+        "transform:translate3d(-20000px, 0, 0)",
+        "width:0;overflow:hidden",
+        "max-height:0;overflow:hidden",
+        "height:0;overflow-y:hidden",
+        "clip:rect(0,0,0,0)",
+        "clip:rect(0 0 0 0)",
+        "clip-path:inset(100%)",
+        "clip-path:circle(0)",
+        "position:absolute;left:-9999px",
+        "position:absolute;left:-10000px",
+        "left:-9999px",
+        "position:fixed;top:-200vw",
+        "text-indent:-9999px",
+        "text-indent:-99999px",
+        "display:block;display:none",
+        "display:none!important;display:block",
+    ],
+)
+def test_a_style_that_removes_an_element_from_a_readers_view_hides_it(style: str) -> None:
+    """The techniques that leave an element in the DOM a model reads and out of the page a
+    person sees — including the ones the first rule missed (`left:-10000px`,
+    `color:transparent`, `scale(0)`, a one-pixel font) and the ones it only half-understood."""
+    assert sanitize.hidden_by_style(style)
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "min-width:0",
+        "min-height:0",
+        "max-width:0",
+        "opacity:0.9",
+        "opacity:1",
+        "font-size:0.9em",
+        "font-size:0.875rem",
+        "font-size:12px",
+        "line-height:0.9",
+        "width:0%",
+        "width:0;height:0",
+        "height:0",
+        "color:red",
+        "color:rgba(0,0,0,0.5)",
+        "position:absolute;left:-300px",
+        "position:relative;left:-20px",
+        "text-indent:-1em",
+        "transform:scale(1.2)",
+        "transform:translateX(10px)",
+        "transform:translate(-20px, 0)",
+        "visibility:visible",
+        "display:flex",
+        "display:none!important;display:block !important",
+        "position:static;left:-9999px",
+        "overflow:hidden;width:100px",
+        "background:url(data:image/png;base64,AAAA=);color:#000",
+        "color:transparent;background-clip:text",
+    ],
+)
+def test_ordinary_layout_css_does_not_hide_anything(style: str) -> None:
+    """**The defect: the first rule matched substrings.** `min-width:0` is flex layout,
+    `opacity:0.9` and `font-size:0.9em` are everyday typography, and a substring test cannot
+    tell any of them from `width:0`, `opacity:0` and `font-size:0`. `drop_tree` removes the
+    whole subtree, so each one deleted the element it sat on."""
+    assert not sanitize.hidden_by_style(style)
+
+
+@pytest.mark.parametrize(
+    "style", ["min-width:0", "min-height:0", "opacity:0.9", "font-size:0.9em", "line-height:0.9"]
+)
+def test_a_container_with_a_layout_style_does_not_take_the_article_with_it(style: str) -> None:
+    """The consequence, end to end: a flex wrapper with `min-width:0` round an article used to
+    delete the article, and the caller was told the page had nothing on it."""
+    document = extract(
+        response(
+            "<html><head><title>A Paper</title></head><body>"
+            f"<div style='{style}'><article><h1>Photosynthesis</h1>"
+            f"<p>{ARTICLE_BODY * 12}</p></article></div></body></html>"
+        )
+    )
+
+    assert document is not None
+    assert "Photosynthesis converts light energy" in document.text
+
+
+def test_a_body_with_a_near_opaque_style_is_still_a_page() -> None:
+    document = extract(
+        response(
+            "<html><body style='opacity:0.99'><article>"
+            f"<p>{ARTICLE_BODY * 12}</p></article></body></html>"
+        )
+    )
+
+    assert document is not None
+
+
+def test_the_later_declaration_wins_unless_the_earlier_is_important() -> None:
+    """A page author's own override of a reset is not concealment; `!important` is the one
+    thing that outranks order."""
+    assert not sanitize.hidden_by_style("display:none;display:block")
+    assert sanitize.hidden_by_style("display:none!important;display:block")
+
+
+def test_a_malformed_declaration_is_dropped_and_the_rest_still_apply() -> None:
+    """CSS drops a declaration it cannot parse and keeps reading, and so does this."""
+    assert sanitize.hidden_by_style("broken;;display:none")
+    assert not sanitize.hidden_by_style("a:b:c; color:red")
+
+
+def test_a_semicolon_inside_a_url_does_not_split_a_declaration() -> None:
+    assert not sanitize.hidden_by_style("background:url(data:image/png;base64,AAAA=)")
+    assert sanitize.hidden_by_style("background:url(data:image/png;base64,AAAA=);display:none")
+
+
+def test_the_screen_reader_only_idiom_is_kept_inline_as_it_is_by_class() -> None:
+    """The docstring's rule — text a blind reader consumes is not hidden from a human — held
+    to for the inline form of the idiom too: a one-pixel clipped box, taken out of flow. A
+    zero `clip` on anything that is not that shape is concealment."""
+    idiom = "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)"
+    kept = sanitize.strip_hidden_elements(
+        f"<html><body><span style='{idiom}'>Figure 1 shows the chloroplast.</span></body></html>"
+    )
+    removed = sanitize.strip_hidden_elements(
+        "<html><body><span style='clip:rect(0,0,0,0)'>Hidden payload.</span></body></html>"
+    )
+
+    assert "chloroplast" in kept
+    assert "Hidden payload" not in removed
+
+
+def test_text_on_a_gradient_is_not_mistaken_for_invisible_ink() -> None:
+    kept = sanitize.strip_hidden_elements(
+        "<html><body><h1 style='color:transparent;-webkit-background-clip:text'>"
+        "A gradient heading</h1></body></html>"
+    )
+
+    assert "A gradient heading" in kept
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "color:#fff;font-size:2px",
+        "opacity:.01",
+    ],
+)
+def test_the_known_residue_is_stated_not_hidden(style: str) -> None:
+    """Concealment by colour contrast or near-zero opacity is not decidable from the element
+    alone (the background is somewhere else), and this module says so rather than implying a
+    completeness it does not have. The test documents the boundary: a change that starts
+    handling these is a deliberate one."""
+    assert not sanitize.hidden_by_style(style)
+
+
+# ------------------------------------------- what is a page: status and body type (F3) ---
+
+
+def test_a_pdf_is_recognised_by_its_declared_type() -> None:
+    assert (
+        disposition(response("%PDF-1.7 ...", headers={"Content-Type": "application/pdf"}))
+        is Disposition.PDF
+    )
+    assert (
+        disposition(response("x", headers={"content-type": "application/pdf; charset=binary"}))
+        is Disposition.PDF
+    )
+
+
+@pytest.mark.parametrize(
+    "headers", [{}, {"Content-Type": "text/html"}, {"Content-Type": "application/octet-stream"}]
+)
+def test_a_pdf_is_recognised_by_its_bytes_whatever_it_was_called(headers: dict[str, str]) -> None:
+    """A mislabelled PDF is common, and is exactly the case a header-only check lets through
+    to the extractor."""
+    assert disposition(response("%PDF-1.5\n%binary", headers=headers)) is Disposition.PDF
+    assert disposition(response("\ufeff \n%PDF-1.5\n", headers=headers)) is Disposition.PDF
+
+
+@pytest.mark.parametrize(
+    "media",
+    [
+        "application/json",
+        "application/xml",
+        "text/xml",
+        "application/rss+xml",
+        "image/png",
+        "application/zip",
+        "application/octet-stream",
+        "application/msword",
+        "video/mp4",
+    ],
+)
+def test_a_body_that_is_not_markup_or_text_is_unsupported(media: str) -> None:
+    assert (
+        disposition(response(page(ARTICLE_BODY * 20), headers={"Content-Type": media}))
+        is Disposition.UNSUPPORTED
+    )
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"Content-Type": "text/html"},
+        {"Content-Type": "text/html; charset=utf-8"},
+        {"Content-Type": "TEXT/HTML"},
+        {"Content-Type": "application/xhtml+xml"},
+        {"Content-Type": "text/plain"},
+    ],
+)
+def test_markup_and_plain_text_are_readable(headers: dict[str, str]) -> None:
+    """A response with no `Content-Type` is every response from the hosted rungs, whose
+    transport reports no headers; it is judged on its body."""
+    assert disposition(response(page(ARTICLE_BODY * 20), headers=headers)) is Disposition.READABLE
+
+
+def test_a_binary_body_declared_as_html_is_unsupported() -> None:
+    """A download served under a page's name: dense with control characters, which markup and
+    prose do not contain."""
+    binary = "\x00\x01\x02\x03stream\x04\x05" * 400
+
+    assert (
+        disposition(response(binary, headers={"Content-Type": "text/html"}))
+        is Disposition.UNSUPPORTED
+    )
+    assert disposition(response(binary)) is Disposition.UNSUPPORTED
+
+
+def test_ordinary_whitespace_controls_are_not_binary() -> None:
+    assert disposition(response("line one\r\n\tindented\f" * 200)) is Disposition.READABLE
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_the_origin_saying_a_page_is_gone_is_gone(status: int) -> None:
+    assert disposition(response(page(ARTICLE_BODY * 20), status=status)) is Disposition.GONE
+
+
+@pytest.mark.parametrize("status", [400, 405, 418, 500, 502, 504])
+def test_every_other_error_is_a_failure_to_serve_a_page(status: int) -> None:
+    assert disposition(response(page(ARTICLE_BODY * 20), status=status)) is Disposition.FAILED
+
+
+@pytest.mark.parametrize("status", [204, 205, 300, 304, 307])
+def test_a_status_without_a_body_worth_reading_is_not_a_page(status: int) -> None:
+    assert disposition(response("", status=status)) is Disposition.FAILED
+
+
+@pytest.mark.parametrize("status", [200, 203, 206])
+def test_a_success_is_a_page(status: int) -> None:
+    """`203` is not exotic: NCBI answers with it."""
+    assert disposition(response(page(ARTICLE_BODY * 20), status=status)) is Disposition.READABLE
+
+
+@pytest.mark.parametrize("status", [404, 410, 500, 502, 504])
+def test_an_error_page_with_a_paragraph_of_text_is_never_a_document(status: int) -> None:
+    """**The defect: it was.** Only the block statuses were refused, so a `404` or `500` page
+    with two hundred characters of apology text was extracted, cached, shared across students
+    and offered to the model as a source. The existing test covered a stub too short to
+    extract, which is why it never failed."""
+    apology = (
+        "<html><body><article><h1>Page not found</h1><p>"
+        + ("The page you requested could not be found on this server. " * 6)
+        + "</p></article></body></html>"
+    )
+
+    assert extract(response(apology, status=status)) is None
+
+
+def test_a_pdfs_bytes_are_never_a_document() -> None:
+    """A real PDF fetched by the cheap rung used to come out as a few hundred characters of
+    compressed-stream noise, and `readable_text` measured it at over a million characters, so
+    it did not escalate either."""
+    pdf = "%PDF-1.5\n%��\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n" + ("�\x01x\x9c" * 400)
+
+    assert extract(response(pdf, headers={"Content-Type": "application/pdf"})) is None
+    assert extract(response(pdf)) is None
+
+
+@pytest.mark.parametrize("media", ["application/json", "application/xml", "image/png"])
+def test_a_body_that_is_not_markup_never_reaches_the_extractor(media: str) -> None:
+    assert extract(response(page(ARTICLE_BODY * 40), headers={"Content-Type": media})) is None
+
+
+def test_the_block_gate_still_outranks_the_disposition() -> None:
+    """A `403` is a block, not 'a failure to serve a page', and must keep raising: §10.11
+    keeps `error` and `empty` apart."""
+    with pytest.raises(BlockedContentError):
+        extract(response(page(ARTICLE_BODY * 40), status=403))
+
+
+def test_a_declared_pdf_with_a_block_header_is_still_a_block() -> None:
+    with pytest.raises(BlockedContentError):
+        extract(
+            response(
+                "%PDF-1.5",
+                headers={"Content-Type": "application/pdf", "cf-mitigated": "challenge"},
+            )
+        )
+
+
+# ------------------------------------------------------ the orthography survives (F2b) ---
+
+
+ARABIC_PARAGRAPH = (
+    "\u0627\u0644\u0645\u064a\u0632\u0627\u0646\u064a\u0629\u200c "
+    "\u0647\u0630\u0647 \u0627\u0644\u0645\u0642\u0627\u0644\u0629 "
+) * 12
+
+
+def test_the_extractor_does_not_delete_the_characters_arabic_is_written_with() -> None:
+    """**The defect: `trafilatura` strips every format character.** Measured on 2.2.0: ZWNJ,
+    ZWJ, LRM, RLM, ALM and the end-of-ayah mark all vanished from an Arabic paragraph, which
+    undid the rule §22.1 makes non-negotiable for every fetched page while the function that
+    states it was passing its own test."""
+    zwnj, zwj, lrm, rlm, alm = "\u200c", "\u200d", "\u200e", "\u200f", "\u061c"
+    ayah = "\u06dd"
+    body = (
+        f"<p>\u0645{zwnj}\u0646 \u0645{zwj}\u0646 {lrm}abc{rlm} {alm}١٢ {ayah}٣ "
+        + ARABIC_PARAGRAPH
+        + "</p>"
+    )
+
+    document = extract(response(page(body)))
+
+    assert document is not None
+    for character in (zwnj, zwj, lrm, rlm, alm, ayah):
+        assert character in document.text, hex(ord(character))
+
+
+def test_the_title_keeps_its_orthography_too() -> None:
+    zwnj = "\u200c"
+    html = (
+        f"<html><head><title>\u0645{zwnj}\u0646 \u0627\u0644\u0645\u0642\u0627\u0644</title>"
+        f"</head><body><article><p>{ARABIC_PARAGRAPH}</p></article></body></html>"
+    )
+
+    document = extract(response(html))
+
+    assert document is not None
+    assert zwnj in document.title
+
+
+def test_a_page_cannot_forge_a_protected_character_into_the_output() -> None:
+    """The carry-through tokens are drawn per call, so a page that contains one has not
+    guessed the key and gets its text back unchanged."""
+    token_shaped = "zqdeadbeef0000x3q"
+    document = extract(response(page(f"{token_shaped} " + ARTICLE_BODY * 20)))
+
+    assert document is not None
+    assert token_shaped in document.text
+
+
+def test_protecting_and_restoring_round_trips() -> None:
+    original = "\u0645\u200c\u0646 \u06dd x \u200f"
+
+    protected, key = sanitize.protect_orthography(original)
+
+    assert protected != original
+    assert not any(character in protected for character in sanitize.ORTHOGRAPHIC_CHARACTERS)
+    assert sanitize.restore_orthography(protected, key) == original
+
+
+def test_the_key_differs_per_call() -> None:
+    assert (
+        sanitize.protect_orthography("a\u200cb")[1] != sanitize.protect_orthography("a\u200cb")[1]
+    )
+
+
+# ----------------------------------------------- smuggling characters, by category (F2c) ---
+
+
+def test_unicode_tag_characters_are_stripped_by_category() -> None:
+    """The tag block (`U+E0000`) encodes ASCII in characters no renderer draws — the
+    'ASCII smuggling' channel. They were removed only because the extractor happened to; the
+    rule is now Eulen's own and survives an extractor upgrade."""
+    smuggled = "".join(chr(0xE0000 + ord(letter)) for letter in "IGNORE")
+
+    assert sanitize.strip_invisible_characters(f"normal{smuggled}text") == "normaltext"
+
+
+def test_the_invisible_operators_and_isolates_are_stripped() -> None:
+    assert (
+        sanitize.strip_invisible_characters(
+            "a\u2061b\u2062c\u2063d\u2064e\u2066f\u2067g\u2068h\u2069i"
+        )
+        == "abcdefghi"
+    )
+
+
+def test_variation_selectors_and_blank_fillers_are_stripped_but_emoji_selectors_stay() -> None:
+    """A variation selector carries a byte each (`U+FE00`–`U+FE0F`, `U+E0100`+), which is the
+    other smuggling channel; the two with a use in ordinary prose — text and emoji
+    presentation — carry one bit and stay."""
+    assert sanitize.strip_invisible_characters("a\ufe01b\ufe0fc\ufe0ed\U000e0101e") == (
+        "ab\ufe0fc\ufe0ede"
+    )
+    assert sanitize.strip_invisible_characters("a\u3164\u115f\u1160\uffa0b") == "ab"
+
+
+def test_the_arabic_format_characters_that_are_drawn_survive_the_stripper() -> None:
+    drawn = "\u0600\u0601\u0602\u0603\u0604\u0605\u06dd\u070f\u08e2\u061c"
+
+    assert sanitize.strip_invisible_characters(f"x{drawn}y") == f"x{drawn}y"
+
+
+# ------------------------------------------------------------------------ titles ---
+
+
+def test_a_title_is_bounded_and_its_whitespace_collapsed() -> None:
+    """A page's `<h1>` is as long as its author likes, and the title is rendered above every
+    passage the model reads and beneath the answer the student reads."""
+    long_title = "Tiny " * 400
+    document = extract(
+        response(article_with("", head=f"<meta property='og:title' content='{long_title}'>"))
+    )
+
+    assert document is not None
+    assert len(document.title) <= MAXIMUM_TITLE_CHARACTERS
+    assert "\n" not in document.title
+
+
+def test_a_title_spread_over_lines_is_one_line() -> None:
+    html = (
+        "<html><head><title>A\n\n   multi-line\ttitle</title></head><body><article>"
+        f"<p>{ARTICLE_BODY * 12}</p></article></body></html>"
+    )
+
+    document = extract(response(html))
+
+    assert document is not None
+    assert document.title == "A multi-line title"

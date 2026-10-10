@@ -492,18 +492,22 @@ async def list_task_runs(
 
 
 def _check_credits(runtime: AgentRuntime, task: ScheduledTask) -> Decimal | None:
-    """What one check of a monitoring task costs, or `None` where nothing can be promised.
+    """The most one check of a monitoring task costs, or `None` for any other kind of task.
 
-    A task whose deployment has no fetch capability, or no catalogued price for it, cannot run
-    a check at all (`tasks._run_monitoring`), so quoting a price for it would be inventing one.
+    A check reads its page down the fetch ladder (`monitoring.check`), so a page a plain
+    request can read costs nothing, and the figure quoted is the ceiling for one that needs
+    the hosted rung — a standing charge names its cost before it is committed (§18.8), and the
+    honest name for a cost that varies with the page is its bound. A deployment with no priced
+    hosted fetch can still check the pages the cheap rung reads, and promises exactly that:
+    nothing.
     """
-    now = datetime.now(UTC)
-    if (
-        task.kind is not TaskKind.RECURRING_MONITORING
-        or not runtime.firecrawl.is_configured
-        or not runtime.credits.prices_vendor(Vendor.FIRECRAWL, now)
-    ):
+    if task.kind is not TaskKind.RECURRING_MONITORING:
         return None
+    now = datetime.now(UTC)
+    if not runtime.firecrawl.is_configured or not runtime.credits.prices_vendor(
+        Vendor.FIRECRAWL, now
+    ):
+        return Decimal(0)
     return runtime.credits.vendor_credits(Vendor.FIRECRAWL, 1, now)
 
 

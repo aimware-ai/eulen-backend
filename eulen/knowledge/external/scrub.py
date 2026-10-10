@@ -1,5 +1,15 @@
-"""Credential scrubbing on every tool exception, before its text can reach the model or a
-log (§21.1, §32.60).
+"""Credential scrubbing for text that leaves the process by a route the logging boundary does
+not cover (§21.1, §32.60).
+
+**Where this runs, stated plainly (reconciled 2026-10-10).** The product's request path does
+not call it, and does not need to: the tool loop answers a failed tool with a fixed string
+(`toolloop._execute`) and never renders an exception to the model, and `eulen/observability/`
+redacts what reaches a handler. The caller is `tools/evidence.py`, which writes evaluation
+evidence — error strings from live vendors, kept in files that are committed. The paragraphs
+below describe the hazard in the form it takes if an exception's text ever *is* rendered into a
+conversation, which is why the module exists and why it stays: a future caller that does that
+must route it here. Until one exists, "every tool exception is scrubbed" is true because no
+tool exception is shown, not because this runs.
 
 **The half of §21.1 that the logging boundary does not cover.** `eulen/observability/`
 already redacts at the logging boundary, unconditionally, so nothing reaches a handler
