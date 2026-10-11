@@ -65,9 +65,9 @@ import asyncio
 import contextlib
 import logging
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, cast
 
 from sqlalchemy import update
@@ -950,14 +950,22 @@ class TurnRunner:
                     )
                     held = grounding.is_grounded
                     generation_started = datetime.now(UTC)
-                    async for event in _racing_stream(
-                        metered.stream(request, on_queued=on_queued), interrupt
+                    async for batch in _racing_batches(
+                        metered.stream(request, on_queued=on_queued),
+                        interrupt,
+                        STREAM_BATCH_WINDOW.total_seconds(),
                     ):
                         received = True
-                        for produced in translate(event, record):
-                            if held and produced.kind is streaming.EventKind.DELTA:
-                                continue
-                            yield await self._publish(generation_id, produced)
+                        produced = [
+                            event
+                            for provided in batch
+                            for event in translate(provided, record)
+                            if not (held and event.kind is streaming.EventKind.DELTA)
+                        ]
+                        for event in await self._stream.publish_many(
+                            generation_id, streaming.merged(produced)
+                        ):
+                            yield event
 
                     if held:
                         _check(interrupt)
@@ -1351,30 +1359,45 @@ async def _racing[T](work: Awaitable[T], interrupt: Interrupt | None) -> T:
 
 
 _END: Final = object()
-"""What `_racing_stream`'s pump hands over once the provider stream has ended."""
+"""What `_racing_batches`'s pump hands over once the provider stream has ended."""
+
+STREAM_BATCH_WINDOW: Final = timedelta(milliseconds=100)
+"""How long the answer's first event in a batch waits for the ones behind it (§7.5).
+
+A provider stream arrives one token at a time, and mirroring each to Redis and the client
+separately cost two round trips per token — under load, the work that kept both interactive
+workers on a full core and left 40 to 69 of the 200 provider slots held but idle
+(`eval/launch/capacity_sim/REPORT.md` §4.2). A tenth of a second is below what a reader can
+see in text appearing, and at the measured ~43 tokens a second it carries four or five
+tokens per write instead of one."""
+
+_BATCH_BUFFER: Final = 4096
+"""How many provider events the pump may run ahead of the turn — far more than one window
+ever holds, and still a bound, so a stalled consumer pauses the stream rather than growing a
+buffer without limit."""
 
 
-async def _racing_stream[T](
-    events: AsyncIterator[T], interrupt: Interrupt | None
-) -> AsyncIterator[T]:
-    """A provider stream, abandoned the moment `interrupt` fires (§7.9).
+async def _racing_batches[T](
+    events: AsyncIterator[T], interrupt: Interrupt | None, window: float
+) -> AsyncGenerator[list[T]]:
+    """A provider stream in batches of `window` seconds, abandoned the moment `interrupt`
+    fires (§7.9).
+
+    Each batch starts with the next event and holds everything that arrived in the `window`
+    after it, so the first token of a burst waits at most `window` and a quiet stream is
+    never held back waiting for more.
 
     **One task drives the stream from its first event to its last** (`pump`), and the turn
-    races the interrupt against that task's next event. Driving each `anext` in a task of
-    its own would not do: the client holds its whole-stream deadline in `asyncio.timeout`,
-    which belongs to the task that entered it, so a stream stepped from task to task would
-    lose the one bound §20.5's honest failure has.
+    races the interrupt against that task. Driving each `anext` in a task of its own would
+    not do: the client holds its whole-stream deadline in `asyncio.timeout`, which belongs to
+    the task that entered it, so a stream stepped from task to task would lose the one bound
+    §20.5's honest failure has.
 
     Abandoning it closes it, in the task that opened it: the provider connection is
     dropped, which is what stops the model generating tokens nobody will read, and §20.2's
     admission lease is returned by the stream's own unwinding.
     """
-    if interrupt is None:
-        async for event in events:
-            yield event
-        return
-
-    received: asyncio.Queue[object] = asyncio.Queue(maxsize=1)
+    received: asyncio.Queue[object] = asyncio.Queue(maxsize=_BATCH_BUFFER)
 
     async def pump() -> None:
         try:
@@ -1390,10 +1413,23 @@ async def _racing_stream[T](
     try:
         while True:
             _check(interrupt)
-            item = await _racing(_next_pumped(received, pumping), interrupt)
-            if item is _END:
+            first = await _racing(_next_pumped(received, pumping), interrupt)
+            if first is _END:
                 return
-            yield cast(T, item)
+            await _racing(asyncio.sleep(window), interrupt)
+            batch = [cast(T, first)]
+            ended = False
+            while not received.empty():
+                item = received.get_nowait()
+                if item is _END:
+                    ended = True
+                    break
+                batch.append(cast(T, item))
+            # A stream that failed during the window is reported on the next pass, by
+            # `_next_pumped`, after what it did deliver has been yielded and kept.
+            yield batch
+            if ended:
+                return
     finally:
         pumping.cancel()
         with contextlib.suppress(asyncio.CancelledError):
