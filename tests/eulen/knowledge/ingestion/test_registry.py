@@ -9,8 +9,12 @@ would keep believing it.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from importlib.util import find_spec
+
 import pytest
 
+from eulen.knowledge.ingestion import decoders
 from eulen.knowledge.ingestion import registry as registry_module
 from eulen.knowledge.ingestion.registry import (
     ACCEPTED_TYPES,
@@ -28,6 +32,7 @@ from eulen.knowledge.ingestion.registry import (
     routes,
     signature_matches,
 )
+from tests.eulen.knowledge.ingestion.conftest import require_module
 
 MEGABYTE = 1024 * 1024
 
@@ -216,22 +221,95 @@ def test_a_row_without_the_universal_mitigation_is_refused() -> None:
         )
 
 
-def test_heic_is_withdrawn_where_nothing_can_decode_it(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def fresh_canaries() -> Iterator[None]:
+    """Canary results are cached per process; a test that changes what can be decoded starts
+    and ends with none, so it neither inherits an answer nor leaves one behind."""
+    decoders.reset()
+    yield
+    decoders.reset()
+
+
+def _offered() -> set[str]:
+    return {entry.mime for entry in for_routes(frozenset(IngestionRoute))}
+
+
+def test_a_row_is_withdrawn_where_a_module_it_needs_is_absent(
+    monkeypatch: pytest.MonkeyPatch, fresh_canaries: None
+) -> None:
     """A row shares its route's engine and may still need something the engine does not: HEIC
     needs a decoder Pillow lacks, and a type every upload of which fails after the student has
     waited is the state §7.6's first property exists to prevent."""
-    monkeypatch.setattr(registry_module, "find_spec", lambda name: None)
+    monkeypatch.setattr(
+        registry_module, "find_spec", lambda name: None if name == "pi_heif" else find_spec(name)
+    )
 
-    offered = {entry.mime for entry in for_routes(frozenset(IngestionRoute))}
-
-    assert "image/heic" not in offered
-    assert "image/png" in offered
+    assert "image/heic" not in _offered()
+    assert "image/png" in _offered()
 
 
-def test_heic_is_offered_where_the_decoder_is_installed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(registry_module, "find_spec", lambda name: object())
+def test_a_row_is_withdrawn_where_its_decoder_is_present_but_cannot_decode(
+    monkeypatch: pytest.MonkeyPatch, fresh_canaries: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Presence is not ability: a wheel whose native library failed to load imports fine and
+    raises on the first file. The canary is what notices, and it takes only the rows that
+    depend on it."""
 
-    assert "image/heic" in {entry.mime for entry in for_routes(frozenset(IngestionRoute))}
+    def broken() -> None:
+        raise OSError("libwebp failed to load")
+
+    monkeypatch.setitem(decoders.CANARIES, "webp", broken)
+
+    with caplog.at_level("WARNING"):
+        offered = _offered()
+
+    assert "image/webp" not in offered
+    assert {"image/png", "image/jpeg"} <= offered
+    assert [
+        record.decoder_canary for record in caplog.records if hasattr(record, "decoder_canary")
+    ] == ["webp"]
+
+
+def test_a_canary_is_run_once_and_its_answer_kept(
+    monkeypatch: pytest.MonkeyPatch, fresh_canaries: None
+) -> None:
+    calls: list[int] = []
+    monkeypatch.setitem(decoders.CANARIES, "png", lambda: calls.append(1))
+
+    _offered()
+    _offered()
+
+    assert calls == [1]
+
+
+def test_every_canary_a_row_names_exists_and_every_canary_is_named_by_a_row() -> None:
+    """A row naming a check that is not there fails at import; a check no row names is a check
+    that guards nothing."""
+    named = {entry.canary for entry in ACCEPTED_TYPES if entry.canary is not None}
+
+    assert named <= set(decoders.CANARIES)
+    assert set(decoders.CANARIES) <= named
+
+
+def test_a_row_naming_a_missing_canary_cannot_be_built() -> None:
+    with pytest.raises(RegistryError, match="decode check"):
+        AcceptedType(
+            mime="image/x-test",
+            extensions=(".x",),
+            route=IngestionRoute.IMAGE,
+            sniff=SniffKind.MAGIC,
+            signatures=(Signature(b"X"),),
+            mitigations=(Mitigation.MAGIC_BYTE_REVALIDATION,),
+            canary="nothing",
+        )
+
+
+def test_heic_is_offered_where_the_decoder_decodes(fresh_canaries: None) -> None:
+    """The positive half, against the real decoder: not a patched lookup but a HEIC file that
+    this process just decoded."""
+    require_module("pi_heif")
+
+    assert "image/heic" in _offered()
 
 
 @pytest.mark.parametrize(

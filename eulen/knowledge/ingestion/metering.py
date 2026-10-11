@@ -183,13 +183,13 @@ class UploadMetering:
             (
                 VendorUse(
                     vendor=vendor,
-                    units=len(extraction.ocr_pages),
+                    units=extraction.ocr_billed,
                     purpose=Purpose.CHAT,
                     occurred_at=now,
                     step_key=uuid.uuid4().hex,
                 ),
             )
-            if vendor is not None and extraction.ocr_pages
+            if vendor is not None and extraction.ocr_billed
             else ()
         )
         model = extraction.document.billed_model

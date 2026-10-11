@@ -757,6 +757,54 @@ class CorpusDocumentReferences(Base):
     entries: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
 
 
+class OcrPageResult(Base):
+    """`ocr_page_results`: one page a billed OCR engine has been asked to read, and what it
+    answered — the checkpoint that lets a scanned book resume (§10.3.4, §18.9 Group C).
+
+    **A billed engine charges for a page whether or not the document survives**, and the
+    first build kept nothing: a three-hundred-page scan that failed on page 290 was read again
+    from page 1, and paid for again, on every retry. A row here is written the moment a page
+    is read (`result`), and — one step earlier — the moment it is submitted (`operation_id`),
+    so a page whose analysis finished at the vendor while the worker was dying can be collected
+    rather than bought twice. The next run asks first, and only pages with no answer are billed.
+
+    **Keyed by what was read, not by where it sat.** `page_sha256` is the digest of the exact
+    PNG the engine was shown, so the key survives a renderer upgrade only when the pixels do
+    (a changed render is a different input and a different bill), two identical pages of one
+    book (blank leaves, a repeated plate) are read once, and a stale row can never answer for
+    different pixels. `fingerprint` names the engine, model, API version and result-mapping
+    version that produced `result`: a row written under another fingerprint is ignored and
+    pruned, never reused, so a model or mapping change cannot serve yesterday's reading.
+
+    **Scoped to one document** (`scope_id` is the corpus document, attachment or Library
+    item id) and removed with it (`lifecycle.purge`). It is a checkpoint and never a shared
+    cache: a student's page read is not found by another student who happens to upload the
+    same scan, which keeps deletion a single `DELETE` and leaks nothing across accounts. A
+    scope with no document and no activity for `ORPHAN_DAYS` is swept (`knowledge.jobs`).
+    """
+
+    __tablename__ = "ocr_page_results"
+    __table_args__ = (
+        PrimaryKeyConstraint("scope_id", "page_sha256", "fingerprint", name="pk_ocr_page_results"),
+        Index("ix_ocr_page_results_updated_at", "updated_at"),
+    )
+
+    scope_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    page_sha256: Mapped[str] = mapped_column(nullable=False)
+    fingerprint: Mapped[str] = mapped_column(nullable=False)
+
+    operation_id: Mapped[str | None] = mapped_column(default=None)
+    """The vendor's id for the analysis, recorded as soon as it was submitted. Only a hint: the
+    vendor keeps a result for a limited time, so it is used within `RESUME_WINDOW` and a
+    lookup that finds nothing falls back to reading the page again."""
+
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
+    """The page as the engine's mapping produced it (`checkpoint.encode`), or null while the
+    analysis is only submitted."""
+
+    updated_at: Mapped[datetime] = mapped_column(server_default=sql_text("now()"), nullable=False)
+
+
 class RetrievalEvent(Base):
     """§4.2's `retrieval_events`: what one turn consulted, and what each source said
     (§10.11, §10.1.1).
@@ -842,6 +890,7 @@ __all__ = [
     "CorpusPageImage",
     "DocumentKind",
     "NotCheckedReason",
+    "OcrPageResult",
     "PageEmbeddingRole",
     "RetrievalEvent",
 ]

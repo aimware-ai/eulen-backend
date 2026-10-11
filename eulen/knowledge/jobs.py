@@ -56,6 +56,7 @@ from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWorkRepository
 from eulen.knowledge import lifecycle
+from eulen.knowledge.ingestion.checkpoint import ORPHAN_DAYS
 from eulen.knowledge.ingestion.upload import IngestErrorReason
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem
 
@@ -119,6 +120,14 @@ async def sweep_superseded_chunks(ctx: dict[str, Any]) -> int:
             session,
             older_than_days=retention.older_than_days,
             limit=retention.limit,
+        )
+
+    async with retention.database.session() as session:
+        orphaned = await lifecycle.sweep_orphan_checkpoints(session, older_than_days=ORPHAN_DAYS)
+    if orphaned:
+        logger.info(
+            "Corpus retention sweep removed orphaned OCR checkpoints",
+            extra={"ocr_checkpoint_rows": orphaned},
         )
 
     if removed == 0:

@@ -68,6 +68,7 @@ from eulen.knowledge.models import (
     CorpusDocumentReferences,
     CorpusPageEmbedding,
     CorpusPageImage,
+    OcrPageResult,
     RetrievalEvent,
 )
 from eulen.memory.models import UserMemory
@@ -127,6 +128,7 @@ MAPPED_MODELS = (
     MessageCitation,
     Notification,
     NotificationPreference,
+    OcrPageResult,
     OutboundEvent,
     OverageBalance,
     OveragePurchase,

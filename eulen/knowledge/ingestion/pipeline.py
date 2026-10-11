@@ -52,8 +52,15 @@ from dataclasses import dataclass, field, replace
 from typing import Final
 
 from eulen.knowledge import text as text_config
-from eulen.knowledge.ingestion import branch, chunking
+from eulen.knowledge.ingestion import branch, capture, chunking
 from eulen.knowledge.ingestion.branch import Triage
+from eulen.knowledge.ingestion.checkpoint import (
+    OcrCheckpoint,
+    PageHooks,
+    PageOutcome,
+    page_key,
+    resumable,
+)
 from eulen.knowledge.ingestion.chunking import Chunk
 from eulen.knowledge.ingestion.hardening import check_archive, sanitise_pdf
 from eulen.knowledge.ingestion.ocr import render_pages
@@ -65,7 +72,7 @@ from eulen.knowledge.ingestion.parsers import (
     ParsedDocument,
     ParsedPage,
 )
-from eulen.knowledge.ingestion.quality import DEFAULT_THRESHOLDS, GateThresholds
+from eulen.knowledge.ingestion.quality import DEFAULT_THRESHOLDS, GateThresholds, QualityFlag
 from eulen.knowledge.ingestion.registry import (
     AcceptedType,
     IngestionRoute,
@@ -168,6 +175,18 @@ class Extraction:
     for every born-digital document, and that emptiness is the assertion.
     """
 
+    capture: capture.CaptureAssessment | None = None
+    """What the capture standard said about an uploaded **image** (`capture.py`), or `None` for
+    every other route. Advisory: a capture below a floor is read anyway and its chunks are
+    flagged (`QualityFlag.LOW_EXTRACTION_CONFIDENCE`), never refused — see `_finish`."""
+
+    ocr_billed: int = 0
+    """How many of `ocr_pages` this run was **charged** for.
+
+    Fewer than `len(ocr_pages)` exactly when a checkpoint answered some of them: a page read by
+    an earlier, interrupted run of the same document is not billed again (`checkpoint.py`).
+    This, not the page count, is what is charged to the student and recorded as spend."""
+
     ocr_engine: str = ""
     """Which engine read `ocr_pages`, or empty where none did.
 
@@ -237,6 +256,7 @@ class Pipeline:
     ) -> None:
         self._parsers = parsers
         self._ocr = ocr_engine
+        self._resumable = resumable(ocr_engine)
         self._thresholds = thresholds
         self._chunk_characters = chunk_characters
         self._chunk_overlap = chunk_overlap
@@ -314,6 +334,7 @@ class Pipeline:
         hardened: bytes | None = None,
         keep_page_images: bool = True,
         cancel: threading.Event | None = None,
+        checkpoint: OcrCheckpoint | None = None,
     ) -> Extraction:
         """Run one file through the whole pipeline (§7.7).
 
@@ -329,6 +350,11 @@ class Pipeline:
         `keep_page_images` retains the pages OCR rendered for `page/`; the batch path passes
         `False` and renders and stores its own a page at a time, so a 900-page book never sits
         in memory whole. `cancel` is set by a job that has given up on this call.
+
+        `checkpoint` is where a billed engine's finished pages are kept as they finish, and
+        asked for before a page is read, so a scan that failed part-way resumes instead of
+        being bought again. Without one — a test driving the pipeline alone, or an engine that
+        costs nothing to re-run — every scanned page is read.
         """
         sniffed = sniff(data, declared=declared_mime)
         entry = sniffed.entry
@@ -349,8 +375,10 @@ class Pipeline:
                 hardened=hardened,
                 keep_page_images=keep_page_images,
                 cancel=cancel,
+                checkpoint=checkpoint,
             )
 
+        assessment = capture.assess(data) if route is IngestionRoute.IMAGE else None
         document = parser.parse(data, language=language)
         return self._finish(
             document,
@@ -359,9 +387,11 @@ class Pipeline:
             language=language,
             triage=None,
             images=(),
+            assessment=assessment,
             # An image is read by the OCR engine as its one page, and that page is billed like
             # any page of a scan — counted here so it is charged (§18.9), which it was not.
             ocr_pages=(1,) if route is IngestionRoute.IMAGE else (),
+            ocr_billed=1 if route is IngestionRoute.IMAGE else 0,
         )
 
     @staticmethod
@@ -386,6 +416,7 @@ class Pipeline:
         hardened: bytes | None,
         keep_page_images: bool,
         cancel: threading.Event | None,
+        checkpoint: OcrCheckpoint | None,
     ) -> Extraction:
         """§10.3.2's branch, and the mixed case it exists to handle."""
         source = hardened if hardened is not None else sanitise_pdf(data)
@@ -410,8 +441,13 @@ class Pipeline:
         if self._ocr is None or not self._ocr.available():
             raise RouteUnavailableError(IngestionRoute.PAGED)
 
-        recognised, images = self._recognise(
-            source, scanned, language=language, keep=keep_page_images, cancel=cancel
+        recognised, images, billed = self._recognise(
+            source,
+            scanned,
+            language=language,
+            keep=keep_page_images,
+            cancel=cancel,
+            checkpoint=checkpoint,
         )
 
         if len(scanned) == triage.page_count:
@@ -423,10 +459,11 @@ class Pipeline:
                 triage=triage,
                 images=images,
                 ocr_pages=scanned,
+                ocr_billed=billed,
                 born_digital=False,
             )
 
-        self._raise_if_cancelled(cancel, billed=len(scanned))
+        self._raise_if_cancelled(cancel, billed=billed)
         structural = parser.parse(source, language=language)
         return self._finish(
             _merge(structural, recognised, scanned=frozenset(scanned)),
@@ -436,6 +473,7 @@ class Pipeline:
             triage=triage,
             images=images,
             ocr_pages=scanned,
+            ocr_billed=billed,
             born_digital=False,
         )
 
@@ -447,28 +485,40 @@ class Pipeline:
         language: str | None,
         keep: bool,
         cancel: threading.Event | None,
-    ) -> tuple[ParsedDocument, tuple[PageImage, ...]]:
-        """Read the scanned pages a batch at a time (see the module docstring).
+        checkpoint: OcrCheckpoint | None,
+    ) -> tuple[ParsedDocument, tuple[PageImage, ...], int]:
+        """Read the scanned pages a batch at a time (see the module docstring), and say how
+        many of them this run was charged for.
 
         A page that cannot be rendered (an impossible declared size) is not lost: it enters
         the document as an empty page, which §10.3.3's first gate flags `sparse_page` — a page
         that exists and says nothing, rather than a page that vanished from the book.
         """
         assert self._ocr is not None
+        resumable = checkpoint is not None and self._resumable is not None
         pages: list[ParsedPage] = []
         warnings: list[str] = []
         kept: list[PageImage] = []
+        read: set[str] = set()
         engine = ""
-        done = 0
+        billed = 0
         for numbers in _batches(scanned, self._ocr_batch_pages):
-            self._raise_if_cancelled(cancel, billed=done)
+            self._raise_if_cancelled(cancel, billed=billed)
             rendered = render_pages(source, pages=numbers, dpi=self._render_dpi)
             try:
-                part = self._ocr.recognise(rendered, language=language)
+                if resumable:
+                    assert checkpoint is not None
+                    part, spent = self._recognise_checkpointed(
+                        rendered, language=language, checkpoint=checkpoint
+                    )
+                    read.update(page_key(image) for image in rendered)
+                else:
+                    part = self._ocr.recognise(rendered, language=language)
+                    spent = len(rendered)
             except DocumentParseError as failure:
-                failure.billed_units += done
+                failure.billed_units += billed
                 raise
-            done += len(rendered)
+            billed += spent
             engine = part.engine or engine
             pages.extend(part.pages)
             warnings.extend(part.warnings)
@@ -477,6 +527,10 @@ class Pipeline:
                 warnings.append(f"page {number} could not be rendered")
             if keep:
                 kept.extend(rendered)
+        if resumable:
+            assert checkpoint is not None
+            assert self._resumable is not None
+            checkpoint.finish(self._resumable.checkpoint_fingerprint, read)
         document = ParsedDocument(
             pages=tuple(sorted(pages, key=lambda page: page.number)),
             engine=engine,
@@ -484,7 +538,64 @@ class Pipeline:
             page_count=len(scanned),
             warnings=tuple(dict.fromkeys(warnings)),
         )
-        return document, tuple(kept)
+        return document, tuple(kept), billed
+
+    def _recognise_checkpointed(
+        self,
+        rendered: Sequence[PageImage],
+        *,
+        language: str | None,
+        checkpoint: OcrCheckpoint,
+    ) -> tuple[ParsedDocument, int]:
+        """One batch, asking the checkpoint before the engine.
+
+        Pages the checkpoint already holds are placed without a call; a page identical to
+        another in the same batch is read once; the rest go to the engine, which records each
+        as it is submitted and as it completes. Returns the batch as a document and the number
+        of pages the engine was actually asked to read — the only ones billed.
+        """
+        engine_in_use = self._resumable
+        assert engine_in_use is not None
+        fingerprint = engine_in_use.checkpoint_fingerprint
+        keys = {image.number: page_key(image) for image in rendered}
+        saved = checkpoint.load(fingerprint, set(keys.values()))
+
+        outcomes: dict[int, PageOutcome] = {}
+        to_read: dict[str, PageImage] = {}
+        for image in rendered:
+            held = saved.get(keys[image.number])
+            if held is not None and held.outcome is not None:
+                outcomes[image.number] = held.outcome.at(image.number)
+            else:
+                to_read.setdefault(keys[image.number], image)
+
+        warnings: list[str] = []
+        engine = engine_in_use.name
+        if to_read:
+            hooks = PageHooks(checkpoint, fingerprint, saved)
+            recognised = engine_in_use.recognise_resumable(
+                list(to_read.values()), language=language, hooks=hooks
+            )
+            engine = recognised.engine or engine
+            warnings.extend(recognised.warnings)
+            by_number = {page.number: page for page in recognised.pages}
+            for image in to_read.values():
+                outcomes[image.number] = PageOutcome(by_number[image.number])
+        for image in rendered:
+            if image.number not in outcomes:
+                original = to_read[keys[image.number]]
+                outcomes[image.number] = outcomes[original.number].at(image.number)
+        for outcome in outcomes.values():
+            warnings.extend(outcome.warnings)
+
+        document = ParsedDocument(
+            pages=tuple(outcomes[image.number].page for image in rendered),
+            engine=engine,
+            born_digital=False,
+            page_count=len(rendered),
+            warnings=tuple(dict.fromkeys(warnings)),
+        )
+        return document, len(to_read)
 
     def _finish(
         self,
@@ -496,7 +607,9 @@ class Pipeline:
         triage: Triage | None,
         images: tuple[PageImage, ...],
         ocr_pages: tuple[int, ...] = (),
+        ocr_billed: int = 0,
         born_digital: bool | None = None,
+        assessment: capture.CaptureAssessment | None = None,
     ) -> Extraction:
         if born_digital is not None and document.born_digital != born_digital:
             document = replace(document, born_digital=born_digital)
@@ -507,6 +620,28 @@ class Pipeline:
             overlap_characters=self._chunk_overlap,
             thresholds=self._thresholds,
         )
+        if assessment is not None and not assessment.accepted:
+            # **Advisory, and on purpose** (`capture.py`'s "not a gate"): a capture below a floor
+            # is read, because the floors were measured on dense full-page scans and refuse
+            # legible screenshots, small notes and sparse whiteboards. What is done instead is
+            # what §10.3.3 does for every suspect page — flag it, so retrieval ranks what was
+            # read from a poor capture below what was read from a good one.
+            logger.info(
+                "An uploaded image is below the capture standard",
+                extra={
+                    "capture_verdict": assessment.verdict.value,
+                    "capture_reasons": list(assessment.reasons),
+                },
+            )
+            chunks = tuple(
+                replace(
+                    chunk,
+                    quality_flags=tuple(
+                        dict.fromkeys((*chunk.quality_flags, QualityFlag.LOW_EXTRACTION_CONFIDENCE))
+                    ),
+                )
+                for chunk in chunks
+            )
         return Extraction(
             document=document,
             chunks=chunks,
@@ -515,7 +650,9 @@ class Pipeline:
             language=language or text_config.dominant_language(document.text),
             triage=triage,
             page_images=images,
+            capture=assessment,
             ocr_pages=ocr_pages,
+            ocr_billed=ocr_billed,
             # The engine only where it read something: an empty `ocr_pages` with an engine
             # name would read as "this engine was used and charged for nothing".
             ocr_engine=(self._ocr.name if ocr_pages and self._ocr is not None else ""),

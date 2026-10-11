@@ -1392,9 +1392,9 @@ class AppSettings(BaseSettings):
 
     **Capture quality is the other half of this decision, and it is not configuration.**
     §33.1 item 1 calls scan capture quality the irreversible variable of the book-library
-    programme; the standard is `eulen/knowledge/ingestion/capture.py`, a local assessment for the
-    scanning operation to apply at acquisition (the ingestion pipeline does not call it),
-    with its thresholds read off measured degradation curves
+    programme; the standard is `eulen/knowledge/ingestion/capture.py`: a requirement on the scanning
+    operation at acquisition, and advice (a flag, never a refusal) on a student's uploaded
+    image, with its thresholds read off measured degradation curves
     (`eval/ocr/capture-quality-v1/report.json`). It is a module constant rather than a setting
     for the reason `ANALYSIS_MODEL` is: a floor re-chosen at deploy time would be a floor no run
     measured. Where it applies operationally is `OPERATIONS.md` §7."""

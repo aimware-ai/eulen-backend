@@ -202,6 +202,7 @@ def upload_extraction(engine: str, pages: tuple[int, ...]) -> Extraction:
         entry=cast("AcceptedType", None),
         source=b"",
         ocr_pages=pages,
+        ocr_billed=len(pages),
         ocr_engine=engine,
     )
 

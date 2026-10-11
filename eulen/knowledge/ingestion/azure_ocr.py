@@ -89,8 +89,10 @@ from collections.abc import Sequence
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, Final
+from urllib.parse import quote
 
 from eulen.inference.client import CredentialError, CredentialReference
+from eulen.knowledge.ingestion.checkpoint import PageOutcome, RecognitionHooks
 from eulen.knowledge.ingestion.ocr import rect_from_polygon
 from eulen.knowledge.ingestion.parsers import (
     BlockKind,
@@ -131,6 +133,19 @@ is a re-run of the acceptance gate, not an environment variable.
 API_VERSION: Final = "2024-11-30"
 """Pinned rather than left to the SDK's default, because the default moves with the package
 and the published measurement was taken against this one."""
+
+RESULT_MAPPING_VERSION: Final = 1
+"""The version of the code that turns the service's answer into a `ParsedPage`
+(`AzureDocumentIntelligenceEngine._page`, the side-limit reduction in `_service_image`, the
+roles read in `HEADING_ROLES`). It is half of `checkpoint_fingerprint`: a checkpointed page is
+the *mapped* page, so a change to the mapping must make every earlier row a miss. Bump it in
+the same change as any edit that alters what a given service response maps to; it is the
+only thing standing between a stale reading and a book."""
+
+RESULT_POLL_SECONDS: Final = 2.0
+"""How often an analysis recovered by id is asked about. The service's own guidance is to poll
+a given analysis no more than once every two seconds (Microsoft Learn, *Service quotas and
+limits*)."""
 
 ANALYSIS_TIMEOUT_SECONDS: Final = 180.0
 """How long one page may take before the analysis is abandoned — submission, any throttling
@@ -315,6 +330,12 @@ class AzureDocumentIntelligenceEngine:
     def name(self) -> str:
         return AZURE_DOCUMENT_INTELLIGENCE_ENGINE
 
+    @property
+    def checkpoint_fingerprint(self) -> str:
+        """Everything that decides what a reading is, so a checkpointed page is reused only
+        by the engine configuration that would produce the same one (`checkpoint.py`)."""
+        return f"{self.name}|{ANALYSIS_MODEL}|{API_VERSION}|map{RESULT_MAPPING_VERSION}"
+
     def available(self) -> bool:
         """Both halves of the configuration and the dependency that reads them (§32.44).
 
@@ -377,6 +398,28 @@ class AzureDocumentIntelligenceEngine:
     ) -> ParsedDocument:
         """Read rendered pages into §10.4's schema, one analysis per page, a pool at a time.
 
+        Nothing is remembered between calls; `recognise_resumable` is the same read with a
+        checkpoint behind it.
+        """
+        return self._recognise(images, None)
+
+    def recognise_resumable(
+        self,
+        images: Sequence[PageImage],
+        *,
+        language: str | None = None,
+        hooks: RecognitionHooks,
+    ) -> ParsedDocument:
+        """`recognise`, recording each page's analysis as it is submitted and as it completes,
+        and collecting an analysis an earlier, interrupted run had already started rather than
+        buying the page again (`checkpoint.py`)."""
+        return self._recognise(images, hooks)
+
+    def _recognise(
+        self, images: Sequence[PageImage], hooks: RecognitionHooks | None
+    ) -> ParsedDocument:
+        """One analysis per page, a pool at a time.
+
         `language` is accepted and deliberately not forwarded. The service takes a `locale`
         hint, and the published measurement was taken without one — the 0.931 Arabic fidelity
         above is what auto-detection produced, and passing an unmeasured parameter would make
@@ -404,7 +447,9 @@ class AzureDocumentIntelligenceEngine:
             with ThreadPoolExecutor(
                 max_workers=min(self._concurrency, len(images)), thread_name_prefix="ocr-page"
             ) as pool:
-                futures = {pool.submit(self._analyse, image, stop): image for image in images}
+                futures = {
+                    pool.submit(self._analyse, image, stop, hooks): image for image in images
+                }
                 for future in as_completed(futures):
                     try:
                         read = future.result()
@@ -441,7 +486,7 @@ class AzureDocumentIntelligenceEngine:
         )
 
     def _analyse(
-        self, image: PageImage, stop: threading.Event
+        self, image: PageImage, stop: threading.Event, hooks: RecognitionHooks | None
     ) -> tuple[ParsedPage, tuple[str, ...]] | None:
         """One page, to a result or a `DocumentParseError`, retrying only what can recover.
 
@@ -453,16 +498,19 @@ class AzureDocumentIntelligenceEngine:
         is already lost.
         """
         try:
-            return self._attempts(image, stop)
+            return self._attempts(image, stop, hooks)
         except DocumentParseError:
             stop.set()
             raise
 
     def _attempts(
-        self, image: PageImage, stop: threading.Event
+        self, image: PageImage, stop: threading.Event, hooks: RecognitionHooks | None
     ) -> tuple[ParsedPage, tuple[str, ...]] | None:
         from azure.core.exceptions import AzureError, ServiceRequestError, ServiceResponseError
 
+        recovered = self._recover(image, hooks)
+        if recovered is not None:
+            return recovered
         attempt = 0
         while True:
             if stop.is_set():
@@ -471,6 +519,7 @@ class AzureDocumentIntelligenceEngine:
             deadline = monotonic() + self._timeout
             try:
                 poller = self._submit(image, deadline)
+                self._record_submission(poller, image, hooks)
                 result = poller.result(timeout=max(0.0, deadline - monotonic()))
                 # `result(timeout=...)` is not a deadline that raises — the SDK joins its
                 # polling thread with that timeout and then returns whatever resource it has,
@@ -507,10 +556,86 @@ class AzureDocumentIntelligenceEngine:
                 # to name.
                 raise DocumentParseError(self.name, str(error)) from error
 
-            warnings = tuple(
-                str(warning.code) for warning in (result.warnings or ()) if warning.code
-            )
-            return self._page(result, image), warnings
+            return self._mapped(result, image, hooks)
+
+    def _mapped(
+        self, result: AnalyzeResult, image: PageImage, hooks: RecognitionHooks | None
+    ) -> tuple[ParsedPage, tuple[str, ...]]:
+        """A finished analysis as a page, and — before anything else can lose it — a checkpoint."""
+        warnings = tuple(str(warning.code) for warning in (result.warnings or ()) if warning.code)
+        page = self._page(result, image)
+        if hooks is not None:
+            hooks.completed(image, PageOutcome(page, warnings))
+        return page, warnings
+
+    def _record_submission(
+        self, poller: Any, image: PageImage, hooks: RecognitionHooks | None
+    ) -> None:
+        """Remember the analysis' id the moment the service accepted the page.
+
+        Best effort: a poller that names no id (a test double, a future SDK) simply leaves the
+        page to be read again, and `hooks` never raises.
+        """
+        if hooks is None:
+            return
+        try:
+            operation_id = str(poller.details["operation_id"])
+        except (AttributeError, KeyError, TypeError):
+            return
+        hooks.submitted(image, operation_id)
+
+    def _recover(
+        self, image: PageImage, hooks: RecognitionHooks | None
+    ) -> tuple[ParsedPage, tuple[str, ...]] | None:
+        """Collect an analysis an earlier run submitted and did not live to read.
+
+        The service keeps an analysis for 24 hours behind the id it returned. A page whose id
+        was recorded is asked about before it is submitted again: if it finished, it was
+        already billed, and reading the result costs nothing; if it is still running it is
+        waited for within the page's own deadline; if the service has forgotten it, or says it
+        failed, the page is read again as if nothing had been recorded. Nothing here can fail a
+        page — only the fallback can.
+        """
+        if hooks is None:
+            return None
+        operation_id = hooks.resume(image)
+        if operation_id is None:
+            return None
+        result = self._collect(operation_id)
+        if result is None:
+            logger.info("An earlier analysis could not be collected; reading the page again")
+            return None
+        logger.info("A page was recovered from an earlier analysis")
+        return self._mapped(result, image, hooks)
+
+    def _collect(self, operation_id: str) -> AnalyzeResult | None:
+        """The result of analysis `operation_id`, waiting for it while it runs, or `None`."""
+        from azure.ai.documentintelligence.models import AnalyzeResult
+        from azure.core.exceptions import AzureError
+        from azure.core.rest import HttpRequest
+
+        deadline = monotonic() + self._timeout
+        url = (
+            f"/documentModels/{ANALYSIS_MODEL}/analyzeResults/{quote(operation_id, safe='')}"
+            f"?api-version={API_VERSION}"
+        )
+        while True:
+            try:
+                response = self._session().send_request(HttpRequest("GET", url))
+                if response.status_code != 200:
+                    return None
+                body = response.json()
+            except (AzureError, CredentialError, ValueError):
+                return None
+            status = str(body.get("status", "")).casefold()
+            if status == "succeeded":
+                analysed = body.get("analyzeResult")
+                return AnalyzeResult(analysed) if isinstance(analysed, dict) else None
+            if status not in {"notstarted", "running"}:
+                return None
+            if monotonic() + RESULT_POLL_SECONDS >= deadline:
+                return None
+            sleep(RESULT_POLL_SECONDS)
 
     def _request(self, image: PageImage) -> Any:
         """The one body this engine ever sends: a page's own pixels.
@@ -706,6 +831,7 @@ __all__ = [
     "HEADING_ROLES",
     "MAXIMUM_SIDE_PIXELS",
     "MINIMUM_SIDE_PIXELS",
+    "RESULT_MAPPING_VERSION",
     "RETRYABLE_STATUSES",
     "AzureDocumentIntelligenceEngine",
 ]

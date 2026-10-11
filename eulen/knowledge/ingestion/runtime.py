@@ -61,7 +61,7 @@ from eulen.knowledge.ingestion.plain import (
     SpreadsheetParser,
     TextParser,
 )
-from eulen.knowledge.ingestion.registry import AcceptedType, IngestionRoute
+from eulen.knowledge.ingestion.registry import ACCEPTED_TYPES, AcceptedType, IngestionRoute
 from eulen.knowledge.ingestion.structural import DoclingParser
 from eulen.knowledge.ingestion.transcribe import TranscriptionEngine
 
@@ -273,11 +273,21 @@ def build_ingestion_runtime(settings: AppSettings, client: httpx2.AsyncClient) -
         chunk_characters=settings.ingestion_chunk_characters,
         chunk_overlap=settings.ingestion_chunk_overlap_characters,
     )
+    offered = {entry.mime for entry in pipeline.accepted_types()}
     logger.info(
         "Ingestion routes resolved",
         extra={
             "ingestion_routes": sorted(route.value for route in pipeline.available_routes()),
             "ingestion_ocr_engine": ocr.name if ocr is not None else None,
+            "ingestion_types_offered": sorted(offered),
+            # Types whose route is served but which this process could not be seen decoding
+            # (`decoders.py`): the line an operator reads to learn that an image is missing a
+            # library, rather than a student learning it from a failed upload.
+            "ingestion_types_withdrawn": sorted(
+                entry.mime
+                for entry in ACCEPTED_TYPES
+                if entry.route in pipeline.available_routes() and entry.mime not in offered
+            ),
         },
     )
     return IngestionRuntime(

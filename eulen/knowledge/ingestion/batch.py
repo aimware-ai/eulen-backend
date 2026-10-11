@@ -78,6 +78,7 @@ from eulen.knowledge import text as text_config
 from eulen.knowledge.corpus import EmbedManyFn, PageEmbedded, PageEmbedFn
 from eulen.knowledge.ingestion import INGESTION_VERSION
 from eulen.knowledge.ingestion import manifest as manifest_reader
+from eulen.knowledge.ingestion.checkpoint import DatabaseCheckpoint
 from eulen.knowledge.ingestion.hardening import SanitisationError
 from eulen.knowledge.ingestion.manifest import ManifestEntry
 from eulen.knowledge.ingestion.ocr import render_pages
@@ -352,6 +353,12 @@ class BookLibraryIngestor:
             return await self._unchanged(entry, stored)
 
         cancel = threading.Event()
+        # A scanned book is a long, billed read: its finished pages are kept as they finish, so
+        # a failure on page 290 resumes at page 290 and the re-read a pipeline-version bump
+        # asks for does not buy the pages again (`checkpoint.py`).
+        checkpoint = DatabaseCheckpoint(
+            self.database, asyncio.get_running_loop(), entry.document_id
+        )
         try:
             extraction = await asyncio.to_thread(
                 self.pipeline.extract,
@@ -360,6 +367,7 @@ class BookLibraryIngestor:
                 language=entry.language,
                 keep_page_images=False,
                 cancel=cancel,
+                checkpoint=checkpoint,
             )
         except asyncio.CancelledError:
             cancel.set()
@@ -396,12 +404,12 @@ class BookLibraryIngestor:
             )
 
         if not extraction.chunks:
-            await self._record_ocr_units(extraction.ocr_engine, len(extraction.ocr_pages))
+            await self._record_ocr_units(extraction.ocr_engine, extraction.ocr_billed)
             return DocumentOutcome(
                 document_id=entry.document_id, status="failed", reason="no_content"
             )
 
-        await self._record_ocr_units(extraction.ocr_engine, len(extraction.ocr_pages))
+        await self._record_ocr_units(extraction.ocr_engine, extraction.ocr_billed)
         written, visual_pages = await self._write(entry, extraction, digest=digest)
         logger.info(
             "A textbook was ingested",
@@ -409,6 +417,7 @@ class BookLibraryIngestor:
                 "document_id": str(entry.document_id),
                 "ingestion_chunks": written,
                 "ingestion_ocr_pages": len(extraction.ocr_pages),
+                "ingestion_ocr_billed": extraction.ocr_billed,
                 "ingestion_visual_pages": visual_pages,
                 "ingestion_born_digital": extraction.document.born_digital,
                 "ingestion_licence_cleared": entry.licence_cleared_at is not None,
@@ -419,7 +428,7 @@ class BookLibraryIngestor:
             document_id=entry.document_id,
             status="ingested",
             chunks=written,
-            ocr_pages=len(extraction.ocr_pages),
+            ocr_pages=extraction.ocr_billed,
             visual_pages=visual_pages,
             born_digital=extraction.document.born_digital,
         )

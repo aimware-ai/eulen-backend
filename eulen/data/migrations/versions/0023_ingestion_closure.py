@@ -1,5 +1,5 @@
-"""Close the ingestion path: page-image addresses, extracted references, a pipeline version,
-ingestion state timestamps and a turn's attachments
+"""Close the ingestion path: page-image addresses, extracted references, an OCR checkpoint, a
+pipeline version, ingestion state timestamps and a turn's attachments
 
 Revision ID: 0023
 Revises: 0022
@@ -15,6 +15,10 @@ and every insert it makes is covered by a server default or a null.
   bucket stay unaddressed, because the document and page they belong to are not recoverable
   from a hash of their pixels. A re-ingest of a book (a pipeline-version bump, below) writes
   them.
+- **`ocr_page_results`** — the checkpoint of a billed OCR engine's work, one row per page read
+  (and, one step earlier, per analysis submitted), so a scanned book that fails part-way resumes
+  instead of being read, and paid for, from page 1. Empty until a scan is ingested after this
+  migration.
 - **`corpus_document_references`** — the reference list Grobid read from a scholarly PDF, the
   data BibTeX/RIS export reads. Empty until a PDF is ingested after this migration.
 - **`corpus_documents.ingestion_version`** — which pipeline produced a document. `1` on every
@@ -88,6 +92,25 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("document_id", name="pk_corpus_document_references"),
     )
 
+    op.create_table(
+        "ocr_page_results",
+        sa.Column("scope_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("page_sha256", sa.Text(), nullable=False),
+        sa.Column("fingerprint", sa.Text(), nullable=False),
+        sa.Column("operation_id", sa.Text(), nullable=True),
+        sa.Column("result", postgresql.JSONB(), nullable=True),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.PrimaryKeyConstraint(
+            "scope_id", "page_sha256", "fingerprint", name="pk_ocr_page_results"
+        ),
+    )
+    op.create_index("ix_ocr_page_results_updated_at", "ocr_page_results", ["updated_at"])
+
     for table in ("attachments", "library_items"):
         op.add_column(
             table,
@@ -106,6 +129,8 @@ def downgrade() -> None:
     op.drop_column("turn_requests", "attachment_ids")
     for table in ("library_items", "attachments"):
         op.drop_column(table, "ingest_status_changed_at")
+    op.drop_index("ix_ocr_page_results_updated_at", table_name="ocr_page_results")
+    op.drop_table("ocr_page_results")
     op.drop_table("corpus_document_references")
     op.drop_index("ix_corpus_page_images_storage_key", table_name="corpus_page_images")
     op.drop_table("corpus_page_images")

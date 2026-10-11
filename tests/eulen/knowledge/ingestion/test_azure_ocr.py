@@ -32,6 +32,7 @@ from eulen.knowledge.ingestion.azure_ocr import (
     AZURE_DOCUMENT_INTELLIGENCE_ENGINE,
     AzureDocumentIntelligenceEngine,
 )
+from eulen.knowledge.ingestion.checkpoint import PageOutcome
 from eulen.knowledge.ingestion.parsers import (
     BlockKind,
     DocumentParseError,
@@ -978,3 +979,205 @@ def test_the_shared_client_is_built_once_however_many_pages_race_for_it(
     _engine(concurrency=4).recognise(tuple(_page(number) for number in range(1, 9)))
 
     assert len(service.constructed) == 1
+
+
+# ----------------------------------------------------------------- checkpoint and recovery ---
+
+
+class _Hooks:
+    """What a checkpoint would be told, recorded — and what it would answer on `resume`."""
+
+    def __init__(self, resume: dict[int, str] | None = None) -> None:
+        self.resume_with = resume or {}
+        self.submitted_ids: list[tuple[int, str]] = []
+        self.completed_pages: list[tuple[int, PageOutcome]] = []
+        self.order: list[str] = []
+
+    def resume(self, image: PageImage) -> str | None:
+        return self.resume_with.get(image.number)
+
+    def submitted(self, image: PageImage, operation_id: str) -> None:
+        self.order.append(f"submitted:{image.number}")
+        self.submitted_ids.append((image.number, operation_id))
+
+    def completed(self, image: PageImage, outcome: PageOutcome) -> None:
+        self.order.append(f"completed:{image.number}")
+        self.completed_pages.append((image.number, outcome))
+
+
+class _NamedPoller(_Poller):
+    """A poller that names its analysis, as the SDK's `AnalyzeDocumentLROPoller.details` does."""
+
+    def __init__(self, result: AnalyzeResult, operation_id: str) -> None:
+        super().__init__(result)
+        self.details = {"operation_id": operation_id}
+
+
+class _Reply:
+    def __init__(self, status_code: int, body: dict[str, Any] | None = None) -> None:
+        self.status_code = status_code
+        self._body = body or {}
+
+    def json(self) -> dict[str, Any]:
+        return self._body
+
+
+class _Collecting(_Service):
+    """A service that also answers a lookup by analysis id."""
+
+    def __init__(self, results: list[AnalyzeResult | Exception]) -> None:
+        super().__init__(results)
+        self.lookups: list[str] = []
+        self.replies: list[_Reply] = []
+
+    def send_request(self, request: Any) -> _Reply:
+        self.lookups.append(request.url)
+        return self.replies.pop(0) if self.replies else _Reply(404)
+
+    def begin_analyze_document(self, model_id: str, body: Any, **kwargs: Any) -> _Poller:
+        poller = super().begin_analyze_document(model_id, body, **kwargs)
+        named = _NamedPoller(poller._result, f"op-{len(self.calls)}")
+        self.poller = named
+        return named
+
+
+@pytest.fixture
+def collecting(monkeypatch: pytest.MonkeyPatch) -> _Collecting:
+    stub = _Collecting([])
+    monkeypatch.setattr(sdk, "DocumentIntelligenceClient", stub.factory)
+    return stub
+
+
+def test_the_fingerprint_names_engine_model_api_version_and_mapping() -> None:
+    fingerprint = _engine().checkpoint_fingerprint
+
+    assert fingerprint == (
+        f"{AZURE_DOCUMENT_INTELLIGENCE_ENGINE}|{ANALYSIS_MODEL}|{API_VERSION}"
+        f"|map{azure_ocr.RESULT_MAPPING_VERSION}"
+    )
+
+
+def test_a_page_is_recorded_as_submitted_and_then_as_completed(collecting: _Collecting) -> None:
+    """In that order: the id first, so a worker that dies while the service reads the page
+    leaves something to collect; the reading second, so the page survives the service's
+    retention."""
+    collecting.results = [_analysis()]
+    hooks = _Hooks()
+
+    _engine().recognise_resumable((_page(1),), hooks=hooks)
+
+    assert hooks.order == ["submitted:1", "completed:1"]
+    assert hooks.submitted_ids == [(1, "op-1")]
+    [(number, outcome)] = hooks.completed_pages
+    assert (number, outcome.page.number) == (1, 1)
+
+
+def test_a_poller_that_names_no_analysis_still_reads_and_checkpoints_the_page(
+    service: _Service,
+) -> None:
+    service.results = [_analysis()]
+    hooks = _Hooks()
+
+    document = _engine().recognise_resumable((_page(1),), hooks=hooks)
+
+    assert hooks.submitted_ids == []
+    assert [number for number, _ in hooks.completed_pages] == [1]
+    assert len(document.pages) == 1
+
+
+def test_a_page_with_a_recorded_analysis_is_collected_and_not_submitted_again(
+    collecting: _Collecting,
+) -> None:
+    """The service finished the page while the worker was dying. It was billed when it finished;
+    asking for the result costs nothing, and submitting the page again would be the second
+    bill."""
+    collecting.replies = [_Reply(200, {"status": "succeeded", "analyzeResult": dict(_analysis())})]
+    hooks = _Hooks(resume={1: "op-previous"})
+
+    document = _engine().recognise_resumable((_page(1),), hooks=hooks)
+
+    assert collecting.calls == []  # nothing was submitted
+    assert len(collecting.lookups) == 1
+    assert "/documentModels/prebuilt-layout/analyzeResults/op-previous" in collecting.lookups[0]
+    assert f"api-version={API_VERSION}" in collecting.lookups[0]
+    assert [number for number, _ in hooks.completed_pages] == [1]
+    assert document.pages[0].number == 1
+
+
+def test_an_analysis_still_running_is_waited_for_within_the_pages_deadline(
+    collecting: _Collecting, clock: _Clock
+) -> None:
+    collecting.replies = [
+        _Reply(200, {"status": "running"}),
+        _Reply(200, {"status": "running"}),
+        _Reply(200, {"status": "succeeded", "analyzeResult": dict(_analysis())}),
+    ]
+
+    _engine().recognise_resumable((_page(1),), hooks=_Hooks(resume={1: "op-previous"}))
+
+    assert collecting.calls == []
+    assert clock.slept == [azure_ocr.RESULT_POLL_SECONDS] * 2
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _Reply(404),
+        _Reply(401),
+        _Reply(200, {"status": "failed"}),
+        _Reply(200, {"status": "succeeded", "analyzeResult": None}),
+    ],
+    ids=["forgotten", "refused", "failed", "empty"],
+)
+def test_an_analysis_that_cannot_be_collected_is_read_again_as_if_nothing_was_recorded(
+    collecting: _Collecting, reply: _Reply
+) -> None:
+    """Recovery is a hint, never a promise: the fallback is the behaviour without a
+    checkpoint."""
+    collecting.replies = [reply]
+    collecting.results = [_analysis()]
+    hooks = _Hooks(resume={1: "op-previous"})
+
+    document = _engine().recognise_resumable((_page(1),), hooks=hooks)
+
+    assert len(collecting.calls) == 1
+    assert document.pages[0].number == 1
+    assert hooks.order == ["submitted:1", "completed:1"]
+
+
+def test_an_analysis_that_never_finishes_is_not_waited_for_past_the_deadline(
+    collecting: _Collecting, clock: _Clock
+) -> None:
+    collecting.replies = [_Reply(200, {"status": "running"}) for _ in range(500)]
+    collecting.results = [_analysis()]
+
+    _engine(timeout_seconds=10).recognise_resumable(
+        (_page(1),), hooks=_Hooks(resume={1: "op-previous"})
+    )
+
+    assert sum(clock.slept) < 10
+    assert len(collecting.calls) == 1  # then the page was read again
+
+
+def test_the_plain_call_neither_looks_up_nor_records_anything(collecting: _Collecting) -> None:
+    collecting.results = [_analysis()]
+
+    _engine().recognise((_page(1),))
+
+    assert collecting.lookups == []
+
+
+def test_a_recovered_page_counts_as_billed_when_a_later_page_fails(
+    collecting: _Collecting,
+) -> None:
+    """It was billed by the earlier run that submitted it — but that run never recorded it, so
+    this is where the spend is filed, once."""
+    collecting.replies = [_Reply(200, {"status": "succeeded", "analyzeResult": dict(_analysis())})]
+    collecting.results = [_refused(401)]
+
+    with pytest.raises(DocumentParseError) as failure:
+        _engine(concurrency=1).recognise_resumable(
+            (_page(1), _page(2)), hooks=_Hooks(resume={1: "op-previous"})
+        )
+
+    assert failure.value.billed_units == 1

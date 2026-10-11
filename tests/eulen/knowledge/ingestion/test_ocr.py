@@ -16,11 +16,11 @@ double cannot: that the pipeline's coordinate space and the engine's actually ag
 
 from __future__ import annotations
 
-import base64
 import io
 
 import pytest
 
+from eulen.knowledge.ingestion.decoders import HEIC_CANARY
 from eulen.knowledge.ingestion.ocr import (
     RENDER_DPI,
     OcrParser,
@@ -33,6 +33,7 @@ from tests.eulen.knowledge.ingestion.conftest import (
     born_digital_pdf,
     imageless_pdf,
     png,
+    require_module,
     without_packages,
 )
 
@@ -107,28 +108,13 @@ def test_an_uploaded_image_is_re_encoded_to_png() -> None:
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
-HEIC_FIXTURE = base64.b64decode(
-    "AAAAHGZ0eXBoZWljAAAAAG1pZjFoZWljbWlhZgAAAX1tZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAA"
-    "AAAAAAAAAAAAAAAAACJpbG9jAAAAAERAAAEAAQAAAAABoQABAAAAAAAAAEIAAAAjaWluZgAAAAAAAQAAABVp"
-    "bmZlAgAAAAABAABodmMxAAAAAA5waXRtAAAAAAABAAAA/WlwcnAAAADdaXBjbwAAAHZodmNDAQNwAAAAkAAA"
-    "AAAAHvAA/P34+AAADwNgAAEAGEABDAH//wNwAAADAJAAAAMAAAMAHroCQGEAAQAqQgEBA3AAAAMAkAAAAwAA"
-    "AwAeoCCBBZbq5Ka5uAhoMCAAAAMDIAAAAwAhYgABAAZEAcFzwIkAAAATY29scm5jbHgAAQANAAaAAAAAFGlz"
-    "cGUAAAAAAAAAQAAAAEAAAAAoY2xhcAAAAEAAAAABAAAAIAAAAAEAAAAAAAAAAv///+AAAAACAAAAEHBpeGkA"
-    "AAAAAwgICAAAABhpcG1hAAAAAAAAAAEAAQWBAgMFhAAAAEptZGF0AAAAPigBr1j5Rpyuxkpf7n+g01CB2pL4"
-    "JT0uvi74Zu0QySA8WYP9OUoJickOj41Lpe+FkoQQieYKfDV9FRpFyIH8"
-)
-"""A 64 x 32 HEIC (a dark block on a light ground), 483 bytes, encoded once with libheif.
-Committed as bytes because the decoder this project depends on cannot encode: the fixture
-could not be built in the test."""
-
-
 def test_a_heic_photograph_is_decoded_to_the_same_png_every_other_image_becomes() -> None:
     """§7.6 accepts phone captures, and the iPhone's default is HEIC. The `ingest` group
     carries the decoder (`pi-heif`, decode-only), and the registry offers the type only where
     it is installed, so this is the proof that offering it is honest."""
-    pytest.importorskip("pi_heif")
+    require_module("pi_heif")
 
-    image = single_image(HEIC_FIXTURE)
+    image = single_image(HEIC_CANARY)
 
     assert image.content[:8] == PNG_SIGNATURE
     assert (image.width, image.height) == (64, 32)

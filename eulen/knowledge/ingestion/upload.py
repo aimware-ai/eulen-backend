@@ -58,6 +58,7 @@ from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge import text as text_config
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.ingestion import INGESTION_VERSION
+from eulen.knowledge.ingestion.checkpoint import DatabaseCheckpoint
 from eulen.knowledge.ingestion.grobid import GrobidClient, has_reference_section
 from eulen.knowledge.ingestion.hardening import SanitisationError
 from eulen.knowledge.ingestion.metering import UploadMetering
@@ -314,6 +315,9 @@ class UploadIngestor:
                 hardened=bound.hardened,
                 keep_page_images=True,
                 cancel=cancel,
+                checkpoint=DatabaseCheckpoint(
+                    self.database, asyncio.get_running_loop(), subject.id
+                ),
             )
         except asyncio.CancelledError:
             # `to_thread` cannot be interrupted from outside: the thread keeps reading pages —
@@ -360,6 +364,7 @@ class UploadIngestor:
                 "ingestion_engine": extraction.document.engine,
                 "ingestion_chunks": len(extraction.chunks),
                 "ingestion_ocr_pages": len(extraction.ocr_pages),
+                "ingestion_ocr_billed": extraction.ocr_billed,
                 "ingestion_language": extraction.language,
                 "ingestion_seconds": round(time.monotonic() - started, 2),
                 **{f"ingestion_{name}_seconds": round(value, 2) for name, value in stages.items()},
@@ -370,7 +375,7 @@ class UploadIngestor:
             chunks=len(extraction.chunks),
             engine=extraction.document.engine,
             page_count=extraction.document.page_count,
-            ocr_pages=len(extraction.ocr_pages),
+            ocr_pages=extraction.ocr_billed,
         )
 
     async def abandon(self, subject_id: uuid.UUID, reason: str) -> UploadOutcome:

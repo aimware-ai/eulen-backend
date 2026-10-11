@@ -97,7 +97,7 @@ reached by a document and is always reached by an attack.
 _HEIF_REGISTERED: bool = False
 
 
-def _register_heif() -> None:
+def register_heif() -> None:
     """Teach Pillow the HEIF family, once, where the decode-only plugin is installed.
 
     Pillow reads none of HEIC on its own, and HEIC is what an iPhone writes by default —
@@ -406,7 +406,7 @@ def single_image(data: bytes) -> PageImage:
     """
     from PIL import Image, ImageOps, UnidentifiedImageError
 
-    _register_heif()
+    register_heif()
     unreadable = (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError)
     try:
         opened = Image.open(io.BytesIO(data))
@@ -442,6 +442,7 @@ __all__ = [
     "PageRenderError",
     "RapidOcrEngine",
     "rect_from_polygon",
+    "register_heif",
     "render_pages",
     "single_image",
 ]

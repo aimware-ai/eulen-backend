@@ -100,6 +100,19 @@ then publishes the new release, and every client's build must follow before it s
 `FOR UPDATE SKIP LOCKED` statement with a lease; there is no leader election and no lock
 key, and running exactly one replica is not a requirement.
 
+### Which file types a deployment offers — and how to know
+
+`GET /v1/capabilities/attachments` publishes only the types the answering process has been seen
+decoding (`knowledge/ingestion/decoders.py`): each row needs its libraries importable **and** a
+few hundred bytes of the real format to decode, once, on first use. Both `api` and
+`worker-long-running` log the result at startup as `ingestion_types_offered` and
+`ingestion_types_withdrawn` (a type whose route is served but whose decoder failed — the line to read
+when someone reports that a format is missing). After a deploy, check that the capabilities answer
+lists every type you expect; a missing `image/heic`, `application/pdf` or `.xlsx` means that
+service's image did not install the `ingest` dependency group (`uv sync --frozen --group ingest`) or
+a native library did not load, and a warning with `decoder_canary` names which check failed. Nothing
+fails for the student: the type is simply not offered.
+
 ### Grobid (optional)
 
 The academic-reference lane (§32.13) is the project's own published container, run as a private
@@ -337,6 +350,23 @@ position, deliberately, so there is nothing for a client to render incorrectly.
 - **The dispatcher** cannot enqueue; rows are released with backoff and `last_error` set,
   so work retries rather than disappearing.
 
+### A scanned upload or book failed part-way
+
+The pages already read are not lost and are not billed again. Every page the OCR service reads is
+written to `ocr_page_results` as it completes, keyed by the digest of the exact image sent, and the
+retry — a re-upload of the same bytes, or the next batch run — sends only the pages with no row.
+What you will see in the logs is `ingestion_ocr_billed` (pages charged this run) beside
+`ingestion_ocr_pages` (pages OCR read in all); on a clean resume the first is the smaller. Nothing
+needs clearing by hand: rows go with their document (`lifecycle.purge`), a failed scope that never
+became a document is swept after 14 days with the corpus retention sweep, and a row written under
+a different engine, model, API version or `RESULT_MAPPING_VERSION` is ignored and pruned.
+
+**Changing what the engine returns invalidates the checkpoint, on purpose.** If you edit
+`AzureDocumentIntelligenceEngine._page`, the roles it reads, or the side-limit reduction, bump
+`azure_ocr.RESULT_MAPPING_VERSION` in the same change; without the bump a book keeps the reading
+the old code made. Moving to a new `ANALYSIS_MODEL` or `API_VERSION` needs nothing: both are in the
+fingerprint.
+
 ### An upload failed, or never finished
 
 An attachment or Library item carries `ingest_status` and, when `failed`, an `error_reason` that
@@ -495,7 +525,7 @@ than a preference.
 `Verdict` — `accept`, `retry` or `reject` — and the reasons behind it, from five locally computed
 signals: resolution (long and short edge in pixels), contrast, sharpness, underexposure, and — for
 lossy formats only — bytes-per-pixel as a compression proxy. `capture.measure(bytes)` returns the
-metrics alone. Nothing here needs the network or a model; it runs on bytes already in the process. **It is the standard for the scanning operation to apply at acquisition — the ingestion pipeline does not call it**, so a page is never refused or flagged by it at upload or batch time; inside the pipeline, §10.3.3's per-page confidence and the flags it writes are what protect the index. Applying it to uploaded phone photographs would be a product decision (§10.3.4) and has not been made.
+metrics alone. Nothing here needs the network or a model; it runs on bytes already in the process. **It is the requirement on the scanning operation at acquisition, and advice on a student's uploaded image** (§10.3.4): every uploaded image is assessed, and one below a floor is read anyway with its chunks flagged `low_extraction_confidence`, never refused. The floors were measured on dense full-page scans and would refuse legible screenshots and small notes; the evidence and the sources are in §10.3.4 and `tests/.../test_capture_advisory.py`.
 
 **Every threshold is measured, not chosen.** `tools/ocr_capture_quality.py` degrades the densest
 Arabic pages along each axis — resolution, JPEG compression, skew, contrast, blur and
@@ -1539,9 +1569,12 @@ version added is one the old version ignores.
 version never reads any of it, so a rollback is a deploy of the previous image. **Running the
 book-library batch after this release re-reads every existing book once**, because the pipeline
 version moved from 1 to 2 (`knowledge.ingestion.INGESTION_VERSION`): that is how the corrections
-reach documents the byte-digest skip would freeze, and it **re-bills OCR for scanned books**. Run it
-deliberately, with the budget alert (§7) in view; a manifest-only change (title, silo, language,
-licence) is applied without re-extraction.
+reach documents the byte-digest skip would freeze, and it **bills OCR for every scanned page once**
+(approved 2026-10-12). Those pages are checkpointed as they are read (`ocr_page_results`), so a run
+that fails part-way resumes at the page it stopped on and the next version bump re-reads without
+re-billing; run it deliberately, with the budget alert (§7) in view. A manifest-only change (title,
+silo, language, licence) is applied without re-extraction. The same migration creates
+`ocr_page_results`, which the previous version never reads.
 
 **0021 (study-group history and invite revocation)** adds `study_group_events`, a nullable
 `study_group_invites.revoked_at` and two indexes. Rolling back leaves the history written but

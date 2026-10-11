@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import zipfile
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -206,6 +208,43 @@ def imageless_pdf(page_count: int = 1) -> bytes:
     return _assemble(objects)
 
 
+def scanned_pdf(page_count: int = 1) -> bytes:
+    """A PDF whose pages carry no text and each *look different* — the scan case with pixels.
+
+    `imageless_pdf`'s pages are all blank, so they render to identical bytes, which is exactly
+    what a checkpoint keyed on the rendered page treats as one page. Here page `n` is a dark
+    bar whose height grows with `n`: no text layer and no image, so the branch routes it to
+    OCR, and every page renders to its own PNG.
+    """
+    kids = " ".join(f"{3 + index} 0 R" for index in range(page_count))
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {page_count} >>".encode(),
+    ]
+    for index in range(page_count):
+        content = 4 + page_count - 1 + index
+        objects.append(
+            (
+                f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {content} 0 R >>"
+            ).encode()
+        )
+    for index in range(page_count):
+        draw = f"0 g 72 600 468 {20 + 10 * index} re f".encode()
+        newline = bytes([10])
+        objects.append(
+            b"<< /Length "
+            + str(len(draw)).encode()
+            + b" >>"
+            + newline
+            + b"stream"
+            + newline
+            + draw
+            + newline
+            + b"endstream"
+        )
+    return _assemble(objects)
+
+
 ACTIVE_CONTENT_LINES = [
     "Photosynthesis and Cellular Respiration",
     "Photosynthesis converts light into chemical energy stored as carbohydrate,",
@@ -350,6 +389,21 @@ def assets(tmp_path: Path) -> Path:
     directory = tmp_path / "cases"
     directory.mkdir()
     return directory
+
+
+def require_module(name: str) -> None:
+    """Skip locally where `name` is not installed — and **fail in CI**, where it must be.
+
+    `pytest.importorskip` is the wrong tool for a dependency the product ships: CI installs
+    every dependency group, so a skip there means the test that proves a format is decodable
+    quietly stopped proving it. A missing module on a developer's machine is a skip; on the
+    build that gates a merge it is a defect.
+    """
+    if find_spec(name) is not None:
+        return
+    if os.environ.get("CI"):
+        pytest.fail(f"{name} must be installed in CI (the `ingest` group ships it)")
+    pytest.skip(f"{name} is not installed in this environment")
 
 
 def without_packages(monkeypatch: pytest.MonkeyPatch, packages: frozenset[str]) -> None:

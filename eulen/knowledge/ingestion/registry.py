@@ -58,6 +58,8 @@ from enum import StrEnum
 from importlib.util import find_spec
 from typing import Final
 
+from eulen.knowledge.ingestion import decoders
+
 MEGABYTE: Final = 1024 * 1024
 
 DOCUMENT_MAX_BYTES: Final = 25 * MEGABYTE
@@ -261,23 +263,32 @@ class AcceptedType:
     zip_member: str | None = None
     max_bytes: int = DOCUMENT_MAX_BYTES
     mitigations: tuple[Mitigation, ...] = ()
-    requires: str | None = None
-    """The importable module this row's bytes cannot be decoded without, or `None`.
+    requires: tuple[str, ...] = ()
+    """The importable modules this row's bytes cannot be decoded without.
 
     A row can share a route with others and still need something they do not: HEIC is an image
     like any other until the decoder is absent, and a row offered without it is a type every
     upload of which fails after the student has waited (§7.6's property 1, §32.44).
     """
 
+    canary: str | None = None
+    """The name of the decode check (`decoders.CANARIES`) that must have passed in this process
+    for the row to be offered. Presence of a module is not ability to decode: the canary pushes
+    a few hundred bytes of the real format through the real decoder."""
+
     def decodable(self) -> bool:
-        """Whether this deployment has what decoding the row needs."""
-        return self.requires is None or find_spec(self.requires) is not None
+        """Whether this deployment can be seen decoding the row (`decoders.py`)."""
+        if any(find_spec(module) is None for module in self.requires):
+            return False
+        return self.canary is None or decoders.passes(self.canary)
 
     def __post_init__(self) -> None:
         if self.sniff is SniffKind.MAGIC and not self.signatures:
             raise RegistryError(f"{self.mime} is sniffed by magic bytes and declares none.")
         if self.sniff is SniffKind.ZIP_MEMBER and not self.zip_member:
             raise RegistryError(f"{self.mime} is sniffed by ZIP member and names none.")
+        if self.canary is not None and self.canary not in decoders.CANARIES:
+            raise RegistryError(f"{self.mime} names a decode check that does not exist.")
         if Mitigation.MAGIC_BYTE_REVALIDATION not in self.mitigations:
             raise RegistryError(
                 f"{self.mime} does not declare magic-byte re-validation, which §7.6 "
@@ -311,6 +322,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         sniff=SniffKind.MAGIC,
         signatures=(Signature(b"%PDF-"),),
         mitigations=(*_UNIVERSAL, Mitigation.PDF_STRUCTURAL_SANITISATION),
+        requires=("pypdf", "docling_parse", "pypdfium2"),
+        canary="pdf",
     ),
     AcceptedType(
         mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -319,6 +332,7 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         sniff=SniffKind.ZIP_MEMBER,
         zip_member="word/document.xml",
         mitigations=_UNIVERSAL,
+        requires=("docling", "docx"),
     ),
     AcceptedType(
         mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -327,6 +341,7 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         sniff=SniffKind.ZIP_MEMBER,
         zip_member="ppt/presentation.xml",
         mitigations=_UNIVERSAL,
+        requires=("docling", "pptx"),
     ),
     AcceptedType(
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -335,6 +350,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         sniff=SniffKind.ZIP_MEMBER,
         zip_member="xl/workbook.xml",
         mitigations=(*_UNIVERSAL, Mitigation.FORMULAS_NOT_EVALUATED),
+        requires=("openpyxl", "defusedxml"),
+        canary="spreadsheet",
     ),
     AcceptedType(
         mime="text/csv",
@@ -342,6 +359,7 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         route=IngestionRoute.SPREADSHEET,
         sniff=SniffKind.TEXT,
         mitigations=(*_UNIVERSAL, Mitigation.FORMULAS_NOT_EVALUATED),
+        requires=("openpyxl",),
     ),
     AcceptedType(
         mime="image/jpeg",
@@ -350,6 +368,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         sniff=SniffKind.MAGIC,
         signatures=(Signature(b"\xff\xd8\xff"),),
         mitigations=_UNIVERSAL,
+        requires=("PIL",),
+        canary="jpeg",
     ),
     AcceptedType(
         mime="image/png",
@@ -358,6 +378,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         sniff=SniffKind.MAGIC,
         signatures=(Signature(b"\x89PNG\r\n\x1a\n"),),
         mitigations=_UNIVERSAL,
+        requires=("PIL",),
+        canary="png",
     ),
     AcceptedType(
         mime="image/webp",
@@ -369,6 +391,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         signatures=(Signature(b"WEBP", offset=8),),
         all_of=(Signature(b"RIFF"),),
         mitigations=_UNIVERSAL,
+        requires=("PIL",),
+        canary="webp",
     ),
     AcceptedType(
         mime="image/heic",
@@ -386,7 +410,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         mitigations=_UNIVERSAL,
         # Pillow decodes none of the HEIF family on its own; `pi-heif` is its decode-only
         # plugin (no encoder, and so none of the GPL encoder `pillow-heif` bundles).
-        requires="pi_heif",
+        requires=("PIL", "pi_heif"),
+        canary="heic",
     ),
     AcceptedType(
         mime="audio/mpeg",
@@ -405,6 +430,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         ),
         max_bytes=AUDIO_MAX_BYTES,
         mitigations=_UNIVERSAL,
+        requires=("mutagen",),
+        canary="audio",
     ),
     AcceptedType(
         mime="audio/mp4",
@@ -414,6 +441,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         signatures=(Signature(b"ftypM4A", offset=4),),
         max_bytes=AUDIO_MAX_BYTES,
         mitigations=_UNIVERSAL,
+        requires=("mutagen",),
+        canary="audio",
     ),
     AcceptedType(
         mime="audio/wav",
@@ -424,6 +453,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         all_of=(Signature(b"RIFF"),),
         max_bytes=AUDIO_MAX_BYTES,
         mitigations=_UNIVERSAL,
+        requires=("mutagen",),
+        canary="audio",
     ),
     AcceptedType(
         mime="audio/ogg",
@@ -433,6 +464,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         signatures=(Signature(b"OggS"),),
         max_bytes=AUDIO_MAX_BYTES,
         mitigations=_UNIVERSAL,
+        requires=("mutagen",),
+        canary="audio",
     ),
     AcceptedType(
         mime="audio/flac",
@@ -442,6 +475,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         signatures=(Signature(b"fLaC"),),
         max_bytes=AUDIO_MAX_BYTES,
         mitigations=_UNIVERSAL,
+        requires=("mutagen",),
+        canary="audio",
     ),
     AcceptedType(
         mime="text/plain",

@@ -17,6 +17,7 @@ import pytest
 
 from config import Environment, load_settings
 from config.base import AppSettings
+from eulen.knowledge.ingestion import decoders
 from eulen.knowledge.ingestion import registry as registry_module
 from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
 from eulen.knowledge.ingestion.candidates import (
@@ -273,6 +274,7 @@ def test_images_are_offered_when_an_engine_serves_them(
     # HEIC is offered only where its decoder is installed (`test_registry.py` holds both
     # halves of that); what is proved here is the engine, so the decoder is present.
     monkeypatch.setattr(registry_module, "find_spec", lambda name: object())
+    monkeypatch.setattr(decoders, "passes", lambda name: True)
     runtime = build_ingestion_runtime(
         settings.model_copy(update={"ingestion_ocr_engine": RAPIDOCR_ENGINE}), client
     )
@@ -301,6 +303,7 @@ def test_the_ingestion_image_needs_no_local_ocr_engine(
         frozenset({"rapidocr", "easyocr", "paddleocr", "paddlepaddle", "paddlex", "onnxruntime"}),
     )
     monkeypatch.setattr(registry_module, "find_spec", lambda name: object())
+    monkeypatch.setattr(decoders, "passes", lambda name: True)
     hosted = settings.model_copy(
         update={
             "ingestion_ocr_engine": AZURE_DOCUMENT_INTELLIGENCE_ENGINE,

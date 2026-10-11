@@ -24,11 +24,16 @@ and send a capture back for re-acquisition *before* it costs a page of Azure spe
 Group C) or, worse, enters the corpus as a page that OCR scored badly for a reason that
 belongs to the scanner.
 
-**It is an acquisition standard, not a gate inside the ingestion pipeline.** No ingestion path
-calls `assess` — the pipeline's own protection is §10.3.3's per-page confidence and the flags
-it writes — and a student's phone photograph is therefore never refused or flagged by it.
-Whether an upload should additionally be assessed on arrival, and what a student would be told
-on `RETRY`, is a product decision (§10.3.4) that has not been made. It uses
+**It is the requirement on the scanning operation, and advice on a student's upload — never a
+gate.** `Pipeline` assesses every uploaded image and records the verdict; a capture below a
+floor is read anyway and its chunks are flagged `low_extraction_confidence` (§10.3.3's *flag
+rather than delete*). The floors were read off dense full-page scans, so they refuse things a
+person reads without effort — a one-line screenshot, a note on a card, marker on a whiteboard
+(`tests/eulen/knowledge/ingestion/test_capture_advisory.py` measures all three) — and every
+hosted OCR service publishes minimum-quality guidance and returns quality signals rather than
+pre-rejecting. A wrongly read poor image costs cents; a wrongly refused legible one costs the
+student their material. Where re-photographing is possible and the pages are dense — the
+scanning operation — the floors are a requirement (`OPERATIONS.md` §7). It uses
 Pillow's own filters only — no numpy, no model — because the `api` image that accepts an
 upload is not the `ingest` image, and a standard the accepting image cannot afford to apply is
 not enforced where it matters.
@@ -57,6 +62,8 @@ from enum import StrEnum
 from typing import Final
 
 from PIL import Image, ImageFilter, ImageOps, ImageStat
+
+from eulen.knowledge.ingestion.ocr import register_heif
 
 FIDELITY_FLOOR: Final = 0.75
 """The mean text fidelity a degraded capture must still reach to be accepted.
@@ -196,6 +203,8 @@ def measure(data: bytes) -> CaptureMetrics:
     that into a `REJECT` rather than a crash, because a corrupt upload is an ordinary input and
     the ingest path already has a vocabulary for it (`PageRenderError`).
     """
+    # A HEIC capture is measured as what it is, not refused for a decoder Pillow lacks.
+    register_heif()
     with Image.open(io.BytesIO(data)) as opened:
         declared = opened.format or ""
         try:
