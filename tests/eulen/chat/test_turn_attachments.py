@@ -104,6 +104,11 @@ async def _file(
     return identifier
 
 
+def _escaped(text: str) -> str:
+    """`text` as it appears inside the recorder's JSON dump (`ensure_ascii=False`)."""
+    return json.dumps(text, ensure_ascii=False)[1:-1]
+
+
 def _runtime(api_app: FastAPI) -> ChatRuntime:
     runtime = getattr(api_app.state, STATE_ATTRIBUTE)
     assert isinstance(runtime, ChatRuntime)
@@ -216,7 +221,7 @@ async def test_a_file_that_failed_is_said_to_be_missing_rather_than_left_out(
 
     assert response.status_code == status.HTTP_200_OK, response.text
     shown = recorder.streamed()[0]
-    assert json.dumps(ATTACHMENT_UNREADABLE.format(label="scan.pdf"))[1:-1] in shown
+    assert _escaped(ATTACHMENT_UNREADABLE.format(label="scan.pdf")) in shown
     assert "ATTACHED-LECTURE-MARKER" not in shown
 
 
@@ -251,7 +256,7 @@ async def test_a_turn_waits_for_a_file_still_being_read_and_then_answers_without
         payload for kind, payload in _events(response.text) if kind == "attachments_pending"
     )
     assert pending["count"] == 1
-    assert json.dumps(ATTACHMENT_PENDING.format(label="scan.pdf"))[1:-1] in recorder.streamed()[0]
+    assert _escaped(ATTACHMENT_PENDING.format(label="scan.pdf")) in recorder.streamed()[0]
 
 
 async def test_a_turn_does_not_wait_for_a_file_that_becomes_ready_in_time(

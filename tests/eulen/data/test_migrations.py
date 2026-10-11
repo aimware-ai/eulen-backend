@@ -299,6 +299,13 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "corpus_chunk_embeddings",
         "retrieval_events",
         "message_citations",
+        # The ingestion closure (0023) — where each retained page render lives, the
+        # reference list read out of a scholarly PDF, and a billed OCR engine's
+        # checkpointed work, so a scan that fails part-way resumes instead of being
+        # bought again.
+        "corpus_page_images",
+        "corpus_document_references",
+        "ocr_page_results",
         # Phase 8 — the two §4.2 tables the external source stack populates: §10.7's
         # credibility signals, and §10.10's shared scraped-content cache.
         "source_records",

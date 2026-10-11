@@ -13,6 +13,7 @@ import asyncio
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
+from itertools import count
 from typing import Any, ClassVar
 
 import httpx2
@@ -24,6 +25,7 @@ from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
 from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.data.objects import StoragePrefix, sha256_digest
 from eulen.knowledge import corpus
+from eulen.knowledge.ingestion.upload import upload_wait_delay
 from eulen.knowledge.models import (
     CorpusChunk,
     CorpusDocument,
@@ -188,8 +190,15 @@ class TestAnUpload:
         [(_, (item_id, reservation_id))] = queue.jobs
         jobs = jobs_for(api_app, stored)
 
+        # An upload that has not arrived is waited for, on a schedule, for half an hour
+        # (`upload_wait_delay`) — not failed on the job's last ARQ attempt, which used to give a
+        # slow link about thirty seconds. Past the grace period there is nothing left to wait for.
+        spent = next(look for look in count() if upload_wait_delay(look) is None)
+        early = await workspace_jobs.ingest_library_item(ctx(jobs), item_id, reservation_id)
+        assert early == "waiting"
+
         status_ = await workspace_jobs.ingest_library_item(
-            ctx(jobs, attempt=jobs.max_tries), item_id, reservation_id
+            ctx(jobs, attempt=jobs.max_tries), item_id, reservation_id, spent
         )
 
         assert status_ == "failed"
@@ -296,7 +305,8 @@ class TestAnUpload:
             headers=bearer(TOKEN),
         )
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.status_code == status.HTTP_413_CONTENT_TOO_LARGE
+        assert response.json()["error"]["details"]["max_bytes"] == DOCUMENT_MAX_BYTES
         assert queue.jobs == []
 
 

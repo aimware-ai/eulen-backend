@@ -39,6 +39,27 @@ OTHER = "page-stranger"
 pytestmark = pytest.mark.usefixtures("api_app")
 
 
+@pytest.fixture(autouse=True)
+def with_storage(api_app: FastAPI, object_storage_environment: dict[str, str]) -> None:
+    """The running application, pointed at the real private bucket: the `test` profile
+    configures none, and a page is served as a presigned read of the object (a deployment with
+    no storage answers `not_found`, there being nothing to sign)."""
+    from dataclasses import replace
+
+    from config import Environment, load_settings
+    from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
+    from eulen.data.objects import ObjectStorage
+
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    assert isinstance(runtime, ChatRuntime)
+    storage = ObjectStorage(
+        load_settings(Environment.TEST).model_copy(
+            update={key.lower(): value for key, value in object_storage_environment.items()}
+        )
+    )
+    setattr(api_app.state, STATE_ATTRIBUTE, replace(runtime, storage=storage))
+
+
 @pytest.fixture
 def database(api_app: FastAPI) -> Database:
     """The database the running application is using, so a test reads what it wrote."""

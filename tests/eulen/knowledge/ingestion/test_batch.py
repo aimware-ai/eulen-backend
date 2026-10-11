@@ -464,18 +464,20 @@ async def test_a_language_change_re_lexes_the_chunks_it_already_holds(
     database: Database,
 ) -> None:
     """Chunks are lexed under their document's language at write time, so correcting the
-    language is not a column update only: an English book recorded as Arabic is unfindable by
-    its own words until the search vectors follow."""
+    language is not a column update only: the search vectors have to follow, or the document is
+    findable by the words of the language it no longer claims to be in.
+
+    English to Arabic, because the other direction is a different event: an English PDF
+    *declared* Arabic is judged page by page against that claim, found to have none of its
+    script, and sent to OCR — it never reaches a re-lex at all.
+    """
     document = born_digital_pdf(LINES)
     digest = sha256_digest(document)
+    cleared = "2026-01-05T00:00:00+00:00"
     storage = FakeStorage(
         {
             MANIFEST_KEY: _manifest(
-                _record(
-                    content_sha256=digest,
-                    language="ar",
-                    licence_cleared_at="2026-01-05T00:00:00+00:00",
-                )
+                _record(content_sha256=digest, language="en", licence_cleared_at=cleared)
             ),
             "src/uoj-bio-101.pdf": document,
         }
@@ -483,26 +485,32 @@ async def test_a_language_change_re_lexes_the_chunks_it_already_holds(
     ingestor = _ingestor(database, storage)
     await ingestor.run()
 
+    async def found_as_english() -> bool:
+        async with database.session() as session:
+            candidates = await ranking.lexical_arm(
+                session,
+                # Matches only if the vectors were stemmed as English: "ribosomes" is stored as
+                # "ribosom" and the query's "ribosome" stems to the same.
+                query="ribosome assembling polypeptide",
+                configuration="english",
+                kinds=(DocumentKind.BOOK,),
+                user_id=None,
+                document_ids=None,
+                limit=10,
+            )
+        return bool(candidates)
+
+    assert await found_as_english()
+
     storage.objects[MANIFEST_KEY] = _manifest(
-        _record(
-            content_sha256=digest, language="en", licence_cleared_at="2026-01-05T00:00:00+00:00"
-        )
+        _record(content_sha256=digest, language="ar", licence_cleared_at=cleared)
     )
     second = await ingestor.run()
 
     assert second.updated == 1
-    async with database.session() as session:
-        candidates = await ranking.lexical_arm(
-            session,
-            # Matches only if the vectors were stemmed as English.
-            query="ribosome assembling polypeptide",
-            configuration="english",
-            kinds=(DocumentKind.BOOK,),
-            user_id=None,
-            document_ids=None,
-            limit=10,
-        )
-    assert candidates
+    assert second.ingested == 0
+    assert second.outcomes[0].reason == "language"
+    assert not await found_as_english()
 
 
 async def test_an_older_pipeline_version_is_re_read_even_when_the_bytes_match(
