@@ -13,7 +13,7 @@ import asyncio
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx2
 import pytest
@@ -24,10 +24,15 @@ from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
 from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.data.objects import StoragePrefix, sha256_digest
 from eulen.knowledge import corpus
-from eulen.knowledge.models import CorpusChunk, DocumentKind
+from eulen.knowledge.models import (
+    CorpusChunk,
+    CorpusDocument,
+    CorpusDocumentReferences,
+    DocumentKind,
+)
 from eulen.workspace import jobs as workspace_jobs
 from eulen.workspace.library_router import INGEST_LIBRARY_ITEM_JOB
-from eulen.workspace.models import LibraryItem
+from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from eulen.workspace.runtime import STATE_ATTRIBUTE, WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 from tests.eulen.agent.conftest import RecordingQueue, signed_in
@@ -242,6 +247,168 @@ class TestAnUpload:
         assert response.json()["error"]["code"] == "attachment_rejected"
         assert queue.jobs == []
         assert await _ledger(workspace) == []
+
+    async def test_a_failed_upload_is_retried_by_uploading_the_same_bytes_again(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        stored: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        """Returning the dead row made every failure permanent: a transient one (a broker blip,
+        a window that had not refilled, a worker killed mid-run) left the student unable to ever
+        ingest those exact bytes. The row — and the document id it aliases — is reused, a fresh
+        hold is taken and a fresh job dispatched."""
+        data = NOTES + f"\n<!-- {uuid.uuid4()} -->\n".encode()
+        first = (
+            await api.post("/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN))
+        ).json()
+        async with stored.database.session() as session:
+            row = await session.get(LibraryItem, uuid.UUID(first["id"]))
+            assert row is not None
+            row.ingest_status = LibraryIngestStatus.FAILED
+            row.error_reason = "interrupted"
+
+        again = await api.post(
+            "/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN)
+        )
+
+        assert again.status_code == status.HTTP_201_CREATED, again.text
+        body = again.json()
+        assert body["id"] == first["id"]
+        assert (body["ingest_status"], body["error_reason"]) == ("pending", None)
+        assert len(queue.jobs) == 2
+
+    async def test_the_cap_is_the_registrys_not_a_second_number(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        workspace: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        """The Library used to carry its own document cap, one that could disagree with the
+        capabilities endpoint's answer; both doors now read the registry entry's."""
+        from eulen.knowledge.ingestion.registry import DOCUMENT_MAX_BYTES
+
+        response = await api.post(
+            "/v1/library/items/upload",
+            json=_upload(NOTES, bytes=DOCUMENT_MAX_BYTES + 1),
+            headers=bearer(TOKEN),
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert queue.jobs == []
+
+
+class TestReferences:
+    """An uploaded paper's bibliography, exported (§16.4, §32.13): extracted references were
+    counted in a log line and discarded, which made the Grobid call a cost with no product."""
+
+    ENTRIES: ClassVar[list[dict[str, Any]]] = [
+        {
+            "title": "Attention is all you need",
+            "authors": ["Vaswani, A.", "Shazeer, N."],
+            "year": "2017",
+            "journal": "NeurIPS",
+            "doi": "10.5555/3295222.3295349",
+            "raw": "Vaswani A, Shazeer N. Attention is all you need. NeurIPS 2017.",
+        },
+        {
+            "title": "",
+            "authors": [],
+            "year": "",
+            "journal": "",
+            "doi": "",
+            "raw": "An unparsed line",
+        },
+    ]
+
+    async def _paper(self, runtime: WorkspaceRuntime, owner: uuid.UUID) -> uuid.UUID:
+        identifier = uuid.uuid4()
+        async with runtime.database.session() as session:
+            session.add(
+                LibraryItem(
+                    id=identifier,
+                    user_id=owner,
+                    kind=LibraryItemKind.UPLOAD,
+                    title="paper.pdf",
+                    tags=[],
+                    mime="application/pdf",
+                    bytes=1,
+                    sha256=sha256_digest(identifier.bytes),
+                    ingest_status=LibraryIngestStatus.READY,
+                )
+            )
+            await session.flush()
+            session.add(
+                CorpusDocument(
+                    id=identifier,
+                    kind=DocumentKind.USER_UPLOAD,
+                    title="paper.pdf",
+                    language="en",
+                    owner_user_id=owner,
+                    born_digital=True,
+                )
+            )
+            await session.flush()
+            session.add(CorpusDocumentReferences(document_id=identifier, entries=self.ENTRIES))
+        return identifier
+
+    async def test_json_bibtex_and_ris(
+        self, api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+    ) -> None:
+        paper = await self._paper(workspace, student)
+
+        as_json = await api.get(f"/v1/library/items/{paper}/references", headers=bearer(TOKEN))
+        bibtex = await api.get(
+            f"/v1/library/items/{paper}/references?format=bibtex", headers=bearer(TOKEN)
+        )
+        ris = await api.get(
+            f"/v1/library/items/{paper}/references?format=ris", headers=bearer(TOKEN)
+        )
+
+        assert as_json.status_code == status.HTTP_200_OK, as_json.text
+        listed = as_json.json()["references"]
+        assert [entry["title"] for entry in listed] == ["Attention is all you need", ""]
+        assert listed[0]["doi"] == "10.5555/3295222.3295349"
+        assert bibtex.headers["content-type"].startswith("application/x-bibtex")
+        assert "Attention is all you need" in bibtex.text
+        assert "10.5555/3295222.3295349" in bibtex.text
+        assert ris.headers["content-type"].startswith("application/x-research-info-systems")
+        assert "TY  - " in ris.text
+        # An entry the parser could not read is still exported, titled by what the paper printed.
+        assert "An unparsed line" in bibtex.text
+
+    async def test_an_item_with_no_stored_references_is_not_found(
+        self, api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+    ) -> None:
+        created = (
+            await api.post(
+                "/v1/library/items/upload",
+                json=_upload(NOTES + uuid.uuid4().hex.encode()),
+                headers=bearer(TOKEN),
+            )
+        ).json()
+
+        response = await api.get(
+            f"/v1/library/items/{created['id']}/references", headers=bearer(TOKEN)
+        )
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    async def test_another_students_references_are_not_found(
+        self,
+        api: httpx2.AsyncClient,
+        identity: StubIdentityProvider,
+        student: uuid.UUID,
+        workspace: WorkspaceRuntime,
+    ) -> None:
+        paper = await self._paper(workspace, student)
+        await signed_in(api, identity, OTHER)
+
+        response = await api.get(f"/v1/library/items/{paper}/references", headers=bearer(OTHER))
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
 async def _item(runtime: WorkspaceRuntime, item_id: str) -> LibraryItem:
