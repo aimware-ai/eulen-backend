@@ -125,6 +125,11 @@ async def test_a_cancelled_call_keeps_its_slot_too(
         await task
 
     assert await admission.in_flight() == 1
+    for _ in range(100):
+        if await admission.in_flight() == 0:
+            break
+        await asyncio.sleep(0.05)
+    assert await admission.in_flight() == 0
 
 
 def test_the_hold_is_the_output_cap_at_the_decode_floor_less_the_time_already_run() -> None:

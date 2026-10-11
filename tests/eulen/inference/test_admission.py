@@ -556,6 +556,65 @@ async def test_a_probe_that_never_reports_is_replaced(redis: RedisConnection) ->
     assert await admission.breaker_state() is BreakerState.CLOSED
 
 
+async def test_calls_still_running_from_before_the_opening_do_not_hold_back_the_probe(
+    redis: RedisConnection,
+) -> None:
+    """Streams begun before an outage keep their leases through it. Counted against the
+    half-open breaker's one slot, they held the probe back until the last of them finished —
+    525 s after the provider had recovered (`eval/launch/capacity_sim/REPORT.md`, §11)."""
+    cooldown = timedelta(milliseconds=100)
+    admission = controller(redis, capacity=4, failure_threshold=2, breaker_cooldown=cooldown)
+    finish = asyncio.Event()
+
+    async def long_running() -> None:
+        async with admission.admit(QueuePriority.HIGHEST):
+            await finish.wait()
+
+    running = [asyncio.create_task(long_running()) for _ in range(2)]
+    await _until(lambda: _in_flight_is(admission, 2))
+    await _open(admission, 2)
+    await asyncio.sleep(cooldown.total_seconds() * 1.5)
+
+    seen: list[str] = []
+
+    async def second() -> None:
+        async with admission.admit(QueuePriority.HIGHEST):
+            seen.append("second")
+
+    async with asyncio.timeout(5), admission.admit(QueuePriority.HIGHEST) as probe:
+        assert await admission.breaker_state() is BreakerState.HALF_OPEN
+        waiting = asyncio.create_task(second())
+        await asyncio.sleep(0.5)
+        assert seen == [], "half-open admits exactly one call beside those already running"
+        await admission.record_success(probe)
+    async with asyncio.timeout(5):
+        await waiting
+    assert seen == ["second"]
+
+    finish.set()
+    await asyncio.gather(*running)
+
+
+async def test_a_retained_probe_keeps_its_slot_but_stops_being_the_probe(
+    redis: RedisConnection,
+) -> None:
+    """An abandoned probe reports nothing. Kept as the probe for as long as its slot is
+    held, it would hold the breaker half-open for that whole time."""
+    cooldown = timedelta(milliseconds=100)
+    admission = controller(redis, capacity=4, failure_threshold=2, breaker_cooldown=cooldown)
+    await _open(admission, 2)
+    await asyncio.sleep(cooldown.total_seconds() * 1.5)
+
+    async with admission.admit(QueuePriority.HIGHEST) as abandoned:
+        admission.retain(abandoned, 2.0)
+
+    async with asyncio.timeout(1.5), admission.admit(QueuePriority.HIGHEST) as replacement:
+        assert await admission.in_flight() == 2, "the abandoned call still holds its slot"
+        await admission.record_success(replacement)
+    assert await admission.breaker_state() is BreakerState.CLOSED
+    await _until(lambda: _in_flight_is(admission, 0))
+
+
 # ------------------------------------------------------------------- leases (§20.2) ---
 
 

@@ -239,30 +239,39 @@ end
 redis.call('ZADD', KEYS[2], 'NX', deadline, waiter)
 redis.call('ZADD', KEYS[3], now, waiter)
 
--- The breaker decides how many slots exist at all (Sec 20.5).
+-- The breaker decides how many more calls may start (Sec 20.5).
 local state = redis.call('HGET', KEYS[4], 'state')
-local effective = capacity
 if state == 'open' then
   local opened = tonumber(redis.call('HGET', KEYS[4], 'opened_at'))
-  if opened == nil or now - opened < cooldown then
-    effective = 0
-  else
+  if opened ~= nil and now - opened >= cooldown then
     redis.call('HSET', KEYS[4], 'state', 'half_open')
     redis.call('HDEL', KEYS[4], 'probe')
     state = 'half_open'
-    effective = 1
   end
-elseif state == 'half_open' then
-  effective = 1
 end
 
-local free = effective - redis.call('ZCARD', KEYS[1])
+local held = redis.call('ZCARD', KEYS[1])
+local free = capacity - held
+if state == 'open' then
+  free = 0
+elseif state == 'half_open' then
+  -- One probe beside whatever is still running. Calls admitted before the breaker opened
+  -- keep their leases until they end, and counting them against the probe's one slot held
+  -- it back until the last of them finished, long after the provider had recovered.
+  local probe = redis.call('HGET', KEYS[4], 'probe')
+  if probe and redis.call('ZSCORE', KEYS[1], probe) then
+    free = 0
+  else
+    free = math.min(free, 1)
+  end
+end
+
 local rank = redis.call('ZRANK', KEYS[2], waiter)
 local granted = 0
 -- Rank rather than head: with N slots free, the N highest-priority waiters are all
 -- admitted on this pass. Admitting only the head would cap throughput at one request
 -- per poll interval, which is a bound nobody asked for.
-if effective > 0 and free > 0 and rank ~= false and rank < free then
+if free > 0 and rank ~= false and rank < free then
   redis.call('ZREM', KEYS[2], waiter)
   redis.call('ZREM', KEYS[3], waiter)
   redis.call('ZADD', KEYS[1], now + lease_ms, lease)
@@ -310,6 +319,19 @@ this module exists to prevent.
 _RELEASE: Final = """
 redis.call('ZREM', KEYS[1], ARGV[1])
 return 1
+"""
+
+_STAND_DOWN: Final = """
+if redis.call('HGET', KEYS[1], 'probe') == ARGV[1] then
+  redis.call('HDEL', KEYS[1], 'probe')
+end
+return 1
+"""
+"""A retained call stops being the half-open breaker's probe; its slot stays held.
+
+A probe abandoned in flight reports nothing, so it can decide nothing. Left as the probe while
+its slot is kept (`AdmissionController.retain`), it would hold the breaker half-open for as
+long as that hold lasts.
 """
 
 _ABANDON: Final = """
@@ -458,6 +480,7 @@ class AdmissionController:
         self._acquire_script: AsyncScript | None = None
         self._renew_script: AsyncScript | None = None
         self._release_script: AsyncScript | None = None
+        self._stand_down_script: AsyncScript | None = None
         self._abandon_script: AsyncScript | None = None
         self._record_script: AsyncScript | None = None
 
@@ -557,6 +580,12 @@ class AdmissionController:
 
     async def _release_after(self, token: str, keeping: asyncio.Task[None], hold: float) -> None:
         try:
+            try:
+                await self._script("_stand_down_script", _STAND_DOWN)(
+                    keys=[self._key(_BREAKER)], args=[token]
+                )
+            except RedisError:
+                logger.warning("A retained call could not stand down as probe", exc_info=True)
             await asyncio.sleep(hold)
         finally:
             keeping.cancel()
