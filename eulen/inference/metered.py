@@ -339,13 +339,13 @@ class Turn:
         if absorbed is None:
             await self._hold_step(request, started)
         priority = entitlements_for(self._subscription).queue_priority
-        async with self._admission.admit(priority, on_queued=on_queued):
+        async with self._admission.admit(priority, on_queued=on_queued) as lease:
             try:
                 completion = await self._client.complete(request)
             except ProviderError:
-                await self._admission.record_failure()
+                await self._admission.record_failure(lease)
                 raise
-            await self._admission.record_success()
+            await self._admission.record_success(lease)
         self._record(
             request.purpose,
             completion.usage,
@@ -369,7 +369,7 @@ class Turn:
         started = datetime.now(UTC)
         await self._hold_step(request, started)
         priority = entitlements_for(self._subscription).queue_priority
-        async with self._admission.admit(priority, on_queued=on_queued):
+        async with self._admission.admit(priority, on_queued=on_queued) as lease:
             try:
                 async for event in self._client.stream(request):
                     if isinstance(event, UsageReported):
@@ -382,9 +382,9 @@ class Turn:
                         )
                     yield event
             except ProviderError:
-                await self._admission.record_failure()
+                await self._admission.record_failure(lease)
                 raise
-            await self._admission.record_success()
+            await self._admission.record_success(lease)
 
     async def parse[T: BaseModel](
         self,
@@ -404,7 +404,7 @@ class Turn:
         await self._hold_step(request, started)
         allow_retry = await self._may_absorb(request, started)
         priority = entitlements_for(self._subscription).queue_priority
-        async with self._admission.admit(priority, on_queued=on_queued):
+        async with self._admission.admit(priority, on_queued=on_queued) as lease:
             try:
                 result = await self._structured.parse(
                     request, response_model, allow_retry=allow_retry
@@ -418,12 +418,12 @@ class Turn:
                         provider_request_id=None,
                         absorbed=AbsorbedCause.STRUCTURED_RETRY,
                     )
-                await self._admission.record_success()
+                await self._admission.record_success(lease)
                 raise
             except ProviderError:
-                await self._admission.record_failure()
+                await self._admission.record_failure(lease)
                 raise
-            await self._admission.record_success()
+            await self._admission.record_success(lease)
         self._record(
             request.purpose, result.usage, started=started, provider_request_id=None, absorbed=None
         )
@@ -458,13 +458,13 @@ class PlatformWork:
     async def complete(self, request: InferenceRequest) -> Completion:
         """One admitted, recorded platform call."""
         started = datetime.now(UTC)
-        async with self._admission.admit(QueuePriority.STANDARD):
+        async with self._admission.admit(QueuePriority.STANDARD) as lease:
             try:
                 completion = await self._client.complete(request)
             except ProviderError:
-                await self._admission.record_failure()
+                await self._admission.record_failure(lease)
                 raise
-            await self._admission.record_success()
+            await self._admission.record_success(lease)
         self._calls.append(
             completion.usage.as_model_call(
                 request.purpose,

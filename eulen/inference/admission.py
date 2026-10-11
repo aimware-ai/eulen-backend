@@ -12,6 +12,15 @@ not a bound at all. What lives in Redis is a set of leases scored by expiry, so 
 that dies mid-call returns its slot when the lease lapses rather than shrinking capacity
 until someone notices.
 
+**A lease is renewed while it is held, so it can never lapse under a live call.** It used to
+live a fixed `inference_request_timeout_seconds` + 30 s, but a streamed call is bounded by
+`inference_stream_deadline_seconds` instead, which is longer: the capacity simulation
+(`eval/launch/capacity_sim/REPORT.md` §4.3) watched 107 requests reach the provider above
+its 200-request limit, every one while a stream older than its lease was still running —
+the slot had been handed on while DeepInfra still counted it. Now the holder refreshes its
+lease every `LEASE_RENEW_INTERVAL`, so a live call keeps its slot however long the call is
+allowed to run, and a dead replica's slots return within `LEASE_TTL`.
+
 **Aging is structural, not a timer** (§32.59). A waiting request is ordered by a *virtual
 deadline* — the instant it arrived plus a per-class offset — and admitted when its rank
 among waiters is inside the free capacity. Escape takes no offset, Mach half, Idle the
@@ -36,11 +45,29 @@ anything specific.
 capacity to zero for a cooldown, so requests accumulate in the same queue instead of each
 receiving its own error; the first request after the cooldown is admitted alone as a
 probe, and its outcome closes the breaker or reopens it.
+
+**Only outcomes that carry information move the breaker.** Every outcome is reported with
+the lease of the call it belongs to. While the breaker is open, nothing moves it: every call
+still finishing was admitted before it opened. While it is half-open, only the probe's outcome
+counts. And while it is closed, a success clears the failures only if its call was admitted
+after they began. The breaker used to be deleted by any success at all, so during the
+simulation's three-minute outage the 90 streams that had started before it closed the breaker
+again as they finished. It reopened 1,555 times and 89% of turns failed one by one instead of
+queueing (`REPORT.md` §4.4). A failure from a call admitted before the breaker opened no longer
+restarts the cooldown either.
+
+**A waiter polls at a rate that matches its distance from a slot.** The head of the queue
+polls every `POLL_INTERVAL`, so a freed slot is taken within one interval. A waiter far behind
+it polls up to `MAX_POLL_INTERVAL` apart, because its place cannot come up sooner. Every waiter
+polling every 50 ms is 4,000 scripts a second for a queue of 200 — load on Redis and on the
+very event loops that are streaming answers — and nothing about who is admitted depends on
+it, because rank alone decides that.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -51,6 +78,7 @@ from enum import StrEnum
 from typing import Final, cast
 
 from redis.commands.core import AsyncScript
+from redis.exceptions import RedisError
 
 from eulen.accounts.entitlements import QueuePriority
 from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
@@ -80,7 +108,7 @@ single ordering makes that structurally true.
 """
 
 POLL_INTERVAL: Final = timedelta(milliseconds=50)
-"""How often a waiting request re-checks its place.
+"""How often a waiter at the head of the queue re-checks its place.
 
 Not a setting. It trades a fixed 50 ms against a model call measured in seconds, so
 there is no deployment that wants a different value — and the alternative, a blocking
@@ -88,20 +116,51 @@ Redis primitive, cannot express "admit the N highest-priority waiters" without g
 the global ordering that makes aging work.
 """
 
+MAX_POLL_INTERVAL: Final = timedelta(seconds=1)
+"""The longest a waiter far down the queue goes between checks.
+
+A fifth of `WAITER_STALE_AFTER`, so a live waiter can never be mistaken for a dead one."""
+
+HEAD_WINDOW: Final = 16
+"""How many places behind the free slots a waiter may be and still poll at `POLL_INTERVAL`.
+
+Beyond it, the interval grows with the distance (`poll_delay`). Sixteen is several freed slots'
+worth at once — slots return in bursts when a batch of answers finishes — so the waiters that
+could be admitted on the next pass are always polling at full rate."""
+
 WAITER_STALE_AFTER: Final = timedelta(seconds=5)
 """How long a waiter may stop polling before it is treated as gone.
 
-A hundred poll intervals. A process that dies while queued would otherwise hold a place
-in the ordering forever, and a place held by nobody is capacity nobody can use.
+A process that dies while queued would otherwise hold a place in the ordering forever, and
+a place held by nobody is capacity nobody can use.
 """
 
-LEASE_MARGIN: Final = timedelta(seconds=30)
-"""How much longer a lease lives than the request timeout it covers.
+LEASE_TTL: Final = timedelta(seconds=60)
+"""How long a lease lives without being renewed: how fast a dead replica's slot comes back.
 
-A lease is a dead-replica reclaim, not a second timeout: it must outlive the longest call
-the client itself will allow, or a slow but healthy request would have its slot handed to
-somebody else while it was still using it.
-"""
+A lease is a dead-replica reclaim, never a timeout on a live call — the holder renews it
+every `LEASE_RENEW_INTERVAL` for as long as its call runs, whatever bound that call has."""
+
+LEASE_RENEW_INTERVAL: Final = timedelta(seconds=15)
+"""How often a held lease is renewed: four renewals inside one `LEASE_TTL`, so three missed in
+a row — a Redis blip, a briefly starved event loop — still lose nothing."""
+
+
+def poll_delay(rank: int, free: int) -> float:
+    """Seconds until a waiter at `rank` checks again, with `free` slots open on its last check.
+
+    `rank - free` is how many waiters must be admitted before this one could be. Within
+    `HEAD_WINDOW` of a slot the waiter polls at `POLL_INTERVAL`; further back the interval
+    grows in proportion to the distance, up to `MAX_POLL_INTERVAL`.
+    """
+    behind = rank - max(free, 0)
+    if behind < HEAD_WINDOW:
+        return POLL_INTERVAL.total_seconds()
+    return min(
+        MAX_POLL_INTERVAL.total_seconds(),
+        POLL_INTERVAL.total_seconds() * behind / HEAD_WINDOW,
+    )
+
 
 BREAKER_FAILURE_THRESHOLD: Final = 5
 BREAKER_WINDOW: Final = timedelta(seconds=60)
@@ -163,8 +222,8 @@ local lease     = ARGV[7]
 local stale_ms  = tonumber(ARGV[8])
 local cooldown  = tonumber(ARGV[9])
 
--- Reclaim slots whose holder died or overran. A lease is scored by its expiry, so this
--- is the whole of the dead-replica story.
+-- Reclaim slots whose holder died: a live holder renews its lease, so only a dead one's
+-- lapses. A lease is scored by its expiry, so this is the whole of the dead-replica story.
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
 
 -- Drop waiters that stopped polling. A place held by a dead process is capacity nobody
@@ -189,6 +248,7 @@ if state == 'open' then
     effective = 0
   else
     redis.call('HSET', KEYS[4], 'state', 'half_open')
+    redis.call('HDEL', KEYS[4], 'probe')
     state = 'half_open'
     effective = 1
   end
@@ -196,20 +256,22 @@ elseif state == 'half_open' then
   effective = 1
 end
 
+local free = effective - redis.call('ZCARD', KEYS[1])
+local rank = redis.call('ZRANK', KEYS[2], waiter)
 local granted = 0
-if effective > 0 then
-  local free = effective - redis.call('ZCARD', KEYS[1])
-  if free > 0 then
-    -- Rank rather than head: with N slots free, the N highest-priority waiters are all
-    -- admitted on this pass. Admitting only the head would cap throughput at one
-    -- request per poll interval, which is a bound nobody asked for.
-    local rank = redis.call('ZRANK', KEYS[2], waiter)
-    if rank ~= false and rank < free then
-      redis.call('ZREM', KEYS[2], waiter)
-      redis.call('ZREM', KEYS[3], waiter)
-      redis.call('ZADD', KEYS[1], now + lease_ms, lease)
-      granted = 1
-    end
+-- Rank rather than head: with N slots free, the N highest-priority waiters are all
+-- admitted on this pass. Admitting only the head would cap throughput at one request
+-- per poll interval, which is a bound nobody asked for.
+if effective > 0 and free > 0 and rank ~= false and rank < free then
+  redis.call('ZREM', KEYS[2], waiter)
+  redis.call('ZREM', KEYS[3], waiter)
+  redis.call('ZADD', KEYS[1], now + lease_ms, lease)
+  granted = 1
+  if state == 'half_open' then
+    -- The one call admitted while half-open is the probe, and only its outcome decides
+    -- the breaker. A probe that ended without reporting (cancelled, refused as a 4xx)
+    -- gave its lease back, which is what let this one in, so it is replaced here.
+    redis.call('HSET', KEYS[4], 'probe', lease)
   end
 end
 
@@ -219,13 +281,30 @@ for i = 1, 4 do redis.call('PEXPIRE', KEYS[i], ttl) end
 -- string "false" and put in a log line as if it were a state.
 local reported = 'closed'
 if state then reported = state end
-return {granted, reported}
+if rank == false then rank = -1 end
+return {granted, reported, rank, free}
 """
 """Reclaim, enqueue, and admit if this waiter's rank is inside the free capacity.
 
 One script, because the three steps have to be atomic against each other: two replicas
 reading the same free-slot count and both admitting is precisely the overdraw the credit
-buckets' own Lua script exists to prevent (§18.4), one layer up.
+buckets' own Lua script exists to prevent (§18.4), one layer up. It also returns the
+waiter's rank and the free slots it saw, which is all `poll_delay` needs.
+"""
+
+_RENEW: Final = """
+if redis.call('ZSCORE', KEYS[1], ARGV[1]) then
+  redis.call('ZADD', KEYS[1], 'XX', tonumber(ARGV[2]), ARGV[1])
+  redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[3]))
+  return 1
+end
+return 0
+"""
+"""Push a held lease's expiry out, only if it is still held.
+
+`XX` and the existence check together mean a renewal can never resurrect a lease that was
+already reclaimed — that slot has been handed on, and re-adding it would be the overcommit
+this module exists to prevent.
 """
 
 _RELEASE: Final = """
@@ -250,26 +329,45 @@ local success   = tonumber(ARGV[2])
 local threshold = tonumber(ARGV[3])
 local window    = tonumber(ARGV[4])
 local ttl       = tonumber(ARGV[5])
+local lease     = ARGV[6]
+local admitted  = tonumber(ARGV[7])
 
 local state = redis.call('HGET', KEYS[1], 'state')
 
-if success == 1 then
-  -- A provider that answered is a provider that works. Clearing the whole record rather
-  -- than decrementing a count is deliberate: Sec 20.5's breaker is about *repeated*
-  -- failure, and a single success is evidence the run of failures ended.
-  redis.call('DEL', KEYS[1])
-  return 'closed'
-end
-
-if state == 'half_open' or state == 'open' then
-  -- The probe failed. Straight back to open, with the cooldown starting again.
-  redis.call('HSET', KEYS[1], 'state', 'open', 'opened_at', now,
-             'failures', threshold, 'window_start', now)
-  redis.call('PEXPIRE', KEYS[1], ttl)
+if state == 'open' then
+  -- Nothing is admitted while the breaker is open, so every outcome arriving now belongs
+  -- to a call admitted before it opened. It says nothing about the provider the breaker
+  -- has not already concluded: a success must not close it, a failure must not restart
+  -- the cooldown.
   return 'open'
 end
 
+if state == 'half_open' then
+  if redis.call('HGET', KEYS[1], 'probe') ~= lease then
+    return 'half_open'
+  end
+  if success == 1 then
+    redis.call('DEL', KEYS[1])
+    return 'closed'
+  end
+  redis.call('HSET', KEYS[1], 'state', 'open', 'opened_at', now,
+             'failures', threshold, 'window_start', now)
+  redis.call('HDEL', KEYS[1], 'probe')
+  redis.call('PEXPIRE', KEYS[1], ttl)
+  return 'opened'
+end
+
 local window_start = tonumber(redis.call('HGET', KEYS[1], 'window_start'))
+
+if success == 1 then
+  -- A call admitted after the run of failures began, and answered, is evidence the run
+  -- ended. One admitted before it began is not — it may simply have started first.
+  if window_start ~= nil and admitted >= window_start then
+    redis.call('DEL', KEYS[1])
+  end
+  return 'closed'
+end
+
 local failures
 if window_start == nil or now - window_start > window then
   window_start = now
@@ -282,7 +380,7 @@ if failures >= threshold then
   redis.call('HSET', KEYS[1], 'state', 'open', 'opened_at', now,
              'failures', failures, 'window_start', window_start)
   redis.call('PEXPIRE', KEYS[1], ttl)
-  return 'open'
+  return 'opened'
 end
 
 redis.call('HSET', KEYS[1], 'state', 'closed',
@@ -290,7 +388,9 @@ redis.call('HSET', KEYS[1], 'state', 'closed',
 redis.call('PEXPIRE', KEYS[1], ttl)
 return 'closed'
 """
-"""Count one provider outcome against §20.5's breaker."""
+"""Count one provider outcome against §20.5's breaker, for the call that held `lease`.
+
+Returns the state afterwards, or `opened` when this outcome is the one that opened it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,6 +406,11 @@ class Lease:
     decide whether §20.3's event was emitted and carries no number anybody could render
     as a position or an estimate.
     """
+
+    admitted_at: datetime | None = None
+    """When the slot was granted — what tells the breaker whether this call's outcome is news
+    (`_RECORD`). An instant rather than a number, so nothing here could be rendered as a
+    position or an estimate (§20.3)."""
 
 
 QueuedCallback = Callable[[], Awaitable[None]]
@@ -325,7 +430,8 @@ class AdmissionController:
         *,
         capacity: int,
         aging: timedelta,
-        lease: timedelta,
+        lease: timedelta = LEASE_TTL,
+        renew_every: timedelta = LEASE_RENEW_INTERVAL,
         namespace: str = DEFAULT_NAMESPACE,
         failure_threshold: int = BREAKER_FAILURE_THRESHOLD,
         breaker_window: timedelta = BREAKER_WINDOW,
@@ -335,6 +441,9 @@ class AdmissionController:
         self._capacity = capacity
         self._aging = aging
         self._lease = lease
+        self._renew_every = renew_every
+        if renew_every >= lease:
+            raise ValueError("A lease must be renewed more often than it expires.")
         self._namespace = namespace
         self._failure_threshold = failure_threshold
         self._breaker_window = breaker_window
@@ -345,6 +454,7 @@ class AdmissionController:
         the open → half-open → closed cycle is an ordinary construction rather than a
         test that reaches in and rewrites a constant other tests are still reading."""
         self._acquire_script: AsyncScript | None = None
+        self._renew_script: AsyncScript | None = None
         self._release_script: AsyncScript | None = None
         self._abandon_script: AsyncScript | None = None
         self._record_script: AsyncScript | None = None
@@ -386,6 +496,9 @@ class AdmissionController:
         timeout here for the same reason there is no ETA — a deadline would turn
         saturation back into the hard failure the commitment rules out. A caller that
         gives up cancels this task, and the `finally` below gives the place back.
+
+        While the block runs, the lease is renewed in the background (`_keep`), so it is
+        held for exactly as long as the call is, never shorter.
         """
         arrived = datetime.now(UTC)
         waiter = str(uuid.uuid4())
@@ -395,7 +508,7 @@ class AdmissionController:
 
         try:
             while True:
-                granted, state = await self._attempt(waiter, deadline, token)
+                granted, state, rank, free = await self._attempt(waiter, deadline, token)
                 if granted:
                     break
                 if not queued:
@@ -406,24 +519,62 @@ class AdmissionController:
                     )
                     if on_queued is not None:
                         await on_queued()
-                await asyncio.sleep(POLL_INTERVAL.total_seconds())
+                await asyncio.sleep(poll_delay(rank, free))
         except BaseException:
             await self._abandon(waiter)
             raise
 
+        admitted_at = datetime.now(UTC)
+        keeping = asyncio.create_task(self._keep(token))
         try:
-            yield Lease(token=token, priority=priority, queued=queued)
+            yield Lease(token=token, priority=priority, queued=queued, admitted_at=admitted_at)
         finally:
+            keeping.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await keeping
             await self._release(token)
 
-    async def _attempt(self, waiter: str, deadline: float, token: str) -> tuple[bool, str]:
+    async def _keep(self, token: str) -> None:
+        """Renew `token`'s lease until cancelled, so a live call never loses its slot.
+
+        A failed renewal is retried on the next tick rather than ending the call: the lease
+        outlives three missed renewals. One found already reclaimed is logged and not
+        re-added — that slot has been handed on.
+        """
+        while True:
+            await asyncio.sleep(self._renew_every.total_seconds())
+            try:
+                kept = await self._script("_renew_script", _RENEW)(
+                    keys=[self._key(_LEASES)],
+                    args=[
+                        token,
+                        str(int(datetime.now(UTC).timestamp() * 1000) + self._lease_ms()),
+                        str(self._lease_ms() * 10),
+                    ],
+                )
+            except RedisError:
+                logger.warning("Admission lease renewal failed; retrying", exc_info=True)
+                continue
+            if not int(kept):
+                logger.warning(
+                    "Admission lease was reclaimed while its call was still running",
+                    extra={"lease_token": token},
+                )
+                return
+
+    def _lease_ms(self) -> int:
+        return int(self._lease.total_seconds() * 1000)
+
+    async def _attempt(
+        self, waiter: str, deadline: float, token: str
+    ) -> tuple[bool, str, int, int]:
         raw = await self._script("_acquire_script", _ACQUIRE)(
             keys=[self._key(_LEASES), self._key(_WAITING), self._key(_SEEN), self._key(_BREAKER)],
             args=[
                 str(int(datetime.now(UTC).timestamp() * 1000)),
                 str(self._capacity),
-                str(int(self._lease.total_seconds() * 1000)),
-                str(int(self._lease.total_seconds() * 1000) * 10),
+                str(self._lease_ms()),
+                str(self._lease_ms() * 10),
                 waiter,
                 str(int(deadline)),
                 token,
@@ -431,8 +582,8 @@ class AdmissionController:
                 str(int(self._breaker_cooldown.total_seconds() * 1000)),
             ],
         )
-        granted, state = raw
-        return bool(int(granted)), str(state)
+        granted, state, rank, free = raw
+        return bool(int(granted)), str(state), int(rank), int(free)
 
     async def _abandon(self, waiter: str) -> None:
         await self._script("_abandon_script", _ABANDON)(
@@ -442,21 +593,21 @@ class AdmissionController:
     async def _release(self, token: str) -> None:
         await self._script("_release_script", _RELEASE)(keys=[self._key(_LEASES)], args=[token])
 
-    async def record_success(self) -> None:
-        """The provider answered. Closes §20.5's breaker if it was open."""
-        await self._record(success=True)
+    async def record_success(self, lease: Lease) -> None:
+        """The provider answered the call `lease` admitted (§20.5)."""
+        await self._record(lease, success=True)
 
-    async def record_failure(self) -> None:
-        """The provider failed or timed out (§20.5).
+    async def record_failure(self, lease: Lease) -> None:
+        """The provider failed or timed out the call `lease` admitted (§20.5).
 
         Called only for a **transient** failure. A 4xx is Eulen's request being wrong,
         and counting it here would trip the whole admission layer into a queued posture
         over a bug that queueing cannot resolve — which is why `client.translate` sorts
         the two before this is ever reached.
         """
-        await self._record(success=False)
+        await self._record(lease, success=False)
 
-    async def _record(self, *, success: bool) -> None:
+    async def _record(self, lease: Lease, *, success: bool) -> None:
         state = await self._script("_record_script", _RECORD)(
             keys=[self._key(_BREAKER)],
             args=[
@@ -468,9 +619,11 @@ class AdmissionController:
                     int(max(self._breaker_window, self._breaker_cooldown).total_seconds() * 1000)
                     * 4
                 ),
+                lease.token,
+                str(int((lease.admitted_at or datetime.now(UTC)).timestamp() * 1000)),
             ],
         )
-        if str(state) == BreakerState.OPEN.value and not success:
+        if str(state) == "opened":
             logger.warning(
                 "Inference circuit breaker open; admission is in a queued posture",
                 extra={"breaker_state": BreakerState.OPEN.value},
