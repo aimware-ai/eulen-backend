@@ -32,6 +32,7 @@ from eulen.knowledge.external.fetch import (
     FetchLadder,
     FetchPolicy,
     NoBilledRungs,
+    RedirectRefusedError,
     Rung,
     ThrottledError,
     needs_escalation,
@@ -1290,3 +1291,43 @@ async def test_a_pdf_that_cannot_be_opened_climbs_and_never_reaches_the_browser(
     assert firecrawl.calls == ["https://example.org/p"]
     assert browser.calls == []
     assert extract(result) is None
+
+
+@dataclass
+class FakeHop:
+    """A request the browser made, as Playwright's `request` event presents it."""
+
+    url: str
+    redirected_from: object | None = None
+
+
+async def test_a_redirect_hop_to_an_internal_address_discards_the_page() -> None:
+    """Playwright calls a route handler "only for the first url if the response is a
+    redirect", so a public page's `302` to the metadata service is followed by the browser
+    unasked. The hop is caught once the page has loaded, and nothing it returned is kept."""
+    guard = BrowserRequestGuard(resolver=public_resolver)
+    first = FakeHop("https://example.org/article")
+    guard.observe(first)
+    guard.observe(FakeHop("http://169.254.169.254/latest/meta-data/", redirected_from=first))
+
+    with pytest.raises(RedirectRefusedError):
+        await guard.vet_redirects()
+    assert guard.redirects == ["http://169.254.169.254/latest/meta-data/"]
+
+
+async def test_a_redirect_through_a_name_that_resolves_inside_is_refused_too() -> None:
+    guard = BrowserRequestGuard(resolver=public_resolver)
+    guard.observe(FakeHop("http://internal.example/admin", redirected_from=object()))
+
+    with pytest.raises(RedirectRefusedError):
+        await guard.vet_redirects()
+
+
+async def test_a_redirect_between_public_pages_is_kept() -> None:
+    guard = BrowserRequestGuard(resolver=public_resolver)
+    guard.observe(FakeHop("https://example.org/old"))
+    guard.observe(FakeHop("https://www.example.org/new", redirected_from=object()))
+
+    await guard.vet_redirects()
+
+    assert guard.refused == []
