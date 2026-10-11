@@ -453,6 +453,8 @@ class AdmissionController:
         Parameters rather than module globals read at the call site, so that exercising
         the open → half-open → closed cycle is an ordinary construction rather than a
         test that reaches in and rewrites a constant other tests are still reading."""
+        self._retained: dict[str, float] = {}
+        self._holding: set[asyncio.Task[None]] = set()
         self._acquire_script: AsyncScript | None = None
         self._renew_script: AsyncScript | None = None
         self._release_script: AsyncScript | None = None
@@ -528,6 +530,34 @@ class AdmissionController:
         keeping = asyncio.create_task(self._keep(token))
         try:
             yield Lease(token=token, priority=priority, queued=queued, admitted_at=admitted_at)
+        finally:
+            hold = self._retained.pop(token, 0.0)
+            if hold > 0:
+                holding = asyncio.create_task(self._release_after(token, keeping, hold))
+                self._holding.add(holding)
+                holding.add_done_callback(self._holding.discard)
+            else:
+                keeping.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await keeping
+                await self._release(token)
+
+    def retain(self, lease: Lease, seconds: float) -> None:
+        """Keep `lease`'s slot for `seconds` after its block ends, renewed meanwhile.
+
+        For a call abandoned while the provider may still be generating it — a non-streamed
+        request that timed out, or one cancelled by a Stop. Nothing here can tell whether
+        the provider stopped counting it when the connection closed, so the slot is not
+        handed on until the call could no longer be running (`metered.abandoned_hold`).
+        The caller does not wait for it: the hold is released in the background, and lapses
+        with the lease if the process dies first.
+        """
+        if seconds > 0:
+            self._retained[lease.token] = max(seconds, self._retained.get(lease.token, 0.0))
+
+    async def _release_after(self, token: str, keeping: asyncio.Task[None], hold: float) -> None:
+        try:
+            await asyncio.sleep(hold)
         finally:
             keeping.cancel()
             with contextlib.suppress(asyncio.CancelledError):

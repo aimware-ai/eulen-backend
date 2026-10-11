@@ -50,6 +50,7 @@ the platform rather than the turn — a student is not charged for Eulen's own r
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass, field, replace
@@ -65,6 +66,7 @@ from eulen.inference.client import (
     InferenceClient,
     InferenceError,
     InferenceRequest,
+    ProviderTimeoutError,
     Usage,
     translate,
     usage_from,
@@ -179,11 +181,19 @@ class StructuredOutput:
         """
         body = self._client.prepare(request)
         try:
-            value, completion = await self._patched().chat.completions.create_with_completion(
-                response_model=response_model,
-                max_retries=0,
-                **body,
-            )
+            # Bounded from outside, as `InferenceClient.complete` is, so a timed-out request
+            # is never re-sent while the provider may still be generating it.
+            async with asyncio.timeout(self._client.request_timeout):
+                value, completion = await self._patched().chat.completions.create_with_completion(
+                    response_model=response_model,
+                    max_retries=0,
+                    timeout=self._client.transport_timeout,
+                    **body,
+                )
+        except TimeoutError as expired:
+            raise ProviderTimeoutError(
+                "The provider did not answer within the request timeout."
+            ) from expired
         except openai.BadRequestError:
             # §32.10's documented failure: the route refuses `json_schema` at request
             # time. Nothing was generated, so nothing was spent.

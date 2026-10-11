@@ -39,12 +39,14 @@ their own short session; the model call happens between them with no connection 
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Final
 
 from pydantic import BaseModel
 
@@ -56,13 +58,15 @@ from eulen.accounts.pricing.bounds import call_bound_usd
 from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
-from eulen.inference.admission import AdmissionController, QueuedCallback
+from eulen.inference.admission import AdmissionController, Lease, QueuedCallback
 from eulen.inference.client import (
     Completion,
     InferenceClient,
     InferenceError,
     InferenceRequest,
+    ProviderBusyError,
     ProviderError,
+    ProviderTimeoutError,
     StreamEvent,
     Usage,
     UsageReported,
@@ -73,6 +77,60 @@ from eulen.inference.tokens import count_messages
 from eulen.inference.wire import serialise
 
 logger = logging.getLogger(__name__)
+
+
+ABANDONED_DECODE_FLOOR: Final = 10.0
+"""Tokens a second below which a provider is assumed never to generate: the 5th percentile of
+the 234 streamed requests in `eval/launch/load_test_256k/` (10.3). Sets how long an abandoned
+call's slot is kept (`abandoned_hold`)."""
+
+
+def abandoned_hold(client: InferenceClient, request: InferenceRequest, lease: Lease) -> float:
+    """How much longer a call abandoned in flight could still be generating, in seconds.
+
+    Its output cap at `ABANDONED_DECODE_FLOOR`, less the time it has already run. Conservative
+    by construction: it assumes the provider kept generating after the connection closed and
+    kept counting the call against its limit, which is the case that would put Eulen past it.
+    """
+    bound = client.max_output_tokens(request.effort) / ABANDONED_DECODE_FLOOR
+    elapsed = (datetime.now(UTC) - lease.admitted_at).total_seconds() if lease.admitted_at else 0.0
+    return float(max(bound - elapsed, 0.0))
+
+
+@asynccontextmanager
+async def reported(
+    admission: AdmissionController,
+    client: InferenceClient,
+    lease: Lease,
+    request: InferenceRequest,
+) -> AsyncIterator[None]:
+    """Report one non-streamed call's outcome to §20.5's breaker, and keep the slot of a call
+    abandoned while the provider may still be generating it.
+
+    - A `429` (`ProviderBusyError`) is the provider's backpressure, not an outage: it fails the
+      call and moves nothing.
+    - A timeout, or a cancellation (a Stop), abandons a request the provider may still be
+      running: its slot is kept for `abandoned_hold` (`AdmissionController.retain`).
+    - A structured answer that did not validate came back from a working provider: a success.
+    """
+    try:
+        yield
+    except ProviderBusyError:
+        raise
+    except ProviderTimeoutError:
+        admission.retain(lease, abandoned_hold(client, request, lease))
+        await admission.record_failure(lease)
+        raise
+    except ProviderError:
+        await admission.record_failure(lease)
+        raise
+    except StructuredOutputError:
+        await admission.record_success(lease)
+        raise
+    except asyncio.CancelledError:
+        admission.retain(lease, abandoned_hold(client, request, lease))
+        raise
+    await admission.record_success(lease)
 
 
 class AbsorbedBudgetExhaustedError(InferenceError):
@@ -339,13 +397,11 @@ class Turn:
         if absorbed is None:
             await self._hold_step(request, started)
         priority = entitlements_for(self._subscription).queue_priority
-        async with self._admission.admit(priority, on_queued=on_queued) as lease:
-            try:
-                completion = await self._client.complete(request)
-            except ProviderError:
-                await self._admission.record_failure(lease)
-                raise
-            await self._admission.record_success(lease)
+        async with (
+            self._admission.admit(priority, on_queued=on_queued) as lease,
+            reported(self._admission, self._client, lease, request),
+        ):
+            completion = await self._client.complete(request)
         self._record(
             request.purpose,
             completion.usage,
@@ -365,13 +421,22 @@ class Turn:
 
         The lease is held for the whole stream, which is what makes §20.2's semaphore a
         bound on *concurrent generations* rather than on concurrent request starts.
+
+        **The breaker hears the outcome at the first event**, not at the end: the provider
+        answering is what it asks about, and a half-open breaker admits exactly one probe —
+        waiting for a whole answer held capacity at one slot for minutes. A stream ended by a
+        Stop closes its connection, which ends it on the provider's side, so it keeps no slot.
         """
         started = datetime.now(UTC)
         await self._hold_step(request, started)
         priority = entitlements_for(self._subscription).queue_priority
         async with self._admission.admit(priority, on_queued=on_queued) as lease:
+            answered = False
             try:
                 async for event in self._client.stream(request):
+                    if not answered:
+                        answered = True
+                        await self._admission.record_success(lease)
                     if isinstance(event, UsageReported):
                         self._record(
                             request.purpose,
@@ -381,10 +446,11 @@ class Turn:
                             absorbed=None,
                         )
                     yield event
+            except ProviderBusyError:
+                raise
             except ProviderError:
                 await self._admission.record_failure(lease)
                 raise
-            await self._admission.record_success(lease)
 
     async def parse[T: BaseModel](
         self,
@@ -404,7 +470,10 @@ class Turn:
         await self._hold_step(request, started)
         allow_retry = await self._may_absorb(request, started)
         priority = entitlements_for(self._subscription).queue_priority
-        async with self._admission.admit(priority, on_queued=on_queued) as lease:
+        async with (
+            self._admission.admit(priority, on_queued=on_queued) as lease,
+            reported(self._admission, self._client, lease, request),
+        ):
             try:
                 result = await self._structured.parse(
                     request, response_model, allow_retry=allow_retry
@@ -418,12 +487,7 @@ class Turn:
                         provider_request_id=None,
                         absorbed=AbsorbedCause.STRUCTURED_RETRY,
                     )
-                await self._admission.record_success(lease)
                 raise
-            except ProviderError:
-                await self._admission.record_failure(lease)
-                raise
-            await self._admission.record_success(lease)
         self._record(
             request.purpose, result.usage, started=started, provider_request_id=None, absorbed=None
         )
@@ -458,13 +522,11 @@ class PlatformWork:
     async def complete(self, request: InferenceRequest) -> Completion:
         """One admitted, recorded platform call."""
         started = datetime.now(UTC)
-        async with self._admission.admit(QueuePriority.STANDARD) as lease:
-            try:
-                completion = await self._client.complete(request)
-            except ProviderError:
-                await self._admission.record_failure(lease)
-                raise
-            await self._admission.record_success(lease)
+        async with (
+            self._admission.admit(QueuePriority.STANDARD) as lease,
+            reported(self._admission, self._client, lease, request),
+        ):
+            completion = await self._client.complete(request)
         self._calls.append(
             completion.usage.as_model_call(
                 request.purpose,
