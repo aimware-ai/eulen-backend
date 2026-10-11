@@ -158,8 +158,12 @@ async def test_a_reasoning_trace_streams_on_its_own_channel_and_is_stored(
 
     events = _events(await _send(api, thread_id, "what is mitosis?"))
 
+    # Fragments arriving within one write window are joined (`STREAM_BATCH_WINDOW`), so the
+    # contract is the channel and its text, not how many pieces it came in.
     traces = [payload["text"] for kind, payload in events if kind == EventKind.REASONING.value]
-    assert traces == ["weighing ", "the question"]
+    answer = [payload["text"] for kind, payload in events if kind == EventKind.DELTA.value]
+    assert "".join(traces) == "weighing the question"
+    assert "".join(answer) == ANSWER
 
     runtime = getattr(api_app.state, STATE_ATTRIBUTE)
     async with runtime.database.session() as session:

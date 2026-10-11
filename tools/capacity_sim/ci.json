@@ -1,4 +1,13 @@
 {
-  "scenarios": ["smoke"],
+  "scenarios": [
+    "stepped",
+    "stepped-replicate",
+    "sustained",
+    "spike",
+    "soak",
+    "saturation",
+    "mixed",
+    "faults"
+  ],
   "reanalyse": []
 }
