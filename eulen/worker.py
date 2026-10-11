@@ -31,9 +31,12 @@ what keeps a module import from opening a connection pool.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import sys
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from enum import StrEnum
 from typing import Any, Final
@@ -41,13 +44,15 @@ from typing import Any, Final
 import httpx2
 from arq import ArqRedis, run_worker
 from arq.connections import RedisSettings
+from arq.constants import in_progress_key_prefix
 from arq.typing import WorkerSettingsBase
 from arq.worker import Function, Retry, func
+from redis.exceptions import RedisError
 
 from config import get_settings
 from config.base import AppSettings, ServiceRole
 from eulen.accounts.buckets import BucketEngine
-from eulen.accounts.credits import CreditService
+from eulen.accounts.credits import CreditService, admitted_work_ceiling
 from eulen.accounts.jobs import CONTEXT_METERING, sweep_holds, watch_identity_provider
 from eulen.agent.jobs import CONTEXT_AGENT, run_council, run_deep_research
 from eulen.agent.runtime import build_agent_runtime
@@ -197,7 +202,57 @@ def retry_delay(attempt: int) -> float:
     return min(RETRY_BASE_SECONDS * 2.0 ** (attempt - 1), RETRY_CEILING_SECONDS)
 
 
-def retrying(job: Callable[..., Awaitable[Any]]) -> Function:
+CLAIM_TTL: Final = timedelta(seconds=60)
+"""How long a running job's claim survives without being renewed.
+
+ARQ marks a job it has picked up with an in-progress key, and another worker takes the job
+over once that key lapses. ARQ sizes the key to the longest timeout a worker registers, so
+one long-running job would make every job on that worker wait that long to be recovered
+after a crash. Each job instead renews its own claim (`claimed`): a live job keeps it for
+as long as it runs, and a dead worker's jobs are taken over within this."""
+
+CLAIM_RENEW_INTERVAL: Final = timedelta(seconds=15)
+"""How often a running job renews its claim: four times inside one `CLAIM_TTL`."""
+
+
+@asynccontextmanager
+async def claimed(ctx: dict[str, Any]) -> AsyncIterator[None]:
+    """Hold this job's ARQ claim, renewed every `CLAIM_RENEW_INTERVAL`, for the block.
+
+    The first renewal happens at once, which is what shortens ARQ's own key to `CLAIM_TTL`.
+    A context without ARQ's pool or job id — a job body called directly — holds no claim.
+    """
+    pool = ctx.get("redis")
+    job_id = ctx.get("job_id")
+    if not isinstance(pool, ArqRedis) or not isinstance(job_id, str):
+        yield
+        return
+    key = in_progress_key_prefix + job_id
+    milliseconds = int(CLAIM_TTL.total_seconds() * 1000)
+
+    async def renew() -> None:
+        try:
+            await pool.pexpire(key, milliseconds)
+        except RedisError:
+            logger.warning("Job claim renewal failed; retrying", exc_info=True)
+
+    async def keep() -> None:
+        while True:
+            await asyncio.sleep(CLAIM_RENEW_INTERVAL.total_seconds())
+            await renew()
+
+    # Before the job starts, so ARQ's own long-lived key never outlasts a crash.
+    await renew()
+    renewing = asyncio.create_task(keep())
+    try:
+        yield
+    finally:
+        renewing.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await renewing
+
+
+def retrying(job: Callable[..., Awaitable[Any]], *, timeout: timedelta | None = None) -> Function:
     """`job`, registered so that a failure is retried with backoff until its last attempt.
 
     **ARQ does not do this on its own, and this codebase assumed it did.** Measured against a
@@ -212,11 +267,15 @@ def retrying(job: Callable[..., Awaitable[Any]]) -> Function:
     job whose final attempt must leave a durable record (§24.3) recognises itself through
     `ctx["job_try"]` and takes its terminal path before raising at all. `Retry` raised by the
     job itself passes through untouched.
+
+    The job runs under its renewed claim (`claimed`), and under `timeout` where one is given
+    — ARQ's worker-wide `JOB_TIMEOUT_SECONDS` otherwise.
     """
 
     async def run(ctx: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
         try:
-            return await job(ctx, *args, **kwargs)
+            async with claimed(ctx):
+                return await job(ctx, *args, **kwargs)
         except Retry:
             raise
         except Exception as error:
@@ -238,20 +297,58 @@ def retrying(job: Callable[..., Awaitable[Any]]) -> Function:
     run.__qualname__ = job.__qualname__
     run.__name__ = job.__name__
     run.__doc__ = job.__doc__
-    return func(run, name=job.__qualname__)
+    return func(run, name=job.__qualname__, timeout=timeout)
 
 
-def worker_functions(queue: JobQueue) -> list[Function]:
-    """What a worker for `queue` registers: each of its jobs, wrapped in `retrying`."""
-    return [retrying(job) for job in QUEUE_FUNCTIONS[queue]]
+def dispatched(job: Callable[[dict[str, Any]], Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    """`job`, callable the way the due-work dispatcher calls every scheduled job.
+
+    The dispatcher enqueues each due row's job with the row's id (`eulen/scheduler.py`,
+    `Dispatcher._dispatch`), which `run_scheduled_task` reads and the recurring maintenance
+    jobs — which find their own work — do not. Those jobs took only `ctx`, so every one of
+    them raised `TypeError` on every attempt and, rescheduling itself only on success, never
+    ran again: the stalled-turn sweeper, the hold sweeper, the outbox and the webhook sweep
+    among them (`eval/launch/capacity_sim/REPORT.md` §6, F1). This accepts the id and does
+    not pass it on.
+    """
+
+    async def run(ctx: dict[str, Any], _due_work_id: str | None = None) -> Any:
+        return await job(ctx)
+
+    run.__qualname__ = job.__qualname__
+    run.__name__ = job.__name__
+    run.__doc__ = job.__doc__
+    return run
+
+
+def worker_functions(queue: JobQueue, settings: AppSettings) -> list[Function]:
+    """What a worker for `queue` registers: each of its jobs, wrapped in `retrying`.
+
+    A job that waits for provider capacity (`WAITS_FOR_ADMISSION`) is bounded by
+    `admitted_work_ceiling` — the lifetime of the hold it acts under — rather than by
+    `JOB_TIMEOUT_SECONDS`, because waiting in §20.2's queue is the decided behaviour under
+    load (§20.1), not a stuck job. A scheduled job that does not read its due row's id is
+    adapted to the dispatcher's call (`dispatched`).
+    """
+    ceiling = admitted_work_ceiling(settings)
+    registered: list[Function] = []
+    for job in QUEUE_FUNCTIONS[queue]:
+        callable_job = (
+            dispatched(job) if queue is JobQueue.SCHEDULED and job not in READS_DUE_WORK_ID else job
+        )
+        timeout = ceiling if job in WAITS_FOR_ADMISSION else None
+        registered.append(retrying(callable_job, timeout=timeout))
+    return registered
 
 
 JOB_TIMEOUT_SECONDS: Final = 900
-"""Ceiling on a single job.
+"""Ceiling on a single job that does not wait for provider capacity.
 
-Sized for the longest legitimate unit of work in §24.1's long-running class rather than
-for the common case. A job that exceeds it is not slow, it is stuck, and the honest
-failure state §14.1 requires is only reachable if something eventually declares it so.
+A job that exceeds it is not slow, it is stuck, and the honest failure state §14.1
+requires is only reachable if something eventually declares it so. Jobs that do wait for
+capacity are bounded by their hold instead (`worker_functions`): this used to apply to them
+too, and under load it cancelled turns mid-answer and Council runs mid-deliberation for
+having queued (`eval/launch/capacity_sim/REPORT.md` §4.3).
 """
 
 ARQ_CONTEXT_KEYS: Final = frozenset({"redis", "job_id", "job_try", "enqueue_time", "score"})
@@ -422,6 +519,25 @@ worker never registered it. An empty tuple is an honest statement that no phase 
 work on that queue yet, and it is also what stops the corresponding process from
 starting.
 """
+
+WAITS_FOR_ADMISSION: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset(
+    {
+        run_turn,
+        extract_memory,
+        generate_title,
+        run_deep_research,
+        run_council,
+        run_scheduled_task,
+        generate_weekly_recaps,
+    }
+)
+"""The jobs whose work passes through §20.2's admission, and so may legitimately wait: a
+turn, the post-turn memory judge and title, Deep Research, Council, an agent task's run and
+the weekly recap. A new job that calls the provider through `MeteredInference` or
+`PlatformWork` belongs here, or `JOB_TIMEOUT_SECONDS` will cancel it for having queued."""
+
+READS_DUE_WORK_ID: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset({run_scheduled_task})
+"""The scheduled jobs that read the due row's id the dispatcher passes (`dispatched`)."""
 
 JOB_QUEUES: Final[dict[str, JobQueue]] = {
     function.__qualname__: queue
@@ -830,7 +946,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         WorkerSettings,
         redis_settings=redis_settings(settings),
         queue_name=queue.value,
-        functions=worker_functions(queue),
+        functions=worker_functions(queue, settings),
         on_startup=on_startup,
         on_shutdown=on_shutdown,
         **queue_discipline(queue, settings),

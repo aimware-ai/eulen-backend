@@ -22,14 +22,16 @@ import json
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx2
 import pytest
+from arq.constants import job_key_prefix
 from fastapi import FastAPI, status
 from sqlalchemy import func, select
 
+from eulen.accounts import credits as credit_service
 from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.chat import conductor, jobs
@@ -612,6 +614,83 @@ async def test_the_sweeper_leaves_a_turn_whose_worker_is_alive(
     assert repaired == 0
     assert still.status is GenerationStatus.STREAMING
     assert _kinds(sent)[-1] == EventKind.DONE.value
+
+
+async def test_the_sweeper_leaves_a_turn_still_waiting_for_a_busy_worker(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """After a burst every interactive worker is busy and started turns wait in the broker.
+    That is a backlog, not a lost dispatch: closing it would turn a burst into hundreds of
+    hard failures (REPORT §4.5's saturation run had 1,335 waiting)."""
+    runtime = _parked(api_app, install(api_app, answering()), turn_pickup_grace_seconds=0.0)
+    thread_id = await _thread(api)
+    sending = _send(api, thread_id, ALPHA)
+    [(_, (generation_id,), _)] = await _until(lambda: _dispatches(runtime), "ALPHA was dispatched")
+    job = job_key_prefix + f"{conductor.RUN_TURN}:{generation_id}"
+    await runtime.redis.client.set(job, "waiting in the broker", ex=60)
+    try:
+        repaired = await conductor.sweep(runtime, datetime.now(UTC))
+        waiting = await _generation(runtime, uuid.UUID(generation_id))
+    finally:
+        await runtime.redis.client.delete(job)
+
+    assert repaired == 0
+    assert waiting.status is GenerationStatus.QUEUED
+    await jobs.run_turn(_worker(runtime), generation_id)
+    assert _kinds(await sending)[-1] == EventKind.DONE.value
+
+
+async def test_a_turn_whose_job_is_cancelled_is_closed_and_told(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """A worker shutting down, or ARQ's own ceiling, cancels the job mid-answer. The turn used
+    to be left `streaming` with no terminal event, so its student waited for good (REPORT
+    §4.3): now it is closed as the platform's failure, free, and the student is told."""
+    gate = asyncio.Event()
+    runtime = _parked(api_app, install(api_app, paused(gate, ["Mitosis is "])))
+    thread_id = await _thread(api)
+    sending = _send(api, thread_id, ALPHA)
+    [(_, (generation_id,), _)] = await _until(lambda: _dispatches(runtime), "ALPHA was dispatched")
+    running = asyncio.create_task(jobs.run_turn(_worker(runtime), generation_id))
+    await _answering(runtime, ALPHA)
+
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    sent = await sending
+    gate.set()
+
+    assert _events(sent.text)[-1] == (EventKind.ERROR.value, {"code": "provider_unavailable"})
+    gid = uuid.UUID(generation_id)
+    assert (await _generation(runtime, gid)).status is GenerationStatus.FAILED
+    assert await _ledger(runtime, gid) is LedgerStatus.RELEASED
+
+
+async def test_a_turn_still_running_when_its_hold_would_lapse_is_closed_free(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    student: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No action outlives its hold (`admitted_work_ceiling`): `release_stranded` would return
+    its credits under it. Run out of time, a turn ends as a provider failure — free, told."""
+    gate = asyncio.Event()
+    runtime = _parked(api_app, install(api_app, paused(gate, ["Mitosis is "])))
+    lease = runtime.settings.metering_concurrency_lease_seconds
+    monkeypatch.setattr(credit_service, "HOLD_SETTLE_MARGIN", timedelta(seconds=lease - 3))
+    thread_id = await _thread(api)
+    sending = _send(api, thread_id, ALPHA)
+    [(_, (generation_id,), _)] = await _until(lambda: _dispatches(runtime), "ALPHA was dispatched")
+
+    outcome = await jobs.run_turn(_worker(runtime), generation_id)
+    sent = await sending
+    gate.set()
+
+    assert outcome == "out_of_time"
+    assert _events(sent.text)[-1] == (EventKind.ERROR.value, {"code": "provider_unavailable"})
+    gid = uuid.UUID(generation_id)
+    assert (await _generation(runtime, gid)).status is GenerationStatus.FAILED
+    assert await _ledger(runtime, gid) is LedgerStatus.RELEASED
 
 
 # -------------------------------------------------------------- the sweep's schedule ---

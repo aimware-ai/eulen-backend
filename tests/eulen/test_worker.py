@@ -15,6 +15,8 @@ claiming something about a library is a comment that rots.
 from __future__ import annotations
 
 import ast
+import asyncio
+import inspect
 import os
 import subprocess
 import sys
@@ -26,11 +28,13 @@ import httpx2
 import pytest
 from arq import ArqRedis
 from arq.connections import RedisSettings, create_pool
+from arq.constants import in_progress_key_prefix
 from arq.worker import Function, Retry, Worker, func
 
 from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
 from eulen import worker as worker_module
+from eulen.accounts.credits import admitted_work_ceiling
 from eulen.accounts.jobs import sweep_holds, watch_identity_provider
 from eulen.agent.jobs import run_council, run_deep_research
 from eulen.agent.tasks import run_scheduled_task
@@ -65,17 +69,21 @@ from eulen.security.jobs import (
 from eulen.worker import (
     APPLICATION_CONTEXT_KEYS,
     ARQ_CONTEXT_KEYS,
+    CLAIM_TTL,
     JOB_QUEUES,
     JOB_TIMEOUT_SECONDS,
     KEEP_RESULT_SECONDS,
     MAX_TRIES,
     QUEUE_FUNCTIONS,
+    READS_DUE_WORK_ID,
+    WAITS_FOR_ADMISSION,
     ContextKeyCollisionError,
     EmptyQueueRegistryError,
     JobQueue,
     UnknownQueueError,
     UnregisteredJobError,
     WorkerSettings,
+    claimed,
     main,
     on_shutdown,
     on_startup,
@@ -1040,11 +1048,157 @@ def test_the_backoff_doubles_and_is_bounded() -> None:
 
 
 @pytest.mark.parametrize("queue", [queue for queue in JobQueue if QUEUE_FUNCTIONS[queue]])
-def test_every_job_a_worker_registers_is_wrapped_under_its_own_name(queue: JobQueue) -> None:
+def test_every_job_a_worker_registers_is_wrapped_under_its_own_name(
+    queue: JobQueue, settings: AppSettings
+) -> None:
     """The name ARQ runs is the name `queue_for` dispatches by, and every one retries."""
-    registered = worker_functions(queue)
+    registered = worker_functions(queue, settings)
 
     assert [function.name for function in registered] == [
         job.__qualname__ for job in QUEUE_FUNCTIONS[queue]
     ]
     assert all(function.coroutine.__qualname__ == function.name for function in registered)
+
+
+# ------------------------------------------------- the dispatcher's call (F1) ---
+
+
+def test_every_scheduled_job_either_reads_the_due_row_or_is_adapted_to_it() -> None:
+    """The dispatcher passes every scheduled job its due row's id (`Dispatcher._dispatch`).
+
+    Pinned here because the two drifted once: the maintenance jobs took only `ctx`, raised
+    `TypeError` on every attempt, and — rescheduling themselves only on success — never ran
+    again (`eval/launch/capacity_sim/REPORT.md` §6, F1).
+    """
+    for job in QUEUE_FUNCTIONS[JobQueue.SCHEDULED]:
+        parameters = list(inspect.signature(job).parameters)
+        if job in READS_DUE_WORK_ID:
+            assert len(parameters) == 2, job.__qualname__
+        else:
+            assert parameters == ["ctx"], job.__qualname__
+
+
+async def test_a_ctx_only_scheduled_job_runs_when_dispatched_with_its_row(
+    redis_url: str, settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End to end on a real worker, enqueued exactly as the dispatcher enqueues."""
+    ran: list[dict[str, Any]] = []
+
+    async def maintenance(ctx: dict[str, Any]) -> str:
+        ran.append(ctx)
+        return "swept"
+
+    monkeypatch.setitem(QUEUE_FUNCTIONS, JobQueue.SCHEDULED, (maintenance,))
+    functions = worker_functions(JobQueue.SCHEDULED, settings)
+    redis_settings_ = RedisSettings.from_dsn(redis_url)
+    queue_name = f"{NAMESPACE}:test:{uuid.uuid4().hex}"
+    pool = await create_pool(redis_settings_, default_queue_name=queue_name)
+    try:
+        due_work_id = str(uuid.uuid4())
+        await pool.enqueue_job(
+            maintenance.__qualname__,
+            due_work_id,
+            _queue_name=queue_name,
+            _job_id=f"{maintenance.__qualname__}:{due_work_id}",
+        )
+        worker = Worker(
+            functions=functions,
+            queue_name=queue_name,
+            redis_settings=redis_settings_,
+            burst=True,
+            poll_delay=0.05,
+            max_tries=MAX_TRIES,
+        )
+        try:
+            await worker.async_run()
+        finally:
+            await worker.close()
+        assert worker.jobs_complete == 1
+        assert worker.jobs_failed == 0
+        assert worker.jobs_retried == 0
+    finally:
+        await pool.aclose()
+    assert len(ran) == 1
+
+
+# --------------------------------------------- timeouts that match the work (F2) ---
+
+
+@pytest.mark.parametrize("queue", [queue for queue in JobQueue if QUEUE_FUNCTIONS[queue]])
+def test_work_that_waits_for_capacity_is_bounded_by_its_hold(
+    queue: JobQueue, settings: AppSettings
+) -> None:
+    """Under load, 900 s cancelled turns mid-answer and Council runs mid-deliberation for
+    having queued (REPORT §4.3); a job that waits for capacity lives as long as its hold."""
+    ceiling = admitted_work_ceiling(settings).total_seconds()
+    for job, function in zip(
+        QUEUE_FUNCTIONS[queue], worker_functions(queue, settings), strict=True
+    ):
+        if job in WAITS_FOR_ADMISSION:
+            assert function.timeout_s == ceiling, job.__qualname__
+        else:
+            assert function.timeout_s is None, job.__qualname__
+    assert ceiling < settings.metering_concurrency_lease_seconds
+    assert ceiling > JOB_TIMEOUT_SECONDS
+
+
+def test_every_job_that_waits_for_capacity_is_registered() -> None:
+    registered = {job for jobs in QUEUE_FUNCTIONS.values() for job in jobs}
+    assert registered >= WAITS_FOR_ADMISSION
+    assert {
+        run_turn,
+        extract_memory,
+        generate_title,
+        run_council,
+        run_deep_research,
+        run_scheduled_task,
+        generate_weekly_recaps,
+    } == WAITS_FOR_ADMISSION
+
+
+# --------------------------------------------------------- renewed claims (F2) ---
+
+
+async def test_a_running_job_holds_a_short_renewed_claim(
+    redis_url: str, settings: AppSettings
+) -> None:
+    """ARQ sizes a job's claim to the longest timeout its worker registers; a job renews its
+    own instead, so a crashed worker's jobs are taken over within `CLAIM_TTL` however long
+    any job may run — and a live job keeps its claim past it."""
+    observed: list[int] = []
+
+    async def long_job(ctx: dict[str, Any]) -> str:
+        key = in_progress_key_prefix + ctx["job_id"]
+        observed.append(await ctx["redis"].pttl(key))
+        await asyncio.sleep(0.2)
+        observed.append(await ctx["redis"].pttl(key))
+        return "done"
+
+    function = retrying(long_job, timeout=admitted_work_ceiling(settings))
+    redis_settings_ = RedisSettings.from_dsn(redis_url)
+    queue_name = f"{NAMESPACE}:test:{uuid.uuid4().hex}"
+    pool = await create_pool(redis_settings_, default_queue_name=queue_name)
+    try:
+        await pool.enqueue_job(long_job.__qualname__, _queue_name=queue_name)
+        worker = Worker(
+            functions=[function],
+            queue_name=queue_name,
+            redis_settings=redis_settings_,
+            burst=True,
+            poll_delay=0.05,
+        )
+        try:
+            await worker.async_run()
+        finally:
+            await worker.close()
+        assert worker.jobs_complete == 1
+    finally:
+        await pool.aclose()
+    ttl_ms = int(CLAIM_TTL.total_seconds() * 1000)
+    assert len(observed) == 2
+    assert all(0 < value <= ttl_ms for value in observed), observed
+
+
+async def test_a_job_called_directly_holds_no_claim() -> None:
+    async with claimed({"job_try": 1}):
+        pass
