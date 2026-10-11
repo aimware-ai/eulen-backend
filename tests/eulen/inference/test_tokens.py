@@ -9,9 +9,13 @@ drifting estimator silently corrupts both the context budget and the credit mode
 
 from __future__ import annotations
 
+import hashlib
 import logging
 
 import pytest
+import tiktoken
+import tiktoken.load
+import tiktoken.registry
 
 from eulen.inference import tokens
 from eulen.inference.tokens import (
@@ -173,3 +177,33 @@ def test_the_correction_is_linear_in_the_arabic_share_of_the_letters() -> None:
 def test_an_empty_string_costs_nothing_even_with_the_correction() -> None:
     """The multiplier scales a count; it must never manufacture one."""
     assert tokens.count_text("") == 0
+
+
+# ------------------------------------------------- the encoding ships with us (F5) ---
+
+ENCODING_URL = "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken"
+ENCODING_SHA256 = "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
+"""`tiktoken`'s own pinned hash for `o200k_base` (`tiktoken_ext/openai_public.py`)."""
+
+
+def test_the_encoding_ships_under_the_name_tiktokens_cache_looks_for() -> None:
+    shipped = tokens.ENCODING_CACHE / hashlib.sha1(ENCODING_URL.encode()).hexdigest()
+
+    assert hashlib.sha256(shipped.read_bytes()).hexdigest() == ENCODING_SHA256
+
+
+def test_tokens_are_counted_with_no_network_at_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fresh process used to fetch the encoding from a public blob store on its first
+    count; with egress closed, its first turn failed (REPORT §6, F5)."""
+
+    def unreachable(blobpath: str) -> bytes:
+        raise AssertionError(f"tried to download {blobpath}")
+
+    monkeypatch.delenv(tokens.ENCODING_CACHE_VARIABLE, raising=False)
+    monkeypatch.setattr(tiktoken.load, "read_file", unreachable)
+    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", {})
+    tokens._encoding.cache_clear()
+    try:
+        assert tokens.count_text("Mitosis is how one cell becomes two.") > 0
+    finally:
+        tokens._encoding.cache_clear()
