@@ -12,7 +12,9 @@ that: a batch of ingestion jobs would sit ahead of a post-turn memory write that
 complete in seconds. Which queue a process serves is therefore an argument to its entry
 point — `python -m eulen.worker scheduled` — and not an environment variable, on the same
 reasoning `eulen/scheduler.py` records for `SERVICE_ROLE`: it is a fact about which
-command was run, not configuration a deployment can get wrong silently.
+command was run, not configuration a deployment can get wrong silently. The one refinement
+is a class with two pools: `worker-long-running` also serves `LONG_RUNNING_AGENT`, through a
+second ARQ worker of its own in the same process (`SERVED_WITH`, `serve`).
 
 **A queue with no registered functions cannot start**, because ARQ raises on an empty
 registry. That is asserted in `tests/eulen/test_worker.py` rather than described, and it
@@ -34,6 +36,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
+import signal
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -42,11 +46,11 @@ from enum import StrEnum
 from typing import Any, Final
 
 import httpx2
-from arq import ArqRedis, run_worker
-from arq.connections import RedisSettings
+from arq import ArqRedis
+from arq.connections import RedisSettings, create_pool
 from arq.constants import in_progress_key_prefix
 from arq.typing import WorkerSettingsBase
-from arq.worker import Function, Retry, func
+from arq.worker import Function, Retry, Worker, create_worker, func
 from redis.exceptions import RedisError
 
 from config import get_settings
@@ -170,8 +174,20 @@ class JobQueue(StrEnum):
     and must not block the response."""
 
     LONG_RUNNING = namespaced_key(KeyRole.JOB_QUEUE, "long_running")
-    """Deep Research, Council, agent tasks, attachment ingestion, exports, reference-
-    manager import. Minutes."""
+    """Attachment and Library ingestion, exports, reference-manager import, account export.
+    Minutes, and bounded by memory rather than by the provider: an ingestion holds its whole
+    file (up to `library_upload_document_max_bytes`) and an export a browser, so this pool
+    keeps ARQ's ten jobs (`queue_discipline`)."""
+
+    LONG_RUNNING_AGENT = namespaced_key(KeyRole.JOB_QUEUE, "long_running_agent")
+    """Deep Research and Council: §24.1's long-running class, in a pool of its own served by
+    the same `worker-long-running` process (`SERVED_WITH`).
+
+    A run is many minutes spent almost entirely waiting on the provider through §20.2's
+    admission, so its concurrency is sized to the provider, not to memory. Sharing ARQ's ten
+    slots with ingestion, a few Councils held every slot for twenty minutes: the Councils
+    behind them backed up without bound and an upload a student was waiting on queued behind
+    all of them (`eval/launch/capacity_sim/REPORT.md` §11)."""
 
     SCHEDULED = namespaced_key(KeyRole.JOB_QUEUE, "scheduled")
     """Work the due-work dispatcher hands over (§24.4)."""
@@ -485,8 +501,6 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
     ),
     JobQueue.LONG_RUNNING: (
         ingest_attachment,
-        run_deep_research,
-        run_council,
         ingest_library_item,
         import_zotero,
         import_mendeley,
@@ -494,6 +508,7 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         render_export,
         run_account_export,
     ),
+    JobQueue.LONG_RUNNING_AGENT: (run_deep_research, run_council),
     JobQueue.SCHEDULED: (
         refresh_disposable_domains,
         sweep_stripe_events,
@@ -535,6 +550,17 @@ WAITS_FOR_ADMISSION: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset
 turn, the post-turn memory judge and title, Deep Research, Council, an agent task's run and
 the weekly recap. A new job that calls the provider through `MeteredInference` or
 `PlatformWork` belongs here, or `JOB_TIMEOUT_SECONDS` will cancel it for having queued."""
+
+SERVED_WITH: Final[dict[JobQueue, tuple[JobQueue, ...]]] = {
+    JobQueue.LONG_RUNNING: (JobQueue.LONG_RUNNING_AGENT,),
+}
+"""Queues a process serves beside the one its entry point names, each by an ARQ worker of
+its own with its own concurrency (`serve`).
+
+How a class gets a second pool without a second process: a process holds up to ten
+Postgres connections whatever it runs, and the launch topology already uses 80 of the 85
+there are (`OPERATIONS.md`, sizing). Its own entry point still runs a pool alone —
+`python -m eulen.worker long_running_agent` — should one ever need scaling apart."""
 
 READS_DUE_WORK_ID: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset({run_scheduled_task})
 """The scheduled jobs that read the due row's id the dispatcher passes (`dispatched`)."""
@@ -592,7 +618,7 @@ def queue_for(job: str) -> JobQueue:
 class WorkerSettings(WorkerSettingsBase):
     """Job discipline shared by every worker, in the shape ARQ reads attributes from.
 
-    A plain class rather than a dataclass or a settings model, because `arq.run_worker`
+    A plain class rather than a dataclass or a settings model, because `arq.create_worker`
     reads class attributes off it directly. `functions`, `queue_name` and
     `redis_settings` are supplied per process by `main` below and override what is here;
     what remains is the discipline §24.3 requires of every job regardless of which queue
@@ -935,40 +961,132 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise UnknownQueueError(" ".join(arguments))
 
     queue = resolve_queue(arguments[0])
-    if not QUEUE_FUNCTIONS[queue]:
-        raise EmptyQueueRegistryError(queue)
+    queues = (queue, *SERVED_WITH.get(queue, ()))
+    for served in queues:
+        if not QUEUE_FUNCTIONS[served]:
+            raise EmptyQueueRegistryError(served)
 
     settings = worker_settings()
     configure_observability(settings)
-    logger.info("Worker starting", extra={"work_queue": queue.name.lower()})
-
-    run_worker(
-        WorkerSettings,
-        redis_settings=redis_settings(settings),
-        queue_name=queue.value,
-        functions=worker_functions(queue, settings),
-        on_startup=on_startup,
-        on_shutdown=on_shutdown,
-        **queue_discipline(queue, settings),
+    logger.info(
+        "Worker starting",
+        extra={"work_queue": queue.name.lower(), "served_queues": [q.name.lower() for q in queues]},
     )
+    asyncio.run(serve(queues, settings))
     return 0
 
 
-def queue_discipline(queue: JobQueue, settings: AppSettings) -> dict[str, Any]:
-    """What one class of work overrides of `WorkerSettings` (§24.2, §7.9).
+async def serve(queues: Sequence[JobQueue], settings: AppSettings) -> None:
+    """Run one ARQ worker per queue in this process (`supervise`), each with its own jobs and
+    concurrency, all sharing one Redis pool and one `ctx` — so one database pool and one set
+    of collaborators however many queues the process serves (`SERVED_WITH`)."""
+    pool = await create_pool(redis_settings(settings), default_queue_name=queues[0].value)
+    ctx: dict[str, Any] = {"redis": pool}
+    workers = [
+        create_worker(
+            WorkerSettings,
+            queue_name=served.value,
+            functions=worker_functions(served, settings),
+            redis_pool=pool,
+            ctx=ctx,
+            handle_signals=False,
+            **queue_discipline(served, settings),
+        )
+        for served in queues
+    ]
+    await supervise(workers, pool, ctx, startup=on_startup, shutdown=on_shutdown)
 
-    Only the interactive class does. A turn is I/O the whole way and a student is watching
-    it, so its worker runs `interactive_worker_max_jobs` at once — the provider bound is
-    §20.2's admission in Redis, not this — and looks for work every
-    `interactive_worker_poll_delay_seconds` rather than ARQ's half-second default. Every
-    other class keeps ARQ's defaults, which suit work nobody is waiting on.
+
+Lifecycle = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+async def supervise(
+    workers: Sequence[Worker],
+    pool: ArqRedis,
+    ctx: dict[str, Any],
+    *,
+    startup: Lifecycle,
+    shutdown: Lifecycle,
+) -> None:
+    """What `arq.run_worker` does for one worker, done once for several sharing `pool` and
+    `ctx`: build the collaborators, run every worker, cancel every running job on SIGTERM or
+    SIGINT so ARQ redelivers it, wait for those to unwind, release the collaborators.
+
+    A worker that stops on its own stops the others: a process half-serving its queues would
+    look healthy while one of them went unread, and a failure is re-raised so the platform
+    restarts the process rather than leaving it so.
     """
-    if queue is not JobQueue.INTERACTIVE:
-        return {}
-    return {
-        "max_jobs": settings.interactive_worker_max_jobs,
-        "poll_delay": settings.interactive_worker_poll_delay_seconds,
-    }
+    loop = asyncio.get_running_loop()
+    handled: list[signal.Signals] = []
+    try:
+        await startup(ctx)
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            # Absent on Windows, where an interrupt reaches `asyncio.run` instead and unwinds
+            # through the `finally` below all the same.
+            with contextlib.suppress(NotImplementedError):
+                loop.add_signal_handler(signum, _stop, workers, signum)
+                handled.append(signum)
+        runs = [asyncio.create_task(worker.async_run()) for worker in workers]
+        await asyncio.wait(runs, return_when=asyncio.FIRST_COMPLETED)
+        _stop(workers, signal.SIGTERM)
+        await asyncio.gather(*runs, return_exceptions=True)
+        for run in runs:
+            failure = None if run.cancelled() else run.exception()
+            if failure is not None:
+                raise failure
+    finally:
+        for signum in handled:
+            loop.remove_signal_handler(signum)
+        # A no-op after the path above; reached any other way — a cancellation of this
+        # coroutine itself — the jobs still running are cancelled before they are awaited.
+        _stop(workers, signal.SIGTERM)
+        for worker in workers:
+            await asyncio.gather(*worker.tasks.values(), return_exceptions=True)
+            await pool.delete(worker.health_check_key)
+        await shutdown(ctx)
+        await pool.close(close_connection_pool=True)
+
+
+def _stop(workers: Sequence[Worker], signum: signal.Signals) -> None:
+    """ARQ's own shutdown, for each worker still running: cancel its jobs, so ARQ
+    redelivers them, and its polling."""
+    for worker in workers:
+        if worker.main_task is not None and not worker.main_task.done():
+            worker.handle_sig(signum)
+
+
+def queue_discipline(queue: JobQueue, settings: AppSettings) -> dict[str, Any]:
+    """What one pool overrides of `WorkerSettings` (§24.2, §7.9).
+
+    §24.2's premise is one asyncio process running hundreds of I/O-bound jobs, and where the
+    work is a provider call the bound is §20.2's admission in Redis, never a worker's slots:
+
+    - **Interactive.** A student is watching every turn: `interactive_worker_max_jobs` at
+      once, polled every `interactive_worker_poll_delay_seconds`.
+    - **Post-turn.** A job makes at most one provider call at a time, so as many as the
+      provider admits. At ARQ's ten the queue grew by 45 jobs a minute with 109 provider
+      slots free, and memory extraction fell hours behind the conversation it learns from
+      (`eval/launch/capacity_sim/REPORT.md` §11).
+    - **Long-running agent.** A Council run makes `council_panelist_count` calls at once, so
+      enough runs to fill every provider slot; more would only wait in admission.
+
+    The long-running pool keeps ARQ's ten: it is bounded by memory (`JobQueue.LONG_RUNNING`).
+    The scheduled and batch classes keep ARQ's defaults too.
+    """
+    if queue is JobQueue.INTERACTIVE:
+        return {
+            "max_jobs": settings.interactive_worker_max_jobs,
+            "poll_delay": settings.interactive_worker_poll_delay_seconds,
+        }
+    if queue is JobQueue.POST_TURN:
+        return {"max_jobs": settings.inference_max_concurrency}
+    if queue is JobQueue.LONG_RUNNING_AGENT:
+        return {
+            "max_jobs": math.ceil(
+                settings.inference_max_concurrency / settings.council_panelist_count
+            )
+        }
+    return {}
 
 
 if __name__ == "__main__":

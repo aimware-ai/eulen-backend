@@ -17,7 +17,9 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+import math
 import os
+import signal
 import subprocess
 import sys
 import uuid
@@ -29,7 +31,7 @@ import pytest
 from arq import ArqRedis
 from arq.connections import RedisSettings, create_pool
 from arq.constants import in_progress_key_prefix
-from arq.worker import Function, Retry, Worker, func
+from arq.worker import Function, Retry, Worker, create_worker, func
 
 from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
@@ -76,6 +78,7 @@ from eulen.worker import (
     MAX_TRIES,
     QUEUE_FUNCTIONS,
     READS_DUE_WORK_ID,
+    SERVED_WITH,
     WAITS_FOR_ADMISSION,
     ContextKeyCollisionError,
     EmptyQueueRegistryError,
@@ -94,6 +97,7 @@ from eulen.worker import (
     resolve_queue,
     retry_delay,
     retrying,
+    supervise,
     worker_functions,
     worker_queue,
     worker_settings,
@@ -112,11 +116,12 @@ def test_the_classes_of_work_are_section_24_1s_four_and_the_turns() -> None:
     """§24.1 names four classes of work that cannot run on a request, and they differ in
     kind rather than in degree — seconds, minutes, recurring, hours. §7.9 adds the turns
     themselves: a student is watching every one, which is a latency floor none of the
-    four has."""
+    four has. The long-running class has two pools (`LONG_RUNNING_AGENT`), one process."""
     assert {queue.name for queue in JobQueue} == {
         "INTERACTIVE",
         "POST_TURN",
         "LONG_RUNNING",
+        "LONG_RUNNING_AGENT",
         "SCHEDULED",
         "BATCH",
     }
@@ -127,20 +132,25 @@ def test_the_interactive_queue_carries_the_turns_alone() -> None:
     assert QUEUE_FUNCTIONS[JobQueue.INTERACTIVE] == (run_turn,)
 
 
-def test_only_the_interactive_queue_overrides_arqs_discipline(
+def test_each_pool_runs_as_many_jobs_as_its_bound_allows(
     database_settings: AppSettings,
 ) -> None:
-    """A turn is I/O the whole way with a student watching, so its worker runs many at once
-    and polls often; every other class keeps ARQ's defaults."""
-    discipline = queue_discipline(JobQueue.INTERACTIVE, database_settings)
+    """Where the work is a provider call, admission is the bound and a worker's slots must not
+    be (§24.2). At ARQ's ten, post-turn work fell hours behind with provider slots free and
+    Councils backed up without bound (REPORT §11). Long-running work is bounded by memory and
+    keeps ARQ's ten, as do the scheduled and batch classes."""
+    provider = database_settings.inference_max_concurrency
 
-    assert discipline == {
+    assert queue_discipline(JobQueue.INTERACTIVE, database_settings) == {
         "max_jobs": database_settings.interactive_worker_max_jobs,
         "poll_delay": database_settings.interactive_worker_poll_delay_seconds,
     }
-    for queue in JobQueue:
-        if queue is not JobQueue.INTERACTIVE:
-            assert queue_discipline(queue, database_settings) == {}
+    assert queue_discipline(JobQueue.POST_TURN, database_settings) == {"max_jobs": provider}
+    agent = queue_discipline(JobQueue.LONG_RUNNING_AGENT, database_settings)
+    assert agent == {"max_jobs": math.ceil(provider / database_settings.council_panelist_count)}
+    assert agent["max_jobs"] * database_settings.council_panelist_count >= provider
+    for queue in (JobQueue.LONG_RUNNING, JobQueue.SCHEDULED, JobQueue.BATCH):
+        assert queue_discipline(queue, database_settings) == {}
 
 
 def test_the_conversation_layer_is_given_the_registrys_own_answer() -> None:
@@ -148,6 +158,8 @@ def test_the_conversation_layer_is_given_the_registrys_own_answer() -> None:
     queue that registers the job."""
     assert queue_of("run_turn") == JobQueue.INTERACTIVE.value
     assert queue_of("extract_memory") == JobQueue.POST_TURN.value
+    assert queue_of("run_council") == JobQueue.LONG_RUNNING_AGENT.value
+    assert queue_of("run_deep_research") == JobQueue.LONG_RUNNING_AGENT.value
 
 
 @pytest.mark.parametrize("queue", list(JobQueue), ids=lambda queue: queue.name)
@@ -255,8 +267,6 @@ def test_the_long_running_queue_carries_the_interactive_attachment_path() -> Non
     """
     assert QUEUE_FUNCTIONS[JobQueue.LONG_RUNNING] == (
         ingest_attachment,
-        run_deep_research,
-        run_council,
         ingest_library_item,
         import_zotero,
         import_mendeley,
@@ -264,6 +274,14 @@ def test_the_long_running_queue_carries_the_interactive_attachment_path() -> Non
         render_export,
         run_account_export,
     )
+
+
+def test_deep_research_and_council_have_a_pool_of_their_own() -> None:
+    """§24.1's long-running class still — served by `worker-long-running` — but in a pool
+    sized to the provider rather than to memory, so twenty-minute Councils neither back up
+    behind ARQ's ten slots nor hold an upload a student is waiting on behind them."""
+    assert QUEUE_FUNCTIONS[JobQueue.LONG_RUNNING_AGENT] == (run_deep_research, run_council)
+    assert SERVED_WITH == {JobQueue.LONG_RUNNING: (JobQueue.LONG_RUNNING_AGENT,)}
 
 
 def test_the_batch_queue_carries_the_book_library_alone() -> None:
@@ -359,8 +377,13 @@ def test_the_procfile_activates_exactly_the_queues_that_have_jobs() -> None:
     has work is work nothing runs.
     """
     entries = _procfile_entries()
+    named = {
+        resolve_queue(command.rsplit(" ", 1)[1])
+        for name, command in entries.items()
+        if name.startswith("worker")
+    }
     live_queues = {
-        command.rsplit(" ", 1)[1] for name, command in entries.items() if name.startswith("worker")
+        queue.name.lower() for entry in named for queue in (entry, *SERVED_WITH.get(entry, ()))
     }
 
     assert live_queues == {
@@ -1202,3 +1225,139 @@ async def test_a_running_job_holds_a_short_renewed_claim(
 async def test_a_job_called_directly_holds_no_claim() -> None:
     async with claimed({"job_try": 1}):
         pass
+
+
+# ------------------------------------------- several pools, one process (§24.2) ---
+
+
+def _pool_worker(
+    pool: ArqRedis, ctx: dict[str, Any], queue_name: str, job: JobFn, max_jobs: int
+) -> Worker:
+    return create_worker(
+        WorkerSettings,
+        queue_name=queue_name,
+        functions=[func(job, name="job")],
+        redis_pool=pool,
+        ctx=ctx,
+        handle_signals=False,
+        poll_delay=0.05,
+        max_jobs=max_jobs,
+    )
+
+
+async def test_one_process_serves_each_pool_with_one_context_and_redelivers_on_sigterm(
+    redis_url: str,
+) -> None:
+    """`supervise` runs one ARQ worker per queue: each has its own concurrency, every job
+    sees the collaborators startup built once, and SIGTERM does what ARQ's own handler does
+    for every pool — cancels the running jobs, which ARQ puts back on their queues."""
+    settings = RedisSettings.from_dsn(redis_url)
+    first, second = (f"{NAMESPACE}:test:{uuid.uuid4().hex}" for _ in range(2))
+    pool = await create_pool(settings, default_queue_name=first)
+    observer = await create_pool(settings, default_queue_name=first)
+    ctx: dict[str, Any] = {"redis": pool}
+    seen: list[tuple[str, object]] = []
+    running = asyncio.Event()
+    lifecycle: list[str] = []
+
+    async def startup(ctx: dict[str, Any]) -> None:
+        lifecycle.append("startup")
+        ctx["collaborators"] = object()
+
+    async def shutdown(ctx: dict[str, Any]) -> None:
+        lifecycle.append("shutdown")
+
+    async def quick(ctx: dict[str, Any]) -> str:
+        seen.append((ctx["job_id"], ctx["collaborators"]))
+        return "done"
+
+    async def held(ctx: dict[str, Any]) -> str:
+        seen.append((ctx["job_id"], ctx["collaborators"]))
+        running.set()
+        await asyncio.sleep(60)
+        return "never"
+
+    workers = [_pool_worker(pool, ctx, first, quick, 3), _pool_worker(pool, ctx, second, held, 7)]
+    try:
+        await observer.enqueue_job("job", _queue_name=first, _job_id="quick")
+        await observer.enqueue_job("job", _queue_name=second, _job_id="held")
+        supervising = asyncio.create_task(
+            supervise(workers, pool, ctx, startup=startup, shutdown=shutdown)
+        )
+        async with asyncio.timeout(20):
+            await running.wait()
+            while len(seen) < 2:
+                await asyncio.sleep(0.05)
+        assert [worker.max_jobs for worker in workers] == [3, 7]
+        assert {job for job, _ in seen} == {"quick", "held"}
+        assert seen[0][1] is seen[1][1], "one set of collaborators for every pool"
+
+        signal.raise_signal(signal.SIGTERM)
+        async with asyncio.timeout(20):
+            await supervising
+
+        assert lifecycle == ["startup", "shutdown"]
+        assert await observer.zscore(second, "held") is not None, "the cancelled job is requeued"
+        assert not await observer.exists(in_progress_key_prefix + "held"), "and claimable"
+        assert all(worker.main_task is not None and worker.main_task.done() for worker in workers)
+    finally:
+        await observer.delete(first, second)
+        await observer.aclose()
+
+
+async def test_a_pool_that_fails_stops_the_others_and_the_failure_is_raised(
+    redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process half-serving its queues would look healthy while one went unread."""
+    settings = RedisSettings.from_dsn(redis_url)
+    first, second = (f"{NAMESPACE}:test:{uuid.uuid4().hex}" for _ in range(2))
+    pool = await create_pool(settings, default_queue_name=first)
+    ctx: dict[str, Any] = {"redis": pool}
+    lifecycle: list[str] = []
+
+    async def startup(ctx: dict[str, Any]) -> None:
+        lifecycle.append("startup")
+
+    async def shutdown(ctx: dict[str, Any]) -> None:
+        lifecycle.append("shutdown")
+
+    async def job(ctx: dict[str, Any]) -> str:
+        return "done"
+
+    workers = [_pool_worker(pool, ctx, first, job, 1), _pool_worker(pool, ctx, second, job, 1)]
+
+    async def broken() -> None:
+        await asyncio.sleep(0.2)
+        raise RuntimeError("the pool's polling failed")
+
+    monkeypatch.setattr(workers[0], "async_run", broken)
+
+    with pytest.raises(RuntimeError, match="polling failed"):
+        async with asyncio.timeout(20):
+            await supervise(workers, pool, ctx, startup=startup, shutdown=shutdown)
+
+    healthy = workers[1].main_task
+    assert healthy is not None and healthy.cancelled()
+    assert lifecycle == ["startup", "shutdown"]
+
+
+def test_the_long_running_entry_point_serves_both_of_its_pools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    served: list[tuple[JobQueue, ...]] = []
+
+    async def record(queues: tuple[JobQueue, ...], settings: AppSettings) -> None:
+        served.append(tuple(queues))
+
+    monkeypatch.setattr(worker_module, "serve", record)
+    monkeypatch.setattr(worker_module, "configure_observability", lambda settings: None)
+
+    assert main(["long_running"]) == 0
+    assert main(["long_running_agent"]) == 0
+    assert main(["post_turn"]) == 0
+
+    assert served == [
+        (JobQueue.LONG_RUNNING, JobQueue.LONG_RUNNING_AGENT),
+        (JobQueue.LONG_RUNNING_AGENT,),
+        (JobQueue.POST_TURN,),
+    ]

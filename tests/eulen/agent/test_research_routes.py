@@ -110,7 +110,7 @@ async def test_a_confirmed_run_is_reserved_and_dispatched_to_the_long_running_qu
     assert body["status"] == DeepResearchStatus.QUEUED.value
     assert body["thread_id"] == str(thread_id)
     assert queue.jobs == [(RUN_DEEP_RESEARCH, (body["id"],))]
-    assert queue.queues == [JobQueue.LONG_RUNNING.value]
+    assert queue.queues == [JobQueue.LONG_RUNNING_AGENT.value]
 
     run = await _run(agent, uuid.UUID(body["id"]))
     assert run.reservation_id is not None
@@ -375,7 +375,7 @@ async def test_a_council_session_is_reserved_and_dispatched(
     assert body["status"] == CouncilStatus.QUEUED.value
     assert body["takes"] == []
     assert queue.jobs == [(RUN_COUNCIL, (body["id"],))]
-    assert queue.queues == [JobQueue.LONG_RUNNING.value]
+    assert queue.queues == [JobQueue.LONG_RUNNING_AGENT.value]
 
     read = await api.get(f"/v1/council/sessions/{body['id']}", headers=bearer(TOKEN))
     assert read.status_code == status.HTTP_200_OK
