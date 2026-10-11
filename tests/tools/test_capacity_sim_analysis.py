@@ -95,7 +95,12 @@ def run(tmp_path: Path) -> Path:
         {
             "t": float(t),
             "admission": {"leases": 5 if t < 50 else 10, "waiting": 3 if t < 60 else 0},
-            "broker": {"interactive": 1 if t < 60 else 0, "post_turn": 0, "long_running": 0},
+            "broker": {
+                "interactive": 1 if t < 60 else 0,
+                "post_turn": 0,
+                "long_running": 0,
+                "long_running_agent": 2 if t < 60 else 0,
+            },
             "generations": {"queued": 1 if t < 60 else 0, "streaming": 5},
             "provider": {"in_flight": {CHAT_MODEL: 10 if t < 50 else 4}},
             "redis": {"commands_per_sec": 1000.0, "cpu_percent": 10.0, "used_memory": 2**20},
@@ -183,6 +188,7 @@ def test_queueing_saturation_and_provider_join(run: Path) -> None:
     # Samples at t = 10..49 are at the limit of 10: 40 of the 90 in the window.
     assert queueing["share_of_time_at_limit"] == pytest.approx(40 / 90, abs=1e-4)
     assert queueing["turns_announcing_queued"] == 1
+    assert queueing["long_running_agent_backlog"]["max"] == 2
     provider = phase["provider"]
     assert provider["chat_route_outcomes"] == {"ok": 60, "busy_429": 1}
     assert provider["answer_calls_per_completed_turn"] == {"1": 30}

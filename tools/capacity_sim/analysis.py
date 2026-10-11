@@ -250,6 +250,7 @@ def queueing(
         "interactive_backlog": _summary(_series(samples, "broker", "interactive")),
         "post_turn_backlog": _summary(_series(samples, "broker", "post_turn")),
         "long_running_backlog": _summary(_series(samples, "broker", "long_running")),
+        "long_running_agent_backlog": _summary(_series(samples, "broker", "long_running_agent")),
         "unclaimed_generations": _summary(_series(samples, "generations", "queued")),
         "streaming_generations": _summary(_series(samples, "generations", "streaming")),
         "provider_in_flight": _summary(in_flight),
