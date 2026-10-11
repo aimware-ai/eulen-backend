@@ -91,16 +91,29 @@ async def update(
     return item
 
 
-async def delete_item(session: AsyncSession, owner_user_id: uuid.UUID, item_id: uuid.UUID) -> None:
+async def delete_item(
+    session: AsyncSession, owner_user_id: uuid.UUID, item_id: uuid.UUID
+) -> tuple[str, ...]:
     """Remove a Library item, and the corpus document it owns, if any.
 
     A bookmark owns nothing — removing it only removes the pointer. Every other kind
     owns a `corpus_documents` row, and removing the item removes that document's chunks,
     embeddings and the document itself, so no orphaned personal content lingers in the
     corpus after its Library entry is gone.
+
+    **Returns the page renders nothing else names any more**, for the caller to delete from
+    storage once this transaction has committed. They are derived data, made by OCR from the
+    student's file and addressed by nothing but this document, so they go with it; content
+    addressing shares an object between documents scanned from the same pages, so a render is
+    returned only when no other page address still points at it. **The student's own upload is
+    not among them**: §4.6 decides that user content is retained indefinitely and that no
+    request path deletes it, and `purge` already goes as far as a data-ownership request can
+    without reopening that — the text, vectors and citations stop existing.
     """
     item = await get_item(session, owner_user_id, item_id)
+    orphaned: list[str] = []
     if item.kind is not LibraryItemKind.BOOKMARK:
+        orphaned.extend(await lifecycle.forget_pages(session, item.id))
         # Purged, not superseded (`knowledge/lifecycle.py`). The student asked for their own
         # content to stop existing, so retaining the chunks to keep an old citation
         # resolvable would answer a data-ownership request with a retention guarantee.
@@ -111,6 +124,7 @@ async def delete_item(session: AsyncSession, owner_user_id: uuid.UUID, item_id: 
         await session.execute(delete(CorpusDocument).where(CorpusDocument.id == item.id))
     await session.delete(item)
     await session.flush()
+    return tuple(orphaned)
 
 
 class NotBookmarkableError(ValueError):

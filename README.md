@@ -609,9 +609,9 @@ Railway, with the Nixpacks builder (`railway.json`). `.python-version` pins
 `Procfile` declares all four process roles of §30.1 — `api`, `worker`,
 `scheduler`, `ingest` — with one worker entry per queue class, since the classes
 exist to be scaled against each other (§24.2). **All of them are now live**:
-Phase 9 filled the last two queues with §7.7's interactive attachment path and
-§10.3's book-library batch, so `worker-long-running`, `worker-batch` and
-`ingest` are uncommented, and §7.9 added `worker-interactive`, where every chat
+`worker-long-running` runs §7.7's attachment and Library-upload ingestion, `ingest`
+is §10.3's book-library batch (a run-and-release process, not a queue: there is no
+batch queue class), and §7.9 added `worker-interactive`, where every chat
 turn now runs so that a dropped connection or a deploy no longer ends an answer.
 `scheduler` is verified to start by an actual
 subprocess test, and ARQ's refusal to start on an empty registry is asserted in
@@ -629,7 +629,7 @@ a key, because §10.3.4's acceptance gate selected a hosted service and the four
 local engines it beat moved to the `bakeoff` group:
 
 ```
-uv sync --frozen --group ingest      # api, worker-long-running, worker-batch, ingest
+uv sync --frozen --group ingest      # api, worker-long-running, ingest
 uv sync --frozen                     # scheduler, worker-interactive, worker-post-turn
 ```
 

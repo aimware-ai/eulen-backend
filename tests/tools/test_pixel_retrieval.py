@@ -458,6 +458,7 @@ def test_a_cached_extraction_carries_back_what_the_run_reads_from_it() -> None:
             ),
         ),
         entry=entry,
+        source=b"",
         ocr_pages=(2,),
     )
 

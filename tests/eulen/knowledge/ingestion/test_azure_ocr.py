@@ -873,7 +873,108 @@ def test_a_transport_failure_is_the_document_s_problem_and_not_a_crash(
 ) -> None:
     """`DocumentParseError` ends as an honest `failed` ingest status; an unhandled
     `AzureError` would end as a 500 nobody can explain."""
-    service.results = [ServiceRequestError(message="connection to eastus timed out")]
+    failure = ServiceRequestError(message="connection to eastus timed out")
+    service.results = [failure] * azure_ocr.PAGE_ATTEMPTS
 
     with pytest.raises(DocumentParseError, match="ServiceRequestError"):
         _engine().recognise((_page(),))
+
+    assert len(service.calls) == azure_ocr.PAGE_ATTEMPTS
+
+
+def test_a_dropped_connection_is_tried_again_and_the_page_is_read(
+    service: _Service, clock: _Clock
+) -> None:
+    """A transient failure is not a verdict on the page. One dropped connection in a
+    three-hundred-page scan used to fail, and re-bill, the whole book."""
+    service.results = [ServiceRequestError(message="reset"), _analysis()]
+
+    document = _engine().recognise((_page(),))
+
+    assert len(service.calls) == 2
+    assert [page.number for page in document.pages] == [1]
+    assert clock.slept == [2.0]
+
+
+def test_a_server_error_is_tried_again_but_a_client_error_is_not(
+    service: _Service, clock: _Clock
+) -> None:
+    service.results = [_refused(502), _analysis()]
+    _engine().recognise((_page(),))
+    assert len(service.calls) == 2
+
+    service.calls.clear()
+    service.results = [_refused(400)]
+    with pytest.raises(DocumentParseError, match="400"):
+        _engine().recognise((_page(),))
+    assert len(service.calls) == 1
+
+
+def test_pages_are_read_by_a_pool_and_returned_in_page_order(service: _Service) -> None:
+    """Four at a time by default; the document is the same document whichever page finished
+    first."""
+    pages = tuple(_page(number) for number in (7, 3, 9, 1, 5))
+    service.results = [_analysis() for _ in pages]
+
+    document = _engine(concurrency=3).recognise(pages)
+
+    assert len(service.calls) == 5
+    assert [page.number for page in document.pages] == [7, 3, 9, 1, 5]
+
+
+def test_the_pool_never_exceeds_the_concurrency_it_was_given(
+    service: _Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    live = 0
+    peak = 0
+    lock = threading.Lock()
+    original = service.begin_analyze_document
+
+    def counted(model_id: str, body: Any, **kwargs: Any) -> _Poller:
+        nonlocal live, peak
+        with lock:
+            live += 1
+            peak = max(peak, live)
+        try:
+            return original(model_id, body, **kwargs)
+        finally:
+            with lock:
+                live -= 1
+
+    monkeypatch.setattr(service, "begin_analyze_document", counted)
+
+    _engine(concurrency=2).recognise(tuple(_page(number) for number in range(1, 9)))
+
+    assert peak <= 2
+
+
+def test_a_failure_reports_the_pages_the_service_had_already_billed(service: _Service) -> None:
+    """A hosted service does not refund the pages it read before the one that failed. With one
+    worker the order is fixed: two read, then a refusal."""
+    service.results = [_analysis(), _analysis(), _refused(401)]
+
+    with pytest.raises(DocumentParseError) as failure:
+        _engine(concurrency=1).recognise((_page(1), _page(2), _page(3), _page(4)))
+
+    assert failure.value.billed_units == 2
+    assert failure.value.engine == AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+    assert "401" in str(failure.value)
+
+
+def test_a_failure_before_any_page_was_read_bills_nothing(service: _Service) -> None:
+    service.results = [_refused(401)]
+
+    with pytest.raises(DocumentParseError) as failure:
+        _engine().recognise((_page(),))
+
+    assert failure.value.billed_units == 0
+
+
+def test_the_shared_client_is_built_once_however_many_pages_race_for_it(
+    service: _Service,
+) -> None:
+    _engine(concurrency=4).recognise(tuple(_page(number) for number in range(1, 9)))
+
+    assert len(service.constructed) == 1

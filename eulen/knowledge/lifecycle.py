@@ -52,7 +52,13 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import column, delete, func, select, table, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, CorpusPageEmbedding
+from eulen.knowledge.models import (
+    CorpusChunk,
+    CorpusChunkEmbedding,
+    CorpusDocumentReferences,
+    CorpusPageEmbedding,
+    CorpusPageImage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +155,36 @@ async def supersede(
     return Superseded(chunks=len(chunk_ids), embeddings=embeddings, cited=cited)
 
 
+async def forget_pages(session: AsyncSession, document_id: uuid.UUID) -> tuple[str, ...]:
+    """Remove a document's page-image addresses, and say which stored objects are now unnamed.
+
+    A page render is stored under the hash of its pixels, so two documents that were scanned
+    from the same pages share an object, and removing one document must not remove a render the
+    other still draws its highlights over. The rows go; an object goes only when **no remaining
+    row names it** — and those keys are returned for the caller to delete from storage after its
+    transaction commits, because a delete from the bucket cannot be rolled back with a database
+    that then fails.
+    """
+    found = await session.execute(
+        select(CorpusPageImage.storage_key).where(CorpusPageImage.document_id == document_id)
+    )
+    keys = set(found.scalars())
+    if not keys:
+        return ()
+    await session.execute(delete(CorpusPageImage).where(CorpusPageImage.document_id == document_id))
+    await session.flush()
+    still_named = set(
+        (
+            await session.execute(
+                select(CorpusPageImage.storage_key)
+                .where(CorpusPageImage.storage_key.in_(keys))
+                .distinct()
+            )
+        ).scalars()
+    )
+    return tuple(sorted(keys - still_named))
+
+
 async def purge(session: AsyncSession, document_id: uuid.UUID) -> int:
     """Delete a document's chunks outright, citations included (§32.21).
 
@@ -175,9 +211,15 @@ async def purge(session: AsyncSession, document_id: uuid.UUID) -> int:
     Returns the number of chunks removed.
     """
     # Unconditional, and before the early return: a document with page vectors is a
-    # document whose vectors must go whatever its chunk count is.
+    # document whose vectors must go whatever its chunk count is. So are its page addresses
+    # and its extracted references — both hold a foreign key onto the document the caller
+    # removes immediately afterwards.
     await session.execute(
         delete(CorpusPageEmbedding).where(CorpusPageEmbedding.document_id == document_id)
+    )
+    await forget_pages(session, document_id)
+    await session.execute(
+        delete(CorpusDocumentReferences).where(CorpusDocumentReferences.document_id == document_id)
     )
     chunk_ids = list(
         (
@@ -257,4 +299,4 @@ async def sweep(
     return len(chunk_ids)
 
 
-__all__ = ["Superseded", "purge", "supersede", "sweep"]
+__all__ = ["Superseded", "forget_pages", "purge", "supersede", "sweep"]

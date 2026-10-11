@@ -4,30 +4,53 @@
 the whole design: a scanner asks "does this look malicious", which is a question with an
 arms race attached; this asks "which structures can cause something to *happen*", and
 removes them whether or not anything malicious is present. A PDF with no `/OpenAction` has
-no automatic action to take, regardless of what a signature database thinks of it.
+no automatic action to take, regardless of what a signature database thinks of it. That is
+content disarm and reconstruction (OWASP's File Upload Cheat Sheet names it for PDF and
+DOCX), and the removal list follows the one `pikepdf`'s documented sanitiser applies.
 
-**Three types carry a mitigation, and each closes a different thing** (§7.6):
+**Four things carry a mitigation, and each closes a different thing** (§7.6):
 
-1. **PDF** — `/OpenAction`, `/AA` (additional actions), embedded files and JavaScript are
-   stripped, and encryption is removed where the student supplied the password. These are
-   the structures that make a PDF a program rather than a page. Eulen's own parsers do not
-   execute any of them, so the removal is not protecting this pipeline: it is protecting the
-   student, whose copy of the file is what a `page/` render and a presigned read hand back,
-   and any downstream consumer that is less careful.
-2. **`.ipynb`** — parsed as JSON with `outputs` and `execution_count` discarded. A notebook
+1. **PDF** — every action that makes a viewer *do* something is removed wherever it hangs
+   (document, page, annotation, outline item, form field, chained `/Next`), together with
+   every embedded file however it is attached (name tree, `/FileAttachment` annotation,
+   `/AF` associated-file list, portfolio `/Collection`) and every media annotation. What the
+   targeted pass removes, a second walk over the finished file *verifies* is gone — a
+   structure the first pass did not know about fails the file rather than reaching a parser.
+   Eulen's own parsers execute none of these, so the removal is not protecting this
+   pipeline's code from a macro; it is what lets "no parser, OCR engine or reference service
+   was handed active content" be a property of the bytes instead of a claim about each reader
+   that is less careful than the one written today. **The sanitised copy is what every reader
+   is given and it is never what a student is served back**: the stored object is the
+   student's own upload at its content address, and the read route presigns that.
+2. **OOXML and other ZIP containers** — bounded before a parser opens them. Member count,
+   declared uncompressed size, an extreme compression ratio, encrypted members, duplicate
+   member names (two readers that disagree about which `word/document.xml` is the real one
+   are a parser differential, not a curiosity) and path-escaping names are all refused. The
+   sniffer reads only the name list; this reads only the central directory. Nothing is
+   inflated to decide any of it.
+3. **`.ipynb`** — parsed as JSON with `outputs` and `execution_count` discarded. A notebook
    is JSON carrying both source *and* stored outputs, and an output can be a base64 image
    blob or arbitrary HTML. Reading one as raw text would put megabytes of base64 and an
    attacker-authored `<script>` into the model's context as though a student had written
-   them.
-3. **Code files** — read as text and never executed, interpreted, or written to a path.
+   them. Only each cell's `source` is read, so the discard is an allow-list, not a deny-list.
+4. **Code files** — read as text and never executed, interpreted, or written to a path.
    There is no transformation to perform, which is exactly why it is stated: the mitigation
    for the one accepted type whose content is executable *elsewhere* is a property of what
    this code does not do, and a property nobody wrote down is a property somebody removes.
 
+**Encryption.** A PDF protected only by an owner password opens in every viewer with no
+prompt — it has an empty *user* password — and that is how a large share of lecture notes and
+publisher PDFs are distributed. It is decrypted with the empty password and sanitised like any
+other. One that needs a password to open is refused: Eulen holds no password for a student's
+file, and carrying one through a job queue would put a secret where §8.5 forbids it. The
+student removes the password and uploads again.
+
 **Sanitisation never silently drops content.** Every function here returns the same document
 with structures removed, never a summary or a subset of the pages. A sanitiser that dropped
 a page it disliked would be `flag rather than delete` violated at the one stage where the
-original is still available to compare against.
+original is still available to compare against. Annotations are the one thing removed whole,
+and only the kinds that *are* an embedded file or a media player; a link keeps its rectangle
+and loses its action.
 
 **A file that cannot be sanitised is not parsed.** `SanitisationError` ends the ingestion as
 an honest `failed` status rather than falling through to the parser with the original bytes
@@ -39,37 +62,81 @@ from __future__ import annotations
 import io
 import json
 import logging
+import zipfile
 from typing import Any, Final
 
 logger = logging.getLogger(__name__)
 
-_ROOT_ACTION_KEYS: Final = ("/OpenAction", "/AA")
-"""Document-level automatic actions.
+MAXIMUM_PDF_PAGES: Final = 5_000
+"""The most pages one PDF may carry.
 
-`/OpenAction` runs on open and `/AA` is the additional-actions dictionary that runs on
-close, print, and page navigation. Both are the document telling a viewer to *do* something,
-which is the category this stage removes.
-"""
+A bound on the work a single upload can ask for, applied to the file's own page tree. The
+largest real textbook the corpus has met is under a thousand; a file past five thousand is a
+file built to occupy a worker, and every later stage — the branch, the render, the hold —
+scales with this number."""
 
-_NAME_TREE_KEYS: Final = ("/JavaScript", "/EmbeddedFiles")
-"""The two name trees under `/Names` that carry code and files.
+MAXIMUM_OBJECT_WALK: Final = 2_000_000
+"""The most indirect objects the verification walk visits before the file is refused."""
 
-`/JavaScript` holds document-level scripts; `/EmbeddedFiles` holds arbitrary attached
-payloads, which is how a PDF becomes a delivery envelope for something that is not a PDF.
-"""
+ARCHIVE_MAXIMUM_MEMBERS: Final = 10_000
+ARCHIVE_MAXIMUM_UNCOMPRESSED_BYTES: Final = 1024 * 1024 * 1024
+ARCHIVE_MAXIMUM_MEMBER_BYTES: Final = 512 * 1024 * 1024
+ARCHIVE_SUSPICIOUS_RATIO: Final = 1_000
+ARCHIVE_SUSPICIOUS_RATIO_FLOOR_BYTES: Final = 10 * 1024 * 1024
+"""The bounds on a ZIP container (OOXML), read from its central directory only.
 
-_PAGE_ACTION_KEYS: Final = ("/AA",)
-_ANNOTATION_ACTION_KEYS: Final = ("/A", "/AA")
-"""Per-annotation actions — the link that runs a script when clicked, and the widget that
-runs one on focus. Removed from the annotation rather than the annotation from the page, so
-a link's rectangle and text survive and only its behaviour is gone."""
+A real 25 MB deck or workbook inflates to roughly its own size to twenty times it; a gigabyte
+of declared content is far past any, and a member that claims a thousand-fold ratio at ten
+megabytes is the shape of a bomb rather than of a document. `zipfile` reads exactly the size a
+member declares, so a header that understates its content is truncated by the reader rather
+than inflated — which makes the declared sizes the right quantity to bound."""
 
-NOTEBOOK_STRIPPED_KEYS: Final = ("outputs", "execution_count")
-"""What is discarded from every notebook cell (§7.6).
+_ACTION_TYPES: Final = frozenset(
+    {
+        "/JavaScript",
+        "/Launch",
+        "/GoToR",
+        "/GoToE",
+        "/SubmitForm",
+        "/ImportData",
+        "/URI",
+        "/Rendition",
+        "/Movie",
+        "/Sound",
+        "/RichMediaExecute",
+        "/SetOCGState",
+        "/Hide",
+        "/Named",
+        "/ResetForm",
+        "/Trans",
+        "/GoTo3DView",
+    }
+)
+"""Every action type that does something beyond navigating inside the document.
 
-`outputs` is the payload; `execution_count` goes with it because an output-stripped cell
-that still claims to have run 47 times describes a state that no longer exists in the file.
-"""
+`/GoTo` and `/Thread` stay: they move a viewer within the file. An action found anywhere in
+the object graph with one of these types is emptied — the verification walk's guarantee does
+not depend on knowing where it was attached."""
+
+_ROOT_KEYS: Final = (
+    "/OpenAction",
+    "/AA",
+    "/AcroForm",
+    "/Collection",
+    "/AF",
+    "/PieceInfo",
+    "/SpiderInfo",
+)
+_NAME_TREE_KEYS: Final = ("/JavaScript", "/EmbeddedFiles", "/Renditions", "/AlternatePresentations")
+_PAGE_KEYS: Final = ("/AA", "/AF", "/PieceInfo")
+_ANNOTATION_KEYS: Final = ("/A", "/AA", "/AF")
+_REMOVED_ANNOTATION_SUBTYPES: Final = frozenset(
+    {"/FileAttachment", "/Sound", "/Movie", "/Screen", "/RichMedia", "/3D"}
+)
+"""Annotations that are an embedded file or a media player rather than marks on a page."""
+
+_OUTLINE_KEYS: Final = ("/A", "/AA")
+_ENDLESS_TREE: Final = 100_000
 
 
 class SanitisationError(Exception):
@@ -84,6 +151,9 @@ class SanitisationError(Exception):
         super().__init__(f"The upload could not be sanitised: {reason}")
 
 
+# ------------------------------------------------------------------------- the PDF ---
+
+
 def _strip_keys(dictionary: Any, keys: tuple[str, ...]) -> int:
     removed = 0
     for key in keys:
@@ -93,7 +163,108 @@ def _strip_keys(dictionary: Any, keys: tuple[str, ...]) -> int:
     return removed
 
 
-def sanitise_pdf(data: bytes, *, password: str | None = None) -> bytes:
+def _resolve(value: Any) -> Any:
+    return value.get_object() if hasattr(value, "get_object") else value
+
+
+def _strip_outline(root: Any) -> int:
+    """Remove the actions an outline (bookmark) tree carries, however it is chained.
+
+    Walked iteratively with a visited set: an outline is a linked structure a hostile file
+    can make circular, and a recursive walk over it is a recursion error waiting for one.
+    """
+    outlines = _resolve(root.get("/Outlines"))
+    if outlines is None or not hasattr(outlines, "get"):
+        return 0
+    removed = 0
+    stack = [outlines.get("/First")]
+    seen: set[int] = set()
+    while stack and len(seen) < _ENDLESS_TREE:
+        reference = stack.pop()
+        if reference is None:
+            continue
+        item = _resolve(reference)
+        marker = id(item)
+        if marker in seen or not hasattr(item, "get"):
+            continue
+        seen.add(marker)
+        removed += _strip_keys(item, _OUTLINE_KEYS)
+        stack.append(item.get("/First"))
+        stack.append(item.get("/Next"))
+    return removed
+
+
+def _strip_annotations(page: Any) -> int:
+    """Remove embedded-file and media annotations from a page and the actions from the rest."""
+    annotations = _resolve(page.get("/Annots"))
+    if annotations is None or not hasattr(annotations, "__iter__"):
+        return 0
+    removed = 0
+    kept = []
+    for annotation in annotations:
+        body = _resolve(annotation)
+        if not hasattr(body, "get"):
+            kept.append(annotation)
+            continue
+        if str(body.get("/Subtype")) in _REMOVED_ANNOTATION_SUBTYPES:
+            removed += 1
+            continue
+        removed += _strip_keys(body, _ANNOTATION_KEYS)
+        kept.append(annotation)
+    if len(kept) != len(annotations):
+        del annotations[:]
+        annotations.extend(kept)
+    return removed
+
+
+def _neutralise(graph_root: Any, *, repair: bool) -> int:
+    """Walk everything reachable from `graph_root`; count (and, when `repair`, empty) every
+    action of a forbidden type and every embedded-file reference still present.
+
+    **This is the guarantee, and the targeted passes above are the means.** A structure the
+    removal list did not anticipate — an action reached through a path nobody enumerated, a
+    file specification hung off an unusual dictionary — is found here because the walk asks
+    what a dictionary *is*, not where it sits.
+    """
+    from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject
+
+    found = 0
+    visited: set[tuple[int, int]] = set()
+    stack: list[Any] = [graph_root]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, IndirectObject):
+            key = (current.idnum, current.generation)
+            if key in visited:
+                continue
+            visited.add(key)
+            if len(visited) > MAXIMUM_OBJECT_WALK:
+                raise SanitisationError("its object graph is larger than any document")
+            current = current.get_object()
+        if isinstance(current, DictionaryObject):
+            action = current.get("/S")
+            if action is not None and str(action) in _ACTION_TYPES:
+                found += 1
+                if repair:
+                    for name in list(current.keys()):
+                        del current[name]
+                continue
+            for forbidden in ("/EF", "/JS"):
+                if forbidden in current:
+                    found += 1
+                    if repair:
+                        del current[forbidden]
+            stack.extend(
+                value
+                for name, value in current.items()
+                if name not in {"/Parent", "/P", "/Prev", "/Last"}
+            )
+        elif isinstance(current, ArrayObject):
+            stack.extend(current)
+    return found
+
+
+def sanitise_pdf(data: bytes) -> bytes:
     """Return `data` with its active content removed (§7.6).
 
     **Rebuilt through a writer rather than edited in place**, and that is what makes the
@@ -102,51 +273,38 @@ def sanitise_pdf(data: bytes, *, password: str | None = None) -> bytes:
     that read an earlier cross-reference table. Cloning into a fresh writer emits one
     revision containing only what survived.
 
-    `password` is the student's own, supplied because they own the document; §7.6 permits
-    removing encryption "where the user supplied a password" and nothing here attempts to
-    open a file without one. An encrypted PDF with no password is a `SanitisationError`, not
-    a brute-force attempt.
+    An encrypted file is opened with the empty password only (see the module docstring); one
+    that needs a real password is a `SanitisationError`, never a brute-force attempt.
     """
     from pypdf import PdfReader, PdfWriter
     from pypdf.errors import PdfReadError
 
+    unreadable = (PdfReadError, ValueError, OSError, KeyError, RecursionError)
     try:
         reader = PdfReader(io.BytesIO(data))
-        if reader.is_encrypted:
-            if password is None:
-                raise SanitisationError("it is encrypted and no password was supplied")
-            if not reader.decrypt(password):
-                raise SanitisationError("the supplied password did not open it")
-
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise SanitisationError("it needs a password to open")
+        if len(reader.pages) > MAXIMUM_PDF_PAGES:
+            raise SanitisationError(f"it has more than {MAXIMUM_PDF_PAGES} pages")
         writer = PdfWriter()
         writer.clone_document_from_reader(reader)
     except SanitisationError:
         raise
-    except (PdfReadError, ValueError, OSError, KeyError) as error:
+    except unreadable as error:
         raise SanitisationError(f"its structure could not be read ({type(error).__name__})") from (
             error
         )
 
-    removed = _strip_keys(writer.root_object, _ROOT_ACTION_KEYS)
-
-    names = writer.root_object.get("/Names")
+    root = writer.root_object
+    removed = _strip_keys(root, _ROOT_KEYS)
+    names = root.get("/Names")
     if names is not None and hasattr(names, "get_object"):
         removed += _strip_keys(names.get_object(), _NAME_TREE_KEYS)
-
-    # `/AcroForm` can carry document-level JavaScript in its `/XFA` payload and in the
-    # calculation order of its fields. The form itself is not content Eulen extracts, so it
-    # is the whole dictionary that goes rather than a traversal of it.
-    removed += _strip_keys(writer.root_object, ("/AcroForm",))
-
+    removed += _strip_outline(root)
     for page in writer.pages:
-        removed += _strip_keys(page, _PAGE_ACTION_KEYS)
-        annotations = page.get("/Annots")
-        if annotations is None:
-            continue
-        for annotation in annotations:
-            resolved = annotation.get_object()
-            if hasattr(resolved, "__delitem__"):
-                removed += _strip_keys(resolved, _ANNOTATION_ACTION_KEYS)
+        removed += _strip_keys(page, _PAGE_KEYS)
+        removed += _strip_annotations(page)
+    removed += _neutralise(root, repair=True)
 
     stripped = io.BytesIO()
     writer.write(stripped)
@@ -157,10 +315,17 @@ def sanitise_pdf(data: bytes, *, password: str | None = None) -> bytes:
     # that walks the object table rather than the document tree would find them. Cloning
     # again follows references from the root, so what the first pass orphaned the second pass
     # does not copy — which is the difference between "a viewer will not run it" and "it is
-    # not there".
+    # not there". The walk that follows is the proof rather than the hope.
     stripped.seek(0)
     compacted = PdfWriter()
-    compacted.clone_document_from_reader(PdfReader(stripped))
+    try:
+        compacted.clone_document_from_reader(PdfReader(stripped))
+    except unreadable as error:
+        raise SanitisationError(
+            f"its rebuilt structure could not be read ({type(error).__name__})"
+        ) from error
+    if _neutralise(compacted.root_object, repair=False):
+        raise SanitisationError("active content remained after it was removed")
     buffer = io.BytesIO()
     compacted.write(buffer)
 
@@ -168,20 +333,66 @@ def sanitise_pdf(data: bytes, *, password: str | None = None) -> bytes:
     return buffer.getvalue()
 
 
+# ----------------------------------------------------------------------- containers ---
+
+
+def check_archive(data: bytes) -> None:
+    """Refuse a ZIP container that is built to hurt its reader (OWASP: size limits after
+    decompression, applied before extraction).
+
+    Reads the central directory only. Raises `SanitisationError`, so a bomb ends the upload
+    as `not_sanitisable` — the same honest status as a PDF that could not be disarmed.
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            members = archive.infolist()
+    except (zipfile.BadZipFile, OSError) as error:
+        raise SanitisationError("its container could not be read") from error
+
+    if len(members) > ARCHIVE_MAXIMUM_MEMBERS:
+        raise SanitisationError(f"its container holds more than {ARCHIVE_MAXIMUM_MEMBERS} parts")
+
+    names: set[str] = set()
+    total = 0
+    for member in members:
+        name = member.filename
+        if name in names:
+            raise SanitisationError("its container names one part twice")
+        names.add(name)
+        if name.startswith(("/", "\\")) or ".." in name.replace("\\", "/").split("/"):
+            raise SanitisationError("its container names a part outside itself")
+        if member.flag_bits & 0x1:
+            raise SanitisationError("its container holds an encrypted part")
+        if member.file_size > ARCHIVE_MAXIMUM_MEMBER_BYTES:
+            raise SanitisationError("one of its parts is larger than any document's")
+        if (
+            member.file_size > ARCHIVE_SUSPICIOUS_RATIO_FLOOR_BYTES
+            and member.compress_size > 0
+            and member.file_size / member.compress_size > ARCHIVE_SUSPICIOUS_RATIO
+        ):
+            raise SanitisationError("one of its parts is compressed far beyond any document's")
+        total += member.file_size
+        if total > ARCHIVE_MAXIMUM_UNCOMPRESSED_BYTES:
+            raise SanitisationError("its container expands beyond what any document does")
+
+
+# ---------------------------------------------------------------------- notebooks ---
+
+
 def strip_notebook_outputs(source: str) -> str:
     """A notebook's source, with every stored output discarded (§7.6).
 
     Returns the cells' source joined as text, in order, because that is what the model is
     meant to read: a notebook is a document of code and prose, and the JSON scaffolding
-    around it — cell metadata, kernel specs, nbformat versions — is structure a reader has no
-    use for and tokens a turn would pay for.
+    around it — cell metadata, kernel specs, nbformat versions, outputs, attachments — is
+    structure a reader has no use for and tokens a turn would pay for.
 
     Markdown cells keep their text and code cells keep their code. Neither is executed,
     interpreted, or written to a path (§7.6's third mitigation).
     """
     try:
         notebook = json.loads(source)
-    except json.JSONDecodeError as error:
+    except (json.JSONDecodeError, RecursionError) as error:
         raise SanitisationError("it is not valid notebook JSON") from error
     if not isinstance(notebook, dict):
         raise SanitisationError("its top level is not a notebook object")
@@ -194,18 +405,22 @@ def strip_notebook_outputs(source: str) -> str:
     for cell in cells:
         if not isinstance(cell, dict):
             continue
-        for key in NOTEBOOK_STRIPPED_KEYS:
-            cell.pop(key, None)
         body = cell.get("source")
-        text = "".join(body) if isinstance(body, list) else body
+        text = (
+            "".join(part for part in body if isinstance(part, str))
+            if isinstance(body, list)
+            else body
+        )
         if isinstance(text, str) and text.strip():
             pieces.append(text.strip())
     return "\n\n".join(pieces)
 
 
 __all__ = [
-    "NOTEBOOK_STRIPPED_KEYS",
+    "ARCHIVE_MAXIMUM_MEMBERS",
+    "MAXIMUM_PDF_PAGES",
     "SanitisationError",
+    "check_archive",
     "sanitise_pdf",
     "strip_notebook_outputs",
 ]

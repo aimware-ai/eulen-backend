@@ -16,6 +16,7 @@ double cannot: that the pipeline's coordinate space and the engine's actually ag
 
 from __future__ import annotations
 
+import base64
 import io
 
 import pytest
@@ -101,6 +102,36 @@ def test_an_uploaded_image_is_re_encoded_to_png() -> None:
     Image.new("RGB", (40, 20), (200, 100, 50)).save(buffer, format="JPEG")
 
     assert single_image(buffer.getvalue()).content[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+HEIC_FIXTURE = base64.b64decode(
+    "AAAAHGZ0eXBoZWljAAAAAG1pZjFoZWljbWlhZgAAAX1tZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAA"
+    "AAAAAAAAAAAAAAAAACJpbG9jAAAAAERAAAEAAQAAAAABoQABAAAAAAAAAEIAAAAjaWluZgAAAAAAAQAAABVp"
+    "bmZlAgAAAAABAABodmMxAAAAAA5waXRtAAAAAAABAAAA/WlwcnAAAADdaXBjbwAAAHZodmNDAQNwAAAAkAAA"
+    "AAAAHvAA/P34+AAADwNgAAEAGEABDAH//wNwAAADAJAAAAMAAAMAHroCQGEAAQAqQgEBA3AAAAMAkAAAAwAA"
+    "AwAeoCCBBZbq5Ka5uAhoMCAAAAMDIAAAAwAhYgABAAZEAcFzwIkAAAATY29scm5jbHgAAQANAAaAAAAAFGlz"
+    "cGUAAAAAAAAAQAAAAEAAAAAoY2xhcAAAAEAAAAABAAAAIAAAAAEAAAAAAAAAAv///+AAAAACAAAAEHBpeGkA"
+    "AAAAAwgICAAAABhpcG1hAAAAAAAAAAEAAQWBAgMFhAAAAEptZGF0AAAAPigBr1j5Rpyuxkpf7n+g01CB2pL4"
+    "JT0uvi74Zu0QySA8WYP9OUoJickOj41Lpe+FkoQQieYKfDV9FRpFyIH8"
+)
+"""A 64 x 32 HEIC (a dark block on a light ground), 483 bytes, encoded once with libheif.
+Committed as bytes because the decoder this project depends on cannot encode: the fixture
+could not be built in the test."""
+
+
+def test_a_heic_photograph_is_decoded_to_the_same_png_every_other_image_becomes() -> None:
+    """§7.6 accepts phone captures, and the iPhone's default is HEIC. The `ingest` group
+    carries the decoder (`pi-heif`, decode-only), and the registry offers the type only where
+    it is installed, so this is the proof that offering it is honest."""
+    pytest.importorskip("pi_heif")
+
+    image = single_image(HEIC_FIXTURE)
+
+    assert image.content[:8] == PNG_SIGNATURE
+    assert (image.width, image.height) == (64, 32)
 
 
 def test_a_page_declaring_an_impossible_size_is_skipped_rather_than_allocated() -> None:

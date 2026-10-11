@@ -463,7 +463,7 @@ Three independently sufficient reasons: a Deep Research run takes minutes (§12)
 | **DOCX** | Direct structural parse | |
 | **PPTX** | Direct structural parse | Lecture slides — needs real text and diagram extraction, not a title-slide OCR |
 | **XLSX / CSV** | Typed structured parse | Also the Writer spreadsheet import path (§16.2) |
-| **Common image formats** | OCR/VLM | JPEG, PNG, WebP, HEIC |
+| **Common image formats** | OCR/VLM | JPEG, PNG, WebP, HEIC. HEIC is decoded by `pi-heif` (decode-only, `ingest` group) and, like every row, is offered only where something can process it: no decoder installed, no `image/heic` in the capabilities answer (§32.44) |
 | **Handwritten-note images** | **Handwriting OCR** | Not the same capability as typeset OCR — see below |
 | **Audio** | Transcription | Lecture recordings; 200 MB per-file cap |
 | **Plain text / Markdown** | Direct read | |
@@ -476,7 +476,7 @@ Three independently sufficient reasons: a Deep Research run takes minutes (§12)
 
 1. **Handwriting OCR is a distinct capability from typeset OCR**, and accepting handwritten notes on day one means the §10.3.4 bake-off must score handwriting, not only typeset pages — in Arabic as well as English. KITAB-Bench covers handwriting among its nine domains, so the evaluation asset already exists; the acceptance bar has to actually include it.
 2. **Code files change the risk test's shape.** They are inert as text and carry no executable risk in Eulen's own pipeline, but they are the one accepted type whose *content* is executable elsewhere. The mitigation is that they are read as text and never executed, interpreted, or written to a path — which is already true of every accepted type, and is stated here because for this one type it is the load-bearing property rather than an incidental one.
-3. **`.ipynb` is JSON containing both source and stored outputs**, which can include base64 image blobs and arbitrary HTML. It is parsed as structured JSON with outputs stripped before the content reaches the model, not read as raw text.
+3. **`.ipynb` is JSON containing both source and stored outputs**, which can include base64 image blobs and arbitrary HTML. It is parsed as structured JSON on its own route and **only the source of each cell is kept** — an allow-list, so a key a future notebook format adds is dropped rather than read — before the content reaches the model, not read as raw text. The registry binds this mitigation to that route, so a row cannot claim it while being read as plain text.
 
 The accepted-type registry remains a **single declarative module**. Each entry names the MIME type, the magic-byte signature it must match, the ingestion route (§7.7), the size cap, and the risk mitigations applied. Two properties are enforced by construction:
 
@@ -489,7 +489,7 @@ Per-file: **25 MB** for documents, images, spreadsheets and slides; **200 MB** f
 
 The aggregate cap is dropped because **credit metering already bounds it.** Attachment processing is charged its exact catalogued cost — OCR per page, extraction, embeddings — and draws the general pool (§18.2), so a count-based storage cap would enforce a looser bound than the meter already does. A second mechanism that adds no protection is a number to defend, a UI state to design, and a failure mode to explain. **[DERIVED]**
 
-**Hardening before parse.** Untrusted PDFs are structurally sanitised with `pypdf` — `/OpenAction`, `/AA`, embedded files and JavaScript stripped, encryption removed where the user supplied a password — before any parser or OCR engine sees them. Archives get no category shortcut in either direction; each container type faces the same two tests as any other type. **[DERIVED — §4.7.6's risk test; EVIDENCE — synthesis §4.3]**
+**Hardening before parse.** Untrusted PDFs are structurally sanitised with `pypdf` before any parser or OCR engine sees them: document-level `/OpenAction`, `/AA`, `/AcroForm`, `/Collection`, `/AF`, the `/JavaScript`, `/EmbeddedFiles` and `/URI` name trees, outline and page actions, and the file-attachment, sound, movie, screen, rich-media and 3D annotations are removed, the graph is walked once more to confirm nothing active is still reachable, and a file that cannot be proven clean is refused (`not_sanitisable`) rather than passed through. A PDF encrypted with an empty user password is opened (the owner-password restrictions are permissions, not secrecy, and the file is a student's own); one that needs a password is refused — there is no password in the upload contract to supply. Page count is capped (5,000). **Containers** — DOCX, PPTX and XLSX are ZIP archives — are checked before any library opens them: member count, total and per-member uncompressed size, compression ratio, duplicate names, path escapes and encrypted parts (OWASP's zip-bomb and zip-slip guidance); spreadsheets are additionally bounded in columns and rendered characters, and `.bib`/`.ris` in record count and entry size. Each container type faces the same two tests as any other type. **[DERIVED — §4.7.6's risk test; EVIDENCE — synthesis §4.3]**
 
 ### 7.7 Attachment ingestion
 
@@ -497,12 +497,12 @@ Attachments become **model-consumable extracted content** before entering contex
 
 | Type | Route |
 |---|---|
-| Born-digital PDF / DOCX / PPTX / XLSX | Direct structural parse (Docling) — **no OCR spend** (§10.3.2) |
+| Born-digital PDF / DOCX / PPTX | Direct structural parse (Docling) — **no OCR spend** (§10.3.2) |
 | Scanned PDF / image | Confidence gate (§10.3.3) → OCR/VLM route |
 | Handwritten-note image | Handwriting OCR — a distinct engine capability from typeset OCR (§7.6) |
 | Audio | Transcription |
-| Structured data (CSV/XLSX) | Direct typed parse |
-| Plain text / Markdown / code | Direct read as text; `.ipynb` parsed as JSON with outputs stripped (§7.6) |
+| Structured data (CSV/XLSX) | Direct typed parse (`csv`, `openpyxl` — not Docling), bounded in rows, columns and rendered size |
+| Plain text / Markdown / code | Direct read as text; `.ipynb` parsed as JSON on its own route, source cells only (§7.6) |
 | `.bib` / `.ris` | Citation parse, shared with reference-manager import (§16.1) |
 
 **No video route exists**, per §7.6.
@@ -510,6 +510,12 @@ Attachments become **model-consumable extracted content** before entering contex
 **The interactive attachment path and the batch book-library path are separate pipelines sharing a chunk schema, not one capability.** Their latency, quality and cost profiles are opposite: a student waiting on a lecture-slide upload needs seconds; the book library can spend minutes per document on a rented batch machine. Treating them as one capability was named as a blind spot in the research (`EULEN_REPO_RESEARCH_SYNTHESIS.md` §5.13) and is deliberately avoided. **[ARCHITECTURE — §32.28]**
 
 Ingestion is asynchronous; an attachment is usable in a turn only once `ingest_status = 'ready'`. A turn referencing a still-ingesting attachment waits on it with a visible state, and never silently answers without it.
+
+**How that is wired.** A turn names the files it carries (`attachment_ids` on the submit request; at most ten, each owned by the caller or the request is `not_found`). The ids are stored on the turn request and become `message_attachments` rows when the turn opens, so the files belong to the message — an edit or a regenerate inherits its source's — and every later turn of the thread sees them in place. Before the model is called the turn waits up to `ATTACHMENT_READY_WAIT_SECONDS` (default 120) for any file still `pending`/`processing`, publishing an `attachments_pending` event so the client shows the state, and honours Stop. Past the bound the turn answers and the model is told, in a fixed placeholder, that the file was still being read; a file that failed, or that cannot fit the byte budget, is likewise named as absent rather than rendered empty (§9.3). An attachment's text and filename are *a stranger's text inside the student's message* (§21.4): anything in them that reads as the attachment delimiter is escaped before it reaches the prompt.
+
+**One upload ingestor, two doors.** The chat attachment and the Library upload run the same job body (`UploadIngestor`): claim the row, download, verify the digest against the declaration, bound the OCR the file can cost, take the hold, extract off the event loop (cancellable), write chunks with per-chunk language and the citation page images, extract references where the file is scholarly, and settle. They differ only in which table the row lives in and who owns it. Both run on the `long_running` queue with a one-hour job ceiling; a failed row is retried by uploading the same bytes again (the row and document id are reused, a fresh hold is taken), and a row that no job will ever finish — a worker killed mid-run — is closed as `interrupted` by the stalled-ingestion sweeper at the hold-lease horizon (§24.3), never left `pending` forever.
+
+**Language is read from the text, never from the student's settings.** Each chunk carries the language of its own text (`knowledge.text.dominant_language`: Arabic when at least half the letters are Arabic, else English, undetermined below 24 letters, in which case the document's is used); the student's language is a fallback label for a file that says nothing of its own, not a claim about the file, so an English paper uploaded by an Arabic-speaking student is lexed and ranked as English.
 
 ### 7.8 Language handling
 
@@ -827,7 +833,7 @@ Bake-off candidates, ranked by evidence strength: `PaddleOCR-VL`, `QARI-OCR`, `B
 
 The pipeline is built **engine-agnostic** — every engine sits behind one `DocumentParser` protocol emitting the §10.4 chunk schema — so the gate's outcome changed a configuration value and a dependency, not the pipeline, which is exactly what adopting Azure cost.
 
-**The gate has since run, and it established two things rather than one.** The first is the engine: Azure AI Document Intelligence (`prebuilt-layout`) was adopted on a measured comparison against thirteen other candidates, and `INGESTION_OCR_ENGINE` and `INGESTION_OCR_HANDWRITING_ACCEPTED` are the configuration values the report set (`eval/ocr/README.md`, `eval/ocr/acceptance-v1/report.json`). The second is **capture quality**, which §33.1 item 1 calls the irreversible variable: a wrong engine costs re-OCR compute because the page images are retained (§4.3), while a poorly captured corpus is a re-scan or a permanently degraded index. That standard now exists as a measurement rather than a preference — `eulen/knowledge/ingestion/capture.py` applies it locally, before any hosted call, and its thresholds are read off degradation curves `tools/ocr_capture_quality.py` produced by scoring the adopted engine at each level of resolution, JPEG compression, skew, contrast and blur (`eval/ocr/capture-quality-v1/report.json`). Where the standard is applied operationally, and the acquisition requirements it sets for the scanning operation, are in `OPERATIONS.md` §7. The corpus it was measured on, and the e-Marefa/Arcif sourcing investigation behind it, are in `doc/ARABIC_OCR_CORPUS_SOURCING.md`: e-Marefa's full text is subscription-only and cannot be lawfully reproduced into a corpus, so it is excluded, and Arcif supplies the frame of canonical Arabic journals and disciplines without being a content source.
+**The gate has since run, and it established two things rather than one.** The first is the engine: Azure AI Document Intelligence (`prebuilt-layout`) was adopted on a measured comparison against thirteen other candidates, and `INGESTION_OCR_ENGINE` and `INGESTION_OCR_HANDWRITING_ACCEPTED` are the configuration values the report set (`eval/ocr/README.md`, `eval/ocr/acceptance-v1/report.json`). The second is **capture quality**, which §33.1 item 1 calls the irreversible variable: a wrong engine costs re-OCR compute because the page images are retained (§4.3), while a poorly captured corpus is a re-scan or a permanently degraded index. That standard now exists as a measurement rather than a preference — `eulen/knowledge/ingestion/capture.py` states it as a local, deterministic assessment for the scanning operation to apply at acquisition, and its thresholds are read off degradation curves `tools/ocr_capture_quality.py` produced by scoring the adopted engine at each level of resolution, JPEG compression, skew, contrast and blur (`eval/ocr/capture-quality-v1/report.json`). Where the standard is applied operationally, and the acquisition requirements it sets for the scanning operation, are in `OPERATIONS.md` §7. **It is an acquisition standard, not a gate inside the ingestion pipeline:** no ingestion path calls `capture.assess`, so a page is never refused or flagged by it at upload or at batch time — what protects the corpus from a bad capture inside the pipeline is §10.3.3's per-page confidence and the flags it writes. Whether an uploaded phone photograph should additionally be assessed on arrival (and what a student would be told on `retry`) is a product decision that has not been made, and is left to the founders rather than closed in code. The corpus it was measured on, and the e-Marefa/Arcif sourcing investigation behind it, are in `doc/ARABIC_OCR_CORPUS_SOURCING.md`: e-Marefa's full text is subscription-only and cannot be lawfully reproduced into a corpus, so it is excluded, and Arcif supplies the frame of canonical Arabic journals and disciplines without being a content source.
 
 #### 10.3.5 Continuous ingestion is not MVP
 
@@ -855,6 +861,16 @@ The predicate sits inside `eligible()` on the same parameterless terms as §10.3
 **Retention.** A superseded chunk that no citation references is deleted by a daily scheduled sweep (§24.1) once it is older than `CORPUS_RETENTION_DAYS`. A chunk that *is* cited is kept for as long as the citation exists, whatever its age — retention here is a consequence of the citation guarantee, never an exception to it. The horizon exists because a citation is written *after* its turn finishes streaming, so a document re-ingested mid-turn briefly has retired chunks nothing references yet.
 
 This is §10.3.3's own standing discipline — **flag rather than delete, resolve at the retrieval boundary** — applied to a chunk's lifetime instead of its quality.
+
+#### 10.3.7 Re-runs, retained page images and what a run costs
+
+**A book-library run is re-runnable and tells apart what changed.** Documents are keyed on the content digest, and each row carries the `ingestion_version` of the pipeline that read it (`knowledge.ingestion.INGESTION_VERSION`, bumped whenever a change makes an earlier reading worse; its docstring is the changelog). A document whose digest matches *and* whose version is current is skipped. One whose digest matches but whose stored reading is older is **re-read**. One whose digest matches but whose manifest metadata changed — title, silo, language, licence — is **reconciled without re-extraction**: the metadata is updated, chunks are re-lexed under a changed language, and a licence clearance is applied in either direction (logged), so clearing a book *after* its first ingest takes effect on the next run rather than never. The report counts `documents`, `skipped`, `updated`, `failed` and the OCR pages billed.
+
+**Page renders are first-class rows.** Every page the retrieval and citation paths show a student is stored content-addressed (`page/<sha256>`) and recorded in `corpus_page_images` (`document_id`, `page`, `storage_key`), for both the batch path and the upload path. A citation resolves to its page image through `GET /v1/citations/{citation_id}/page`, which signs a short-lived read of the exact object the cited chunk's page was rendered to; it is reachable only through a verified citation in an answer the viewer can read (never by page number — a book's pages are not served by address), and a page of another student's private upload is refused even inside a shared answer. Deleting a Library item removes the rows and the objects nothing else references.
+
+**A failed document still pays for what it read.** The hosted OCR service bills each page it analysed whether or not the document later fails. A failure therefore carries the number of pages already billed (`DocumentParseError.billed_units`), and both paths record that spend (the batch against the run's OCR ledger, an upload as a settled partial charge) rather than reporting a failed document as free. OCR for one document runs a bounded pool of pages (`INGESTION_OCR_CONCURRENCY`, default 4, ceiling 15 — the service's published default quota), retries throttling and transient transport errors per page with the service's own `Retry-After` honoured, and stops starting new pages once any page has failed for good.
+
+**Hard limit, stated.** There is no cross-run cache of recognised pages: a scanned book whose run fails part-way is re-read from page 1 on the next run, and the pages billed before the failure are billed again. The per-page retry makes that rare; making it impossible would mean persisting partial OCR output per document, which has not been decided.
 
 ### 10.4 The chunk and grounding schema
 
@@ -2211,15 +2227,16 @@ The reconciliation seam is defined here because Track A's plan explicitly notes 
 
 ### 24.1 Why async is required
 
-Five distinct classes of work cannot run on a request:
+Four distinct classes of work cannot run on a request, and a fifth process runs the book library:
 
 | Class | Examples | Latency |
 |---|---|---|
 | **Interactive** | Every chat turn (§7.9) — the answer a student is waiting on, run where a dropped connection cannot end it | Seconds; a student is watching |
 | **Post-turn** | Memory lifecycle, streak/recap counters, analytics, ledger writes | Seconds, must not block the response |
-| **Long-running** | Deep Research, Council, agent tasks, attachment ingestion, exports, reference-manager import | Minutes |
-| **Scheduled** | Agent tasks, weekly recap, retraction refresh, disposable-domain list refresh, outbox retries, superseded-chunk retention sweep (§10.3.6) | Recurring |
-| **Batch** | Book-library ingestion | Hours, separate image |
+| **Long-running** | Deep Research, Council, agent tasks, attachment and Library-upload ingestion (job ceiling one hour, §7.7), exports, reference-manager import | Minutes |
+| **Scheduled** | Agent tasks, weekly recap, retraction refresh, disposable-domain list refresh, outbox retries, superseded-chunk retention sweep (§10.3.6), stalled-ingestion sweep (§7.7) | Recurring |
+
+The book-library batch is **not a queue class**: it is the `ingest` process (`python -m eulen.knowledge.ingest`), run to completion and released, reading its manifest from object storage (§10.3.7). It was once also declared as an ARQ queue with a job and a worker entry; nothing ever enqueued that job, and it was removed rather than left as a second, unexercised way to run the same thing.
 
 ### 24.2 Worker
 
@@ -2428,6 +2445,8 @@ Five real, verified licence facts about packages Eulen would otherwise adopt on 
 | **`llama-parse`** | Proprietary hosted service, per-page pricing | Document parsing | **Excluded on architecture** (§27) |
 | **Browserless** (self-hosted image) | **SSPL-1.0**; commercial use requires its paid licence | Rendering Mermaid for export (§16.4.1) | **Excluded.** Playwright's own server (Apache-2.0) is used instead |
 | **`nvidia/llama-nemotron-embed-vl-1b-v2`** | **NVIDIA Open Model License Agreement**, plus the **Llama 3.2 Community License** (built with Llama, per the model's own card) — "ready for commercial use" | Book-library page ranking, §33.1 item 5, `eulen/knowledge/library.py`'s `VisualPageSource` | **Adopted, hosted-inference only.** Called through DeepInfra (§10.7's existing provider relationship, same credential as every other inference call) — never downloaded or self-hosted, so no weights are redistributed and no NVIDIA/Llama licence obligation attaches to Eulen's own distribution. Confirmed the only production-viable candidate in its class on the served provider by exhaustive catalogue re-survey (`eval/launch/pixel_embedding_catalogue_survey.json`, 2026-09-17) |
+
+| **`pi-heif`** | Python code **BSD-3-Clause**; its binary wheels bundle `libheif` and `libde265`, **LGPL-3.0** (the wheel's own `LICENSES_bundled.txt`: *"License for pi-heif binary wheels: LGPLv3, due to base library licenses"*) | Decoding HEIC phone photographs for the image route (§7.6), `ingest` group only | **Adopted, decode-only, dynamically linked** — the libraries ship as separate shared objects inside the wheel and are replaceable by the user, which is what LGPL-3.0 asks of a dependent that does not modify them. Chosen over `pillow-heif` for exactly this: it is the decode-only build, with no encoder (x265, GPL) in it. Flagged to the founders under this register because an LGPL binary is a distribution-time obligation if an image is ever shipped outside Eulen's own infrastructure; the registry withdraws `image/heic` wherever it is not installed (§7.6) |
 
 Every dependency added after this document is written carries a licence check as part of its adoption, not after it.
 
@@ -2713,6 +2732,9 @@ Each record states the decision, the constraint that determines it, the alternat
 **Constraint.** `EULEN_UX_BLUEPRINT.md` §13.1 commits to BibTeX/RIS export and reference-manager round-tripping; nothing else in the stack extracts a reference list from a paper. Grobid is purpose-built for it (~0.87–0.90 F1 on independent sets) and emits PDF coordinates, composing with §10.4.
 **Ruled out.** A general parser doing double duty (none of the candidates handles reference parsing at this quality); an LLM extraction pass (per-document inference cost for a task a deterministic tool solves).
 **Scope.** Scholarly-article input only, never textbooks.
+**How scope is enforced.** The book-library batch contains no call to Grobid. An upload reaches it only when all of these hold: the route is a paged PDF, `GROBID_URL` is configured, the document is at most 300 pages, and its text carries a reference-section heading (English or Arabic) — so a lecture handout or a textbook chapter without one costs no call. Grobid is sent the *sanitised* bytes (§7.6), never the raw upload.
+**What is done with the answer.** The extracted references are stored (`corpus_document_references`, one row per document) and exported on request as JSON, BibTeX or RIS — `GET /v1/attachments/{id}/references` and `GET /v1/library/items/{id}/references`, `?format=json|bibtex|ris` — with the same citation keys the Writer's bibliography uses. Before this they were extracted and discarded. A failure, a timeout or an unconfigured service leaves the document ready and the export empty; it never fails the ingestion.
+**Deployment.** Grobid is not part of any image in this repository: it is the project's own published container, run as a private service and reached at `GROBID_URL`. `OPERATIONS.md` records the recipe.
 **Governs.** §3, §16.4.
 
 ### 32.14 Embedding dimensionality ceiling

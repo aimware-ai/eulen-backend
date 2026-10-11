@@ -67,7 +67,7 @@ def citable_from(item: LibraryItem, record: ReferenceImportRecord | None) -> Cit
     if record is not None:
         authors = tuple(_author_name(author) for author in record.authors)
         return Citable(
-            key=_key(item.id.hex, record.title),
+            key=key_for(item.id.hex, record.title),
             title=record.title,
             authors=tuple(name for name in authors if name),
             year=record.year,
@@ -76,7 +76,7 @@ def citable_from(item: LibraryItem, record: ReferenceImportRecord | None) -> Cit
             url=record.url,
             item_type=record.item_type or "misc",
         )
-    return Citable(key=_key(item.id.hex, item.title), title=item.title)
+    return Citable(key=key_for(item.id.hex, item.title), title=item.title)
 
 
 def _author_name(author: dict[str, object]) -> str:
@@ -88,7 +88,7 @@ def _author_name(author: dict[str, object]) -> str:
     return f"{given} {family}".strip()
 
 
-def _key(identifier: str, title: str) -> str:
+def key_for(identifier: str, title: str) -> str:
     slug = _KEY_SAFE_PATTERN.sub("", title)[:24] or "item"
     return f"{slug}{identifier[:8]}"
 
@@ -158,6 +158,7 @@ __all__ = [
     "bibliography_bibtex",
     "bibliography_ris",
     "citable_from",
+    "key_for",
     "to_bibtex",
     "to_ris",
 ]

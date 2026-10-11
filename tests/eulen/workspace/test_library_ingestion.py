@@ -24,8 +24,9 @@ from eulen.data.objects import StoragePrefix, content_addressed_key, sha256_dige
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.metering import UploadMetering
+from eulen.knowledge.ingestion.upload import IngestErrorReason
 from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, CorpusDocument
-from eulen.workspace.ingestion import LibraryIngestErrorReason, LibraryIngestor
+from eulen.workspace.ingestion import LibraryIngestor
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from tests.eulen.chat.test_ingestion import LINES, PDF, TEXT, FakeStorage, _pipeline
 from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, png
@@ -113,7 +114,7 @@ async def test_a_type_mismatch_is_refused_on_the_bytes_that_landed(
 
     result = await _ingestor(database, FakeStorage({key: document})).run(identifier)
 
-    assert result.error_reason == LibraryIngestErrorReason.TYPE_REJECTED
+    assert result.error_reason == IngestErrorReason.TYPE_REJECTED
     assert await _status(database, identifier) == ("failed", "type_rejected")
 
 
@@ -124,7 +125,7 @@ async def test_an_item_with_nothing_to_read_is_refused_before_downloading(
 
     result = await _ingestor(database, FakeStorage()).run(identifier)
 
-    assert result.error_reason == LibraryIngestErrorReason.TYPE_REJECTED
+    assert result.error_reason == IngestErrorReason.TYPE_REJECTED
 
 
 async def test_a_file_with_nothing_quotable_is_no_content_not_a_parse_failure(
@@ -135,7 +136,7 @@ async def test_a_file_with_nothing_quotable_is_no_content_not_a_parse_failure(
 
     result = await _ingestor(database, FakeStorage({key: blank})).run(identifier)
 
-    assert result.error_reason == LibraryIngestErrorReason.NO_CONTENT
+    assert result.error_reason == IngestErrorReason.NO_CONTENT
 
 
 async def test_an_item_that_does_not_exist_is_a_failure_without_a_reason(
@@ -183,8 +184,8 @@ async def test_an_item_becomes_citable_chunks_with_vectors_and_is_never_reingest
     again = await ingestor.run(identifier)
     assert again.status is LibraryIngestStatus.READY
     assert len(embedded) == 1
-    kept = await ingestor.abandon(identifier, LibraryIngestErrorReason.UPLOAD_NOT_RECEIVED)
-    assert kept.status is LibraryIngestStatus.READY
+    kept = await ingestor.core.abandon(identifier, IngestErrorReason.UPLOAD_NOT_RECEIVED)
+    assert kept.ready
     assert await _status(database, identifier) == ("ready", None)
 
 
@@ -217,9 +218,9 @@ async def test_a_re_run_after_a_failure_replaces_rather_than_appends(
 @pytest.mark.parametrize(
     ("data", "mime", "reason"),
     [
-        (b"%PDF-1.7\n" + b"\x00garbage" * 50, PDF, LibraryIngestErrorReason.NOT_SANITISABLE),
-        (png(), "image/png", LibraryIngestErrorReason.ROUTE_UNAVAILABLE),
-        (b"hello there, no records", "application/x-bibtex", LibraryIngestErrorReason.PARSE_FAILED),
+        (b"%PDF-1.7\n" + b"\x00garbage" * 50, PDF, IngestErrorReason.NOT_SANITISABLE),
+        (png(), "image/png", IngestErrorReason.ROUTE_UNAVAILABLE),
+        (b"hello there, no records", "application/x-bibtex", IngestErrorReason.PARSE_FAILED),
     ],
     ids=["not-sanitisable", "no-route-configured", "unparseable"],
 )

@@ -13,6 +13,12 @@ cases, both languages, all three modalities, one protocol — and the record is 
 | table — cell recall | **0.779** | 0.491 |
 | seconds per page | **8.7** | 27.4 |
 
+That table is the original 86-case comparison. The set has since been extended to 120 cases and
+this engine re-scored (`acceptance-v1/report.json`, fingerprint `145f3790a858`): Arabic typeset
+0.929, and the handwriting bar — the worse of the two languages — 0.808, still above the 0.75
+floor, with 0 of 120 failed. Quote that run; the figures in the paragraph below are the 86-case
+ones.
+
 **Handwriting is now a claimed capability, and the claim is one number.** §10.3.4 scores the
 bar as the *worse* of the two languages because §22.1 makes them equal: 0.793 Arabic against
 0.808 English clears the 0.75 floor at 0.793. Every other engine scored across five rounds
@@ -28,6 +34,16 @@ largest single item on the platform-cost register. `prebuilt-layout` rather than
 paragraphs with polygons, reading order, tables and paragraph roles — and `prebuilt-read`
 returns text with word boxes and no structure. It is also the model that was measured; the
 numbers above do not transfer to a model nobody scored.
+
+**Pages are read concurrently and each is retried on its own.** A scanned book is hundreds of
+sequential 5–9 second calls otherwise, and one dropped connection used to fail, and re-bill, the
+whole document. A bounded pool (`INGESTION_OCR_CONCURRENCY`, default 4, under the service's
+default quota of 15 submissions a second) reads pages; each page makes up to `PAGE_ATTEMPTS`
+tries, waiting as long as the service asks (`Retry-After`) or backing off exponentially, and only
+for what waiting can fix — throttling, a 5xx, a transport error. A refusal waiting cannot fix
+(a bad key, a malformed request) ends at once. The first page to fail for good stops any page not
+yet started, and the error carries `billed_units`: the pages the service had already analysed,
+which it bills whether or not the document later fails.
 
 **Geometry is the reason this engine is adoptable at all** (§10.4). The most accurate engine
 of the earlier rounds returned text without detections, and `EULEN_UX_BLUEPRINT.md` §6.2's
@@ -68,7 +84,9 @@ from __future__ import annotations
 
 import io
 import logging
+import threading
 from collections.abc import Sequence
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, Final
 
@@ -145,6 +163,24 @@ megapixels, an allocation guard), so a long phone screenshot of 1,080 x 20,000 (
 12,000 x 3,000 panorama passes it and was then refused by the service after the upload had been
 accepted. `_service_image` closes that gap for the bytes sent only.
 """
+
+DEFAULT_CONCURRENCY: Final = 4
+"""How many pages of one document are analysed at once.
+
+Document Intelligence's S0 default is **15 analyze submissions and 50 result reads per
+second** per resource (Microsoft Learn, *Service quotas and limits*, read 2026-10-11), and its
+guidance is to raise load gradually and poll a given analysis no more than once every two
+seconds. Four concurrent pages is about two reads per second and well under both ceilings,
+while turning a measured 5–9 seconds per page into a book in minutes rather than hours — the
+difference between a scanned upload finishing inside its job's time limit and not. A deployment
+with a raised quota raises `INGESTION_OCR_CONCURRENCY`; the engine never assumes one."""
+
+PAGE_ATTEMPTS: Final = 3
+"""How many times one page is attempted before the document fails.
+
+Only for the failures a later attempt can fix — a throttle the deadline could not absorb, a 5xx,
+a dropped connection. A refusal that is the same on every attempt (a bad key, an unreadable
+image) fails the first time."""
 
 RETRYABLE_STATUSES: Final[frozenset[int]] = frozenset({408, 429, 500, 502, 503, 504})
 """Responses a later attempt can succeed where this one failed — azure-core's own set.
@@ -262,13 +298,18 @@ class AzureDocumentIntelligenceEngine:
         credential: CredentialReference,
         handwriting_accepted: bool = False,
         timeout_seconds: float = ANALYSIS_TIMEOUT_SECONDS,
+        concurrency: int = DEFAULT_CONCURRENCY,
     ) -> None:
         self._endpoint = (endpoint or "").strip()
         self._credential = credential
         self._handwriting_accepted = handwriting_accepted
         self._timeout = timeout_seconds
+        self._concurrency = max(1, concurrency)
         self._client: DocumentIntelligenceClient | None = None
         self._key: AzureKeyCredential | None = None
+        # The client is shared by a page pool; its construction and the key refresh are the
+        # only unsynchronised writes.
+        self._lock = threading.Lock()
 
     @property
     def name(self) -> str:
@@ -299,6 +340,10 @@ class AzureDocumentIntelligenceEngine:
         return self._handwriting_accepted
 
     def _session(self) -> DocumentIntelligenceClient:
+        with self._lock:
+            return self._session_locked()
+
+    def _session_locked(self) -> DocumentIntelligenceClient:
         from azure.ai.documentintelligence import DocumentIntelligenceClient
         from azure.core.credentials import AzureKeyCredential
 
@@ -330,7 +375,7 @@ class AzureDocumentIntelligenceEngine:
     def recognise(
         self, images: Sequence[PageImage], *, language: str | None = None
     ) -> ParsedDocument:
-        """Read rendered pages into §10.4's schema, one analysis per page.
+        """Read rendered pages into §10.4's schema, one analysis per page, a pool at a time.
 
         `language` is accepted and deliberately not forwarded. The service takes a `locale`
         hint, and the published measurement was taken without one — the 0.931 Arabic fidelity
@@ -342,15 +387,87 @@ class AzureDocumentIntelligenceEngine:
         A page the service returns nothing for is an empty `ParsedPage` rather than a missing
         one: §10.3.3 gate 1 flags a page with no recognised text as `sparse_page`, and
         dropping it would make it indistinguishable from a page nobody scanned.
-        """
-        from azure.core.exceptions import AzureError
 
+        **When a page fails, the pages that succeeded were still billed**, and the error says
+        how many (`billed_units`): a hosted service does not refund the pages it read before
+        the one that failed, and the caller records that spend whether or not the document
+        survived. Pages not yet started are cancelled; those already running finish and are
+        counted.
+        """
         if not self._endpoint:
             raise DocumentParseError(self.name, "INGESTION_OCR_ENDPOINT is not set")
 
-        pages: list[ParsedPage] = []
-        warnings: list[str] = []
-        for image in images:
+        completed: dict[int, tuple[ParsedPage, tuple[str, ...]]] = {}
+        failure: DocumentParseError | None = None
+        stop = threading.Event()
+        if images:
+            with ThreadPoolExecutor(
+                max_workers=min(self._concurrency, len(images)), thread_name_prefix="ocr-page"
+            ) as pool:
+                futures = {pool.submit(self._analyse, image, stop): image for image in images}
+                for future in as_completed(futures):
+                    try:
+                        read = future.result()
+                    except CancelledError:
+                        continue
+                    except DocumentParseError as error:
+                        if failure is None:
+                            failure = error
+                            # No page that has not started will: a document that has already
+                            # failed is not worth another billed page, and a worker that has
+                            # picked one up checks this before it submits.
+                            stop.set()
+                            for pending in futures:
+                                pending.cancel()
+                    else:
+                        if read is not None:
+                            completed[futures[future].number] = read
+        if failure is not None:
+            raise DocumentParseError(
+                failure.engine, failure.reason, billed_units=len(completed)
+            ) from failure
+
+        ordered = [completed[image.number] for image in images]
+        warnings = [warning for _, notes in ordered for warning in notes]
+        return ParsedDocument(
+            pages=tuple(page for page, _ in ordered),
+            engine=self.name,
+            born_digital=False,
+            page_count=len(images),
+            # Deduplicated, order preserved: a warning the service raises on every page of a
+            # three-hundred-page scan is one fact about the document, not three hundred lines
+            # of ingestion log.
+            warnings=tuple(dict.fromkeys(warnings)),
+        )
+
+    def _analyse(
+        self, image: PageImage, stop: threading.Event
+    ) -> tuple[ParsedPage, tuple[str, ...]] | None:
+        """One page, to a result or a `DocumentParseError`, retrying only what can recover.
+
+        `None` for a page that was never started because the document had already failed.
+
+        **The failing worker is what raises the flag**, not the thread collecting results: a
+        worker that has just failed picks up the next page at once, and a flag set a moment
+        later by the collector would let that one page be read, and billed, for a document that
+        is already lost.
+        """
+        try:
+            return self._attempts(image, stop)
+        except DocumentParseError:
+            stop.set()
+            raise
+
+    def _attempts(
+        self, image: PageImage, stop: threading.Event
+    ) -> tuple[ParsedPage, tuple[str, ...]] | None:
+        from azure.core.exceptions import AzureError, ServiceRequestError, ServiceResponseError
+
+        attempt = 0
+        while True:
+            if stop.is_set():
+                return None
+            attempt += 1
             deadline = monotonic() + self._timeout
             try:
                 poller = self._submit(image, deadline)
@@ -370,6 +487,16 @@ class AzureDocumentIntelligenceEngine:
                 # status code is kept because it is what separates an expired key from a
                 # throttled account from a page the service refused.
                 status = getattr(error, "status_code", None)
+                transient = status in RETRYABLE_STATUSES or isinstance(
+                    error, (ServiceRequestError, ServiceResponseError)
+                )
+                if transient and attempt < PAGE_ATTEMPTS:
+                    logger.info(
+                        "A page analysis failed transiently; retrying",
+                        extra={"ocr_status": status, "ocr_attempt": attempt},
+                    )
+                    sleep(min(2.0**attempt, 8.0))
+                    continue
                 detail = f"{type(error).__name__} ({status})" if status else type(error).__name__
                 raise DocumentParseError(self.name, detail) from error
             except CredentialError as error:
@@ -380,21 +507,10 @@ class AzureDocumentIntelligenceEngine:
                 # to name.
                 raise DocumentParseError(self.name, str(error)) from error
 
-            pages.append(self._page(result, image))
-            warnings.extend(
+            warnings = tuple(
                 str(warning.code) for warning in (result.warnings or ()) if warning.code
             )
-
-        return ParsedDocument(
-            pages=tuple(pages),
-            engine=self.name,
-            born_digital=False,
-            page_count=len(images),
-            # Deduplicated, order preserved: a warning the service raises on every page of a
-            # three-hundred-page scan is one fact about the document, not three hundred lines
-            # of ingestion log.
-            warnings=tuple(dict.fromkeys(warnings)),
-        )
+            return self._page(result, image), warnings
 
     def _request(self, image: PageImage) -> Any:
         """The one body this engine ever sends: a page's own pixels.

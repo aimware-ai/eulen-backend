@@ -1,4 +1,4 @@
-"""The production capture-quality standard, and the local assessment that enforces it
+"""The production capture-quality standard, and the local assessment that states it
 (§7.6, §10.3.1, §10.3.2, §33.1 item 1).
 
 **Why this exists at all.** §33.1 item 1 says the genuinely irreversible variable in the whole
@@ -19,9 +19,16 @@ standard reports those metrics and does not refuse a capture for them; an unmeas
 be exactly the arbitrary number this exercise exists to avoid.
 
 **Assessment is local, cheap and deterministic.** `assess` runs on bytes already in the
-process, before any hosted call, so a capture that cannot be read is refused or sent back for
-re-acquisition *before* it costs a page of Azure spend (§18.9 Group C) or, worse, enters the
-corpus as a page that OCR scored badly for a reason that belongs to the scanner. It uses
+process, with no network and no model, so the scanning operation can apply it at the scanner
+and send a capture back for re-acquisition *before* it costs a page of Azure spend (§18.9
+Group C) or, worse, enters the corpus as a page that OCR scored badly for a reason that
+belongs to the scanner.
+
+**It is an acquisition standard, not a gate inside the ingestion pipeline.** No ingestion path
+calls `assess` — the pipeline's own protection is §10.3.3's per-page confidence and the flags
+it writes — and a student's phone photograph is therefore never refused or flagged by it.
+Whether an upload should additionally be assessed on arrival, and what a student would be told
+on `RETRY`, is a product decision (§10.3.4) that has not been made. It uses
 Pillow's own filters only — no numpy, no model — because the `api` image that accepts an
 upload is not the `ingest` image, and a standard the accepting image cannot afford to apply is
 not enforced where it matters.

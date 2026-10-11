@@ -65,7 +65,9 @@ from eulen.knowledge.models import (
     CorpusChunk,
     CorpusChunkEmbedding,
     CorpusDocument,
+    CorpusDocumentReferences,
     CorpusPageEmbedding,
+    CorpusPageImage,
     RetrievalEvent,
 )
 from eulen.memory.models import UserMemory
@@ -97,7 +99,9 @@ MAPPED_MODELS = (
     CorpusChunk,
     CorpusChunkEmbedding,
     CorpusDocument,
+    CorpusDocumentReferences,
     CorpusPageEmbedding,
+    CorpusPageImage,
     CouncilSession,
     CouncilTake,
     CreditBucket,

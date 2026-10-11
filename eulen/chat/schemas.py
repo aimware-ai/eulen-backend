@@ -86,6 +86,21 @@ class CitationResponse(BaseModel):
     than the page."""
 
 
+class PageImageResponse(BaseModel):
+    """The rendered page a verified citation points at, as a short-lived read URL.
+
+    Fractions in `bbox` (see `CitationResponse`) are of this image's visible page, so a client
+    lays the highlight over it without needing the source file — which, for a book, it never
+    has. The size is returned so the overlay can be positioned before the image has loaded."""
+
+    model_config = ConfigDict(frozen=True)
+
+    url: str
+    page: int
+    width: int
+    height: int
+
+
 class MessageResponse(BaseModel):
     """One message as a client sees it."""
 
@@ -340,6 +355,12 @@ class TurnRequest(BaseModel):
 
     scope: ScopeRequest | None = None
     """§10.6's per-turn scope, or null for automatic."""
+
+    attachment_ids: tuple[uuid.UUID, ...] = Field(default=(), max_length=10)
+    """The files this message carries (§7.6, §7.7): attachments the student uploaded and named
+    here. The turn waits for any still being read, reads each file's extracted text beside the
+    message, and keeps them on the thread — an edit or a regenerated answer carries the same
+    ones. Ten at most; a file that is not the student's own is `not_found`."""
 
     skill_id: uuid.UUID | None = None
     """A skill to invoke on this turn, or null (§15.2, Phase 10).

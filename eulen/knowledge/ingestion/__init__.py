@@ -27,3 +27,24 @@ external legal process reported and nothing more, and `ranking.eligible` filters
 column unconditionally — so an uncleared document is ingested, indexed, evaluable, and
 unreachable by a student.
 """
+
+from typing import Final
+
+INGESTION_VERSION: Final = 2
+"""The version of the pipeline whose output a `corpus_documents` row records
+(`corpus_documents.ingestion_version`).
+
+**Bumped when, and only when, a change makes the output of ingesting the same bytes different**,
+because a bump makes the batch pipeline re-read every document below it — for a scanned book
+that is the hosted OCR bill again. A fix to anything that does not change what is stored (a
+retry policy, a log line, a limit) leaves it alone.
+
+- `1` — the first build.
+- `2` — page images are addressed (`corpus_page_images`), so a re-read gives a book the
+  retained pages its citations are drawn over; the PDF sanitiser removes embedded-file and
+  media annotations and outline actions it used to leave; a tagged PDF's sparse pages are no
+  longer sent to OCR; a page that cannot be rendered enters the document as an empty page
+  instead of vanishing; and a document's language is what its text says, not its owner's
+  interface language. A book already ingested is read again once, on the first run after this
+  ships, and then not again.
+"""

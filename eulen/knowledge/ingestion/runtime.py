@@ -8,9 +8,9 @@ names types, and neither names a library.
 **Two pipelines, one assembly** (§32.28). The interactive attachment path and the batch
 book-library path get the *same* `Pipeline`, because what §32.28 separates is their latency,
 their budget and what they write — not whether a PDF is sanitised or whether the quality gates
-run. What differs is built above this: `interactive.py` runs inside a metered student action
-on the long-running queue, `batch.py` runs unmetered on the batch queue from the `ingest`
-image.
+run. What differs is built above this: `chat/ingestion.py` and `workspace/ingestion.py` run
+inside a metered student action on the long-running queue, and `batch.py` runs unmetered from
+the run-and-release `ingest` image.
 
 **Configuration is not availability** (§32.44). An `api` image with no document-processing
 group installed produces a runtime whose structural parser reports unavailable — so
@@ -55,8 +55,13 @@ from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.ocr import RAPIDOCR_ENGINE, OcrParser, RapidOcrEngine
 from eulen.knowledge.ingestion.parsers import DocumentParser, OcrEngine
 from eulen.knowledge.ingestion.pipeline import Pipeline
-from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
-from eulen.knowledge.ingestion.registry import AcceptedType, IngestionRoute, for_routes
+from eulen.knowledge.ingestion.plain import (
+    CitationParser,
+    NotebookParser,
+    SpreadsheetParser,
+    TextParser,
+)
+from eulen.knowledge.ingestion.registry import AcceptedType, IngestionRoute
 from eulen.knowledge.ingestion.structural import DoclingParser
 from eulen.knowledge.ingestion.transcribe import TranscriptionEngine
 
@@ -166,7 +171,7 @@ class IngestionRuntime:
         validates against — one answer, so a client cannot be offered a type the upload
         endpoint would then refuse.
         """
-        return for_routes(self.pipeline.available_routes())
+        return self.pipeline.accepted_types()
 
 
 def build_ocr_engine(settings: AppSettings) -> OcrEngine | None:
@@ -194,6 +199,7 @@ def build_ocr_engine(settings: AppSettings) -> OcrEngine | None:
                 entry_point="INGESTION_OCR_API_KEY", read=lambda: settings.ingestion_ocr_api_key
             ),
             handwriting_accepted=accepted,
+            concurrency=settings.ingestion_ocr_concurrency,
         )
     if name == EASYOCR_ENGINE:
         return EasyOcrEngine(handwriting_accepted=accepted)
@@ -226,6 +232,7 @@ def build_parsers(
         IngestionRoute.STRUCTURAL: structural,
         IngestionRoute.SPREADSHEET: SpreadsheetParser(),
         IngestionRoute.TEXT: TextParser(),
+        IngestionRoute.NOTEBOOK: NotebookParser(),
         IngestionRoute.CITATION: CitationParser(),
     }
 

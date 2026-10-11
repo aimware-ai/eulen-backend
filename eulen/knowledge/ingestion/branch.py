@@ -51,7 +51,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Final
 
-from eulen.knowledge.text import ARABIC_SUBTAG
+from eulen.knowledge.text import ARABIC_LETTER, ARABIC_SUBTAG, LETTER
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +72,19 @@ floor exists to catch *absence*, and a genuinely sparse page (a chapter opener, 
 figure with a caption) is caught by the image-area signal instead, which is the signal that
 knows why it is sparse.
 """
+
+TAGGED_MINIMUM_CHARACTERS: Final = 20
+"""The characters-per-page floor on a page of a **tagged** PDF.
+
+A tagged document (`/MarkInfo /Marked true`) was authored with a logical structure — it came out
+of a word processor or a typesetter, not a scanner — and its sparse pages are sparse on
+purpose: a chapter opener, a part title, a full-page figure with a caption. The ordinary floor
+exists to catch the *absence* of a text layer, and on a tagged document a few real words is not
+absence. Lowering it here is the one thing the signal does, and it only ever lowers: an
+untagged document is judged exactly as before, so most of the corpus is unaffected and the
+signal can save an OCR page but never cost one. The image-area, replacement and script signals
+still apply in full, which is what stops an OCR'd scan that merely carries the tag from
+passing on a thin layer. Twenty is a line of text; zero is still a page with nothing on it."""
 
 MAXIMUM_IMAGE_AREA_RATIO: Final = 0.85
 """Above this share of the page covered by images, the page is a picture with words on it.
@@ -100,8 +113,6 @@ placeholder left as literal text would read as eight legible characters instead 
 broken glyph.
 """
 
-_LETTER: Final = re.compile(r"[^\W\d_]", re.UNICODE)
-_ARABIC_LETTER: Final = re.compile(r"[؀-ۿݐ-ݿࢠ-ࣿﭐ-ﻼ]")
 _LATIN_LETTER: Final = re.compile(r"[A-Za-zÀ-ɏ]")
 
 
@@ -118,6 +129,8 @@ class PageProbe:
     fired on the absence of a claim would route every unlabelled document to OCR."""
 
     image_area_ratio: float
+    tagged: bool = False
+    """Whether the document this page belongs to is tagged (see `Triage.tagged`)."""
 
     @property
     def carries_text(self) -> bool:
@@ -126,10 +139,12 @@ class PageProbe:
         All five signals in one place and joined by `and` on the positive side: a page is
         born-digital only if every signal agrees, because each of them is individually
         sufficient to make a text layer worthless and none of them is individually
-        sufficient to make one good.
+        sufficient to make one good. The fifth, tagged structure, is the exception that
+        proves the rule: it relaxes one threshold and decides nothing alone.
         """
+        floor = TAGGED_MINIMUM_CHARACTERS if self.tagged else MINIMUM_CHARACTERS_PER_PAGE
         return (
-            self.character_count >= MINIMUM_CHARACTERS_PER_PAGE
+            self.character_count >= floor
             and self.replacement_ratio < REPLACEMENT_RATIO_CEILING
             and self.script_coverage >= SCRIPT_COVERAGE_FLOOR
             and self.image_area_ratio <= MAXIMUM_IMAGE_AREA_RATIO
@@ -173,11 +188,11 @@ def script_coverage(text: str, language: str | None) -> float:
     language makes no claim, and a signal that fired on the absence of a claim would route
     every unlabelled document to OCR and flag every page of it.
     """
-    letters = _LETTER.findall(text)
+    letters = LETTER.findall(text)
     if not letters or not language:
         return 1.0
     subtag = language.strip().casefold().split("-")[0]
-    pattern = _ARABIC_LETTER if subtag == ARABIC_SUBTAG else _LATIN_LETTER
+    pattern = ARABIC_LETTER if subtag == ARABIC_SUBTAG else _LATIN_LETTER
     return len(pattern.findall(text)) / len(letters)
 
 
@@ -217,6 +232,16 @@ def probe_pdf(data: bytes, *, language: str | None = None) -> Triage:
     from docling_parse.pdf_parser import DoclingPdfParser
     from pypdf import PdfReader
 
+    tagged = False
+    try:
+        catalogue = PdfReader(io.BytesIO(data)).trailer["/Root"]
+        mark_info = catalogue.get("/MarkInfo") if hasattr(catalogue, "get") else None
+        tagged = bool(mark_info and mark_info.get("/Marked"))
+    except Exception:
+        # An unreadable catalog says nothing about the text layer, and this signal is
+        # positive-only, so its absence changes no decision.
+        logger.debug("The document's structure flag could not be read", exc_info=True)
+
     probes: list[PageProbe] = []
     document = DoclingPdfParser().load(io.BytesIO(data), lazy=True)
     try:
@@ -244,6 +269,7 @@ def probe_pdf(data: bytes, *, language: str | None = None) -> Triage:
                         replacement_ratio=0.0,
                         script_coverage=0.0,
                         image_area_ratio=1.0,
+                        tagged=tagged,
                     )
                 )
                 continue
@@ -259,20 +285,11 @@ def probe_pdf(data: bytes, *, language: str | None = None) -> Triage:
                     replacement_ratio=_replacement_ratio(text),
                     script_coverage=script_coverage(text, language),
                     image_area_ratio=min(1.0, covered / area) if area > 0 else 1.0,
+                    tagged=tagged,
                 )
             )
     finally:
         document.unload()
-
-    tagged = False
-    try:
-        catalogue = PdfReader(io.BytesIO(data)).trailer["/Root"]
-        mark_info = catalogue.get("/MarkInfo") if hasattr(catalogue, "get") else None
-        tagged = bool(mark_info and mark_info.get("/Marked"))
-    except Exception:
-        # An unreadable catalog says nothing about the text layer, and this signal is
-        # positive-only, so its absence changes no decision.
-        logger.debug("The document's structure flag could not be read", exc_info=True)
 
     return Triage(
         born_digital=bool(probes) and all(page.carries_text for page in probes),
@@ -287,6 +304,7 @@ __all__ = [
     "REPLACEMENT_CHARACTER",
     "REPLACEMENT_RATIO_CEILING",
     "SCRIPT_COVERAGE_FLOOR",
+    "TAGGED_MINIMUM_CHARACTERS",
     "PageProbe",
     "Triage",
     "printable_characters",

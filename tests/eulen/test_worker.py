@@ -53,8 +53,11 @@ from eulen.chat.jobs import (
 from eulen.data.engine import Database
 from eulen.data.redis import NAMESPACE, KeyRole, RedisConnection, RedisNotConfiguredError
 from eulen.knowledge.external.jobs import refresh_retractions
-from eulen.knowledge.ingestion.jobs import ingest_attachment, ingest_book_library
-from eulen.knowledge.jobs import sweep_superseded_chunks
+from eulen.knowledge.ingestion.jobs import (
+    INGESTION_JOB_TIMEOUT_SECONDS,
+    ingest_attachment,
+)
+from eulen.knowledge.jobs import sweep_stalled_ingestions, sweep_superseded_chunks
 from eulen.retention.jobs import generate_weekly_recaps, record_activity
 from eulen.security.jobs import (
     CONTEXT_DATABASE,
@@ -100,17 +103,15 @@ from eulen.workspace.jobs import (
 from tests.conftest import REPOSITORY_ROOT
 
 
-def test_the_classes_of_work_are_section_24_1s_four_and_the_turns() -> None:
+def test_the_classes_of_work_are_section_24_1s_four() -> None:
     """§24.1 names four classes of work that cannot run on a request, and they differ in
-    kind rather than in degree — seconds, minutes, recurring, hours. §7.9 adds the turns
-    themselves: a student is watching every one, which is a latency floor none of the
-    four has."""
+    kind rather than in degree — a turn a student is watching, seconds, minutes, recurring.
+    The book-library batch is hours and is the `ingest` process, not a fifth queue."""
     assert {queue.name for queue in JobQueue} == {
         "INTERACTIVE",
         "POST_TURN",
         "LONG_RUNNING",
         "SCHEDULED",
-        "BATCH",
     }
 
 
@@ -200,6 +201,7 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         snapshot_health,
         roll_usage_windows,
         sweep_superseded_chunks,
+        sweep_stalled_ingestions,
         sweep_stalled_turns,
         sweep_holds,
         reconcile_cost_ledger,
@@ -258,14 +260,38 @@ def test_the_long_running_queue_carries_the_interactive_attachment_path() -> Non
     )
 
 
-def test_the_batch_queue_carries_the_book_library_alone() -> None:
-    """§24.1's batch class is hours, from a separate image (§30.1).
+def test_book_library_ingestion_is_a_process_not_a_queue() -> None:
+    """§24.1's batch class is hours, from a separate image (§30.1), and that is the
+    run-and-release `ingest` process — not a queue.
 
-    **Two queues rather than one, and that is §24.2 working**: a process draining both
-    would put a batch of textbooks ahead of an upload somebody is looking at, which is
-    precisely the starvation the split exists to prevent (§32.28).
+    It was once also a registered job on a `batch` queue that nothing enqueued, with the
+    worker-wide 900-second limit, no visual embedder and its own copy of the ingestor's
+    assembly. A second way to run the same pipeline that could not complete a book is a defect
+    waiting for the day someone enqueued it, so there is one: `python -m eulen.knowledge.ingest`.
     """
-    assert QUEUE_FUNCTIONS[JobQueue.BATCH] == (ingest_book_library,)
+    assert {queue.name for queue in JobQueue} == {
+        "INTERACTIVE",
+        "POST_TURN",
+        "LONG_RUNNING",
+        "SCHEDULED",
+    }
+    registered = {job.__qualname__ for functions in QUEUE_FUNCTIONS.values() for job in functions}
+    assert "ingest_book_library" not in registered
+
+
+def test_an_upload_ingestion_has_a_longer_time_limit_than_a_memory_write() -> None:
+    """A scanned upload is read a page at a time by a hosted service; the worker-wide limit
+    sized for the post-turn class would kill it mid-document, with the student's credits held
+    and their file `processing` until a sweep found it."""
+    from eulen.worker import JOB_TIMEOUT_SECONDS, JOB_TIMEOUTS, worker_functions
+
+    assert JOB_TIMEOUTS[ingest_attachment] == INGESTION_JOB_TIMEOUT_SECONDS
+    assert INGESTION_JOB_TIMEOUT_SECONDS > JOB_TIMEOUT_SECONDS
+    registered = {
+        function.name: function.timeout_s for function in worker_functions(JobQueue.LONG_RUNNING)
+    }
+    assert registered["ingest_attachment"] == INGESTION_JOB_TIMEOUT_SECONDS
+    assert registered["ingest_library_item"] == INGESTION_JOB_TIMEOUT_SECONDS
 
 
 def test_every_queue_class_now_has_work() -> None:
@@ -316,12 +342,12 @@ def test_starting_a_worker_for_an_empty_queue_says_why(
     the test — which is what keeps the refusal a tested path rather than a remembered one
     for the next phase that adds a class before it adds a job.
     """
-    monkeypatch.setitem(QUEUE_FUNCTIONS, JobQueue.BATCH, ())
+    monkeypatch.setitem(QUEUE_FUNCTIONS, JobQueue.POST_TURN, ())
 
     with pytest.raises(EmptyQueueRegistryError) as raised:
-        main(["batch"])
+        main(["post_turn"])
 
-    assert "batch" in str(raised.value)
+    assert "post_turn" in str(raised.value)
 
 
 def test_arq_refuses_a_worker_with_no_functions() -> None:
@@ -894,9 +920,11 @@ DISPATCHING_MODULES: frozenset[str] = frozenset(
         "eulen/chat/attachment_router.py",
         "eulen/chat/conductor.py",
         "eulen/chat/jobs.py",
+        "eulen/knowledge/ingestion/jobs.py",
         "eulen/memory/router.py",
         "eulen/scheduler.py",
         "eulen/workspace/export_router.py",
+        "eulen/workspace/jobs.py",
         "eulen/workspace/library_router.py",
         "eulen/workspace/reference_manager_router.py",
     }

@@ -94,6 +94,29 @@ reached by a document and is always reached by an attack.
 """
 
 
+_HEIF_REGISTERED: bool = False
+
+
+def _register_heif() -> None:
+    """Teach Pillow the HEIF family, once, where the decode-only plugin is installed.
+
+    Pillow reads none of HEIC on its own, and HEIC is what an iPhone writes by default —
+    §7.6 accepts it by name. The plugin is `pi-heif` rather than `pillow-heif` because the
+    latter's wheels also bundle an HEVC *encoder* under the GPL, and decoding is the only
+    thing an ingestion path does. Where it is absent the registry withdraws the HEIC row
+    (`AcceptedType.requires`), so this is reached only by an image that can be read.
+    """
+    global _HEIF_REGISTERED
+    if _HEIF_REGISTERED:
+        return
+    try:
+        from pi_heif import register_heif_opener
+    except ImportError:
+        return
+    register_heif_opener()
+    _HEIF_REGISTERED = True
+
+
 class PageRenderError(DocumentParseError):
     """A document's pages could not be rendered, so OCR has nothing to read."""
 
@@ -383,6 +406,7 @@ def single_image(data: bytes) -> PageImage:
     """
     from PIL import Image, ImageOps, UnidentifiedImageError
 
+    _register_heif()
     unreadable = (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError)
     try:
         opened = Image.open(io.BytesIO(data))

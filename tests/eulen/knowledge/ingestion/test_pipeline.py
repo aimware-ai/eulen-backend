@@ -334,20 +334,13 @@ def test_parse_confidence_is_the_mean_where_an_engine_reported_one() -> None:
     assert extraction.parse_confidence == pytest.approx(0.9)
 
 
-def test_the_batch_path_renders_every_page_and_the_interactive_path_does_not() -> None:
-    """A textbook's source PDF is never served to a student (§10.3.1's licence gate), so a
-    highlight has nothing to be drawn over unless `page/` holds the image. A student's own
-    upload *is* served, so only the pages OCR already rendered are kept (§4.3)."""
-    interactive = _pipeline(CountingOcr()).extract(
+def test_a_born_digital_upload_renders_nothing() -> None:
+    """A student's own upload *is* served back to them, so only the pages OCR already
+    rendered are ever kept (§4.3). The batch path renders a book's every page itself, a batch
+    at a time (`batch.BookLibraryIngestor._retain_pages`), so the pipeline renders none."""
+    extraction = _pipeline(CountingOcr()).extract(
         born_digital_pdf(DENSE, pages=2), declared_mime=PDF, language="en"
     )
-    batch = _pipeline(CountingOcr()).extract(
-        born_digital_pdf(DENSE, pages=2),
-        declared_mime=PDF,
-        language="en",
-        render_all_pages=True,
-    )
 
-    assert interactive.page_images == ()
-    assert [image.number for image in batch.page_images] == [1, 2]
-    assert batch.ocr_pages == ()
+    assert extraction.page_images == ()
+    assert extraction.ocr_pages == ()

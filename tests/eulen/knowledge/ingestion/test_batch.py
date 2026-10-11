@@ -24,18 +24,19 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from eulen.data.engine import Database
 from eulen.data.objects import sha256_digest
 from eulen.knowledge import ranking
 from eulen.knowledge.corpus import Embedded, PageEmbedded
+from eulen.knowledge.ingestion import INGESTION_VERSION
 from eulen.knowledge.ingestion.batch import BookLibraryIngestor
 from eulen.knowledge.ingestion.pipeline import Pipeline
 from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.structural import DoclingParser
-from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
+from eulen.knowledge.models import CorpusChunk, CorpusDocument, CorpusPageImage, DocumentKind
 from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf
 
 MANIFEST_KEY = "ingest/manifest.jsonl"
@@ -228,7 +229,22 @@ async def test_every_page_of_a_book_is_retained_for_citation_highlighting(
 
     await _ingestor(database, storage).run()
 
-    assert len([key for key in storage.written if key.startswith("page/")]) == 3
+    stored_pages = [key for key in storage.written if key.startswith("page/")]
+    assert len(stored_pages) == 3
+    # And each is *addressed*: an object nothing names is an object nothing can ever draw a
+    # highlight over, which is what the first build left in the bucket.
+    async with database.session() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(CorpusPageImage)
+                    .where(CorpusPageImage.document_id == BOOK_ID)
+                    .order_by(CorpusPageImage.page)
+                )
+            ).scalars()
+        )
+    assert [row.page for row in rows] == [1, 2, 3]
+    assert {row.storage_key for row in rows} == set(stored_pages)
 
 
 async def test_the_silo_is_resolved_through_the_same_matcher_onboarding_uses(
@@ -337,8 +353,14 @@ async def test_a_cleared_book_is_reachable(database: Database) -> None:
 
 
 async def test_clearance_landing_later_is_picked_up_by_a_re_run(database: Database) -> None:
-    """A manifest is appended to as clearance lands, and a re-run is how the corpus catches
-    up."""
+    """A manifest is appended to as clearance lands, and a re-run is how the corpus catches up.
+
+    This used to be skipped as "unchanged content", which made the whole clearance workflow a
+    no-op for any book ingested before it was cleared: the book stayed unreachable for good.
+    The content is unchanged, so nothing is re-read — re-OCRing a 900-page book to record a date
+    would pay §18.9 Group C's largest item again for a column update — but the clearance is
+    applied, and the very next student-facing query returns the book.
+    """
     document = born_digital_pdf(LINES)
     digest = sha256_digest(document)
     storage = FakeStorage(
@@ -350,15 +372,173 @@ async def test_clearance_landing_later_is_picked_up_by_a_re_run(database: Databa
     ingestor = _ingestor(database, storage)
 
     await ingestor.run()
+    writes_before = list(storage.written)
     storage.objects[MANIFEST_KEY] = _manifest(
         _record(content_sha256=digest, licence_cleared_at="2026-02-02T00:00:00+00:00")
     )
     second = await ingestor.run()
 
-    # The content is unchanged, so the document is skipped — and that is the honest cost
-    # trade: re-OCRing a 900-page book to record a date would pay §18.9 Group C's largest item
-    # again for a column update.
-    assert second.skipped == 1
+    assert second.updated == 1
+    assert second.ingested == 0
+    assert second.ocr_pages == 0
+    assert storage.written == writes_before  # nothing was rendered or stored again
+    async with database.session() as session:
+        stored = await session.get(CorpusDocument, BOOK_ID)
+        assert stored is not None
+        assert stored.licence_cleared_at == datetime(2026, 2, 2, tzinfo=UTC)
+        candidates = await ranking.lexical_arm(
+            session,
+            query="mitochondrion oxidative phosphorylation",
+            configuration="english",
+            kinds=(DocumentKind.BOOK,),
+            user_id=None,
+            document_ids=None,
+            limit=10,
+        )
+    assert candidates
+
+
+async def test_clearance_withdrawn_later_makes_the_book_unreachable_again(
+    database: Database,
+) -> None:
+    """The gate is applied in both directions: a clearance the manifest no longer carries is a
+    clearance that no longer exists, and the safe reading of a discrepancy is *not cleared*."""
+    document = born_digital_pdf(LINES)
+    digest = sha256_digest(document)
+    storage = FakeStorage(
+        {
+            MANIFEST_KEY: _manifest(
+                _record(content_sha256=digest, licence_cleared_at="2026-01-05T00:00:00+00:00")
+            ),
+            "src/uoj-bio-101.pdf": document,
+        }
+    )
+    ingestor = _ingestor(database, storage)
+    await ingestor.run()
+
+    storage.objects[MANIFEST_KEY] = _manifest(_record(content_sha256=digest))
+    second = await ingestor.run()
+
+    assert second.updated == 1
+    async with database.session() as session:
+        stored = await session.get(CorpusDocument, BOOK_ID)
+        assert stored is not None
+        assert stored.licence_cleared_at is None
+        candidates = await ranking.lexical_arm(
+            session,
+            query="mitochondrion oxidative phosphorylation",
+            configuration="english",
+            kinds=(DocumentKind.BOOK,),
+            user_id=None,
+            document_ids=None,
+            limit=10,
+        )
+    assert candidates == []
+
+
+async def test_a_title_or_silo_change_is_applied_without_reading_the_book_again(
+    database: Database,
+) -> None:
+    document = born_digital_pdf(LINES)
+    digest = sha256_digest(document)
+    storage = FakeStorage(
+        {MANIFEST_KEY: _manifest(_record(content_sha256=digest)), "src/uoj-bio-101.pdf": document}
+    )
+    ingestor = _ingestor(database, storage)
+    await ingestor.run()
+
+    storage.objects[MANIFEST_KEY] = _manifest(
+        _record(content_sha256=digest, title="General Biology, 2nd edition")
+    )
+    second = await ingestor.run()
+
+    assert second.updated == 1
+    assert second.outcomes[0].reason == "title"
+    async with database.session() as session:
+        stored = await session.get(CorpusDocument, BOOK_ID)
+    assert stored is not None
+    assert stored.title == "General Biology, 2nd edition"
+
+
+async def test_a_language_change_re_lexes_the_chunks_it_already_holds(
+    database: Database,
+) -> None:
+    """Chunks are lexed under their document's language at write time, so correcting the
+    language is not a column update only: an English book recorded as Arabic is unfindable by
+    its own words until the search vectors follow."""
+    document = born_digital_pdf(LINES)
+    digest = sha256_digest(document)
+    storage = FakeStorage(
+        {
+            MANIFEST_KEY: _manifest(
+                _record(
+                    content_sha256=digest,
+                    language="ar",
+                    licence_cleared_at="2026-01-05T00:00:00+00:00",
+                )
+            ),
+            "src/uoj-bio-101.pdf": document,
+        }
+    )
+    ingestor = _ingestor(database, storage)
+    await ingestor.run()
+
+    storage.objects[MANIFEST_KEY] = _manifest(
+        _record(
+            content_sha256=digest, language="en", licence_cleared_at="2026-01-05T00:00:00+00:00"
+        )
+    )
+    second = await ingestor.run()
+
+    assert second.updated == 1
+    async with database.session() as session:
+        candidates = await ranking.lexical_arm(
+            session,
+            # Matches only if the vectors were stemmed as English.
+            query="ribosome assembling polypeptide",
+            configuration="english",
+            kinds=(DocumentKind.BOOK,),
+            user_id=None,
+            document_ids=None,
+            limit=10,
+        )
+    assert candidates
+
+
+async def test_an_older_pipeline_version_is_re_read_even_when_the_bytes_match(
+    database: Database,
+) -> None:
+    """The byte-digest skip froze every document at whatever the pipeline did the day it was
+    read, so a defect fixed later never reached the books it had already damaged. The stamp is
+    what lets a fix reach them — once, and deliberately."""
+    document = born_digital_pdf(LINES)
+    digest = sha256_digest(document)
+    storage = FakeStorage(
+        {MANIFEST_KEY: _manifest(_record(content_sha256=digest)), "src/uoj-bio-101.pdf": document}
+    )
+    ingestor = _ingestor(database, storage)
+    first = await ingestor.run()
+    async with database.session() as session:
+        stored = await session.get(CorpusDocument, BOOK_ID)
+        assert stored is not None
+        assert stored.ingestion_version == INGESTION_VERSION
+        await session.execute(
+            update(CorpusDocument)
+            .where(CorpusDocument.id == BOOK_ID)
+            .values(ingestion_version=INGESTION_VERSION - 1)
+        )
+
+    second = await ingestor.run()
+    third = await ingestor.run()
+
+    assert first.ingested == 1
+    assert second.ingested == 1  # re-read: the stored reading was an older pipeline's
+    assert third.ingested == 0
+    assert third.skipped == 1
+    async with database.session() as session:
+        stored = await session.get(CorpusDocument, BOOK_ID)
+    assert stored is not None
+    assert stored.ingestion_version == INGESTION_VERSION
 
 
 # ---------------------------------------------------------------- incremental re-runs ---
@@ -551,6 +731,29 @@ async def test_a_file_that_is_not_a_pdf_fails_the_entry(database: Database) -> N
     assert report.outcomes[0].reason == "type_rejected"
 
 
+async def test_a_pdf_that_needs_a_password_fails_its_own_entry_as_unsanitisable(
+    database: Database,
+) -> None:
+    """A file that cannot be proven clean is refused rather than passed to a parser, and the
+    reason is the code a student-facing path would also use."""
+    import io
+
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(born_digital_pdf(LINES))))
+    writer.encrypt("a user password")
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    storage = FakeStorage(
+        {MANIFEST_KEY: _manifest(_record()), "src/uoj-bio-101.pdf": buffer.getvalue()}
+    )
+
+    report = await _ingestor(database, storage).run()
+
+    assert report.failed == 1
+    assert report.outcomes[0].reason == "not_sanitisable"
+
+
 async def test_a_pdf_with_nothing_in_it_is_reported_as_having_no_content(
     database: Database,
 ) -> None:
@@ -580,11 +783,13 @@ def test_the_report_summarises_a_run_in_countable_terms() -> None:
         )
     )
     report.record(DocumentOutcome(document_id=BOOK_ID, status="skipped"))
+    report.record(DocumentOutcome(document_id=BOOK_ID, status="updated"))
     report.record(DocumentOutcome(document_id=BOOK_ID, status="failed", reason="x"))
 
     assert report.as_log_fields() == {
         "ingest_documents": 1,
         "ingest_skipped": 1,
+        "ingest_updated": 1,
         "ingest_failed": 1,
         "ingest_chunks": 4,
         "ingest_ocr_pages": 2,

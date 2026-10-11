@@ -222,6 +222,16 @@ class LibraryItem(Base, UserScopedMixin):
     error_reason: Mapped[str | None] = mapped_column(default=None)
     ingested_at: Mapped[datetime | None] = mapped_column(default=None)
 
+    ingest_status_changed_at: Mapped[datetime] = mapped_column(
+        server_default=func.now(), nullable=False
+    )
+    """When `ingest_status` last changed.
+
+    What the stalled-ingestion sweeper reads (`knowledge/ingestion/sweep.py`): a row that has
+    sat `pending` or `processing` for longer than any job can legitimately run is a row whose
+    worker died, whose job was lost or whose time limit expired, and it needs a terminal state
+    rather than a spinner. Written wherever the status is, by the ingestion store."""
+
 
 class ReferenceImportRecord(Base, UserScopedMixin):
     """§4.2's `reference_import_records`: one bibliographic record imported from a reference

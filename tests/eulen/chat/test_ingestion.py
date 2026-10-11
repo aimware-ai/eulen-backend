@@ -44,11 +44,7 @@ from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.analytics.vendors import Vendor
 from eulen.chat.attachments import Attachment, IngestStatus
-from eulen.chat.ingestion import (
-    AttachmentIngestor,
-    IngestErrorReason,
-    ObjectNotUploadedError,
-)
+from eulen.chat.ingestion import AttachmentIngestor
 from eulen.data.engine import Database
 from eulen.data.objects import StoragePrefix, content_addressed_key, sha256_digest
 from eulen.data.redis import RedisConnection
@@ -59,6 +55,7 @@ from eulen.knowledge.ingestion.pipeline import Pipeline
 from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.structural import DoclingParser
+from eulen.knowledge.ingestion.upload import IngestErrorReason, ObjectNotUploadedError
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, docx, png
 

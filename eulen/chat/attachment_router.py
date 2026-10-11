@@ -43,7 +43,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Final
 
-from fastapi import APIRouter, Header, Request, status
+from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,7 +55,6 @@ from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
 from eulen.accounts.storage import require_room
 from eulen.chat.attachments import Attachment, IngestStatus
-from eulen.chat.ingestion import IngestErrorReason
 from eulen.chat.runtime import runtime_of
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
@@ -66,7 +65,14 @@ from eulen.knowledge.ingestion.registry import (
     AcceptedType,
     by_mime,
 )
+from eulen.knowledge.ingestion.upload import IngestErrorReason
 from eulen.worker import queue_for
+from eulen.workspace.reference_export import (
+    ReferenceFormat,
+    ReferenceList,
+    render,
+    stored_references,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -263,9 +269,18 @@ async def create_attachment(
         raise errors.attachment_too_large(entry.max_bytes)
 
     digest = body.sha256.casefold()
+    retrying: uuid.UUID | None = None
     async with runtime.database.session() as session:
         existing = await _existing(session, principal.user_id, digest)
-        if existing is not None:
+        if existing is not None and existing.ingest_status is IngestStatus.FAILED:
+            # **A failed upload is retried by uploading it again, not returned.** Returning the
+            # dead row would make every failure permanent: a transient one (`not_dispatched`
+            # after a broker blip, `insufficient_credits` before a window refilled,
+            # `interrupted`, `upload_not_received` on a slow link) would leave a student unable
+            # to ever ingest those exact bytes, and the file is the one thing they cannot change.
+            # The row, and so the document id it aliases, is reused: one upload, one document.
+            retrying = existing.id
+        elif existing is not None:
             session.expunge_all()
             # A row this student already has for these exact bytes. An upload URL is issued
             # only where the object is still missing -- a re-`POST` after a completed upload
@@ -310,17 +325,24 @@ async def create_attachment(
     already_stored = await runtime.storage.exists(key) if runtime.storage.is_configured() else False
 
     async with runtime.database.session() as session:
-        attachment = Attachment(
-            id=uuid.uuid4(),
-            owner_user_id=principal.user_id,
-            filename=body.filename.strip(),
-            storage_key=key,
-            mime=entry.mime,
-            bytes=body.bytes,
-            sha256=digest,
-            ingest_status=IngestStatus.PENDING,
-        )
-        session.add(attachment)
+        attachment = await session.get(Attachment, retrying) if retrying is not None else None
+        if attachment is None:
+            attachment = Attachment(
+                id=uuid.uuid4(),
+                owner_user_id=principal.user_id,
+                filename=body.filename.strip(),
+                storage_key=key,
+                mime=entry.mime,
+                bytes=body.bytes,
+                sha256=digest,
+                ingest_status=IngestStatus.PENDING,
+            )
+            session.add(attachment)
+        else:
+            attachment.mime = entry.mime
+            attachment.ingest_status = IngestStatus.PENDING
+            attachment.ingest_status_changed_at = datetime.now(UTC)
+            attachment.error_reason = None
         await session.flush()
         created = _response(
             attachment,
@@ -371,6 +393,34 @@ async def read_attachment(
     if attachment.ingest_status is IngestStatus.READY and runtime.storage.is_configured():
         url = await runtime.storage.presigned_read_url(attachment.storage_key)
     return _response(attachment, url=url)
+
+
+@router.get(
+    "/attachments/{attachment_id}/references",
+    summary="A scholarly PDF's reference list",
+    response_model=None,
+)
+async def read_attachment_references(
+    request: Request,
+    principal: PrincipalDep,
+    attachment_id: uuid.UUID,
+    format: Annotated[ReferenceFormat, Query()] = ReferenceFormat.JSON,  # noqa: A002
+) -> Response | ReferenceList:
+    """The bibliography Grobid read out of an uploaded paper, as JSON, BibTeX or RIS (§16.4).
+
+    `not_found` — the same code an absent or another student's attachment gets — where there is
+    none to give: the file is not a paper, the reference service could not read it, or this
+    deployment runs none. A client offers the export only where it is there (§21.2).
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        attachment = await session.get(Attachment, attachment_id)
+        if attachment is None or attachment.owner_user_id != principal.user_id:
+            raise errors.not_found()
+        entries = await stored_references(session, attachment_id)
+    if not entries:
+        raise errors.not_found()
+    return render(attachment_id, entries, format)
 
 
 async def _upload_for(request: Request, attachment: Attachment) -> UploadInstruction | None:

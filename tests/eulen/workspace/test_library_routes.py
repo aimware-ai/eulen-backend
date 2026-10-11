@@ -26,7 +26,6 @@ from eulen.data.objects import StoragePrefix, sha256_digest
 from eulen.knowledge import corpus
 from eulen.knowledge.models import CorpusChunk, DocumentKind
 from eulen.workspace import jobs as workspace_jobs
-from eulen.workspace.ingestion import ObjectNotUploadedError
 from eulen.workspace.library_router import INGEST_LIBRARY_ITEM_JOB
 from eulen.workspace.models import LibraryItem
 from eulen.workspace.runtime import STATE_ATTRIBUTE, WorkspaceRuntime
@@ -103,10 +102,14 @@ class TestAnUpload:
         [(name, (item_id, reservation_id))] = queue.jobs
         assert (name, item_id) == (INGEST_LIBRARY_ITEM_JOB, body["id"])
 
-        # The job before the bytes land: retried while attempts remain.
+        # The job before the bytes land: it waits, scheduling itself again, and keeps the hold.
         jobs = jobs_for(api_app, stored)
-        with pytest.raises(ObjectNotUploadedError):
-            await workspace_jobs.ingest_library_item(ctx(jobs), item_id, reservation_id)
+        early = ctx(jobs)
+        assert await workspace_jobs.ingest_library_item(early, item_id, reservation_id) == (
+            "waiting"
+        )
+        [(args, _)] = early["redis"].enqueued  # type: ignore[attr-defined]
+        assert args == ("ingest_library_item", item_id, reservation_id, 1)
 
         await stored.storage.put(StoragePrefix.ATTACHMENT, data, content_type=MARKDOWN)
         assert await workspace_jobs.ingest_library_item(ctx(jobs), item_id, reservation_id) == (

@@ -665,9 +665,9 @@ async def test_a_ready_attachment_carries_a_presigned_read_url(
 async def test_the_upload_dispatches_the_ingestion_with_what_it_needs(
     api: httpx2.AsyncClient, student: uuid.UUID, queue: RecordingQueue
 ) -> None:
-    """The job closes the reservation the request opened, so it has to be handed its id — and
-    the student's own language is the OCR recognition hint a photograph has no other source
-    for (§22.1)."""
+    """The job closes the reservation the request opened, so it has to be handed its id. The
+    student's own language rides along as a label of last resort for a file whose text says
+    nothing of its own — never as a claim about the file (§22.1)."""
     created = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
 
     assert len(queue.jobs) == 1
@@ -714,3 +714,68 @@ async def test_an_unreachable_broker_fails_the_row_and_returns_the_reservation(
     async with database_from.session() as session:
         entry = (await session.execute(select(CreditLedgerEntry))).scalars().one()
     assert entry.status is LedgerStatus.RELEASED
+
+
+# ------------------------------------------------------------- a failed upload retries ---
+
+
+async def _fail(database: Database, identifier: uuid.UUID, reason: str) -> None:
+    async with database.session() as session:
+        stored = await session.get(Attachment, identifier)
+        assert stored is not None
+        stored.ingest_status = IngestStatus.FAILED
+        stored.error_reason = reason
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "not_dispatched",
+        "insufficient_credits",
+        "interrupted",
+        "upload_not_received",
+        "parse_failed",
+    ],
+)
+async def test_a_failed_upload_is_retried_by_uploading_the_same_bytes_again(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    database_from: Database,
+    queue: RecordingQueue,
+    reason: str,
+) -> None:
+    """Returning the dead row made every failure permanent: a transient one left a student
+    unable to ever ingest those exact bytes, and the file is the one thing they cannot change.
+
+    The row — and so the document id it aliases — is reused, a fresh hold is taken and a fresh
+    job is dispatched.
+    """
+    first = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
+    await _fail(database_from, uuid.UUID(first["id"]), reason)
+
+    again = await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
+
+    assert again.status_code == status.HTTP_201_CREATED
+    body = again.json()
+    assert body["id"] == first["id"]
+    assert body["ingest_status"] == IngestStatus.PENDING.value
+    assert body["error_reason"] is None
+    assert len(queue.jobs) == 2
+    async with database_from.session() as session:
+        rows = list((await session.execute(select(Attachment))).scalars())
+        ledger = list((await session.execute(select(CreditLedgerEntry))).scalars())
+    assert len(rows) == 1
+    assert len(ledger) == 2  # one hold per attempt; the first was released with the failure
+
+
+async def test_a_pending_or_ready_upload_is_still_returned_not_re_ingested(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database, queue: RecordingQueue
+) -> None:
+    """Only a *failed* row is retried: a client that lost a response must not start a second
+    ingestion of a file that is being read or has been."""
+    first = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
+
+    again = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
+
+    assert again["id"] == first["id"]
+    assert len(queue.jobs) == 1

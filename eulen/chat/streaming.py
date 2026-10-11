@@ -94,6 +94,16 @@ class EventKind(StrEnum):
     the citations beneath the answer will name, which the student is about to see anyway.
     """
 
+    ATTACHMENTS_PENDING = "attachments_pending"
+    """The turn is waiting for files it carries to finish being read (§7.7).
+
+    Emitted once, before anything else, on a turn whose message carries a file that has not
+    finished ingestion. It exists for the reason `GROUNDING` does: §7.7 says such a turn waits on
+    the file with a visible state and never silently answers without it, and a silent wait is the
+    unexplained pause the competitive research found to be the sharpest complaint in this
+    category. **Carries a count and nothing else** — never a filename, an engine or a stage.
+    """
+
     DELTA = "delta"
     """A fragment of the answer.
 
@@ -511,6 +521,11 @@ def queued() -> Event:
 
 def delta(text: str) -> Event:
     return Event(kind=EventKind.DELTA, data={"text": text})
+
+
+def attachments_pending(count: int) -> Event:
+    """The turn is waiting on `count` files still being read (`EventKind.ATTACHMENTS_PENDING`)."""
+    return Event(kind=EventKind.ATTACHMENTS_PENDING, data={"count": count})
 
 
 def course_context_missing() -> Event:

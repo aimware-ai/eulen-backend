@@ -92,19 +92,21 @@ from eulen.knowledge.external.jobs import (
     RetractionSweep,
     refresh_retractions,
 )
-from eulen.knowledge.ingest import build_embedder as build_batch_embedder
-from eulen.knowledge.ingestion.batch import BookLibraryIngestor
+from eulen.knowledge.ingest import build_embedder
 from eulen.knowledge.ingestion.jobs import (
     CONTEXT_INGESTION,
+    INGESTION_JOB_TIMEOUT_SECONDS,
     IngestionJobs,
     ingest_attachment,
-    ingest_book_library,
 )
 from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.jobs import (
     CONTEXT_CORPUS_RETENTION,
+    CONTEXT_INGESTION_SWEEP,
     CorpusRetention,
+    IngestionSweep,
+    sweep_stalled_ingestions,
     sweep_superseded_chunks,
 )
 from eulen.knowledge.runtime import build_knowledge_runtime
@@ -171,9 +173,6 @@ class JobQueue(StrEnum):
     SCHEDULED = namespaced_key(KeyRole.JOB_QUEUE, "scheduled")
     """Work the due-work dispatcher hands over (§24.4)."""
 
-    BATCH = namespaced_key(KeyRole.JOB_QUEUE, "batch")
-    """Book-library ingestion. Hours, and run from a separate image (§30.1)."""
-
 
 MAX_TRIES: Final = 5
 """Attempts before a job is abandoned.
@@ -195,6 +194,17 @@ RETRY_CEILING_SECONDS: Final = 60.0
 def retry_delay(attempt: int) -> float:
     """How long to wait after failed attempt `attempt` (1-based): 2s, 4s, 8s, 16s…, capped."""
     return min(RETRY_BASE_SECONDS * 2.0 ** (attempt - 1), RETRY_CEILING_SECONDS)
+
+
+JOB_TIMEOUTS: Final[dict[Callable[..., Awaitable[Any]], int]] = {
+    ingest_attachment: INGESTION_JOB_TIMEOUT_SECONDS,
+    ingest_library_item: INGESTION_JOB_TIMEOUT_SECONDS,
+}
+"""The jobs whose time limit is not `JOB_TIMEOUT_SECONDS`, and what it is.
+
+The worker-wide ceiling is sized for the post-turn class; an upload that is a scanned book
+chapter read a page at a time by a hosted service legitimately takes longer, and a job killed
+mid-document is a student's credits held and their file `processing` until a sweep ends it."""
 
 
 def retrying(job: Callable[..., Awaitable[Any]]) -> Function:
@@ -238,7 +248,7 @@ def retrying(job: Callable[..., Awaitable[Any]]) -> Function:
     run.__qualname__ = job.__qualname__
     run.__name__ = job.__name__
     run.__doc__ = job.__doc__
-    return func(run, name=job.__qualname__)
+    return func(run, name=job.__qualname__, timeout=JOB_TIMEOUTS.get(job))
 
 
 def worker_functions(queue: JobQueue) -> list[Function]:
@@ -306,6 +316,7 @@ APPLICATION_CONTEXT_KEYS: Final = frozenset(
         CONTEXT_WORKSPACE_JOBS,
         CONTEXT_RETENTION,
         CONTEXT_CORPUS_RETENTION,
+        CONTEXT_INGESTION_SWEEP,
         CONTEXT_ANALYTICS,
     }
 )
@@ -407,12 +418,12 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         snapshot_health,
         roll_usage_windows,
         sweep_superseded_chunks,
+        sweep_stalled_ingestions,
         sweep_stalled_turns,
         sweep_holds,
         reconcile_cost_ledger,
         watch_identity_provider,
     ),
-    JobQueue.BATCH: (ingest_book_library,),
 }
 """Which jobs each queue serves.
 
@@ -573,6 +584,12 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         older_than_days=settings.corpus_retention_days,
         limit=settings.corpus_retention_sweep_limit,
     )
+    # The stalled-ingestion sweep ends an upload nothing is working on, past the same lease the
+    # stranded-hold sweep releases its credits at, so the two agree about when a job is dead.
+    ctx[CONTEXT_INGESTION_SWEEP] = IngestionSweep(
+        database=ctx[CONTEXT_DATABASE],
+        horizon=timedelta(seconds=settings.metering_concurrency_lease_seconds),
+    )
     # §10.3's ingestion layer, shared by both of §24.1's ingestion jobs. Built once because
     # a structural parser holds a loaded layout model and an OCR engine holds an ONNX session;
     # building either per job would reload the weights per job.
@@ -590,7 +607,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         queue_of,
     )
 
-    batch_embedder = build_batch_embedder(inference.metered.client, settings.embedding_model)
+    embedder = build_embedder(inference.metered.client, settings.embedding_model)
     # One upload meter for both doors a student's file comes through — an attachment and a
     # Library upload reserve the same action and run the same pipeline, so what reading a
     # file costs is held and charged in one place (`eulen/knowledge/ingestion/metering.py`).
@@ -602,6 +619,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     )
     ctx[CONTEXT_INGESTION] = IngestionJobs(
         database=ctx[CONTEXT_DATABASE],
+        queue_name=JobQueue.LONG_RUNNING.value,
         # The job needs its own retry ceiling: §24.3 requires a job that exhausts its retries
         # to write a durable failure record, and ARQ exposes no failure hook -- so the last
         # attempt has to recognise itself and take the terminal path rather than raising into
@@ -616,20 +634,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
             embedding_model=settings.embedding_model,
-            embed=batch_embedder,
-        ),
-        library=BookLibraryIngestor(
-            database=ctx[CONTEXT_DATABASE],
-            storage=storage,
-            pipeline=ingestion.pipeline,
-            manifest_key=ingestion.manifest_key,
-            # §18.9 Group C's largest line is billed per page, so the run that spends it is
-            # the run that files it (§25.2).
-            metering=metering,
-            english_configuration=settings.retrieval_text_search_config_en,
-            arabic_configuration=settings.retrieval_text_search_config_ar,
-            embedding_model=settings.embedding_model,
-            embed=batch_embedder,
+            embed=embedder,
         ),
     )
 
@@ -672,6 +677,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     ctx[CONTEXT_WORKSPACE_JOBS] = WorkspaceJobs(
         database=ctx[CONTEXT_DATABASE],
         storage=storage,
+        queue_name=JobQueue.LONG_RUNNING.value,
         ingestor=LibraryIngestor(
             database=ctx[CONTEXT_DATABASE],
             storage=storage,
@@ -681,7 +687,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,
             embedding_model=settings.embedding_model,
-            embed=batch_embedder,
+            embed=embedder,
         ),
         http=ctx[CONTEXT_HTTP],
         english_configuration=settings.retrieval_text_search_config_en,
@@ -697,7 +703,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
             credits=metering,
             database=ctx[CONTEXT_DATABASE],
             embedding_model=settings.embedding_model,
-            embed=batch_embedder,
+            embed=embedder,
         ),
         # A Library upload's hold is closed by its job, and the last attempt has to recognise
         # itself to close it rather than raise into silence.

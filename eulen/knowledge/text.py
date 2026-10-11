@@ -52,6 +52,21 @@ upstream language flags are demonstrably noisy.
 
 _WHITESPACE: Final = re.compile(r"\s+")
 
+LETTER: Final = re.compile(r"[^\W\d_]", re.UNICODE)
+"""Any alphabetic character of any script."""
+
+ARABIC_LETTER: Final = re.compile(r"[؀-ۿݐ-ݿࢠ-ࣿﭐ-ﻼ]")
+"""A letter of the Arabic script, presentation forms included.
+
+The one definition: the PDF branch's script check (`ingestion/branch.py`) and the language
+detector below both read it, so the two cannot disagree about what counts as Arabic."""
+
+MINIMUM_LETTERS_FOR_DETECTION: Final = 24
+"""How many letters a text needs before its script says anything about its language.
+
+A spreadsheet of figures, a page of numbers or a three-word caption makes no claim; guessing a
+language from it would put a document in the wrong lexical index for no evidence."""
+
 
 def is_arabic(language: str | None, sample: str = "") -> bool:
     """Whether this text should be lexed as Arabic (§10.5).
@@ -63,6 +78,27 @@ def is_arabic(language: str | None, sample: str = "") -> bool:
     if language:
         return language.strip().casefold().split("-")[0] == ARABIC_SUBTAG
     return _ARABIC_SCRIPT.search(sample) is not None
+
+
+def dominant_language(text: str) -> str | None:
+    """The language an upload's own text is written in, or `None` where it does not say.
+
+    **Detected from the content, because an upload carries no declaration** (§22.1). The
+    account's interface language is not the document's language: an Arabic-interface student
+    reads English course material every day, and calling that document Arabic routes it to
+    the Arabic stemmer, flags every one of its pages `script_mismatch` and, on a scan, sends
+    a born-digital page to a billed OCR engine. The book library declares a language per
+    document in its manifest and never reaches this.
+
+    Script share, not a language model: `ar` where at least half the letters are Arabic,
+    `en` otherwise — which is the honest statement of the configuration surface, whose two
+    lexical configurations are exactly these two (see `configuration`).
+    """
+    letters = LETTER.findall(text)
+    if len(letters) < MINIMUM_LETTERS_FOR_DETECTION:
+        return None
+    arabic = len(ARABIC_LETTER.findall(text))
+    return ARABIC_SUBTAG if arabic * 2 >= len(letters) else "en"
 
 
 def configuration(language: str | None, *, english: str, arabic: str, sample: str = "") -> str:
@@ -166,10 +202,14 @@ def contains(haystack: str, needle: str) -> int:
 
 
 __all__ = [
+    "ARABIC_LETTER",
     "ARABIC_SUBTAG",
+    "LETTER",
+    "MINIMUM_LETTERS_FOR_DETECTION",
     "comparable",
     "configuration",
     "contains",
+    "dominant_language",
     "is_arabic",
     "to_tsquery",
     "to_tsvector",

@@ -814,5 +814,6 @@ def _extraction(*texts: str) -> Any:
         ),
         chunks=chunks,
         entry=entry,
+        source=b"",
         ocr_pages=(),
     )

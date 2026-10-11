@@ -15,8 +15,8 @@ import pytest
 
 from eulen.accounts.credits import CreditService
 from eulen.chat.attachments import IngestStatus
-from eulen.chat.ingestion import IngestErrorReason
 from eulen.data.engine import Database
+from eulen.knowledge.ingestion.upload import IngestErrorReason
 from tests.eulen.chat.test_ingestion import (
     PDF,
     FakeStorage,

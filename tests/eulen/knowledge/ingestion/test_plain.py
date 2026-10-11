@@ -17,11 +17,13 @@ import io
 
 import pytest
 
+from eulen.knowledge.ingestion import plain
 from eulen.knowledge.ingestion.hardening import SanitisationError
 from eulen.knowledge.ingestion.parsers import DocumentParseError
 from eulen.knowledge.ingestion.plain import (
     MAXIMUM_SPREADSHEET_ROWS,
     CitationParser,
+    NotebookParser,
     SpreadsheetParser,
     TextParser,
 )
@@ -66,7 +68,7 @@ def test_arabic_prose_survives_the_read() -> None:
 
 def test_a_notebooks_stored_output_never_becomes_a_block() -> None:
     """The route that makes §7.6's second consequence real rather than documented."""
-    document = TextParser(notebook=True).parse(
+    document = NotebookParser().parse(
         notebook(
             [("markdown", "# Mitosis"), ("code", "plot(cells)")],
             output_marker="AAAABASE64BLOB",
@@ -84,10 +86,50 @@ def test_binary_bytes_are_refused_rather_than_mangled() -> None:
 
 def test_a_notebook_that_is_not_json_is_refused() -> None:
     with pytest.raises(SanitisationError):
-        TextParser(notebook=True).parse(b"# this is a python file, not a notebook")
+        NotebookParser().parse(b"# this is a python file, not a notebook")
 
 
 # ------------------------------------------------------------------ spreadsheets ---
+
+
+def test_a_csv_whose_first_header_is_pk_is_a_table_not_a_workbook() -> None:
+    """Two bytes are not a container test. A primary-key column called `PK` began the file with
+    the first two bytes of a ZIP and was handed to the workbook reader, which raised."""
+    document = SpreadsheetParser().parse(b"PK,name,score\n1,Ali,90\n2,Sara,95\n")
+
+    assert "PK\tname\tscore" in document.text
+    assert "2\tSara\t95" in document.text
+
+
+def test_a_wide_sheet_is_read_to_the_column_bound_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row bound alone left the other axis open."""
+    monkeypatch.setattr(plain, "MAXIMUM_SPREADSHEET_COLUMNS", 3)
+
+    document = SpreadsheetParser().parse(b"a,b,c,d,e\n1,2,3,4,5\n")
+
+    assert document.text.splitlines()[0] == "a\tb\tc"
+    assert any("columns" in warning for warning in document.warnings)
+
+
+def test_a_sheet_rendering_is_cut_at_the_character_bound_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(plain, "MAXIMUM_SPREADSHEET_CHARACTERS", 20)
+
+    document = SpreadsheetParser().parse(b"aaaaaaaaaa\nbbbbbbbbbb\ncccccccccc\n")
+
+    assert document.text == "aaaaaaaaaa"
+    assert any("cut" in warning for warning in document.warnings)
+
+
+def test_a_corrupt_workbook_part_way_through_is_a_parse_failure() -> None:
+    """A workbook that opens and then cannot be read is the file's problem, typed as one."""
+    broken = xlsx("Sheet", [["a", 1]])[:-60]
+
+    with pytest.raises(DocumentParseError):
+        SpreadsheetParser().parse(broken)
 
 
 def test_a_csv_is_read_as_a_table() -> None:

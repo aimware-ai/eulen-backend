@@ -61,6 +61,7 @@ from eulen.chat.schemas import (
     GenerationResponse,
     MessagePatch,
     MessageResponse,
+    PageImageResponse,
     RegenerateRequest,
     ScopeRequest,
     ThreadDetail,
@@ -249,6 +250,32 @@ async def read_thread(
     )
 
 
+@router.get("/citations/{citation_id}/page", summary="The page a citation points at")
+async def read_cited_page(
+    request: Request, principal: PrincipalDep, citation_id: uuid.UUID
+) -> PageImageResponse:
+    """§6.2's "exactly where the claim came from", as an image to draw the highlight over.
+
+    A citation's `bbox` is a rectangle on a page; for a student's own upload the page is in
+    the file they hold, and for a book it is nowhere a student can reach — the library's
+    scans are never served (§10.3.1). So the rendered page the ingestion kept (`page/`,
+    addressed by `corpus_page_images`) is served here, through the citation and nothing else.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        located = await service.cited_page_image(
+            session, citation_id, principal.user_id, entitled=_entitled(principal)
+        )
+    if not runtime.storage.is_configured():
+        raise errors.not_found()
+    return PageImageResponse(
+        url=await runtime.storage.presigned_read_url(located.storage_key),
+        page=located.page,
+        width=located.width,
+        height=located.height,
+    )
+
+
 @router.patch("/threads/{thread_id}", summary="Rename a thread")
 async def rename_thread(
     request: Request, principal: PrincipalDep, thread_id: uuid.UUID, patch: ThreadPatch
@@ -309,6 +336,7 @@ async def _submitted(
     source: Message | None = None,
     scope: Scope | None = None,
     skill_id: uuid.UUID | None = None,
+    attachment_ids: tuple[uuid.UUID, ...] = (),
     idempotency_key: str | None,
 ) -> StreamingResponse:
     """Submit, then follow the submission (§7.9). A refusal the submitter can act on —
@@ -336,6 +364,7 @@ async def _submitted(
         source=source,
         scope=scope,
         skill_id=skill_id,
+        attachment_ids=attachment_ids,
         idempotency_key=idempotency_key,
     )
     if submitted.refused is not None:
@@ -373,6 +402,7 @@ async def send_message(
         content=body.content,
         scope=_scope_of(body.scope),
         skill_id=body.skill_id,
+        attachment_ids=body.attachment_ids,
         idempotency_key=idempotency_key,
     )
 

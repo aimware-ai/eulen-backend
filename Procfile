@@ -8,11 +8,11 @@
 # which is the post-turn class's "seconds, must not block the response" contract applied
 # to a payment that has already been acknowledged (§24.1).
 #
-# `worker-long-running` and `worker-batch` went live in Phase 9, with §7.7's interactive
-# attachment path and §10.3's book-library path respectively -- which is also why they are
-# two entries and not one: §32.28 makes them separate pipelines sharing a chunk schema,
-# and a process draining both queues would put a batch of textbooks ahead of an upload
-# somebody is looking at.
+# `worker-long-running` went live in Phase 9, with §7.7's interactive attachment path.
+# §10.3's book-library path is the separate `ingest` process below, and not a queue worker:
+# §32.28 makes them separate pipelines sharing a chunk schema, and a book is hours of work
+# that a shared queue's time limit would end mid-document. It once had a `batch` queue and a
+# worker that nothing enqueued for; there is one way to run it now.
 #
 # There is one worker entry per queue class, not one worker (§24.2). The classes are
 # separated so they can be scaled against each other, and a process draining all of them
@@ -29,7 +29,7 @@
 # beat moved to `bakeoff`. The processes that parse documents install it, and so does the one
 # that publishes what can be parsed:
 #
-#     uv sync --frozen --group ingest      # api, worker-long-running, worker-batch, ingest
+#     uv sync --frozen --group ingest      # api, worker-long-running, ingest
 #     uv sync --frozen                     # scheduler, worker-interactive, worker-post-turn
 #
 # **`api` is on the first line, and that is a correction rather than a preference.** §32.44
@@ -66,10 +66,6 @@ worker-post-turn: python -m eulen.worker post_turn
 
 # Deep Research, Council, agent tasks, attachment ingestion, exports (§24.1). Minutes.
 worker-long-running: python -m eulen.worker long_running
-
-# Book-library ingestion (§24.1). Hours, and run from the `ingest` image rather than
-# beside the API.
-worker-batch: python -m eulen.worker batch
 
 # The batch book-library image -- a separate image with its own heavier dependency set,
 # run-and-release rather than always-on, because paying for an idle worker between

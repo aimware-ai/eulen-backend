@@ -413,6 +413,21 @@ class CorpusDocument(Base):
     retrieval boundary where context exists.
     """
 
+    ingestion_version: Mapped[int] = mapped_column(
+        Integer, server_default=sql_text("1"), nullable=False
+    )
+    """The version of the ingestion pipeline whose output this document is
+    (`eulen.knowledge.ingestion.INGESTION_VERSION`).
+
+    **What makes a re-run able to tell "unchanged" from "produced by code we have since
+    fixed".** The batch pipeline skips a document whose bytes are unchanged, and that is right
+    for a corpus that costs a hosted OCR bill per page to rebuild — but a skip keyed on the
+    bytes alone would also freeze every book at the pipeline that first read it, defects
+    included. A document whose stored version is below the pipeline's is re-read on the next
+    run; a bump is a deliberate, priced decision, made when output-affecting behaviour changes,
+    never an accident of a deploy.
+    """
+
 
 class CorpusChunk(Base):
     """§4.2's `corpus_chunks`: the retrieval unit, rectangle-addressed (§10.4)."""
@@ -674,6 +689,74 @@ class CorpusPageEmbedding(Base):
     than treating an unembedded page as a genuine non-match."""
 
 
+class CorpusPageImage(Base):
+    """`corpus_page_images`: where one page's rendered image is kept (§4.3's `page/`).
+
+    **The index the retained objects were missing.** Pages are rendered once, for OCR and for
+    the highlight a citation is drawn over, and stored under their own content address — a key
+    that is a hash of the PNG and says nothing about which document or page it belongs to. The
+    first build discarded the key it was handed, so the objects were in the bucket and nothing
+    could find them: no citation could be drawn over a page and no re-OCR could start from one.
+    This row is the address.
+
+    Keyed `(document_id, page)` and not by chunk, because a page is the unit a rendering
+    belongs to and a page commonly holds several chunks (`CorpusPageEmbedding`'s own reason).
+    The same bytes may be referenced by many rows — two students uploading one scan share one
+    object — which is why removing a document removes its rows and only deletes an object that
+    no remaining row names (`lifecycle.orphaned_page_keys`).
+    """
+
+    __tablename__ = "corpus_page_images"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id"],
+            ["corpus_documents.id"],
+            name="fk_corpus_page_images_document_id_corpus_documents",
+        ),
+        PrimaryKeyConstraint("document_id", "page", name="pk_corpus_page_images"),
+        # "Who still names this object" — the question deleting a document asks of every
+        # object it used.
+        Index("ix_corpus_page_images_storage_key", "storage_key"),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    page: Mapped[int] = mapped_column(Integer, nullable=False)
+    """The 1-based page, `corpus_chunks.page`'s own numbering."""
+
+    storage_key: Mapped[str] = mapped_column(nullable=False)
+    """`page/<sha256>` — the object the render is stored at."""
+
+    width: Mapped[int] = mapped_column(Integer, nullable=False)
+    height: Mapped[int] = mapped_column(Integer, nullable=False)
+    """The render's pixel extent, so a client can lay a `bbox` fraction over it without
+    fetching the image first."""
+
+
+class CorpusDocumentReferences(Base):
+    """`corpus_document_references`: the reference list Grobid read out of one scholarly PDF
+    (§16.4, §32.13).
+
+    **One row per document, replaced on re-ingest, and the thing the BibTeX/RIS export reads.**
+    The lane existed to give a student the bibliography of a paper they uploaded; its result
+    used to be counted in a log line and discarded, which made the whole service call a cost
+    with no product. `entries` is a JSON list of `{title, authors, year, journal, doi, raw}` —
+    the `Reference` record's own fields, and nothing a parser invented.
+    """
+
+    __tablename__ = "corpus_document_references"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id"],
+            ["corpus_documents.id"],
+            name="fk_corpus_document_references_document_id_corpus_documents",
+        ),
+        PrimaryKeyConstraint("document_id", name="pk_corpus_document_references"),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    entries: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+
+
 class RetrievalEvent(Base):
     """§4.2's `retrieval_events`: what one turn consulted, and what each source said
     (§10.11, §10.1.1).
@@ -754,7 +837,9 @@ __all__ = [
     "CorpusChunk",
     "CorpusChunkEmbedding",
     "CorpusDocument",
+    "CorpusDocumentReferences",
     "CorpusPageEmbedding",
+    "CorpusPageImage",
     "DocumentKind",
     "NotCheckedReason",
     "PageEmbeddingRole",

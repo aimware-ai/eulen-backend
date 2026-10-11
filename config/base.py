@@ -1392,8 +1392,9 @@ class AppSettings(BaseSettings):
 
     **Capture quality is the other half of this decision, and it is not configuration.**
     §33.1 item 1 calls scan capture quality the irreversible variable of the book-library
-    programme; the standard is `eulen/knowledge/ingestion/capture.py`, applied locally before
-    any hosted call, with its thresholds read off measured degradation curves
+    programme; the standard is `eulen/knowledge/ingestion/capture.py`, a local assessment for the
+    scanning operation to apply at acquisition (the ingestion pipeline does not call it),
+    with its thresholds read off measured degradation curves
     (`eval/ocr/capture-quality-v1/report.json`). It is a module constant rather than a setting
     for the reason `ANALYSIS_MODEL` is: a floor re-chosen at deploy time would be a floor no run
     measured. Where it applies operationally is `OPERATIONS.md` §7."""
@@ -1437,6 +1438,15 @@ class AppSettings(BaseSettings):
     refuses this at startup for an engine no run has cleared. An operator falling back to a
     local engine and leaving this true would have Eulen claiming a capability that engine
     measured 0.386 on, which is exactly what §7.6 says must never happen."""
+
+    ingestion_ocr_concurrency: int = Field(default=4, ge=1, le=15)
+    """How many pages of one scanned document the hosted OCR engine reads at once.
+
+    The adopted service's S0 default is 15 analyze submissions and 50 result reads per
+    second (Microsoft Learn, *Service quotas and limits*), and its own guidance is to raise
+    load gradually; 4 turns a measured 5–9 seconds per page into minutes per book while using
+    a small fraction of either. Raise it only with a raised quota. The ceiling is the service's
+    own default, so a value past it is refused at startup rather than throttled in production."""
 
     ingestion_chunk_characters: int = Field(default=1_400, gt=0)
     """The target size of a corpus chunk, in characters (§10.4).
@@ -1636,6 +1646,17 @@ class AppSettings(BaseSettings):
     turn_heartbeat_seconds: float = Field(default=10.0, gt=0)
     """How often the worker running a turn says it is still alive (§7.9)."""
 
+    attachment_ready_wait_seconds: float = Field(default=120.0, ge=0)
+    """How long a turn waits for the files it carries to finish ingestion before it answers
+    without the ones that have not (§7.7).
+
+    A turn that carries a file still being read waits on it with a visible state and never
+    silently answers without it; this is how long "waits" is. Two minutes: a typical upload
+    finishes in seconds, a scanned chapter in a minute or two, and a student who attached a
+    file and asked about it is not helped by an answer written without it. Past the bound the
+    turn answers, and the model is told that file was still being read — an honest absence, not
+    a hang. Zero disables the wait."""
+
     turn_stall_seconds: float = Field(default=45.0, gt=0)
     """How long a running turn may go unheard before the sweeper closes it as failed.
 
@@ -1692,14 +1713,6 @@ class AppSettings(BaseSettings):
     limit — a student with a larger Zotero collection simply needs a second sync to
     reach the rest of it. Without a ceiling, one student's oversized library becomes an
     unbounded job on the shared `long_running` queue (§24.1)."""
-
-    library_upload_document_max_bytes: int = Field(default=200_000_000, gt=0)
-    """Per-file cap on a Library upload (§16.1, §7.6).
-
-    The same figure `DOCUMENT_MAX_BYTES` fixes for a chat attachment
-    (`eulen/knowledge/ingestion/registry.py`) — a Library upload runs through the same
-    pipeline at the same cost, so a second, different number here would be a distinction
-    with no underlying difference to justify it."""
 
     diagram_max_characters: int = Field(default=20_000, gt=0)
     """Bound on a diagram specification's length — Mermaid or chart, in a Writer document,

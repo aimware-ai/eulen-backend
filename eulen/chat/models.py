@@ -685,6 +685,11 @@ class TurnRequest(Base):
     scope: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
     """§10.6's explicit scope as the request carried it — `{"kind", "ids"}` — or null."""
 
+    attachment_ids: Mapped[list[str] | None] = mapped_column(JSONB, default=None)
+    """The attachments this message carries, as ids in the order the student attached them, or
+    null (§7.6, §7.7). Becomes `message_attachments` rows when the request becomes a message;
+    kept here because the message does not exist until the turn starts (§7.9)."""
+
     skill_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
 
     idempotency_key: Mapped[str | None] = mapped_column(default=None)

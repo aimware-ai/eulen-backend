@@ -10,8 +10,12 @@ a task a deterministic tool solves).
 
 **Scholarly-article input only, never textbooks** (§32.13's stated scope). That is enforced
 structurally rather than by a comment: `batch.py` — the book-library pipeline — contains no
-call to this module, so a textbook cannot reach Grobid by any path. What reaches it is a
-student's uploaded PDF, where a reference list is the thing they may want to export.
+call to this module, so a textbook cannot reach Grobid by any path. What reaches it is an
+uploaded PDF (a chat attachment or a Library item), and only one that is at most
+`upload.GROBID_MAXIMUM_PAGES` long and carries a reference-section heading
+(`has_reference_section`, English or Arabic), so a handout costs no call. It is sent the
+sanitised bytes, never the raw upload, and what it returns is stored and exported as BibTeX or
+RIS rather than discarded.
 
 **A separate JVM service, not a Python dependency** (§27: *"Grobid runs as a separate service,
 not a Python dependency"*). It is reached over HTTP on the shared `httpx2` client, so it costs
@@ -33,6 +37,8 @@ namespace rather than by proximity.
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -59,6 +65,23 @@ already talks to Crossref itself — with its own polite-pool contact address (�
 own retraction exclusion (§32.40) — and letting a second service query it under a different
 identity would double the traffic and put the credibility answer in two places.
 """
+
+
+_REFERENCE_HEADING: Final = re.compile(
+    r"^\s*(?:\d+[.)]?\s*)?(?:references?|bibliography|works\s+cited|literature\s+cited|"
+    r"المراجع|المصادر|قائمة\s+المراجع|المصادر\s+والمراجع)\s*:?\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def has_reference_section(chunks: Sequence[object]) -> bool:
+    """Whether a document's text carries a reference-list heading — the mark of a paper.
+
+    The test that keeps the reference lane to scholarly articles (§32.13): a PDF of lecture
+    slides or scanned handwritten notes has no such heading, and a JVM service has nothing to
+    read in it. Matched on a line of its own, in either language, so a sentence that merely
+    mentions "references" does not qualify."""
+    return any(_REFERENCE_HEADING.search(getattr(chunk, "text", "")) for chunk in chunks)
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,5 +231,6 @@ __all__ = [
     "TEI_NAMESPACE",
     "GrobidClient",
     "Reference",
+    "has_reference_section",
     "parse_tei",
 ]

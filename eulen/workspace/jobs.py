@@ -20,13 +20,12 @@ from arq.worker import Retry
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.ledger import Reservation, reservation_for
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language, User
-from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat.models import MessageCitation
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix
+from eulen.knowledge.ingestion.upload import UploadJob
 from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.workspace import bibliography, cards, diagrams, exports
 from eulen.workspace.export import (
@@ -41,11 +40,7 @@ from eulen.workspace.export import (
 )
 from eulen.workspace.export.message_content import StoredCitation, document_from
 from eulen.workspace.indexing import LibraryIndexer
-from eulen.workspace.ingestion import (
-    LibraryIngestErrorReason,
-    LibraryIngestor,
-    ObjectNotUploadedError,
-)
+from eulen.workspace.ingestion import LibraryIngestor
 from eulen.workspace.models import (
     Document,
     EditorKind,
@@ -53,7 +48,6 @@ from eulen.workspace.models import (
     ExportFormat,
     ExportStatus,
     ExportSubjectKind,
-    LibraryIngestStatus,
     LibraryItem,
     ReferenceImportRecord,
     ReferenceManagerConnection,
@@ -82,6 +76,10 @@ class WorkspaceJobs:
     database: Database
     storage: ObjectStorage
     ingestor: LibraryIngestor
+    queue_name: str
+    """The queue `ingest_library_item` runs on, so it can schedule its own next look at the
+    same one (`knowledge/ingestion/jobs.py`'s reason)."""
+
     http: httpx2.AsyncClient
     english_configuration: str
     arabic_configuration: str
@@ -122,72 +120,36 @@ def _jobs(ctx: dict[str, Any]) -> WorkspaceJobs:
 
 
 async def ingest_library_item(
-    ctx: dict[str, Any], library_item_id: str, reservation_id: str
+    ctx: dict[str, Any], library_item_id: str, reservation_id: str, waited: int = 0
 ) -> str:
-    """§16.1's Library upload path — the same shape §7.7 gives an attachment, hold and all:
+    """§16.1's Library upload path — the same flow §7.7 gives an attachment, hold and all:
     topped up before each billed step, charged exactly what was billed when the item is ready
-    and returned in full otherwise.
+    and returned in full otherwise (`knowledge/ingestion/upload.py`).
 
-    **An upload still in flight raises, so the worker retries it** (`eulen/worker.py`'s
-    `retrying`); **the last attempt does not**, because raising there would abandon the row in
-    `processing` and the reservation open. It writes `upload_not_received` and returns the
-    credits instead — the durable failure record §24.3 requires.
+    **An upload still in flight is waited for, not retried**: the job schedules itself again
+    with a growing delay for as long as the shared grace period, and only then writes
+    `upload_not_received` and returns the credits — the durable failure record §24.3 requires.
     """
     jobs = _jobs(ctx)
-    identifier = uuid.UUID(library_item_id)
-    held = await _held_upload(jobs, identifier, reservation_id)
-    try:
-        result = await jobs.ingestor.run(
-            identifier,
-            subscription=held[0] if held is not None else None,
-            reservation=held[1] if held is not None else None,
+
+    async def requeue(next_wait: int, delay: float) -> None:
+        await ctx["redis"].enqueue_job(
+            ingest_library_item.__name__,
+            library_item_id,
+            reservation_id,
+            next_wait,
+            _defer_by=delay,
+            _queue_name=jobs.queue_name,
         )
-    except ObjectNotUploadedError:
-        if not _last_attempt(ctx, jobs):
-            raise
-        result = await jobs.ingestor.abandon(
-            identifier, LibraryIngestErrorReason.UPLOAD_NOT_RECEIVED
-        )
-    except BaseException:
-        # A defect or a cancelled worker: the run failed on Eulen's side, so the hold goes back
-        # in full (§20.5) and the exception is the worker's to report.
-        await _close_upload(jobs, identifier, reservation_id, succeeded=False)
-        raise
-    await _close_upload(
-        jobs, identifier, reservation_id, succeeded=result.status is LibraryIngestStatus.READY
+
+    return await UploadJob(ingestor=jobs.ingestor.core, database=jobs.database).run(
+        uuid.UUID(library_item_id),
+        uuid.UUID(reservation_id),
+        language=None,
+        waited=waited,
+        final_attempt=_last_attempt(ctx, jobs),
+        requeue=requeue,
     )
-    return result.status.value
-
-
-async def _held_upload(
-    jobs: WorkspaceJobs, item_id: uuid.UUID, reservation_id: str
-) -> tuple[Subscription, Reservation] | None:
-    """The upload's open hold and its payer, or `None` where there is none to top up."""
-    async with jobs.database.session() as session:
-        item = await session.get(LibraryItem, item_id)
-        if item is None:
-            return None
-        reservation = await reservation_for(session, uuid.UUID(reservation_id))
-        if reservation is None:
-            return None
-        subscription = await resolve_subscription(session, item.user_id)
-    return subscription, reservation
-
-
-async def _close_upload(
-    jobs: WorkspaceJobs, item_id: uuid.UUID, reservation_id: str, *, succeeded: bool
-) -> None:
-    """Charge or release the upload's hold (§18.5, §18.6, §29.2) — idempotent through the
-    ledger, so a retried failure handler cannot refund twice."""
-    held = await _held_upload(jobs, item_id, reservation_id)
-    if held is None:
-        logger.info(
-            "No open reservation to close for this Library upload",
-            extra={"library_item_id": str(item_id)},
-        )
-        return
-    subscription, reservation = held
-    await jobs.ingestor.metering.close(subscription, reservation, succeeded=succeeded)
 
 
 # ------------------------------------------------------------ reference-manager import ---

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 
+from eulen.knowledge.ingestion import registry as registry_module
 from eulen.knowledge.ingestion.registry import (
     ACCEPTED_TYPES,
     AUDIO_MAX_BYTES,
@@ -25,6 +26,7 @@ from eulen.knowledge.ingestion.registry import (
     by_mime,
     for_routes,
     routes,
+    signature_matches,
 )
 
 MEGABYTE = 1024 * 1024
@@ -154,10 +156,11 @@ def test_head_bytes_covers_every_declared_signature() -> None:
     assert deepest <= HEAD_BYTES
 
 
-def test_routes_covers_the_seven_of_section_seven_seven() -> None:
-    """§7.7's route table has seven rows and the enum has seven members."""
+def test_routes_covers_every_route_the_enum_names() -> None:
+    """§7.7's route table has eight rows — the seven it was written with and the notebook
+    route that makes output-stripping structural — and the enum has eight members."""
     assert routes() == frozenset(IngestionRoute)
-    assert len(IngestionRoute) == 7
+    assert len(IngestionRoute) == 8
 
 
 def test_an_unserved_route_removes_its_types_from_what_is_offered() -> None:
@@ -211,3 +214,68 @@ def test_a_row_without_the_universal_mitigation_is_refused() -> None:
             sniff=SniffKind.MAGIC,
             signatures=(Signature(b"TRUST"),),
         )
+
+
+def test_heic_is_withdrawn_where_nothing_can_decode_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row shares its route's engine and may still need something the engine does not: HEIC
+    needs a decoder Pillow lacks, and a type every upload of which fails after the student has
+    waited is the state §7.6's first property exists to prevent."""
+    monkeypatch.setattr(registry_module, "find_spec", lambda name: None)
+
+    offered = {entry.mime for entry in for_routes(frozenset(IngestionRoute))}
+
+    assert "image/heic" not in offered
+    assert "image/png" in offered
+
+
+def test_heic_is_offered_where_the_decoder_is_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(registry_module, "find_spec", lambda name: object())
+
+    assert "image/heic" in {entry.mime for entry in for_routes(frozenset(IngestionRoute))}
+
+
+@pytest.mark.parametrize(
+    ("mime", "head"),
+    [
+        ("image/webp", b"\x00\x00\x00\x00\x00\x00\x00\x00WEBPVP8 "),
+        ("audio/wav", b"\x00\x00\x00\x00\x00\x00\x00\x00WAVEfmt "),
+    ],
+)
+def test_a_riff_form_type_alone_is_not_enough(mime: str, head: bytes) -> None:
+    """A RIFF container is only WebP, or only WAV, if its container marker *and* its form type
+    say so; the form type alone matched any file with those four bytes at offset 8."""
+    entry = by_mime(mime)
+    assert entry is not None
+
+    assert not signature_matches(entry, head)
+    assert signature_matches(entry, b"RIFF" + head[4:])
+
+
+def test_a_row_cannot_claim_a_mitigation_its_route_does_not_perform() -> None:
+    """`.ipynb` declared output-stripping while sharing the text route, whose parser stripped
+    nothing. The claim is now bound to the one route that implements it."""
+    with pytest.raises(RegistryError, match="notebook_outputs_stripped"):
+        AcceptedType(
+            mime="application/x-nothing",
+            extensions=(".nothing",),
+            route=IngestionRoute.TEXT,
+            sniff=SniffKind.TEXT,
+            mitigations=(Mitigation.MAGIC_BYTE_REVALIDATION, Mitigation.NOTEBOOK_OUTPUTS_STRIPPED),
+        )
+
+
+def test_a_route_cannot_serve_a_row_that_omits_the_mitigation_it_performs() -> None:
+    with pytest.raises(RegistryError, match="notebook_outputs_stripped"):
+        AcceptedType(
+            mime="application/x-nothing",
+            extensions=(".nothing",),
+            route=IngestionRoute.NOTEBOOK,
+            sniff=SniffKind.TEXT,
+            mitigations=(Mitigation.MAGIC_BYTE_REVALIDATION,),
+        )
+
+
+def test_the_notebook_row_is_on_the_notebook_route() -> None:
+    notebook = by_mime("application/x-ipynb+json")
+
+    assert notebook is not None and notebook.route is IngestionRoute.NOTEBOOK

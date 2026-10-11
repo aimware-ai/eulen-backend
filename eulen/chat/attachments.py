@@ -28,7 +28,10 @@ the mapping rather than introducing a lookup table nothing else would use.
 **`ingest_status` is the honest state a turn waits on** (§7.7). An attachment is usable in a
 turn only once it is `ready`; a turn referencing one that is still ingesting waits on it with a
 visible state and never silently answers without it. `failed` carries a reason so a student is
-told what happened rather than watching a spinner become nothing.
+told what happened rather than watching a spinner become nothing, and a `failed` row is not
+final: uploading the same bytes again reuses the row (and so the document id) and starts a fresh
+ingestion. `ingest_status_changed_at` records when the status last moved, which is what the
+stalled-ingestion sweep reads to close a row whose worker died.
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ from enum import StrEnum
 
 from sqlalchemy import Enum, ForeignKeyConstraint, Index, Integer, PrimaryKeyConstraint
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.sql import func
 
 from eulen.data.base import Base
 
@@ -177,6 +181,16 @@ class Attachment(Base):
     ingested_at: Mapped[datetime | None] = mapped_column(default=None)
     """When it became `ready`, or null. What distinguishes a job that has not started from one
     that finished and produced nothing."""
+
+    ingest_status_changed_at: Mapped[datetime] = mapped_column(
+        server_default=func.now(), nullable=False
+    )
+    """When `ingest_status` last changed.
+
+    What the stalled-ingestion sweeper reads (`knowledge/ingestion/sweep.py`): a row that has
+    sat `pending` or `processing` for longer than any job can legitimately run is a row whose
+    worker died, whose job was lost or whose time limit expired, and it needs a terminal state
+    rather than a spinner. Written wherever the status is, by the ingestion store."""
 
 
 class MessageAttachment(Base):
