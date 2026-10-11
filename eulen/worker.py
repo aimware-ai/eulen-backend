@@ -1044,7 +1044,7 @@ async def supervise(
             await asyncio.gather(*worker.tasks.values(), return_exceptions=True)
             await pool.delete(worker.health_check_key)
         await shutdown(ctx)
-        await pool.close(close_connection_pool=True)
+        await pool.aclose(close_connection_pool=True)
 
 
 def _stop(workers: Sequence[Worker], signum: signal.Signals) -> None:

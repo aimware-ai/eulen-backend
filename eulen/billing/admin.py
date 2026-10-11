@@ -212,7 +212,7 @@ async def provision_institution(
             )
         except ValueError as error:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error)
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
             ) from error
 
         institution = provisioned.institution
@@ -241,7 +241,7 @@ async def quote(seats: int) -> QuoteResponse:
     """
     if seats < 0:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="A seat count cannot be negative.",
         )
     band = discount_for(seats)

@@ -184,7 +184,7 @@ async def read_events(
     parsed = Cursor.decode(cursor) if cursor is not None else None
     if cursor is not None and parsed is None:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Malformed cursor."
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Malformed cursor."
         )
 
     statement = (
