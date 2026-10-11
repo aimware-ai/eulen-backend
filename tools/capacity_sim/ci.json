@@ -1,11 +1,11 @@
 {
   "scenarios": [
-    "stepped-replicate",
-    "saturation",
-    "mixed",
     "faults",
-    "stepped",
+    "mixed",
+    "saturation",
     "spike",
+    "stepped",
+    "stepped-replicate",
     "sustained",
     "soak"
   ],
