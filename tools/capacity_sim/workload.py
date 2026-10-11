@@ -248,7 +248,7 @@ SCENARIOS: Final[Mapping[str, Scenario]] = {
                 _open("open-1.0", 1.0, 10, 4),
                 _open("open-1.5", 1.5, 10, 4),
                 _open("open-2.5", 2.5, 10, 0),
-                _open("drain", 0.0, 25, 0),
+                _open("arrivals-stopped", 0.0, 25, 0),
             ),
         ),
         Scenario(
