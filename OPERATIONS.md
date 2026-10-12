@@ -367,6 +367,30 @@ a different engine, model, API version or `RESULT_MAPPING_VERSION` is ignored an
 the old code made. Moving to a new `ANALYSIS_MODEL` or `API_VERSION` needs nothing: both are in the
 fingerprint.
 
+### Ingestion closure — decisions and accepted limits (founders, 2026-10-12)
+
+`fix/ingestion-closure` is closed as an implementation; these are the decisions and limits that
+closed it, so none is rediscovered as a defect.
+
+- **Original uploads are retained after a Library item is deleted** (§4.6). Deletion removes the
+  item's text, vectors, citations, references, page renders and OCR checkpoint; the uploaded file
+  stays in the bucket.
+- **`pi-heif` and its bundled LGPL-3.0 libraries are accepted** (§28). Reopen only if an image
+  containing them is ever distributed outside Eulen's own infrastructure.
+- **The GitHub Actions budget stays at $1** (it was $0 with *prevent further usage*, which turned
+  the free storage allowance's exhaustion into failed uploads). Workflow artifacts are also stored in
+  R2 on `ci/r2-artifacts`, which is not yet merged to `main`.
+- **Recovery of a scanned page by Azure operation id is built and tested against stubs and the SDK's
+  own source, not against the live service** — the key available on 2026-10-12 returned 401. It is
+  a recovery hint with a safe failure: a lookup that finds nothing or errors re-reads the page. The
+  durable per-page checkpoint, which is what makes a failed scan resume, does not depend on it. To
+  verify it when a valid key is available: analyse one page, record `poller.details["operation_id"]`,
+  then call `AzureDocumentIntelligenceEngine.recognise_resumable` with a hook whose `resume` returns
+  that id, and confirm no second submission is made and the page equals the first reading.
+- **A worker that dies after Azure accepts a page and before its operation id is stored re-reads, and
+  re-bills, that page.** At most `INGESTION_OCR_CONCURRENCY` (4) pages, about four cents at the
+  layout model's list price, per such crash. Accepted.
+
 ### An upload failed, or never finished
 
 An attachment or Library item carries `ingest_status` and, when `failed`, an `error_reason` that

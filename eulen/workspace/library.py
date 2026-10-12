@@ -107,8 +107,9 @@ async def delete_item(
     addressing shares an object between documents scanned from the same pages, so a render is
     returned only when no other page address still points at it. **The student's own upload is
     not among them**: §4.6 decides that user content is retained indefinitely and that no
-    request path deletes it, and `purge` already goes as far as a data-ownership request can
-    without reopening that — the text, vectors and citations stop existing.
+    request path deletes it (confirmed by the founders, 2026-10-12), and `purge` already goes as
+    far as a data-ownership request can without reopening that — the text, vectors, citations
+    and OCR checkpoint stop existing.
     """
     item = await get_item(session, owner_user_id, item_id)
     orphaned: list[str] = []
