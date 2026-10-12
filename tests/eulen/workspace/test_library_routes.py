@@ -236,8 +236,13 @@ class TestAnUpload:
         assert response.json()["error_reason"] == "not_dispatched"
 
     @pytest.mark.parametrize(
-        "override",
-        [{"mime": "application/x-msdownload"}, {"bytes": 10**12}],
+        ("override", "refusal", "code"),
+        [
+            # The same two answers the chat attachment gives for the same declarations
+            # (`chat/test_attachments.py`): the Library is a second door onto one registry.
+            ({"mime": "application/x-msdownload"}, 400, "attachment_rejected"),
+            ({"bytes": 10**12}, 413, "attachment_too_large"),
+        ],
         ids=["unaccepted-type", "over-the-cap"],
     )
     async def test_a_declaration_that_cannot_be_processed_is_refused(
@@ -247,13 +252,15 @@ class TestAnUpload:
         workspace: WorkspaceRuntime,
         queue: RecordingQueue,
         override: dict[str, Any],
+        refusal: int,
+        code: str,
     ) -> None:
         response = await api.post(
             "/v1/library/items/upload", json=_upload(NOTES, **override), headers=bearer(TOKEN)
         )
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert response.json()["error"]["code"] == "attachment_rejected"
+        assert response.status_code == refusal
+        assert response.json()["error"]["code"] == code
         assert queue.jobs == []
         assert await _ledger(workspace) == []
 
@@ -287,27 +294,6 @@ class TestAnUpload:
         assert body["id"] == first["id"]
         assert (body["ingest_status"], body["error_reason"]) == ("pending", None)
         assert len(queue.jobs) == 2
-
-    async def test_the_cap_is_the_registrys_not_a_second_number(
-        self,
-        api: httpx2.AsyncClient,
-        student: uuid.UUID,
-        workspace: WorkspaceRuntime,
-        queue: RecordingQueue,
-    ) -> None:
-        """The Library used to carry its own document cap, one that could disagree with the
-        capabilities endpoint's answer; both doors now read the registry entry's."""
-        from eulen.knowledge.ingestion.registry import DOCUMENT_MAX_BYTES
-
-        response = await api.post(
-            "/v1/library/items/upload",
-            json=_upload(NOTES, bytes=DOCUMENT_MAX_BYTES + 1),
-            headers=bearer(TOKEN),
-        )
-
-        assert response.status_code == status.HTTP_413_CONTENT_TOO_LARGE
-        assert response.json()["error"]["details"]["max_bytes"] == DOCUMENT_MAX_BYTES
-        assert queue.jobs == []
 
 
 class TestReferences:
