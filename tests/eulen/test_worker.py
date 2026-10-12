@@ -307,7 +307,9 @@ def test_book_library_ingestion_is_a_process_not_a_queue() -> None:
     assert "ingest_book_library" not in registered
 
 
-def test_an_upload_ingestion_has_a_longer_time_limit_than_a_memory_write() -> None:
+def test_an_upload_ingestion_has_a_longer_time_limit_than_a_memory_write(
+    settings: AppSettings,
+) -> None:
     """A scanned upload is read a page at a time by a hosted service; the worker-wide limit
     sized for the post-turn class would kill it mid-document, with the student's credits held
     and their file `processing` until a sweep found it."""
@@ -316,7 +318,8 @@ def test_an_upload_ingestion_has_a_longer_time_limit_than_a_memory_write() -> No
     assert JOB_TIMEOUTS[ingest_attachment] == INGESTION_JOB_TIMEOUT_SECONDS
     assert INGESTION_JOB_TIMEOUT_SECONDS > JOB_TIMEOUT_SECONDS
     registered = {
-        function.name: function.timeout_s for function in worker_functions(JobQueue.LONG_RUNNING)
+        function.name: function.timeout_s
+        for function in worker_functions(JobQueue.LONG_RUNNING, settings)
     }
     assert registered["ingest_attachment"] == INGESTION_JOB_TIMEOUT_SECONDS
     assert registered["ingest_library_item"] == INGESTION_JOB_TIMEOUT_SECONDS
