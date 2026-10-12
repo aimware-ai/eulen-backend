@@ -15,6 +15,12 @@ workers are CPU-bound, and under saturation it fails turns silently and exceeds 
 limit. Details, evidence and limitations follow; every figure is re-derivable from the committed
 evidence named beside it.
 
+**Since fixed (§11).** Every backend defect above is fixed on `fix/capacity-hardening` and
+re-measured against exactly 200 slots: the backend now keeps all 200 in flight, completes
+~56–60 turns a minute at saturation (95–100% of what 200 slots allow), never exceeds the
+provider's limit, loses no turn silently, and recovers from an outage in ~51 s. The provider-side
+verdict is unchanged: 200 is still only a documented default, and demand still outgrows it.
+
 ---
 
 ## 1. Provider-side capacity: what is evidenced and what is assumed
@@ -292,15 +298,17 @@ in `soak` would have had their SSE stream cut in production.
 Provider-side, nothing beyond DeepInfra's documented default of 200 concurrent requests per model
 is evidenced; no SLA is published and below-limit 429s are documented. Demand-side, the repository's
 own model saturates those 200 slots at ~195 concurrent sessions and needs 8.7× them at the
-Conservative Year-1 peak. Operationally, the launch topology delivers ~130–160 of the 200 and
-fails turns under sustained load. **Capacity suitability is NOT CONFIRMED.** Up to 200
+Conservative Year-1 peak. Operationally, the launch topology delivered ~130–160 of the 200 and
+failed turns under sustained load — before §11's fixes; after them it keeps ~192–200 in flight
+and fails 0–0.9% of turns, each honestly and free. **Capacity suitability is NOT CONFIRMED.** Up to 200
 concurrent sessions no turn ever waited for a provider slot in any run — though 0.5–3% of turns
 were still lost to F2 — and from ~250 sessions upward the system is saturated: latency, not
 throughput, absorbs every additional session.
 
-## 6. Findings outside the capacity question — escalated, not fixed
+## 6. Findings outside the capacity question
 
-Per the instruction to return findings only, none of these was changed.
+Per the instruction of the original task, none of these was changed there. All six have since
+been fixed and re-measured (§11.1).
 
 - **F1 — Every scheduled job fails.** `Dispatcher._dispatch` enqueues each due job with
   `str(work.id)` (`eulen/scheduler.py:141-146`); `sweep_stalled_turns`, `sweep_holds`,
@@ -373,7 +381,173 @@ joins over all provider records. None of these touched product code.
 
 ```
 uv run --frozen python -m tools.capacity_sim.capacity --out <dir>          # §2, offline
-# scenarios: edit tools/capacity_sim/ci.json, push to eval/deepinfra-capacity-sim
+# scenarios: edit tools/capacity_sim/ci.json, push to eval/deepinfra-capacity-sim or fix/capacity-hardening
 uv run --frozen python -m tools.capacity_sim.analysis <run dir>            # one run
 uv run --frozen python -m tools.capacity_sim.report --runs <dir> --out <dir>
 ```
+
+## 11. Hardening — every finding fixed, re-measured against exactly 200 slots
+
+Branch `fix/capacity-hardening`. DeepInfra's capacity is held at **exactly 200 concurrent requests**,
+with no higher limit and no SLA assumed; the provider-ladder architecture is out of scope and nothing
+here depends on it. Every finding in §4 and §6, and every defect the re-runs below turned up on the
+way, is fixed. All eight scenarios measured on `dd0f093` in run `38179744165` against the baseline
+of §4 (runs `38081153198` / `38093729365`), evidence on `capacity-evidence/38179744165/<scenario>`;
+the one fix that came after it (F14, `22f8382`) re-measured in `mixed` (§11.7).
+
+### 11.1 Root causes and fixes
+
+| # | Symptom (where measured) | Root cause | Fix | Commit |
+|---|---|---|---|---|
+| F1 | Every scheduled job failed forever (§6) | The dispatcher passes each due row's id; eleven maintenance jobs took only `ctx` and raised `TypeError`, and reschedule only on success | `dispatched` adapts every ctx-only scheduled job; `READS_DUE_WORK_ID` names the one that reads it | `e0b41fd` |
+| F2 | Turns and Council killed at 900 s, left `streaming`, no terminal event (§4.3) | ARQ's worker-wide `JOB_TIMEOUT_SECONDS` bounded work that waits in admission; a cancelled turn never closed itself | Work that waits for admission is bounded by its hold (`admitted_work_ceiling` = lease − 5 min); a turn, Council and Deep Research each run under a deadline inside the hold (`CreditService.seconds_left`); a cancelled turn is closed failed and told, shielded; ARQ's claim is short and renewed; the sweeper leaves a turn still queued in the broker alone | `e0b41fd` |
+| F3 | Provider limit exceeded, 107 over-limit 429s (§4.3, I1 failed) | The admission lease lived 630 s, a stream up to 900 s, so a live stream's slot was handed on | A lease is a 60 s dead-holder reclaim renewed every 15 s for as long as its call runs | `2918322` |
+| F4 | 89% of turns failed individually in a 3-minute outage (§4.4) | Any success deleted the breaker, including calls admitted before the outage | The breaker hears only news: in half-open only the probe decides; when closed, a success clears failures only if admitted after the run of failures began; when open, outcomes are ignored | `2918322` |
+| CPU | Two interactive workers at 96–98% CPU; ~130–160 of 200 slots used (§4.2) | Two Redis round trips per streamed token, and every waiter polling every 50 ms | A streamed answer is written in 100 ms batches, adjacent text joined, one pipelined round trip each; a waiter polls by its distance from a free slot | `4945377`, `2918322` |
+| F5 | First turn of a fresh process downloads the tokenizer encoding (§6) | `tiktoken` fetches `o200k_base` at runtime | The encoding ships in the package, hash-pinned, and no process downloads it | `bd71f4b` |
+| F6 | A browser redirect hop to an internal address went unchecked (§6) | Playwright routes only the first URL of a redirect chain | Every request is observed; a hop to a refused address discards the page, and the session is still billed | `6cd9aa3` |
+| F7 | Interim re-run: 369 over-limit 429s in `stepped-replicate` | The OpenAI SDK retried a *timed-out* non-streamed call while the provider was still generating the first copy | Non-streamed calls are bounded from outside (`asyncio.timeout`), the SDK's own timeout above it, so a timeout ends the call; 429, 5xx and connection errors are still retried | `42d54da` |
+| F8 | Interim re-run: `saturation` open-2.5 fell to 4.7 turns/min | A 429 counted as an outage, so the provider's backpressure opened the breaker | A 429 is `ProviderBusyError`: the call fails honestly, the breaker does not move | `42d54da` |
+| F9 | Interim re-run: slow recovery from half-open | A streamed probe reported success only when the whole answer had arrived | A stream reports success at its first event | `42d54da` |
+| F10 | (exposed by F7) | A non-streamed call abandoned in flight — timed out or Stopped — gave its slot back while the provider may still count it | Its slot is kept, in the background, for its output cap at 10 tok/s (the 5th-percentile decode rate of `eval/launch/load_test_256k`) less the time already run | `42d54da` |
+| F11 | Interim re-run: admission shut for **525 s** after a 3-minute outage had ended | Half-open allowed one slot *in total*, and every lease still held by a stream begun before the outage counted against it | Half-open admits one probe beside whatever is still running; an abandoned probe stands down while keeping its slot | `3d4ea61` |
+| F12 | Interim re-run: post-turn queue grew 45 jobs/min at step-100 with 109 slots free, worker at 2% CPU | `worker-post-turn` ran ARQ's default of 10 jobs, though each job only waits on admission | The post-turn pool runs `INFERENCE_MAX_CONCURRENCY` jobs; admission is the bound (§24.2) | `e4a045c` |
+| F13 | Interim re-run: Council backlog without bound in `mixed`; 7 sessions still queued at the end | Councils no longer killed at 900 s ran 400–1,900 s and held all 10 long-running slots, ahead of ingestion too | Deep Research and Council get their own pool, `LONG_RUNNING_AGENT`, sized to fill every provider slot (200 ÷ 4 panelists = 50), served by a second ARQ worker **inside** `worker-long-running` — no new process, no new Postgres connections (80 of 85 are already spoken for). Ingestion, imports and exports keep 10, bounding memory and the export browser | `e4a045c` |
+| F14 | Final run: every turn pasting a 100K–240K-token document failed its lexical retrieval rung (also in the baseline, 7 in `mixed`) | The whole message, ~1 million characters, went to `plainto_tsquery`, and Postgres refused it: *stack depth limit exceeded* | The lexical arm searches the turn cut to 4,000 characters at a word boundary, with the router's hint whole — nine times the longest measured question (298 in both gold sets, 437 in the thinking sweep), so no real question changes | `22f8382` |
+| — | 21 turns in a run's database closed failed with no log line saying why | A turn closed because its job was cancelled (a worker shutting down) logged nothing | It is logged, so every failed turn has a line | `22f8382` |
+
+Each fix carries regression tests that fail without it (`tests/eulen/inference/test_admission.py`,
+`test_reported.py`, `test_client.py`, `test_metered.py`, `tests/eulen/test_worker.py`,
+`tests/eulen/chat/test_turn_queue.py`, `test_stream_batching.py`, `test_streaming.py`,
+`tests/eulen/inference/test_tokens.py`, `tests/eulen/knowledge/external/test_fetch.py`,
+`tests/eulen/knowledge/test_library.py`). Two deprecated calls on Eulen's own side went with
+them (`ad43e0f`).
+
+### 11.2 Results — baseline against final code, 200 slots
+
+Each row is the scenario's steady-state window (warm-up excluded), baseline → final. Turns/min
+are completed turns; "in flight" is the provider's own count of concurrent chat requests;
+"idle" is admission leases with no request at the provider; CPU is each interactive worker.
+
+| Scenario / phase | Turns/min | e2e p50 s | Failed turns | In flight (mean) | Leased but idle | Worker CPU | Redis cmd/s |
+|---|---|---|---|---|---|---|---|
+| stepped 200 | 38.0 → **56.4** | 207 → 124 | 5/317 → 4/466 | 121 → 188 | 48.5 → 0.1 | 94 → 91% | 11.7k → 7.3k |
+| stepped 300 | 47.0 → **55.8** | 269 → 242 | 19/380 → 1/448 | 139 → 198 | 60.7 → 1.4 | 97 → 93% | 24.3k → 16.9k |
+| stepped 400 | 49.1 → **56.5** | 365 → 325 | 26/399 → 0/462 | 153 → 199 | 47.3 → 0.5 | 98 → 92% | 42.3k → 19.8k |
+| stepped 600 | 43.2 → **56.4** | 649 → 531 | 0/349 → 0/442 | 138 → 200 | 61.7 → 0.3 | 96 → 95% | 43.6k → 19.3k |
+| stepped-replicate 400 | 44.4 → **59.1** | 370 → 314 | 21/369 → 3/478 | 135 → 199 | 64.7 → 0.7 | 97 → 92% | 38.4k → 20.0k |
+| stepped-replicate 600 | 43.4 → **56.9** | 616 → 547 | 0/333 → 1/451 | 131 → 199 | 69.2 → 1.2 | 96 → 94% | 45.3k → 19.5k |
+| sustained 250 | 62.8 → 58.3 | 146 → 174 | 10/2,627 → 12/2,452 | 186 → 199 | 12.9 → 1.0 | 98 → 95% | 22.6k → 14.0k |
+| soak 200, 2 h | 44.8 → **55.5** | 162 → 129 | 49/5,434 → 25/6,676 | 140 → 192 | 26.2 → 0.3 | 96 → 85% | 14.5k → 13.7k |
+| spike burst-800 | 37.8 → **58.8** | 881 → 676 | 92/1,150 → 8/1,386 | 131 → 199 | 68.2 → 0.2 | 95 → 93% | 40.9k → 19.7k |
+| saturation 1.5/s | 39.7 → **53.3** | 794 → 374 | 61/536 → 4/520 | 120 → 198 | 80.4 → 2.0 | 94 → 87% | 41.1k → 24.0k |
+| saturation 2.5/s | 43.7 → **59.9** | 1,478 → 882 | **778/1,435 → 11/1,434** | 124 → 200 | 75.7 → 0.3 | 94 → 89% | 43.5k → 21.8k |
+| mixed 250 | 46.0 → 47.4 | 212 → 224 | 16/1,484 → 10/1,529 | 159 → 193 | 40.8 → 7.2 | 96 → 82% | 19.9k → 24.9k |
+| faults outage | 24.0 → 25.3 | 218 → 265 | **764/858 → 2/98** | — | — | — | — |
+| faults recovered | 37.8 → 39.4 | 139 → 136 | 1/634 → 4/665 | 118 → 143 | 10.1 → 0.2 | 92 → 84% | 13.0k → 8.2k |
+
+- **The 200 slots are used.** Under load the provider sees 192–200 requests in flight against
+  ~130–160 before, and leases held with nothing at the provider fall from 40–80 to ~0–2: the
+  backend is no longer its own bottleneck. Over-limit 429s: **0 in every scenario** (107 before).
+- **The ceiling is now the provider's, and it is honest.** At saturation the system completes
+  **~56–60 turns a minute**. The final code does ~202 slot-seconds of provider work per turn,
+  so exactly 200 slots allow 200 × 60 ÷ 202 ≈ **59.4** (Little's law; §2's model said 58.5):
+  measured throughput is 95–100% of what 200 slots can carry. The baseline's apparently higher
+  `sustained` figure (62.8) bought itself by not doing each turn's post-turn work — the memory
+  judge ran for **26%** of answers there (860 of 3,367; 943 of 3,598 in `stepped`), against
+  **100%** now (3,118 of 3,118; 4,370 of 4,372), and titles four times as often. No more turns
+  per minute exist inside 200 slots; past ~200 sessions, every additional one is latency.
+- **Failed turns are honest and rare**: 0–0.9% of turns under saturation, each one
+  `provider_unavailable`, its hold released, its student told. Every one logged is the decided
+  900 s stream deadline (§20.5, `ProviderTimeoutError`) on the simulation's long-tail answers.
+- **Council** (`mixed`): 41 sessions completed, 14 failed honestly, **0 left queued**, against
+  32 completed and 22 killed mid-deliberation before. The 14 are Council calls past the decided
+  600 s non-streamed bound (`inference_request_timeout_seconds`, measured to cover p99 of real
+  turns); the simulation draws Council lengths from the chat corpus, 36% longer (§7).
+
+### 11.3 Recovery and drain
+
+- **Outage recovery: 51 s.** The 3-minute outage ended at t = 1,380 s; admission was back to
+  200 slots at t ≈ 1,431 s — the 30 s cooldown and one probe. Before F11 the same recovery took
+  525 s; in the baseline the breaker never held, so there was nothing to recover from but 764
+  failed turns. During the outage turns queue (mean 122 waiters) rather than fail: 2 of 98 did.
+- **Saturation drains.** When arrivals stopped after 10 minutes at 2.5 new turns a second, 1,316
+  turns were queued and 396 calls waiting for a slot; the waiters cleared in **1,359 s** and every
+  generation ended terminal. The baseline had not recovered after 30 minutes and left 593
+  generations `streaming` for good.
+- **The post-turn backlog is bounded and drains.** Through 50 minutes of `sustained` 250 with ~1
+  free slot it grew by 1.1 jobs a minute (to 59), against +199 a minute before; after every burst
+  it returns to zero (`spike` 669 → 0, `saturation` 754 → 1, `faults` 101 → 0).
+- **Every turn ends.** No run left a generation `streaming` or a turn request `running`, where
+  the baseline left 16–593 per scenario.
+
+### 11.4 Invariants
+
+| Invariant | Baseline | Final |
+|---|---|---|
+| I1 never exceed the provider limit | failed in `spike` (107 over-limit 429s) | **holds in all eight** |
+| I2 no hard failure under saturation | failed in all eight | still fails by its strict definition (zero failures); failures are 0–0.9%, each the decided 900 s deadline or 600 s call bound, honest and free |
+| I3 `queued` bare and before tokens | holds | holds |
+| I4 no hold left open | failed in `saturation` (81 reserved) | **holds in all eight** |
+| I5 within Railway's 15-minute request | failed in all eight | still fails (§11.5), far less: `saturation` 1,685 → 715, `spike` 599 → 158 |
+| V1–V4 validity | hold | hold |
+
+### 11.5 Hard limits that remain
+
+Within exactly 200 concurrent requests and no SLA, these remain, and are not defects:
+
+1. **Throughput ceiling ≈ 56–60 turns/min** (~59.4 by Little's law at ~202 slot-seconds a turn).
+   Past ~195–200 concurrent sessions, every additional session is latency — the median turn
+   takes 5.4 minutes end to end at 400 sessions and 11.3 at an 800-session burst. Only more
+   provider capacity, or less work per turn, moves it.
+2. **Railway's 15-minute request limit (I5).** A turn that queued for minutes and then streams up to
+   the decided 900 s deadline passes 15 minutes. The turn is not lost: it runs in the worker, every
+   SSE route honours `Last-Event-ID`, and `reattach` resumes exactly where the connection dropped
+   (§7.5, `eulen/chat/router.py`), so a browser's automatic reconnect loses nothing.
+3. **Work waits at most `admitted_work_ceiling` (6,900 s).** A turn, Council or Deep Research run
+   that cannot finish inside its hold's lifetime is closed failed and free rather than kept past it.
+4. **An abandoned non-streamed call keeps its slot** for up to its output cap at 10 tok/s (F10),
+   because nothing documents whether DeepInfra stops counting a request when the client goes away.
+   If it does, that is capacity held idle: 7.2 slots on average in `mixed`, where Council calls
+   time out; ~0–2 elsewhere.
+5. **A deploy closes the turns in flight**, honestly and free (F2): a stream cut by a SIGTERM
+   cannot be resumed, and ARQ's redelivery finds the turn already closed.
+6. **The ARQ backlog is FIFO.** §20.2's priority and aging order calls waiting for a provider slot;
+   the order in which queued turns are *picked up* by a worker is arrival order.
+7. **Outage handling is a 30 s cooldown and one probe**: a provider that recovers is used again
+   within ~30–60 s, and one that flaps reopens the breaker each time it fails its probe.
+8. **The hosted browser's redirect check** (F6) is a check at an instant; a self-run Chromium on
+   Railway's private network still needs the egress policy `OPERATIONS.md` describes.
+
+### 11.6 Verification
+
+- **Tests, in CI** (`ci.yml`, affected paths only): `38179749789` on `dd0f093` — 1,510 passed,
+  9 skipped (the live-provider tests, which need a key no CI step holds), 0 failed; `38194061126`
+  on the retrieval fix (§11.7) — 2,765 passed, 9 skipped, 0 failed, the knowledge suite
+  included. Lint and type check (623 files) clean throughout. The jobs show red only because
+  the organisation's artifact storage quota refuses the coverage upload.
+- **Load**: run `38179744165`, all eight scenarios on `dd0f093`, each on its own runner, with the
+  non-billing guarantees of §3 (no secret in any step; egress refused by the kernel; V2 held).
+- **Regressions checked**: every scenario's failures, refusals and logs read per cause; the
+  intermediate runs `38155352857` and `38167503259` found F7–F13, each fixed and re-measured
+  here.
+
+### 11.7 The lexical-query bound, re-measured
+
+`mixed` re-run on `3917b6d` (F14, run `38195600126`; evidence on
+`capacity-evidence/38195600126/mixed`), against the same scenario in `38179744165`:
+
+| | Before F14 | After F14 |
+|---|---|---|
+| Lexical rungs failed with *stack depth limit exceeded* | 7 | **0** |
+| Retrieval rungs failed, any cause | 7 | **0** |
+| Turns/min | 47.4 | **50.1** |
+| e2e p50 / p95 s | 224 / 610 | 218 / 537 |
+| Failed turns | 10/1,529 | 8/1,614 |
+| Provider in flight (mean) / leased but idle | 192.8 / 7.2 | 195.2 / 4.6 |
+| Council sessions completed / failed / left queued | 41 / 14 / 0 | 49 / 13 / 0 |
+| Redis cmd/s | 24.9k | 17.3k |
+
+I1, I3 and I4 hold; every generation ended terminal. Two router calls of 1,614 turns ran past the
+decided 600 s call bound and those turns retrieved without the router's hints — §10.2's
+documented degradation, both answered. The one turn its worker's shutdown closed is now logged.
