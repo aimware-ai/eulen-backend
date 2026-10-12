@@ -1,0 +1,449 @@
+{
+  "provider_slots": 200,
+  "session_shape": {
+    "turns": 3.0,
+    "seconds": 600.0,
+    "status": "ASSUMED"
+  },
+  "tpm_limit_claimed": 1100000,
+  "by_dial": {
+    "low": {
+      "slot_seconds": {
+        "router": 20.12,
+        "answer": 78.99,
+        "memory_judge": 28.08,
+        "title_amortised": 5.03,
+        "total": 132.23
+      },
+      "break_even_sessions": 303,
+      "tokens_per_minute_at_all_slots": {
+        "prompt": 687485,
+        "output": 490205
+      },
+      "launch": [
+        {
+          "sessions": 100,
+          "turns_per_second": 0.5,
+          "slots_demanded": 66.1,
+          "ratio_to_slots": 0.331,
+          "fits": true,
+          "probability_a_turn_waits": 0.0,
+          "mean_wait_seconds": 0.0
+        },
+        {
+          "sessions": 200,
+          "turns_per_second": 1.0,
+          "slots_demanded": 132.2,
+          "ratio_to_slots": 0.661,
+          "fits": true,
+          "probability_a_turn_waits": 0.0,
+          "mean_wait_seconds": 0.0
+        },
+        {
+          "sessions": 300,
+          "turns_per_second": 1.5,
+          "slots_demanded": 198.3,
+          "ratio_to_slots": 0.992,
+          "fits": true,
+          "probability_a_turn_waits": 0.8628,
+          "mean_wait_seconds": 68.848
+        },
+        {
+          "sessions": 500,
+          "turns_per_second": 2.5,
+          "slots_demanded": 330.6,
+          "ratio_to_slots": 1.653,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 59.2
+        },
+        {
+          "sessions": 900,
+          "turns_per_second": 4.5,
+          "slots_demanded": 595.0,
+          "ratio_to_slots": 2.975,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 179.2
+        }
+      ],
+      "growth": {
+        "conservative_year1": {
+          "sessions": 1692,
+          "turns_per_second": 8.46,
+          "slots_demanded": 1118.7,
+          "ratio_to_slots": 5.593,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 416.8
+        },
+        "base_year1": {
+          "sessions": 5076,
+          "turns_per_second": 25.38,
+          "slots_demanded": 3356.0,
+          "ratio_to_slots": 16.78,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 1432.0
+        },
+        "base_mature": {
+          "sessions": 42301,
+          "turns_per_second": 211.505,
+          "slots_demanded": 27967.0,
+          "ratio_to_slots": 139.835,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 12599.5
+        },
+        "optimistic_mature": {
+          "sessions": 84601,
+          "turns_per_second": 423.005,
+          "slots_demanded": 55933.4,
+          "ratio_to_slots": 279.667,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 25289.5
+        }
+      }
+    },
+    "medium": {
+      "slot_seconds": {
+        "router": 20.12,
+        "answer": 151.98,
+        "memory_judge": 28.08,
+        "title_amortised": 5.03,
+        "total": 205.22
+      },
+      "break_even_sessions": 195,
+      "tokens_per_minute_at_all_slots": {
+        "prompt": 442975,
+        "output": 497143
+      },
+      "launch": [
+        {
+          "sessions": 100,
+          "turns_per_second": 0.5,
+          "slots_demanded": 102.6,
+          "ratio_to_slots": 0.513,
+          "fits": true,
+          "probability_a_turn_waits": 0.0,
+          "mean_wait_seconds": 0.0
+        },
+        {
+          "sessions": 200,
+          "turns_per_second": 1.0,
+          "slots_demanded": 205.2,
+          "ratio_to_slots": 1.026,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 1.5
+        },
+        {
+          "sessions": 300,
+          "turns_per_second": 1.5,
+          "slots_demanded": 307.8,
+          "ratio_to_slots": 1.539,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 31.5
+        },
+        {
+          "sessions": 500,
+          "turns_per_second": 2.5,
+          "slots_demanded": 513.0,
+          "ratio_to_slots": 2.565,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 91.5
+        },
+        {
+          "sessions": 900,
+          "turns_per_second": 4.5,
+          "slots_demanded": 923.5,
+          "ratio_to_slots": 4.617,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 211.5
+        }
+      ],
+      "growth": {
+        "conservative_year1": {
+          "sessions": 1692,
+          "turns_per_second": 8.46,
+          "slots_demanded": 1736.1,
+          "ratio_to_slots": 8.681,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 449.1
+        },
+        "base_year1": {
+          "sessions": 5076,
+          "turns_per_second": 25.38,
+          "slots_demanded": 5208.4,
+          "ratio_to_slots": 26.042,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 1464.3
+        },
+        "base_mature": {
+          "sessions": 42301,
+          "turns_per_second": 211.505,
+          "slots_demanded": 43404.1,
+          "ratio_to_slots": 217.02,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 12631.8
+        },
+        "optimistic_mature": {
+          "sessions": 84601,
+          "turns_per_second": 423.005,
+          "slots_demanded": 86807.1,
+          "ratio_to_slots": 434.035,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 25321.8
+        }
+      }
+    },
+    "high": {
+      "slot_seconds": {
+        "router": 20.12,
+        "answer": 186.76,
+        "memory_judge": 28.08,
+        "title_amortised": 5.03,
+        "total": 240.0
+      },
+      "break_even_sessions": 167,
+      "tokens_per_minute_at_all_slots": {
+        "prompt": 378771,
+        "output": 499010
+      },
+      "launch": [
+        {
+          "sessions": 100,
+          "turns_per_second": 0.5,
+          "slots_demanded": 120.0,
+          "ratio_to_slots": 0.6,
+          "fits": true,
+          "probability_a_turn_waits": 0.0,
+          "mean_wait_seconds": 0.0
+        },
+        {
+          "sessions": 200,
+          "turns_per_second": 1.0,
+          "slots_demanded": 240.0,
+          "ratio_to_slots": 1.2,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 10.0
+        },
+        {
+          "sessions": 300,
+          "turns_per_second": 1.5,
+          "slots_demanded": 360.0,
+          "ratio_to_slots": 1.8,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 40.0
+        },
+        {
+          "sessions": 500,
+          "turns_per_second": 2.5,
+          "slots_demanded": 600.0,
+          "ratio_to_slots": 3.0,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 100.0
+        },
+        {
+          "sessions": 900,
+          "turns_per_second": 4.5,
+          "slots_demanded": 1080.0,
+          "ratio_to_slots": 5.4,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 220.0
+        }
+      ],
+      "growth": {
+        "conservative_year1": {
+          "sessions": 1692,
+          "turns_per_second": 8.46,
+          "slots_demanded": 2030.4,
+          "ratio_to_slots": 10.152,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 457.6
+        },
+        "base_year1": {
+          "sessions": 5076,
+          "turns_per_second": 25.38,
+          "slots_demanded": 6091.2,
+          "ratio_to_slots": 30.456,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 1472.8
+        },
+        "base_mature": {
+          "sessions": 42301,
+          "turns_per_second": 211.505,
+          "slots_demanded": 50761.3,
+          "ratio_to_slots": 253.807,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 12640.3
+        },
+        "optimistic_mature": {
+          "sessions": 84601,
+          "turns_per_second": 423.005,
+          "slots_demanded": 101521.5,
+          "ratio_to_slots": 507.607,
+          "fits": false,
+          "probability_a_turn_waits": 1.0,
+          "mean_wait_seconds": null,
+          "backlog_growth_turns_per_minute": 25330.3
+        }
+      }
+    }
+  },
+  "cross_check": {
+    "measured_whole_turn_seconds_at_default": {
+      "mean": 148.9,
+      "p50": 132.1,
+      "n": 109
+    },
+    "note": "A measured live turn at the default setting (router + answer, grounded and ungrounded, eval/thinking/) is an independent estimate of the foreground part of W."
+  },
+  "session_rate_sensitivity": [
+    {
+      "turns_per_10_minutes": 1.0,
+      "break_even_sessions_at_default": 585
+    },
+    {
+      "turns_per_10_minutes": 2.0,
+      "break_even_sessions_at_default": 292
+    },
+    {
+      "turns_per_10_minutes": 3.0,
+      "break_even_sessions_at_default": 195
+    },
+    {
+      "turns_per_10_minutes": 4.0,
+      "break_even_sessions_at_default": 146
+    },
+    {
+      "turns_per_10_minutes": 6.0,
+      "break_even_sessions_at_default": 97
+    }
+  ],
+  "from_simulation": [
+    {
+      "run": "spike",
+      "phase": "baseline-100",
+      "slot_seconds_per_turn": {
+        "estimate": 192.847,
+        "low": 173.652,
+        "high": 214.91
+      },
+      "break_even_sessions": 207,
+      "conservative_year1": {
+        "sessions": 1692,
+        "turns_per_second": 8.46,
+        "slots_demanded": 1631.5,
+        "ratio_to_slots": 8.157,
+        "fits": false,
+        "probability_a_turn_waits": 1.0,
+        "mean_wait_seconds": null,
+        "backlog_growth_turns_per_minute": 445.4
+      }
+    },
+    {
+      "run": "spike",
+      "phase": "burst-800",
+      "slot_seconds_per_turn": {
+        "estimate": 177.282,
+        "low": 170.272,
+        "high": 184.705
+      },
+      "break_even_sessions": 226,
+      "conservative_year1": {
+        "sessions": 1692,
+        "turns_per_second": 8.46,
+        "slots_demanded": 1499.8,
+        "ratio_to_slots": 7.499,
+        "fits": false,
+        "probability_a_turn_waits": 1.0,
+        "mean_wait_seconds": null,
+        "backlog_growth_turns_per_minute": 439.9
+      }
+    },
+    {
+      "run": "spike",
+      "phase": "recovery-100",
+      "slot_seconds_per_turn": {
+        "estimate": 165.983,
+        "low": 157.324,
+        "high": 175.002
+      },
+      "break_even_sessions": 241,
+      "conservative_year1": {
+        "sessions": 1692,
+        "turns_per_second": 8.46,
+        "slots_demanded": 1404.2,
+        "ratio_to_slots": 7.021,
+        "fits": false,
+        "probability_a_turn_waits": 1.0,
+        "mean_wait_seconds": null,
+        "backlog_growth_turns_per_minute": 435.3
+      }
+    }
+  ],
+  "timing_model": {
+    "ttft_intercept_seconds": 1.155,
+    "ttft_seconds_per_uncached_token": 4.245769016737298e-05,
+    "decode_tokens_per_second_p50": 42.82,
+    "provenance": [
+      {
+        "path": "eval/economics/holds/calls.jsonl",
+        "sha256": "15d7388e073ea65d391a1bc6cb4609df7b8752e3ce89bc9539d0ab1a04627d16",
+        "lines": 1813
+      },
+      {
+        "path": "eval/thinking/runs/primary.jsonl",
+        "sha256": "1e41808eef2354e43786a737699e87d5712d581523d7bc85e0f48df20abc2c19",
+        "lines": 622
+      },
+      {
+        "path": "eval/thinking/runs/holdout.jsonl",
+        "sha256": "b44a6baee855184c03414c9636c236219f111fff530d1f2c16099ff921a4a0e0",
+        "lines": 252
+      },
+      {
+        "path": "eval/launch/load_test_256k/observations.jsonl",
+        "sha256": "530ad4a1bad07e3370f233f04b4c61c41ed325ba1f4e762e97907cc46e5efb2c",
+        "lines": 240
+      }
+    ]
+  }
+}

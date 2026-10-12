@@ -1,0 +1,133 @@
+{
+  "scenario": {
+    "name": "mixed",
+    "purpose": "Foreground chat with background work competing for the same provider slots: Council fan-out, post-turn jobs, and large-context turns.",
+    "phases": [
+      {
+        "name": "mixed-250",
+        "kind": "closed",
+        "seconds": 2400.0,
+        "level": 250,
+        "warmup_seconds": 480.0,
+        "mix": {
+          "council_share": 0.2,
+          "large_context_share": 0.05,
+          "large_context_tokens": [
+            100000,
+            240000
+          ]
+        },
+        "provider": {}
+      }
+    ],
+    "shape": {
+      "mean_turns": 3.0,
+      "mean_think_seconds": 60.0,
+      "max_turns": 12
+    },
+    "tier_shares": {
+      "idle": 0.3333333333333333,
+      "mach": 0.3333333333333333,
+      "escape": 0.3333333333333333
+    },
+    "users": 0,
+    "drain_seconds": 900.0,
+    "seed": 20261010
+  },
+  "seed": 20261010,
+  "started_at": "2026-10-11T16:25:51.999166+00:00",
+  "runner": {
+    "host": "pke2ogck5ac4q",
+    "platform": "Linux-7.1.4-x86_64-with-glibc2.39",
+    "python": "3.13.14",
+    "cpus_logical": 8,
+    "cpus_physical": 4,
+    "memory_total": 16832385024,
+    "git_revision": "67f999e1f01390eadd09b1709b88661a9f82ecd9",
+    "github_run_id": "38155352857"
+  },
+  "evidence": [
+    {
+      "path": "eval/economics/holds/calls.jsonl",
+      "sha256": "15d7388e073ea65d391a1bc6cb4609df7b8752e3ce89bc9539d0ab1a04627d16",
+      "lines": 1813
+    },
+    {
+      "path": "eval/thinking/runs/primary.jsonl",
+      "sha256": "1e41808eef2354e43786a737699e87d5712d581523d7bc85e0f48df20abc2c19",
+      "lines": 622
+    },
+    {
+      "path": "eval/thinking/runs/holdout.jsonl",
+      "sha256": "b44a6baee855184c03414c9636c236219f111fff530d1f2c16099ff921a4a0e0",
+      "lines": 252
+    },
+    {
+      "path": "eval/launch/load_test_256k/observations.jsonl",
+      "sha256": "530ad4a1bad07e3370f233f04b4c61c41ed325ba1f4e762e97907cc46e5efb2c",
+      "lines": 240
+    }
+  ],
+  "topology": [
+    "api-1",
+    "api-2",
+    "worker-interactive-1",
+    "worker-interactive-2",
+    "worker-post-turn",
+    "worker-long-running",
+    "worker-scheduled",
+    "scheduler"
+  ],
+  "open_files": {
+    "soft_before": 1024,
+    "hard": 131072
+  },
+  "egress": {
+    "1.1.1.1:443": "refused:ConnectionRefusedError",
+    "api.deepinfra.com:443": "refused:ConnectionRefusedError"
+  },
+  "students": {
+    "count": 5300,
+    "seconds": 18.6
+  },
+  "preflight": {
+    "seconds": 76.2,
+    "events": 535
+  },
+  "exited_during_run": [],
+  "exit_codes": {
+    "provider": -9,
+    "api-1": -15,
+    "api-2": -15,
+    "worker-interactive-1": 0,
+    "worker-interactive-2": 0,
+    "worker-post-turn": 0,
+    "worker-long-running": 0,
+    "worker-scheduled": 0,
+    "scheduler": 0
+  },
+  "database": {
+    "generations": {
+      "failed": 7,
+      "complete": 1686
+    },
+    "failed_generation_codes": {
+      "provider_unavailable": 7
+    },
+    "turn_requests": {
+      "done": 1693
+    },
+    "credit_ledger": {
+      "released": 20,
+      "settled": 1714,
+      "reserved": 5
+    },
+    "council_sessions": {
+      "completed": 28,
+      "queued": 5,
+      "failed": 13
+    }
+  },
+  "sweeper_closures": 0,
+  "finished_at": "2026-10-11T17:23:11.440300+00:00"
+}

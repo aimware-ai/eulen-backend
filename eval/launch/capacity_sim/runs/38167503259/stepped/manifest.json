@@ -1,0 +1,208 @@
+{
+  "scenario": {
+    "name": "stepped",
+    "purpose": "Locates the knee: closed-loop concurrency stepped through and past the provider limit, each step held long enough for steady state.",
+    "phases": [
+      {
+        "name": "step-50",
+        "kind": "closed",
+        "seconds": 840.0,
+        "level": 50,
+        "warmup_seconds": 360.0,
+        "mix": {
+          "council_share": 0.0,
+          "large_context_share": 0.0,
+          "large_context_tokens": [
+            100000,
+            240000
+          ]
+        },
+        "provider": {}
+      },
+      {
+        "name": "step-100",
+        "kind": "closed",
+        "seconds": 840.0,
+        "level": 100,
+        "warmup_seconds": 360.0,
+        "mix": {
+          "council_share": 0.0,
+          "large_context_share": 0.0,
+          "large_context_tokens": [
+            100000,
+            240000
+          ]
+        },
+        "provider": {}
+      },
+      {
+        "name": "step-200",
+        "kind": "closed",
+        "seconds": 840.0,
+        "level": 200,
+        "warmup_seconds": 360.0,
+        "mix": {
+          "council_share": 0.0,
+          "large_context_share": 0.0,
+          "large_context_tokens": [
+            100000,
+            240000
+          ]
+        },
+        "provider": {}
+      },
+      {
+        "name": "step-300",
+        "kind": "closed",
+        "seconds": 840.0,
+        "level": 300,
+        "warmup_seconds": 360.0,
+        "mix": {
+          "council_share": 0.0,
+          "large_context_share": 0.0,
+          "large_context_tokens": [
+            100000,
+            240000
+          ]
+        },
+        "provider": {}
+      },
+      {
+        "name": "step-400",
+        "kind": "closed",
+        "seconds": 840.0,
+        "level": 400,
+        "warmup_seconds": 360.0,
+        "mix": {
+          "council_share": 0.0,
+          "large_context_share": 0.0,
+          "large_context_tokens": [
+            100000,
+            240000
+          ]
+        },
+        "provider": {}
+      },
+      {
+        "name": "step-600",
+        "kind": "closed",
+        "seconds": 840.0,
+        "level": 600,
+        "warmup_seconds": 360.0,
+        "mix": {
+          "council_share": 0.0,
+          "large_context_share": 0.0,
+          "large_context_tokens": [
+            100000,
+            240000
+          ]
+        },
+        "provider": {}
+      }
+    ],
+    "shape": {
+      "mean_turns": 3.0,
+      "mean_think_seconds": 60.0,
+      "max_turns": 12
+    },
+    "tier_shares": {
+      "idle": 0.3333333333333333,
+      "mach": 0.3333333333333333,
+      "escape": 0.3333333333333333
+    },
+    "users": 0,
+    "drain_seconds": 900.0,
+    "seed": 20261010
+  },
+  "seed": 20261010,
+  "started_at": "2026-10-11T19:22:20.933472+00:00",
+  "runner": {
+    "host": "sk2tkv6r096bs",
+    "platform": "Linux-7.1.4-x86_64-with-glibc2.39",
+    "python": "3.13.14",
+    "cpus_logical": 8,
+    "cpus_physical": 4,
+    "memory_total": 16832385024,
+    "git_revision": "c4b2f6ae40c59f0825767d586dc902c4f85e774e",
+    "github_run_id": "38167503259"
+  },
+  "evidence": [
+    {
+      "path": "eval/economics/holds/calls.jsonl",
+      "sha256": "15d7388e073ea65d391a1bc6cb4609df7b8752e3ce89bc9539d0ab1a04627d16",
+      "lines": 1813
+    },
+    {
+      "path": "eval/thinking/runs/primary.jsonl",
+      "sha256": "1e41808eef2354e43786a737699e87d5712d581523d7bc85e0f48df20abc2c19",
+      "lines": 622
+    },
+    {
+      "path": "eval/thinking/runs/holdout.jsonl",
+      "sha256": "b44a6baee855184c03414c9636c236219f111fff530d1f2c16099ff921a4a0e0",
+      "lines": 252
+    },
+    {
+      "path": "eval/launch/load_test_256k/observations.jsonl",
+      "sha256": "530ad4a1bad07e3370f233f04b4c61c41ed325ba1f4e762e97907cc46e5efb2c",
+      "lines": 240
+    }
+  ],
+  "topology": [
+    "api-1",
+    "api-2",
+    "worker-interactive-1",
+    "worker-interactive-2",
+    "worker-post-turn",
+    "worker-long-running",
+    "worker-scheduled",
+    "scheduler"
+  ],
+  "open_files": {
+    "soft_before": 1024,
+    "hard": 131072
+  },
+  "egress": {
+    "1.1.1.1:443": "refused:ConnectionRefusedError",
+    "api.deepinfra.com:443": "refused:ConnectionRefusedError"
+  },
+  "students": {
+    "count": 13250,
+    "seconds": 41.9
+  },
+  "preflight": {
+    "seconds": 77.27,
+    "events": 530
+  },
+  "exited_during_run": [],
+  "exit_codes": {
+    "provider": -9,
+    "api-1": -15,
+    "api-2": -15,
+    "worker-interactive-1": 0,
+    "worker-interactive-2": 0,
+    "worker-post-turn": 0,
+    "worker-long-running": 0,
+    "worker-scheduled": 0,
+    "scheduler": 0
+  },
+  "database": {
+    "generations": {
+      "failed": 22,
+      "complete": 4863
+    },
+    "failed_generation_codes": {
+      "provider_unavailable": 22
+    },
+    "turn_requests": {
+      "done": 4885
+    },
+    "credit_ledger": {
+      "released": 22,
+      "settled": 4863
+    },
+    "council_sessions": {}
+  },
+  "sweeper_closures": 0,
+  "finished_at": "2026-10-11T21:04:06.110270+00:00"
+}
