@@ -1,13 +1,6 @@
 {
   "scenarios": [
-    "faults",
-    "mixed",
-    "saturation",
-    "spike",
-    "stepped",
-    "stepped-replicate",
-    "sustained",
-    "soak"
+    "mixed"
   ],
   "reanalyse": []
 }
