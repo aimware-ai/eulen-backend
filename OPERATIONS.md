@@ -370,7 +370,7 @@ fingerprint.
 
 ### Ingestion closure — decisions and accepted limits (founders, 2026-10-12)
 
-`fix/ingestion-closure` is closed as an implementation; these are the decisions and limits that
+The ingestion closure (`fix/ingestion-closure`, merged to `main`) is closed as an implementation; these are the decisions and limits that
 closed it, so none is rediscovered as a defect.
 
 - **Original uploads are retained after a Library item is deleted** (§4.6). Deletion removes the
@@ -380,7 +380,7 @@ closed it, so none is rediscovered as a defect.
   containing them is ever distributed outside Eulen's own infrastructure.
 - **The GitHub Actions budget stays at $1** (it was $0 with *prevent further usage*, which turned
   the free storage allowance's exhaustion into failed uploads). Workflow artifacts are also stored in
-  R2 on `ci/r2-artifacts`, which is not yet merged to `main`.
+  R2 (`.github/actions/r2-artifact`).
 - **Recovery of a scanned page by Azure operation id is built and tested against stubs and the SDK's
   own source, not against the live service** — the key available on 2026-10-12 returned 401. It is
   a recovery hint with a safe failure: a lookup that finds nothing or errors re-reads the page. The

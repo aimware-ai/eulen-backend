@@ -15,7 +15,7 @@ workers are CPU-bound, and under saturation it fails turns silently and exceeds 
 limit. Details, evidence and limitations follow; every figure is re-derivable from the committed
 evidence named beside it.
 
-**Since fixed (§11).** Every backend defect above is fixed on `fix/capacity-hardening` and
+**Since fixed (§11).** Every backend defect above is fixed (`fix/capacity-hardening`, merged to `main`) and
 re-measured against exactly 200 slots: the backend now keeps all 200 in flight, completes
 ~56–60 turns a minute at saturation (95–100% of what 200 slots allow), never exceeds the
 provider's limit, loses no turn silently, and recovers from an outage in ~51 s. The provider-side
@@ -47,7 +47,7 @@ paid provider and the task forbade invoking one. The zero-cost way to close that
 
 ## 2. Demand-side: the repository's own numbers against 200 slots
 
-`tools/capacity_sim/capacity.py`, re-derived in CI (`capacity-report/38093729365`,
+`tools/capacity_sim/capacity.py`, re-derived in CI (`eval/launch/capacity_sim/report/38093729365/`,
 `capacity.json`). Little's law: slots demanded = turns per second × slot-seconds per turn.
 
 **Slot-seconds per turn** at the decided default dial (Medium → wire `high`), from the committed
@@ -157,8 +157,9 @@ runner.
 
 Run `38081153198` (seven scenarios), re-analysed in CI by `38093729365`; saturation and faults
 re-run in `38093729365` after the harness fixes in §8 (the first batch's faults run agrees with
-the re-run on every finding). Evidence: branches
-`capacity-evidence/<run>/<scenario>`; report: `capacity-report/38093729365`.
+the re-run on every finding). Evidence:
+`eval/launch/capacity_sim/runs/<run>/<scenario>/`; report:
+`eval/launch/capacity_sim/report/38093729365/`.
 
 ### 4.1 Where throughput stops — two independent runs
 
@@ -381,18 +382,18 @@ joins over all provider records. None of these touched product code.
 
 ```
 uv run --frozen python -m tools.capacity_sim.capacity --out <dir>          # §2, offline
-# scenarios: edit tools/capacity_sim/ci.json, push to eval/deepinfra-capacity-sim or fix/capacity-hardening
+# scenarios: edit tools/capacity_sim/ci.json, then gh workflow run capacity-sim.yml --ref <branch>
 uv run --frozen python -m tools.capacity_sim.analysis <run dir>            # one run
 uv run --frozen python -m tools.capacity_sim.report --runs <dir> --out <dir>
 ```
 
 ## 11. Hardening — every finding fixed, re-measured against exactly 200 slots
 
-Branch `fix/capacity-hardening`. DeepInfra's capacity is held at **exactly 200 concurrent requests**,
+Done on `fix/capacity-hardening`, since merged to `main`. DeepInfra's capacity is held at **exactly 200 concurrent requests**,
 with no higher limit and no SLA assumed; the provider-ladder architecture is out of scope and nothing
 here depends on it. Every finding in §4 and §6, and every defect the re-runs below turned up on the
 way, is fixed. All eight scenarios measured on `dd0f093` in run `38179744165` against the baseline
-of §4 (runs `38081153198` / `38093729365`), evidence on `capacity-evidence/38179744165/<scenario>`;
+of §4 (runs `38081153198` / `38093729365`), evidence in `eval/launch/capacity_sim/runs/38179744165/<scenario>/`;
 the one fix that came after it (F14, `22f8382`) re-measured in `mixed` (§11.7).
 
 ### 11.1 Root causes and fixes
@@ -534,8 +535,8 @@ Within exactly 200 concurrent requests and no SLA, these remain, and are not def
 
 ### 11.7 The lexical-query bound, re-measured
 
-`mixed` re-run on `3917b6d` (F14, run `38195600126`; evidence on
-`capacity-evidence/38195600126/mixed`), against the same scenario in `38179744165`:
+`mixed` re-run on `3917b6d` (F14, run `38195600126`; evidence in
+`eval/launch/capacity_sim/runs/38195600126/mixed/`), against the same scenario in `38179744165`:
 
 | | Before F14 | After F14 |
 |---|---|---|

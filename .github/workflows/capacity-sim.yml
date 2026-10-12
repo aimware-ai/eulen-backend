@@ -9,24 +9,22 @@
 # Postgres and Redis service containers sit on, and rejects the rest. The run itself probes two
 # public endpoints first and refuses to start if either connects (`run.py`, `egress_blocked`).
 #
-# This workflow exists on the simulation's own branch and runs on a push that touches the
-# harness; the scenarios a push runs are listed in `tools/capacity_sim/ci.json`, so which
+# It runs only when dispatched (`gh workflow run capacity-sim.yml --ref <branch>`); the scenarios
+# a run plays are listed in `tools/capacity_sim/ci.json` at the dispatched ref, so which
 # experiment ran is in the commit that ran it. It is not part of the merge gate.
 #
 # Each scenario runs in its own job on its own `namespace-profile-eulen` runner, so one
 # scenario's load never disturbs another's measurement. Evidence leaves the runner as a commit
 # to a branch of its own (`capacity-evidence/<run>/<scenario>`), the way `ci.yml`'s calibration
 # does, because the organisation's artifact quota has failed uploads before; an artifact upload
-# is attempted as well and allowed to fail.
+# is attempted as well and allowed to fail. Evidence merged into `main` lives under
+# `eval/launch/capacity_sim/runs/<run>/<scenario>`, which `reanalyse` reads before it falls back
+# to the branch.
 
 name: Capacity simulation
 
 on:
-  push:
-    branches: [eval/deepinfra-capacity-sim, fix/capacity-hardening]
-    paths:
-      - tools/capacity_sim/**
-      - .github/workflows/capacity-sim.yml
+  workflow_dispatch:
 
 concurrency:
   group: capacity-sim-${{ github.ref }}
@@ -209,8 +207,10 @@ jobs:
         run: |
           mkdir -p reanalysed
           for ref in $(echo "$REFS" | jq -r '.[]'); do
-            git fetch --quiet origin "capacity-evidence/${ref}"
-            git archive FETCH_HEAD "eval/launch/capacity_sim/runs/${ref}" | tar -x
+            if [ ! -d "eval/launch/capacity_sim/runs/${ref}" ]; then
+              git fetch --quiet origin "capacity-evidence/${ref}"
+              git archive FETCH_HEAD "eval/launch/capacity_sim/runs/${ref}" | tar -x
+            fi
             scenario="${ref#*/}"
             rm -rf "reanalysed/${scenario}"
             cp -r "eval/launch/capacity_sim/runs/${ref}" "reanalysed/${scenario}"

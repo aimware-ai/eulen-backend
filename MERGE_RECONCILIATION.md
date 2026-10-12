@@ -223,3 +223,64 @@ The CI runner (every job on `namespace-profile-eulen`, the diagram-browser step 
 migrations `0016 → 0017 → 0018`, one head; PubMed only in `plans.PARKED`; `relevance_floor`
 only on the corpus rungs; rung 4 carrying Firecrawl's own score; no document still assuming
 PubMed in the English plan.
+
+## Consolidation of 2026-10-13 — every remaining line of work into `main`
+
+Every local branch, remote branch, worktree and stash was inventoried against `ffac324`
+(`origin/main`; the local `main` was 111 commits behind it and fast-forwarded). No stash existed;
+the three worktrees (`c4-eval-observability`, `capacity-hardening`, `deepinfra-capacity-loadtest`)
+had no tracked or untracked change. `feat/b1-arabic-ocr-production-acceptance` and
+`fix/c4-eval-observability` were ancestors of `origin/main` (0 commits ahead): already merged.
+`eval/deepinfra-capacity-sim` was an ancestor of `fix/capacity-hardening`, and `ci/r2-artifacts` of
+`fix/ingestion-closure`. That left two lines, merged with `--no-ff`, the conflict-free one first:
+
+| Branch | Commits | Conflicts |
+|---|---|---|
+| `fix/capacity-hardening` (with `eval/deepinfra-capacity-sim`) | 26 | none |
+| `fix/ingestion-closure` (with `ci/r2-artifacts`) | 9 | six files, below |
+
+### Where the two lines met
+- **`eulen/chat/conductor.py`** — hardening put the turn under its hold's deadline
+  (`_run_within`); ingestion added the wait for a message's still-ingesting files. The wait runs
+  *inside* the deadline, so a turn waiting on a file cannot outlive its hold. `wait_until_read` is
+  bounded by its own monotonic deadline and raises no `TimeoutError`, so it cannot be mistaken for
+  the hold running out.
+- **`eulen/worker.py`** — hardening gave `retrying` a `timeout` and a renewed claim; ingestion gave
+  uploads a one-hour limit in `JOB_TIMEOUTS`. `worker_functions` now resolves a job's limit as the
+  hold ceiling for work that waits for admission, otherwise its `JOB_TIMEOUTS` entry. The two sets
+  are disjoint, and `retrying` accepts `timedelta | float`.
+- **`eulen/chat/streaming.py`, `eulen/chat/turn.py`** — both sides' additions are kept
+  (`merged` and `attachments_pending`; the union of the `collections.abc` imports).
+- **`tests/eulen/test_worker.py`** — ingestion removed the `BATCH` queue (book-library ingestion is
+  the `ingest` process); hardening added `LONG_RUNNING_AGENT` and a test that named
+  `JobQueue.BATCH`. The assertions now describe the merged registry, and the pool-discipline test
+  no longer names a queue that does not exist.
+- **`OPERATIONS.md`** — the `worker-long-running` sizing row states both the two-pool sizing and
+  the one-hour ingestion ceiling; a note that R2 artifacts were "not yet merged" is corrected.
+
+### Generated evidence
+`fix/capacity-hardening`'s workflow commits each scenario's evidence to
+`capacity-evidence/<run>/<scenario>`, and the report to `capacity-report/<run>`; `REPORT.md` cited
+those branches, and nothing else held the 822 files (127.6 MB, mostly gzipped run logs).
+**Founder decision (2026-10-13): the evidence is imported into `main`.** The 38 scenario-run
+commits and the report commit were merged in one octopus merge, which keeps every original commit
+and its author, under `eval/launch/capacity_sim/{runs,report}/`. Their paths are disjoint, so
+nothing was rewritten. Preservation was proved at the blob level before any branch was deleted:
+for each of the 40 evidence refs, every file its commit adds or changes is byte-identical at the
+same path on `main` (826 of 826, including the four calibration files, which `fix/ingestion-closure`
+already carried as `191ee25`). `REPORT.md` and `capacity-sim.yml`'s `reanalyse` now read the
+imported paths; the workflow still publishes a *new* run's evidence to a branch, as `ci.yml`'s
+calibration does.
+
+`capacity-sim.yml` triggered only on a push to `eval/deepinfra-capacity-sim` or
+`fix/capacity-hardening` and had no `workflow_dispatch`, so with those branches merged it could
+never have run again. It is now dispatched (`gh workflow run capacity-sim.yml --ref <branch>`),
+and still reads `tools/capacity_sim/ci.json` at the dispatched ref. Its best-effort
+`upload-artifact` step stays on GitHub's store (`continue-on-error`, so it cannot fail a run);
+the durable record is the evidence commit.
+
+### Checked on the seams that merged without conflict
+Migrations `0022 → 0023`, one head and no fork; `uv lock --check` against the merged
+`pyproject.toml` (only ingestion changed `uv.lock`); `ruff check` and `ruff format --check` at the
+lockfile's ruff 0.16.4 over the whole tree; `Procfile` and the README already say there is no
+batch queue.
