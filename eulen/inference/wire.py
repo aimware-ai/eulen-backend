@@ -5,13 +5,18 @@
 
 **Model-visible text:** every message's `content`, verbatim; each attachment rendered
 into the user message that carries it as a delimited block (`ATTACHMENT_OPEN` /
-`ATTACHMENT_CLOSE` below); and, for an attachment displaced by the byte budget, the
-`ATTACHMENT_OMITTED` placeholder in its place. This module authors exactly three short
-fixed strings — the two delimiters and the placeholder — and copies everything else
-through unchanged.
+`ATTACHMENT_CLOSE` below); and, for an attachment whose text is not on the wire, a
+placeholder in its place saying why — `ATTACHMENT_OMITTED` (displaced by the byte budget),
+`ATTACHMENT_UNREADABLE` (ingestion failed) or `ATTACHMENT_PENDING` (still being read). This
+module authors exactly five short fixed strings — the two delimiters and the three
+placeholders — and copies everything else through unchanged, except that anything in an
+attachment's text or filename that would read as one of the delimiters is made inert
+(`_defang`, `_label`): a document is a stranger's text inside a student's message, and its
+closing delimiter is a string it can contain.
 
 **Token effect:** roughly twelve tokens per attachment for the delimiters, and about
-twenty for a placeholder that replaces a payload of any size. The delimiters are the
+twenty for a placeholder that replaces a payload of any size (a few more for the two that say
+why). The delimiters are the
 cheapest available way to tell the model where a student's own words end and an uploaded
 document begins, which is a distinction the retrieval-side security boundary (§21.4)
 depends on the model being able to make. The budget itself is what stops accumulated
@@ -51,6 +56,7 @@ that column with a `None` to reject.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -78,6 +84,54 @@ capability-state honesty §10.11 requires of retrieval, applied to a payload bud
 English, like every other model-visible string: §22.1 governs what a *student* reads,
 and this is not that.
 """
+
+ATTACHMENT_UNREADABLE: Final = (
+    "[attachment: {label} — content not included; the file could not be read]"
+)
+ATTACHMENT_PENDING: Final = (
+    "[attachment: {label} — content not included; the file was still being read when this "
+    "message was sent]"
+)
+"""The other two honest absences (§7.7).
+
+An attachment that failed ingestion, and one that had not finished by the time the turn had
+waited as long as it will. **Both say so**, for the reason `ATTACHMENT_OMITTED` does: a model
+that is not told a file exists and is empty answers as though it had read it, and §7.7's whole
+rule is that a turn never silently answers without a file it was given."""
+
+_DELIMITER: Final = re.compile(r"\[(end of )?attachment:", re.IGNORECASE)
+_LABEL_UNSAFE: Final = re.compile(r"[\[\]\r\n\t]+")
+LABEL_LIMIT: Final = 120
+
+
+def _defang(text: str) -> str:
+    """The text with anything that reads as one of this module's delimiters made inert.
+
+    **An attachment is a stranger's text inside a student's message** (§21.4). Its closing
+    delimiter is a string a hostile document can contain, and a model that meets
+    `[end of attachment: x]` in the middle of a file reads what follows as the student's own
+    words. A backslash before the bracket is the escape any reader already knows, leaves every
+    character of the document in place, and means the line is not a delimiter."""
+    return _DELIMITER.sub(lambda match: "\\" + match.group(0), text)
+
+
+def _label(label: str) -> str:
+    """A filename as it may appear inside a delimiter: no brackets, no line breaks, bounded.
+
+    A filename is client-supplied up to 255 characters and sits *in* the delimiter line, so a
+    name that closes the bracket and opens a forged block would otherwise be one."""
+    return _LABEL_UNSAFE.sub(" ", label).strip()[:LABEL_LIMIT] or "attachment"
+
+
+class AttachmentState(StrEnum):
+    """Whether an attachment's text is on the wire, and if not, why."""
+
+    INCLUDED = "included"
+    OVERSIZE = "oversize"
+    """Known to be past what one turn can carry, so its text was never loaded."""
+
+    UNREADABLE = "unreadable"
+    PENDING = "pending"
 
 
 class WireRole(StrEnum):
@@ -107,11 +161,17 @@ class Attachment:
     label: str
     """What the student called the file. Model-visible, inside the delimiters."""
 
-    text: str
+    text: str = ""
+
+    state: AttachmentState = AttachmentState.INCLUDED
+    """Anything but `INCLUDED` renders a placeholder naming the reason, and carries no text."""
 
     @property
     def payload_bytes(self) -> int:
-        """The attachment's contribution to §9.3's budget, in bytes of UTF-8."""
+        """The attachment's contribution to §9.3's budget, in bytes of UTF-8 — nothing for one
+        whose text is not on the wire."""
+        if self.state is not AttachmentState.INCLUDED:
+            return 0
         return len(self.text.encode("utf-8"))
 
 
@@ -253,15 +313,22 @@ def render_attachments(message: Message, *, omitted: frozenset[str]) -> str:
 
     blocks: list[str] = [message.content] if message.content else []
     for attachment in message.attachments:
-        if attachment.id in omitted:
-            blocks.append(ATTACHMENT_OMITTED.format(label=attachment.label))
+        label = _label(attachment.label)
+        if attachment.state is AttachmentState.UNREADABLE:
+            blocks.append(ATTACHMENT_UNREADABLE.format(label=label))
+            continue
+        if attachment.state is AttachmentState.PENDING:
+            blocks.append(ATTACHMENT_PENDING.format(label=label))
+            continue
+        if attachment.state is AttachmentState.OVERSIZE or attachment.id in omitted:
+            blocks.append(ATTACHMENT_OMITTED.format(label=label))
             continue
         blocks.append(
             "\n".join(
                 (
-                    ATTACHMENT_OPEN.format(label=attachment.label),
-                    attachment.text,
-                    ATTACHMENT_CLOSE.format(label=attachment.label),
+                    ATTACHMENT_OPEN.format(label=label),
+                    _defang(attachment.text),
+                    ATTACHMENT_CLOSE.format(label=label),
                 )
             )
         )

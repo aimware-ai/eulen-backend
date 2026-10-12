@@ -154,6 +154,7 @@ async def add_chunk(
     chunk_id: uuid.UUID | None = None,
     english_configuration: str,
     arabic_configuration: str,
+    language: str | None = None,
 ) -> CorpusChunk:
     """Write one retrieval unit, lexed and measured (§10.4, §10.5).
 
@@ -171,9 +172,15 @@ async def add_chunk(
     `chunk_id` is supplied for the same reason `add_document` takes one: a labelled pair in
     §10.13's gold set names a chunk by an identifier the file owns, and the row has to
     answer to it.
+
+    `language` overrides the document's for this chunk's lexing only. A student's upload
+    declares nothing, and a bilingual one is two languages: each chunk is lexed under the
+    language its own text is written in, which is the one a query in that language is lexed
+    under. Absent, the document's language decides, as it does for a book whose manifest
+    declared it.
     """
     configuration = text_config.configuration(
-        document.language,
+        language if language is not None else document.language,
         english=english_configuration,
         arabic=arabic_configuration,
         sample=body,

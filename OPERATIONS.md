@@ -22,8 +22,7 @@ entry per queue class — eight entries, declared in `Procfile`:
 | `worker-post-turn` | `python -m eulen.worker post_turn` | Seconds, must not block a response | Scaled with turn volume |
 | `worker-long-running` | `python -m eulen.worker long_running` | Minutes, a student is waiting | Scaled with agentic volume |
 | `worker-scheduled` | `python -m eulen.worker scheduled` | Everything the dispatcher hands over | 1–2 |
-| `worker-batch` | `python -m eulen.worker batch` | Book-library ingestion, hours | On demand |
-| `ingest` | `python -m eulen.knowledge.ingest` | The batch book-library image, run-and-release | On demand |
+| `ingest` | `python -m eulen.knowledge.ingest` | The batch book-library image, run-and-release — hours; not a queue worker | On demand |
 | `diagram-browser` | `deploy/diagram-browser/` (its own image) | Draws Mermaid diagrams for exports (§16.4.1) — see below | 1, always on, private |
 
 **One worker process consumes one queue** (§24.2). The queue is an argument to the entry
@@ -102,10 +101,43 @@ then publishes the new release, and every client's build must follow before it s
 `FOR UPDATE SKIP LOCKED` statement with a lease; there is no leader election and no lock
 key, and running exactly one replica is not a requirement.
 
+### Which file types a deployment offers — and how to know
+
+`GET /v1/capabilities/attachments` publishes only the types the answering process has been seen
+decoding (`knowledge/ingestion/decoders.py`): each row needs its libraries importable **and** a
+few hundred bytes of the real format to decode, once, on first use. Both `api` and
+`worker-long-running` log the result at startup as `ingestion_types_offered` and
+`ingestion_types_withdrawn` (a type whose route is served but whose decoder failed — the line to read
+when someone reports that a format is missing). After a deploy, check that the capabilities answer
+lists every type you expect; a missing `image/heic`, `application/pdf` or `.xlsx` means that
+service's image did not install the `ingest` dependency group (`uv sync --frozen --group ingest`) or
+a native library did not load, and a warning with `decoder_canary` names which check failed. Nothing
+fails for the student: the type is simply not offered.
+
+### Grobid (optional)
+
+The academic-reference lane (§32.13) is the project's own published container, run as a private
+service; nothing in this repository builds it. The CRF-only image is the one this lane needs — it
+is about 500 MB, where the `-full` image is about 8 GB and expects a GPU for models this lane does
+not use:
+
+```
+docker run --rm --init --ulimit core=0 -p 8070:8070 grobid/grobid:0.9.1-crf
+```
+
+Set `GROBID_URL` to its private address on the processes that run ingestion (`worker-long-running`
+and `ingest`). The upstream guidance is about 3 GB of RAM for citation extraction and 6–8 GB under
+parallel load; one replica serves launch volume, because a call only happens for an uploaded PDF
+that is at most 300 pages and carries a reference-section heading. **Unset or unreachable is
+safe:** the document finishes ready and its reference export is empty; the failure is logged as a
+warning and never fails an ingestion. Pin the tag — an unpinned `latest` would change what a
+reference export contains without a deploy. Sources: `grobid.readthedocs.io/en/latest/Grobid-docker/`
+(read 2026-10-11).
+
 ### Dependency groups per image
 
 ```
-uv sync --frozen --group ingest      # api, worker-long-running, worker-batch, ingest
+uv sync --frozen --group ingest      # api, worker-long-running, ingest
 uv sync --frozen                     # scheduler, worker-interactive, worker-post-turn
 ```
 
@@ -160,6 +192,7 @@ to a job that exhausted its retries comes back on the next restart.
 | `roll_usage_windows` | 1h | Immediately | §4.5's usage rollups + §23.2's window summary |
 | `generate_weekly_recaps` | Weekly | Next Monday 00:00 UTC | §17.3's recap sweep |
 | `sweep_stalled_turns` | 1m | Immediately | §7.9's repair: closes, free, a turn whose worker went silent or never came, and starts what waited behind it |
+| `sweep_stalled_ingestions` | 10m | Immediately | §7.7's repair: closes, as `failed` with reason `interrupted`, an attachment or Library upload left `pending`/`processing` past the hold lease (2 h) by a worker that died mid-run, so a spinner never outlives the lease; the student retries by uploading the same file again |
 | `sweep_superseded_chunks` | 24h (configurable) | In 24h | §10.3.6's retention: deletes superseded chunks past the horizon that **nothing cites** |
 | `sweep_holds` | 5m | Immediately | §18.5–§18.6: returns a settled turn's retention after `AUXILIARY_RETENTION_SECONDS` (30 min), and releases a hold a dead process stranded past `METERING_CONCURRENCY_LEASE_SECONDS` (2 h) — its work re-attributed to Eulen. Logs `retentions_closed=N holds_released=N` |
 | `reconcile_cost_ledger` | 24h | Next 02:00 UTC | §25.2: the previous UTC day's `ledger_lines` against Tinybird's daily totals. A difference logs at `error` naming each field; an unreadable stream logs at `warning` as **unreconciled**, never as agreed |
@@ -318,6 +351,68 @@ position, deliberately, so there is nothing for a client to render incorrectly.
 - **The dispatcher** cannot enqueue; rows are released with backoff and `last_error` set,
   so work retries rather than disappearing.
 
+### A scanned upload or book failed part-way
+
+The pages already read are not lost and are not billed again. Every page the OCR service reads is
+written to `ocr_page_results` as it completes, keyed by the digest of the exact image sent, and the
+retry — a re-upload of the same bytes, or the next batch run — sends only the pages with no row.
+What you will see in the logs is `ingestion_ocr_billed` (pages charged this run) beside
+`ingestion_ocr_pages` (pages OCR read in all); on a clean resume the first is the smaller. Nothing
+needs clearing by hand: rows go with their document (`lifecycle.purge`), a failed scope that never
+became a document is swept after 14 days with the corpus retention sweep, and a row written under
+a different engine, model, API version or `RESULT_MAPPING_VERSION` is ignored and pruned.
+
+**Changing what the engine returns invalidates the checkpoint, on purpose.** If you edit
+`AzureDocumentIntelligenceEngine._page`, the roles it reads, or the side-limit reduction, bump
+`azure_ocr.RESULT_MAPPING_VERSION` in the same change; without the bump a book keeps the reading
+the old code made. Moving to a new `ANALYSIS_MODEL` or `API_VERSION` needs nothing: both are in the
+fingerprint.
+
+### Ingestion closure — decisions and accepted limits (founders, 2026-10-12)
+
+`fix/ingestion-closure` is closed as an implementation; these are the decisions and limits that
+closed it, so none is rediscovered as a defect.
+
+- **Original uploads are retained after a Library item is deleted** (§4.6). Deletion removes the
+  item's text, vectors, citations, references, page renders and OCR checkpoint; the uploaded file
+  stays in the bucket.
+- **`pi-heif` and its bundled LGPL-3.0 libraries are accepted** (§28). Reopen only if an image
+  containing them is ever distributed outside Eulen's own infrastructure.
+- **The GitHub Actions budget stays at $1** (it was $0 with *prevent further usage*, which turned
+  the free storage allowance's exhaustion into failed uploads). Workflow artifacts are also stored in
+  R2 on `ci/r2-artifacts`, which is not yet merged to `main`.
+- **Recovery of a scanned page by Azure operation id is built and tested against stubs and the SDK's
+  own source, not against the live service** — the key available on 2026-10-12 returned 401. It is
+  a recovery hint with a safe failure: a lookup that finds nothing or errors re-reads the page. The
+  durable per-page checkpoint, which is what makes a failed scan resume, does not depend on it. To
+  verify it when a valid key is available: analyse one page, record `poller.details["operation_id"]`,
+  then call `AzureDocumentIntelligenceEngine.recognise_resumable` with a hook whose `resume` returns
+  that id, and confirm no second submission is made and the page equals the first reading.
+- **A worker that dies after Azure accepts a page and before its operation id is stored re-reads, and
+  re-bills, that page.** At most `INGESTION_OCR_CONCURRENCY` (4) pages, about four cents at the
+  layout model's list price, per such crash. Accepted.
+
+### An upload failed, or never finished
+
+An attachment or Library item carries `ingest_status` and, when `failed`, an `error_reason` that
+names the cause in the product's own vocabulary and never a vendor's. What each means and what to do:
+
+| `error_reason` | Meaning | Action |
+|---|---|---|
+| `insufficient_credits` | The hold could not be taken | None — the student tops up and uploads the same file again |
+| `upload_not_received` | The presigned `PUT` never landed (or its digest did not match the declaration) | None — the student uploads again |
+| `not_dispatched` | The queue was unreachable when the row was created | Check Redis (below); the student uploads again |
+| `interrupted` | A worker died mid-run, or the job was killed at its one-hour ceiling; the sweep closed the row | Look at the `worker-long-running` logs for the attachment id; the hold was released and nothing was charged beyond OCR pages already billed |
+| `digest_mismatch` | The bytes stored are not the bytes declared (a corrupted or substituted `PUT`) | The student uploads again |
+| `type_rejected`, `not_sanitisable`, `parse_failed`, `no_content` | The file itself: not an accepted type or not the declared one; active content that could not be removed, or a container built to hurt its reader (an encrypted or over-limit PDF or archive); unreadable; nothing quotable in it | Not retryable as the same bytes |
+| `route_unavailable` | No engine here serves the file's type (a client that ignored `GET /v1/capabilities/attachments`) | Check the OCR/transcription configuration |
+
+**Retrying is uploading the same bytes again**: the row and the document id are reused, a fresh hold
+is taken and a fresh job is dispatched. Each ingestion logs its stage timings (download, extract,
+write, references) under the attachment or item id, which is where a slow upload is diagnosed. A
+scanned PDF that fails part-way has already paid for the pages the OCR service read; that spend is
+recorded against Eulen, not the student, and appears in the cost ledger as such.
+
 ### A student reports a wrong or missing answer
 
 Reconstruct what the turn actually saw:
@@ -356,7 +451,7 @@ presented — those rows say so.
 | `TURNSTILE_SECRET_KEY` | `api` | Rotate in Cloudflare, redeploy | §6.3's checkpoint refuses; signup is affected, sign-in is not |
 | `SENTRY_DSN` | all | Rotate, redeploy | Error reporting is disabled and nothing else changes |
 | `ANALYTICS_TOKEN` | `api`, workers | Rotate in Tinybird, redeploy | Every stream is a skipped sink; the Postgres ledger is unaffected (§25.2) |
-| `INGESTION_OCR_API_KEY` | ingest images | Rotate, redeploy | Scanned-document ingestion fails; born-digital is unaffected |
+| `INGESTION_OCR_API_KEY` | ingest images | Rotate, redeploy | Scanned-document ingestion fails; born-digital is unaffected. A page already read when the key stops working is still billed, and is recorded as such |
 | `FIRECRAWL_API_KEY`, `WEB_SEARCH_API_KEY`, `OPENALEX_API_KEY`, `SPRINGER_NATURE_API_KEY`, `PUBMED_API_KEY`, `CORE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY` | `api`, workers | Rotate, redeploy | A skipped rung of §10.1.1's hierarchy, never a failure |
 | `ZOTERO_CLIENT_SECRET`, `MENDELEY_CLIENT_SECRET` | `api`, `worker-long-running` | Rotate at the vendor, redeploy | New connections fail; §16.1's file import is unaffected |
 | `DIAGRAM_BROWSER_TOKEN` (and `DIAGRAM_RENDER_BROWSER_URL`, which references it) | `diagram-browser`, `worker-long-running` | Set a new token on `diagram-browser`, redeploy it, then redeploy `worker-long-running` | Exports in the gap carry their Mermaid diagrams as labelled source; nothing fails |
@@ -455,7 +550,7 @@ than a preference.
 `Verdict` — `accept`, `retry` or `reject` — and the reasons behind it, from five locally computed
 signals: resolution (long and short edge in pixels), contrast, sharpness, underexposure, and — for
 lossy formats only — bytes-per-pixel as a compression proxy. `capture.measure(bytes)` returns the
-metrics alone. Nothing here needs the network or a model; it runs on bytes already in the process.
+metrics alone. Nothing here needs the network or a model; it runs on bytes already in the process. **It is the requirement on the scanning operation at acquisition, and advice on a student's uploaded image** (§10.3.4): every uploaded image is assessed, and one below a floor is read anyway with its chunks flagged `low_extraction_confidence`, never refused. The floors were measured on dense full-page scans and would refuse legible screenshots and small notes; the evidence and the sources are in §10.3.4 and `tests/.../test_capture_advisory.py`.
 
 **Every threshold is measured, not chosen.** `tools/ocr_capture_quality.py` degrades the densest
 Arabic pages along each axis — resolution, JPEG compression, skew, contrast, blur and
@@ -817,10 +912,10 @@ not Railway's limits.
 | `api` | 2 | Availability across a deploy; stateless; each holds one `XREAD` for every stream it follows |
 | `worker-interactive` | 2 | Headroom at the 200-stream ceiling; every replica adds polling cost, so not more |
 | `worker-post-turn` | 1 | Seconds-long jobs and Stripe webhooks, up to `INFERENCE_MAX_CONCURRENCY` at once — admission is the bound; the sweeper is the backstop |
-| `worker-long-running` | 1 | Two pools, one process: ingestion, imports and exports at 10 jobs (memory); Deep Research and Council at `INFERENCE_MAX_CONCURRENCY ÷ COUNCIL_PANELIST_COUNT` (50). A second replica doubles the first pool — raise `DIAGRAM_BROWSER_MAX_CLIENTS` with it |
+| `worker-long-running` | 1 | Two pools, one process: ingestion, imports and exports at 10 jobs (memory) — **every attachment and Library-upload ingestion (one-hour ceiling each) is among them**, and a scanned upload holds a slot for minutes, so watch the queue depth, not the CPU; Deep Research and Council at `INFERENCE_MAX_CONCURRENCY ÷ COUNCIL_PANELIST_COUNT` (50). A second replica doubles the first pool — raise `DIAGRAM_BROWSER_MAX_CLIENTS` with it |
 | `worker-scheduled` | 1 | One or two, per §1 |
 | `scheduler` | 1 | A second is safe (§32.8) but adds 10 connections and a poll |
-| `worker-batch`, `ingest` | 0 | Run-and-release; each running adds 10 connections, which is **96 with both** — raise Postgres's `max_connections` to 200 (`ALTER SYSTEM`, restart) before a book run |
+| `ingest` | 0 | Run-and-release; running it adds 10 connections, which is **90** with the table above — over the 85 that leaves room for a migration and an operator, so raise Postgres's `max_connections` to 200 (`ALTER SYSTEM`, restart) before a book run |
 
 Scale `api` or `worker-interactive` first, and only when CPU holds above about 70 % or a queue
 stays deep; re-sum the connections each time (10 a replica) and stay under 85.
@@ -1492,6 +1587,19 @@ uv run alembic downgrade -1        # development only
 
 A rollback is a deploy of the previous image, not a database operation. The schema the new
 version added is one the old version ignores.
+
+**0023 (the ingestion closure)** is expand-only: `corpus_documents.ingestion_version` (default
+`1`), `corpus_page_images`, `corpus_document_references`, `ingest_status_changed_at` on
+`attachments` and `library_items`, and a nullable `turn_requests.attachment_ids`. The previous
+version never reads any of it, so a rollback is a deploy of the previous image. **Running the
+book-library batch after this release re-reads every existing book once**, because the pipeline
+version moved from 1 to 2 (`knowledge.ingestion.INGESTION_VERSION`): that is how the corrections
+reach documents the byte-digest skip would freeze, and it **bills OCR for every scanned page once**
+(approved 2026-10-12). Those pages are checkpointed as they are read (`ocr_page_results`), so a run
+that fails part-way resumes at the page it stopped on and the next version bump re-reads without
+re-billing; run it deliberately, with the budget alert (§7) in view. A manifest-only change (title,
+silo, language, licence) is applied without re-extraction. The same migration creates
+`ocr_page_results`, which the previous version never reads.
 
 **0021 (study-group history and invite revocation)** adds `study_group_events`, a nullable
 `study_group_invites.revoked_at` and two indexes. Rolling back leaves the history written but

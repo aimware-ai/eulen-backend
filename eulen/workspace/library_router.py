@@ -10,7 +10,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Header, Query, Request, status
+from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,10 +26,16 @@ from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.knowledge.ingestion.metering import one_page_hold
 from eulen.knowledge.ingestion.registry import by_mime
+from eulen.knowledge.ingestion.upload import IngestErrorReason
 from eulen.worker import queue_for
 from eulen.workspace import library
-from eulen.workspace.ingestion import LibraryIngestErrorReason
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
+from eulen.workspace.reference_export import (
+    ReferenceFormat,
+    ReferenceList,
+    render,
+    stored_references,
+)
 from eulen.workspace.runtime import runtime_of
 
 logger = logging.getLogger(__name__)
@@ -106,14 +112,24 @@ async def create_upload(
     runtime = runtime_of(request)
     accounts = accounts_runtime_of(request)
 
+    # The same two refusals a chat attachment gets, from the same registry: a type this
+    # deployment cannot read is not offered, and the cap is the row's own. A Library door that
+    # skipped either would accept uploads the pipeline then fails after the student has waited.
     entry = by_mime(body.mime)
-    if entry is None or body.bytes > runtime.library_upload_max_bytes:
+    offered = {accepted.mime for accepted in runtime.ingestor.pipeline.accepted_types()}
+    if entry is None or entry.mime not in offered:
         raise errors.attachment_rejected()
+    if body.bytes > entry.max_bytes:
+        raise errors.attachment_too_large(entry.max_bytes)
 
     digest = body.sha256.casefold()
+    retrying: uuid.UUID | None = None
     async with runtime.database.session() as session:
         existing = await _existing_upload(session, principal.user_id, digest)
-        if existing is not None:
+        if existing is not None and existing.ingest_status is LibraryIngestStatus.FAILED:
+            # A failed upload is retried by uploading it again (see `POST /v1/attachments`).
+            retrying = existing.id
+        elif existing is not None:
             session.expunge_all()
             stored = (
                 await runtime.storage.exists(existing.storage_key)
@@ -150,19 +166,26 @@ async def create_upload(
     already_stored = await runtime.storage.exists(key) if runtime.storage.is_configured() else False
 
     async with runtime.database.session() as session:
-        item = LibraryItem(
-            id=uuid.uuid4(),
-            user_id=principal.user_id,
-            kind=LibraryItemKind.UPLOAD,
-            title=body.filename.strip()[:200] or "Untitled upload",
-            tags=list(body.tags),
-            mime=entry.mime,
-            bytes=body.bytes,
-            sha256=digest,
-            storage_key=key,
-            ingest_status=LibraryIngestStatus.PENDING,
-        )
-        session.add(item)
+        item = await session.get(LibraryItem, retrying) if retrying is not None else None
+        if item is None:
+            item = LibraryItem(
+                id=uuid.uuid4(),
+                user_id=principal.user_id,
+                kind=LibraryItemKind.UPLOAD,
+                title=body.filename.strip()[:200] or "Untitled upload",
+                tags=list(body.tags),
+                mime=entry.mime,
+                bytes=body.bytes,
+                sha256=digest,
+                storage_key=key,
+                ingest_status=LibraryIngestStatus.PENDING,
+            )
+            session.add(item)
+        else:
+            item.mime = entry.mime
+            item.ingest_status = LibraryIngestStatus.PENDING
+            item.ingest_status_changed_at = datetime.now(UTC)
+            item.error_reason = None
         await session.flush()
         upload = None if already_stored else await _upload_for(request, item)
         created = _response(item, upload=upload)
@@ -180,7 +203,7 @@ async def create_upload(
     return created.model_copy(
         update={
             "ingest_status": LibraryIngestStatus.FAILED.value,
-            "error_reason": LibraryIngestErrorReason.NOT_DISPATCHED,
+            "error_reason": IngestErrorReason.NOT_DISPATCHED,
             "upload": None,
         }
     )
@@ -245,7 +268,7 @@ async def _enqueue(
         item = await session.get(LibraryItem, item_id)
         if item is not None and item.ingest_status is LibraryIngestStatus.PENDING:
             item.ingest_status = LibraryIngestStatus.FAILED
-            item.error_reason = LibraryIngestErrorReason.NOT_DISPATCHED
+            item.error_reason = IngestErrorReason.NOT_DISPATCHED
     accounts = accounts_runtime_of(request)
     async with accounts.database.session() as session:
         await accounts.credits.release_by_id(
@@ -295,7 +318,38 @@ async def delete_library_item(
 ) -> None:
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        await library.delete_item(session, principal.user_id, item_id)
+        orphaned = await library.delete_item(session, principal.user_id, item_id)
+    # After the commit, so a rolled-back removal never loses a render it kept. A failure here is
+    # logged and the removal still stands: the rows are gone and nothing names the object.
+    for key in orphaned:
+        try:
+            await runtime.storage.delete(key)
+        except Exception:
+            logger.warning("A removed item's page render could not be deleted", exc_info=True)
+
+
+@router.get(
+    "/library/items/{item_id}/references",
+    summary="A scholarly PDF's reference list",
+    response_model=None,
+)
+async def read_library_item_references(
+    request: Request,
+    principal: PrincipalDep,
+    item_id: uuid.UUID,
+    format: Annotated[ReferenceFormat, Query()] = ReferenceFormat.JSON,  # noqa: A002
+) -> Response | ReferenceList:
+    """The bibliography Grobid read out of an uploaded paper, as JSON, BibTeX or RIS (§16.4).
+
+    `not_found` where there is none to give — the item is not an uploaded paper, the reference
+    service could not read it, or this deployment runs none."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        item = await library.get_item(session, principal.user_id, item_id)
+        entries = await stored_references(session, item.id)
+    if not entries:
+        raise errors.not_found()
+    return render(item_id, entries, format)
 
 
 class BookmarkRequest(BaseModel):

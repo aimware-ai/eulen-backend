@@ -65,7 +65,7 @@ import asyncio
 import contextlib
 import logging
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, cast
@@ -79,7 +79,7 @@ from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TurnDimension
 from eulen.accounts.metering import MESSAGE_ACTION, AbsorbedCause
 from eulen.accounts.models import Language, ReasoningTemperature, Role, User
 from eulen.accounts.subscriptions import Subscription
-from eulen.chat import service, streaming
+from eulen.chat import attachment_context, service, streaming
 from eulen.chat.models import Generation, GenerationStatus, MessageCitation, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.streaming import Event, GenerationStream
@@ -99,6 +99,7 @@ from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningEffort, effort_for
 from eulen.inference.tokens import count_text, reconcile
+from eulen.inference.wire import Attachment as WireAttachment
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import citations as citation_rules
 from eulen.knowledge import corpus, events, passages, retrieval, routing
@@ -205,6 +206,11 @@ class Prepared:
     again inside the reservation would put a second query on the request path to learn
     something this function already knows.
     """
+
+    attachments: tuple[WireAttachment, ...] = ()
+    """The files this turn's own message carries, as the model will see them (§7.7). Rendered
+    after the student's words, inside the message, and displaced oldest-first against the byte
+    budget like every earlier message's (`wire.displaced_attachments`)."""
 
     shared: bool = False
     """Whether this turn is in a thread shared through a study group (§16.5).
@@ -315,7 +321,10 @@ def nudge_applies(decision: routing.RoutingDecision, profile: assembly.Profile) 
 
 
 def wire_history(
-    path: Sequence[MessageRow], *, label: Callable[[MessageRow], str] | None = None
+    path: Sequence[MessageRow],
+    *,
+    label: Callable[[MessageRow], str] | None = None,
+    attachments: Mapping[uuid.UUID, tuple[WireAttachment, ...]] | None = None,
 ) -> tuple[WireMessage, ...]:
     """The active path as wire messages — §8.2's region C.
 
@@ -329,13 +338,15 @@ def wire_history(
     model an empty turn of its own would tell it that it once said nothing.
 
     `label`, given for a shared thread, marks each student message with who sent it
-    (`assembly.attributed`, §16.5.1).
+    (`assembly.attributed`, §16.5.1). `attachments` are the files each student message carried,
+    rendered in place inside it (§9.3) — so a thread about a file keeps the file in view, and the
+    prefix stays stable while the thread's attachments do.
     """
     wire: list[WireMessage] = []
     for row in path:
         if row.role is MessageRole.USER:
             content = row.content if label is None else assembly.attributed(row.content, label(row))
-            wire.append(WireMessage.user(content))
+            wire.append(WireMessage.user(content, (attachments or {}).get(row.id, ())))
         elif row.role is MessageRole.ASSISTANT and row.content:
             wire.append(
                 WireMessage.assistant_from_provider(
@@ -399,6 +410,7 @@ class TurnRunner:
         embed: EmbedFn | None = None,
         embedding_model: str | None = None,
         diagram_max_characters: int = 20_000,
+        attachment_byte_budget: int = 262_144,
     ) -> None:
         self._database = database
         self._metered = metered
@@ -411,6 +423,10 @@ class TurnRunner:
         self._embedding_model = embedding_model
         """The model `embed` uses, which a fact's vector must share to be ranked (§32.14)."""
         self._diagram_max_characters = diagram_max_characters
+        self._attachment_byte_budget = attachment_byte_budget
+        """`inference_attachment_byte_budget`, the most attachment text one request carries
+        (§9.3). Read here as well as at the wire so that only the files that will fit are ever
+        read out of the database."""
         """`diagram_max_characters`, the bound an answer's diagram blocks are judged by."""
 
     def effort(self, dial: ReasoningTemperature) -> ReasoningEffort:
@@ -504,6 +520,7 @@ class TurnRunner:
         idempotency_key: str | None,
         at_tip: bool = False,
         reservation_id: uuid.UUID | None = None,
+        attachment_ids: Sequence[uuid.UUID] = (),
     ) -> Opened:
         """§7.2's durability ordering: the student's message, the empty assistant message
         and the `generations` row, written **before** anything expensive happens.
@@ -537,6 +554,10 @@ class TurnRunner:
             parent=parent,
             author=user.id,
         )
+        if attachment_ids:
+            # The message points at the files it carries and never copies them (§4.3): an edit
+            # or a regenerated answer references its parent's rows.
+            await attachment_context.attach(session, user_message.id, attachment_ids)
         assistant_message = await service.append(
             session,
             thread,
@@ -617,6 +638,11 @@ class TurnRunner:
             history = [
                 row for row in await service.lineage(session, written) if row.id != written.id
             ]
+            carried = await attachment_context.wire_attachments(
+                session,
+                [row.id for row in history if row.role is MessageRole.USER] + [written.id],
+                byte_budget=self._attachment_byte_budget,
+            )
         depth = sum(1 for row in history if row.role is MessageRole.USER) + 1
 
         effective_content = f"{content_prefix}\n\n{content}" if content_prefix else content
@@ -643,7 +669,8 @@ class TurnRunner:
             generation_id=opened.generation_id,
             language=language,
             profile=profile_of(user, university, major),
-            history=wire_history(history, label=label),
+            history=wire_history(history, label=label, attachments=carried),
+            attachments=carried.get(written.id, ()),
             content=effective_content,
             memories=selected,
             embedding=embedding,
@@ -843,7 +870,7 @@ class TurnRunner:
             profile=prepared.profile,
             memories=prepared.memories,
             history_messages=prepared.history,
-            turn=assembly.Turn(content=prepared.content),
+            turn=assembly.Turn(content=prepared.content, attachments=prepared.attachments),
             budget=self._budget,
             grounding=render if grounding.needed else None,
             passage_count=len(grounding.passages),

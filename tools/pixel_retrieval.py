@@ -343,8 +343,14 @@ def load_extraction(stored: dict[str, Any]) -> Any:
         )
         for chunk in stored["chunks"]
     )
+    # A cached extraction is rehydrated from its chunks alone; the bytes it was read from are
+    # in the corpus directory, and nothing this harness does with it reads them again.
     return Extraction(
-        document=document, chunks=chunks, entry=entry, ocr_pages=tuple(stored["ocr_pages"])
+        document=document,
+        chunks=chunks,
+        entry=entry,
+        source=b"",
+        ocr_pages=tuple(stored["ocr_pages"]),
     )
 
 

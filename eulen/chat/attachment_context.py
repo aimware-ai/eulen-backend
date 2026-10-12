@@ -1,0 +1,278 @@
+"""A turn's attachments: carried by the message, waited for, and read back as text (§4.3, §7.6,
+§7.7, §9.3).
+
+## Model Experience
+
+**Model-visible text:** the extracted text of each file a message carries, in document order,
+inside `wire.py`'s delimiters; and, for a file whose text is not on the wire, the placeholder
+naming why (too large, unreadable, still being read). This module authors no string of its
+own — it decides *which* files and *how much* of each.
+
+**Token effect:** bounded by `inference_attachment_byte_budget` (256 KiB, roughly 64K tokens of
+English prose) across the whole thread, newest file first, and re-sent with every later turn of
+the thread because an attachment is rendered in place inside the message that carried it (§9.3).
+That is the cost of "a thread about a file keeps the file in view"; the byte budget, not this
+module, is the lever, and a file that does not fit costs about twenty tokens for its
+placeholder instead of its text.
+
+**KV cache effect:** neutral while a thread's attachments are stable — the rendering is
+deterministic (chunks in order, the overlap removed the same way each turn) and nothing is
+prepended. Negative once, on the turn a file's state changes (a file that was still being read
+becomes ready, or the budget first displaces an older one): the prefix is rewritten from that
+message onward.
+
+**The join table finally has a writer and a reader.** `message_attachments` was built for exactly
+this — a message points at the attachment rows it carried, and a fork or an edit references its
+parent's rather than copying them — and nothing wrote it or read it, so an uploaded file reached a
+turn only if retrieval happened to find a passage in it. §7.7's promise is stronger: *"an
+attachment is usable in a turn only once `ingest_status = 'ready'`. A turn referencing a
+still-ingesting attachment waits on it with a visible state, and never silently answers without
+it."* This module is that promise.
+
+**The text a model reads is the chunks ingestion wrote, put back in order.** There is one
+extraction of a file and it is the one retrieval ranks and §10.12 verifies a quotation against;
+storing a second copy of the text to inline would be a second thing that could disagree with the
+first. Chunks overlap by up to one trailing block so that a claim straddling a boundary is
+quotable from one side (`ingestion/chunking.py`); that block is repeated at the start of the next
+chunk, and `reassemble` removes the repeat so the model is not read the same paragraph twice.
+
+**Only what fits is loaded.** Sizes are read first, in SQL, and attachments are admitted newest
+first against the byte budget — the order `wire.displaced_attachments` displaces in, so the file a
+student just attached is the one that survives — and only the admitted ones have their text
+fetched. A thread with ten large uploads does not read ten large uploads out of Postgres on every
+turn to throw nine away.
+
+**Three honest absences, each said to the model** (`wire.AttachmentState`): too large for one turn
+(the personal-material rung can still retrieve passages from it), unreadable (ingestion failed),
+and still being read (the turn waited as long as it will).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.chat.attachments import Attachment, IngestStatus, MessageAttachment
+from eulen.data.engine import Database
+from eulen.inference.wire import Attachment as WireAttachment
+from eulen.inference.wire import AttachmentState
+from eulen.knowledge.models import CorpusChunk
+
+logger = logging.getLogger(__name__)
+
+MAXIMUM_ATTACHMENTS_PER_MESSAGE = 10
+"""How many files one message may carry. A bound on what a single turn can be asked to read."""
+
+POLL_SECONDS = 1.0
+"""How often a waiting turn looks again. A second: an ingestion that finishes during the wait is
+noticed promptly, and a database read per second per waiting turn is far below any limit."""
+
+_PENDING = (IngestStatus.PENDING, IngestStatus.PROCESSING)
+
+
+@dataclass(frozen=True, slots=True)
+class _Row:
+    message_id: uuid.UUID
+    attachment_id: uuid.UUID
+    filename: str
+    status: IngestStatus
+
+
+def reassemble(texts: Sequence[str]) -> str:
+    """Chunk texts in document order, without the block each repeats from the one before.
+
+    The overlap is one whole trailing block (`chunking._pack`), so a chunk whose first block is
+    identical to the previous chunk's last block begins with the repeat. Exact equality only: a
+    near-match is a different paragraph, and dropping it would drop text.
+    """
+    kept: list[str] = []
+    previous: list[str] = []
+    for text in texts:
+        blocks = text.split("\n\n")
+        if previous and blocks and blocks[0] == previous[-1]:
+            blocks = blocks[1:]
+        previous = text.split("\n\n")
+        if blocks:
+            kept.append("\n\n".join(blocks))
+    return "\n\n".join(piece for piece in kept if piece)
+
+
+async def attached_ids(session: AsyncSession, message_id: uuid.UUID) -> list[uuid.UUID]:
+    """The attachments one message carries, in the order they were first attached."""
+    found = await session.execute(
+        select(MessageAttachment.attachment_id)
+        .join(Attachment, Attachment.id == MessageAttachment.attachment_id)
+        .where(MessageAttachment.message_id == message_id)
+        .order_by(Attachment.created_at, Attachment.id)
+    )
+    return list(found.scalars())
+
+
+async def attach(
+    session: AsyncSession, message_id: uuid.UUID, attachment_ids: Sequence[uuid.UUID]
+) -> None:
+    """Record that a message carries these attachments. Idempotent: the pair is the key."""
+    for attachment_id in dict.fromkeys(attachment_ids):
+        session.add(MessageAttachment(message_id=message_id, attachment_id=attachment_id))
+    await session.flush()
+
+
+async def owned(
+    session: AsyncSession, owner_user_id: uuid.UUID, attachment_ids: Sequence[uuid.UUID]
+) -> bool:
+    """Whether every one of these is an attachment this student uploaded."""
+    wanted = set(attachment_ids)
+    if not wanted:
+        return True
+    found = await session.execute(
+        select(Attachment.id).where(
+            Attachment.id.in_(wanted), Attachment.owner_user_id == owner_user_id
+        )
+    )
+    return set(found.scalars()) == wanted
+
+
+async def pending_count(database: Database, attachment_ids: Sequence[uuid.UUID]) -> int:
+    """How many of these have not finished ingestion (neither `ready` nor `failed`)."""
+    if not attachment_ids:
+        return 0
+    async with database.session() as session:
+        counted = await session.scalar(
+            select(func.count())
+            .select_from(Attachment)
+            .where(Attachment.id.in_(attachment_ids), Attachment.ingest_status.in_(_PENDING))
+        )
+    return int(counted or 0)
+
+
+async def wait_until_read(
+    database: Database,
+    attachment_ids: Sequence[uuid.UUID],
+    *,
+    seconds: float,
+    on_wait: Callable[[int], Awaitable[None]] | None = None,
+    stop: Callable[[], bool] | None = None,
+) -> int:
+    """Wait, up to `seconds`, for every one of these to finish ingestion; return how many have
+    not (§7.7).
+
+    `on_wait` is called once, with the count, the first time there is something to wait for — the
+    turn's visible state, so a pause is never an unexplained one. A file that finishes `failed`
+    ends the wait as surely as one that finishes `ready`: waiting longer cannot change it.
+    `stop` is the turn's Stop flag (§7.9): a student who stopped a turn is not made to wait out
+    the files it was waiting for.
+    """
+    deadline = time.monotonic() + max(0.0, seconds)
+    announced = False
+    while True:
+        pending = await pending_count(database, attachment_ids)
+        if pending == 0:
+            return 0
+        if not announced and on_wait is not None:
+            announced = True
+            await on_wait(pending)
+        if (stop is not None and stop()) or time.monotonic() >= deadline:
+            logger.info(
+                "A turn stopped waiting for attachments still being read",
+                extra={"attachments_pending": pending},
+            )
+            return pending
+        await asyncio.sleep(min(POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+
+
+async def wire_attachments(
+    session: AsyncSession, message_ids: Sequence[uuid.UUID], *, byte_budget: int
+) -> dict[uuid.UUID, tuple[WireAttachment, ...]]:
+    """For each message (given oldest first), the attachments it carries as the model sees
+    them. A message that carries none is absent from the result."""
+    if not message_ids:
+        return {}
+    found = await session.execute(
+        select(
+            MessageAttachment.message_id,
+            Attachment.id,
+            Attachment.filename,
+            Attachment.ingest_status,
+        )
+        .join(Attachment, Attachment.id == MessageAttachment.attachment_id)
+        .where(MessageAttachment.message_id.in_(message_ids))
+        .order_by(Attachment.created_at, Attachment.id)
+    )
+    rows = [_Row(*row) for row in found.all()]
+    if not rows:
+        return {}
+
+    ready = {row.attachment_id for row in rows if row.status is IngestStatus.READY}
+    sizes: dict[uuid.UUID, int] = {}
+    if ready:
+        measured = await session.execute(
+            select(CorpusChunk.document_id, func.sum(func.octet_length(CorpusChunk.text)))
+            .where(CorpusChunk.document_id.in_(ready), CorpusChunk.superseded_at.is_(None))
+            .group_by(CorpusChunk.document_id)
+        )
+        sizes = {document_id: int(total or 0) for document_id, total in measured.all()}
+
+    # Newest first against the budget, the order the wire displaces in. An attachment that
+    # appears on several messages (a fork shares its parent's) is read, and charged, once.
+    order = {message_id: index for index, message_id in enumerate(message_ids)}
+    included: set[uuid.UUID] = set()
+    remaining = byte_budget
+    for row in sorted(rows, key=lambda row: order[row.message_id], reverse=True):
+        if row.attachment_id not in ready or row.attachment_id in included:
+            continue
+        size = sizes.get(row.attachment_id, 0)
+        if 0 < size <= remaining:
+            included.add(row.attachment_id)
+            remaining -= size
+
+    texts: dict[uuid.UUID, str] = {}
+    if included:
+        chunks = await session.execute(
+            select(CorpusChunk.document_id, CorpusChunk.text)
+            .where(CorpusChunk.document_id.in_(included), CorpusChunk.superseded_at.is_(None))
+            .order_by(CorpusChunk.document_id, CorpusChunk.order_index)
+        )
+        pieces: dict[uuid.UUID, list[str]] = {}
+        for document_id, text in chunks.all():
+            pieces.setdefault(document_id, []).append(text)
+        texts = {document_id: reassemble(parts) for document_id, parts in pieces.items()}
+
+    grouped: dict[uuid.UUID, list[WireAttachment]] = {}
+    for row in rows:
+        grouped.setdefault(row.message_id, []).append(
+            _wire(row, texts=texts, included=included, ready=ready)
+        )
+    return {message_id: tuple(items) for message_id, items in grouped.items()}
+
+
+def _wire(
+    row: _Row, *, texts: dict[uuid.UUID, str], included: set[uuid.UUID], ready: set[uuid.UUID]
+) -> WireAttachment:
+    identifier = str(row.attachment_id)
+    if row.attachment_id in included and row.attachment_id in texts:
+        return WireAttachment(id=identifier, label=row.filename, text=texts[row.attachment_id])
+    if row.attachment_id in ready:
+        # Ready, with a text too large for what remains of the budget (or with no current
+        # chunks at all, which can only be a document being re-ingested): said, not hidden.
+        return WireAttachment(id=identifier, label=row.filename, state=AttachmentState.OVERSIZE)
+    state = AttachmentState.PENDING if row.status in _PENDING else AttachmentState.UNREADABLE
+    return WireAttachment(id=identifier, label=row.filename, state=state)
+
+
+__all__ = [
+    "MAXIMUM_ATTACHMENTS_PER_MESSAGE",
+    "attach",
+    "attached_ids",
+    "owned",
+    "pending_count",
+    "reassemble",
+    "wait_until_read",
+    "wire_attachments",
+]

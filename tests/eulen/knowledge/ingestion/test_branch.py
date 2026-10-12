@@ -12,6 +12,8 @@ precision and recall** — the ratio that *is* the ingestion cost model.
 
 from __future__ import annotations
 
+import io
+
 import pytest
 
 from eulen.knowledge.ingestion.branch import (
@@ -19,6 +21,7 @@ from eulen.knowledge.ingestion.branch import (
     MINIMUM_CHARACTERS_PER_PAGE,
     REPLACEMENT_RATIO_CEILING,
     SCRIPT_COVERAGE_FLOOR,
+    TAGGED_MINIMUM_CHARACTERS,
     PageProbe,
     printable_characters,
     probe_pdf,
@@ -85,6 +88,44 @@ def test_a_page_whose_script_does_not_match_its_language_routes_to_ocr() -> None
     """
     assert not _probe(script_coverage=SCRIPT_COVERAGE_FLOOR - 0.01).carries_text
     assert _probe(script_coverage=SCRIPT_COVERAGE_FLOOR).carries_text
+
+
+def test_a_tagged_document_is_judged_on_the_lower_floor() -> None:
+    """The fifth signal is positive-only: a tagged PDF was authored, not scanned, so a title
+    page or a figure page with a few real words is a page with text — and an untagged page with
+    the same few words is judged exactly as before."""
+    few = TAGGED_MINIMUM_CHARACTERS
+    assert few < MINIMUM_CHARACTERS_PER_PAGE
+    assert _probe(character_count=few, tagged=True).carries_text
+    assert not _probe(character_count=few - 1, tagged=True).carries_text
+    assert not _probe(character_count=few, tagged=False).carries_text
+
+
+def test_a_tagged_document_still_fails_the_other_signals() -> None:
+    """Tagging relaxes the floor and nothing else: a tagged page of replacement characters, of
+    the wrong script, or one big image is still not a page with text."""
+    assert not _probe(replacement_ratio=0.5, tagged=True).carries_text
+    assert not _probe(script_coverage=0.0, tagged=True).carries_text
+    assert not _probe(image_area_ratio=0.99, tagged=True).carries_text
+
+
+def test_the_documents_marked_flag_reaches_every_page_probe() -> None:
+    """The flag was read and then never used: it is what makes the relaxation reachable."""
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import BooleanObject, DictionaryObject, NameObject
+
+    plain = born_digital_pdf(DENSE)
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(plain)))
+    writer._root_object[NameObject("/MarkInfo")] = DictionaryObject(
+        {NameObject("/Marked"): BooleanObject(True)}
+    )
+    buffer = io.BytesIO()
+    writer.write(buffer)
+
+    assert probe_pdf(plain, language="en").tagged is False
+    tagged = probe_pdf(buffer.getvalue(), language="en")
+    assert tagged.tagged is True
+    assert tagged.pages and all(page.tagged for page in tagged.pages)
 
 
 def test_a_full_bleed_image_page_routes_to_ocr() -> None:

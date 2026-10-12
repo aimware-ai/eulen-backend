@@ -38,6 +38,7 @@ from eulen.data.objects import (
     sha256_digest,
 )
 from eulen.knowledge.ingestion.registry import AUDIO_MAX_BYTES, DOCUMENT_MAX_BYTES
+from eulen.knowledge.models import CorpusDocument, CorpusDocumentReferences, DocumentKind
 from eulen.worker import JobQueue
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 
@@ -665,9 +666,9 @@ async def test_a_ready_attachment_carries_a_presigned_read_url(
 async def test_the_upload_dispatches_the_ingestion_with_what_it_needs(
     api: httpx2.AsyncClient, student: uuid.UUID, queue: RecordingQueue
 ) -> None:
-    """The job closes the reservation the request opened, so it has to be handed its id — and
-    the student's own language is the OCR recognition hint a photograph has no other source
-    for (§22.1)."""
+    """The job closes the reservation the request opened, so it has to be handed its id. The
+    student's own language rides along as a label of last resort for a file whose text says
+    nothing of its own — never as a claim about the file (§22.1)."""
     created = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
 
     assert len(queue.jobs) == 1
@@ -714,3 +715,169 @@ async def test_an_unreachable_broker_fails_the_row_and_returns_the_reservation(
     async with database_from.session() as session:
         entry = (await session.execute(select(CreditLedgerEntry))).scalars().one()
     assert entry.status is LedgerStatus.RELEASED
+
+
+# ------------------------------------------------------------- a failed upload retries ---
+
+
+async def _fail(database: Database, identifier: uuid.UUID, reason: str) -> None:
+    async with database.session() as session:
+        stored = await session.get(Attachment, identifier)
+        assert stored is not None
+        stored.ingest_status = IngestStatus.FAILED
+        stored.error_reason = reason
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "not_dispatched",
+        "insufficient_credits",
+        "interrupted",
+        "upload_not_received",
+        "parse_failed",
+    ],
+)
+async def test_a_failed_upload_is_retried_by_uploading_the_same_bytes_again(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    database_from: Database,
+    queue: RecordingQueue,
+    reason: str,
+) -> None:
+    """Returning the dead row made every failure permanent: a transient one left a student
+    unable to ever ingest those exact bytes, and the file is the one thing they cannot change.
+
+    The row — and so the document id it aliases — is reused, a fresh hold is taken and a fresh
+    job is dispatched.
+    """
+    first = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
+    await _fail(database_from, uuid.UUID(first["id"]), reason)
+
+    again = await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
+
+    assert again.status_code == status.HTTP_201_CREATED
+    body = again.json()
+    assert body["id"] == first["id"]
+    assert body["ingest_status"] == IngestStatus.PENDING.value
+    assert body["error_reason"] is None
+    assert len(queue.jobs) == 2
+    async with database_from.session() as session:
+        rows = list((await session.execute(select(Attachment))).scalars())
+        ledger = list((await session.execute(select(CreditLedgerEntry))).scalars())
+    assert len(rows) == 1
+    assert len(ledger) == 2  # one hold per attempt; the first was released with the failure
+
+
+async def test_a_pending_or_ready_upload_is_still_returned_not_re_ingested(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database, queue: RecordingQueue
+) -> None:
+    """Only a *failed* row is retried: a client that lost a response must not start a second
+    ingestion of a file that is being read or has been."""
+    first = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
+
+    again = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
+
+    assert again["id"] == first["id"]
+    assert len(queue.jobs) == 1
+
+
+# ------------------------------------------------------------ an uploaded paper's references ---
+
+
+async def _paper(database: Database, owner: uuid.UUID, *, references: bool) -> uuid.UUID:
+    identifier = uuid.uuid4()
+    digest = uuid.uuid4().hex * 2
+    async with database.session() as session:
+        session.add(
+            Attachment(
+                id=identifier,
+                owner_user_id=owner,
+                filename="paper.pdf",
+                storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, digest),
+                mime=PDF,
+                bytes=10,
+                sha256=digest,
+                ingest_status=IngestStatus.READY,
+            )
+        )
+        await session.flush()
+        session.add(
+            CorpusDocument(
+                id=identifier,
+                kind=DocumentKind.USER_UPLOAD,
+                title="paper.pdf",
+                language="en",
+                owner_user_id=owner,
+                born_digital=True,
+            )
+        )
+        await session.flush()
+        if references:
+            session.add(
+                CorpusDocumentReferences(
+                    document_id=identifier,
+                    entries=[
+                        {
+                            "title": "Attention is all you need",
+                            "authors": ["Vaswani, A."],
+                            "year": "2017",
+                            "journal": "NeurIPS",
+                            "doi": "10.5555/3295222.3295349",
+                            "raw": "Vaswani A. Attention is all you need. NeurIPS 2017.",
+                        }
+                    ],
+                )
+            )
+    return identifier
+
+
+@pytest.mark.parametrize(
+    ("format_", "media_type", "marker"),
+    [
+        ("json", "application/json", '"Attention is all you need"'),
+        ("bibtex", "application/x-bibtex", "@article"),
+        ("ris", "application/x-research-info-systems", "TY  - "),
+    ],
+)
+async def test_a_papers_references_are_exported_in_the_format_asked_for(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    database_from: Database,
+    format_: str,
+    media_type: str,
+    marker: str,
+) -> None:
+    """Extracted and discarded, the reference lane was a cost with no product (§16.4, §32.13)."""
+    paper = await _paper(database_from, student, references=True)
+
+    response = await api.get(
+        f"/v1/attachments/{paper}/references?format={format_}", headers=bearer(TOKEN)
+    )
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert response.headers["content-type"].startswith(media_type)
+    assert marker in response.text
+
+
+async def test_a_file_with_no_references_has_nothing_to_export(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database
+) -> None:
+    paper = await _paper(database_from, student, references=False)
+
+    response = await api.get(f"/v1/attachments/{paper}/references", headers=bearer(TOKEN))
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_another_students_references_are_not_found(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    other_student: uuid.UUID,
+    database_from: Database,
+) -> None:
+    paper = await _paper(database_from, student, references=True)
+
+    response = await api.get(f"/v1/attachments/{paper}/references", headers=bearer(OTHER_TOKEN))
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND

@@ -172,6 +172,7 @@ def build_chat_runtime(
             embed=embed,
             embedding_model=settings.embedding_model if embed is not None else None,
             diagram_max_characters=settings.diagram_max_characters,
+            attachment_byte_budget=settings.inference_attachment_byte_budget,
         ),
         metered=inference.metered,
         stream=stream,

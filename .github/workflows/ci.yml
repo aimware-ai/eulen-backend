@@ -325,12 +325,17 @@ jobs:
       - name: Memory decision record (B6)
         run: uv run --frozen python -m tools.memory_eval report --check
 
-      - uses: actions/upload-artifact@v6
+      - uses: ./.github/actions/r2-artifact
         if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
         with:
+          mode: upload
           name: coverage
           path: coverage.xml
           if-no-files-found: error
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
 
   # §18.5's hold calibration, on an explicit dispatch only (`calibrate`). It is the one job that
   # reaches the live provider, so it spends money and takes hours, and it never runs because a
@@ -666,8 +671,9 @@ jobs:
       - name: Evidence manifest
         run: uv run --frozen python -m tools.free_stack_manifest check
 
-      - uses: actions/upload-artifact@v6
+      - uses: ./.github/actions/r2-artifact
         with:
+          mode: upload
           name: evidence
           path: |
             eval/launch/free_stack_production.json
@@ -680,6 +686,10 @@ jobs:
             eval/launch/free-stack-v3/decision-confirm.json
             eval/launch/free-stack-v3/enrichment-confirm.json
           if-no-files-found: error
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
 
   build:
     name: Build
@@ -721,8 +731,13 @@ jobs:
           print(paths)
           "
 
-      - uses: actions/upload-artifact@v6
+      - uses: ./.github/actions/r2-artifact
         with:
+          mode: upload
           name: distribution
           path: dist/
           if-no-files-found: error
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}

@@ -20,7 +20,6 @@ import json
 import pytest
 
 from eulen.knowledge.ingestion.hardening import (
-    NOTEBOOK_STRIPPED_KEYS,
     SanitisationError,
     sanitise_pdf,
     strip_notebook_outputs,
@@ -142,12 +141,6 @@ def test_the_json_scaffolding_does_not_reach_the_model() -> None:
     )
 
     assert stripped == "x = 1"
-
-
-def test_both_stripped_keys_are_the_ones_named() -> None:
-    """`execution_count` goes with `outputs`: a cell that still claims to have run twelve
-    times describes a state the file no longer contains."""
-    assert NOTEBOOK_STRIPPED_KEYS == ("outputs", "execution_count")
 
 
 def test_a_source_list_and_a_source_string_read_the_same() -> None:

@@ -39,6 +39,7 @@ from eulen.accounts.pricing.units import charge_credits, hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
+from eulen.knowledge.ingestion.parsers import DocumentParseError
 from eulen.knowledge.ingestion.pipeline import BillingBound, Extraction
 from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES
 
@@ -182,13 +183,13 @@ class UploadMetering:
             (
                 VendorUse(
                     vendor=vendor,
-                    units=len(extraction.ocr_pages),
+                    units=extraction.ocr_billed,
                     purpose=Purpose.CHAT,
                     occurred_at=now,
                     step_key=uuid.uuid4().hex,
                 ),
             )
-            if vendor is not None and extraction.ocr_pages
+            if vendor is not None and extraction.ocr_billed
             else ()
         )
         model = extraction.document.billed_model
@@ -207,6 +208,26 @@ class UploadMetering:
         billed = self._billed.setdefault(reservation.id, _Billed())
         billed.vendor.extend(pages)
         billed.audio.extend(audio)
+
+    def record_failure(self, reservation: Reservation | None, failure: DocumentParseError) -> None:
+        """Record the pages an engine had already been paid for when it failed.
+
+        A hosted OCR service bills the pages it read before the one that failed, and a failed
+        run is released in full to the student — so this is Eulen's cost, and the only record
+        of it. `close(succeeded=False)` files whatever was recorded here as the platform's.
+        """
+        vendor = BILLED_OCR_ENGINES.get(failure.engine)
+        if reservation is None or vendor is None or not failure.billed_units:
+            return
+        self._billed.setdefault(reservation.id, _Billed()).vendor.append(
+            VendorUse(
+                vendor=vendor,
+                units=failure.billed_units,
+                purpose=Purpose.CHAT,
+                occurred_at=datetime.now(UTC),
+                step_key=uuid.uuid4().hex,
+            )
+        )
 
     def record_calls(self, reservation: Reservation | None, calls: Sequence[ModelCall]) -> None:
         """Record the embedding calls a run made, each the moment it returned."""

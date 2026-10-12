@@ -1,4 +1,5 @@
-"""Retention for superseded corpus chunks (§10.3, §24.1, §24.4).
+"""Retention for superseded corpus chunks, and the sweep for ingestions that never finished
+(§10.3, §18.5, §24.1, §24.3, §24.4).
 
 `knowledge/lifecycle.py` retires a chunk rather than deleting it, so a citation a released
 answer already carries keeps resolving. That guarantee has a cost: every re-ingestion of a
@@ -17,6 +18,16 @@ can have chunks that are superseded and not yet cited, and a sweep running in th
 would delete the rows the turn is about to point at. The horizon is what makes that
 impossible rather than unlikely, and it is only meaningful against a clock the write path
 does not control.
+
+**The second sweep ends the uploads nothing is working on.** A job that ran out of its time
+limit, a worker that died, a queue that lost the job: each leaves an attachment or Library
+item `pending` or `processing` with no one left to finish it, and a student watching a spinner
+that will never resolve is the failure §24.3 forbids ("never silence"). A row in a non-terminal
+ingestion state for longer than the hold's lease (`metering_concurrency_lease_seconds`) cannot
+be alive — the lease is by definition longer than anything this product runs — so it is ended
+as `failed`/`interrupted`. The upload is intact; uploading it again starts a fresh ingestion.
+The credits need no handling here: the stranded-hold sweep releases a hold past the same
+lease (`eulen/accounts/jobs.py`).
 
 **One scheduling mechanism** (§24.4, §32.8), the same as §32.40's retraction sweep: a
 `due_work` row with a `next_run_at`, claimed with `FOR UPDATE SKIP LOCKED`, under a
@@ -39,9 +50,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
+from sqlalchemy import update
+
+from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWorkRepository
 from eulen.knowledge import lifecycle
+from eulen.knowledge.ingestion.checkpoint import ORPHAN_DAYS
+from eulen.knowledge.ingestion.upload import IngestErrorReason
+from eulen.workspace.models import LibraryIngestStatus, LibraryItem
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +67,16 @@ SWEEP_SUPERSEDED_CHUNKS: Final = "sweep_superseded_chunks"
 
 CONTEXT_CORPUS_RETENTION: Final = "corpus_retention"
 """Where `worker.py` puts this job's collaborators on the ARQ context."""
+
+SWEEP_STALLED_INGESTIONS: Final = "sweep_stalled_ingestions"
+"""The `due_work.kind` of the stalled-ingestion sweep, and its own system-owned reference."""
+
+CONTEXT_INGESTION_SWEEP: Final = "ingestion_sweep"
+"""Where `worker.py` puts the stalled-ingestion sweep's collaborators on the ARQ context."""
+
+STALLED_SWEEP_INTERVAL: Final = timedelta(minutes=10)
+"""How often stalled ingestions are looked for. A student's spinner outlives the lease by at
+most this."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +122,14 @@ async def sweep_superseded_chunks(ctx: dict[str, Any]) -> int:
             limit=retention.limit,
         )
 
+    async with retention.database.session() as session:
+        orphaned = await lifecycle.sweep_orphan_checkpoints(session, older_than_days=ORPHAN_DAYS)
+    if orphaned:
+        logger.info(
+            "Corpus retention sweep removed orphaned OCR checkpoints",
+            extra={"ocr_checkpoint_rows": orphaned},
+        )
+
     if removed == 0:
         logger.info("Corpus retention sweep found nothing to remove", extra={"chunks": 0})
     else:
@@ -103,6 +138,70 @@ async def sweep_superseded_chunks(ctx: dict[str, Any]) -> int:
             extra={"chunks": removed, "limit": retention.limit},
         )
     return removed
+
+
+@dataclass(frozen=True, slots=True)
+class IngestionSweep:
+    """What the stalled-ingestion sweep needs."""
+
+    database: Database
+
+    horizon: timedelta
+    """How long an ingestion may sit non-terminal before it is declared dead — the hold's
+    lease, so the two sweeps agree about when a job is no longer alive."""
+
+
+async def sweep_stalled_ingestions(ctx: dict[str, Any]) -> int:
+    """End every upload that has been `pending` or `processing` past the horizon (§24.3).
+
+    Returns how many rows were ended. Idempotent: a row already terminal is not matched, and one
+    that became `ready` between the read and the write is not either, because the update names
+    the states it applies to.
+    """
+    sweep: IngestionSweep = ctx[CONTEXT_INGESTION_SWEEP]
+    now = datetime.now(UTC)
+    async with sweep.database.session() as session:
+        await DueWorkRepository(session).ensure_scheduled(
+            SWEEP_STALLED_INGESTIONS,
+            now + STALLED_SWEEP_INTERVAL,
+            reference=SWEEP_STALLED_INGESTIONS,
+        )
+
+    cutoff = now - sweep.horizon
+    async with sweep.database.session() as session:
+        attachments = await session.execute(
+            update(Attachment)
+            .where(
+                Attachment.ingest_status.in_((IngestStatus.PENDING, IngestStatus.PROCESSING)),
+                Attachment.ingest_status_changed_at < cutoff,
+            )
+            .values(
+                ingest_status=IngestStatus.FAILED,
+                ingest_status_changed_at=now,
+                error_reason=IngestErrorReason.INTERRUPTED,
+            )
+        )
+        items = await session.execute(
+            update(LibraryItem)
+            .where(
+                LibraryItem.ingest_status.in_(
+                    (LibraryIngestStatus.PENDING, LibraryIngestStatus.PROCESSING)
+                ),
+                LibraryItem.ingest_status_changed_at < cutoff,
+            )
+            .values(
+                ingest_status=LibraryIngestStatus.FAILED,
+                ingest_status_changed_at=now,
+                error_reason=IngestErrorReason.INTERRUPTED,
+            )
+        )
+    ended = int(getattr(attachments, "rowcount", 0) or 0) + int(getattr(items, "rowcount", 0) or 0)
+    if ended:
+        logger.warning(
+            "Stalled ingestions were ended",
+            extra={"ingestions_ended": ended, "ingestion_horizon_seconds": sweep.horizon.seconds},
+        )
+    return ended
 
 
 async def ensure_corpus_schedules(database: Database, now: datetime) -> None:
@@ -122,12 +221,25 @@ async def ensure_corpus_schedules(database: Database, now: datetime) -> None:
         )
     if inserted:
         logger.info("System schedule created", extra={"due_work_kind": SWEEP_SUPERSEDED_CHUNKS})
+    async with database.session() as session:
+        inserted = await DueWorkRepository(session).ensure_scheduled(
+            SWEEP_STALLED_INGESTIONS,
+            now + STALLED_SWEEP_INTERVAL,
+            reference=SWEEP_STALLED_INGESTIONS,
+        )
+    if inserted:
+        logger.info("System schedule created", extra={"due_work_kind": SWEEP_STALLED_INGESTIONS})
 
 
 __all__ = [
     "CONTEXT_CORPUS_RETENTION",
+    "CONTEXT_INGESTION_SWEEP",
+    "STALLED_SWEEP_INTERVAL",
+    "SWEEP_STALLED_INGESTIONS",
     "SWEEP_SUPERSEDED_CHUNKS",
     "CorpusRetention",
+    "IngestionSweep",
     "ensure_corpus_schedules",
+    "sweep_stalled_ingestions",
     "sweep_superseded_chunks",
 ]

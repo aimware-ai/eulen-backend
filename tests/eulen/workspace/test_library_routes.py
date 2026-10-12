@@ -13,7 +13,8 @@ import asyncio
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from itertools import count
+from typing import Any, ClassVar
 
 import httpx2
 import pytest
@@ -24,11 +25,16 @@ from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
 from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.data.objects import StoragePrefix, sha256_digest
 from eulen.knowledge import corpus
-from eulen.knowledge.models import CorpusChunk, DocumentKind
+from eulen.knowledge.ingestion.upload import upload_wait_delay
+from eulen.knowledge.models import (
+    CorpusChunk,
+    CorpusDocument,
+    CorpusDocumentReferences,
+    DocumentKind,
+)
 from eulen.workspace import jobs as workspace_jobs
-from eulen.workspace.ingestion import ObjectNotUploadedError
 from eulen.workspace.library_router import INGEST_LIBRARY_ITEM_JOB
-from eulen.workspace.models import LibraryItem
+from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from eulen.workspace.runtime import STATE_ATTRIBUTE, WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 from tests.eulen.agent.conftest import RecordingQueue, signed_in
@@ -103,10 +109,14 @@ class TestAnUpload:
         [(name, (item_id, reservation_id))] = queue.jobs
         assert (name, item_id) == (INGEST_LIBRARY_ITEM_JOB, body["id"])
 
-        # The job before the bytes land: retried while attempts remain.
+        # The job before the bytes land: it waits, scheduling itself again, and keeps the hold.
         jobs = jobs_for(api_app, stored)
-        with pytest.raises(ObjectNotUploadedError):
-            await workspace_jobs.ingest_library_item(ctx(jobs), item_id, reservation_id)
+        early = ctx(jobs)
+        assert await workspace_jobs.ingest_library_item(early, item_id, reservation_id) == (
+            "waiting"
+        )
+        [(args, _)] = early["redis"].enqueued  # type: ignore[attr-defined]
+        assert args == ("ingest_library_item", item_id, reservation_id, 1)
 
         await stored.storage.put(StoragePrefix.ATTACHMENT, data, content_type=MARKDOWN)
         assert await workspace_jobs.ingest_library_item(ctx(jobs), item_id, reservation_id) == (
@@ -180,8 +190,15 @@ class TestAnUpload:
         [(_, (item_id, reservation_id))] = queue.jobs
         jobs = jobs_for(api_app, stored)
 
+        # An upload that has not arrived is waited for, on a schedule, for half an hour
+        # (`upload_wait_delay`) — not failed on the job's last ARQ attempt, which used to give a
+        # slow link about thirty seconds. Past the grace period there is nothing left to wait for.
+        spent = next(look for look in count() if upload_wait_delay(look) is None)
+        early = await workspace_jobs.ingest_library_item(ctx(jobs), item_id, reservation_id)
+        assert early == "waiting"
+
         status_ = await workspace_jobs.ingest_library_item(
-            ctx(jobs, attempt=jobs.max_tries), item_id, reservation_id
+            ctx(jobs, attempt=jobs.max_tries), item_id, reservation_id, spent
         )
 
         assert status_ == "failed"
@@ -219,8 +236,13 @@ class TestAnUpload:
         assert response.json()["error_reason"] == "not_dispatched"
 
     @pytest.mark.parametrize(
-        "override",
-        [{"mime": "application/x-msdownload"}, {"bytes": 10**12}],
+        ("override", "refusal", "code"),
+        [
+            # The same two answers the chat attachment gives for the same declarations
+            # (`chat/test_attachments.py`): the Library is a second door onto one registry.
+            ({"mime": "application/x-msdownload"}, 400, "attachment_rejected"),
+            ({"bytes": 10**12}, 413, "attachment_too_large"),
+        ],
         ids=["unaccepted-type", "over-the-cap"],
     )
     async def test_a_declaration_that_cannot_be_processed_is_refused(
@@ -230,15 +252,159 @@ class TestAnUpload:
         workspace: WorkspaceRuntime,
         queue: RecordingQueue,
         override: dict[str, Any],
+        refusal: int,
+        code: str,
     ) -> None:
         response = await api.post(
             "/v1/library/items/upload", json=_upload(NOTES, **override), headers=bearer(TOKEN)
         )
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert response.json()["error"]["code"] == "attachment_rejected"
+        assert response.status_code == refusal
+        assert response.json()["error"]["code"] == code
         assert queue.jobs == []
         assert await _ledger(workspace) == []
+
+    async def test_a_failed_upload_is_retried_by_uploading_the_same_bytes_again(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        stored: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        """Returning the dead row made every failure permanent: a transient one (a broker blip,
+        a window that had not refilled, a worker killed mid-run) left the student unable to ever
+        ingest those exact bytes. The row — and the document id it aliases — is reused, a fresh
+        hold is taken and a fresh job dispatched."""
+        data = NOTES + f"\n<!-- {uuid.uuid4()} -->\n".encode()
+        first = (
+            await api.post("/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN))
+        ).json()
+        async with stored.database.session() as session:
+            row = await session.get(LibraryItem, uuid.UUID(first["id"]))
+            assert row is not None
+            row.ingest_status = LibraryIngestStatus.FAILED
+            row.error_reason = "interrupted"
+
+        again = await api.post(
+            "/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN)
+        )
+
+        assert again.status_code == status.HTTP_201_CREATED, again.text
+        body = again.json()
+        assert body["id"] == first["id"]
+        assert (body["ingest_status"], body["error_reason"]) == ("pending", None)
+        assert len(queue.jobs) == 2
+
+
+class TestReferences:
+    """An uploaded paper's bibliography, exported (§16.4, §32.13): extracted references were
+    counted in a log line and discarded, which made the Grobid call a cost with no product."""
+
+    ENTRIES: ClassVar[list[dict[str, Any]]] = [
+        {
+            "title": "Attention is all you need",
+            "authors": ["Vaswani, A.", "Shazeer, N."],
+            "year": "2017",
+            "journal": "NeurIPS",
+            "doi": "10.5555/3295222.3295349",
+            "raw": "Vaswani A, Shazeer N. Attention is all you need. NeurIPS 2017.",
+        },
+        {
+            "title": "",
+            "authors": [],
+            "year": "",
+            "journal": "",
+            "doi": "",
+            "raw": "An unparsed line",
+        },
+    ]
+
+    async def _paper(self, runtime: WorkspaceRuntime, owner: uuid.UUID) -> uuid.UUID:
+        identifier = uuid.uuid4()
+        async with runtime.database.session() as session:
+            session.add(
+                LibraryItem(
+                    id=identifier,
+                    user_id=owner,
+                    kind=LibraryItemKind.UPLOAD,
+                    title="paper.pdf",
+                    tags=[],
+                    mime="application/pdf",
+                    bytes=1,
+                    sha256=sha256_digest(identifier.bytes),
+                    ingest_status=LibraryIngestStatus.READY,
+                )
+            )
+            await session.flush()
+            session.add(
+                CorpusDocument(
+                    id=identifier,
+                    kind=DocumentKind.USER_UPLOAD,
+                    title="paper.pdf",
+                    language="en",
+                    owner_user_id=owner,
+                    born_digital=True,
+                )
+            )
+            await session.flush()
+            session.add(CorpusDocumentReferences(document_id=identifier, entries=self.ENTRIES))
+        return identifier
+
+    async def test_json_bibtex_and_ris(
+        self, api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+    ) -> None:
+        paper = await self._paper(workspace, student)
+
+        as_json = await api.get(f"/v1/library/items/{paper}/references", headers=bearer(TOKEN))
+        bibtex = await api.get(
+            f"/v1/library/items/{paper}/references?format=bibtex", headers=bearer(TOKEN)
+        )
+        ris = await api.get(
+            f"/v1/library/items/{paper}/references?format=ris", headers=bearer(TOKEN)
+        )
+
+        assert as_json.status_code == status.HTTP_200_OK, as_json.text
+        listed = as_json.json()["references"]
+        assert [entry["title"] for entry in listed] == ["Attention is all you need", ""]
+        assert listed[0]["doi"] == "10.5555/3295222.3295349"
+        assert bibtex.headers["content-type"].startswith("application/x-bibtex")
+        assert "Attention is all you need" in bibtex.text
+        assert "10.5555/3295222.3295349" in bibtex.text
+        assert ris.headers["content-type"].startswith("application/x-research-info-systems")
+        assert "TY  - " in ris.text
+        # An entry the parser could not read is still exported, titled by what the paper printed.
+        assert "An unparsed line" in bibtex.text
+
+    async def test_an_item_with_no_stored_references_is_not_found(
+        self, api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+    ) -> None:
+        created = (
+            await api.post(
+                "/v1/library/items/upload",
+                json=_upload(NOTES + uuid.uuid4().hex.encode()),
+                headers=bearer(TOKEN),
+            )
+        ).json()
+
+        response = await api.get(
+            f"/v1/library/items/{created['id']}/references", headers=bearer(TOKEN)
+        )
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    async def test_another_students_references_are_not_found(
+        self,
+        api: httpx2.AsyncClient,
+        identity: StubIdentityProvider,
+        student: uuid.UUID,
+        workspace: WorkspaceRuntime,
+    ) -> None:
+        paper = await self._paper(workspace, student)
+        await signed_in(api, identity, OTHER)
+
+        response = await api.get(f"/v1/library/items/{paper}/references", headers=bearer(OTHER))
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
 async def _item(runtime: WorkspaceRuntime, item_id: str) -> LibraryItem:

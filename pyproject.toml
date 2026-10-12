@@ -295,6 +295,19 @@ ingest = [
     # — billed per second of audio — can be held at its exact bound first (§18.5). Pure
     # Python, and it reads every audio container the registry accepts.
     "mutagen>=1.47",
+    # HEIC is what an iPhone writes by default and §7.6 accepts it by name; Pillow decodes none
+    # of the HEIF family itself. `pi-heif` is the decode-only build of `pillow-heif`: the
+    # same bindings to libheif, without the HEVC *encoder* the latter's wheels bundle under
+    # the GPL (x265). Eulen decodes and never encodes, so the encoder was a licence to carry
+    # for no capability. Wheels bundle libheif and libde265 (both LGPL-3.0, dynamically linked
+    # shared objects); the bindings are BSD-3-Clause (§28's standing check; read from the
+    # 1.4.0 wheel's `LICENSES_bundled.txt`, 2026-10-11). The registry withdraws the HEIC row
+    # where the module is absent, so the image without it offers no type it cannot read.
+    "pi-heif>=1.4",
+    # `openpyxl` reads XLSX's XML parts through `defusedxml` when it is installed, which is
+    # what refuses an entity-expansion ("billion laughs") bomb inside a workbook. It is
+    # optional to openpyxl, so it is declared here, where the reader runs.
+    "defusedxml>=0.7.1",
 ]
 # §10.3.4's bake-off candidates, and **only** the candidates (§33.1 item 1).
 #
@@ -592,6 +605,13 @@ ignore_missing_imports = true
 module = ["pypdfium2.*"]
 ignore_missing_imports = true
 
+# `pi-heif` is the HEIC decode plugin (`eulen/knowledge/ingestion/ocr.py`'s `_register_heif`).
+# It ships no stubs and is imported lazily in one function whose only use is registering Pillow's
+# opener, so nothing untyped travels past it.
+[[tool.mypy.overrides]]
+module = ["pi_heif.*", "pi_heif"]
+ignore_missing_imports = true
+
 # `pyarrow` (§33.1 item 5's corpus builder) ships no `py.typed` marker. Same narrowing: the
 # boundary is `tools/pixel_corpus.py`'s `_read`, which turns every parquet row group it reads
 # into plain `dict` rows before anything else touches them.
@@ -777,6 +797,12 @@ paths = [
     # go **down** -- §10.3.1's furniture discard removes text that would otherwise be indexed,
     # retrieved and paid for on every turn that matched it.
     "eulen/knowledge/ingestion/chunking.py",
+    # The attachment path's one entry. `attachment_context.py` authors no strings of its own —
+    # the delimiters and placeholders are `inference/wire.py`'s — but it decides which of a
+    # thread's files reach the model at all and how much of each: every attachment's text was
+    # fetched, deduplicated and admitted against the byte budget here, so the volume a student's
+    # upload adds to every later turn of its thread is set in this module.
+    "eulen/chat/attachment_context.py",
     # Phase 12's one entry. §17.3's weekly recap is the only surface in this phase that
     # puts text in front of the model — the Dashboard, notifications, the outbox and the
     # metrics all read rows and author nothing. Its declaration matters because the call

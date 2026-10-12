@@ -1,4 +1,4 @@
-"""The four routes that need no engine: text, spreadsheets, notebooks and citation files
+"""The routes that need no engine: text, notebooks, spreadsheets and citation files
 (§7.6, §7.7).
 
 **These are `DocumentParser` implementations like any other**, even though none of them
@@ -18,9 +18,11 @@ A workbook saved by a tool that wrote no cached values yields empty cells, which
 honest outcome: Eulen reports what the file contains rather than becoming a spreadsheet
 engine to find out what it would contain.
 
-**A notebook is JSON, and it is parsed as JSON** (§7.6). `hardening.strip_notebook_outputs`
-discards stored outputs before a single byte reaches a block, so no base64 image blob and no
-attacker-authored HTML enters the context as though a student had typed it.
+**A notebook is JSON, and it is parsed as JSON** (§7.6). It has its own route and so its own
+parser: `hardening.strip_notebook_outputs` discards stored outputs before a single byte
+reaches a block, so no base64 image blob and no attacker-authored HTML enters the context as
+though a student had typed it. It was once a flag on the text parser that nothing set, which
+is why a row cannot now be on the route and be read by anything that does not strip.
 
 **Citation files are parsed, not read.** A `.bib` or `.ris` file is a record list, and
 rendering each record as a labelled line is what makes a chunk of it something a citation can
@@ -36,6 +38,7 @@ import re
 from collections.abc import Iterator, Sequence
 from datetime import date, datetime
 from decimal import Decimal
+from itertools import islice
 from typing import Any, Final
 
 from eulen.knowledge.ingestion.hardening import strip_notebook_outputs
@@ -45,10 +48,12 @@ from eulen.knowledge.ingestion.parsers import (
     ParsedBlock,
     ParsedDocument,
 )
+from eulen.knowledge.ingestion.sniff import decode, is_zip
 
 logger = logging.getLogger(__name__)
 
 TEXT_ENGINE: Final = "text"
+NOTEBOOK_ENGINE: Final = "notebook"
 SPREADSHEET_ENGINE: Final = "spreadsheet"
 CITATION_ENGINE: Final = "citation"
 
@@ -62,6 +67,34 @@ past the whole 256K context budget (§8.1) for a single attachment. The bound is
 log says the sheet was longer rather than the corpus quietly holding a prefix of it.
 """
 
+MAXIMUM_SPREADSHEET_COLUMNS: Final = 256
+"""How many columns of one row reach the model.
+
+The row bound alone leaves the other axis open: a sheet of 5,000 rows by 16,384 columns is
+eighty million cells from a file that fits the upload cap. A column past this is dropped from
+the rendering and the sheet's warning says so."""
+
+MAXIMUM_CITATION_RECORDS: Final = 50_000
+"""How many references one `.bib` or `.ris` file yields.
+
+A 25 MB file of minimal entries is hundreds of thousands of records; the bound is on the work
+and on the chunks an upload can create, and a reference manager's own import has its own
+ceiling (`reference_manager_import_max_entries`)."""
+
+MAXIMUM_BIBTEX_ENTRY_CHARACTERS: Final = 50_000
+"""How far into the text one BibTeX entry is followed for its closing brace.
+
+Brace matching is a scan to the matching close, and an entry that never closes would
+otherwise be scanned to the end of the file once per later `@` — quadratic in the file. A real
+entry, abstract included, is a few thousand characters."""
+
+MAXIMUM_SPREADSHEET_CHARACTERS: Final = 4_000_000
+"""How many characters of one sheet's rendering are kept.
+
+Rows and columns bound the *shape*; this bounds the *text* — a handful of cells holding
+megabytes each is a small grid and a very large rendering. Truncation is on a whole line, and
+recorded as a warning."""
+
 _BLOCK_PARAGRAPHS: Final = re.compile(r"\n\s*\n+")
 
 
@@ -72,7 +105,7 @@ def _paragraph_blocks(text: str, kind: BlockKind = BlockKind.TEXT) -> tuple[Pars
 
 
 class TextParser:
-    """§7.7's `TEXT` route: plain text, Markdown, source files and notebooks.
+    """§7.7's `TEXT` route: plain text, Markdown and source files.
 
     **Read as text and never executed, interpreted, or written to a path** (§7.6). Nothing
     here opens a file, imports a module or shells out; the bytes were already decoded by the
@@ -80,9 +113,6 @@ class TextParser:
     this package and is stated for this one because here it is the load-bearing property
     rather than an incidental one.
     """
-
-    def __init__(self, *, notebook: bool = False) -> None:
-        self._notebook = notebook
 
     @property
     def name(self) -> str:
@@ -93,14 +123,34 @@ class TextParser:
         return True
 
     def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
-        from eulen.knowledge.ingestion.sniff import decode
-
         text = decode(data)
         if text is None:
             raise DocumentParseError(TEXT_ENGINE, "the bytes are not text")
-        if self._notebook:
-            text = strip_notebook_outputs(text)
         return ParsedDocument(blocks=_paragraph_blocks(text), engine=TEXT_ENGINE)
+
+
+class NotebookParser:
+    """§7.7's `NOTEBOOK` route: `.ipynb`, read as JSON with every stored output discarded.
+
+    A malformed notebook is a `SanitisationError` — the file could not be reduced to what the
+    model may read — and ends the ingestion as `not_sanitisable`, not as a parse failure and
+    never as a raw-text read of the same bytes.
+    """
+
+    @property
+    def name(self) -> str:
+        return NOTEBOOK_ENGINE
+
+    def available(self) -> bool:
+        return True
+
+    def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
+        text = decode(data)
+        if text is None:
+            raise DocumentParseError(NOTEBOOK_ENGINE, "the bytes are not text")
+        return ParsedDocument(
+            blocks=_paragraph_blocks(strip_notebook_outputs(text)), engine=NOTEBOOK_ENGINE
+        )
 
 
 def _cell(value: Any) -> str:
@@ -129,14 +179,33 @@ def _cell(value: Any) -> str:
     return str(value).strip()
 
 
-def _render_rows(rows: Sequence[Sequence[str]]) -> str:
-    """A table as tab-separated lines under its own header.
+def _render_rows(rows: Sequence[Sequence[str]]) -> tuple[str, tuple[str, ...]]:
+    """A table as tab-separated lines, bounded on both axes and in text, and what was cut.
 
     Tabs rather than a Markdown pipe table: a Markdown table pays alignment padding on every
     row for a rendering nothing renders, and a cell containing a pipe would break the table
-    it was supposed to be part of.
+    it was supposed to be part of. What the bounds removed is returned as warnings rather
+    than dropped silently, so the ingestion log says the sheet was larger than its rendering.
     """
-    return "\n".join("\t".join(row) for row in rows if any(cell for cell in row))
+    warnings: list[str] = []
+    lines: list[str] = []
+    total = 0
+    clipped_columns = False
+    for row in rows:
+        if not any(cell for cell in row):
+            continue
+        if len(row) > MAXIMUM_SPREADSHEET_COLUMNS:
+            clipped_columns = True
+            row = row[:MAXIMUM_SPREADSHEET_COLUMNS]
+        line = "\t".join(row)
+        if total + len(line) + 1 > MAXIMUM_SPREADSHEET_CHARACTERS:
+            warnings.append(f"the rendering was cut at {MAXIMUM_SPREADSHEET_CHARACTERS} characters")
+            break
+        lines.append(line)
+        total += len(line) + 1
+    if clipped_columns:
+        warnings.append(f"rows were read to {MAXIMUM_SPREADSHEET_COLUMNS} columns")
+    return "\n".join(lines), tuple(warnings)
 
 
 class SpreadsheetParser:
@@ -160,14 +229,14 @@ class SpreadsheetParser:
         return True
 
     def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
-        head = data[:4]
-        if head[:2] == b"PK":
+        # A workbook is a ZIP container by its full local-header signature, the test the
+        # sniffer applied. Two bytes are not that test: a CSV whose first header is `PK`
+        # (a primary key column) begins with them too.
+        if is_zip(data[:4]):
             return self._workbook(data)
         return self._delimited(data)
 
     def _delimited(self, data: bytes) -> ParsedDocument:
-        from eulen.knowledge.ingestion.sniff import decode
-
         text = decode(data)
         if text is None:
             raise DocumentParseError(SPREADSHEET_ENGINE, "the bytes are not text")
@@ -178,8 +247,21 @@ class SpreadsheetParser:
             # A single-column file has no delimiter to find, which is not an error: it is a
             # column of values, and the default dialect reads it correctly.
             dialect = csv.excel
-        rows = [[_cell(cell) for cell in row] for row in csv.reader(io.StringIO(text), dialect)]
-        return self._document(rows[:MAXIMUM_SPREADSHEET_ROWS], name="", truncated=len(rows))
+        rows: list[list[str]] = []
+        overflowed = False
+        for index, row in enumerate(csv.reader(io.StringIO(text), dialect)):
+            if index >= MAXIMUM_SPREADSHEET_ROWS:
+                overflowed = True
+                break
+            rows.append([_cell(cell) for cell in row[: MAXIMUM_SPREADSHEET_COLUMNS + 1]])
+        body, warnings = _render_rows(rows)
+        notes = (
+            (f"the file was read to {MAXIMUM_SPREADSHEET_ROWS} rows", *warnings)
+            if overflowed
+            else warnings
+        )
+        blocks = (ParsedBlock(text=body, kind=BlockKind.TABLE),) if body else ()
+        return ParsedDocument(blocks=blocks, engine=SPREADSHEET_ENGINE, warnings=notes)
 
     def _workbook(self, data: bytes) -> ParsedDocument:
         from zipfile import BadZipFile
@@ -204,40 +286,33 @@ class SpreadsheetParser:
             for sheet in workbook.worksheets:
                 rows: list[list[str]] = []
                 overflowed = False
-                for index, row in enumerate(sheet.iter_rows(values_only=True)):
+                for index, row in enumerate(
+                    sheet.iter_rows(values_only=True, max_col=MAXIMUM_SPREADSHEET_COLUMNS + 1)
+                ):
                     if index >= MAXIMUM_SPREADSHEET_ROWS:
                         overflowed = True
                         break
                     rows.append([_cell(cell) for cell in row])
-                body = _render_rows(rows)
+                body, notes = _render_rows(rows)
                 if not body:
                     continue
+                label = str(sheet.title or "").strip()
                 if overflowed:
-                    warnings.append(
-                        f"sheet {sheet.title!r} was read to {MAXIMUM_SPREADSHEET_ROWS} rows"
-                    )
-                title = str(sheet.title or "").strip()
-                if title:
-                    blocks.append(ParsedBlock(text=title, kind=BlockKind.HEADING))
+                    warnings.append(f"sheet {label!r} was read to {MAXIMUM_SPREADSHEET_ROWS} rows")
+                warnings.extend(f"sheet {label!r}: {note}" for note in notes)
+                if label:
+                    blocks.append(ParsedBlock(text=label, kind=BlockKind.HEADING))
                 blocks.append(ParsedBlock(text=body, kind=BlockKind.TABLE))
+        except (KeyError, ValueError, OSError, BadZipFile) as error:
+            # A workbook can open and still be unreadable part-way: a worksheet part the
+            # package declares and does not hold, or a stream the container cuts short.
+            raise DocumentParseError(SPREADSHEET_ENGINE, type(error).__name__) from error
         finally:
             workbook.close()
 
         return ParsedDocument(
             blocks=tuple(blocks), engine=SPREADSHEET_ENGINE, warnings=tuple(warnings)
         )
-
-    def _document(
-        self, rows: Sequence[Sequence[str]], *, name: str, truncated: int
-    ) -> ParsedDocument:
-        body = _render_rows(rows)
-        blocks = (ParsedBlock(text=body, kind=BlockKind.TABLE),) if body else ()
-        warnings = (
-            (f"the file was read to {MAXIMUM_SPREADSHEET_ROWS} rows",)
-            if truncated > MAXIMUM_SPREADSHEET_ROWS
-            else ()
-        )
-        return ParsedDocument(blocks=blocks, engine=SPREADSHEET_ENGINE, warnings=warnings)
 
 
 _BIBTEX_ENTRY: Final = re.compile(r"@(\w+)\s*\{\s*([^,]*),", re.UNICODE)
@@ -274,7 +349,12 @@ rather than rendered under a two-letter code no reader recognises.
 
 
 def _bibtex_records(text: str) -> Iterator[dict[str, str]]:
+    resume = 0
     for match in _BIBTEX_ENTRY.finditer(text):
+        if match.start() < resume:
+            # An `@` inside an entry already read (a URL, an e-mail address in a field) is
+            # not the start of another one.
+            continue
         start = match.end()
         depth = 1
         index = match.start()
@@ -283,12 +363,14 @@ def _bibtex_records(text: str) -> Iterator[dict[str, str]]:
         while index < len(text) and text[index] != "{":
             index += 1
         cursor = index + 1
-        while cursor < len(text) and depth:
+        limit = min(len(text), cursor + MAXIMUM_BIBTEX_ENTRY_CHARACTERS)
+        while cursor < limit and depth:
             if text[cursor] == "{":
                 depth += 1
             elif text[cursor] == "}":
                 depth -= 1
             cursor += 1
+        resume = cursor
         body = text[start : cursor - 1]
 
         record = {"type": match.group(1).casefold(), "key": match.group(2).strip()}
@@ -360,8 +442,6 @@ class CitationParser:
         return True
 
     def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
-        from eulen.knowledge.ingestion.sniff import decode
-
         text = decode(data)
         if text is None:
             raise DocumentParseError(CITATION_ENGINE, "the bytes are not text")
@@ -369,9 +449,9 @@ class CitationParser:
         # BibTeX announces itself with `@type{`; RIS announces itself with `TY  - `. The
         # discriminator is the content rather than the filename, for the same reason the
         # sniffer's is: a `.bib` holding RIS is a mislabelled file, not an unparseable one.
-        records = list(_bibtex_records(text)) if "@" in text and _BIBTEX_ENTRY.search(text) else []
+        records = list(islice(_bibtex_records(text), MAXIMUM_CITATION_RECORDS))
         if not records:
-            records = list(_ris_records(text))
+            records = list(islice(_ris_records(text), MAXIMUM_CITATION_RECORDS))
         if not records:
             raise DocumentParseError(CITATION_ENGINE, "no BibTeX or RIS records were found")
 
@@ -385,11 +465,15 @@ class CitationParser:
 
 __all__ = [
     "CITATION_ENGINE",
+    "MAXIMUM_CITATION_RECORDS",
+    "MAXIMUM_SPREADSHEET_COLUMNS",
     "MAXIMUM_SPREADSHEET_ROWS",
+    "NOTEBOOK_ENGINE",
     "RIS_LABELS",
     "SPREADSHEET_ENGINE",
     "TEXT_ENGINE",
     "CitationParser",
+    "NotebookParser",
     "SpreadsheetParser",
     "TextParser",
 ]

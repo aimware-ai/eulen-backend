@@ -55,7 +55,10 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
+from importlib.util import find_spec
 from typing import Final
+
+from eulen.knowledge.ingestion import decoders
 
 MEGABYTE: Final = 1024 * 1024
 
@@ -76,7 +79,7 @@ DeepInfra publishes no limit for its Whisper route, so one was measured (2026-10
 
 
 class IngestionRoute(StrEnum):
-    """§7.7's route table, as the seven routes it actually contains.
+    """§7.7's route table, as the eight routes it actually contains.
 
     A route is *how extracted content is produced*, not which engine produces it: the
     engine is configuration resolved in `runtime.py`, and §10.3.4's bake-off changes that
@@ -118,8 +121,17 @@ class IngestionRoute(StrEnum):
     """Lecture recordings — transcription (§7.7)."""
 
     TEXT = "text"
-    """Plain text, Markdown and code — direct read as text. `.ipynb` is parsed as JSON with
-    outputs stripped (§7.6)."""
+    """Plain text, Markdown and code — direct read as text (§7.6)."""
+
+    NOTEBOOK = "notebook"
+    """`.ipynb` — parsed as JSON with every stored output discarded (§7.6).
+
+    **Its own route, and that is how the mitigation is enforced.** A notebook shares the text
+    family's sniff and its cap, and the first build gave it the text route with a parser flag
+    nothing ever set — so stored outputs, base64 blobs and attacker-authored HTML reached the
+    model as though a student had typed them. A route resolves to exactly one parser, so a row
+    on this route cannot be read by anything but the one that strips.
+    """
 
     CITATION = "citation"
     """`.bib` and `.ris` — citation parse, shared with reference-manager import (§16.1)."""
@@ -156,6 +168,22 @@ class Mitigation(StrEnum):
     something a program could be tempted to run."""
 
 
+MITIGATION_ROUTES: Final[dict[Mitigation, IngestionRoute]] = {
+    Mitigation.PDF_STRUCTURAL_SANITISATION: IngestionRoute.PAGED,
+    Mitigation.NOTEBOOK_OUTPUTS_STRIPPED: IngestionRoute.NOTEBOOK,
+    Mitigation.FORMULAS_NOT_EVALUATED: IngestionRoute.SPREADSHEET,
+}
+"""Which route applies each mitigation that is not a property of every route.
+
+**A mitigation a row declares must be one its route actually performs, and the reverse.** The
+registry is the single place "what protects us from this type" is answered by reading a table,
+which is only true if the table cannot say a row is protected by something its route does not
+do. `.ipynb` declared output-stripping for the whole life of the first build while sharing the
+text route, whose parser stripped nothing; this binds each of the three route-specific
+mitigations to the one route that implements it, so a row cannot claim it from anywhere else
+and a route cannot serve a row that omits it. Checked at import, like every other row rule."""
+
+
 @dataclass(frozen=True, slots=True)
 class Signature:
     """One byte prefix a file of this type must carry, at a fixed offset.
@@ -170,6 +198,13 @@ class Signature:
 
     def matches(self, head: bytes) -> bool:
         return head[self.offset : self.offset + len(self.prefix)] == self.prefix
+
+
+def signature_matches(entry: AcceptedType, head: bytes) -> bool:
+    """Whether `head` carries one of the row's signatures and all of its required ones."""
+    return any(signature.matches(head) for signature in entry.signatures) and all(
+        signature.matches(head) for signature in entry.all_of
+    )
 
 
 class SniffKind(StrEnum):
@@ -219,20 +254,54 @@ class AcceptedType:
     route: IngestionRoute
     sniff: SniffKind
     signatures: tuple[Signature, ...] = ()
+    """Alternatives: one of these must match."""
+
+    all_of: tuple[Signature, ...] = ()
+    """Conjuncts: every one of these must match as well. A RIFF container is only WebP — or
+    only WAV — if its container marker *and* its form type both say so."""
+
     zip_member: str | None = None
     max_bytes: int = DOCUMENT_MAX_BYTES
     mitigations: tuple[Mitigation, ...] = ()
+    requires: tuple[str, ...] = ()
+    """The importable modules this row's bytes cannot be decoded without.
+
+    A row can share a route with others and still need something they do not: HEIC is an image
+    like any other until the decoder is absent, and a row offered without it is a type every
+    upload of which fails after the student has waited (§7.6's property 1, §32.44).
+    """
+
+    canary: str | None = None
+    """The name of the decode check (`decoders.CANARIES`) that must have passed in this process
+    for the row to be offered. Presence of a module is not ability to decode: the canary pushes
+    a few hundred bytes of the real format through the real decoder."""
+
+    def decodable(self) -> bool:
+        """Whether this deployment can be seen decoding the row (`decoders.py`)."""
+        if any(find_spec(module) is None for module in self.requires):
+            return False
+        return self.canary is None or decoders.passes(self.canary)
 
     def __post_init__(self) -> None:
         if self.sniff is SniffKind.MAGIC and not self.signatures:
             raise RegistryError(f"{self.mime} is sniffed by magic bytes and declares none.")
         if self.sniff is SniffKind.ZIP_MEMBER and not self.zip_member:
             raise RegistryError(f"{self.mime} is sniffed by ZIP member and names none.")
+        if self.canary is not None and self.canary not in decoders.CANARIES:
+            raise RegistryError(f"{self.mime} names a decode check that does not exist.")
         if Mitigation.MAGIC_BYTE_REVALIDATION not in self.mitigations:
             raise RegistryError(
                 f"{self.mime} does not declare magic-byte re-validation, which §7.6 "
                 "applies to every accepted type without exception."
             )
+        for mitigation, route in MITIGATION_ROUTES.items():
+            declared = mitigation in self.mitigations
+            if declared != (self.route is route):
+                raise RegistryError(
+                    f"{self.mime} {'declares' if declared else 'omits'} "
+                    f"{mitigation.value} but is on the {self.route.value} route, "
+                    f"and only the {route.value} route applies it."
+                )
 
 
 class RegistryError(ValueError):
@@ -253,6 +322,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         sniff=SniffKind.MAGIC,
         signatures=(Signature(b"%PDF-"),),
         mitigations=(*_UNIVERSAL, Mitigation.PDF_STRUCTURAL_SANITISATION),
+        requires=("pypdf", "docling_parse", "pypdfium2"),
+        canary="pdf",
     ),
     AcceptedType(
         mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -261,6 +332,7 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         sniff=SniffKind.ZIP_MEMBER,
         zip_member="word/document.xml",
         mitigations=_UNIVERSAL,
+        requires=("docling", "docx"),
     ),
     AcceptedType(
         mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -269,6 +341,7 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         sniff=SniffKind.ZIP_MEMBER,
         zip_member="ppt/presentation.xml",
         mitigations=_UNIVERSAL,
+        requires=("docling", "pptx"),
     ),
     AcceptedType(
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -277,6 +350,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         sniff=SniffKind.ZIP_MEMBER,
         zip_member="xl/workbook.xml",
         mitigations=(*_UNIVERSAL, Mitigation.FORMULAS_NOT_EVALUATED),
+        requires=("openpyxl", "defusedxml"),
+        canary="spreadsheet",
     ),
     AcceptedType(
         mime="text/csv",
@@ -284,6 +359,7 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         route=IngestionRoute.SPREADSHEET,
         sniff=SniffKind.TEXT,
         mitigations=(*_UNIVERSAL, Mitigation.FORMULAS_NOT_EVALUATED),
+        requires=("openpyxl",),
     ),
     AcceptedType(
         mime="image/jpeg",
@@ -292,6 +368,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         sniff=SniffKind.MAGIC,
         signatures=(Signature(b"\xff\xd8\xff"),),
         mitigations=_UNIVERSAL,
+        requires=("PIL",),
+        canary="jpeg",
     ),
     AcceptedType(
         mime="image/png",
@@ -300,6 +378,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         sniff=SniffKind.MAGIC,
         signatures=(Signature(b"\x89PNG\r\n\x1a\n"),),
         mitigations=_UNIVERSAL,
+        requires=("PIL",),
+        canary="png",
     ),
     AcceptedType(
         mime="image/webp",
@@ -309,7 +389,10 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         # Two prefixes, both required: a RIFF container is only WebP if its form type says
         # so, and matching `RIFF` alone would accept a WAV file as an image.
         signatures=(Signature(b"WEBP", offset=8),),
+        all_of=(Signature(b"RIFF"),),
         mitigations=_UNIVERSAL,
+        requires=("PIL",),
+        canary="webp",
     ),
     AcceptedType(
         mime="image/heic",
@@ -325,6 +408,10 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
             Signature(b"ftypmsf1", offset=4),
         ),
         mitigations=_UNIVERSAL,
+        # Pillow decodes none of the HEIF family on its own; `pi-heif` is its decode-only
+        # plugin (no encoder, and so none of the GPL encoder `pillow-heif` bundles).
+        requires=("PIL", "pi_heif"),
+        canary="heic",
     ),
     AcceptedType(
         mime="audio/mpeg",
@@ -343,6 +430,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         ),
         max_bytes=AUDIO_MAX_BYTES,
         mitigations=_UNIVERSAL,
+        requires=("mutagen",),
+        canary="audio",
     ),
     AcceptedType(
         mime="audio/mp4",
@@ -352,6 +441,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         signatures=(Signature(b"ftypM4A", offset=4),),
         max_bytes=AUDIO_MAX_BYTES,
         mitigations=_UNIVERSAL,
+        requires=("mutagen",),
+        canary="audio",
     ),
     AcceptedType(
         mime="audio/wav",
@@ -359,8 +450,11 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         route=IngestionRoute.AUDIO,
         sniff=SniffKind.MAGIC,
         signatures=(Signature(b"WAVE", offset=8),),
+        all_of=(Signature(b"RIFF"),),
         max_bytes=AUDIO_MAX_BYTES,
         mitigations=_UNIVERSAL,
+        requires=("mutagen",),
+        canary="audio",
     ),
     AcceptedType(
         mime="audio/ogg",
@@ -370,6 +464,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         signatures=(Signature(b"OggS"),),
         max_bytes=AUDIO_MAX_BYTES,
         mitigations=_UNIVERSAL,
+        requires=("mutagen",),
+        canary="audio",
     ),
     AcceptedType(
         mime="audio/flac",
@@ -379,6 +475,8 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         signatures=(Signature(b"fLaC"),),
         max_bytes=AUDIO_MAX_BYTES,
         mitigations=_UNIVERSAL,
+        requires=("mutagen",),
+        canary="audio",
     ),
     AcceptedType(
         mime="text/plain",
@@ -433,7 +531,7 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
     AcceptedType(
         mime="application/x-ipynb+json",
         extensions=(".ipynb",),
-        route=IngestionRoute.TEXT,
+        route=IngestionRoute.NOTEBOOK,
         sniff=SniffKind.TEXT,
         mitigations=(
             *_UNIVERSAL,
@@ -469,7 +567,7 @@ BY_MIME: Final[dict[str, AcceptedType]] = {entry.mime: entry for entry in ACCEPT
 _MAX_SIGNATURE_REACH: Final = max(
     (signature.offset + len(signature.prefix))
     for entry in ACCEPTED_TYPES
-    for signature in entry.signatures
+    for signature in (*entry.signatures, *entry.all_of)
 )
 
 HEAD_BYTES: Final = max(_MAX_SIGNATURE_REACH, 16)
@@ -492,7 +590,8 @@ def routes(entries: Iterable[AcceptedType] = ACCEPTED_TYPES) -> frozenset[Ingest
 
 
 def for_routes(available: frozenset[IngestionRoute]) -> tuple[AcceptedType, ...]:
-    """The rows whose route is currently served — §7.6's property 1 (§32.44).
+    """The rows whose route is currently served and which can be decoded — §7.6's property 1
+    (§32.44).
 
     **This is what makes "the composer never offers a type the backend cannot process" a
     fact rather than an aspiration.** A route whose engine is unconfigured or whose model
@@ -501,7 +600,9 @@ def for_routes(available: frozenset[IngestionRoute]) -> tuple[AcceptedType, ...]
     keep. Availability is asked of the engine, never inferred from the fact that a
     configuration value was set.
     """
-    return tuple(entry for entry in ACCEPTED_TYPES if entry.route in available)
+    return tuple(
+        entry for entry in ACCEPTED_TYPES if entry.route in available and entry.decodable()
+    )
 
 
 __all__ = [
@@ -519,4 +620,5 @@ __all__ = [
     "by_mime",
     "for_routes",
     "routes",
+    "signature_matches",
 ]

@@ -39,7 +39,7 @@ import logging
 import math
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
@@ -62,7 +62,7 @@ from eulen.accounts.service import load_reference_names
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import skills
-from eulen.chat import service, streaming
+from eulen.chat import attachment_context, service, streaming
 from eulen.chat.models import (
     Generation,
     GenerationStatus,
@@ -402,6 +402,7 @@ async def submit(
     scope: Scope | None,
     skill_id: uuid.UUID | None,
     idempotency_key: str | None,
+    attachment_ids: Sequence[uuid.UUID] = (),
 ) -> Submitted:
     """Record a submission, interrupt the running turn if it steers, and start whatever is
     next (§7.9).
@@ -437,6 +438,10 @@ async def submit(
                 return Submitted(request_id=existing.id, thread_id=existing.thread_id)
 
         thread = await service.postable(session, thread_id, user.id, entitled=entitled)
+        carried = tuple(dict.fromkeys(attachment_ids))
+        if carried and not await attachment_context.owned(session, user.id, carried):
+            # Another student's file, or none at all: the same answer for both (§21.2).
+            raise errors.not_found()
         running = await _running(session, thread.id)
         if mode is TurnRequestMode.STEER and running is not None:
             if running.author_user_id != user.id:
@@ -467,6 +472,7 @@ async def submit(
             if scope is not None
             else None,
             skill_id=skill_id,
+            attachment_ids=[str(identifier) for identifier in carried] or None,
             idempotency_key=idempotency_key,
         )
         session.add(request)
@@ -580,12 +586,27 @@ async def _start(
         idempotency_key=None,
         at_tip=request.kind is TurnRequestKind.SEND,
         reservation_id=admission.reservation.id,
+        attachment_ids=await _attachments_of(session, request),
     )
     request.status = TurnRequestStatus.RUNNING
     request.generation_id = opened.generation_id
     request.started_at = datetime.now(UTC)
     await session.flush()
     return None
+
+
+async def _attachments_of(session: AsyncSession, request: TurnRequest) -> list[uuid.UUID]:
+    """The files the message this request becomes will carry.
+
+    What the student named, for a new message; the source message's own, for an edit or a
+    regenerated answer — **a fork references its parent's attachments and never copies them**
+    (§4.3, §7.3), so editing a question about a file is still a question about that file.
+    """
+    if request.attachment_ids:
+        return [uuid.UUID(identifier) for identifier in request.attachment_ids]
+    if request.kind is not TurnRequestKind.SEND and request.source_message_id is not None:
+        return await attachment_context.attached_ids(session, request.source_message_id)
+    return []
 
 
 async def _dispatch(runtime: ChatRuntime, started: Started) -> bool:
@@ -894,6 +915,7 @@ async def _run_within(
     deadline = asyncio.timeout(budget)
     try:
         async with deadline:
+            await _await_attachments(runtime, loaded, control)
             prepared = await runtime.runner.compose(
                 user=loaded.author,
                 thread=loaded.thread,
@@ -937,6 +959,35 @@ async def _run_within(
         await _close_failed(runtime, generation_id, errors.ErrorCode.PROVIDER_UNAVAILABLE)
         return "failed"
     return "ran"
+
+
+async def _await_attachments(runtime: ChatRuntime, loaded: _Loaded, control: TurnControl) -> None:
+    """Wait for the files this message carries to finish ingestion, telling the client why the
+    answer has not started (§7.7).
+
+    "A turn referencing a still-ingesting attachment waits on it with a visible state, and
+    never silently answers without it." The state is an event on the generation's own stream, so
+    a client attached to it renders the pause; the wait is bounded
+    (`attachment_ready_wait_seconds`), and past the bound the turn answers with that file marked
+    still-being-read.
+    """
+    async with runtime.database.session() as session:
+        identifiers = await attachment_context.attached_ids(session, loaded.opened.user_message_id)
+    if not identifiers:
+        return
+
+    async def announce(count: int) -> None:
+        await runtime.stream.publish(
+            str(loaded.generation.id), streaming.attachments_pending(count)
+        )
+
+    await attachment_context.wait_until_read(
+        runtime.database,
+        identifiers,
+        seconds=runtime.settings.attachment_ready_wait_seconds,
+        on_wait=announce,
+        stop=lambda: control.interrupt.requested,
+    )
 
 
 async def _load(runtime: ChatRuntime, session: AsyncSession, generation_id: uuid.UUID) -> _Loaded:

@@ -1,4 +1,4 @@
-"""The production capture-quality standard, and the local assessment that enforces it
+"""The production capture-quality standard, and the local assessment that states it
 (§7.6, §10.3.1, §10.3.2, §33.1 item 1).
 
 **Why this exists at all.** §33.1 item 1 says the genuinely irreversible variable in the whole
@@ -19,9 +19,21 @@ standard reports those metrics and does not refuse a capture for them; an unmeas
 be exactly the arbitrary number this exercise exists to avoid.
 
 **Assessment is local, cheap and deterministic.** `assess` runs on bytes already in the
-process, before any hosted call, so a capture that cannot be read is refused or sent back for
-re-acquisition *before* it costs a page of Azure spend (§18.9 Group C) or, worse, enters the
-corpus as a page that OCR scored badly for a reason that belongs to the scanner. It uses
+process, with no network and no model, so the scanning operation can apply it at the scanner
+and send a capture back for re-acquisition *before* it costs a page of Azure spend (§18.9
+Group C) or, worse, enters the corpus as a page that OCR scored badly for a reason that
+belongs to the scanner.
+
+**It is the requirement on the scanning operation, and advice on a student's upload — never a
+gate.** `Pipeline` assesses every uploaded image and records the verdict; a capture below a
+floor is read anyway and its chunks are flagged `low_extraction_confidence` (§10.3.3's *flag
+rather than delete*). The floors were read off dense full-page scans, so they refuse things a
+person reads without effort — a one-line screenshot, a note on a card, marker on a whiteboard
+(`tests/eulen/knowledge/ingestion/test_capture_advisory.py` measures all three) — and every
+hosted OCR service publishes minimum-quality guidance and returns quality signals rather than
+pre-rejecting. A wrongly read poor image costs cents; a wrongly refused legible one costs the
+student their material. Where re-photographing is possible and the pages are dense — the
+scanning operation — the floors are a requirement (`OPERATIONS.md` §7). It uses
 Pillow's own filters only — no numpy, no model — because the `api` image that accepts an
 upload is not the `ingest` image, and a standard the accepting image cannot afford to apply is
 not enforced where it matters.
@@ -50,6 +62,8 @@ from enum import StrEnum
 from typing import Final
 
 from PIL import Image, ImageFilter, ImageOps, ImageStat
+
+from eulen.knowledge.ingestion.ocr import register_heif
 
 FIDELITY_FLOOR: Final = 0.75
 """The mean text fidelity a degraded capture must still reach to be accepted.
@@ -189,6 +203,8 @@ def measure(data: bytes) -> CaptureMetrics:
     that into a `REJECT` rather than a crash, because a corrupt upload is an ordinary input and
     the ingest path already has a vocabulary for it (`PageRenderError`).
     """
+    # A HEIC capture is measured as what it is, not refused for a decoder Pillow lacks.
+    register_heif()
     with Image.open(io.BytesIO(data)) as opened:
         declared = opened.format or ""
         try:

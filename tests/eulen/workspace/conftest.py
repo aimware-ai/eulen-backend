@@ -67,6 +67,7 @@ def jobs_for(app: FastAPI, runtime: WorkspaceRuntime) -> WorkspaceJobs:
     return WorkspaceJobs(
         database=runtime.database,
         storage=runtime.storage,
+        queue_name="eulen:jobs:long_running",
         ingestor=replace(runtime.ingestor, storage=runtime.storage),
         # The vendor imports are exercised against recorded fixtures in `reference_manager/`;
         # nothing here reaches a vendor, so an unconfigured client is the honest collaborator.
@@ -80,6 +81,17 @@ def jobs_for(app: FastAPI, runtime: WorkspaceRuntime) -> WorkspaceJobs:
     )
 
 
+class RecordingArq:
+    """The ARQ pool a job schedules its own next look through."""
+
+    def __init__(self) -> None:
+        self.enqueued: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    async def enqueue_job(self, *args: object, **kwargs: object) -> None:
+        self.enqueued.append((args, kwargs))
+
+
 def ctx(jobs: WorkspaceJobs, *, attempt: int = 1) -> dict[str, object]:
-    """Exactly what the worker hands a job: its collaborators, and which try this is."""
-    return {STATE_KEY: jobs, "job_try": attempt}
+    """Exactly what the worker hands a job: its collaborators, which try this is, and the pool
+    it can schedule itself again through."""
+    return {STATE_KEY: jobs, "job_try": attempt, "redis": RecordingArq()}

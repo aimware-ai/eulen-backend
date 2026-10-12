@@ -66,7 +66,7 @@ from eulen.chat.models import (
     TurnRequest,
     TurnRequestStatus,
 )
-from eulen.knowledge.models import CorpusChunk, CorpusDocument
+from eulen.knowledge.models import CorpusChunk, CorpusDocument, CorpusPageImage
 
 logger = logging.getLogger(__name__)
 
@@ -935,6 +935,60 @@ async def citations_for(
             )
         )
     return {message_id: tuple(rows) for message_id, rows in grouped.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class CitedPageImage:
+    """Where the page a verified citation points at is stored, and how big it is."""
+
+    storage_key: str
+    page: int
+    width: int
+    height: int
+
+
+async def cited_page_image(
+    session: AsyncSession, citation_id: uuid.UUID, viewer_id: uuid.UUID, *, entitled: bool
+) -> CitedPageImage:
+    """The rendered page behind one verified citation, for the viewer who may read its answer.
+
+    **Reachable only through a citation, never by page number.** A book's source PDF is never
+    served to a student (§10.3.1's licence gate is about *use*), so this image is the one
+    place a book's page leaves the system — and handing out arbitrary pages by address would
+    be handing out the book. A citation is a specific quoted page in an answer the viewer can
+    already read, which is exactly the use §6.2 promises ("exactly where the claim came from").
+
+    Three refusals, all `not_found` so a prober learns nothing from which they got (§21.2): a
+    citation that does not exist or did not verify, an answer the viewer cannot read, and a
+    page that belongs to another student's own upload — a shared answer may quote a
+    participant's private file the group saw a span of, and the span is not the page.
+    """
+    found = await session.execute(
+        select(
+            MessageCitation.message_id,
+            CorpusChunk.document_id,
+            CorpusChunk.page,
+            CorpusDocument.owner_user_id,
+        )
+        .join(CorpusChunk, CorpusChunk.id == MessageCitation.chunk_id)
+        .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
+        .where(MessageCitation.id == citation_id, MessageCitation.verified.is_(True))
+    )
+    row = found.first()
+    if row is None or row.page is None:
+        raise errors.not_found()
+    message = await session.get(Message, row.message_id)
+    if message is None or message.deleted_at is not None:
+        raise errors.not_found()
+    await readable(session, message.thread_id, viewer_id, entitled=entitled)
+    if row.owner_user_id is not None and row.owner_user_id != viewer_id:
+        raise errors.not_found()
+    image = await session.get(CorpusPageImage, (row.document_id, row.page))
+    if image is None:
+        raise errors.not_found()
+    return CitedPageImage(
+        storage_key=image.storage_key, page=image.page, width=image.width, height=image.height
+    )
 
 
 def latest_of(path: Sequence[Message], role: MessageRole) -> Message | None:

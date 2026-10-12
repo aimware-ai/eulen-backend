@@ -1,0 +1,304 @@
+"""A file a student attaches reaches the answer written to them (§4.3, §7.7, §9.3, §21.4).
+
+**The first build ingested attachments and then never read them.** `message_attachments` was
+declared and written nowhere, the submit request had no field naming a file, and the turn
+assembler's `attachments` argument was handed nothing — so a student could upload a lecture,
+see it marked ready, and be answered by a model that had never been shown it. What is proved
+here is the whole path, against the real application and real Postgres: the request names the
+file, the turn owns it, the model is shown its text inside the delimiters, a file that cannot
+be shown is *said* to be missing rather than silently absent, and the file stays with the
+thread for every later turn.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import replace
+from typing import Any
+
+import httpx
+import httpx2
+import pytest
+from fastapi import FastAPI, status
+from sqlalchemy import select
+
+from eulen.accounts.errors import ErrorCode
+from eulen.accounts.models import User
+from eulen.chat.attachments import Attachment, IngestStatus, MessageAttachment
+from eulen.chat.models import Message, MessageRole, TurnRequest
+from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
+from eulen.chat.streaming import EventKind
+from eulen.data.engine import Database
+from eulen.data.objects import StoragePrefix, content_addressed_key
+from eulen.inference.wire import ATTACHMENT_PENDING, ATTACHMENT_UNREADABLE
+from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
+from tests.conftest import bearer
+from tests.eulen.chat.conftest import answering, install
+from tests.eulen.chat.test_turn_queue import TOKEN, _events, _kinds, _thread, student
+
+__all__ = ["student"]  # the fixture this module requests
+
+pytestmark = pytest.mark.usefixtures("api_app")
+
+LECTURE = "The mitochondrion is the site of oxidative phosphorylation, ATTACHED-LECTURE-MARKER."
+
+
+class _Recorder:
+    """Every request body the model was sent, so what it was shown is a string test."""
+
+    def __init__(self) -> None:
+        self.bodies: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.bodies.append(json.loads(request.content))
+        return answering()(request)
+
+    def streamed(self) -> list[str]:
+        return [json.dumps(body, ensure_ascii=False) for body in self.bodies if body.get("stream")]
+
+
+async def _file(
+    database: Database,
+    owner: uuid.UUID,
+    status_: IngestStatus,
+    *,
+    text: str | None = LECTURE,
+    filename: str = "lecture.pdf",
+) -> uuid.UUID:
+    """An attachment as ingestion leaves it: the row, and — where it is ready — the document
+    and chunk the job wrote under the attachment's own id (§10.6)."""
+    identifier = uuid.uuid4()
+    digest = uuid.uuid4().hex * 2
+    async with database.session() as session:
+        session.add(
+            Attachment(
+                id=identifier,
+                owner_user_id=owner,
+                filename=filename,
+                storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, digest),
+                mime="application/pdf",
+                bytes=len(text or ""),
+                sha256=digest,
+                ingest_status=status_,
+            )
+        )
+        await session.flush()
+        if text is not None and status_ is IngestStatus.READY:
+            session.add(
+                CorpusDocument(
+                    id=identifier,
+                    kind=DocumentKind.USER_UPLOAD,
+                    title=filename,
+                    language="en",
+                    owner_user_id=owner,
+                    born_digital=True,
+                )
+            )
+            await session.flush()
+            session.add(
+                CorpusChunk(
+                    document_id=identifier, text=text, token_count=20, order_index=0, page=None
+                )
+            )
+    return identifier
+
+
+def _escaped(text: str) -> str:
+    """`text` as it appears inside the recorder's JSON dump (`ensure_ascii=False`)."""
+    return json.dumps(text, ensure_ascii=False)[1:-1]
+
+
+def _runtime(api_app: FastAPI) -> ChatRuntime:
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    assert isinstance(runtime, ChatRuntime)
+    return runtime
+
+
+async def _post(
+    api: httpx2.AsyncClient, thread_id: str, content: str, *attachments: uuid.UUID
+) -> httpx2.Response:
+    return await api.post(
+        f"/v1/threads/{thread_id}/messages",
+        json={"content": content, "attachment_ids": [str(item) for item in attachments]},
+        headers=bearer(TOKEN),
+    )
+
+
+async def test_a_ready_file_is_shown_to_the_model_inside_its_delimiters(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    recorder = _Recorder()
+    runtime = install(api_app, recorder)
+    attachment = await _file(runtime.database, uuid.UUID(student), IngestStatus.READY)
+    thread_id = await _thread(api)
+
+    response = await _post(api, thread_id, "Summarise the attached lecture", attachment)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert _kinds(response)[-1] == EventKind.DONE.value
+    shown = recorder.streamed()
+    assert len(shown) == 1
+    assert "ATTACHED-LECTURE-MARKER" in shown[0]
+    assert "[attachment: lecture.pdf]" in shown[0]
+    assert "[end of attachment: lecture.pdf]" in shown[0]
+
+
+async def test_the_file_belongs_to_the_message_and_stays_with_the_thread(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """Rendered in place inside the message that carried it, so a later question about the file
+    is answered with the file still in view."""
+    recorder = _Recorder()
+    runtime = install(api_app, recorder)
+    attachment = await _file(runtime.database, uuid.UUID(student), IngestStatus.READY)
+    thread_id = await _thread(api)
+
+    await _post(api, thread_id, "Summarise the attached lecture", attachment)
+    follow_up = await _post(api, thread_id, "And what about the second paragraph?")
+
+    assert follow_up.status_code == status.HTTP_200_OK, follow_up.text
+    shown = recorder.streamed()
+    assert len(shown) == 2
+    assert "ATTACHED-LECTURE-MARKER" in shown[1]
+    async with runtime.database.session() as session:
+        carried = list((await session.execute(select(MessageAttachment))).scalars())
+        carrier = await session.get(Message, carried[0].message_id)
+    assert len(carried) == 1
+    assert carried[0].attachment_id == attachment
+    assert carrier is not None
+    assert carrier.role is MessageRole.USER
+
+
+async def test_another_students_file_is_not_found_and_nothing_is_stored(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    runtime = install(api_app, answering())
+    async with runtime.database.session() as session:
+        stranger = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
+        session.add(stranger)
+        await session.flush()
+        stranger_id = stranger.id
+    theirs = await _file(runtime.database, stranger_id, IngestStatus.READY)
+    thread_id = await _thread(api)
+
+    # Their file, and a file that does not exist: the same answer for both (§21.2).
+    for attachment in (theirs, uuid.uuid4()):
+        response = await _post(api, thread_id, "Read this", attachment)
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()["error"]["code"] == ErrorCode.NOT_FOUND.value
+
+    async with runtime.database.session() as session:
+        assert (await session.execute(select(TurnRequest))).first() is None
+        assert (await session.execute(select(MessageAttachment))).first() is None
+
+
+async def test_more_than_ten_files_on_one_message_is_refused(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    install(api_app, answering())
+    thread_id = await _thread(api)
+
+    response = await _post(api, thread_id, "Read all of these", *(uuid.uuid4() for _ in range(11)))
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_a_file_that_failed_is_said_to_be_missing_rather_than_left_out(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """A model not told a file exists answers as though it had read it; one told it is empty
+    answers as though the file were."""
+    recorder = _Recorder()
+    runtime = install(api_app, recorder)
+    attachment = await _file(
+        runtime.database, uuid.UUID(student), IngestStatus.FAILED, filename="scan.pdf"
+    )
+    thread_id = await _thread(api)
+
+    response = await _post(api, thread_id, "Summarise the attached scan", attachment)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    shown = recorder.streamed()[0]
+    assert _escaped(ATTACHMENT_UNREADABLE.format(label="scan.pdf")) in shown
+    assert "ATTACHED-LECTURE-MARKER" not in shown
+
+
+async def test_a_turn_waits_for_a_file_still_being_read_and_then_answers_without_it(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """The wait is visible (an `attachments_pending` event) and bounded; past the bound the turn
+    answers and the model is told, in a fixed placeholder, that the file was still being read —
+    an honest absence, not a hang."""
+    recorder = _Recorder()
+    runtime = install(api_app, recorder)
+    setattr(
+        api_app.state,
+        STATE_ATTRIBUTE,
+        replace(
+            runtime,
+            settings=runtime.settings.model_copy(update={"attachment_ready_wait_seconds": 1.0}),
+        ),
+    )
+    attachment = await _file(
+        runtime.database, uuid.UUID(student), IngestStatus.PROCESSING, filename="scan.pdf"
+    )
+    thread_id = await _thread(api)
+
+    response = await _post(api, thread_id, "Summarise the attached scan", attachment)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    kinds = _kinds(response)
+    assert EventKind.ATTACHMENTS_PENDING.value in kinds
+    assert kinds[-1] == EventKind.DONE.value
+    pending = next(
+        payload for kind, payload in _events(response.text) if kind == "attachments_pending"
+    )
+    assert pending["count"] == 1
+    assert _escaped(ATTACHMENT_PENDING.format(label="scan.pdf")) in recorder.streamed()[0]
+
+
+async def test_a_turn_does_not_wait_for_a_file_that_becomes_ready_in_time(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """The wait ends the moment nothing is pending, so a file that finishes during it is
+    answered from — not a fixed delay."""
+    import asyncio
+
+    recorder = _Recorder()
+    runtime = install(api_app, recorder)
+    attachment = await _file(
+        runtime.database, uuid.UUID(student), IngestStatus.PROCESSING, text=None
+    )
+    thread_id = await _thread(api)
+
+    async def finish() -> None:
+        await asyncio.sleep(0.3)
+        async with runtime.database.session() as session:
+            row = await session.get(Attachment, attachment)
+            assert row is not None
+            row.ingest_status = IngestStatus.READY
+            session.add(
+                CorpusDocument(
+                    id=attachment,
+                    kind=DocumentKind.USER_UPLOAD,
+                    title="lecture.pdf",
+                    language="en",
+                    owner_user_id=uuid.UUID(student),
+                    born_digital=True,
+                )
+            )
+            await session.flush()
+            session.add(
+                CorpusChunk(
+                    document_id=attachment, text=LECTURE, token_count=20, order_index=0, page=None
+                )
+            )
+
+    finishing = asyncio.create_task(finish())
+    response = await _post(api, thread_id, "Summarise the attached lecture", attachment)
+    await finishing
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert "ATTACHED-LECTURE-MARKER" in recorder.streamed()[0]

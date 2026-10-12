@@ -9,8 +9,13 @@ would keep believing it.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from importlib.util import find_spec
+
 import pytest
 
+from eulen.knowledge.ingestion import decoders
+from eulen.knowledge.ingestion import registry as registry_module
 from eulen.knowledge.ingestion.registry import (
     ACCEPTED_TYPES,
     AUDIO_MAX_BYTES,
@@ -25,7 +30,9 @@ from eulen.knowledge.ingestion.registry import (
     by_mime,
     for_routes,
     routes,
+    signature_matches,
 )
+from tests.eulen.knowledge.ingestion.conftest import require_module
 
 MEGABYTE = 1024 * 1024
 
@@ -154,10 +161,11 @@ def test_head_bytes_covers_every_declared_signature() -> None:
     assert deepest <= HEAD_BYTES
 
 
-def test_routes_covers_the_seven_of_section_seven_seven() -> None:
-    """§7.7's route table has seven rows and the enum has seven members."""
+def test_routes_covers_every_route_the_enum_names() -> None:
+    """§7.7's route table has eight rows — the seven it was written with and the notebook
+    route that makes output-stripping structural — and the enum has eight members."""
     assert routes() == frozenset(IngestionRoute)
-    assert len(IngestionRoute) == 7
+    assert len(IngestionRoute) == 8
 
 
 def test_an_unserved_route_removes_its_types_from_what_is_offered() -> None:
@@ -211,3 +219,141 @@ def test_a_row_without_the_universal_mitigation_is_refused() -> None:
             sniff=SniffKind.MAGIC,
             signatures=(Signature(b"TRUST"),),
         )
+
+
+@pytest.fixture
+def fresh_canaries() -> Iterator[None]:
+    """Canary results are cached per process; a test that changes what can be decoded starts
+    and ends with none, so it neither inherits an answer nor leaves one behind."""
+    decoders.reset()
+    yield
+    decoders.reset()
+
+
+def _offered() -> set[str]:
+    return {entry.mime for entry in for_routes(frozenset(IngestionRoute))}
+
+
+def test_a_row_is_withdrawn_where_a_module_it_needs_is_absent(
+    monkeypatch: pytest.MonkeyPatch, fresh_canaries: None
+) -> None:
+    """A row shares its route's engine and may still need something the engine does not: HEIC
+    needs a decoder Pillow lacks, and a type every upload of which fails after the student has
+    waited is the state §7.6's first property exists to prevent."""
+    monkeypatch.setattr(
+        registry_module, "find_spec", lambda name: None if name == "pi_heif" else find_spec(name)
+    )
+
+    assert "image/heic" not in _offered()
+    assert "image/png" in _offered()
+
+
+def test_a_row_is_withdrawn_where_its_decoder_is_present_but_cannot_decode(
+    monkeypatch: pytest.MonkeyPatch, fresh_canaries: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Presence is not ability: a wheel whose native library failed to load imports fine and
+    raises on the first file. The canary is what notices, and it takes only the rows that
+    depend on it."""
+
+    def broken() -> None:
+        raise OSError("libwebp failed to load")
+
+    monkeypatch.setitem(decoders.CANARIES, "webp", broken)
+
+    with caplog.at_level("WARNING"):
+        offered = _offered()
+
+    assert "image/webp" not in offered
+    assert {"image/png", "image/jpeg"} <= offered
+    assert [
+        record.decoder_canary for record in caplog.records if hasattr(record, "decoder_canary")
+    ] == ["webp"]
+
+
+def test_a_canary_is_run_once_and_its_answer_kept(
+    monkeypatch: pytest.MonkeyPatch, fresh_canaries: None
+) -> None:
+    calls: list[int] = []
+    monkeypatch.setitem(decoders.CANARIES, "png", lambda: calls.append(1))
+
+    _offered()
+    _offered()
+
+    assert calls == [1]
+
+
+def test_every_canary_a_row_names_exists_and_every_canary_is_named_by_a_row() -> None:
+    """A row naming a check that is not there fails at import; a check no row names is a check
+    that guards nothing."""
+    named = {entry.canary for entry in ACCEPTED_TYPES if entry.canary is not None}
+
+    assert named <= set(decoders.CANARIES)
+    assert set(decoders.CANARIES) <= named
+
+
+def test_a_row_naming_a_missing_canary_cannot_be_built() -> None:
+    with pytest.raises(RegistryError, match="decode check"):
+        AcceptedType(
+            mime="image/x-test",
+            extensions=(".x",),
+            route=IngestionRoute.IMAGE,
+            sniff=SniffKind.MAGIC,
+            signatures=(Signature(b"X"),),
+            mitigations=(Mitigation.MAGIC_BYTE_REVALIDATION,),
+            canary="nothing",
+        )
+
+
+def test_heic_is_offered_where_the_decoder_decodes(fresh_canaries: None) -> None:
+    """The positive half, against the real decoder: not a patched lookup but a HEIC file that
+    this process just decoded."""
+    require_module("pi_heif")
+
+    assert "image/heic" in _offered()
+
+
+@pytest.mark.parametrize(
+    ("mime", "head"),
+    [
+        ("image/webp", b"\x00\x00\x00\x00\x00\x00\x00\x00WEBPVP8 "),
+        ("audio/wav", b"\x00\x00\x00\x00\x00\x00\x00\x00WAVEfmt "),
+    ],
+)
+def test_a_riff_form_type_alone_is_not_enough(mime: str, head: bytes) -> None:
+    """A RIFF container is only WebP, or only WAV, if its container marker *and* its form type
+    say so; the form type alone matched any file with those four bytes at offset 8."""
+    entry = by_mime(mime)
+    assert entry is not None
+
+    assert not signature_matches(entry, head)
+    assert signature_matches(entry, b"RIFF" + head[4:])
+
+
+def test_a_row_cannot_claim_a_mitigation_its_route_does_not_perform() -> None:
+    """`.ipynb` declared output-stripping while sharing the text route, whose parser stripped
+    nothing. The claim is now bound to the one route that implements it."""
+    with pytest.raises(RegistryError, match="notebook_outputs_stripped"):
+        AcceptedType(
+            mime="application/x-nothing",
+            extensions=(".nothing",),
+            route=IngestionRoute.TEXT,
+            sniff=SniffKind.TEXT,
+            mitigations=(Mitigation.MAGIC_BYTE_REVALIDATION, Mitigation.NOTEBOOK_OUTPUTS_STRIPPED),
+        )
+
+
+def test_a_route_cannot_serve_a_row_that_omits_the_mitigation_it_performs() -> None:
+    with pytest.raises(RegistryError, match="notebook_outputs_stripped"):
+        AcceptedType(
+            mime="application/x-nothing",
+            extensions=(".nothing",),
+            route=IngestionRoute.NOTEBOOK,
+            sniff=SniffKind.TEXT,
+            mitigations=(Mitigation.MAGIC_BYTE_REVALIDATION,),
+        )
+
+
+def test_the_notebook_row_is_on_the_notebook_route() -> None:
+    notebook = by_mime("application/x-ipynb+json")
+
+    assert notebook is not None and notebook.route is IngestionRoute.NOTEBOOK

@@ -46,6 +46,7 @@ from eulen.knowledge.ingestion.registry import (
     AcceptedType,
     SniffKind,
     by_mime,
+    signature_matches,
 )
 
 TEXT_SAMPLE_BYTES: Final = 64 * 1024
@@ -102,7 +103,7 @@ class Sniffed:
     """
 
 
-def _is_zip(head: bytes) -> bool:
+def is_zip(head: bytes) -> bool:
     # A local file header, an empty archive, or a spanned/split marker. All three are
     # legitimate first bytes of a ZIP container, and only the first is the familiar one.
     return head[:2] == b"PK" and head[2:4] in (b"\x03\x04", b"\x05\x06", b"\x07\x08")
@@ -194,14 +195,14 @@ def _identify(data: bytes, expected: AcceptedType) -> AcceptedType | None:
     routing and never for safety: both rows carry the same sniff, the same mitigations and
     the same cap, so believing the hint grants nothing.
     """
-    if _is_zip(data[:4]):
+    if is_zip(data[:4]):
         return _zip_member_type(data)
 
     head = data[:512]
     for entry in ACCEPTED_TYPES:
         if entry.sniff is not SniffKind.MAGIC:
             continue
-        if any(signature.matches(head) for signature in entry.signatures):
+        if signature_matches(entry, head):
             return entry
 
     if expected.sniff is SniffKind.TEXT and decode(data) is not None:
@@ -209,4 +210,4 @@ def _identify(data: bytes, expected: AcceptedType) -> AcceptedType | None:
     return None
 
 
-__all__ = ["Sniffed", "UnrecognisedUploadError", "decode", "sniff"]
+__all__ = ["Sniffed", "UnrecognisedUploadError", "decode", "is_zip", "sniff"]

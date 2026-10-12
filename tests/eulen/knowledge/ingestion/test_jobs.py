@@ -1,4 +1,4 @@
-"""Ingestion's two jobs: the queue split, and §24.3's "never silence".
+"""The attachment ingestion job: §24.3's "never silence", the upload wait and the hold.
 
 **The retry-exhaustion case is the one that matters.** §24.3 requires that *"a job that
 exhausts retries writes a durable failure record and, where a student is waiting on it,
@@ -6,6 +6,10 @@ surfaces an honest failure state — never silence"*, and §18.5 requires that a
 never leaves a student charged. Attachment ingestion is the first job in this codebase where
 both apply at once, and ARQ exposes no failure hook — so the last attempt has to recognise
 itself. That is asserted here against the real `job_try` contract.
+
+**A slow upload is a wait, not a retry.** The job is enqueued before the bytes exist; it
+schedules itself again with a growing delay for half an hour rather than raising and spending
+an attempt per look, so it holds no worker and keeps every attempt for a real failure.
 """
 
 from __future__ import annotations
@@ -27,23 +31,27 @@ from eulen.accounts.models import User
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat.attachments import Attachment, IngestStatus
-from eulen.chat.ingestion import AttachmentIngestor, IngestErrorReason
+from eulen.chat.ingestion import AttachmentIngestor
 from eulen.data.engine import Database
 from eulen.data.objects import StoragePrefix, content_addressed_key, sha256_digest
 from eulen.data.redis import RedisConnection
-from eulen.knowledge.ingestion.batch import BookLibraryIngestor
 from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.jobs import (
     CONTEXT_INGESTION,
+    INGESTION_JOB_TIMEOUT_SECONDS,
     IngestionJobs,
     ingest_attachment,
-    ingest_book_library,
 )
 from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.pipeline import Pipeline
 from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.structural import DoclingParser
+from eulen.knowledge.ingestion.upload import (
+    UPLOAD_GRACE_SECONDS,
+    IngestErrorReason,
+    upload_wait_delay,
+)
 from tests.eulen.chat.test_ingestion import FakeStorage
 from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf
 
@@ -90,6 +98,16 @@ def metering(database_settings: Any, redis: RedisConnection, database: Database)
     )
 
 
+class FakeArq:
+    """The ARQ pool a job schedules its next look through."""
+
+    def __init__(self) -> None:
+        self.enqueued: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    async def enqueue_job(self, *args: Any, **kwargs: Any) -> None:
+        self.enqueued.append((args, kwargs))
+
+
 def _context(
     database: Database, storage: FakeStorage, metering: CreditService, **overrides: Any
 ) -> dict[str, Any]:
@@ -110,17 +128,10 @@ def _context(
             english_configuration="english",
             arabic_configuration="arabic",
         ),
-        library=BookLibraryIngestor(
-            database=database,
-            storage=storage,  # type: ignore[arg-type]
-            pipeline=_pipeline(),
-            manifest_key="ingest/manifest.jsonl",
-            english_configuration="english",
-            arabic_configuration="arabic",
-        ),
+        queue_name="eulen:jobs:long_running",
         max_tries=MAX_TRIES,
     )
-    return {CONTEXT_INGESTION: jobs, **overrides}
+    return {CONTEXT_INGESTION: jobs, "redis": FakeArq(), **overrides}
 
 
 async def _pending(database: Database, student: uuid.UUID, data: bytes) -> tuple[uuid.UUID, str]:
@@ -211,44 +222,95 @@ async def test_a_failed_job_refunds_in_full(
     assert (await _entry(database, reservation_id)).charged_credits == Decimal(0)
 
 
-async def test_an_early_attempt_raises_so_arq_retries(
+async def test_an_upload_that_has_not_arrived_is_waited_for_not_retried(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:
-    """A student uploading over a slow link is the ordinary case, not an error."""
-    from eulen.chat.ingestion import ObjectNotUploadedError
-
+    """A student uploading over a slow link is the ordinary case, not an error — and waiting
+    for them must not spend the job's attempts or hold a worker. The job schedules itself
+    again, a little later, and the hold stays open."""
     identifier, _ = await _pending(database, student, born_digital_pdf(LINES))
     reservation_id = await _reserve(database, metering, student)
     context = _context(database, FakeStorage(), metering, job_try=1)
 
-    with pytest.raises(ObjectNotUploadedError):
-        await ingest_attachment(context, str(identifier), str(reservation_id), "en")
+    result = await ingest_attachment(context, str(identifier), str(reservation_id), "en")
 
+    assert result == "waiting"
+    [(args, options)] = context["redis"].enqueued
+    assert args == ("ingest_attachment", str(identifier), str(reservation_id), "en", 1)
+    assert options == {"_defer_by": upload_wait_delay(0), "_queue_name": "eulen:jobs:long_running"}
     assert (await _entry(database, reservation_id)).status is LedgerStatus.RESERVED
 
 
-async def test_the_last_attempt_records_the_failure_and_refunds(
+def test_each_look_waits_longer_until_the_grace_period_is_spent() -> None:
+    """The schedule is a number someone can read: 2, 4, 8, 16, 32, then a minute at a time,
+    for half an hour in all."""
+    assert [upload_wait_delay(index) for index in range(7)] == [2, 4, 8, 16, 32, 60, 60]
+    spent = 0.0
+    waited = 0
+    while (delay := upload_wait_delay(waited)) is not None:
+        spent += delay
+        waited += 1
+    assert spent <= UPLOAD_GRACE_SECONDS
+    assert spent > UPLOAD_GRACE_SECONDS - 60
+
+
+async def test_an_upload_that_never_arrives_ends_honestly_and_refunds(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:
-    """§24.3's "never silence", and §18.5's guarantee, at the one point ARQ gives no hook.
-
-    A row left in `processing` forever with the metering spent would breach both at once.
-    """
+    """§24.3's "never silence", and §18.5's guarantee, once the grace period is spent: a row
+    left in `processing` forever with the credits held would breach both at once."""
     identifier, _ = await _pending(database, student, born_digital_pdf(LINES))
     reservation_id = await _reserve(database, metering, student)
-    context = _context(database, FakeStorage(), metering, job_try=MAX_TRIES)
+    context = _context(database, FakeStorage(), metering, job_try=1)
+    spent = 0
+    while upload_wait_delay(spent) is not None:
+        spent += 1
 
-    result = await ingest_attachment(context, str(identifier), str(reservation_id), "en")
+    result = await ingest_attachment(context, str(identifier), str(reservation_id), "en", spent)
 
-    assert result == IngestStatus.FAILED.value
-
+    assert result == "failed"
+    assert context["redis"].enqueued == []
     async with database.session() as session:
         stored = await session.get(Attachment, identifier)
-
     assert stored is not None
     assert stored.ingest_status is IngestStatus.FAILED
     assert stored.error_reason == IngestErrorReason.UPLOAD_NOT_RECEIVED
     assert (await _entry(database, reservation_id)).charged_credits == Decimal(0)
+
+
+async def test_a_defect_keeps_the_hold_for_the_retry_and_the_last_attempt_releases_it(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Releasing the hold on a defect made the retry run with no hold — an ingestion nobody
+    pays for. A non-final attempt re-raises with the hold intact; only the final attempt ends
+    the upload (`interrupted`) and returns the credits."""
+    document = born_digital_pdf(LINES)
+    identifier, key = await _pending(database, student, document)
+    reservation_id = await _reserve(database, metering, student)
+
+    def defective(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("a defect")
+
+    monkeypatch.setattr(Pipeline, "extract", defective)
+    early = _context(database, FakeStorage({key: document}), metering, job_try=1)
+
+    with pytest.raises(RuntimeError):
+        await ingest_attachment(early, str(identifier), str(reservation_id), "en")
+
+    assert (await _entry(database, reservation_id)).status is LedgerStatus.RESERVED
+
+    final = _context(database, FakeStorage({key: document}), metering, job_try=MAX_TRIES)
+    with pytest.raises(RuntimeError):
+        await ingest_attachment(final, str(identifier), str(reservation_id), "en")
+
+    async with database.session() as session:
+        stored = await session.get(Attachment, identifier)
+    assert stored is not None
+    assert stored.error_reason == IngestErrorReason.INTERRUPTED
+    assert (await _entry(database, reservation_id)).status is LedgerStatus.RELEASED
 
 
 async def test_a_closed_reservation_is_not_closed_twice(
@@ -261,54 +323,42 @@ async def test_a_closed_reservation_is_not_closed_twice(
     context = _context(database, FakeStorage({key: document}), metering, job_try=1)
 
     await ingest_attachment(context, str(identifier), str(reservation_id), "en")
-    await ingest_attachment(context, str(identifier), str(reservation_id), "en")
+    second = await ingest_attachment(context, str(identifier), str(reservation_id), "en")
 
+    assert second == "ready"
     async with database.session() as session:
         assert await reservation_for(session, reservation_id) is None
 
 
-async def test_a_job_whose_reservation_is_gone_still_completes(
+async def test_a_job_with_no_open_hold_ingests_nothing_for_nobody(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:
-    """The upload endpoint could not open one, or it is already closed. Both are states
-    `release` would ignore, and neither should fail the ingestion."""
+    """The first build ran an upload with no hold to charge — unmetered, free to the student
+    and unrecorded for Eulen. A hold that is gone ends the upload as `interrupted` instead; the
+    file is intact and uploading it again opens a fresh hold."""
     document = born_digital_pdf(LINES)
     identifier, key = await _pending(database, student, document)
     context = _context(database, FakeStorage({key: document}), metering, job_try=1)
 
     result = await ingest_attachment(context, str(identifier), str(uuid.uuid4()), "en")
 
-    assert result == IngestStatus.READY.value
-
-
-# ------------------------------------------------------------------- the batch job ---
-
-
-async def test_the_batch_job_summarises_its_run(
-    database: Database, student: uuid.UUID, metering: CreditService
-) -> None:
-    """ARQ keeps a result in Redis for an hour and Redis is never the system of record
-    (§4.4), so the job returns a summary and the detail stays in the run's log."""
-    context = _context(database, FakeStorage(), metering)
-
-    result = await ingest_book_library(context)
-
-    assert result == "ingested=0 skipped=0 failed=0 chunks=0 ocr_pages=0"
-
-
-async def test_the_batch_job_is_unmetered(
-    database: Database, student: uuid.UUID, metering: CreditService
-) -> None:
-    """§18.9 Group C: book-library ingestion is platform-borne compute with no student, no
-    reservation and no bucket."""
-    context = _context(database, FakeStorage(), metering)
-
-    await ingest_book_library(context)
-
+    assert result == "failed"
     async with database.session() as session:
-        entries = list((await session.execute(select(CreditLedgerEntry))).scalars())
+        stored = await session.get(Attachment, identifier)
+    assert stored is not None
+    assert stored.error_reason == IngestErrorReason.INTERRUPTED
+    assert stored.ingest_status is IngestStatus.FAILED
 
-    assert entries == []
+
+def test_the_jobs_time_limit_and_the_upload_grace_fit_inside_the_holds_lease(
+    database_settings: Any,
+) -> None:
+    """A job may wait `UPLOAD_GRACE_SECONDS` for its bytes and then run for its time limit; the
+    stranded-hold sweep releases a hold at the lease. If the sum passed the lease, credits
+    would be handed back while the work that holds them was still running."""
+    lease = database_settings.metering_concurrency_lease_seconds
+
+    assert lease > UPLOAD_GRACE_SECONDS + INGESTION_JOB_TIMEOUT_SECONDS
 
 
 def test_a_worker_without_the_collaborators_fails_loudly() -> None:

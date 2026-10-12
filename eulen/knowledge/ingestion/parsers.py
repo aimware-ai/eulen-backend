@@ -218,11 +218,18 @@ class DocumentParseError(Exception):
     Distinct from `ParseContractError`, which is Eulen's bug, and from an empty parse,
     which is a real document with nothing in it. This is the file's problem, and it ends as
     an honest `failed` ingest status rather than as an empty document nobody can explain.
+
+    `billed_units` is what the engine had already been **paid for** when it failed — OCR
+    pages a hosted service read and charged for before page forty refused. A failure is not
+    a refund from the vendor, so the count travels with the error to whoever records spend
+    (`metering.UploadMetering.record_failure`, `batch._record_failed_ocr`): a run that died
+    mid-document still cost what it cost, and the ledger should say so.
     """
 
-    def __init__(self, engine: str, reason: str) -> None:
+    def __init__(self, engine: str, reason: str, *, billed_units: int = 0) -> None:
         self.engine = engine
         self.reason = reason
+        self.billed_units = billed_units
         super().__init__(f"{engine} could not parse the document: {reason}")
 
 

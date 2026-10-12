@@ -35,7 +35,7 @@ from eulen.data.engine import Database
 from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
 from eulen.knowledge.ingestion.batch import BookLibraryIngestor
 from eulen.knowledge.ingestion.metering import UploadMetering
-from eulen.knowledge.ingestion.parsers import ParsedDocument
+from eulen.knowledge.ingestion.parsers import DocumentParseError, ParsedDocument
 from eulen.knowledge.ingestion.pipeline import Extraction
 from eulen.knowledge.ingestion.registry import AcceptedType
 from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES, OCR_ENGINES
@@ -67,17 +67,6 @@ class RecordingCredits:
 
     def as_service(self) -> CreditService:
         return cast("CreditService", self)
-
-
-def extraction(engine: str, pages: tuple[int, ...]) -> Extraction:
-    """An `Extraction` carrying only what the recorder reads."""
-    return Extraction(
-        document=cast("object", None),  # type: ignore[arg-type]
-        chunks=(),
-        entry=cast("AcceptedType", None),
-        ocr_pages=pages,
-        ocr_engine=engine,
-    )
 
 
 def ingestor(ledger: RecordingCredits) -> BookLibraryIngestor:
@@ -116,9 +105,7 @@ class TestTheBookLibrary:
     async def test_a_hosted_engines_pages_are_filed_as_vendor_units(self) -> None:
         ledger = RecordingCredits()
 
-        await ingestor(ledger)._record_ocr_pages(
-            extraction(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, tuple(range(1, 301)))
-        )
+        await ingestor(ledger)._record_ocr_units(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, 300)
 
         assert ledger.calls == [(Vendor.AZURE_DOCUMENT_INTELLIGENCE, 300)]
 
@@ -127,7 +114,7 @@ class TestTheBookLibrary:
         Recording it would put money in the register nobody was charged."""
         ledger = RecordingCredits()
 
-        await ingestor(ledger)._record_ocr_pages(extraction("rapidocr", (1, 2, 3)))
+        await ingestor(ledger)._record_ocr_units("rapidocr", 3)
 
         assert ledger.calls == []
 
@@ -136,15 +123,15 @@ class TestTheBookLibrary:
         OCR budget consumed none, and a zero-unit row would inflate the call count."""
         ledger = RecordingCredits()
 
-        await ingestor(ledger)._record_ocr_pages(extraction("", ()))
+        await ingestor(ledger)._record_ocr_units("", 0)
 
         assert ledger.calls == []
 
     async def test_a_failed_append_never_fails_the_ingestion(self) -> None:
         """§32.44: a batch run that has already parsed a textbook does not lose it to an
         analytics append."""
-        await ingestor(RecordingCredits(fails=True))._record_ocr_pages(
-            extraction(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, (1, 2))
+        await ingestor(RecordingCredits(fails=True))._record_ocr_units(
+            AZURE_DOCUMENT_INTELLIGENCE_ENGINE, 2
         )
 
     async def test_a_run_with_no_recorder_records_nothing_and_does_not_raise(self) -> None:
@@ -159,7 +146,7 @@ class TestTheBookLibrary:
             arabic_configuration="arabic",
         )
 
-        await unmetered._record_ocr_pages(extraction(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, (1, 2, 3)))
+        await unmetered._record_ocr_units(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, 3)
 
 
 class TestTheUploadPath:
@@ -213,7 +200,9 @@ def upload_extraction(engine: str, pages: tuple[int, ...]) -> Extraction:
         document=cast("ParsedDocument", document),
         chunks=(),
         entry=cast("AcceptedType", None),
+        source=b"",
         ocr_pages=pages,
+        ocr_billed=len(pages),
         ocr_engine=engine,
     )
 
@@ -225,3 +214,78 @@ def test_every_implemented_engine_has_a_decided_billing_disposition(engine: str)
     looks exactly like no spend."""
     disposition = BILLED_OCR_ENGINES.get(engine)
     assert disposition is None or isinstance(disposition, Vendor)
+
+
+class TestAFailedRun:
+    """The pages a hosted engine read before the one that failed were billed, and the failed run
+    is released in full to the student — so they are Eulen's cost, and the only record of it."""
+
+    async def test_a_failed_documents_pages_are_filed_in_the_book_library(self) -> None:
+        ledger = RecordingCredits()
+
+        await ingestor(ledger)._record_ocr_units(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, 41)
+
+        assert ledger.calls == [(Vendor.AZURE_DOCUMENT_INTELLIGENCE, 41)]
+
+    async def test_a_failed_uploads_pages_are_recorded_for_the_release(self) -> None:
+        released: dict[str, Any] = {}
+
+        class Credits:
+            def prices_vendor(self, vendor: Vendor, at: datetime) -> bool:
+                return True
+
+            async def release(self, session: object, subscription: object, **kwargs: Any) -> None:
+                released.update(kwargs)
+
+        class Sessions:
+            @asynccontextmanager
+            async def session(self) -> AsyncIterator[None]:
+                yield None
+
+        metering = UploadMetering(
+            credits=cast("CreditService", Credits()),
+            database=cast("Database", Sessions()),
+            ocr_engine=AZURE_DOCUMENT_INTELLIGENCE_ENGINE,
+            transcription_model=None,
+        )
+        reservation = Reservation(
+            id=uuid.uuid4(),
+            user_id=uuid.uuid4(),
+            action=Action.ATTACHMENT_PROCESSING,
+            pool=Pool.GENERAL,
+            credits=Decimal(1),
+            from_overage=False,
+        )
+
+        metering.record_failure(
+            reservation,
+            DocumentParseError(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, "refused", billed_units=7),
+        )
+        await metering.close(cast("Subscription", None), reservation, succeeded=False)
+
+        [use] = released["vendor"]
+        assert (use.vendor, use.units) == (Vendor.AZURE_DOCUMENT_INTELLIGENCE, 7)
+
+    def test_a_local_engines_failure_records_nothing(self) -> None:
+        class Credits:
+            def prices_vendor(self, vendor: Vendor, at: datetime) -> bool:
+                return True
+
+        metering = UploadMetering(
+            credits=cast("CreditService", Credits()),
+            database=cast("Database", None),
+            ocr_engine="rapidocr",
+            transcription_model=None,
+        )
+        reservation = Reservation(
+            id=uuid.uuid4(),
+            user_id=uuid.uuid4(),
+            action=Action.ATTACHMENT_PROCESSING,
+            pool=Pool.GENERAL,
+            credits=Decimal(1),
+            from_overage=False,
+        )
+
+        metering.record_failure(reservation, DocumentParseError("rapidocr", "x", billed_units=3))
+
+        assert metering._billed == {}

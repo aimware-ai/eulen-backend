@@ -20,6 +20,7 @@ import io
 
 import pytest
 
+from eulen.knowledge.ingestion.decoders import HEIC_CANARY
 from eulen.knowledge.ingestion.ocr import (
     RENDER_DPI,
     OcrParser,
@@ -32,6 +33,7 @@ from tests.eulen.knowledge.ingestion.conftest import (
     born_digital_pdf,
     imageless_pdf,
     png,
+    require_module,
     without_packages,
 )
 
@@ -101,6 +103,21 @@ def test_an_uploaded_image_is_re_encoded_to_png() -> None:
     Image.new("RGB", (40, 20), (200, 100, 50)).save(buffer, format="JPEG")
 
     assert single_image(buffer.getvalue()).content[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def test_a_heic_photograph_is_decoded_to_the_same_png_every_other_image_becomes() -> None:
+    """§7.6 accepts phone captures, and the iPhone's default is HEIC. The `ingest` group
+    carries the decoder (`pi-heif`, decode-only), and the registry offers the type only where
+    it is installed, so this is the proof that offering it is honest."""
+    require_module("pi_heif")
+
+    image = single_image(HEIC_CANARY)
+
+    assert image.content[:8] == PNG_SIGNATURE
+    assert (image.width, image.height) == (64, 32)
 
 
 def test_a_page_declaring_an_impossible_size_is_skipped_rather_than_allocated() -> None:

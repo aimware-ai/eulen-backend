@@ -13,6 +13,12 @@ cases, both languages, all three modalities, one protocol — and the record is 
 | table — cell recall | **0.779** | 0.491 |
 | seconds per page | **8.7** | 27.4 |
 
+That table is the original 86-case comparison. The set has since been extended to 120 cases and
+this engine re-scored (`acceptance-v1/report.json`, fingerprint `145f3790a858`): Arabic typeset
+0.929, and the handwriting bar — the worse of the two languages — 0.808, still above the 0.75
+floor, with 0 of 120 failed. Quote that run; the figures in the paragraph below are the 86-case
+ones.
+
 **Handwriting is now a claimed capability, and the claim is one number.** §10.3.4 scores the
 bar as the *worse* of the two languages because §22.1 makes them equal: 0.793 Arabic against
 0.808 English clears the 0.75 floor at 0.793. Every other engine scored across five rounds
@@ -28,6 +34,16 @@ largest single item on the platform-cost register. `prebuilt-layout` rather than
 paragraphs with polygons, reading order, tables and paragraph roles — and `prebuilt-read`
 returns text with word boxes and no structure. It is also the model that was measured; the
 numbers above do not transfer to a model nobody scored.
+
+**Pages are read concurrently and each is retried on its own.** A scanned book is hundreds of
+sequential 5–9 second calls otherwise, and one dropped connection used to fail, and re-bill, the
+whole document. A bounded pool (`INGESTION_OCR_CONCURRENCY`, default 4, under the service's
+default quota of 15 submissions a second) reads pages; each page makes up to `PAGE_ATTEMPTS`
+tries, waiting as long as the service asks (`Retry-After`) or backing off exponentially, and only
+for what waiting can fix — throttling, a 5xx, a transport error. A refusal waiting cannot fix
+(a bad key, a malformed request) ends at once. The first page to fail for good stops any page not
+yet started, and the error carries `billed_units`: the pages the service had already analysed,
+which it bills whether or not the document later fails.
 
 **Geometry is the reason this engine is adoptable at all** (§10.4). The most accurate engine
 of the earlier rounds returned text without detections, and `EULEN_UX_BLUEPRINT.md` §6.2's
@@ -68,11 +84,15 @@ from __future__ import annotations
 
 import io
 import logging
+import threading
 from collections.abc import Sequence
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, Final
+from urllib.parse import quote
 
 from eulen.inference.client import CredentialError, CredentialReference
+from eulen.knowledge.ingestion.checkpoint import PageOutcome, RecognitionHooks
 from eulen.knowledge.ingestion.ocr import rect_from_polygon
 from eulen.knowledge.ingestion.parsers import (
     BlockKind,
@@ -114,6 +134,19 @@ API_VERSION: Final = "2024-11-30"
 """Pinned rather than left to the SDK's default, because the default moves with the package
 and the published measurement was taken against this one."""
 
+RESULT_MAPPING_VERSION: Final = 1
+"""The version of the code that turns the service's answer into a `ParsedPage`
+(`AzureDocumentIntelligenceEngine._page`, the side-limit reduction in `_service_image`, the
+roles read in `HEADING_ROLES`). It is half of `checkpoint_fingerprint`: a checkpointed page is
+the *mapped* page, so a change to the mapping must make every earlier row a miss. Bump it in
+the same change as any edit that alters what a given service response maps to; it is the
+only thing standing between a stale reading and a book."""
+
+RESULT_POLL_SECONDS: Final = 2.0
+"""How often an analysis recovered by id is asked about. The service's own guidance is to poll
+a given analysis no more than once every two seconds (Microsoft Learn, *Service quotas and
+limits*)."""
+
 ANALYSIS_TIMEOUT_SECONDS: Final = 180.0
 """How long one page may take before the analysis is abandoned — submission, any throttling
 wait and polling together.
@@ -145,6 +178,24 @@ megapixels, an allocation guard), so a long phone screenshot of 1,080 x 20,000 (
 12,000 x 3,000 panorama passes it and was then refused by the service after the upload had been
 accepted. `_service_image` closes that gap for the bytes sent only.
 """
+
+DEFAULT_CONCURRENCY: Final = 4
+"""How many pages of one document are analysed at once.
+
+Document Intelligence's S0 default is **15 analyze submissions and 50 result reads per
+second** per resource (Microsoft Learn, *Service quotas and limits*, read 2026-10-11), and its
+guidance is to raise load gradually and poll a given analysis no more than once every two
+seconds. Four concurrent pages is about two reads per second and well under both ceilings,
+while turning a measured 5–9 seconds per page into a book in minutes rather than hours — the
+difference between a scanned upload finishing inside its job's time limit and not. A deployment
+with a raised quota raises `INGESTION_OCR_CONCURRENCY`; the engine never assumes one."""
+
+PAGE_ATTEMPTS: Final = 3
+"""How many times one page is attempted before the document fails.
+
+Only for the failures a later attempt can fix — a throttle the deadline could not absorb, a 5xx,
+a dropped connection. A refusal that is the same on every attempt (a bad key, an unreadable
+image) fails the first time."""
 
 RETRYABLE_STATUSES: Final[frozenset[int]] = frozenset({408, 429, 500, 502, 503, 504})
 """Responses a later attempt can succeed where this one failed — azure-core's own set.
@@ -262,17 +313,28 @@ class AzureDocumentIntelligenceEngine:
         credential: CredentialReference,
         handwriting_accepted: bool = False,
         timeout_seconds: float = ANALYSIS_TIMEOUT_SECONDS,
+        concurrency: int = DEFAULT_CONCURRENCY,
     ) -> None:
         self._endpoint = (endpoint or "").strip()
         self._credential = credential
         self._handwriting_accepted = handwriting_accepted
         self._timeout = timeout_seconds
+        self._concurrency = max(1, concurrency)
         self._client: DocumentIntelligenceClient | None = None
         self._key: AzureKeyCredential | None = None
+        # The client is shared by a page pool; its construction and the key refresh are the
+        # only unsynchronised writes.
+        self._lock = threading.Lock()
 
     @property
     def name(self) -> str:
         return AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+
+    @property
+    def checkpoint_fingerprint(self) -> str:
+        """Everything that decides what a reading is, so a checkpointed page is reused only
+        by the engine configuration that would produce the same one (`checkpoint.py`)."""
+        return f"{self.name}|{ANALYSIS_MODEL}|{API_VERSION}|map{RESULT_MAPPING_VERSION}"
 
     def available(self) -> bool:
         """Both halves of the configuration and the dependency that reads them (§32.44).
@@ -299,6 +361,10 @@ class AzureDocumentIntelligenceEngine:
         return self._handwriting_accepted
 
     def _session(self) -> DocumentIntelligenceClient:
+        with self._lock:
+            return self._session_locked()
+
+    def _session_locked(self) -> DocumentIntelligenceClient:
         from azure.ai.documentintelligence import DocumentIntelligenceClient
         from azure.core.credentials import AzureKeyCredential
 
@@ -330,7 +396,29 @@ class AzureDocumentIntelligenceEngine:
     def recognise(
         self, images: Sequence[PageImage], *, language: str | None = None
     ) -> ParsedDocument:
-        """Read rendered pages into §10.4's schema, one analysis per page.
+        """Read rendered pages into §10.4's schema, one analysis per page, a pool at a time.
+
+        Nothing is remembered between calls; `recognise_resumable` is the same read with a
+        checkpoint behind it.
+        """
+        return self._recognise(images, None)
+
+    def recognise_resumable(
+        self,
+        images: Sequence[PageImage],
+        *,
+        language: str | None = None,
+        hooks: RecognitionHooks,
+    ) -> ParsedDocument:
+        """`recognise`, recording each page's analysis as it is submitted and as it completes,
+        and collecting an analysis an earlier, interrupted run had already started rather than
+        buying the page again (`checkpoint.py`)."""
+        return self._recognise(images, hooks)
+
+    def _recognise(
+        self, images: Sequence[PageImage], hooks: RecognitionHooks | None
+    ) -> ParsedDocument:
+        """One analysis per page, a pool at a time.
 
         `language` is accepted and deliberately not forwarded. The service takes a `locale`
         hint, and the published measurement was taken without one — the 0.931 Arabic fidelity
@@ -342,18 +430,96 @@ class AzureDocumentIntelligenceEngine:
         A page the service returns nothing for is an empty `ParsedPage` rather than a missing
         one: §10.3.3 gate 1 flags a page with no recognised text as `sparse_page`, and
         dropping it would make it indistinguishable from a page nobody scanned.
-        """
-        from azure.core.exceptions import AzureError
 
+        **When a page fails, the pages that succeeded were still billed**, and the error says
+        how many (`billed_units`): a hosted service does not refund the pages it read before
+        the one that failed, and the caller records that spend whether or not the document
+        survived. Pages not yet started are cancelled; those already running finish and are
+        counted.
+        """
         if not self._endpoint:
             raise DocumentParseError(self.name, "INGESTION_OCR_ENDPOINT is not set")
 
-        pages: list[ParsedPage] = []
-        warnings: list[str] = []
-        for image in images:
+        completed: dict[int, tuple[ParsedPage, tuple[str, ...]]] = {}
+        failure: DocumentParseError | None = None
+        stop = threading.Event()
+        if images:
+            with ThreadPoolExecutor(
+                max_workers=min(self._concurrency, len(images)), thread_name_prefix="ocr-page"
+            ) as pool:
+                futures = {
+                    pool.submit(self._analyse, image, stop, hooks): image for image in images
+                }
+                for future in as_completed(futures):
+                    try:
+                        read = future.result()
+                    except CancelledError:
+                        continue
+                    except DocumentParseError as error:
+                        if failure is None:
+                            failure = error
+                            # No page that has not started will: a document that has already
+                            # failed is not worth another billed page, and a worker that has
+                            # picked one up checks this before it submits.
+                            stop.set()
+                            for pending in futures:
+                                pending.cancel()
+                    else:
+                        if read is not None:
+                            completed[futures[future].number] = read
+        if failure is not None:
+            raise DocumentParseError(
+                failure.engine, failure.reason, billed_units=len(completed)
+            ) from failure
+
+        ordered = [completed[image.number] for image in images]
+        warnings = [warning for _, notes in ordered for warning in notes]
+        return ParsedDocument(
+            pages=tuple(page for page, _ in ordered),
+            engine=self.name,
+            born_digital=False,
+            page_count=len(images),
+            # Deduplicated, order preserved: a warning the service raises on every page of a
+            # three-hundred-page scan is one fact about the document, not three hundred lines
+            # of ingestion log.
+            warnings=tuple(dict.fromkeys(warnings)),
+        )
+
+    def _analyse(
+        self, image: PageImage, stop: threading.Event, hooks: RecognitionHooks | None
+    ) -> tuple[ParsedPage, tuple[str, ...]] | None:
+        """One page, to a result or a `DocumentParseError`, retrying only what can recover.
+
+        `None` for a page that was never started because the document had already failed.
+
+        **The failing worker is what raises the flag**, not the thread collecting results: a
+        worker that has just failed picks up the next page at once, and a flag set a moment
+        later by the collector would let that one page be read, and billed, for a document that
+        is already lost.
+        """
+        try:
+            return self._attempts(image, stop, hooks)
+        except DocumentParseError:
+            stop.set()
+            raise
+
+    def _attempts(
+        self, image: PageImage, stop: threading.Event, hooks: RecognitionHooks | None
+    ) -> tuple[ParsedPage, tuple[str, ...]] | None:
+        from azure.core.exceptions import AzureError, ServiceRequestError, ServiceResponseError
+
+        recovered = self._recover(image, hooks)
+        if recovered is not None:
+            return recovered
+        attempt = 0
+        while True:
+            if stop.is_set():
+                return None
+            attempt += 1
             deadline = monotonic() + self._timeout
             try:
                 poller = self._submit(image, deadline)
+                self._record_submission(poller, image, hooks)
                 result = poller.result(timeout=max(0.0, deadline - monotonic()))
                 # `result(timeout=...)` is not a deadline that raises — the SDK joins its
                 # polling thread with that timeout and then returns whatever resource it has,
@@ -370,6 +536,16 @@ class AzureDocumentIntelligenceEngine:
                 # status code is kept because it is what separates an expired key from a
                 # throttled account from a page the service refused.
                 status = getattr(error, "status_code", None)
+                transient = status in RETRYABLE_STATUSES or isinstance(
+                    error, (ServiceRequestError, ServiceResponseError)
+                )
+                if transient and attempt < PAGE_ATTEMPTS:
+                    logger.info(
+                        "A page analysis failed transiently; retrying",
+                        extra={"ocr_status": status, "ocr_attempt": attempt},
+                    )
+                    sleep(min(2.0**attempt, 8.0))
+                    continue
                 detail = f"{type(error).__name__} ({status})" if status else type(error).__name__
                 raise DocumentParseError(self.name, detail) from error
             except CredentialError as error:
@@ -380,21 +556,86 @@ class AzureDocumentIntelligenceEngine:
                 # to name.
                 raise DocumentParseError(self.name, str(error)) from error
 
-            pages.append(self._page(result, image))
-            warnings.extend(
-                str(warning.code) for warning in (result.warnings or ()) if warning.code
-            )
+            return self._mapped(result, image, hooks)
 
-        return ParsedDocument(
-            pages=tuple(pages),
-            engine=self.name,
-            born_digital=False,
-            page_count=len(images),
-            # Deduplicated, order preserved: a warning the service raises on every page of a
-            # three-hundred-page scan is one fact about the document, not three hundred lines
-            # of ingestion log.
-            warnings=tuple(dict.fromkeys(warnings)),
+    def _mapped(
+        self, result: AnalyzeResult, image: PageImage, hooks: RecognitionHooks | None
+    ) -> tuple[ParsedPage, tuple[str, ...]]:
+        """A finished analysis as a page, and — before anything else can lose it — a checkpoint."""
+        warnings = tuple(str(warning.code) for warning in (result.warnings or ()) if warning.code)
+        page = self._page(result, image)
+        if hooks is not None:
+            hooks.completed(image, PageOutcome(page, warnings))
+        return page, warnings
+
+    def _record_submission(
+        self, poller: Any, image: PageImage, hooks: RecognitionHooks | None
+    ) -> None:
+        """Remember the analysis' id the moment the service accepted the page.
+
+        Best effort: a poller that names no id (a test double, a future SDK) simply leaves the
+        page to be read again, and `hooks` never raises.
+        """
+        if hooks is None:
+            return
+        try:
+            operation_id = str(poller.details["operation_id"])
+        except (AttributeError, KeyError, TypeError):
+            return
+        hooks.submitted(image, operation_id)
+
+    def _recover(
+        self, image: PageImage, hooks: RecognitionHooks | None
+    ) -> tuple[ParsedPage, tuple[str, ...]] | None:
+        """Collect an analysis an earlier run submitted and did not live to read.
+
+        The service keeps an analysis for 24 hours behind the id it returned. A page whose id
+        was recorded is asked about before it is submitted again: if it finished, it was
+        already billed, and reading the result costs nothing; if it is still running it is
+        waited for within the page's own deadline; if the service has forgotten it, or says it
+        failed, the page is read again as if nothing had been recorded. Nothing here can fail a
+        page — only the fallback can.
+        """
+        if hooks is None:
+            return None
+        operation_id = hooks.resume(image)
+        if operation_id is None:
+            return None
+        result = self._collect(operation_id)
+        if result is None:
+            logger.info("An earlier analysis could not be collected; reading the page again")
+            return None
+        logger.info("A page was recovered from an earlier analysis")
+        return self._mapped(result, image, hooks)
+
+    def _collect(self, operation_id: str) -> AnalyzeResult | None:
+        """The result of analysis `operation_id`, waiting for it while it runs, or `None`."""
+        from azure.ai.documentintelligence.models import AnalyzeResult
+        from azure.core.exceptions import AzureError
+        from azure.core.rest import HttpRequest
+
+        deadline = monotonic() + self._timeout
+        url = (
+            f"/documentModels/{ANALYSIS_MODEL}/analyzeResults/{quote(operation_id, safe='')}"
+            f"?api-version={API_VERSION}"
         )
+        while True:
+            try:
+                response = self._session().send_request(HttpRequest("GET", url))
+                if response.status_code != 200:
+                    return None
+                body = response.json()
+            except (AzureError, CredentialError, ValueError):
+                return None
+            status = str(body.get("status", "")).casefold()
+            if status == "succeeded":
+                analysed = body.get("analyzeResult")
+                return AnalyzeResult(analysed) if isinstance(analysed, dict) else None
+            if status not in {"notstarted", "running"}:
+                return None
+            if monotonic() + RESULT_POLL_SECONDS >= deadline:
+                return None
+            sleep(RESULT_POLL_SECONDS)
 
     def _request(self, image: PageImage) -> Any:
         """The one body this engine ever sends: a page's own pixels.
@@ -590,6 +831,7 @@ __all__ = [
     "HEADING_ROLES",
     "MAXIMUM_SIDE_PIXELS",
     "MINIMUM_SIDE_PIXELS",
+    "RESULT_MAPPING_VERSION",
     "RETRYABLE_STATUSES",
     "AzureDocumentIntelligenceEngine",
 ]
