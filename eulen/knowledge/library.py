@@ -62,6 +62,16 @@ logger = logging.getLogger(__name__)
 
 BOOK_KINDS: Final[tuple[DocumentKind, ...]] = (DocumentKind.BOOK,)
 PERSONAL_KINDS: Final[tuple[DocumentKind, ...]] = (DocumentKind.USER_UPLOAD,)
+
+LEXICAL_QUERY_CHARACTERS: Final = 4_000
+"""The most of a turn the lexical arm searches for (`_lexical_query`).
+
+Nine times the longest question measured — 298 characters across both gold sets
+(`eval/gold/`), 437 across the thinking sweep's 485 turns (`eval/thinking/corpus.json`) — so
+no real question is cut. A turn that carries a pasted document is: lexed whole, a 1 MB
+paste made `plainto_tsquery` exceed Postgres's stack depth, so the rung failed on every such
+turn after a wasted round trip (`eval/launch/capacity_sim/REPORT.md` §11). The document is
+in the turn's context already; what retrieval needs from the turn is its question."""
 """Which document kinds each rung admits.
 
 Tuples rather than single values because a rung is defined by what it *serves*, not by one
@@ -304,10 +314,23 @@ def _lexical_query(request: SourceRequest) -> str:
 
     The vector arm is deliberately not widened this way: its embedding was taken of the
     turn, so a second query string here would rank against a vector nothing computed.
+
+    The turn is cut to `LEXICAL_QUERY_CHARACTERS`, at a word boundary, and the hint kept
+    whole: past that length a turn is carrying a document, not asking a question.
     """
+    query = _bounded(request.query)
     if not request.hint:
-        return request.query
-    return f"{request.query} {request.hint}"
+        return query
+    return f"{query} {request.hint}"
+
+
+def _bounded(text: str) -> str:
+    """`text`, or its first `LEXICAL_QUERY_CHARACTERS` cut back to the last whole word."""
+    if len(text) <= LEXICAL_QUERY_CHARACTERS:
+        return text
+    head = text[:LEXICAL_QUERY_CHARACTERS]
+    boundary = head.rfind(" ")
+    return head[:boundary] if boundary > 0 else head
 
 
 def _as_uuid(value: object) -> uuid.UUID | None:

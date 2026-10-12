@@ -859,6 +859,10 @@ async def execute(runtime: ChatRuntime, generation_id: uuid.UUID) -> str:
 
 async def _abandon(runtime: ChatRuntime, generation_id: uuid.UUID) -> None:
     """Close a turn whose job ended before the turn did: free, and told (§20.5)."""
+    logger.info(
+        "A turn's job was cancelled before the turn ended; closing it free",
+        extra={"generation_id": str(generation_id)},
+    )
     try:
         await _close_failed(runtime, generation_id, errors.ErrorCode.PROVIDER_UNAVAILABLE)
         await conclude(runtime, generation_id)

@@ -279,6 +279,35 @@ async def test_the_scope_hint_widens_the_lexical_arm(database: Database) -> None
     assert [passage.chunk_id for passage in with_hint.passages] == [chunk_id]
 
 
+async def test_a_turn_carrying_a_pasted_document_still_searches_its_question(
+    database: Database,
+) -> None:
+    """Lexed whole, a megabyte pasted under a question made `plainto_tsquery` exceed
+    Postgres's stack depth, so the rung failed on every such turn (REPORT §11). The question
+    and the hint are what retrieval needs; the document is in the turn's context already."""
+    async with database.session() as session:
+        chunk_id = await _write(session, PASSAGE)
+    pasted = " ".join(f"paragraph{index} of the committee report" for index in range(40_000))
+
+    outcome = await _rung(database).search(
+        _request(query=f"how does mitosis separate chromosomes\n\n{pasted}")
+    )
+
+    assert outcome.state is CapabilityState.OK
+    assert [passage.chunk_id for passage in outcome.passages] == [chunk_id]
+
+
+def test_a_question_is_never_cut_and_a_document_is_cut_at_a_word() -> None:
+    question = "how does mitosis separate chromosomes " * 10
+    assert library._lexical_query(_request(query=question, hint=None)) == question
+
+    long = "word " * 5_000
+    bounded = library._lexical_query(_request(query=long, hint="mitosis"))
+    assert len(bounded) <= library.LEXICAL_QUERY_CHARACTERS + len(" mitosis")
+    assert bounded.endswith(" mitosis")
+    assert all(token == "word" for token in bounded.removesuffix(" mitosis").split())
+
+
 async def test_the_vector_arm_joins_the_lexical_one_when_an_embedding_exists(
     database: Database,
 ) -> None:
