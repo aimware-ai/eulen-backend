@@ -62,14 +62,18 @@ jobs:
 
       - name: Keep the evidence
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: ./.github/actions/r2-artifact
         with:
+          mode: upload
           name: bakeoff-${{ matrix.candidate }}
           path: |
             out/*.json
             out/logs/**
           if-no-files-found: warn
-          retention-days: 30
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
 
   report:
     name: Report
@@ -83,10 +87,15 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
 
-      - uses: actions/download-artifact@v6
+      - uses: ./.github/actions/r2-artifact
         with:
+          mode: download
           pattern: bakeoff-*
-          path: results
+          dest: results
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
 
       - name: Compare
         run: |
@@ -94,9 +103,14 @@ jobs:
             --runs results --out report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v6
+      - uses: ./.github/actions/r2-artifact
         with:
+          mode: upload
           name: bakeoff-report
           path: |
             report.md
             report.json
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}

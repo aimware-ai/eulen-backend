@@ -61,11 +61,15 @@ jobs:
 
       - name: Keep the evidence
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: ./.github/actions/r2-artifact
         with:
+          mode: upload
           name: rotation-proof
           path: |
             out/proof.json
             out/proof.md
           if-no-files-found: warn
-          retention-days: 30
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
