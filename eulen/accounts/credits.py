@@ -39,6 +39,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
+from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -225,6 +226,26 @@ class VendorUse:
     step_key: str
 
 
+HOLD_SETTLE_MARGIN: Final = timedelta(minutes=5)
+"""How long before its hold's lease an action must have stopped working.
+
+Enough to close the action honestly — release the hold, record what it cost, tell the
+student — before `release_stranded` would treat the hold as a dead process's."""
+
+
+def admitted_work_ceiling(settings: AppSettings) -> timedelta:
+    """The longest any metered action may run, measured from the hold it took.
+
+    `metering_concurrency_lease_seconds` is documented as "above the longest action this
+    product runs", and `release_stranded` acts on that: a hold older than it is released as a
+    dead process's. An action still working at that age would have its hold taken out from
+    under it, so every action stops `HOLD_SETTLE_MARGIN` before it — honestly, as a provider
+    failure (§20.5) — and the job timeouts that bound waiting work are this same figure
+    (`eulen/worker.py`), so the three can never disagree.
+    """
+    return timedelta(seconds=settings.metering_concurrency_lease_seconds) - HOLD_SETTLE_MARGIN
+
+
 @dataclass(frozen=True, slots=True)
 class AudioUse:
     """Seconds of audio an action had transcribed (§7.6)."""
@@ -329,6 +350,16 @@ class CreditService:
     @property
     def settings(self) -> AppSettings:
         return self._settings
+
+    def seconds_left(self, reservation: Reservation, now: datetime) -> float:
+        """How long the action holding `reservation` may still work (`admitted_work_ceiling`).
+
+        Measured from when the hold was taken, not from when a worker picked the action up,
+        because time spent waiting for a worker ages the hold too. Never negative.
+        """
+        taken = reservation.created_at or now
+        deadline = taken + admitted_work_ceiling(self._settings)
+        return max((deadline - now).total_seconds(), 0.0)
 
     # ------------------------------------------------------------------ prices ---
 

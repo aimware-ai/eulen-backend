@@ -81,6 +81,10 @@ store, or a placeholder somebody never replaced.
 """
 
 
+TRANSPORT_TIMEOUT_MARGIN_SECONDS: Final = 30.0
+"""How far the SDK's per-request timeout sits above the outer bound (`transport_timeout`)."""
+
+
 class InferenceError(RuntimeError):
     """Anything that stopped a model call from producing an answer."""
 
@@ -144,6 +148,18 @@ class ProviderError(InferenceError):
 
 class ProviderTimeoutError(ProviderError):
     """The provider did not answer inside the configured timeout."""
+
+
+class ProviderBusyError(ProviderError):
+    """The provider refused the call as busy — a `429` (§20.2).
+
+    Still a transient failure for the caller: the turn fails honestly, the hold is released.
+    But **not an outage**, so it does not count toward §20.5's breaker: DeepInfra documents
+    `429` both above its 200-request limit and "when a model becomes very busy, even if
+    you're under the limit", and a breaker that read five of those as a dead provider closed
+    all admission for its whole cooldown — the capacity simulation saw throughput fall to a
+    fifteenth of capacity that way (`eval/launch/capacity_sim/REPORT.md`, hardening).
+    """
 
 
 class WireContractViolationError(ProviderError):
@@ -460,7 +476,9 @@ def translate(error: Exception) -> InferenceError:
                 status,
                 "The provider rejected the credential resolved from INFERENCE_API_KEY.",
             )
-        if 400 <= status < 500 and status != 429:
+        if status == 429:
+            return ProviderBusyError(f"The provider returned status {status}.")
+        if 400 <= status < 500:
             return ProviderRejectedRequestError(
                 status, f"The provider refused the request with status {status}."
             )
@@ -545,6 +563,26 @@ class InferenceClient:
         return self._client
 
     @property
+    def request_timeout(self) -> float:
+        """How long one non-streamed call may take, its transient retries included (§20.5)."""
+        return self._timeout
+
+    @property
+    def transport_timeout(self) -> float:
+        """The SDK's own per-request timeout on a non-streamed call: just above
+        `request_timeout`, so the outer bound always fires first.
+
+        **A timed-out request is never retried.** The SDK retries a timeout like any other
+        transient failure, and a non-streamed request the client gave up on may still be
+        generating on the provider's side, counted against its 200-request limit: retrying it
+        put a second copy beside the first, past the limit Eulen's admission had granted, and
+        every request arriving at the edge was then refused as over the limit
+        (`eval/launch/capacity_sim/REPORT.md`, hardening). Bounded from outside instead, a
+        timeout ends the call; a `429`, a `5xx` and a failed connection are still retried.
+        """
+        return self._timeout + TRANSPORT_TIMEOUT_MARGIN_SECONDS
+
+    @property
     def model(self) -> str:
         """The configured model identifier. Never disclosed through the API (§26.3)."""
         if self._model is None:
@@ -619,7 +657,14 @@ class InferenceClient:
         """
         body = self.prepare(request)
         try:
-            response: ChatCompletion = await self.sdk.chat.completions.create(stream=False, **body)
+            async with asyncio.timeout(self._timeout):
+                response: ChatCompletion = await self.sdk.chat.completions.create(
+                    stream=False, timeout=self.transport_timeout, **body
+                )
+        except TimeoutError as expired:
+            raise ProviderTimeoutError(
+                "The provider did not answer within the request timeout."
+            ) from expired
         except (openai.OpenAIError, httpx.HTTPError) as error:
             raise translate(error) from error
 
@@ -828,6 +873,7 @@ __all__ = [
     "InferenceError",
     "InferenceNotConfiguredError",
     "InferenceRequest",
+    "ProviderBusyError",
     "ProviderError",
     "ProviderRejectedRequestError",
     "ProviderTimeoutError",

@@ -9,7 +9,7 @@ attachment or network I/O" is a statement about order, and only order can falsif
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 import httpx
 import openai
@@ -26,6 +26,7 @@ from eulen.inference.client import (
     InferenceClient,
     InferenceNotConfiguredError,
     InferenceRequest,
+    ProviderBusyError,
     ProviderError,
     ProviderRejectedRequestError,
     ProviderTimeoutError,
@@ -755,3 +756,64 @@ async def test_embedding_refuses_unconfigured_and_translates_a_provider_failure(
     refusing = build_client(lambda _: httpx.Response(422, json={"detail": "too many"}))
     with pytest.raises(ProviderRejectedRequestError, match="status 422"):
         await refusing.embed(("a",), model="bge-m3")
+
+
+# ------------------------------------- a timed-out request is never sent twice (§20.2) ---
+
+
+def _counted(
+    handler: Callable[[httpx.Request], Awaitable[httpx.Response]], timeout: float, retries: int
+) -> tuple[InferenceClient, list[httpx.Request]]:
+    seen: list[httpx.Request] = []
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return await handler(request)
+
+    client = InferenceClient(
+        base_url=BASE_URL,
+        model=MODEL,
+        credential=CredentialReference(entry_point="INFERENCE_API_KEY", read=lambda: API_KEY),
+        timeout_seconds=timeout,
+        max_retries=retries,
+        attachment_byte_budget=65_536,
+        max_output_tokens=OUTPUT_CAPS,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    return client, seen
+
+
+async def test_a_timed_out_request_is_not_retried() -> None:
+    """The provider may still be generating a request the client gave up on, counted against
+    its limit; a retry would put a second copy beside it, past the limit admission granted."""
+
+    async def slow(_request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(5.0)
+        return httpx.Response(200, json=completion_payload())
+
+    client, seen = _counted(slow, timeout=0.3, retries=2)
+    started = asyncio.get_running_loop().time()
+
+    with pytest.raises(ProviderTimeoutError):
+        await client.complete(chat())
+
+    assert len(seen) == 1
+    assert asyncio.get_running_loop().time() - started < 2.0
+
+
+async def test_a_busy_provider_is_still_retried_and_then_reported_as_busy() -> None:
+    async def busy(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"detail": "Rate limited"}, headers={"retry-after-ms": "1"})
+
+    client, seen = _counted(busy, timeout=5.0, retries=2)
+
+    with pytest.raises(ProviderBusyError) as raised:
+        await client.complete(chat())
+
+    assert len(seen) == 3
+    assert isinstance(raised.value, ProviderError), "still a transient failure to its caller"
+
+
+def test_the_sdk_timeout_sits_above_the_outer_bound() -> None:
+    client = build_client()
+    assert client.transport_timeout > client.request_timeout

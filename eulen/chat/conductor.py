@@ -45,6 +45,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 import sqlalchemy as sa
+from arq.constants import job_key_prefix
 from redis.exceptions import RedisError
 from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects import postgresql
@@ -54,7 +55,7 @@ from sqlalchemy.orm import aliased
 from eulen.accounts import errors
 from eulen.accounts.credits import refusal_error
 from eulen.accounts.entitlements import entitlements_for
-from eulen.accounts.ledger import reservation_for
+from eulen.accounts.ledger import Reservation, reservation_for
 from eulen.accounts.metering import MESSAGE_ACTION
 from eulen.accounts.models import User
 from eulen.accounts.service import load_reference_names
@@ -839,9 +840,60 @@ async def execute(runtime: ChatRuntime, generation_id: uuid.UUID) -> str:
         await conclude(runtime, generation_id)
         return "unreserved"
 
-    outcome = "ran"
-    async with control:
-        try:
+    budget = runtime.metered.credits.seconds_left(reservation, datetime.now(UTC))
+    try:
+        async with control:
+            outcome = await _run_within(
+                runtime, generation_id, loaded, reservation, control, budget
+            )
+    except asyncio.CancelledError:
+        # The job itself was cancelled — its worker shutting down, or ARQ's own ceiling
+        # firing. Nothing below this frame closes the turn then, and a turn left `streaming`
+        # with no terminal event is one whose student waits for good. Closed here, shielded
+        # so a second cancellation cannot interrupt the closing.
+        await asyncio.shield(_abandon(runtime, generation_id))
+        raise
+    await conclude(runtime, generation_id)
+    return outcome
+
+
+async def _abandon(runtime: ChatRuntime, generation_id: uuid.UUID) -> None:
+    """Close a turn whose job ended before the turn did: free, and told (§20.5)."""
+    logger.info(
+        "A turn's job was cancelled before the turn ended; closing it free",
+        extra={"generation_id": str(generation_id)},
+    )
+    try:
+        await _close_failed(runtime, generation_id, errors.ErrorCode.PROVIDER_UNAVAILABLE)
+        await conclude(runtime, generation_id)
+    except Exception:
+        # The stalled-turn sweeper closes what this could not (`sweep`); the job's own
+        # cancellation must still propagate.
+        logger.exception(
+            "A cancelled turn could not be closed; the sweeper will",
+            extra={"generation_id": str(generation_id)},
+        )
+
+
+async def _run_within(
+    runtime: ChatRuntime,
+    generation_id: uuid.UUID,
+    loaded: _Loaded,
+    reservation: Reservation,
+    control: TurnControl,
+    budget: float,
+) -> str:
+    """Run a claimed turn to its end, within `budget` seconds (`admitted_work_ceiling`).
+
+    Waiting for provider capacity is unbounded by design (§20.1), but no action may outlive
+    its hold: one still working when `release_stranded` reaches it would have its credits
+    returned under it. The budget is measured from when the hold was taken, so a turn that
+    waited for a worker first has correspondingly less, and one that runs out is closed as a
+    provider failure — free, with its terminal event — rather than swept later.
+    """
+    deadline = asyncio.timeout(budget)
+    try:
+        async with deadline:
             prepared = await runtime.runner.compose(
                 user=loaded.author,
                 thread=loaded.thread,
@@ -864,21 +916,27 @@ async def execute(runtime: ChatRuntime, generation_id: uuid.UUID) -> str:
                 interrupt=control.interrupt,
             ):
                 pass
-        except assembly.ContextTooLargeError:
-            await _close_failed(runtime, generation_id, errors.ErrorCode.CONTEXT_TOO_LARGE)
-            outcome = "context_too_large"
-        except Exception:
-            # A defect, not a provider failure — `run` handles those itself. The reservation
-            # was already released by the metered block the error unwound through, so the
-            # turn is closed free now rather than left for the sweeper to find, and the
-            # thread's queue moves on.
-            logger.exception(
-                "A turn failed unexpectedly", extra={"generation_id": str(generation_id)}
-            )
-            await _close_failed(runtime, generation_id, errors.ErrorCode.PROVIDER_UNAVAILABLE)
-            outcome = "failed"
-    await conclude(runtime, generation_id)
-    return outcome
+    except assembly.ContextTooLargeError:
+        await _close_failed(runtime, generation_id, errors.ErrorCode.CONTEXT_TOO_LARGE)
+        return "context_too_large"
+    except TimeoutError:
+        if not deadline.expired():
+            raise
+        logger.warning(
+            "A turn reached the end of its hold's lifetime; closing it free",
+            extra={"generation_id": str(generation_id)},
+        )
+        await _close_failed(runtime, generation_id, errors.ErrorCode.PROVIDER_UNAVAILABLE)
+        return "out_of_time"
+    except Exception:
+        # A defect, not a provider failure — `run` handles those itself. The reservation
+        # was already released by the metered block the error unwound through, so the
+        # turn is closed free now rather than left for the sweeper to find, and the
+        # thread's queue moves on.
+        logger.exception("A turn failed unexpectedly", extra={"generation_id": str(generation_id)})
+        await _close_failed(runtime, generation_id, errors.ErrorCode.PROVIDER_UNAVAILABLE)
+        return "failed"
+    return "ran"
 
 
 async def _load(runtime: ChatRuntime, session: AsyncSession, generation_id: uuid.UUID) -> _Loaded:
@@ -1156,8 +1214,11 @@ async def sweep(runtime: ChatRuntime, now: datetime) -> int:
 
     Three states, each of which only a crash produces:
 
-    - **a turn whose worker went silent** — running, with no heartbeat — or one no worker
-      ever picked up within `turn_pickup_grace_seconds`: closed as failed, free (§20.5);
+    - **a turn whose worker went silent** — running, with no heartbeat — or one whose
+      dispatch the broker lost, still unclaimed after `turn_pickup_grace_seconds`: closed as
+      failed, free (§20.5). A turn still unclaimed because every interactive worker is busy is
+      *not* lost — its job is waiting in the broker, and closing it would turn a backlog after
+      a burst into hundreds of hard failures (`_still_dispatched`);
     - **a turn that ended but whose submission was never closed**: closed, and what
       follows it dispatched;
     - **a thread with messages waiting and nothing running**: its next one started.
@@ -1199,6 +1260,10 @@ async def sweep(runtime: ChatRuntime, now: datetime) -> int:
                 continue
             if status is GenerationStatus.QUEUED and created_at > grace:
                 continue
+            if status is GenerationStatus.QUEUED and await _still_dispatched(
+                runtime, generation_id
+            ):
+                continue
             logger.warning(
                 "A turn's worker went silent; closing it free",
                 extra={"generation_id": str(generation_id)},
@@ -1210,6 +1275,20 @@ async def sweep(runtime: ChatRuntime, now: datetime) -> int:
         await resume(runtime, thread_id)
         repaired += 1
     return repaired
+
+
+async def _still_dispatched(runtime: ChatRuntime, generation_id: uuid.UUID) -> bool:
+    """Whether a started turn's job is still with the broker — queued behind busy workers,
+    or claimed by one about to run it.
+
+    ARQ keeps a job's record until the job finishes, and the job id is derived from the
+    generation (`_dispatch`), so the record's presence is exact: present means a worker will
+    run it, and a worker that dies holding it lets its claim lapse so another does
+    (`eulen/worker.py`, `claimed`). Absent means the dispatch was lost and only the sweeper
+    can close the turn.
+    """
+    job = job_key_prefix + f"{RUN_TURN}:{generation_id}"
+    return bool(await runtime.redis.client.exists(job))
 
 
 async def sweep_and_reschedule(runtime: ChatRuntime, now: datetime) -> int:

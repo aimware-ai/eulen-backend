@@ -107,11 +107,18 @@ async def _generation_id(runtime: ChatRuntime) -> uuid.UUID:
     raise AssertionError("no generation was ever opened")
 
 
-async def _until_published(runtime: ChatRuntime, generation_id: uuid.UUID, deltas: int) -> None:
-    """Return once `deltas` answer fragments have reached the generation's stream."""
+async def _until_published(runtime: ChatRuntime, generation_id: uuid.UUID, text: str) -> None:
+    """Return once the answer's text so far has reached the generation's stream.
+
+    Waits for the text rather than a number of fragments: fragments that arrive close
+    together are written as one (`eulen/chat/turn.py`, `STREAM_BATCH_WINDOW`).
+    """
     for _ in range(500):
         events = await runtime.stream.replay(str(generation_id), after=None)
-        if sum(1 for event in events if event.kind is EventKind.DELTA) >= deltas:
+        if (
+            "".join(str(event.data["text"]) for event in events if event.kind is EventKind.DELTA)
+            == text
+        ):
             return
         await asyncio.sleep(0.02)
     raise AssertionError("the answer never started")
@@ -170,7 +177,7 @@ async def test_stop_ends_an_answer_mid_way_and_keeps_what_it_produced(
         )
     )
     generation_id = await _generation_id(runtime)
-    await _until_published(runtime, generation_id, deltas=2)
+    await _until_published(runtime, generation_id, "Mitosis is how one cell")
 
     stop = await api.post(f"/v1/generations/{generation_id}/cancel", headers=bearer(TOKEN))
     sent = await sending

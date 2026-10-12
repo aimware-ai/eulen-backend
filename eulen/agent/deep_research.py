@@ -44,6 +44,7 @@ Eulen's or the provider's side is released and its calls recorded as Eulen's (§
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -396,117 +397,123 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
     )
 
     try:
-        transcript: tuple[WireMessage, ...] = (region_a(language), WireMessage.user(query))
+        # No action may outlive its hold (`admitted_work_ceiling`): one still working when
+        # `release_stranded` reached it would have its credits returned under it. Running
+        # out is a provider failure like any other, closed by the handler below.
+        async with asyncio.timeout(
+            collaborators.credits.seconds_left(reservation, datetime.now(UTC))
+        ):
+            transcript: tuple[WireMessage, ...] = (region_a(language), WireMessage.user(query))
 
-        planning_request = _planning_request(language, query, dial)
-        try:
-            planned = await turn.parse(planning_request, DeepResearchPlan)
-            if planned.value.angles:
-                plan = planned.value
-        except InferenceError:
-            logger.warning(
-                "Deep Research planning call failed; continuing unplanned", exc_info=True
-            )
-
-        await _update_run(collaborators.database, run_id, plan=plan.model_dump(mode="json"))
-
-        search_context = SearchContext(
-            user_id=user_id,
-            shared=shared,
-            language=language.value,
-            university_id=university_id,
-            major_id=major_id,
-            rung_ceiling=collaborators.knowledge.rung_ceiling,
-            descent_seconds=collaborators.knowledge.descent_seconds,
-            embed=collaborators.embed,
-            reservation_id=reservation.id,
-            record=turn.record_call,
-        )
-        tools = ToolRunSet(
-            (build_search_tool(collaborators.knowledge, context=search_context, budget=budget),)
-        )
-
-        batch_transcript = list(transcript)
-        for batch_number in range(1, settings.deep_research_batch_ceiling + 1):
-            if await _cancelled(collaborators.database, run_id):
-                stop_reason = DeepResearchStopReason.CANCELLED
-                break
-
-            angles = ", ".join(plan.angles) if plan.angles else query
-            batch_transcript.append(
-                WireMessage.user(BATCH_INSTRUCTION_TEMPLATE.format(angles=angles))
-            )
+            planning_request = _planning_request(language, query, dial)
             try:
-                result: ToolLoopResult = await run_tool_loop(
-                    turn,
-                    messages=tuple(batch_transcript),
-                    purpose=Purpose.DEEP_RESEARCH_PLAN,
-                    effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial),
-                    tools=tools,
-                    call_ceiling=settings.deep_research_tool_call_ceiling,
-                    default_timeout_seconds=settings.tool_call_timeout_seconds,
+                planned = await turn.parse(planning_request, DeepResearchPlan)
+                if planned.value.angles:
+                    plan = planned.value
+            except InferenceError:
+                logger.warning(
+                    "Deep Research planning call failed; continuing unplanned", exc_info=True
                 )
-            except HoldExhaustedError:
-                # The student's budget cannot hold another round: the research ends here
-                # and the report is written from what was found (§12.3, §18.5).
-                stop_reason = DeepResearchStopReason.CREDIT_CEILING
-                break
-            batch_transcript.extend(result.messages)
-            batch_transcript.append(WireMessage.assistant(result.final.message.content))
 
-            new_documents = [
-                message.content
-                for message in result.messages
-                if message.role.value == "tool" and message.content
-            ]
-            stats.observe_batch(new_documents)
-            confidence = stats.confidence(weights)
+            await _update_run(collaborators.database, run_id, plan=plan.model_dump(mode="json"))
 
-            await _update_run(
-                collaborators.database,
-                run_id,
-                batches_completed=batch_number,
-                confidence=Decimal(str(round(confidence, 5))),
+            search_context = SearchContext(
+                user_id=user_id,
+                shared=shared,
+                language=language.value,
+                university_id=university_id,
+                major_id=major_id,
+                rung_ceiling=collaborators.knowledge.rung_ceiling,
+                descent_seconds=collaborators.knowledge.descent_seconds,
+                embed=collaborators.embed,
+                reservation_id=reservation.id,
+                record=turn.record_call,
             )
-            await collaborators.stream.publish(
-                str(run_id),
-                research_progress(batches_completed=batch_number, confidence=confidence),
+            tools = ToolRunSet(
+                (build_search_tool(collaborators.knowledge, context=search_context, budget=budget),)
             )
 
-            if confidence >= weights.threshold:
-                stop_reason = DeepResearchStopReason.SATURATED
-                break
-        else:
-            stop_reason = DeepResearchStopReason.BATCH_CEILING
+            batch_transcript = list(transcript)
+            for batch_number in range(1, settings.deep_research_batch_ceiling + 1):
+                if await _cancelled(collaborators.database, run_id):
+                    stop_reason = DeepResearchStopReason.CANCELLED
+                    break
 
-        if stop_reason is DeepResearchStopReason.CANCELLED:
-            await _finish(
-                collaborators.database,
-                run_id=run_id,
-                status=DeepResearchStatus.CANCELLED,
-                stop_reason=stop_reason,
-                message_id=None,
-            )
-        else:
-            turn.release_protection()
-            message_id = await _synthesise_and_publish(
-                turn,
-                database=collaborators.database,
-                transcript=transcript,
-                passages_gathered=tuple(budget.gathered.values()),
-                dial=dial,
-                thread_id=thread_id,
-                author=user_id,
-                title=query,
-            )
-            await _finish(
-                collaborators.database,
-                run_id=run_id,
-                status=DeepResearchStatus.COMPLETED,
-                stop_reason=stop_reason,
-                message_id=message_id,
-            )
-            await collaborators.stream.publish(str(run_id), done(message_id=str(message_id)))
+                angles = ", ".join(plan.angles) if plan.angles else query
+                batch_transcript.append(
+                    WireMessage.user(BATCH_INSTRUCTION_TEMPLATE.format(angles=angles))
+                )
+                try:
+                    result: ToolLoopResult = await run_tool_loop(
+                        turn,
+                        messages=tuple(batch_transcript),
+                        purpose=Purpose.DEEP_RESEARCH_PLAN,
+                        effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial),
+                        tools=tools,
+                        call_ceiling=settings.deep_research_tool_call_ceiling,
+                        default_timeout_seconds=settings.tool_call_timeout_seconds,
+                    )
+                except HoldExhaustedError:
+                    # The student's budget cannot hold another round: the research ends here
+                    # and the report is written from what was found (§12.3, §18.5).
+                    stop_reason = DeepResearchStopReason.CREDIT_CEILING
+                    break
+                batch_transcript.extend(result.messages)
+                batch_transcript.append(WireMessage.assistant(result.final.message.content))
+
+                new_documents = [
+                    message.content
+                    for message in result.messages
+                    if message.role.value == "tool" and message.content
+                ]
+                stats.observe_batch(new_documents)
+                confidence = stats.confidence(weights)
+
+                await _update_run(
+                    collaborators.database,
+                    run_id,
+                    batches_completed=batch_number,
+                    confidence=Decimal(str(round(confidence, 5))),
+                )
+                await collaborators.stream.publish(
+                    str(run_id),
+                    research_progress(batches_completed=batch_number, confidence=confidence),
+                )
+
+                if confidence >= weights.threshold:
+                    stop_reason = DeepResearchStopReason.SATURATED
+                    break
+            else:
+                stop_reason = DeepResearchStopReason.BATCH_CEILING
+
+            if stop_reason is DeepResearchStopReason.CANCELLED:
+                await _finish(
+                    collaborators.database,
+                    run_id=run_id,
+                    status=DeepResearchStatus.CANCELLED,
+                    stop_reason=stop_reason,
+                    message_id=None,
+                )
+            else:
+                turn.release_protection()
+                message_id = await _synthesise_and_publish(
+                    turn,
+                    database=collaborators.database,
+                    transcript=transcript,
+                    passages_gathered=tuple(budget.gathered.values()),
+                    dial=dial,
+                    thread_id=thread_id,
+                    author=user_id,
+                    title=query,
+                )
+                await _finish(
+                    collaborators.database,
+                    run_id=run_id,
+                    status=DeepResearchStatus.COMPLETED,
+                    stop_reason=stop_reason,
+                    message_id=message_id,
+                )
+                await collaborators.stream.publish(str(run_id), done(message_id=str(message_id)))
 
     except BaseException:
         logger.exception("Deep Research run failed", extra={"deep_research_run_id": str(run_id)})

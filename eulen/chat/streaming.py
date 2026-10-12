@@ -284,13 +284,33 @@ class GenerationStream:
         client saw is always an event a reattachment can replay. The other order would
         leave a window in which a chunk was delivered and then lost.
         """
-        payload = json.dumps(
-            {"kind": event.kind.value, "data": dict(event.data)}, ensure_ascii=False
-        )
-        client = self._connection.client
-        stored = await client.xadd(_key(generation_id), {FIELD: payload})
-        await client.pexpire(_key(generation_id), int(STREAM_TTL.total_seconds() * 1000))
-        return Event(kind=event.kind, data=event.data, id=str(stored))
+        [stored] = await self.publish_many(generation_id, (event,))
+        return stored
+
+    async def publish_many(self, generation_id: str, events: Sequence[Event]) -> list[Event]:
+        """Append `events` in order, in one round trip, each returned with its stored id.
+
+        Pipelined rather than awaited one command at a time: a streamed answer used to
+        cost two sequential round trips per token, which was most of what kept the
+        interactive workers on a full core under load (`eval/launch/capacity_sim/REPORT.md`
+        §4.2). Not a transaction: a reader sees entries in the order they were appended,
+        which is all the stream promises.
+        """
+        if not events:
+            return []
+        key = _key(generation_id)
+        pipeline = self._connection.client.pipeline(transaction=False)
+        for event in events:
+            payload = json.dumps(
+                {"kind": event.kind.value, "data": dict(event.data)}, ensure_ascii=False
+            )
+            pipeline.xadd(key, {FIELD: payload})
+        pipeline.pexpire(key, int(STREAM_TTL.total_seconds() * 1000))
+        results = await pipeline.execute()
+        return [
+            Event(kind=event.kind, data=event.data, id=str(stored))
+            for event, stored in zip(events, results[: len(events)], strict=True)
+        ]
 
     async def replay(self, generation_id: str, *, after: str | None) -> list[Event]:
         """Everything recorded since `after`, or everything where it is `None` (§7.5).
@@ -511,6 +531,34 @@ def queued() -> Event:
 
 def delta(text: str) -> Event:
     return Event(kind=EventKind.DELTA, data={"text": text})
+
+
+_TEXT_KINDS: Final = frozenset({EventKind.DELTA, EventKind.REASONING})
+
+
+def merged(events: Sequence[Event]) -> list[Event]:
+    """`events` with each run of adjacent same-kind text fragments joined into one.
+
+    Only `delta` and `reasoning` are joined, and only with their immediate neighbour of the
+    same kind, so the concatenated text of each channel and the order of everything else
+    are exactly what they were. A client appends fragments as they arrive, which is why
+    fewer, longer fragments render identically.
+    """
+    joined: list[Event] = []
+    for event in events:
+        previous = joined[-1] if joined else None
+        if (
+            previous is not None
+            and event.kind in _TEXT_KINDS
+            and previous.kind is event.kind
+            and previous.id is None
+        ):
+            joined[-1] = Event(
+                kind=event.kind, data={"text": str(previous.data["text"]) + str(event.data["text"])}
+            )
+        else:
+            joined.append(event)
+    return joined
 
 
 def course_context_missing() -> Event:

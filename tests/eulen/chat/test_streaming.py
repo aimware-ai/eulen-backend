@@ -366,3 +366,69 @@ def test_the_turn_events_carry_what_a_client_needs_and_nothing_numeric_about_cap
     assert {EventKind.DONE, EventKind.ERROR, EventKind.STOPPED, EventKind.WITHDRAWN} == set(
         streaming.TERMINAL
     )
+
+
+# ------------------------------------------ fewer, larger writes (capacity, REPORT §4.2) ---
+
+
+def test_merging_joins_only_adjacent_text_of_one_kind() -> None:
+    events = [
+        streaming.reasoning("first "),
+        streaming.reasoning("I think"),
+        streaming.delta("Mitosis "),
+        streaming.delta("is"),
+        streaming.usage(input_tokens=1, cached_input_tokens=0, output_tokens=2),
+        streaming.delta(" two cells"),
+    ]
+
+    joined = streaming.merged(events)
+
+    assert [event.kind for event in joined] == [
+        EventKind.REASONING,
+        EventKind.DELTA,
+        EventKind.USAGE,
+        EventKind.DELTA,
+    ]
+    assert [event.data.get("text") for event in joined] == [
+        "first I think",
+        "Mitosis is",
+        None,
+        " two cells",
+    ]
+
+
+def test_merging_nothing_is_nothing() -> None:
+    assert streaming.merged([]) == []
+
+
+async def test_a_batch_is_written_in_order_and_replays_identically(
+    redis: RedisConnection, generation_id: str
+) -> None:
+    stream = GenerationStream(redis)
+    published = await stream.publish_many(
+        generation_id,
+        [streaming.reasoning("hm"), streaming.delta("an"), streaming.delta("swer")],
+    )
+
+    replayed = await stream.replay(generation_id, after=None)
+
+    assert [event.id for event in published] == [event.id for event in replayed]
+    assert [(event.kind, event.data) for event in replayed] == [
+        (EventKind.REASONING, {"text": "hm"}),
+        (EventKind.DELTA, {"text": "an"}),
+        (EventKind.DELTA, {"text": "swer"}),
+    ]
+    assert await stream.publish_many(generation_id, []) == []
+
+
+async def test_a_reattachment_resumes_after_a_batched_event(
+    redis: RedisConnection, generation_id: str
+) -> None:
+    stream = GenerationStream(redis)
+    first, _ = await stream.publish_many(
+        generation_id, [streaming.delta("Mitosis is"), streaming.delta(" how")]
+    )
+
+    resumed = await stream.replay(generation_id, after=first.id)
+
+    assert [event.data["text"] for event in resumed] == [" how"]

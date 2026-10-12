@@ -635,7 +635,7 @@ async def test_creating_a_monitoring_task_refuses_an_address_that_can_never_be_f
         "https://example.edu/" + "x" * 3000,
     ):
         response = await _create_task(api, monitoring_target_url=bad)
-        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, bad
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, bad
 
 
 async def test_a_monitoring_target_is_stored_in_its_normalised_form(

@@ -12,9 +12,10 @@ with a correct `purpose` and settles against real `usage`"* — asserted against
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import httpx
@@ -46,8 +47,10 @@ from eulen.analytics.activity import Activity
 from eulen.analytics.tinybird import CostEvent, CostLedgerStream
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
+from eulen.inference.admission import BreakerState
 from eulen.inference.client import (
     InferenceRequest,
+    ProviderBusyError,
     ProviderError,
     WireContractViolationError,
 )
@@ -64,7 +67,7 @@ from tests.eulen.inference.conftest import (
     stream_response,
     usage_payload,
 )
-from tests.eulen.inference.test_admission import controller
+from tests.eulen.inference.test_admission import _open, controller
 
 pytestmark = pytest.mark.usefixtures("database", "redis")
 
@@ -252,6 +255,71 @@ async def test_a_streamed_turn_records_its_usage_when_the_stream_reports_it(
     assert row.status is LedgerStatus.SETTLED
     assert row.usage_input_tokens == 700
     assert row.usage_output_tokens == 300
+
+
+# ------------------------------------------------------- what the breaker hears (§20.5) ---
+
+
+async def test_a_half_open_breaker_closes_at_the_streams_first_event(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """The probe's question is whether the provider answers. Waiting for a whole answer held
+    capacity at one slot for as long as the probe took to finish (the capacity simulation's
+    slow recovery)."""
+    cooldown = timedelta(milliseconds=200)
+    admission = controller(redis, capacity=4, failure_threshold=1, breaker_cooldown=cooldown)
+    client = build_client(
+        lambda _: stream_response(
+            [
+                chunk_payload(delta={"content": "an"}),
+                chunk_payload(delta={"content": "swer"}, finish_reason="stop"),
+                chunk_payload(usage=usage_payload(prompt_tokens=7, completion_tokens=3)),
+            ]
+        )
+    )
+    service = MeteredInference(
+        database=database,
+        metering=metering,
+        admission=admission,
+        client=client,
+        structured=StructuredOutput(client),
+    )
+    await _open(admission, 1)
+    await asyncio.sleep(cooldown.total_seconds() * 1.5)
+
+    seen: list[BreakerState] = []
+    async with service.turn(subscription(student), action=Action.LOW_REASONING_MESSAGE) as turn:
+        async for _ in turn.stream(chat()):
+            seen.append(await admission.breaker_state())
+
+    assert seen[0] is BreakerState.CLOSED
+
+
+async def test_busy_answers_never_open_the_breaker(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """A `429` is the provider's backpressure, on the streamed path as on every other."""
+    admission = controller(redis, capacity=4, failure_threshold=2)
+    client = build_client(lambda _: httpx.Response(429, json={"detail": "Rate limited"}))
+    service = MeteredInference(
+        database=database,
+        metering=metering,
+        admission=admission,
+        client=client,
+        structured=StructuredOutput(client),
+    )
+    plan = subscription(student)
+
+    for _ in range(3):
+        with pytest.raises(ProviderBusyError):
+            async with service.turn(plan, action=Action.LOW_REASONING_MESSAGE) as turn:
+                async for _ in turn.stream(chat()):
+                    pass
+    with pytest.raises(ProviderBusyError):
+        async with service.turn(plan, action=Action.LOW_REASONING_MESSAGE) as turn:
+            await turn.complete(chat())
+
+    assert await admission.breaker_state() is BreakerState.CLOSED
 
 
 # ---------------------------------------------------------- reservation release (§29.2) ---

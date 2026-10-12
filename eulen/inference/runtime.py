@@ -30,7 +30,7 @@ from eulen.accounts.credits import CreditService
 from eulen.accounts.pricing.bounds import output_cap
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
-from eulen.inference.admission import DEFAULT_NAMESPACE, LEASE_MARGIN, AdmissionController
+from eulen.inference.admission import DEFAULT_NAMESPACE, AdmissionController
 from eulen.inference.client import CredentialReference, InferenceClient
 from eulen.inference.metered import MeteredInference
 from eulen.inference.reasoning import ReasoningEffort
@@ -139,9 +139,8 @@ def build_inference_runtime(
         redis,
         capacity=settings.inference_max_concurrency,
         aging=timedelta(seconds=settings.inference_admission_aging_seconds),
-        # A lease must outlive the longest call the client itself allows, or a slow but
-        # healthy request would have its slot reclaimed while it was still using it.
-        lease=timedelta(seconds=settings.inference_request_timeout_seconds) + LEASE_MARGIN,
+        # No lease length is passed: a lease is renewed for as long as its call runs, so
+        # it no longer has to be sized to the longest call the client allows.
         namespace=namespace,
     )
     return InferenceRuntime(

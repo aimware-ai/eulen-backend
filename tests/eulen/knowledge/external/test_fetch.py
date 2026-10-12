@@ -14,7 +14,7 @@ defeated by a `302` to `http://169.254.169.254/`.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -32,6 +32,7 @@ from eulen.knowledge.external.fetch import (
     FetchLadder,
     FetchPolicy,
     NoBilledRungs,
+    RedirectRefusedError,
     Rung,
     ThrottledError,
     needs_escalation,
@@ -1026,9 +1027,18 @@ class FakeResponse:
 @dataclass
 class FakePage:
     visited: list[str] = field(default_factory=list)
+    hops: list[str] = field(default_factory=list)
+    """Redirect hops the browser follows on its own, unseen by any route handler."""
+    listeners: list[Callable[[object], None]] = field(default_factory=list)
 
     async def goto(self, url: str, *, timeout: float, wait_until: str) -> FakeResponse:
         self.visited.append(url)
+        previous: object = FakeHop(url)
+        for hop in self.hops:
+            current = FakeHop(hop, redirected_from=previous)
+            for listener in self.listeners:
+                listener(current)
+            previous = current
         return FakeResponse()
 
     async def content(self) -> str:
@@ -1042,12 +1052,17 @@ class FakeContext:
     sockets: list[tuple[str, object]] = field(default_factory=list)
     page: FakePage = field(default_factory=FakePage)
     closed: bool = False
+    events: list[str] = field(default_factory=list)
 
     async def route(self, pattern: str, handler: object) -> None:
         self.routes.append((pattern, handler))
 
     async def route_web_socket(self, pattern: str, handler: object) -> None:
         self.sockets.append((pattern, handler))
+
+    def on(self, event: str, handler: Callable[[object], None]) -> None:
+        self.events.append(event)
+        self.page.listeners.append(handler)
 
     async def new_page(self) -> FakePage:
         return self.page
@@ -1103,6 +1118,7 @@ async def test_the_browser_session_guards_every_request_and_refuses_the_rest(
     assert context.kwargs["service_workers"] == "block"
     assert [pattern for pattern, _ in context.routes] == ["**/*"]
     assert [pattern for pattern, _ in context.sockets] == ["**/*"]
+    assert context.events == ["request"], "every redirect hop is observed"
     assert context.page.visited == ["https://example.org/p"]
     assert context.closed
     assert result.rung == Rung.BROWSER.value
@@ -1290,3 +1306,86 @@ async def test_a_pdf_that_cannot_be_opened_climbs_and_never_reaches_the_browser(
     assert firecrawl.calls == ["https://example.org/p"]
     assert browser.calls == []
     assert extract(result) is None
+
+
+@dataclass
+class FakeHop:
+    """A request the browser made, as Playwright's `request` event presents it."""
+
+    url: str
+    redirected_from: object | None = None
+
+
+async def test_a_redirect_hop_to_an_internal_address_discards_the_page() -> None:
+    """Playwright calls a route handler "only for the first url if the response is a
+    redirect", so a public page's `302` to the metadata service is followed by the browser
+    unasked. The hop is caught once the page has loaded, and nothing it returned is kept."""
+    guard = BrowserRequestGuard(resolver=public_resolver)
+    first = FakeHop("https://example.org/article")
+    guard.observe(first)
+    guard.observe(FakeHop("http://169.254.169.254/latest/meta-data/", redirected_from=first))
+
+    with pytest.raises(RedirectRefusedError):
+        await guard.vet_redirects()
+    assert guard.redirects == ["http://169.254.169.254/latest/meta-data/"]
+
+
+async def test_a_redirect_through_a_name_that_resolves_inside_is_refused_too() -> None:
+    guard = BrowserRequestGuard(resolver=public_resolver)
+    guard.observe(FakeHop("http://internal.example/admin", redirected_from=object()))
+
+    with pytest.raises(RedirectRefusedError):
+        await guard.vet_redirects()
+
+
+async def test_a_redirect_between_public_pages_is_kept() -> None:
+    guard = BrowserRequestGuard(resolver=public_resolver)
+    guard.observe(FakeHop("https://example.org/old"))
+    guard.observe(FakeHop("https://www.example.org/new", redirected_from=object()))
+
+    await guard.vet_redirects()
+
+    assert guard.refused == []
+
+
+async def test_a_session_whose_page_redirected_inside_is_refused_and_billed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the real `fetch`: a public page that redirects to the metadata service fails the
+    session (still billed), so the ladder keeps what the cheaper rungs found."""
+    browser = FakeBrowser()
+
+    class Chromium:
+        async def connect_over_cdp(self, url: str, *, timeout: float) -> FakeBrowser:
+            return browser
+
+    class Driver:
+        chromium = Chromium()
+
+    @asynccontextmanager
+    async def fake_playwright() -> AsyncIterator[Driver]:
+        yield Driver()
+
+    original = browser.new_context
+
+    async def redirecting(**kwargs: object) -> FakeContext:
+        context = await original(**kwargs)
+        context.page.hops = ["http://169.254.169.254/latest/meta-data/"]
+        return context
+
+    monkeypatch.setattr(browser, "new_context", redirecting)
+    monkeypatch.setattr("playwright.async_api.async_playwright", fake_playwright)
+    fetcher = BrowserFetcher("wss://connect.example/v1", policy=POLICY, resolver=public_resolver)
+    pinned = PinnedUrl(
+        url="https://example.org/p",
+        host="example.org",
+        addresses=("93.184.216.34",),
+        port=443,
+        scheme="https",
+    )
+
+    with pytest.raises(BrowserSessionError) as failed:
+        await fetcher.fetch(pinned)
+
+    assert isinstance(failed.value.__cause__, RedirectRefusedError)
+    assert failed.value.billed_minutes >= 1

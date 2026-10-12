@@ -64,7 +64,10 @@ worker-interactive: python -m eulen.worker interactive
 
 worker-post-turn: python -m eulen.worker post_turn
 
-# Deep Research, Council, agent tasks, attachment ingestion, exports (§24.1). Minutes.
+# Deep Research, Council, attachment and Library ingestion, exports (§24.1). Minutes. Two
+# pools in this one process (`eulen.worker.SERVED_WITH`): ingestion, exports and imports at
+# ARQ's ten jobs, bounded by memory; Deep Research and Council at enough runs to fill every
+# provider slot, bounded by admission. One process, so one pool's worth of connections.
 worker-long-running: python -m eulen.worker long_running
 
 # Book-library ingestion (§24.1). Hours, and run from the `ingest` image rather than

@@ -33,3 +33,8 @@ eval/papers/FREE_STACK_LANGUAGE_AGNOSTIC_PREREGISTRATION.md text eol=lf
 # error says nothing about line endings.
 vendors/supabase_auth/image/entrypoint.sh text eol=lf
 vendors/supabase_auth/image/Dockerfile text eol=lf
+
+# The tokenizer encoding `eulen/inference/tokens.py` loads offline. tiktoken verifies its SHA-256
+# on every load, so a CRLF rewrite on a Windows checkout would make it re-download -- the runtime
+# dependency on a public host this file exists to remove. Never converted.
+eulen/inference/tokenizer_cache/* -text

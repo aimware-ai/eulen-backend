@@ -313,45 +313,53 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
     effort = effort_for(Purpose.COUNCIL_TAKE, dial)
 
     try:
-        takes = tuple(
-            await asyncio.gather(
-                *(
-                    _take(turn, prefix=prefix, effort=effort, role=_panelist_role(index))
-                    for index in range(panelist_count)
+        # No action may outlive its hold (`admitted_work_ceiling`): one still working when
+        # `release_stranded` reached it would have its credits returned under it. Running
+        # out is a provider failure like any other, closed by the handler below.
+        async with asyncio.timeout(
+            collaborators.credits.seconds_left(reservation, datetime.now(UTC))
+        ):
+            takes = tuple(
+                await asyncio.gather(
+                    *(
+                        _take(turn, prefix=prefix, effort=effort, role=_panelist_role(index))
+                        for index in range(panelist_count)
+                    )
                 )
             )
-        )
-        await _record(collaborators.database, session_id, stage=CouncilStage.TAKE, entries=takes)
+            await _record(
+                collaborators.database, session_id, stage=CouncilStage.TAKE, entries=takes
+            )
 
-        reviews = tuple(
-            await asyncio.gather(
-                *(
-                    _review(turn, prefix=prefix, effort=effort, index=index, takes=takes)
-                    for index in range(panelist_count)
+            reviews = tuple(
+                await asyncio.gather(
+                    *(
+                        _review(turn, prefix=prefix, effort=effort, index=index, takes=takes)
+                        for index in range(panelist_count)
+                    )
                 )
             )
-        )
-        await _record(
-            collaborators.database, session_id, stage=CouncilStage.REVIEW, entries=reviews
-        )
+            await _record(
+                collaborators.database, session_id, stage=CouncilStage.REVIEW, entries=reviews
+            )
 
-        synthesis_text, synthesis_id = await _synthesise(
-            turn, prefix=prefix, dial=dial, takes=takes, reviews=reviews
-        )
-        await _record(
-            collaborators.database,
-            session_id,
-            stage=CouncilStage.SYNTHESIS,
-            entries=((None, synthesis_text, synthesis_id),),
-        )
+            synthesis_text, synthesis_id = await _synthesise(
+                turn, prefix=prefix, dial=dial, takes=takes, reviews=reviews
+            )
+            await _record(
+                collaborators.database,
+                session_id,
+                stage=CouncilStage.SYNTHESIS,
+                entries=((None, synthesis_text, synthesis_id),),
+            )
 
-        async with collaborators.database.session() as session:
-            finished = await session.get(CouncilSession, session_id)
-            if finished is not None:
-                finished.status = CouncilStatus.COMPLETED
-                finished.finished_at = datetime.now(UTC)
-                await session.flush()
-        await collaborators.stream.publish(str(session_id), done(message_id=str(session_id)))
+            async with collaborators.database.session() as session:
+                finished = await session.get(CouncilSession, session_id)
+                if finished is not None:
+                    finished.status = CouncilStatus.COMPLETED
+                    finished.finished_at = datetime.now(UTC)
+                    await session.flush()
+            await collaborators.stream.publish(str(session_id), done(message_id=str(session_id)))
 
     except BaseException:
         logger.exception("Council session failed", extra={"council_session_id": str(session_id)})

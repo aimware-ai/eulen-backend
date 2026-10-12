@@ -76,11 +76,12 @@ diagram is a picture, not its labelled source, and `worker-long-running` logs
 `diagram_render_seconds` of about 1.5 plus 0.2 per diagram. The service's own log shows
 `Listening on ws://[::]:3000/…` once per start.
 
-**Sizing.** One Chromium per concurrent export, and `worker-long-running` runs ARQ's default
-of ten jobs, so `DIAGRAM_BROWSER_MAX_CLIENTS` defaults to 10. One browser drawing a 61-node
+**Sizing.** One Chromium per concurrent export, and `worker-long-running` runs exports in its
+ten-job pool (Deep Research and Council have a pool of their own beside it, which opens no
+browser), so `DIAGRAM_BROWSER_MAX_CLIENTS` defaults to 10. One browser drawing a 61-node
 flowchart measured 254 MB (2026-09-27), so the service peaks near 2.5 GB with ten exports
 drawing at once; idle, it holds only the Node server, and each browser exits with its export. If
-`worker-long-running`'s concurrency is raised, raise `DIAGRAM_BROWSER_MAX_CLIENTS` with it —
+that pool's concurrency is raised, raise `DIAGRAM_BROWSER_MAX_CLIENTS` with it —
 a connection past the limit waits rather than fails.
 
 **When it is down**, nothing fails: an export's Mermaid diagrams carry their labelled source
@@ -815,8 +816,8 @@ not Railway's limits.
 |---|---|---|
 | `api` | 2 | Availability across a deploy; stateless; each holds one `XREAD` for every stream it follows |
 | `worker-interactive` | 2 | Headroom at the 200-stream ceiling; every replica adds polling cost, so not more |
-| `worker-post-turn` | 1 | Seconds-long jobs and Stripe webhooks; the sweeper is the backstop |
-| `worker-long-running` | 1 | ARQ runs 10 jobs; raise `DIAGRAM_BROWSER_MAX_CLIENTS` with a second replica |
+| `worker-post-turn` | 1 | Seconds-long jobs and Stripe webhooks, up to `INFERENCE_MAX_CONCURRENCY` at once — admission is the bound; the sweeper is the backstop |
+| `worker-long-running` | 1 | Two pools, one process: ingestion, imports and exports at 10 jobs (memory); Deep Research and Council at `INFERENCE_MAX_CONCURRENCY ÷ COUNCIL_PANELIST_COUNT` (50). A second replica doubles the first pool — raise `DIAGRAM_BROWSER_MAX_CLIENTS` with it |
 | `worker-scheduled` | 1 | One or two, per §1 |
 | `scheduler` | 1 | A second is safe (§32.8) but adds 10 connections and a poll |
 | `worker-batch`, `ingest` | 0 | Run-and-release; each running adds 10 connections, which is **96 with both** — raise Postgres's `max_connections` to 200 (`ALTER SYSTEM`, restart) before a book run |

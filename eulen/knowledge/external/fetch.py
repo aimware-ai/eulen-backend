@@ -37,12 +37,17 @@ the vendor's network, where Eulen's private addresses do not exist; what it owes
 the URL it is asked for is public and that the page it *landed on* is too, which is checked.
 Rung 3 connects from wherever the browser runs, and that may be somewhere Eulen's private
 addresses *do* exist (the setting allows "a self-run Chromium in another container"), so
-every request the browser makes — the navigation, each redirect hop, each subresource — is
-validated by the same guard before it is sent, and WebSockets, downloads, service workers and
-media are refused. A browser resolves names itself, so rung 3 cannot be *pinned*, and the
-validation is a check at an instant rather than a guarantee for the connection that follows;
-a browser on a network that can reach Eulen's internals therefore still needs the network
-control §21.4 names (an egress policy), and `OPERATIONS.md` says so.
+every request the browser starts — the navigation and each subresource — is validated by the
+same guard before it is sent, and WebSockets, downloads, service workers and media are
+refused. **A redirect hop is checked after it happens, not before**: Playwright calls a route
+handler "only for the first url if the response is a redirect" (its `page.route`
+documentation), so the browser follows a `302` on its own. Every hop is therefore recorded
+and judged once the page has loaded, and a page any of whose hops reached an address Eulen
+will not reach is discarded whole (`BrowserRequestGuard.vet_redirects`) — what came back from
+an internal address is never read. The request itself has already been made by then, and a
+browser resolves names itself, so rung 3 cannot be *pinned* either: a browser on a network
+that can reach Eulen's internals still needs the network control §21.4 names (an egress
+policy), and `OPERATIONS.md` says so.
 
 **No LLM-driven browsing, at any rung** (§32.43, §27). `browser-use`-style per-step
 navigation is rejected for MVP as the most expensive possible way to read a known URL: every
@@ -220,6 +225,14 @@ class FetchError(RuntimeError):
     """A fetch could not be completed. The caller records `error` (§10.11)."""
 
 
+class RedirectRefusedError(FetchError):
+    """The hosted browser followed a redirect to an address Eulen will not reach (§21.4)."""
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+        super().__init__("The page redirected to an address Eulen will not reach.")
+
+
 class ThrottledError(FetchError):
     """The host is over its budget or in cooldown, so Eulen chose not to ask (§21.4).
 
@@ -271,9 +284,12 @@ class BrowserRequestGuard:
     so it never carries a decision from one student's fetch to another's.
 
     **What it cannot do**, and the module docstring says so too: the browser resolves names
-    itself, so this checks an answer the browser may not receive. It closes redirects,
-    subresources and a hostile page that names an internal address outright; it cannot close
-    a resolver that answers differently the second time. That residue needs a network control.
+    itself, so this checks an answer the browser may not receive, and the browser follows a
+    redirect without asking the route handler again. Subresources and a hostile page that
+    names an internal address outright are refused before they are sent; a redirect hop to one
+    is caught after the fact and the page is discarded (`vet_redirects`), so its content never
+    reaches Eulen. The hop's request, and a resolver that answers differently the second time,
+    are the residue only a network control closes.
     """
 
     def __init__(self, *, resolver: Resolver = system_resolver) -> None:
@@ -281,6 +297,8 @@ class BrowserRequestGuard:
         self._verdicts: dict[tuple[str, str, int | None], bool] = {}
         self.refused: list[str] = []
         """Every URL the guard turned away this session, for the log line the fetch writes."""
+        self.redirects: list[str] = []
+        """Every redirect hop the browser followed this session (`observe`)."""
 
     async def permits(self, url: str) -> bool:
         parts = urlsplit(url)
@@ -315,6 +333,21 @@ class BrowserRequestGuard:
             await route.abort("blockedbyclient")
             return
         await route.continue_()
+
+    def observe(self, request: Any) -> None:
+        """Playwright's `request` event: record each redirect hop for `vet_redirects`.
+
+        Every request fires the event, including the ones a redirect starts, which the route
+        handler never sees; those are the ones carrying `redirected_from`.
+        """
+        if request.redirected_from is not None:
+            self.redirects.append(request.url)
+
+    async def vet_redirects(self) -> None:
+        """Refuse the page if any redirect hop reached an address Eulen will not reach."""
+        for url in self.redirects:
+            if not await self.permits(url):
+                raise RedirectRefusedError(url)
 
     @staticmethod
     async def refuse_websocket(socket: Any) -> None:
@@ -379,6 +412,7 @@ class BrowserFetcher:
                 )
                 await context.route("**/*", guard.route)
                 await context.route_web_socket("**/*", guard.refuse_websocket)
+                context.on("request", guard.observe)
                 page = await context.new_page()
                 response = await page.goto(
                     pinned.url,
@@ -390,6 +424,9 @@ class BrowserFetcher:
                     wait_until="domcontentloaded",
                 )
                 html = await page.content()
+                # Inside the session's own handling: a refused redirect is a failed session,
+                # billed, and the ladder keeps what the cheaper rungs found.
+                await guard.vet_redirects()
                 status = response.status if response is not None else 200
                 headers = dict(response.headers) if response is not None else {}
                 await context.close()

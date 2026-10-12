@@ -28,10 +28,14 @@ from eulen.accounts.entitlements import QueuePriority
 from eulen.data.redis import RedisConnection
 from eulen.inference.admission import (
     CLASS_OFFSET,
+    HEAD_WINDOW,
+    MAX_POLL_INTERVAL,
     POLL_INTERVAL,
+    WAITER_STALE_AFTER,
     AdmissionController,
     BreakerState,
     Lease,
+    poll_delay,
 )
 
 pytestmark = pytest.mark.usefixtures("redis")
@@ -373,13 +377,33 @@ async def test_aging_admits_a_waiting_standard_request_ahead_of_new_escape_traff
 # ----------------------------------------------------------- the circuit breaker (§20.5) ---
 
 
+async def _admitted(admission: AdmissionController) -> Lease:
+    """A real lease, granted and returned — what every reported outcome is attached to."""
+    async with admission.admit(QueuePriority.HIGHEST) as lease:
+        return lease
+
+
+async def _open(admission: AdmissionController, threshold: int) -> None:
+    for _ in range(threshold):
+        await admission.record_failure(await _admitted(admission))
+    assert await admission.breaker_state() is BreakerState.OPEN
+
+
+async def _half_open(admission: AdmissionController, cooldown: timedelta) -> Lease:
+    """Wait out the cooldown and take the probe."""
+    await asyncio.sleep(cooldown.total_seconds() * 1.5)
+    probe = await _admitted(admission)
+    assert await admission.breaker_state() is BreakerState.HALF_OPEN
+    return probe
+
+
 async def test_the_breaker_stays_closed_below_the_threshold(
     redis: RedisConnection,
 ) -> None:
     admission = controller(redis, failure_threshold=3)
 
-    await admission.record_failure()
-    await admission.record_failure()
+    await admission.record_failure(await _admitted(admission))
+    await admission.record_failure(await _admitted(admission))
 
     assert await admission.breaker_state() is BreakerState.CLOSED
 
@@ -387,21 +411,58 @@ async def test_the_breaker_stays_closed_below_the_threshold(
 async def test_repeated_failures_open_the_breaker(redis: RedisConnection) -> None:
     admission = controller(redis, failure_threshold=3)
 
-    for _ in range(3):
-        await admission.record_failure()
+    await _open(admission, 3)
+
+
+async def test_a_success_admitted_after_the_failures_began_clears_them(
+    redis: RedisConnection,
+) -> None:
+    """A provider that answered a call made after it started failing is working again."""
+    admission = controller(redis, failure_threshold=2)
+    await admission.record_failure(await _admitted(admission))
+
+    await admission.record_success(await _admitted(admission))
+    await admission.record_failure(await _admitted(admission))
+
+    assert await admission.breaker_state() is BreakerState.CLOSED
+
+
+async def test_a_success_admitted_before_the_failures_began_does_not_clear_them(
+    redis: RedisConnection,
+) -> None:
+    """A long call that started before the provider failed proves nothing about it now."""
+    admission = controller(redis, failure_threshold=2)
+    early = await _admitted(admission)
+    await asyncio.sleep(0.01)
+    await admission.record_failure(await _admitted(admission))
+
+    await admission.record_success(early)
+    await admission.record_failure(await _admitted(admission))
 
     assert await admission.breaker_state() is BreakerState.OPEN
 
 
-async def test_a_success_closes_the_breaker(redis: RedisConnection) -> None:
-    """A provider that answered is a provider that works."""
-    admission = controller(redis, failure_threshold=2)
-    await admission.record_failure()
-    await admission.record_failure()
+async def test_an_open_breaker_ignores_outcomes_of_calls_admitted_before_it_opened(
+    redis: RedisConnection,
+) -> None:
+    """The defect the capacity simulation found (REPORT §4.4): calls that started before an
+    outage and finished during it closed the breaker one by one, so it never held."""
+    cooldown = timedelta(seconds=2)
+    admission = controller(redis, failure_threshold=2, breaker_cooldown=cooldown)
+    earlier = [await _admitted(admission) for _ in range(3)]
+    await _open(admission, 2)
 
-    await admission.record_success()
+    await admission.record_success(earlier[0])
+    assert await admission.breaker_state() is BreakerState.OPEN
 
-    assert await admission.breaker_state() is BreakerState.CLOSED
+    # A late failure does not restart the cooldown: the probe still goes at the original time.
+    await asyncio.sleep(cooldown.total_seconds() / 2)
+    await admission.record_failure(earlier[1])
+    started = asyncio.get_running_loop().time()
+    await _admitted(admission)
+    waited = asyncio.get_running_loop().time() - started
+    assert waited < cooldown.total_seconds() * 0.9
+    assert await admission.breaker_state() is BreakerState.HALF_OPEN
 
 
 async def test_an_open_breaker_queues_rather_than_failing_every_request(
@@ -415,9 +476,7 @@ async def test_an_open_breaker_queues_rather_than_failing_every_request(
     """
     cooldown = timedelta(seconds=3)
     admission = controller(redis, failure_threshold=2, breaker_cooldown=cooldown)
-    for _ in range(2):
-        await admission.record_failure()
-    assert await admission.breaker_state() is BreakerState.OPEN
+    await _open(admission, 2)
 
     queued: list[bool] = []
 
@@ -437,34 +496,198 @@ async def test_an_open_breaker_queues_rather_than_failing_every_request(
     await task
 
     assert queued == [True], "the request waited; it did not fail"
-    assert asyncio.get_running_loop().time() - opened >= cooldown.total_seconds()
+    assert asyncio.get_running_loop().time() - opened >= cooldown.total_seconds() * 0.9
     assert await admission.breaker_state() is BreakerState.HALF_OPEN
 
 
 async def test_a_failed_probe_reopens_the_breaker(redis: RedisConnection) -> None:
-    admission = controller(redis, failure_threshold=2, breaker_cooldown=timedelta(milliseconds=100))
-    for _ in range(2):
-        await admission.record_failure()
-    await asyncio.sleep(0.15)
-    async with admission.admit(QueuePriority.HIGHEST):
-        pass
-    assert await admission.breaker_state() is BreakerState.HALF_OPEN
+    cooldown = timedelta(milliseconds=100)
+    admission = controller(redis, failure_threshold=2, breaker_cooldown=cooldown)
+    await _open(admission, 2)
+    probe = await _half_open(admission, cooldown)
 
-    await admission.record_failure()
+    await admission.record_failure(probe)
 
     assert await admission.breaker_state() is BreakerState.OPEN
 
 
 async def test_a_successful_probe_closes_the_breaker(redis: RedisConnection) -> None:
-    admission = controller(redis, failure_threshold=2, breaker_cooldown=timedelta(milliseconds=100))
-    for _ in range(2):
-        await admission.record_failure()
-    await asyncio.sleep(0.15)
-    async with admission.admit(QueuePriority.HIGHEST):
-        pass
+    cooldown = timedelta(milliseconds=100)
+    admission = controller(redis, failure_threshold=2, breaker_cooldown=cooldown)
+    await _open(admission, 2)
+    probe = await _half_open(admission, cooldown)
 
-    await admission.record_success()
+    await admission.record_success(probe)
 
     assert await admission.breaker_state() is BreakerState.CLOSED
     async with admission.admit(QueuePriority.STANDARD) as lease:
         assert lease.queued is False
+
+
+async def test_only_the_probe_decides_a_half_open_breaker(redis: RedisConnection) -> None:
+    cooldown = timedelta(milliseconds=100)
+    admission = controller(redis, failure_threshold=2, breaker_cooldown=cooldown)
+    straggler = await _admitted(admission)
+    await _open(admission, 2)
+    probe = await _half_open(admission, cooldown)
+
+    await admission.record_success(straggler)
+    assert await admission.breaker_state() is BreakerState.HALF_OPEN
+    await admission.record_failure(straggler)
+    assert await admission.breaker_state() is BreakerState.HALF_OPEN
+
+    await admission.record_success(probe)
+    assert await admission.breaker_state() is BreakerState.CLOSED
+
+
+async def test_a_probe_that_never_reports_is_replaced(redis: RedisConnection) -> None:
+    """A probe cancelled or refused as a 4xx reports nothing; its returned lease lets the
+    next call in as the new probe, so the breaker cannot stay half-open for good."""
+    cooldown = timedelta(milliseconds=100)
+    admission = controller(redis, failure_threshold=2, breaker_cooldown=cooldown)
+    await _open(admission, 2)
+    abandoned = await _half_open(admission, cooldown)
+
+    replacement = await _admitted(admission)
+    await admission.record_success(abandoned)
+    assert await admission.breaker_state() is BreakerState.HALF_OPEN
+
+    await admission.record_success(replacement)
+    assert await admission.breaker_state() is BreakerState.CLOSED
+
+
+async def test_calls_still_running_from_before_the_opening_do_not_hold_back_the_probe(
+    redis: RedisConnection,
+) -> None:
+    """Streams begun before an outage keep their leases through it. Counted against the
+    half-open breaker's one slot, they held the probe back until the last of them finished —
+    525 s after the provider had recovered (`eval/launch/capacity_sim/REPORT.md`, §11)."""
+    cooldown = timedelta(milliseconds=100)
+    admission = controller(redis, capacity=4, failure_threshold=2, breaker_cooldown=cooldown)
+    finish = asyncio.Event()
+
+    async def long_running() -> None:
+        async with admission.admit(QueuePriority.HIGHEST):
+            await finish.wait()
+
+    running = [asyncio.create_task(long_running()) for _ in range(2)]
+    await _until(lambda: _in_flight_is(admission, 2))
+    await _open(admission, 2)
+    await asyncio.sleep(cooldown.total_seconds() * 1.5)
+
+    seen: list[str] = []
+
+    async def second() -> None:
+        async with admission.admit(QueuePriority.HIGHEST):
+            seen.append("second")
+
+    async with asyncio.timeout(5), admission.admit(QueuePriority.HIGHEST) as probe:
+        assert await admission.breaker_state() is BreakerState.HALF_OPEN
+        waiting = asyncio.create_task(second())
+        await asyncio.sleep(0.5)
+        assert seen == [], "half-open admits exactly one call beside those already running"
+        await admission.record_success(probe)
+    async with asyncio.timeout(5):
+        await waiting
+    assert seen == ["second"]
+
+    finish.set()
+    await asyncio.gather(*running)
+
+
+async def test_a_retained_probe_keeps_its_slot_but_stops_being_the_probe(
+    redis: RedisConnection,
+) -> None:
+    """An abandoned probe reports nothing. Kept as the probe for as long as its slot is
+    held, it would hold the breaker half-open for that whole time."""
+    cooldown = timedelta(milliseconds=100)
+    admission = controller(redis, capacity=4, failure_threshold=2, breaker_cooldown=cooldown)
+    await _open(admission, 2)
+    await asyncio.sleep(cooldown.total_seconds() * 1.5)
+
+    async with admission.admit(QueuePriority.HIGHEST) as abandoned:
+        admission.retain(abandoned, 2.0)
+
+    async with asyncio.timeout(1.5), admission.admit(QueuePriority.HIGHEST) as replacement:
+        assert await admission.in_flight() == 2, "the abandoned call still holds its slot"
+        await admission.record_success(replacement)
+    assert await admission.breaker_state() is BreakerState.CLOSED
+    await _until(lambda: _in_flight_is(admission, 0))
+
+
+# ------------------------------------------------------------------- leases (§20.2) ---
+
+
+async def test_a_held_lease_is_renewed_past_its_lifetime(redis: RedisConnection) -> None:
+    """The overcommit the simulation found (REPORT §4.3): a lease outlived by its stream
+    handed the slot on while the provider still counted it."""
+    admission = AdmissionController(
+        redis,
+        capacity=1,
+        aging=AGING,
+        lease=timedelta(milliseconds=600),
+        renew_every=timedelta(milliseconds=150),
+        namespace=f"test-{uuid.uuid4().hex}",
+    )
+    admitted: list[bool] = []
+
+    async def second() -> None:
+        async with admission.admit(QueuePriority.HIGHEST):
+            admitted.append(True)
+
+    async with admission.admit(QueuePriority.HIGHEST):
+        waiting = asyncio.create_task(second())
+        await asyncio.sleep(2.0)
+        assert admitted == [], "a slot under a live call must not be handed on"
+        assert await admission.in_flight() == 1
+    await waiting
+    assert admitted == [True]
+
+
+async def test_a_dead_holders_slot_comes_back_within_the_lease(redis: RedisConnection) -> None:
+    admission = AdmissionController(
+        redis,
+        capacity=1,
+        aging=AGING,
+        lease=timedelta(milliseconds=600),
+        renew_every=timedelta(milliseconds=150),
+        namespace=f"test-{uuid.uuid4().hex}",
+    )
+    # A lease nobody renews: what a replica that died mid-call leaves behind.
+    leases = admission._key("leases")
+    expiry = int(datetime.now(UTC).timestamp() * 1000) + 600
+    await redis.client.zadd(leases, {"dead-replica": expiry})
+
+    started = asyncio.get_running_loop().time()
+    async with admission.admit(QueuePriority.HIGHEST) as lease:
+        assert lease.queued is True
+    assert asyncio.get_running_loop().time() - started < 3.0
+
+
+def test_a_lease_must_be_renewed_more_often_than_it_lapses(redis: RedisConnection) -> None:
+    with pytest.raises(ValueError, match="renewed more often"):
+        AdmissionController(
+            redis,
+            capacity=1,
+            aging=AGING,
+            lease=timedelta(seconds=1),
+            renew_every=timedelta(seconds=1),
+        )
+
+
+@pytest.mark.parametrize(
+    ("rank", "free", "expected"),
+    [
+        (0, 1, POLL_INTERVAL.total_seconds()),
+        (HEAD_WINDOW - 1, 0, POLL_INTERVAL.total_seconds()),
+        (HEAD_WINDOW * 2, 0, POLL_INTERVAL.total_seconds() * 2),
+        (10_000, 0, MAX_POLL_INTERVAL.total_seconds()),
+        (5, -3, POLL_INTERVAL.total_seconds()),
+    ],
+)
+def test_a_waiter_polls_by_its_distance_from_a_slot(rank: int, free: int, expected: float) -> None:
+    assert poll_delay(rank, free) == pytest.approx(expected)
+
+
+def test_the_slowest_poll_is_well_inside_the_stale_horizon() -> None:
+    assert MAX_POLL_INTERVAL * 4 <= WAITER_STALE_AFTER

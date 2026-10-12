@@ -23,9 +23,11 @@ costs a turn.
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Final
 
 import tiktoken
@@ -40,6 +42,19 @@ widely-available modern encoding, and §8.7's reconciliation against the provide
 counts is what turns "closest available" into a controlled approximation rather than an
 assumption. `RECONCILIATION_TOLERANCE` below is where the control lives.
 """
+
+ENCODING_CACHE: Final = Path(__file__).resolve().parent / "tokenizer_cache"
+"""Where the encoding's rank file ships, so no process ever downloads it.
+
+`tiktoken` fetches an encoding from a public blob store the first time a process counts
+tokens, and the backend counts tokens on its first turn — so a fresh replica that could not
+reach that host failed the turn (`eval/launch/capacity_sim/REPORT.md` §6, F5). The file is
+committed here under the name `tiktoken`'s own cache gives it, the SHA-1 of its source URL,
+and `tiktoken` checks it against the encoding's pinned SHA-256 on every load
+(`tests/eulen/inference/test_tokens.py`). An operator's own `TIKTOKEN_CACHE_DIR` still wins."""
+
+ENCODING_CACHE_VARIABLE: Final = "TIKTOKEN_CACHE_DIR"
+"""`tiktoken`'s documented cache-directory variable."""
 
 UNCOUNTED_KEYS: Final[frozenset[str]] = frozenset({"reasoning_content"})
 """Wire fields the route accepts and provably does not read (§8.1, §8.7, §9.3).
@@ -90,8 +105,10 @@ def _encoding() -> tiktoken.Encoding:
     """The encoder, built once per process.
 
     `tiktoken` builds a rank table on first use, which is expensive enough that doing it
-    per turn would be measurable on the busiest path in the product.
+    per turn would be measurable on the busiest path in the product. It reads the ranks from
+    `ENCODING_CACHE` unless the process was pointed elsewhere.
     """
+    os.environ.setdefault(ENCODING_CACHE_VARIABLE, str(ENCODING_CACHE))
     return tiktoken.get_encoding(ENCODING)
 
 
