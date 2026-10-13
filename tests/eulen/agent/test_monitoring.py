@@ -225,16 +225,26 @@ def test_a_check_is_complete_exactly_when_it_could_state_its_targets_condition()
 # ------------------------------------------------------------------- what a check found ---
 
 
-async def test_identical_content_is_unchanged_and_a_new_fingerprint_is_changed() -> None:
+async def test_the_first_check_is_a_baseline_and_a_later_change_is_changed() -> None:
     walk = ladder(_Cheap(body=PAGE))
 
+    # The first reading is the baseline (§14.3): the page is recorded as it is now, and
+    # nothing is reported as changed — there is no previous reading to be a change from.
     first = await check(walk)
-    assert first.outcome is monitoring.CheckOutcome.CHANGED
+    assert first.outcome is monitoring.CheckOutcome.UNCHANGED
     assert first.fingerprint is not None
-    assert first.excerpt
+    assert first.excerpt is None
 
+    # The same page again is still nothing new.
     second = await check(walk, known=first.fingerprint)
     assert second.outcome is monitoring.CheckOutcome.UNCHANGED
+
+    # Content that differs from the baseline is a change, with the excerpt to digest.
+    changed = await check(
+        ladder(_Cheap(body=PAGE + "<p>week ten</p>")), known=first.fingerprint
+    )
+    assert changed.outcome is monitoring.CheckOutcome.CHANGED
+    assert changed.excerpt
 
 
 async def test_a_page_the_cheap_rung_reads_costs_no_hosted_credits() -> None:
@@ -250,7 +260,7 @@ async def test_a_page_the_cheap_rung_reads_costs_no_hosted_credits() -> None:
 async def test_a_page_that_needs_the_hosted_rung_reports_what_it_billed() -> None:
     hosted = _Hosted(ScrapedPage(url=URL, html=PAGE, credits=1))
 
-    result = await check(ladder(_Cheap(status=503), hosted))
+    result = await check(ladder(_Cheap(status=503), hosted), known="a-stale-fingerprint")
 
     assert result.outcome is monitoring.CheckOutcome.CHANGED
     assert result.credits == 1

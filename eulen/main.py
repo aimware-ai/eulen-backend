@@ -236,6 +236,7 @@ def _build_lifespan(
                 notifier,
                 chat.activity,
                 queue,
+                chat.embed,
             ),
         )
 

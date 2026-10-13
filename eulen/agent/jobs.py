@@ -51,6 +51,7 @@ async def run_deep_research(ctx: dict[str, Any], run_id: str) -> str:
         stream=runtime.stream,
         notifications=runtime.notifications,
         settings=runtime.settings,
+        embed=runtime.embed,
     )
     await deep_research.execute(uuid.UUID(run_id), collaborators)
     return "done"

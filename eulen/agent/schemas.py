@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Final
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -17,10 +17,20 @@ from eulen.agent.models import (
     ReportResolution,
     ScheduleKind,
     SkillProvenance,
+    SkillStatus,
     TaskKind,
     TaskStatus,
 )
 from eulen.workspace.diagrams import InlineDiagram
+
+MAX_REQUEST_CHARACTERS: Final = 12_000
+"""The bound on a research query, a Council question or a task instruction (§26.2).
+
+These strings are tokenised to bound a hold, and that tokenisation runs on the API event
+loop before any admission — so an unbounded one is a request that can spend the loop's
+time on a body nobody would read. Twelve thousand characters is a long essay's worth,
+comfortably past any question a student types, and small enough that the estimate it feeds
+is cheap."""
 
 # --------------------------------------------------------------------- Deep Research ---
 
@@ -34,7 +44,7 @@ class DeepResearchRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    query: str = Field(min_length=1)
+    query: str = Field(min_length=1, max_length=MAX_REQUEST_CHARACTERS)
     confirmed: bool = False
 
 
@@ -59,7 +69,7 @@ class DeepResearchResponse(BaseModel):
 class CouncilRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    question: str = Field(min_length=1)
+    question: str = Field(min_length=1, max_length=MAX_REQUEST_CHARACTERS)
 
 
 class CouncilTakeResponse(BaseModel):
@@ -93,7 +103,7 @@ class TaskRequest(BaseModel):
 
     thread_id: uuid.UUID
     kind: TaskKind
-    instruction: str = Field(min_length=1)
+    instruction: str = Field(min_length=1, max_length=MAX_REQUEST_CHARACTERS)
     schedule_kind: ScheduleKind
     timezone: str
     rrule: str | None = None
@@ -154,9 +164,13 @@ class SkillRequest(BaseModel):
 class SkillPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str | None = None
-    description: str | None = None
-    body: str | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, min_length=1)
+    body: str | None = Field(default=None, min_length=1)
+    status: SkillStatus | None = None
+    """The student's own on/off switch (§15.5): `dormant` hides the skill and refuses
+    invocation without deleting it, `active` restores it. Its presence here is what makes
+    `SkillStatus.DORMANT` reachable from a request rather than only from a test."""
 
 
 class SkillResponse(BaseModel):
@@ -167,6 +181,17 @@ class SkillResponse(BaseModel):
     name: str
     description: str
     owned_by_me: bool
+
+
+class SkillDetailResponse(SkillResponse):
+    """One skill including its full body (§15.3).
+
+    Returned only for a skill the caller may invoke — their own, or a platform skill — so
+    a student can read and edit what they wrote. The body is the same text that loads on
+    invocation; there is no separate, richer representation behind it.
+    """
+
+    body: str
 
 
 class PublicationDecisionRequest(BaseModel):
@@ -285,6 +310,7 @@ class ReportResponse(BaseModel):
 
 
 __all__ = [
+    "MAX_REQUEST_CHARACTERS",
     "CouncilRequest",
     "CouncilResponse",
     "CouncilTakeResponse",
@@ -298,6 +324,7 @@ __all__ = [
     "RedeemInviteRequest",
     "ReportRequest",
     "ReportResponse",
+    "SkillDetailResponse",
     "SkillPatch",
     "SkillRequest",
     "SkillResponse",

@@ -15,6 +15,7 @@ from fastapi import Request
 
 from config.base import AppSettings
 from eulen.accounts.credits import CreditService
+from eulen.agent.research_tools import EmbedFn
 from eulen.chat.streaming import GenerationStream, NotificationStream, ThreadActivity
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
@@ -66,6 +67,14 @@ class AgentRuntime:
     settings: AppSettings
     queue: ArqRedis | None = None
 
+    embed: EmbedFn | None = None
+    """How a Deep Research search query becomes a vector, or `None` where none can (§12.1).
+
+    The same single-string embedder the chat runner holds (§10.5) — a Deep Research search
+    embeds its query exactly as an ordinary turn does, so without one its searches fall to
+    the lexical arm alone. `None` is the same honest absence the chat runtime documents: a
+    deployment with no embedding model still grounds, by keyword and by recency."""
+
 
 def runtime_of(request: Request) -> AgentRuntime:
     """The runtime this application was built with."""
@@ -88,11 +97,17 @@ def build_agent_runtime(
     notifier: Notifier,
     activity: ThreadActivity,
     queue: ArqRedis | None,
+    embed: EmbedFn | None = None,
 ) -> AgentRuntime:
     """Assemble Phase 10's collaborators from the settings surface and the runtimes
     Phases 4/5/7/8 already built — nothing here duplicates a provider client, an
     admission semaphore or a credit engine; every one is the same instance the rest of
-    the application uses (§0.3)."""
+    the application uses (§0.3).
+
+    `embed` is the chat runner's own single-string embedder, passed in rather than built
+    again: a second one would be a second call path to the same provider to answer the same
+    question a turn already answers (§0.3, applied to the one thing this package shares with
+    `chat`)."""
     return AgentRuntime(
         database=database,
         client=inference.metered.client,
@@ -107,6 +122,7 @@ def build_agent_runtime(
         activity=activity,
         settings=settings,
         queue=queue,
+        embed=embed,
     )
 
 

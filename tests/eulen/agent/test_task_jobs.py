@@ -361,6 +361,18 @@ async def _run_next(
     return await tasks.run_scheduled_task(_ctx(collaborators), str(run_id))
 
 
+async def _prime_baseline(
+    runtime: AgentRuntime, task_id: uuid.UUID, collaborators: tasks.TaskCollaborators
+) -> None:
+    """Run one occurrence so the page is recorded as its baseline (§14.3).
+
+    The first check reports nothing — there is no previous reading to be a change from — so a
+    test that wants a *change* to be digested establishes this first, then serves different
+    content on the next occurrence.
+    """
+    assert await _run_next(runtime, task_id, collaborators) == "ok"
+
+
 # -------------------------------------------------------------------------- dormancy ---
 
 
@@ -449,6 +461,18 @@ async def test_a_target_that_cannot_be_fetched_is_a_degraded_result_then_a_self_
     assert len(notified) == limit
     assert all(row.category is NotificationCategory.AGENT_TASK_RESULT for row in notified)
     assert all(row.payload["degraded"] is True for row in notified)
+    # §14.3: the pause itself is announced — exactly one of the notices says so, the one
+    # the run that pushed it over the line wrote.
+    assert [row.payload["paused"] for row in notified].count(True) == 1
+
+    # §14.5: resuming clears the self-pause's counter, so a single later failure does not
+    # pause the task again on arrival.
+    resumed = await api.patch(
+        f"/v1/tasks/{task_id}", params={"action": "resume"}, headers=bearer(TOKEN)
+    )
+    assert resumed.status_code == status.HTTP_200_OK
+    assert (await _task_row(agent, task_id)).consecutive_failures == 0
+    assert (await _task_row(agent, task_id)).status is TaskStatus.ACTIVE
 
 
 async def test_a_page_only_the_hosted_fetch_reads_is_reported_lost_where_there_is_none(
@@ -492,19 +516,23 @@ async def test_a_page_the_cheap_rung_reads_is_checked_and_charged_nothing(
     hosted = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
     cheap = _Rung1(body=PAGE, status=200)
     collaborators = _collaborators(agent, hosted, priced, ladder=_ladder(hosted, first=cheap))
-    await _run_next(agent, task_id, collaborators)
 
+    # The baseline costs the student nothing — the cheap rung read the page.
+    await _prime_baseline(agent, task_id, collaborators)
+    # The page changes; the change is read by the cheap rung too and earns its digest.
+    cheap.body = PAGE + "<p>week ten</p>"
     assert await _run_next(agent, task_id, collaborators) == "ok"
 
     assert hosted.fetched == []
     assert cheap.fetched == [URL, URL]
-    [first, quiet, _] = await _runs(agent, task_id)
-    assert first.surfaced is True
-    assert quiet.surfaced is False and quiet.failure_reason is None
-    assert quiet.credits_settled == 0
-    [_, silent] = await _actions(agent, user_id)
+    [baseline, changed, _] = await _runs(agent, task_id)
+    assert changed.surfaced is True
+    assert baseline.surfaced is False and baseline.failure_reason is None
+    assert baseline.credits_settled == 0
+    [silent, paid] = await _actions(agent, user_id)
     assert silent.charged_credits == 0
     assert silent.status is LedgerStatus.RELEASED
+    assert paid.charged_credits is not None and paid.charged_credits > 0
 
 
 async def test_a_page_that_resolves_to_a_private_address_is_a_lost_target_and_never_fetched(
@@ -603,6 +631,10 @@ async def test_a_changed_page_reaches_the_digest_as_fenced_untrusted_data(
         + "</p></body></html>"
     )
 
+    # A baseline first, so the hostile page is a change and earns a digest.
+    await _prime_baseline(
+        agent, task_id, _collaborators(agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE)), priced)
+    )
     await _run_next(
         agent,
         task_id,
@@ -670,11 +702,14 @@ async def test_a_changed_page_is_digested_into_the_thread_and_an_unchanged_one_i
     firecrawl = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
     collaborators = _collaborators(agent, firecrawl, priced)
 
+    # Baseline, then the page changes: the change is digested and surfaced.
+    await _prime_baseline(agent, task_id, collaborators)
+    firecrawl.page = ScrapedPage(url=URL, html=PAGE + "<p>week ten</p>")
     assert await _run_next(agent, task_id, collaborators) == "ok"
 
     [digest] = await _thread_messages(agent, thread_id)
     assert digest.content == "The midterm has moved to week nine."
-    [changed, _] = await _runs(agent, task_id)
+    [_, changed, _] = await _runs(agent, task_id)
     assert changed.surfaced is True
     assert changed.result_ref == str(digest.id)
     assert changed.credits_settled is not None and changed.credits_settled > 0
@@ -686,12 +721,12 @@ async def test_a_changed_page_is_digested_into_the_thread_and_an_unchanged_one_i
     # The same page again: §14.1's silence is the default and a result the exception.
     assert await _run_next(agent, task_id, collaborators) == "ok"
     runs = await _runs(agent, task_id)
-    assert runs[1].status is TaskRunStatus.SUCCEEDED
-    assert runs[1].surfaced is False
-    assert runs[1].failure_reason is None
+    assert runs[2].status is TaskRunStatus.SUCCEEDED
+    assert runs[2].surfaced is False
+    assert runs[2].failure_reason is None
     assert len(await _notifications(agent, user_id)) == 1
     assert len(provider.bodies(AGENT_TASK)) == 1
-    assert firecrawl.fetched == [URL, URL]
+    assert firecrawl.fetched == [URL, URL, URL]
 
 
 async def test_a_digest_the_provider_could_not_write_surfaces_the_raw_excerpt(
@@ -705,13 +740,22 @@ async def test_a_digest_the_provider_could_not_write_surfaces_the_raw_excerpt(
     """The change is the fact, and it is not lost because the phrasing call failed."""
     await _student(api, identity, subscribe)
     task_id, thread_id = await _task(api)
-    provider.fail(AGENT_TASK)
 
-    await _run_next(
+    # Baseline (a check that finds nothing new needs no provider at all).
+    await _prime_baseline(
         agent, task_id, _collaborators(agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE)), priced)
     )
+    # The page changes, and the digest call for the change fails.
+    provider.fail(AGENT_TASK)
+    await _run_next(
+        agent,
+        task_id,
+        _collaborators(
+            agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE + "<p>week ten</p>")), priced
+        ),
+    )
 
-    [run, _] = await _runs(agent, task_id)
+    [_, run, _] = await _runs(agent, task_id)
     assert run.surfaced is True
     assert run.result_ref is not None and "midterm moves to week nine" in run.result_ref
     assert await _thread_messages(agent, thread_id) == []
@@ -810,15 +854,17 @@ async def test_a_parallel_research_occurrence_launches_a_real_deep_research_run(
         assert research.query == "Compare three theories of motivation"
 
 
-async def test_an_internal_failure_is_recorded_and_counted_rather_than_raised(
+async def test_an_internal_failure_is_recorded_and_does_not_self_pause(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A failed occurrence must not stop the schedule: it is recorded, counted towards
-    §14.3's self-pause, and the next occurrence is still booked."""
+    """A failed occurrence must not stop the schedule: it is recorded, the next occurrence is
+    still booked, and — since the failure is Eulen's, not the page's — it does **not** advance
+    §14.3's self-pause. Three of Eulen's own errors must not stop a task as if the page had
+    gone away."""
     await _student(api, identity, subscribe)
     task_id, _ = await _task(api)
 
@@ -835,7 +881,7 @@ async def test_an_internal_failure_is_recorded_and_counted_rather_than_raised(
     assert run.status is TaskRunStatus.FAILED
     assert run.failure_reason == "An internal error stopped this run."
     assert following.status is TaskRunStatus.RUNNING
-    assert (await _task_row(agent, task_id)).consecutive_failures == 1
+    assert (await _task_row(agent, task_id)).consecutive_failures == 0
 
 
 async def test_a_redelivered_or_orphaned_job_does_nothing(
@@ -927,10 +973,18 @@ async def test_a_monitoring_digest_and_a_research_query_carry_the_skill_too(
     )
     provider.say(AGENT_TASK, answer("A digest."))
 
-    await _run_next(
+    # Baseline for the monitoring task, then a change so its digest is called.
+    await _prime_baseline(
         agent,
         monitoring_id,
         _collaborators(agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE)), priced),
+    )
+    await _run_next(
+        agent,
+        monitoring_id,
+        _collaborators(
+            agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE + "<p>week ten</p>")), priced
+        ),
     )
     await _run_next(agent, research_id, _collaborators(agent))
 
@@ -940,9 +994,9 @@ async def test_a_monitoring_digest_and_a_research_query_carry_the_skill_too(
     async with agent.database.session() as session:
         research = await session.get(DeepResearchRun, uuid.UUID(str(run.result_ref)))
         assert research is not None
-        assert research.query == (
-            "Write it as a one-page revision sheet.\n\nCompare three theories of motivation"
-        )
+        # The skill shapes the digest's phrasing, but it is never folded into the research
+        # query — that string titles the report and forms its citation set (§16.4).
+        assert research.query == "Compare three theories of motivation"
 
 
 async def test_a_skill_switched_off_after_the_task_was_made_is_simply_not_applied(
@@ -997,23 +1051,24 @@ async def test_a_check_that_finds_nothing_new_is_charged_exactly_one_scrape(
     task_id, _ = await _task(api)
     provider.say(AGENT_TASK, answer("The midterm has moved to week nine."))
     collaborators = _collaborators(agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE)), priced)
-    await _run_next(agent, task_id, collaborators)
-
+    # The first check establishes the baseline; the second reads the same page. Neither is a
+    # change, so neither calls the model — verified silence is the service.
+    assert await _run_next(agent, task_id, collaborators) == "ok"
     assert await _run_next(agent, task_id, collaborators) == "ok"
 
     scrape = _scrape_credits(priced)
     [baseline, silent] = await _actions(agent, user_id)
     [first, quiet, _] = await _runs(agent, task_id)
+    assert first.surfaced is False and first.failure_reason is None
     assert quiet.surfaced is False and quiet.failure_reason is None
+    assert first.credits_settled == scrape == baseline.charged_credits
     assert quiet.credits_settled == scrape == silent.charged_credits
     assert silent.status is LedgerStatus.SETTLED
     [line] = await _lines(agent, silent.reservation_id)
     assert line.attribution is Attribution.STUDENT and line.cause is None
-    assert len(provider.bodies(AGENT_TASK)) == 1
-    # The first check found the page for the first time and phrased what it found. That is one
-    # action — the scrape and the digest, charged together — and its figure is the run's.
-    assert len(await _lines(agent, baseline.reservation_id)) == 2
-    assert first.credits_settled == baseline.charged_credits
+    # No digest for either check: a baseline and an unchanged page are both silence.
+    assert provider.bodies(AGENT_TASK) == []
+    assert len(await _lines(agent, baseline.reservation_id)) == 1
 
 
 @pytest.mark.parametrize(
@@ -1116,19 +1171,27 @@ async def test_a_change_that_could_not_be_delivered_is_neither_remembered_nor_ch
     user_id = await _student(api, identity, subscribe)
     task_id, thread_id = await _task(api)
     provider.say(AGENT_TASK, answer("The midterm has moved to week nine."))
-    collaborators = _collaborators(agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE)), priced)
+    firecrawl = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
+    collaborators = _collaborators(agent, firecrawl, priced)
     real = chat_service.extend
 
     async def unavailable(*args: Any, **kwargs: Any) -> Any:
         raise ConnectionError("the database went away")
 
+    # Baseline first, so the fingerprint is already remembered before the failing change.
+    await _prime_baseline(agent, task_id, collaborators)
+    baseline_fingerprint = (await _task_row(agent, task_id)).monitoring_fingerprint
+    assert baseline_fingerprint is not None
+    firecrawl.page = ScrapedPage(url=URL, html=PAGE + "<p>week ten</p>")
+
     monkeypatch.setattr(chat_service, "extend", unavailable)
     assert await _run_next(agent, task_id, collaborators) == "failed"
 
-    [failed, _] = await _runs(agent, task_id)
-    assert failed.status is TaskRunStatus.FAILED
-    assert (await _task_row(agent, task_id)).monitoring_fingerprint is None
-    [released] = await _actions(agent, user_id)
+    runs = await _runs(agent, task_id)
+    assert runs[1].status is TaskRunStatus.FAILED
+    # The change was not remembered: the fingerprint is still the baseline's.
+    assert (await _task_row(agent, task_id)).monitoring_fingerprint == baseline_fingerprint
+    [_, released] = await _actions(agent, user_id)
     assert released.status is LedgerStatus.RELEASED and released.charged_credits == 0
     assert all(
         line.attribution is Attribution.PLATFORM
@@ -1140,9 +1203,9 @@ async def test_a_change_that_could_not_be_delivered_is_neither_remembered_nor_ch
     assert await _run_next(agent, task_id, collaborators) == "ok"
     [message] = await _thread_messages(agent, thread_id)
     assert message.content == "The midterm has moved to week nine."
-    [_, delivered, _] = await _runs(agent, task_id)
-    assert delivered.surfaced is True
-    assert (await _task_row(agent, task_id)).monitoring_fingerprint is not None
+    runs = await _runs(agent, task_id)
+    assert runs[2].surfaced is True
+    assert (await _task_row(agent, task_id)).monitoring_fingerprint != baseline_fingerprint
 
 
 # ------------------------------------------------------------------------- redelivery ---
@@ -1168,6 +1231,9 @@ async def test_a_redelivered_check_is_concluded_from_its_record_and_charged_once
     provider.say(AGENT_TASK, answer("The midterm has moved to week nine."))
     firecrawl = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
     collaborators = _collaborators(agent, firecrawl, priced)
+    # Baseline, then a change, so the occurrence under test is a real change.
+    await _prime_baseline(agent, task_id, collaborators)
+    firecrawl.page = ScrapedPage(url=URL, html=PAGE + "<p>week ten</p>")
     _fail_once(monkeypatch, step)
     run_id = await _pending_run(agent, task_id)
 
@@ -1176,16 +1242,16 @@ async def test_a_redelivered_check_is_concluded_from_its_record_and_charged_once
 
     # Nothing was concluded, so the worker runs the job again — and the run still says how the
     # occurrence ended, in the transaction that charged for it.
-    [interrupted] = await _runs(agent, task_id)
+    [_, interrupted] = await _runs(agent, task_id)
     assert interrupted.status is TaskRunStatus.RUNNING
     assert interrupted.credits_settled is not None and interrupted.credits_settled > 0
 
     assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "ok"
 
-    [run, following] = await _runs(agent, task_id)
+    [_, run, following] = await _runs(agent, task_id)
     [digest] = await _thread_messages(agent, thread_id)
-    [action] = await _actions(agent, user_id)
-    assert firecrawl.fetched == [URL]
+    [_, action] = await _actions(agent, user_id)
+    assert firecrawl.fetched == [URL, URL]
     assert len(provider.bodies(AGENT_TASK)) == 1
     assert run.status is TaskRunStatus.SUCCEEDED
     assert run.surfaced is True and run.result_ref == str(digest.id)

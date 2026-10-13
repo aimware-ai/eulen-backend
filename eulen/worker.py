@@ -740,7 +740,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     # building either per job would reload the weights per job.
     ingestion = build_ingestion_runtime(settings, ctx[CONTEXT_HTTP])
     storage = ObjectStorage(settings)
-    ctx[CONTEXT_CHAT] = build_chat_runtime(
+    chat = build_chat_runtime(
         settings,
         ctx[CONTEXT_DATABASE],
         redis,
@@ -751,6 +751,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         queue,
         queue_of,
     )
+    ctx[CONTEXT_CHAT] = chat
 
     embedder = build_embedder(inference.metered.client, settings.embedding_model)
     # One upload meter for both doors a student's file comes through — an attachment and a
@@ -803,6 +804,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         notifier,
         ThreadActivity(redis),
         None,
+        chat.embed,
     )
     ctx[CONTEXT_TASKS] = TaskCollaborators(
         database=ctx[CONTEXT_DATABASE],

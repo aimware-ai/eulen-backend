@@ -630,6 +630,12 @@ class TurnRunner:
         """
         dial = user.reasoning_default
         shared = thread.shared_thread_id is not None
+        # A shared thread draws on nothing private to the asker (§16.5.1), and the skill
+        # catalog is private to them: it names and describes their own skills, and loading it
+        # here put those names in front of the group through the answer even though memory and
+        # uploads are suppressed. Dropped the same way, at the one place `shared` is decided.
+        if shared:
+            catalog = None
 
         async with self._database.session() as session:
             written = await session.get(MessageRow, opened.user_message_id)

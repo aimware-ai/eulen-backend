@@ -68,6 +68,7 @@ from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.tools import ToolDefinition, ToolRegistry
 from eulen.inference.wire import Message as WireMessage
+from eulen.inference.wire import ToolCall
 
 logger = logging.getLogger(__name__)
 
@@ -93,22 +94,41 @@ TOOL_TIMEOUT_NOTICE: Final = (
 UNKNOWN_TOOL_NOTICE: Final = "No tool by this name is available."
 
 
+def _normalise(value: Any) -> Any:
+    """One parsed argument value, folded to its repeat-detection identity (§14.4).
+
+    String values are case-folded with runs of whitespace collapsed, and objects and
+    arrays are normalised recursively. The fold is deliberately lossy and applies **only
+    to the identity a call is compared by**, never to the arguments an executor receives:
+    a model that asks the same search twice with different casing or spacing has asked the
+    same question, and paying for it twice is the loop this guard exists to break.
+    """
+    if isinstance(value, str):
+        return " ".join(value.split()).casefold()
+    if isinstance(value, dict):
+        return {str(key): _normalise(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_normalise(item) for item in value]
+    return value
+
+
 def canonicalise(name: str, arguments: str) -> tuple[str, str]:
     """A tool call's identity for repeat detection (§14.4).
 
     Arguments are parsed and re-serialised with sorted keys so `{"a": 1, "b": 2}` and
     `{"b": 2, "a": 1}` canonicalise identically — the provider's own JSON encoding order
-    is an implementation detail, not a fact about what the model asked for. Arguments
-    that fail to parse as JSON are compared as the raw string instead, which still
-    detects the common case (the model repeating byte-for-byte) without raising on a
-    malformed call the executor will reject anyway.
+    is an implementation detail, not a fact about what the model asked for. Parsed string
+    values are then folded (case and whitespace, `_normalise`) so the same request spelled
+    differently is recognised as the same request. Arguments that fail to parse as JSON are
+    compared as their folded raw text instead, which still detects the common case (the
+    model repeating near byte-for-byte) without raising on a malformed call the executor
+    will reject anyway.
     """
     try:
         parsed = json.loads(arguments)
-        normalised = json.dumps(parsed, sort_keys=True, ensure_ascii=False)
     except (json.JSONDecodeError, TypeError):
-        normalised = arguments
-    return (name, normalised)
+        return (name, " ".join(arguments.split()).casefold())
+    return (name, json.dumps(_normalise(parsed), sort_keys=True, ensure_ascii=False))
 
 
 ToolFn = Callable[[dict[str, Any]], Awaitable[str]]
@@ -195,6 +215,7 @@ async def run_tool_loop(
     tools: ToolRunSet,
     call_ceiling: int,
     default_timeout_seconds: float,
+    seen: set[tuple[str, str]] | None = None,
 ) -> ToolLoopResult:
     """Run one model-driven tool-calling loop to completion (§14.4).
 
@@ -206,10 +227,23 @@ async def run_tool_loop(
     binds — at which point tools are withdrawn from the request entirely and one final
     call asks the model to answer from what it has, rather than being told to stop
     while still holding the means to keep going.
+
+    **`seen` is the repeat guard's memory, and a caller that runs several rounds passes one
+    set for all of them.** A loop's own default is a fresh set — right for a caller with one
+    round — but Deep Research runs a batch per round with the same budget behind them, and a
+    set local to each batch let the model re-run a search it had already made in an earlier
+    batch and spend the query budget on it again. Passing one set across the run is what the
+    guard means by "already called this": already this run, not already this batch.
+
+    **Several tool calls in one assistant turn run concurrently**, since the model asked for
+    them together and they do not depend on each other. Their results are still appended in
+    the order the model emitted the calls, each keyed by its own `tool_call_id`, so the
+    transcript the next round reads is identical to the sequential one — only the waiting is
+    overlapped.
     """
     transcript = list(messages)
     appended: list[WireMessage] = []
-    seen: set[tuple[str, str]] = set()
+    guard: set[tuple[str, str]] = seen if seen is not None else set()
     calls_made = 0
 
     while True:
@@ -233,23 +267,31 @@ async def run_tool_loop(
         transcript.append(assistant_turn)
         appended.append(assistant_turn)
 
-        for call in completion.message.tool_calls:
+        # Which calls this round may run, decided in the model's own order so the ceiling
+        # binds to the first calls it asked for, and the rest get the notice rather than an
+        # executor. `runnable` is what is left after the ceiling has taken its share.
+        runnable: list[tuple[int, ToolCall]] = []
+        texts: dict[int, str] = {}
+        for position, call in enumerate(completion.message.tool_calls):
             if calls_made >= call_ceiling:
-                result_text = TOOL_CALL_CEILING_NOTICE
+                texts[position] = TOOL_CALL_CEILING_NOTICE
             else:
                 calls_made += 1
-                result_text = await _execute(
-                    call.name, call.arguments, tools, seen, default_timeout_seconds
-                )
-            result = WireMessage.tool_result(tool_call_id=call.id, content=result_text)
+                runnable.append((position, call))
+
+        outcomes = await asyncio.gather(
+            *(
+                _execute(call.name, call.arguments, tools, guard, default_timeout_seconds)
+                for _, call in runnable
+            )
+        )
+        for (position, _), text in zip(runnable, outcomes, strict=True):
+            texts[position] = text
+
+        for position, call in enumerate(completion.message.tool_calls):
+            result = WireMessage.tool_result(tool_call_id=call.id, content=texts[position])
             transcript.append(result)
             appended.append(result)
-
-        if calls_made >= call_ceiling:
-            # One more round, with no tools on the request: the model must answer from
-            # what it has rather than being refused outright. `offer_tools` above
-            # already reflects the ceiling, so this loop's next iteration is that round.
-            continue
 
 
 async def _execute(

@@ -170,8 +170,10 @@ async def check(
 ) -> CheckResult:
     """One monitoring check against `url` (§14.3).
 
-    `known_fingerprint` is the task's own stored value from its previous run, or
-    `None` on a task's first check — where anything found is, by definition, new.
+    `known_fingerprint` is the task's own stored value from its previous run, or `None` on
+    a task's first check — where the page's current content is recorded as the **baseline**
+    and reported as `UNCHANGED`. A first reading is not a change: with nothing to compare
+    against, calling it one invents an update and charges a digest for it.
     """
     try:
         response = await ladder.fetch(url, meter=meter, background=True)
@@ -228,7 +230,12 @@ async def check(
         )
 
     fingerprint = document.content_hash
-    if known_fingerprint is not None and fingerprint == known_fingerprint:
+    if known_fingerprint is None or fingerprint == known_fingerprint:
+        # A task's first check establishes the baseline: the page is recorded as it is now
+        # and nothing is reported as changed. There is no previous reading for a change to
+        # be a change *from*, and telling the student the page "changed" on the first check
+        # — with a digest that then charges — invents an event that never happened. The run
+        # is a completed check, so it is settled as verified silence like any other (§18.9).
         return CheckResult(
             outcome=CheckOutcome.UNCHANGED, fingerprint=fingerprint, credits=meter.credits
         )

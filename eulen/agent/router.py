@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request, status
+from fastapi import APIRouter, Header, Query, Request, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -61,6 +61,7 @@ from eulen.agent.schemas import (
     RedeemInviteRequest,
     ReportRequest,
     ReportResponse,
+    SkillDetailResponse,
     SkillPatch,
     SkillRequest,
     SkillResponse,
@@ -72,7 +73,7 @@ from eulen.agent.schemas import (
     TaskRunResponse,
 )
 from eulen.analytics.vendors import Vendor
-from eulen.billing.admin import SignedRequest
+from eulen.billing.admin import SkillReviewRequest
 from eulen.chat import conductor
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message
@@ -98,6 +99,7 @@ async def start_deep_research(
     principal: ConsumingPrincipalDep,
     thread_id: uuid.UUID,
     body: DeepResearchRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> DeepResearchResponse:
     """§32.21: every tenant filter is application code, and this is the one for a
     thread — `chat_service.postable`, the same participant check `chat/router.py` sends a
@@ -125,6 +127,7 @@ async def start_deep_research(
             credit_service=runtime.credits,
             client=runtime.client,
             settings=runtime.settings,
+            idempotency_key=idempotency_key,
         )
         run_id = run.id
     if not await _dispatch(runtime, RUN_DEEP_RESEARCH, run_id):
@@ -283,7 +286,10 @@ async def _abandon_deep_research(
 
 @router.post("/council/sessions", summary="Start a Council deliberation")
 async def start_council(
-    request: Request, principal: ConsumingPrincipalDep, body: CouncilRequest
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    body: CouncilRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> CouncilResponse:
     if not entitlements_for(principal.entitlements.subscription).council:
         raise errors.not_entitled()
@@ -296,6 +302,7 @@ async def start_council(
             question=body.question,
             credit_service=runtime.credits,
             client=runtime.client,
+            idempotency_key=idempotency_key,
         )
         session_id = session_row.id
     if not await _dispatch(runtime, RUN_COUNCIL, session_id):
@@ -346,10 +353,14 @@ async def _council_response(
         found = await session.get(CouncilSession, session_id)
         if found is None or found.user_id != user_id:
             raise errors.not_found()
+        # Ordered by stage then ordinal, not by `created_at`: a stage's rows are written in
+        # one transaction and share its `now()`, so `created_at` alone left the display order
+        # to the database. The ordinal is each row's own position in the stage, which is the
+        # order the model produced them in and the order a reader should see (§13.2).
         takes = await session.execute(
             select(CouncilTake)
             .where(CouncilTake.session_id == session_id)
-            .order_by(CouncilTake.created_at)
+            .order_by(CouncilTake.stage, CouncilTake.ordinal, CouncilTake.id)
         )
         return CouncilResponse(
             id=found.id,
@@ -410,6 +421,7 @@ async def create_task(
                 deadline_at=body.deadline_at,
                 monitoring_target_url=body.monitoring_target_url,
                 skill_id=body.skill_id,
+                max_active=runtime.settings.agent_tasks_max_per_user,
             )
         except tasks.TaskValidationError as error:
             raise errors.invalid_scope(str(error)) from error
@@ -538,7 +550,10 @@ async def list_skills(request: Request, principal: PrincipalDep) -> list[SkillRe
             session,
             principal.user_id,
             subscription=principal.entitlements.subscription,
-            max_entries=runtime.settings.skill_catalog_max_entries,
+            # The management listing's own, larger cap — not the region-A catalog's, which
+            # is a token-cost bound and had been quietly limiting what a student could see
+            # of their own skills (§15.3).
+            max_entries=runtime.settings.skill_list_max_entries,
         )
         return [_skill_response(entry, user_id=principal.user_id) for entry in entries]
 
@@ -576,6 +591,7 @@ async def patch_skill(
             name=body.name,
             description=body.description,
             body=body.body,
+            status=body.status,
             settings=runtime.settings,
         )
         return _skill_response(updated, user_id=principal.user_id)
@@ -656,6 +672,32 @@ async def community_skills(
         return [_skill_response(entry, user_id=principal.user_id) for entry in found]
 
 
+@router.get("/skills/{skill_id}", summary="Read one skill, body included")
+async def get_skill(
+    request: Request, principal: PrincipalDep, skill_id: uuid.UUID
+) -> SkillDetailResponse:
+    """One skill's full body, for a skill the caller may invoke (§15.3).
+
+    A student could list their skills and invoke them but not read one back, so editing a
+    skill meant reconstructing its body from memory. This returns it — the caller's own, or
+    a platform skill, refused identically to a missing one for anything else (§21.2)."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        skill = await session.get(Skill, skill_id)
+        if skill is None or (
+            skill.owner_user_id is not None and skill.owner_user_id != principal.user_id
+        ):
+            raise errors.not_found()
+        return SkillDetailResponse(
+            id=skill.id,
+            provenance=SkillProvenance(skill.provenance.value),
+            name=skill.name,
+            description=skill.description,
+            body=skill.body,
+            owned_by_me=skill.owner_user_id == principal.user_id,
+        )
+
+
 @router.post("/skills/{skill_id}/adopt", summary="Adopt a published skill")
 async def adopt_skill(
     request: Request, principal: ConsumingPrincipalDep, skill_id: uuid.UUID
@@ -699,7 +741,7 @@ def _skill_response(skill: Skill, *, user_id: uuid.UUID) -> SkillResponse:
 
 
 @internal_router.get(
-    "/skill-publications", dependencies=[SignedRequest], summary="Pending publications"
+    "/skill-publications", dependencies=[SkillReviewRequest], summary="Pending publications"
 )
 async def pending_publications(request: Request) -> list[dict[str, str]]:
     runtime = runtime_of(request)
@@ -712,9 +754,41 @@ async def pending_publications(request: Request) -> list[dict[str, str]]:
         return [{"id": str(row.id), "skill_id": str(row.skill_id)} for row in found.scalars().all()]
 
 
+@internal_router.get(
+    "/skill-publications/{publication_id}",
+    dependencies=[SkillReviewRequest],
+    summary="Read one pending publication in full (§15.4)",
+)
+async def read_publication(request: Request, publication_id: uuid.UUID) -> dict[str, str]:
+    """The skill under review, body included.
+
+    The reviewer decides on the skill's *content*, so the review surface has to return it:
+    a listing endpoint that named only ids made a real review a direct database read, which
+    is exactly the step an audited surface exists to avoid. Signed-request-gated, and it
+    returns one publication's own skill rather than anything a student-facing route
+    reveals.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        publication = await session.get(SkillPublication, publication_id)
+        if publication is None:
+            raise errors.not_found()
+        skill = await session.get(Skill, publication.skill_id)
+        if skill is None:
+            raise errors.not_found()
+        return {
+            "publication_id": str(publication.id),
+            "status": publication.status.value,
+            "skill_id": str(skill.id),
+            "name": skill.name,
+            "description": skill.description,
+            "body": skill.body,
+        }
+
+
 @internal_router.post(
     "/skill-publications/{publication_id}/decide",
-    dependencies=[SignedRequest],
+    dependencies=[SkillReviewRequest],
     summary="Decide a publication (§15.4)",
 )
 async def decide_publication(

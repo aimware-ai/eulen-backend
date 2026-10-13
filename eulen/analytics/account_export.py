@@ -13,7 +13,9 @@ which is a different capability that already exists.
 `turn_requests` — every submission the account made, including those withdrawn or refused
 before they became messages (§7.9) — `generations`, `message_citations`, `user_memories`
 **including superseded rows**,
-`library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`
+`library_items`, `documents` with revisions, `scheduled_tasks` and runs, `deep_research_runs`,
+`council_sessions` with their `council_takes`, the `skills` the account authored and their
+`skill_publications`, `credit_ledger`
 with every `ledger_lines` row that priced it, `notifications`, and the account's part in
 every study group (§16.5) — the groups it owns or was ever in, its own memberships, the
 invites it issued or redeemed, the reports it filed or was the subject of, and the group
@@ -70,7 +72,12 @@ from sqlalchemy.inspection import inspect
 from eulen.accounts.metering import CreditLedgerEntry, LedgerLine
 from eulen.accounts.models import User
 from eulen.agent.models import (
+    CouncilSession,
+    CouncilTake,
+    DeepResearchRun,
     ScheduledTask,
+    Skill,
+    SkillPublication,
     StudyGroup,
     StudyGroupEvent,
     StudyGroupInvite,
@@ -241,6 +248,16 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
     task_ids = (
         select(ScheduledTask.id).where(ScheduledTask.user_id == subject_user_id).scalar_subquery()
     )
+    # §12–§15's agentic records: the runs and deliberations the account started, and the
+    # skills it authored. `council_takes` carries no `user_id` — like `message_citations`,
+    # it is reached through its session.
+    research = select(DeepResearchRun).where(DeepResearchRun.user_id == subject_user_id)
+    council = select(CouncilSession).where(CouncilSession.user_id == subject_user_id)
+    council_ids = (
+        select(CouncilSession.id).where(CouncilSession.user_id == subject_user_id).scalar_subquery()
+    )
+    skills = select(Skill).where(Skill.owner_user_id == subject_user_id)
+    skill_ids = select(Skill.id).where(Skill.owner_user_id == subject_user_id).scalar_subquery()
 
     # A group the account owns, is in, or ever was in — a departed member's row is gone, and
     # what remains of their time there is the history (`StudyGroupEvent`). Only the
@@ -302,6 +319,25 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
         ),
         await _extract(session, "scheduled_tasks", tasks),
         await _extract(session, "task_runs", select(TaskRun).where(TaskRun.task_id.in_(task_ids))),
+        await _extract(
+            session, "deep_research_runs", research.order_by(DeepResearchRun.created_at)
+        ),
+        await _extract(session, "council_sessions", council.order_by(CouncilSession.created_at)),
+        await _extract(
+            session,
+            "council_takes",
+            select(CouncilTake)
+            .where(CouncilTake.session_id.in_(council_ids))
+            .order_by(CouncilTake.created_at),
+        ),
+        await _extract(session, "skills", skills.order_by(Skill.created_at)),
+        await _extract(
+            session,
+            "skill_publications",
+            select(SkillPublication)
+            .where(SkillPublication.skill_id.in_(skill_ids))
+            .order_by(SkillPublication.created_at),
+        ),
         await _extract(
             session,
             "credit_ledger",

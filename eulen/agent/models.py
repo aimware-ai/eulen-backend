@@ -101,10 +101,19 @@ class DeepResearchRun(Base, UserScopedMixin):
         ForeignKeyConstraint(
             ["thread_id"], ["threads.id"], name="fk_deep_research_runs_thread_id_threads"
         ),
+        UniqueConstraint(
+            "user_id", "idempotency_key", name="uq_deep_research_runs_user_id_idempotency_key"
+        ),
         Index("ix_deep_research_runs_user_id_created_at", "user_id", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    idempotency_key: Mapped[str | None] = mapped_column(default=None)
+    """The client's `Idempotency-Key`, or null (§26.3). Unique per student: a resend finds
+    the run it already started rather than opening and holding for a second. Nullable and
+    so unconstrained for the many deployments and clients that send none — Postgres treats
+    nulls as distinct, exactly as `generations.idempotency_key` relies on."""
 
     thread_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     """The thread this run's progress streams into and its report is written to
@@ -192,10 +201,18 @@ class CouncilSession(Base, UserScopedMixin):
     __tablename__ = "council_sessions"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_council_sessions_user_id_users"),
+        UniqueConstraint(
+            "user_id", "idempotency_key", name="uq_council_sessions_user_id_idempotency_key"
+        ),
         Index("ix_council_sessions_user_id_created_at", "user_id", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    idempotency_key: Mapped[str | None] = mapped_column(default=None)
+    """The client's `Idempotency-Key`, or null (§26.3). Unique per student, so a resend
+    convenes one Council rather than two, for the reason `deep_research_runs`' identical
+    column records."""
 
     question: Mapped[str] = mapped_column(nullable=False)
 
@@ -241,17 +258,31 @@ class CouncilTake(Base):
         _enum(CouncilStage, "council_stage"), nullable=False
     )
 
+    ordinal: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
+    """This row's position within its own stage, from zero (§13.2).
+
+    A stage's rows are written in one transaction and share its `created_at`, so a read that
+    ordered by `created_at` alone left the order to the database's choice. The ordinal is
+    the order the model produced the stage's calls in — which is the order a review's own
+    references and the client's display both need."""
+
     agent_role: Mapped[str | None] = mapped_column(default=None)
-    """The panelist's trailing-message role for a take or review (§13.3), or null for
-    the synthesis pass, which speaks in Eulen's own voice rather than as a panelist."""
+    """The panelist's short label for a take or review (§13.3) — `council.PANELIST_LABELS`
+    — or null for the synthesis pass, which speaks in Eulen's own voice rather than as a
+    panelist. **The label, never the role prompt**: a take's prompt is Eulen's internal
+    instruction to the model and is not returned to a student (§26.3)."""
 
     content: Mapped[str] = mapped_column(nullable=False)
 
-    generation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-    """A correlation id for the one model call that produced this row (§13.2). Not a
-    foreign key into `chat.generations`: a Council take is not a chat turn and creates
-    no `messages` row, so there is no `generations` row to reference — this is Eulen's
-    own id for the call, minted so a trace or a settlement can name which call this was."""
+    provider_request_id: Mapped[str | None] = mapped_column(default=None)
+    """The provider's own request id for the one model call that produced this row, or null
+    where the provider returned none (§13.2).
+
+    The provider's id rather than a locally-minted one: a correlation id nothing else can be
+    matched against names no call at all. This is the same identifier the ledger's cost row
+    carries for the call (`ModelCall.provider_request_id`), so a take can be traced to what
+    it cost. Not a foreign key: a Council take is not a chat turn and creates no `messages`
+    row, so there is no `generations` row to reference."""
 
 
 # ----------------------------------------------------------- Agent tasks & scheduler ---

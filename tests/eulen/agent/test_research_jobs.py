@@ -81,6 +81,7 @@ PASSAGE = (
 PLAN = json.dumps({"angles": ["what mitosis separates", "how the nuclei form"]})
 
 DEEP_RESEARCH_PLAN = Purpose.DEEP_RESEARCH_PLAN.value
+DEEP_RESEARCH_ROUND = Purpose.DEEP_RESEARCH_ROUND.value
 DEEP_RESEARCH_SYNTHESIS = Purpose.DEEP_RESEARCH_SYNTHESIS.value
 
 
@@ -190,9 +191,9 @@ async def test_a_run_plans_searches_and_publishes_a_verified_report(
     await _student(api, identity, subscribe)
     chunk_id = await _corpus(bounded)
     run_id, thread_id = await _started(api)
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
     provider.say(
-        DEEP_RESEARCH_PLAN,
-        answer(PLAN),
+        DEEP_RESEARCH_ROUND,
         tool_call("mitosis chromosomes nuclei"),
         answer("Found a textbook passage on mitosis; the nuclei part is thin."),
     )
@@ -215,7 +216,7 @@ async def test_a_run_plans_searches_and_publishes_a_verified_report(
     # synthesis was written from.
     [synthesis] = provider.bodies(DEEP_RESEARCH_SYNTHESIS)
     assert PASSAGE in json.dumps(synthesis, ensure_ascii=False)
-    first_batch = provider.bodies(DEEP_RESEARCH_PLAN)[1]
+    first_batch = provider.bodies(DEEP_RESEARCH_ROUND)[0]
     assert [tool["function"]["name"] for tool in first_batch["tools"]] == ["search"]
 
     [message] = await _assistant_messages(bounded, thread_id)
@@ -240,7 +241,8 @@ async def test_a_fabricated_quote_in_a_report_never_reaches_the_student(
     regeneration is asked for, and a second violation degrades to an uncited report."""
     await _student(api, identity, subscribe)
     run_id, thread_id = await _started(api)
-    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), answer("Nothing much turned up."))
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
+    provider.say(DEEP_RESEARCH_ROUND, answer("Nothing much turned up."))
     provider.say(
         DEEP_RESEARCH_SYNTHESIS,
         answer('It "was discovered in 1742 by nobody" [1].'),
@@ -304,7 +306,8 @@ async def test_a_failed_plan_is_survived_and_the_question_itself_is_researched(
 ) -> None:
     await _student(api, identity, subscribe)
     run_id, _ = await _started(api)
-    provider.say(DEEP_RESEARCH_PLAN, unavailable(), answer("A first look."))
+    provider.say(DEEP_RESEARCH_PLAN, unavailable())
+    provider.say(DEEP_RESEARCH_ROUND, answer("A first look."))
 
     await jobs.run_deep_research(_ctx(bounded), str(run_id))
 
@@ -322,7 +325,8 @@ async def test_a_provider_failure_fails_the_run_and_releases_its_hold(
 ) -> None:
     await _student(api, identity, subscribe)
     run_id, thread_id = await _started(api)
-    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), answer("Found little."))
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
+    provider.say(DEEP_RESEARCH_ROUND, answer("Found little."))
     provider.fail(DEEP_RESEARCH_SYNTHESIS)
 
     with pytest.raises(InferenceError):
@@ -432,7 +436,8 @@ async def test_an_overage_funded_run_refunds_to_the_overage_it_came_from(
             )
         ).scalar_one()
     assert entry.from_overage is True
-    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), answer("Found little."))
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
+    provider.say(DEEP_RESEARCH_ROUND, answer("Found little."))
 
     await jobs.run_deep_research(_ctx(bounded), str(run_id))
 
@@ -537,6 +542,11 @@ async def test_council_takes_review_the_others_and_synthesises_in_one_voice(
     [synthesis] = [take for take in stored if take.stage is CouncilStage.SYNTHESIS]
     assert synthesis.content == "The considered answer."
     assert synthesis.agent_role is None
+    # §15.3's disclosure rule on a session's surface: a take names its panelist by a short
+    # label, never by the role prompt itself.
+    assert {
+        take.agent_role for take in stored if take.stage is CouncilStage.TAKE
+    } <= set(council.PANELIST_LABELS)
 
     read = await api.get(f"/v1/council/sessions/{session_id}", headers=bearer(TOKEN))
     assert read.json()["status"] == CouncilStatus.COMPLETED.value
@@ -561,7 +571,7 @@ async def test_a_failed_review_fails_the_session_and_releases_its_hold(
     bounded: AgentRuntime,
     provider: Provider,
 ) -> None:
-    await _student(api, identity, subscribe)
+    user_id = await _student(api, identity, subscribe)
     session_id = await _council(api)
     provider.fail(Purpose.COUNCIL_REVIEW.value)
 
@@ -577,6 +587,15 @@ async def test_a_failed_review_fails_the_session_and_releases_its_hold(
     assert await _ledger_status(bounded, reservation_id) is LedgerStatus.RELEASED
     stages = {take.stage for take in await _takes(bounded, session_id)}
     assert stages == {CouncilStage.TAKE}
+    # §13.1: a session that failed and was refunded must not announce itself as ready —
+    # the ready notification belongs to a session that actually produced an answer.
+    async with bounded.database.session() as session:
+        notified = (
+            (await session.execute(select(Notification).where(Notification.user_id == user_id)))
+            .scalars()
+            .all()
+        )
+    assert notified == []
 
 
 async def test_a_council_synthesis_reads_back_with_its_diagrams_judged(

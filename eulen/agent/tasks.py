@@ -25,13 +25,14 @@ ever depended on their tier in the first place.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
@@ -56,7 +57,7 @@ from eulen.agent.models import (
 )
 from eulen.analytics.vendors import Vendor
 from eulen.chat import service as chat_service
-from eulen.chat.models import MessageRole, Thread
+from eulen.chat.models import Thread
 from eulen.chat.streaming import NotificationStream
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
@@ -145,6 +146,7 @@ async def create(
     deadline_at: datetime | None,
     monitoring_target_url: str | None,
     skill_id: uuid.UUID | None,
+    max_active: int,
     now: datetime | None = None,
 ) -> ScheduledTask:
     """Create one standing task and schedule its first occurrence (§14.1, §14.2).
@@ -155,6 +157,23 @@ async def create(
     """
     if not permits(entitlements_for(subscription), Action.AGENT_TASK):
         raise errors.not_entitled()
+
+    # One account's standing tasks are bounded, counted under its own row lock so two
+    # creations at once cannot both take the last place (§14.1). Paused tasks count:
+    # they are still the student's, and a resume must not find the cap already spent.
+    await session.execute(select(User.id).where(User.id == user.id).with_for_update())
+    standing = await session.scalar(
+        select(func.count())
+        .select_from(ScheduledTask)
+        .where(
+            ScheduledTask.user_id == user.id,
+            ScheduledTask.status.in_((TaskStatus.ACTIVE, TaskStatus.PAUSED)),
+        )
+    )
+    if (standing or 0) >= max_active:
+        raise TaskValidationError(
+            "This account already has as many standing tasks as it can have."
+        )
 
     moment = now if now is not None else datetime.now(UTC)
     if kind is TaskKind.RECURRING_MONITORING:
@@ -278,7 +297,12 @@ async def cancel(session: AsyncSession, task: ScheduledTask) -> None:
 
 
 async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -> None:
-    """Resume a paused task from now, computing a fresh next occurrence (§14.1)."""
+    """Resume a paused task from now, computing a fresh next occurrence (§14.1).
+
+    **The failure count is cleared**, because a resume is the student saying "try again":
+    left where the self-pause put it, the very next single failure re-paused the task
+    immediately, which is not a fresh start but a one-strike rule wearing a resume button.
+    """
     if task.status is not TaskStatus.PAUSED:
         return
     next_run = _next_for(task, after=now)
@@ -287,6 +311,7 @@ async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -
         await session.flush()
         return
     task.status = TaskStatus.ACTIVE
+    task.consecutive_failures = 0
     task.next_run_at = next_run
     await session.flush()
     await _schedule_run(session, task, at=next_run)
@@ -337,6 +362,57 @@ def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
         )
     window = scheduling.DeadlineWindow(task.deadline_at) if task.deadline_at else None
     return window.next_run(after=after) if window is not None else None
+
+
+_FINITE_RULE: Final = re.compile(r"\b(COUNT|UNTIL)=", re.IGNORECASE)
+"""An rrule that ends: `COUNT` bounds the number of occurrences, `UNTIL` its last instant."""
+
+
+def _finite_schedule(task: ScheduledTask) -> bool:
+    """Whether this task's schedule runs out, so a dormant tick must not consume it (§14.5).
+
+    A one-shot `deadline` task, a recurrence bounded by `COUNT` or `UNTIL`, and a recurrence
+    bounded by `deadline_at` all end. Consuming an occurrence while the owner cannot run it
+    would end the task at a date they never chose; an unbounded recurring rule is not finite,
+    because a skipped occurrence there is genuinely one the schedule moves past.
+    """
+    if task.schedule_kind is ScheduleKind.DEADLINE or task.deadline_at is not None:
+        return True
+    rule = task.rrule
+    return rule is not None and _FINITE_RULE.search(rule) is not None
+
+
+async def _defer_dormant(
+    collaborators: TaskCollaborators,
+    *,
+    run_id: uuid.UUID,
+    task_id: uuid.UUID,
+    now: datetime,
+) -> None:
+    """Leave a finite occurrence pending while its owner is dormant (§14.5).
+
+    Nothing ran, so nothing is consumed: the run's own instant is kept, its start is cleared
+    (so a pause or cancel can still withdraw it, `_drop_pending`), and it is re-armed a
+    recheck interval out rather than being skipped away. A re-upgrade then runs the
+    occurrence it would otherwise have lost.
+    """
+    async with collaborators.database.session() as session:
+        run = await session.get(TaskRun, run_id, with_for_update=True)
+        task = await session.get(ScheduledTask, task_id)
+        if run is None or task is None or run.status is not TaskRunStatus.RUNNING:
+            return
+        run.started_at = None
+        session.add(
+            DueWork(
+                id=run.id,
+                kind=RUN_SCHEDULED_TASK,
+                reference=f"{task.id}:{run.scheduled_instant.isoformat()}",
+                owner_user_id=task.user_id,
+                next_run_at=now
+                + timedelta(hours=collaborators.settings.agent_task_dormancy_recheck_hours),
+            )
+        )
+        await session.flush()
 
 
 @dataclass(frozen=True, slots=True)
@@ -427,9 +503,19 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
         kind = task.kind
         instruction = task.instruction
         thread_id = task.thread_id
+        finite = _finite_schedule(task)
         monitoring_url = task.monitoring_target_url
         known_fingerprint = task.monitoring_fingerprint
         language = user.preferred_language
+        university_id = user.university_id
+        major_id = user.major_id
+        # Read as the run executes, so a thread shared since the task was created suppresses
+        # the owner's private uploads from a deadline-prep retrieval exactly as a turn's own
+        # shared-thread rule does (§16.5.1).
+        shared = False
+        if thread_id is not None:
+            thread = await session.get(Thread, thread_id)
+            shared = thread is not None and thread.shared_thread_id is not None
         skill_body = (
             await _skill_body(session, task, task.skill_id, subscription)
             if task.skill_id is not None
@@ -446,9 +532,25 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
             result_ref=checkpoint.result_ref,
             credits_settled=checkpoint.credits_settled,
             failure_reason=checkpoint.failure_reason,
+            # A redelivered occurrence must reach the same self-pause decision its first
+            # attempt would have. The record does not carry whether the failure was the
+            # target's or Eulen's, so a recorded failure_reason is read as the target's —
+            # which is what a check that could not read its page records, and the only kind
+            # that reaches here with a reason (a monitoring check that completed writes no
+            # reason; an internal error never writes a settled figure).
+            counts_as_failure=checkpoint.failure_reason is not None,
         )
     else:
         if not entitled:
+            if finite:
+                # A finite schedule — a one-shot, a COUNT/UNTIL rule — must not be consumed
+                # by a tick its owner could not act on: skipping it would end the task at an
+                # occurrence they never got. The occurrence is left pending and re-armed
+                # (§14.5), so a re-upgrade runs it.
+                await _defer_dormant(
+                    collaborators, run_id=run_id, task_id=task_id, now=datetime.now(UTC)
+                )
+                return "deferred_dormant"
             await _conclude(
                 collaborators,
                 run_id,
@@ -472,6 +574,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
                     language=language,
                     subscription=subscription,
                     skill_body=skill_body,
+                    shared=shared,
                 )
             elif kind is TaskKind.DEADLINE_PREP:
                 outcome = await _run_deadline_prep(
@@ -483,13 +586,20 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
                     language=language,
                     subscription=subscription,
                     skill_body=skill_body,
+                    university_id=university_id,
+                    major_id=major_id,
+                    shared=shared,
                 )
             else:
                 outcome = await _run_parallel_research(
                     collaborators,
                     run_id=run_id,
                     thread_id=thread_id,
-                    instruction=_with_skill(skill_body, instruction),
+                    # The raw instruction, never the skill body folded in: this string becomes
+                    # the run's `query`, which titles the report, forms its citation set and is
+                    # exported (§16.4). A skill's instruction is Eulen's own framing and has no
+                    # business in any of those.
+                    instruction=instruction,
                     user=user,
                     subscription=subscription,
                 )
@@ -501,28 +611,46 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
                 task_id,
                 occurred=occurred,
                 status=TaskRunStatus.FAILED,
-                failed=True,
+                # Eulen's own fault, not the target's: the failure is recorded and announced,
+                # but it must not advance §14.3's self-pause — three of Eulen's errors would
+                # otherwise stop a student's task as if their page had gone away.
+                failed=False,
                 failure_reason="An internal error stopped this run.",
+            )
+            await collaborators.notifier.raise_for(
+                user.id,
+                category=NotificationCategory.AGENT_TASK_RESULT,
+                payload={
+                    "task_id": str(task_id),
+                    "task": recap.label(instruction),
+                    "result_ref": None,
+                    "degraded": True,
+                    "paused": False,
+                },
+                at=datetime.now(UTC),
             )
             return "failed"
 
-    await _conclude(
+    paused = await _conclude(
         collaborators,
         run_id,
         task_id,
         occurred=occurred,
         status=TaskRunStatus.SUCCEEDED,
-        failed=outcome.failure_reason is not None,
+        failed=outcome.counts_as_failure,
         result_ref=outcome.result_ref,
         surfaced=outcome.surfaced,
         credits_settled=outcome.credits_settled,
         failure_reason=outcome.failure_reason,
     )
-    if outcome.surfaced or outcome.failure_reason is not None:
+    if outcome.surfaced or outcome.failure_reason is not None or paused:
         # §14.3's honest failure state reaches the student as a notification of its own
         # rather than as silence: "a task that cannot locate its target records the reason
         # and surfaces a degraded state — never 'nothing new'". A run that genuinely found
         # nothing surfaces nothing, which is §14.1's default and a different fact.
+        #
+        # A self-pause is announced too: a task that has quietly stopped checking is the
+        # silence §14.1 forbids, so a student who wants it resumed is told it is paused.
         await collaborators.notifier.raise_for(
             user.id,
             category=NotificationCategory.AGENT_TASK_RESULT,
@@ -531,6 +659,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
                 "task": recap.label(instruction),
                 "result_ref": outcome.result_ref,
                 "degraded": outcome.failure_reason is not None,
+                "paused": paused,
             },
             at=datetime.now(UTC),
         )
@@ -577,6 +706,15 @@ class _RunOutcome:
     result_ref: str | None = None
     credits_settled: Decimal | None = None
     failure_reason: str | None = None
+    counts_as_failure: bool = False
+    """Whether this outcome is the *target's* failure, and so advances §14.3's self-pause.
+
+    `failure_reason` is set for anything that degraded the run — a lost target, a check
+    that did not happen, a window that could not hold it — because all of those are facts
+    the student should hear. Only a lost target is a failure *of the thing being watched*:
+    a page that throttled Eulen, or a budget that could not afford the check, is Eulen's
+    own condition, and pausing the task after three of those would tell a student their
+    page had gone away because Eulen was at a limit (§14.3, §32.78)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -632,6 +770,7 @@ async def _run_monitoring(
     language: Language,
     subscription: Subscription,
     skill_body: str | None,
+    shared: bool,
 ) -> _RunOutcome:
     """One check, charged exactly when it completed and its result reached the student.
 
@@ -669,6 +808,7 @@ async def _run_monitoring(
                 "This check was skipped rather than run: recent work on this account that did "
                 "not complete has used up what Eulen absorbs, and that recovers within days."
             ),
+            counts_as_failure=False,
         )
     # A check that completes is the student's own standing instruction at work, so it is charged
     # to them at its catalogued price (§18.9) — held before it is made, like every other action.
@@ -680,6 +820,7 @@ async def _run_monitoring(
             surfaced=False,
             credits_settled=Decimal(0),
             failure_reason="This check was skipped: the student's window could not hold it.",
+            counts_as_failure=False,
         )
     # §32.73: a scheduled check is background work — nobody is watching a turn — so the ladder
     # takes its hosted pacing slot as `background`, never taking the token a turn needs.
@@ -727,6 +868,10 @@ async def _run_monitoring(
             surfaced=False,
             credits_settled=_charged(settlement),
             failure_reason=result.failure_reason,
+            # Only a lost target is the watched thing's own failure. `NOT_ATTEMPTED` — the
+            # host asked to be left alone, or the one rung that could read the page was
+            # unavailable — is a fact about Eulen, and must not advance the self-pause.
+            counts_as_failure=result.outcome is monitoring.CheckOutcome.TARGET_LOST,
         )
 
     # A change is put in front of the student before anything is charged, and the digest that
@@ -758,12 +903,18 @@ async def _run_monitoring(
             text = await _phrase(turn, request)
         if text and thread_id is not None:
             async with collaborators.database.session() as session:
-                thread = await session.get(Thread, thread_id)
-                if thread is not None:
-                    message = await chat_service.extend(
-                        session, thread, role=MessageRole.ASSISTANT, content=text, author=author
-                    )
-                    message_id = str(message.id)
+                # Delivered, not extended: a thread shared since the task was created must not
+                # receive the digest, which is derived from the student's standing instruction,
+                # in front of the group (§16.5.1). A private thread is unaffected.
+                message = await chat_service.deliver(
+                    session,
+                    thread_id,
+                    author=author,
+                    content=text,
+                    title=None,
+                    private=shared,
+                )
+                message_id = str(message.id)
     except BaseException:
         await _close(collaborators, subscription, scrape, turn=turn, vendor=use, failed=True)
         raise
@@ -832,6 +983,9 @@ async def _run_deadline_prep(
     language: Language,
     subscription: Subscription,
     skill_body: str | None,
+    university_id: uuid.UUID | None,
+    major_id: uuid.UUID | None,
+    shared: bool,
 ) -> _RunOutcome:
     knowledge = collaborators.knowledge
     prompt = _with_skill(
@@ -867,17 +1021,24 @@ async def _run_deadline_prep(
     turn: MeteredTurn | None = None
     text = ""
     failed = False
+    failure_reason: str | None = None
     result_ref: str | None = None
     # The increment reaches the thread before anything is charged, and a failure anywhere
     # before that releases the hold rather than stranding it: a student is charged for an
     # increment they were given, never for one that was lost between the model and the thread.
     try:
         request = SourceRequest(
-            query=_with_skill(skill_body, instruction),
+            # The student's own instruction, never the skill body folded in: this is the
+            # retrieval query, and Eulen's skill text is not course material to search on.
+            query=instruction,
             language=language.value,
             embedding=None,
             wanted=knowledge.top_k,
             deadline_seconds=knowledge.descent_seconds,
+            university_id=university_id,
+            major_id=major_id,
+            user_id=author,
+            shared=shared,
             reservation_id=reservation.id,
             background=True,
         )
@@ -901,16 +1062,30 @@ async def _run_deadline_prep(
             text = completion.message.content
         except InferenceError:
             failed = True
+            # Surfaced rather than swallowed: a one-shot deadline task that produced nothing
+            # is not "nothing worth surfacing yet" — it is a run that could not do what the
+            # student asked, and §14.1's contract requires them to hear so, not to find a
+            # completed task with no result and no reason.
+            failure_reason = (
+                "This run could not build the study material just now — the writing call "
+                "did not come back. The task's own schedule is unaffected."
+            )
             logger.warning("Deadline-prep call failed", exc_info=True)
 
         if text and thread_id is not None:
             async with collaborators.database.session() as session:
-                thread = await session.get(Thread, thread_id)
-                if thread is not None:
-                    message = await chat_service.extend(
-                        session, thread, role=MessageRole.ASSISTANT, content=text, author=author
-                    )
-                    result_ref = str(message.id)
+                # Delivered, not extended: a thread shared since the task was created must not
+                # receive the increment in front of the group, and the retrieval above already
+                # left the student's private uploads unread for a shared thread (§16.5.1).
+                message = await chat_service.deliver(
+                    session,
+                    thread_id,
+                    author=author,
+                    content=text,
+                    title=None,
+                    private=shared,
+                )
+                result_ref = str(message.id)
     except BaseException:
         await _close(collaborators, subscription, reservation, turn=turn, vendor=(), failed=True)
         raise
@@ -922,10 +1097,13 @@ async def _run_deadline_prep(
         turn=turn,
         vendor=(),
         failed=failed,
-        record=_Record(run_id=run_id, result_ref=result_ref),
+        record=_Record(run_id=run_id, result_ref=result_ref, failure_reason=failure_reason),
     )
     return _RunOutcome(
-        surfaced=bool(text), result_ref=result_ref, credits_settled=_charged(settlement)
+        surfaced=bool(text),
+        result_ref=result_ref,
+        credits_settled=_charged(settlement),
+        failure_reason=failure_reason,
     )
 
 
@@ -1076,11 +1254,15 @@ async def _conclude(
     surfaced: bool = False,
     credits_settled: Decimal | None = None,
     failure_reason: str | None = None,
-) -> None:
+) -> bool:
     """Record how an occurrence ended and book the next one, as one transaction.
 
     Two transactions left a window between them: an occurrence recorded as finished whose
     next was never booked is `already_handled` on redelivery, and the task simply stopped.
+
+    Returns whether this occurrence paused the task (a monitoring task reaching its
+    consecutive-failure limit), so the caller can tell the student *after* the pause has
+    committed rather than from inside a transaction that could still roll back.
     """
     async with collaborators.database.session() as session:
         await _finish_run(
@@ -1092,7 +1274,7 @@ async def _conclude(
             credits_settled=credits_settled,
             failure_reason=failure_reason,
         )
-        await _advance(
+        return await _advance(
             session,
             task_id,
             occurred=occurred,
@@ -1129,7 +1311,7 @@ async def _advance(
     occurred: datetime,
     max_monitoring_failures: int,
     failed: bool = False,
-) -> None:
+) -> bool:
     """Schedule this task's next occurrence, or complete it (§14.2, §14.3's self-pause).
 
     The next occurrence follows **both** the one that just ran and the present: the present
@@ -1138,10 +1320,14 @@ async def _advance(
     instant (a redelivery, a clock a few seconds apart from the dispatcher's) would
     otherwise find that same instant still ahead and re-open it, failing on
     `task_runs`' unique `(task_id, scheduled_instant)`.
+
+    Returns whether the self-pause was taken (`failed` reaching `max_monitoring_failures`
+    on a monitoring task), so the caller can announce it. `failed` is the *target's* failure
+    alone — see `_RunOutcome.counts_as_failure`.
     """
     task = await session.get(ScheduledTask, task_id)
     if task is None or task.status is not TaskStatus.ACTIVE:
-        return
+        return False
     if failed:
         task.consecutive_failures += 1
     else:
@@ -1153,17 +1339,18 @@ async def _advance(
     ):
         task.status = TaskStatus.PAUSED
         await session.flush()
-        return
+        return True
 
     next_run = _next_for(task, after=max(datetime.now(UTC), occurred))
     if next_run is None:
         task.status = TaskStatus.COMPLETED
         await session.flush()
-        return
+        return False
     task.next_run_at = next_run
     task.last_run_at = datetime.now(UTC)
     await session.flush()
     await _schedule_run(session, task, at=next_run)
+    return False
 
 
 __all__ = [

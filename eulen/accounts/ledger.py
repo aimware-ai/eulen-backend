@@ -75,6 +75,10 @@ class Purpose(StrEnum):
     CHAT = "chat"
     ROUTER = "router"
     DEEP_RESEARCH_PLAN = "deep_research_plan"
+    DEEP_RESEARCH_ROUND = "deep_research_round"
+    """One batch of researching under the tool-calling loop — distinct from the planning
+    call that sketched the angles, so §25.2's ledger separates what a run *planned* from
+    what it *researched* rather than recording every round as another plan."""
     DEEP_RESEARCH_SYNTHESIS = "deep_research_synthesis"
     COUNCIL_TAKE = "council_take"
     COUNCIL_REVIEW = "council_review"

@@ -31,7 +31,13 @@ from eulen.agent.models import (
     TaskKind,
 )
 from eulen.agent.runtime import AgentRuntime
-from tests.conftest import StubIdentityProvider, admin_signature, bearer
+from tests.conftest import (
+    ADMIN_API_SECRET,
+    SKILL_REVIEW_API_SECRET,
+    StubIdentityProvider,
+    admin_signature,
+    bearer,
+)
 from tests.eulen.agent.conftest import open_thread, signed_in
 
 Subscribe = Callable[..., Awaitable[Subscription]]
@@ -71,7 +77,9 @@ async def _author(api: httpx2.AsyncClient, name: str = "Exam Cram") -> dict[str,
 
 def _signed(body: dict[str, Any] | None = None) -> tuple[bytes, dict[str, str]]:
     payload = json.dumps(body).encode("utf-8") if body is not None else b""
-    headers = {"X-Eulen-Admin-Signature": admin_signature(payload)}
+    # Signed with the review surface's own secret, not the seat-provisioning one (§15.4):
+    # the two are distinct authorities, and signing with the wrong one must fail here.
+    headers = {"X-Eulen-Admin-Signature": admin_signature(payload, secret=SKILL_REVIEW_API_SECRET)}
     if body is not None:
         headers["Content-Type"] = "application/json"
     return payload, headers
@@ -180,6 +188,58 @@ async def test_the_review_surface_admits_nothing_unsigned(
 
     assert listed.status_code == status.HTTP_401_UNAUTHORIZED
     assert decided.status_code == status.HTTP_401_UNAUTHORIZED
+
+
+async def test_the_review_surface_refuses_the_seat_provisioning_secret(
+    api: httpx2.AsyncClient, agent: AgentRuntime
+) -> None:
+    """§15.4: the review surface is its own authority. A signature made with the institution
+    seat-minting secret must not open it, or the two powers are really one."""
+    forged = {"X-Eulen-Admin-Signature": admin_signature(b"", secret=ADMIN_API_SECRET)}
+
+    assert (await api.get(REVIEW, headers=forged)).status_code == status.HTTP_401_UNAUTHORIZED
+
+
+async def test_editing_a_listed_skill_withdraws_it_until_it_is_reviewed_again(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§15.4: the listed body is the reviewed body. An edit makes the listing stale, so the
+    skill leaves the library until a reviewer lists the new text."""
+    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    skill = await _author(api)
+    await _publish_and_list(api, skill["id"])
+
+    edited = await api.patch(
+        f"/v1/skills/{skill['id']}",
+        json={"body": "Something else entirely."},
+        headers=bearer(AUTHOR),
+    )
+    assert edited.status_code == status.HTTP_200_OK
+
+    library = await api.get("/v1/skills/community", headers=bearer(AUTHOR))
+    assert library.json() == []
+
+
+async def test_the_owner_can_read_a_skills_body_and_a_stranger_cannot(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§15.3: a skill's body is visible to the student who owns it and to no one else."""
+    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    skill = await _author(api)
+
+    mine = await api.get(f"/v1/skills/{skill['id']}", headers=bearer(AUTHOR))
+    assert mine.status_code == status.HTTP_200_OK
+    assert mine.json()["body"] == "Summarise the material as a one-page revision sheet."
+
+    await _on(api, identity, subscribe, ADOPTER, Tier.ESCAPE)
+    theirs = await api.get(f"/v1/skills/{skill['id']}", headers=bearer(ADOPTER))
+    assert theirs.status_code == status.HTTP_404_NOT_FOUND
 
 
 async def test_deciding_an_unknown_publication_is_not_found(

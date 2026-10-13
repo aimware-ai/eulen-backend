@@ -238,6 +238,7 @@ async def start(
     credit_service: CreditService,
     client: InferenceClient,
     settings: AppSettings,
+    idempotency_key: str | None = None,
     now: datetime | None = None,
 ) -> DeepResearchRun:
     """§12.2's one entry point for both doors: refuse, hold, then open the run.
@@ -246,9 +247,32 @@ async def start(
     not entitled, then Mach's own rolling allowance, then the general pool's own
     admission. Nothing expensive happens before the last of these — the hold is the
     first thing that can cost anything.
+
+    **A retried request with the same `idempotency_key` is the same run** (§26.3): a
+    double-click, or a client that resends after a dropped response, finds the run it
+    already started and is handed it back — no second reservation, no second run. The
+    key is looked up before the entitlement and cap checks and before any hold, so the
+    retry is cheap; the unique `(user_id, idempotency_key)` constraint is what makes two
+    genuinely concurrent requests resolve to one run rather than two.
     """
     if not confirmed:
         raise errors.confirmation_required()
+
+    if idempotency_key is not None:
+        existing = (
+            (
+                await session.execute(
+                    select(DeepResearchRun).where(
+                        DeepResearchRun.user_id == user.id,
+                        DeepResearchRun.idempotency_key == idempotency_key,
+                    )
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if existing is not None:
+            return existing
 
     moment = now if now is not None else datetime.now(UTC)
     entitlements = entitlements_for(subscription)
@@ -257,6 +281,11 @@ async def start(
 
     if entitlements.deep_research is DeepResearchAccess.LIMITED:
         window_start = moment - timedelta(days=5)
+        # The student's own row, locked while the rolling count is taken, so two starts
+        # racing for the last of Mach's allowance serialise rather than both reading a
+        # count below the cap and both opening a run past it. The same pattern
+        # `study_groups.create_group` uses to count an owner's groups under a lock.
+        await session.execute(select(User.id).where(User.id == user.id).with_for_update())
         if (
             await _mach_runs_in_window(session, user.id, since=window_start)
             >= settings.deep_research_mach_run_cap_per_5d
@@ -285,6 +314,7 @@ async def start(
         thread_id=thread_id,
         status=DeepResearchStatus.QUEUED,
         query=query,
+        idempotency_key=idempotency_key,
         reservation_id=admission.reservation.id,
         credits_reserved=admission.reservation.credits,
     )
@@ -434,6 +464,9 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
             )
 
             batch_transcript = list(transcript)
+            # One repeat guard for the whole run, not one per batch: a search the model made
+            # in an earlier batch must not be re-run, and re-charged, in a later one.
+            seen: set[tuple[str, str]] = set()
             for batch_number in range(1, settings.deep_research_batch_ceiling + 1):
                 if await _cancelled(collaborators.database, run_id):
                     stop_reason = DeepResearchStopReason.CANCELLED
@@ -447,11 +480,12 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
                     result: ToolLoopResult = await run_tool_loop(
                         turn,
                         messages=tuple(batch_transcript),
-                        purpose=Purpose.DEEP_RESEARCH_PLAN,
-                        effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial),
+                        purpose=Purpose.DEEP_RESEARCH_ROUND,
+                        effort=effort_for(Purpose.DEEP_RESEARCH_ROUND, dial),
                         tools=tools,
                         call_ceiling=settings.deep_research_tool_call_ceiling,
                         default_timeout_seconds=settings.tool_call_timeout_seconds,
+                        seen=seen,
                     )
                 except HoldExhaustedError:
                     # The student's budget cannot hold another round: the research ends here
@@ -496,6 +530,14 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
                 )
             else:
                 turn.release_protection()
+                # The thread's sharing state is read once more before the report lands: a run
+                # that started private and is now shared read the student's own uploads, so
+                # its report goes to their private copy rather than in front of the group
+                # (§16.5.1). A run that started shared never read them, so it delivers as
+                # usual.
+                deliver_privately = (not shared) and await _thread_shared(
+                    collaborators.database, thread_id
+                )
                 message_id = await _synthesise_and_publish(
                     turn,
                     database=collaborators.database,
@@ -505,6 +547,7 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
                     thread_id=thread_id,
                     author=user_id,
                     title=query,
+                    deliver_privately=deliver_privately,
                 )
                 await _finish(
                     collaborators.database,
@@ -558,6 +601,18 @@ async def _cancelled(database: Database, run_id: uuid.UUID) -> bool:
         return run is not None and run.status == DeepResearchStatus.CANCELLED
 
 
+async def _thread_shared(database: Database, thread_id: uuid.UUID) -> bool:
+    """Whether the run's thread is shared through a study group *now* (§16.5.1).
+
+    Read again at delivery, not only at the run's start: a thread shared while the run was
+    in flight has to change where the report lands, or the report read private material into
+    the group.
+    """
+    async with database.session() as session:
+        thread = await session.get(Thread, thread_id)
+        return thread is not None and thread.shared_thread_id is not None
+
+
 async def _update_run(database: Database, run_id: uuid.UUID, **fields: object) -> None:
     async with database.session() as session:
         run = await session.get(DeepResearchRun, run_id)
@@ -577,6 +632,7 @@ async def _synthesise_and_publish(
     thread_id: uuid.UUID,
     author: uuid.UUID,
     title: str,
+    deliver_privately: bool,
 ) -> uuid.UUID:
     """§12.3's final pass, §10.12's citation guarantee applied to the whole run's
     report, and the report published as the thread's next assistant message — at the tip
@@ -631,7 +687,12 @@ async def _synthesise_and_publish(
 
     async with database.session() as session:
         message = await chat_service.deliver(
-            session, thread_id, author=author, content=current, title=title
+            session,
+            thread_id,
+            author=author,
+            content=current,
+            title=title,
+            private=deliver_privately,
         )
         for citation in checked:
             if citation.chunk_id is None:

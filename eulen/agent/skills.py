@@ -44,6 +44,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Final
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -63,6 +64,14 @@ from eulen.inference.wire import Message
 
 CATALOG_OPEN: str = "[skills available to invoke]"
 CATALOG_CLOSE: str = "[end of available skills]"
+
+SKILL_NAME_MAX_CHARACTERS: Final = 200
+"""The bound on a name as the catalog renders it (§15.3).
+
+A name is written by a student and shown in every turn's region A, so an unbounded one is
+a catalog entry a single skill can make arbitrarily expensive. Matches the schema's own
+`max_length`, and is applied here as well because a skill adopted from a listing or seeded
+as a platform skill could otherwise arrive longer than the schema would have allowed."""
 
 
 class SkillNotInvocableError(ValueError):
@@ -153,8 +162,9 @@ def catalog_message(entries: tuple[Skill, ...], *, description_limit: int) -> Me
         return None
     lines = [CATALOG_OPEN]
     for skill in entries:
+        name = skill.name[:SKILL_NAME_MAX_CHARACTERS]
         description = skill.description[:description_limit]
-        lines.append(f"- {skill.name}: {description}")
+        lines.append(f"- {name}: {description}")
     lines.append(CATALOG_CLOSE)
     return Message.user("\n".join(lines))
 
@@ -202,7 +212,7 @@ async def create(
     skill = Skill(
         owner_user_id=user_id,
         provenance=SkillProvenance.USER_CREATED,
-        name=name,
+        name=name[:SKILL_NAME_MAX_CHARACTERS],
         description=description[: settings.skill_description_max_characters],
         body=body[: settings.skill_body_max_characters],
         status=SkillStatus.ACTIVE,
@@ -219,20 +229,59 @@ async def update(
     name: str | None,
     description: str | None,
     body: str | None,
+    status: SkillStatus | None,
     settings: AppSettings,
 ) -> Skill:
     """Edit a student's own skill. Never a published one's already-adopted copies —
     see this module's docstring: adoption copies the body, so an edit here changes
-    nothing an adopter reads (§15.4)."""
-    if name is not None:
-        skill.name = name
-    if description is not None:
+    nothing an adopter reads (§15.4).
+
+    **Editing a listed skill withdraws its listing** (`_withdraw_listing`): the community
+    library serves the live row, so an edit made after approval would otherwise reach every
+    new adopter unreviewed. The change sends it back to `pending`, and it returns to the
+    library only when a reviewer lists it again.
+
+    **`status` is the student's own on/off switch** (§15.5): `dormant` hides the skill from
+    the catalog and refuses invocation without deleting anything, exactly as a downgrade
+    does — and it is independent of the tier computation `usable_provenances` performs.
+    """
+    changed = False
+    if name is not None and name != skill.name:
+        skill.name = name[:SKILL_NAME_MAX_CHARACTERS]
+        changed = True
+    if description is not None and description != skill.description:
         skill.description = description[: settings.skill_description_max_characters]
-    if body is not None:
+        changed = True
+    if body is not None and body != skill.body:
         skill.body = body[: settings.skill_body_max_characters]
+        changed = True
+    if status is not None:
+        skill.status = status
     skill.updated_at = datetime.now(UTC)
+    if changed:
+        await _withdraw_listing(session, skill.id)
     await session.flush()
     return skill
+
+
+async def _withdraw_listing(session: AsyncSession, skill_id: uuid.UUID) -> None:
+    """Send a listed skill back to `pending` after an edit (§15.4).
+
+    The one place a listing can be withdrawn by an edit. A pending or rejected publication
+    is left as it is — it is already awaiting a decision, and the edit is simply part of what
+    the reviewer will see.
+    """
+    found = await session.execute(
+        select(SkillPublication).where(
+            SkillPublication.skill_id == skill_id,
+            SkillPublication.status == SkillPublicationStatus.LISTED,
+        )
+    )
+    for publication in found.scalars().all():
+        publication.status = SkillPublicationStatus.PENDING
+        publication.reviewer_id = None
+        publication.decision_note = None
+        publication.decided_at = None
 
 
 async def submit_for_review(session: AsyncSession, skill: Skill) -> SkillPublication:
@@ -242,9 +291,31 @@ async def submit_for_review(session: AsyncSession, skill: Skill) -> SkillPublica
     that starts the review clock, and only a user-created skill may take it: a
     platform skill is already reviewed by construction and an agent-created one has
     no author to have written something unsafe on purpose.
+
+    **Idempotent while a review is live.** A skill that is already `pending` or `listed`
+    returns that publication rather than filing a second one — a double-submit filed two
+    pending rows, and a skill listed twice appeared twice in the community library.
     """
     if skill.provenance is not SkillProvenance.USER_CREATED:
         raise errors.not_entitled()
+    existing = (
+        (
+            await session.execute(
+                select(SkillPublication)
+                .where(
+                    SkillPublication.skill_id == skill.id,
+                    SkillPublication.status.in_(
+                        (SkillPublicationStatus.PENDING, SkillPublicationStatus.LISTED)
+                    ),
+                )
+                .order_by(SkillPublication.created_at.desc())
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if existing is not None:
+        return existing
     publication = SkillPublication(skill_id=skill.id, status=SkillPublicationStatus.PENDING)
     session.add(publication)
     await session.flush()

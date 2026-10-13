@@ -71,6 +71,11 @@ EXPECTED_TABLES = {
     "document_revisions",
     "scheduled_tasks",
     "task_runs",
+    "deep_research_runs",
+    "council_sessions",
+    "council_takes",
+    "skills",
+    "skill_publications",
     "credit_ledger",
     "ledger_lines",
     "notifications",
@@ -87,6 +92,11 @@ EXPECTED_TABLES = {
 `message_citations`, `user_memories` including superseded rows,
 `library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`
 with its `ledger_lines`, `notifications`, and the account's part in its study groups."
+
+Plus §12–§15's agentic records, which the first cut of this archive omitted: a student's
+Deep Research runs, their Council sessions and takes, and the skills they authored with
+their publication rows. The record is incomplete without them — "what a turn actually saw"
+is the archive's whole purpose, and a research run is a turn's worth of it.
 """
 
 

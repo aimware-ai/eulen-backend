@@ -47,10 +47,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Final
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
@@ -122,8 +124,27 @@ SYNTHESIS_INSTRUCTION: Final = (
 )
 
 
+PANELIST_LABELS: Final[tuple[str, ...]] = (
+    "precision",
+    "lateral",
+    "practical",
+    "skeptic",
+)
+"""A short name for each of §13.3's four postures, stored and returned as `agent_role`.
+
+**The label, never the prompt.** §13.2's take prompt text is Eulen's own framing of a
+panelist; storing it on the row and returning it from the API put Eulen's internal
+instruction to the model in front of the student — exactly the implementation detail
+§26.3's no-internal-disclosure rule and this module's own synthesis constraint keep out of
+the answer. The label names the posture for a reader; the prompt stays in the request."""
+
+
 def _panelist_role(index: int) -> str:
     return PANELIST_ROLES[index % len(PANELIST_ROLES)]
+
+
+def _panelist_label(index: int) -> str:
+    return PANELIST_LABELS[index % len(PANELIST_LABELS)]
 
 
 def _estimate(messages: tuple[WireMessage, ...], metering: CreditService) -> int:
@@ -197,6 +218,7 @@ async def start(
     question: str,
     credit_service: CreditService,
     client: InferenceClient,
+    idempotency_key: str | None = None,
     now: datetime | None = None,
 ) -> CouncilSession:
     """Reserve and open one Council session (§13.2, §18.5).
@@ -206,7 +228,27 @@ async def start(
     "refuses before the block is entered" property `MeteredInference.turn` documents,
     reused manually here for the reason `deep_research.py`'s own docstring gives:
     settlement, not release, is what a run's real cost needs.
+
+    **A retried request with the same `idempotency_key` is the same session** (§26.3): the
+    existing session is returned before any hold is taken, so a double-click convenes one
+    Council and holds one reservation, not two.
     """
+    if idempotency_key is not None:
+        existing = (
+            (
+                await session.execute(
+                    select(CouncilSession).where(
+                        CouncilSession.user_id == user.id,
+                        CouncilSession.idempotency_key == idempotency_key,
+                    )
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if existing is not None:
+            return existing
+
     moment = now if now is not None else datetime.now(UTC)
     dial = user.council_reasoning_default
     effort = effort_for(Purpose.COUNCIL_TAKE, dial)
@@ -233,6 +275,7 @@ async def start(
         question=question,
         status=CouncilStatus.QUEUED,
         reasoning_effort=effort.value,
+        idempotency_key=idempotency_key,
         reservation_id=admission.reservation.id,
         credits_reserved=admission.reservation.credits,
     )
@@ -295,7 +338,11 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
         await session.flush()
         user_id = council_session.user_id
         question = council_session.question
-        dial = user.council_reasoning_default
+        # From the session's own row, not the live preference: the hold was taken at this
+        # effort, so the session must run at this effort. Reading the current dial here let a
+        # student raise it between start and run — the run would then call above the hold it
+        # was admitted against, and the difference could exceed the reservation.
+        effort = ReasoningEffort(council_session.reasoning_effort)
         language = user.preferred_language
 
     turn = MeteredTurn(
@@ -310,7 +357,6 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
     settings = collaborators.settings
     panelist_count = settings.council_panelist_count
     prefix: tuple[WireMessage, ...] = (region_a(language), WireMessage.user(question))
-    effort = effort_for(Purpose.COUNCIL_TAKE, dial)
 
     try:
         # No action may outlive its hold (`admitted_work_ceiling`): one still working when
@@ -320,11 +366,9 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
             collaborators.credits.seconds_left(reservation, datetime.now(UTC))
         ):
             takes = tuple(
-                await asyncio.gather(
-                    *(
-                        _take(turn, prefix=prefix, effort=effort, role=_panelist_role(index))
-                        for index in range(panelist_count)
-                    )
+                await _all_or_cancel(
+                    _take(turn, prefix=prefix, effort=effort, index=index)
+                    for index in range(panelist_count)
                 )
             )
             await _record(
@@ -332,11 +376,9 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
             )
 
             reviews = tuple(
-                await asyncio.gather(
-                    *(
-                        _review(turn, prefix=prefix, effort=effort, index=index, takes=takes)
-                        for index in range(panelist_count)
-                    )
+                await _all_or_cancel(
+                    _review(turn, prefix=prefix, effort=effort, index=index, takes=takes)
+                    for index in range(panelist_count)
                 )
             )
             await _record(
@@ -344,7 +386,7 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
             )
 
             synthesis_text, synthesis_id = await _synthesise(
-                turn, prefix=prefix, dial=dial, takes=takes, reviews=reviews
+                turn, prefix=prefix, effort=effort, takes=takes, reviews=reviews
             )
             await _record(
                 collaborators.database,
@@ -392,10 +434,14 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
                 calls=turn.recorded,
                 at=datetime.now(UTC),
             )
-    finally:
         # §17.4's `council_ready`: a **durable** notification, not only a stream event.
         # A session finishes minutes after it was started and the student may well have
         # closed the tab, which is exactly the case §17.4 requires a durable row for.
+        #
+        # On the success path alone. A failed session is released, not delivered, and a
+        # "your Council session is ready" row for a session with no answer sends a student
+        # to read a deliberation that does not exist; §14.3's honest-degradation rule applies
+        # to §17.4's categories too.
         await collaborators.notifier.raise_for(
             user_id,
             category=NotificationCategory.COUNCIL_READY,
@@ -404,18 +450,40 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
         )
 
 
+async def _all_or_cancel[T](coroutines: Iterable[Awaitable[T]]) -> tuple[T, ...]:
+    """Await every one concurrently, and if any fails, cancel the rest before re-raising.
+
+    §13.2 step 2's takes and step 3's reviews are issued together. A bare `gather` leaves
+    the siblings running when one raises, so a failed stage kept calling the provider —
+    `council_panelist_count` calls the student is neither shown nor fairly charged for, on
+    a session that is about to be released whole. Cancelling the survivors stops the calls
+    the failure made pointless, and the original exception is what propagates, so the
+    caller's `except` still sees the provider error rather than a cancellation.
+    """
+    tasks = [asyncio.ensure_future(coroutine) for coroutine in coroutines]
+    try:
+        return tuple(await asyncio.gather(*tasks))
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        # Let the cancellations unwind so their connections close before the failure leaves
+        # this frame. Exceptions are absorbed: the first one is the real cause, already on
+        # its way out.
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+
 async def _take(
-    turn: MeteredTurn, *, prefix: tuple[WireMessage, ...], effort: ReasoningEffort, role: str
-) -> tuple[str, str, uuid.UUID]:
+    turn: MeteredTurn, *, prefix: tuple[WireMessage, ...], effort: ReasoningEffort, index: int
+) -> tuple[str, str, str | None]:
     """One independent panelist's first-pass answer (§13.2 step 2, §13.3)."""
-    call_id = uuid.uuid4()
     request = InferenceRequest(
-        messages=(*prefix, WireMessage.user(role)),
+        messages=(*prefix, WireMessage.user(_panelist_role(index))),
         purpose=Purpose.COUNCIL_TAKE,
         effort=effort,
     )
     completion = await turn.complete(request)
-    return role, completion.message.content, call_id
+    return _panelist_label(index), completion.message.content, completion.provider_request_id
 
 
 async def _review(
@@ -424,34 +492,42 @@ async def _review(
     prefix: tuple[WireMessage, ...],
     effort: ReasoningEffort,
     index: int,
-    takes: tuple[tuple[str, str, uuid.UUID], ...],
-) -> tuple[str, str, uuid.UUID]:
-    """One panelist reviewing every *other* take (§13.2 step 3)."""
-    own_role = _panelist_role(index)
+    takes: tuple[tuple[str, str, str | None], ...],
+) -> tuple[str, str, str | None]:
+    """One panelist reviewing every *other* take (§13.2 step 3).
+
+    Each other take is named by its panelist's own label rather than by a positional
+    "Take N", so the review's reference to what it is reviewing survives however the rows
+    are later read back and displayed.
+    """
+    own_label = _panelist_label(index)
     others = "\n\n".join(
-        f"Take {position + 1}: {content}"
-        for position, (_, content, _) in enumerate(takes)
+        f"{label}: {content}"
+        for position, (label, content, _) in enumerate(takes)
         if position != index
     )
-    call_id = uuid.uuid4()
     request = InferenceRequest(
         messages=(*prefix, WireMessage.user(REVIEW_INSTRUCTION_TEMPLATE.format(others=others))),
         purpose=Purpose.COUNCIL_REVIEW,
         effort=effort,
     )
     completion = await turn.complete(request)
-    return own_role, completion.message.content, call_id
+    return own_label, completion.message.content, completion.provider_request_id
 
 
 async def _synthesise(
     turn: MeteredTurn,
     *,
     prefix: tuple[WireMessage, ...],
-    dial: ReasoningTemperature,
-    takes: tuple[tuple[str, str, uuid.UUID], ...],
-    reviews: tuple[tuple[str, str, uuid.UUID], ...],
-) -> tuple[str, uuid.UUID]:
-    """§13.2 step 4: one final pass, in Eulen's own voice."""
+    effort: ReasoningEffort,
+    takes: tuple[tuple[str, str, str | None], ...],
+    reviews: tuple[tuple[str, str, str | None], ...],
+) -> tuple[str, str | None]:
+    """§13.2 step 4: one final pass, in Eulen's own voice.
+
+    `effort` is the effort the session was admitted at — the same one its takes and reviews
+    ran at — rather than a dial read afresh, so the synthesis cannot exceed the hold the
+    session took for it (§13.4, §18.5)."""
     deliberation = "\n\n".join(
         (
             "\n\n".join(f"Take: {content}" for _, content, _ in takes),
@@ -462,10 +538,10 @@ async def _synthesise(
     request = InferenceRequest(
         messages=(*prefix, WireMessage.user(instruction)),
         purpose=Purpose.COUNCIL_SYNTHESIS,
-        effort=effort_for(Purpose.COUNCIL_SYNTHESIS, dial),
+        effort=effort,
     )
     completion = await turn.complete(request)
-    return completion.message.content, uuid.uuid4()
+    return completion.message.content, completion.provider_request_id
 
 
 async def _record(
@@ -473,23 +549,33 @@ async def _record(
     session_id: uuid.UUID,
     *,
     stage: CouncilStage,
-    entries: tuple[tuple[str | None, str, uuid.UUID], ...],
+    entries: tuple[tuple[str | None, str, str | None], ...],
 ) -> None:
+    """Write one stage's rows, each with its own ordinal.
+
+    `ordinal` is the entry's position in `entries`, which is the model's own order — the
+    order the review prompts name and the client must read back. Rows written in one
+    transaction share `created_at` (Postgres `now()` is the transaction's start), so ordering
+    by `created_at` alone left the display order to the database's choice; the ordinal is
+    what makes it the order they were generated in.
+    """
     async with database.session() as session:
-        for agent_role, content, call_id in entries:
+        for ordinal, (agent_role, content, provider_request_id) in enumerate(entries):
             session.add(
                 CouncilTake(
                     session_id=session_id,
                     stage=stage,
+                    ordinal=ordinal,
                     agent_role=agent_role,
                     content=content,
-                    generation_id=call_id,
+                    provider_request_id=provider_request_id,
                 )
             )
         await session.flush()
 
 
 __all__ = [
+    "PANELIST_LABELS",
     "PANELIST_ROLES",
     "REVIEW_INSTRUCTION_TEMPLATE",
     "SYNTHESIS_INSTRUCTION",
