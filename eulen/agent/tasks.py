@@ -78,7 +78,7 @@ from eulen.knowledge.sources import SourceRequest
 from eulen.retention import recap
 from eulen.retention.models import NotificationCategory
 from eulen.retention.notifications import Notifier
-from eulen.workspace import card_generation
+from eulen.workspace import card_generation, cards
 from eulen.workspace.models import CardSetKind
 
 logger = logging.getLogger(__name__)
@@ -978,7 +978,24 @@ async def _store_cards(
 
     The set is tagged `created_by=agent_task` with this task's id and keyed on the run, so a
     redelivery stores one set rather than two.
+
+    **And a redelivery does not buy a second answer either.** The run key is deterministic, so
+    the set an earlier attempt stored is looked up *before* the call is made: a run that died
+    between storing its set and its checkpoint re-runs, and the second attempt finds the set and
+    returns rather than paying for the same cards again — which is what the key alone could not
+    prevent, since a key makes the *write* idempotent and says nothing about the spend that
+    precedes it. The lookup is a read of a row on the run's own key, so the common case, where
+    there is nothing to find, costs one indexed select.
     """
+    key = card_generation.task_set_key(task_id, run_id)
+    async with collaborators.database.session() as session:
+        existing = await cards.by_idempotency_key(session, author, key)
+    if existing is not None:
+        logger.info(
+            "A redelivered run found the card set its earlier attempt stored",
+            extra={"task_id": str(task_id), "task_run_id": str(run_id)},
+        )
+        return
     try:
         generated = await card_generation.generate_on_turn(
             turn,

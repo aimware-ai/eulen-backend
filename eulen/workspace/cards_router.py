@@ -4,7 +4,8 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -23,7 +24,7 @@ from eulen.workspace.models import (
     CardSetCreator,
     CardSetKind,
 )
-from eulen.workspace.runtime import runtime_of
+from eulen.workspace.runtime import WorkspaceRuntime, runtime_of
 
 router = APIRouter(prefix="/v1", tags=["cards"])
 
@@ -124,6 +125,27 @@ class GenerateCardsRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=300)
 
 
+@asynccontextmanager
+async def _claimed(
+    runtime: WorkspaceRuntime, user_id: uuid.UUID, idempotency_key: str | None
+) -> AsyncIterator[bool]:
+    """Hold this generation's claim, or yield immediately where there is nothing to claim.
+
+    **A request with no `Idempotency-Key` is a client asking twice, and two of those are two
+    answers** — so there is no claim to take and nobody to contend with. Yielding `True` rather
+    than refusing keeps one code path in the route, and the branch is here rather than in
+    `Claims.hold` because "no key means no identity to claim under" is this endpoint's policy
+    rather than the primitive's rule.
+    """
+    if idempotency_key is None:
+        yield True
+        return
+    async with runtime.claims.hold(
+        "card-generation", str(user_id), idempotency_key, ttl=card_generation.CLAIM_LEASE
+    ) as held:
+        yield held
+
+
 @router.post(
     "/card-sets/generate", status_code=status.HTTP_201_CREATED, summary="Generate a card set"
 )
@@ -139,54 +161,78 @@ async def generate_card_set(
     `created_by=skill` because a platform capability produced it rather than the student
     typing it or an agent task running.
 
-    **`Idempotency-Key` makes a retry free — the retry that actually happens.** Answering costs
+    **`Idempotency-Key` makes a retry free, including the retry that overlaps.** Answering costs
     a model call, so a client that retried after a dropped connection would otherwise buy a
     second answer to the same request: with a key it is handed the set the first attempt wrote
-    and charged once.
+    and charged once. Two mechanisms, and neither is sufficient alone:
 
-    What a key does *not* do is serialise two requests that are genuinely in flight at the same
-    instant. Both pass the check above, both call the model, and the unique constraint on
-    `(user_id, idempotency_key)` discards the second's set — so one set is stored either way and
-    the cost of the overlap is one wasted call, not a duplicate. Closing that would need a
-    cross-request lock, which is a new primitive in the cache for a case a client cannot
-    meaningfully produce; the honest record is what the constraint guarantees.
+    - **A lease, taken before anything is spent** (`runtime.claims`), so a second request that
+      arrives while the first is still generating is told the work is in flight rather than
+      buying its own answer. The loser re-reads the set first, because the holder may have
+      finished in between; only if it has not does the request fail with `too_many_actions` —
+      the same answer §18.5 gives a running action, and one whose remedy is to ask again.
+      The lease is released after the write has been committed, never before, so a retry that
+      slips in behind a *successful* attempt always finds the set.
+    - **The unique constraint on `(user_id, idempotency_key)`**, which is what makes the claim
+      durable rather than merely likely: if the lease ever lapsed early — a process killed
+      mid-call, a clock jump, a Redis failover — both callers would write and exactly one would
+      win, so no sequence of failures can produce two sets.
+
+    The lease is a *lease*, so nothing has to be repaired after a crash: it expires, and the next
+    retry runs. That is the property the two mechanisms share — this endpoint can be retried at
+    any moment, in any order, with any overlap, and it spends once.
     """
     runtime = runtime_of(request)
     try:
-        async with runtime.database.session() as session:
-            existing = await cards.by_idempotency_key(session, principal.user_id, idempotency_key)
-            if existing is not None:
+        async with _claimed(runtime, principal.user_id, idempotency_key) as held:
+            if not held:
+                # Someone else holds this key, so nothing is spent here. The set first, in case
+                # they finished between our claim attempt and this read.
+                async with runtime.database.session() as session:
+                    existing = await cards.by_idempotency_key(
+                        session, principal.user_id, idempotency_key
+                    )
+                    session.expunge_all()
+                if existing is not None:
+                    return _set_response(existing)
+                raise errors.too_many_actions()
+
+            async with runtime.database.session() as session:
+                existing = await cards.by_idempotency_key(
+                    session, principal.user_id, idempotency_key
+                )
+                if existing is not None:
+                    session.expunge_all()
+                    return _set_response(existing)
+                title = body.title
+                if body.source == "document":
+                    document = await writer.get_document(session, principal.user_id, body.source_id)
+                    text = card_generation.document_text(
+                        document, diagram_max_characters=runtime.diagram_max_characters
+                    )
+                    title = title or document.title
+                else:
+                    item = await library.get_item(session, principal.user_id, body.source_id)
+                    # A bookmark names the document it points at; every other kind owns its own
+                    # (§16.1). The same resolution §10.6's scope makes.
+                    text = await card_generation.library_item_text(
+                        session, principal.user_id, item.bookmarked_document_id or item.id
+                    )
+                    title = title or item.title
+                card_set = await card_generation.generate(
+                    runtime.database,
+                    session,
+                    metered=runtime.metered,
+                    subscription=principal.entitlements.subscription,
+                    owner_user_id=principal.user_id,
+                    source_text=text,
+                    title=title or "Study set",
+                    kind=body.kind,
+                    count=body.count,
+                    language=principal.user.preferred_language,
+                    idempotency_key=idempotency_key,
+                )
                 session.expunge_all()
-                return _set_response(existing)
-            title = body.title
-            if body.source == "document":
-                document = await writer.get_document(session, principal.user_id, body.source_id)
-                text = card_generation.document_text(
-                    document, diagram_max_characters=runtime.diagram_max_characters
-                )
-                title = title or document.title
-            else:
-                item = await library.get_item(session, principal.user_id, body.source_id)
-                # A bookmark names the document it points at; every other kind owns its own
-                # (§16.1). The same resolution §10.6's scope makes.
-                text = await card_generation.library_item_text(
-                    session, principal.user_id, item.bookmarked_document_id or item.id
-                )
-                title = title or item.title
-            card_set = await card_generation.generate(
-                runtime.database,
-                session,
-                metered=runtime.metered,
-                subscription=principal.entitlements.subscription,
-                owner_user_id=principal.user_id,
-                source_text=text,
-                title=title or "Study set",
-                kind=body.kind,
-                count=body.count,
-                language=principal.user.preferred_language,
-                idempotency_key=idempotency_key,
-            )
-            session.expunge_all()
     except card_generation.GenerationRefusedError as error:
         raise errors.invalid_scope(error.reason) from error
     return _set_response(card_set)

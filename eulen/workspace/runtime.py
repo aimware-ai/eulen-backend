@@ -18,7 +18,7 @@ from config.base import AppSettings
 from eulen.accounts.credits import CreditService
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
-from eulen.data.redis import Cache, RedisConnection
+from eulen.data.redis import Cache, Claims, RedisConnection
 from eulen.inference.metered import MeteredInference
 from eulen.inference.runtime import InferenceRuntime
 from eulen.knowledge import ingest as batch_embed
@@ -58,6 +58,15 @@ class WorkspaceRuntime:
     authorize redirect and its callback (§16.1) — the one piece of state a stateless
     request/callback pair needs, and the same `Cache` role every other short-lived value
     in this backend uses (§4.4)."""
+
+    claims: Claims
+    """The leases that make a retryable model call happen once (§16.3, §18.5).
+
+    A second `Cache` wrapper over the same connection, deliberately rather than reusing
+    `oauth_state`: that field is named for the one thing it holds, a pending OAuth1 request
+    token, and a claim is a different kind of short-lived value with a different rule — a lease
+    nobody may read, only hold. Both are stateless wrappers over one pool, so the second costs
+    nothing but a name that tells the truth."""
 
     queue: ArqRedis | None = None
     """Where Library ingestion, reference-manager import and export-render jobs are
@@ -151,6 +160,7 @@ def build_workspace_runtime(
             embed=embed,
         ),
         oauth_state=Cache(redis),
+        claims=Claims(redis),
         queue=queue,
         secrets=secrets,
         zotero_client_id=settings.zotero_client_id,

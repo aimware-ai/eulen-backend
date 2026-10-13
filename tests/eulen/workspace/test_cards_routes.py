@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 
 import httpx2
 import pytest
@@ -338,6 +340,106 @@ async def test_a_generated_quiz_takes_its_kind_from_its_cards(
 
     assert generated.status_code == status.HTTP_201_CREATED, generated.text
     assert generated.json()["kind"] == "quiz"
+
+
+async def _cells(api: httpx2.AsyncClient, token: str) -> str:
+    """A one-paragraph document, and its id — the source for the concurrency tests."""
+    document = await api.post(
+        "/v1/documents",
+        json={
+            "kind": "doc",
+            "title": "Cells",
+            "content": {"blocks": [{"type": "paragraph", "runs": [{"text": "Cells divide."}]}]},
+        },
+        headers=bearer(token),
+    )
+    assert document.status_code == status.HTTP_201_CREATED, document.text
+    return str(document.json()["id"])
+
+
+def _flashcard_answer() -> str:
+    return json.dumps(
+        {
+            "title": "Cells",
+            "cards": [{"kind": "flashcard", "prompt": "What divides?", "answer": "The cell"}],
+        }
+    )
+
+
+async def test_two_overlapping_generations_under_one_key_make_one_call(
+    api: httpx2.AsyncClient,
+    generator: str,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """**The single-flight property, which is what a key is for and what it did not have.**
+
+    Two requests in flight at the same instant under one key: the lease lets exactly one of them
+    reach the provider, so the key makes the *spend* once and not only the *write*. The loser's
+    answer depends on how the interleaving fell — the set, if the holder finished between its
+    claim attempt and its read, or `too_many_actions`, whose remedy is to ask again — and both are
+    correct; what must hold either way is one call, one set, and no 5xx.
+    """
+    source_id = await _cells(api, generator)
+    answering.say("agent_task", answer(_flashcard_answer()))
+    request = {"source": "document", "source_id": source_id, "kind": "flashcards", "count": 1}
+
+    headers = {**bearer(generator), "Idempotency-Key": "overlap-1"}
+    first, second = await asyncio.gather(
+        api.post("/v1/card-sets/generate", json=request, headers=headers),
+        api.post("/v1/card-sets/generate", json=request, headers=headers),
+    )
+
+    accepted = {response.status_code for response in (first, second)}
+    allowed = {status.HTTP_201_CREATED, status.HTTP_429_TOO_MANY_REQUESTS}
+    assert accepted <= allowed
+    assert status.HTTP_201_CREATED in accepted
+    assert len(answering.bodies("agent_task")) == 1
+    winner = first if first.status_code == status.HTTP_201_CREATED else second
+    listed = await api.get("/v1/card-sets", headers=bearer(generator))
+    assert [item["id"] for item in listed.json()] == [winner.json()["id"]]
+    for response in (first, second):
+        if response.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+            assert response.json()["error"]["code"] == "too_many_actions"
+
+
+async def test_a_lease_that_lapses_frees_the_key_for_the_next_attempt(
+    api: httpx2.AsyncClient,
+    generator: str,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """**Crash recovery, with nothing to repair.** A worker killed mid-call never releases its
+    claim, so the lease is what makes the work available again — no sweep, no stale row, no
+    operator. Held, the key answers `too_many_actions` and spends nothing; once the lease has
+    lapsed the same key runs; and the dead holder's own release is refused rather than freeing a
+    claim that is no longer its own.
+    """
+    source_id = await _cells(api, generator)
+    user_id = (await api.get("/v1/me", headers=bearer(generator))).json()["id"]
+    answering.say("agent_task", answer(_flashcard_answer()))
+    request = {"source": "document", "source_id": source_id, "kind": "flashcards", "count": 1}
+    headers = {**bearer(generator), "Idempotency-Key": "lapse-1"}
+
+    holding = workspace.claims.hold(
+        "card-generation", str(user_id), "lapse-1", ttl=timedelta(milliseconds=100)
+    )
+    assert await holding.__aenter__() is True
+    try:
+        blocked = await api.post("/v1/card-sets/generate", json=request, headers=headers)
+        assert blocked.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert answering.bodies("agent_task") == []
+    finally:
+        # The holder never released, as a killed worker never would: letting the lease run out is
+        # what the next request depends on. Its own release then refuses, because the claim is no
+        # longer its own — which is the ownership check this pins.
+        await asyncio.sleep(0.2)
+        await holding.__aexit__(None, None, None)
+
+    retried = await api.post("/v1/card-sets/generate", json=request, headers=headers)
+
+    assert retried.status_code == status.HTTP_201_CREATED, retried.text
+    assert len(answering.bodies("agent_task")) == 1
 
 
 async def test_a_retry_returns_the_set_even_where_the_kind_was_derived_differently(

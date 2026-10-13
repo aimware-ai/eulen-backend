@@ -1421,7 +1421,9 @@ async def test_a_redelivered_deadline_prep_run_does_not_store_a_second_set(
 ) -> None:
     """At-least-once delivery (§24.3): the same run executes twice, and the set it produced is
     keyed on the run — so the student gets one set, not two identical ones they cannot tell
-    apart."""
+    apart, **and is charged for one answer rather than two.** The second property is the one the
+    key alone could not give: a key makes the *write* idempotent and says nothing about the model
+    call that precedes it, so the run's own key is looked up before the call is made."""
     user_id = await _student(api, identity, subscribe)
     task_id, _ = await _task(
         api,
@@ -1461,3 +1463,11 @@ async def test_a_redelivered_deadline_prep_run_does_not_store_a_second_set(
         found = await session.execute(select(CardSet).where(CardSet.user_id == user_id))
         stored = list(found.scalars().all())
     assert len(stored) == 1
+    # One request asked for the set, not two: the redelivery found the earlier attempt's set by
+    # its run key and returned before spending anything.
+    set_requests = [
+        body
+        for body in provider.bodies(AGENT_TASK)
+        if "Build a set of study material" in json.dumps(body["messages"])
+    ]
+    assert len(set_requests) == 1

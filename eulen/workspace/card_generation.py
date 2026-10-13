@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Final, Literal
 
 from pydantic import BaseModel, Field
@@ -70,6 +70,17 @@ flashcard one."""
 
 MAX_CARDS: Final = 50
 """The most cards one generation may produce, matching the route's own bound."""
+
+CLAIM_LEASE: Final = timedelta(minutes=15)
+"""How long one generation may hold its claim before the lease lapses (§16.3, §18.5).
+
+**Derived from the longest call this backend allows, with room to write afterwards.** A
+structured call is bounded by `inference_request_timeout_seconds` — ten minutes by default — and
+the set is written inside the same hold, so a quarter of an hour covers a call that ran to its
+own timeout plus the write that follows. Sizing it longer would not make the claim stronger, only
+slower to recover from a worker that died holding it; sizing it shorter would let a live attempt
+be duplicated, which is the one thing the claim exists to prevent. The route and the task path
+read this one number, so a deployment that lengthens the call timeout has one place to move."""
 
 
 class GenerationRefusedError(ValueError):
@@ -260,7 +271,7 @@ async def store_task_set(
             created_by=CardSetCreator.AGENT_TASK,
             source_task_id=task_id,
             cards=rows,
-            idempotency_key=f"agent_task:{task_id}:{run_id}",
+            idempotency_key=task_set_key(task_id, run_id),
         )
     except (cards.CardShapeError, GenerationRefusedError):
         logger.warning(
@@ -268,6 +279,22 @@ async def store_task_set(
             extra={"task_id": str(task_id), "task_run_id": str(run_id)},
         )
         return None
+
+
+def task_set_key(task_id: uuid.UUID, run_id: uuid.UUID) -> str:
+    """The idempotency key of the set one task *run* produces (§16.3, §24.3).
+
+    **The run, not the task.** A daily task is supposed to produce a new set each time it runs,
+    so keying on the task would make every run after the first a no-op; keying on the run makes
+    the same run's second attempt — the redelivery §24.3's at-least-once delivery allows — the
+    same set.
+
+    One function rather than an f-string at each end, because two ends read it: `store_task_set`
+    writes under it, and `tasks._store_cards` *looks the set up* under it before spending a call.
+    A drift between the two would not fail loudly — it would quietly turn the lookup into a
+    no-op and buy a second answer on every redelivery.
+    """
+    return f"agent_task:{task_id}:{run_id}"
 
 
 def set_kind_of(generated: GeneratedSet) -> CardSetKind:
@@ -332,6 +359,7 @@ def _request(*, source: str, kind: CardSetKind, count: int, language: Language) 
 
 
 __all__ = [
+    "CLAIM_LEASE",
     "GENERATION_TEMPERATURE",
     "MAX_CARDS",
     "MAX_SOURCE_CHARACTERS",
@@ -345,4 +373,5 @@ __all__ = [
     "rows_for",
     "set_kind_of",
     "store_task_set",
+    "task_set_key",
 ]
