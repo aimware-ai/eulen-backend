@@ -40,8 +40,6 @@ down_revision: str | None = "0024"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-RETENTION = sa.text("interval '7 days'")
-
 
 def upgrade() -> None:
     op.add_column("exports", sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True))
@@ -56,13 +54,19 @@ def upgrade() -> None:
     )
 
     # A ready row rendered at some point in the past, so its object has been ageing since
-    # then. `created_at` is the honest fallback for the rows Phase 11 wrote before
-    # `completed_at` was always set.
+    # then — the seven days the bucket has been applying to it all along, not a fresh seven it
+    # never earned (`data.objects.RETENTION[StoragePrefix.EXPORT]`, restated here because a
+    # migration must not depend on application code that can move under it).
+    #
+    # The interval is written into the statement rather than bound: `bindparams` binds a
+    # *value*, so a `sa.text("interval '7 days'")` passed as one is handed to the driver as a
+    # parameter and asyncpg tries to encode it as a timestamp.
     op.execute(
         sa.text(
-            "UPDATE exports SET expires_at = COALESCE(completed_at, created_at) + :retention "
+            "UPDATE exports "
+            "SET expires_at = COALESCE(completed_at, created_at) + interval '7 days' "
             "WHERE status = 'ready'"
-        ).bindparams(retention=RETENTION)
+        )
     )
 
     op.create_index("ix_exports_status_expires_at", "exports", ["status", "expires_at"])

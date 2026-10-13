@@ -109,32 +109,56 @@ async def sweep_exports(ctx: dict[str, Any]) -> int:
 
 
 async def _expire(database: Database, *, now: datetime) -> tuple[int, list[str]]:
-    """Move every ready export past its expiry to `expired`, and give back its object key."""
+    """Move every ready export past its expiry to `expired`, and give back the object keys.
+
+    **The write is guarded on the state the read saw**, for the reason
+    `sweep_stalled_ingestions` gives: a row that changed between the two must not be
+    overwritten. Here the change is a *regenerate* — a student asking for an export again
+    while the sweep is running — and expiring the row it just re-queued would answer their
+    request with `expired` and, worse, make `render_export` skip the render it had queued
+    (`ExportStatus.EXPIRED` is a terminal state a job refuses to move on from).
+
+    Read back before letting go of the keys, so an object is only forgotten by a row this
+    sweep actually expired. The order is oldest-first, so a backlog past the limit drains
+    deterministically across runs rather than by whatever order the planner chose.
+    """
     async with database.session() as session:
         due = await session.execute(
-            select(Export.id, Export.storage_key)
+            select(Export.id)
             .where(
                 Export.status == ExportStatus.READY,
                 Export.expires_at.is_not(None),
                 Export.expires_at < now,
             )
+            .order_by(Export.expires_at)
             .limit(EXPIRED_SWEEP_LIMIT)
         )
-        rows = due.all()
-        if not rows:
+        ids = tuple(due.scalars())
+        if not ids:
             return 0, []
+
         await session.execute(
             update(Export)
-            .where(Export.id.in_(tuple(row.id for row in rows)))
-            .values(
-                status=ExportStatus.EXPIRED,
-                status_changed_at=now,
-                # The key goes with the state, so nothing a later render writes can be
-                # mistaken for the object this row just stopped offering.
-                storage_key=None,
+            .where(Export.id.in_(ids), Export.status == ExportStatus.READY)
+            .values(status=ExportStatus.EXPIRED, status_changed_at=now)
+        )
+        settled = await session.execute(
+            select(Export.id, Export.storage_key).where(
+                Export.id.in_(ids),
+                Export.status == ExportStatus.EXPIRED,
+                Export.storage_key.is_not(None),
             )
         )
-    return len(rows), [row.storage_key for row in rows if row.storage_key is not None]
+        rows = settled.all()
+        if rows:
+            # The key goes with the state, so nothing a later render writes can be mistaken for
+            # the object this row just stopped offering.
+            await session.execute(
+                update(Export)
+                .where(Export.id.in_(tuple(row.id for row in rows)))
+                .values(storage_key=None)
+            )
+    return len(rows), [row.storage_key for row in rows]
 
 
 async def _end_stalled(database: Database, *, now: datetime, horizon: timedelta) -> int:
