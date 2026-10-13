@@ -106,6 +106,7 @@ from eulen.worker import (
     worker_queue,
     worker_settings,
 )
+from eulen.workspace.export_sweep import sweep_exports
 from eulen.workspace.jobs import (
     import_mendeley,
     import_reference_file,
@@ -212,6 +213,10 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
     ledger with its analytical copy. The identity watch inspects the key set the provider
     publishes (§5.2), because the provider rotates inside its own container and that document
     is the one thing a student's sign-in depends on that this deployment can observe.
+
+    §16.4's export sweep is the newest: a rendered export is downloadable for seven days, and
+    this is what moves a row past that to `expired` — and what ends a render no worker
+    finished, so nothing sits `pending` for ever (§24.3).
     """
     assert QUEUE_FUNCTIONS[JobQueue.SCHEDULED] == (
         refresh_disposable_domains,
@@ -222,6 +227,7 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         deliver_outbound_events,
         snapshot_health,
         roll_usage_windows,
+        sweep_exports,
         sweep_superseded_chunks,
         sweep_stalled_ingestions,
         sweep_stalled_turns,

@@ -1,0 +1,102 @@
+"""§16.3's task-produced card set, and the provenance a client reads (§14, §16.3).
+
+`CardSetCreator` and `CardSet.source_task_id` existed from Phase 11 and nothing ever set them:
+a set could only be one a student typed. A deadline-prep run now stores one from the material
+it retrieved, tagged with the task it came from — this is that write path, and the shape rules
+it shares with a hand-written set.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts.models import User
+from eulen.workspace import card_generation, cards
+from eulen.workspace.card_generation import GeneratedCard, GeneratedSet
+from eulen.workspace.models import CardKind, CardSetCreator, CardSetKind
+
+pytestmark = pytest.mark.usefixtures("database")
+
+
+async def _user(session: AsyncSession) -> User:
+    user = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
+    session.add(user)
+    await session.flush()
+    return user
+
+
+def _flashcards() -> GeneratedSet:
+    return GeneratedSet(
+        title="Hypothesis tests",
+        cards=[
+            GeneratedCard(kind="flashcard", prompt="What is a p-value?", answer="A tail area."),
+            GeneratedCard(kind="flashcard", prompt="What is alpha?", answer="A threshold."),
+        ],
+    )
+
+
+async def test_a_task_produced_set_is_stored_and_tagged_with_its_task(
+    session: AsyncSession,
+) -> None:
+    user = await _user(session)
+    task_id = uuid.uuid4()
+
+    card_set = await card_generation.store_task_set(
+        session,
+        owner_user_id=user.id,
+        task_id=task_id,
+        title="Hypothesis tests",
+        kind=CardSetKind.FLASHCARDS,
+        generated=_flashcards(),
+    )
+
+    assert card_set is not None
+    assert card_set.created_by is CardSetCreator.AGENT_TASK
+    assert card_set.source_task_id == task_id
+    # The cards are the student's, in order, through the same reader a hand-written set uses.
+    rows = await cards.list_cards(session, user.id, card_set.id)
+    assert [row.order_index for row in rows] == [0, 1]
+    assert [row.kind for row in rows] == [CardKind.FLASHCARD, CardKind.FLASHCARD]
+
+
+async def test_a_set_that_fails_the_shape_rules_is_not_stored(session: AsyncSession) -> None:
+    """A task whose prose was fine must not fail for a malformed card: the increment is the
+    result, and the set is an extra. The run says so by storing nothing."""
+    user = await _user(session)
+
+    stored = await card_generation.store_task_set(
+        session,
+        owner_user_id=user.id,
+        task_id=uuid.uuid4(),
+        title="Mismatched",
+        kind=CardSetKind.FLASHCARDS,
+        generated=GeneratedSet(
+            title="Mismatched",
+            cards=[
+                GeneratedCard(
+                    kind="multiple_choice", prompt="Which?", answer="a", choices=["a", "b"]
+                )
+            ],
+        ),
+    )
+
+    assert stored is None
+    assert await cards.list_sets(session, user.id) == ()
+
+
+async def test_one_students_task_set_is_not_another_students(session: AsyncSession) -> None:
+    mine = await _user(session)
+    theirs = await _user(session)
+    await card_generation.store_task_set(
+        session,
+        owner_user_id=mine.id,
+        task_id=uuid.uuid4(),
+        title="Mine",
+        kind=CardSetKind.FLASHCARDS,
+        generated=_flashcards(),
+    )
+
+    assert await cards.list_sets(session, theirs.id) == ()

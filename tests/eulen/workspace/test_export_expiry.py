@@ -77,6 +77,26 @@ async def _row(runtime: WorkspaceRuntime, export_id: str) -> Export:
         return export
 
 
+async def _rendered(runtime: WorkspaceRuntime, export_id: str) -> None:
+    """Put a row in the state a finished render leaves it in, without the bucket.
+
+    The `queue` fixture records dispatches rather than running them, so an export created
+    through the route stays `pending` — and both the sweep and the regenerate route treat a
+    `pending` row as work in flight. This is what those tests need the row to be instead, and
+    it is the state the row is genuinely in once `render_export` has run.
+    """
+    async with runtime.database.session() as session:
+        export = await session.get(Export, uuid.UUID(export_id))
+        assert export is not None
+        now = datetime.now(UTC)
+        export.status = ExportStatus.READY
+        export.storage_key = f"exp/{export_id}"
+        export.completed_at = now
+        export.status_changed_at = now
+        export.expires_at = now + workspace_jobs.EXPORT_RETENTION
+        await session.flush()
+
+
 async def _age(runtime: WorkspaceRuntime, export_id: str, *, days: int = 8) -> None:
     """Move an export's expiry into the past, as the bucket's lifecycle would have."""
     async with runtime.database.session() as session:
@@ -154,6 +174,7 @@ async def test_regenerating_an_expired_export_queues_a_fresh_render(
 ) -> None:
     await signed_in(api, identity, TOKEN)
     export_id = await _export(api, await _document(api))
+    await _rendered(workspace, export_id)
     await _age(workspace, export_id)
     queue.jobs.clear()
 
@@ -213,6 +234,7 @@ async def test_regenerating_an_export_whose_subject_is_gone_is_not_found(
     await signed_in(api, identity, TOKEN)
     document_id = await _document(api)
     export_id = await _export(api, document_id)
+    await _rendered(workspace, export_id)
     await api.delete(f"/v1/documents/{document_id}", headers=bearer(TOKEN))
 
     response = await api.post(f"/v1/exports/{export_id}/regenerate", headers=bearer(TOKEN))

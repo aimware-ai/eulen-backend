@@ -117,22 +117,26 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/library/items/pin",
         "/v1/documents",
         "/v1/documents/{document_id}",
+        "/v1/documents/{document_id}/drafts",
         "/v1/documents/{document_id}/revisions",
         "/v1/documents/{document_id}/revisions/{revision_id}/revert",
         # §16.4.1's diagram contract and preview — every client's Mermaid and every chart.
         "/v1/capabilities/diagrams",
         "/v1/diagrams/preview",
         "/v1/card-sets",
+        "/v1/card-sets/generate",
         "/v1/card-sets/{card_set_id}",
         "/v1/card-sets/{card_set_id}/cards",
         "/v1/exports",
         "/v1/exports/{export_id}",
+        "/v1/exports/{export_id}/regenerate",
         "/v1/reference-managers/zotero/connect",
         "/v1/reference-managers/zotero/callback",
         "/v1/reference-managers/mendeley/connect",
         "/v1/reference-managers/mendeley/callback",
         "/v1/reference-managers/{vendor}/sync",
         "/v1/reference-managers/endnote/import",
+        "/v1/reference-managers/{vendor}",
         # Phase 12 — §26.2's Dashboard and Notifications areas (§17.1, §17.4). The
         # notification-preference routes have no row of their own in §26.2's table; they
         # are what §17.4's "each category independently toggleable" needs, mounted inside

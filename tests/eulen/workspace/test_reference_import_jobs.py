@@ -218,9 +218,10 @@ async def test_a_lapsed_mendeley_token_is_rotated_before_the_sync(
                 token_expires_at=datetime.now(UTC) - timedelta(seconds=1),
             )
         )
-    jobs = _jobs(
-        api_app,
-        workspace,
+    # Built here rather than through `_jobs`, which already pins an `http` client: this run
+    # needs one whose token endpoint renews.
+    jobs = replace(
+        jobs_for(api_app, workspace),
         mendeley_client_id="m-id",
         mendeley_client_secret="m-s",
         http=httpx2.AsyncClient(transport=httpx2.MockTransport(_rotating_vendors)),
@@ -269,9 +270,8 @@ async def test_a_mendeley_grant_the_vendor_refuses_asks_the_student_to_reconnect
                 token_expires_at=datetime.now(UTC) - timedelta(seconds=1),
             )
         )
-    jobs = _jobs(
-        api_app,
-        workspace,
+    jobs = replace(
+        jobs_for(api_app, workspace),
         mendeley_client_id="m-id",
         mendeley_client_secret="m-s",
         http=httpx2.AsyncClient(transport=httpx2.MockTransport(refused)),

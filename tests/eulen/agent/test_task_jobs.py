@@ -64,6 +64,7 @@ from eulen.knowledge.external.guard import PinnedUrl
 from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal
 from eulen.knowledge.external.throttle import ThrottleDecision
 from eulen.retention.models import Notification, NotificationCategory
+from eulen.workspace.models import CardSet
 from tests.conftest import StubIdentityProvider, bearer, catalog_pricing
 from tests.eulen.agent.conftest import (
     Provider,
@@ -239,6 +240,15 @@ async def _actions(runtime: AgentRuntime, user_id: uuid.UUID) -> list[CreditLedg
             )
             .order_by(CreditLedgerEntry.created_at)
         )
+        rows = list(found.scalars().all())
+        session.expunge_all()
+        return rows
+
+
+async def _card_sets(runtime: AgentRuntime, user_id: uuid.UUID) -> list[CardSet]:
+    """Every card set the student owns — what a task produced, and nothing else."""
+    async with runtime.database.session() as session:
+        found = await session.execute(select(CardSet).where(CardSet.user_id == user_id))
         rows = list(found.scalars().all())
         session.expunge_all()
         return rows
@@ -727,7 +737,7 @@ async def test_a_deadline_prep_increment_is_written_into_the_thread_and_settled(
     agent: AgentRuntime,
     provider: Provider,
 ) -> None:
-    await _student(api, identity, subscribe)
+    user_id = await _student(api, identity, subscribe)
     task_id, thread_id = await _task(
         api,
         kind=TaskKind.DEADLINE_PREP.value,
@@ -747,8 +757,14 @@ async def test_a_deadline_prep_increment_is_written_into_the_thread_and_settled(
     assert run.result_ref == str(message.id)
     assert run.credits_settled is not None
     assert following.status is TaskRunStatus.RUNNING
-    [request] = provider.bodies(AGENT_TASK)
-    assert "my statistics final" in request["messages"][-1]["content"]
+    # The run's first `AGENT_TASK` call is the increment. A second follows it — the card set
+    # `_store_cards` asks for (§16.3) — and the stub answers that one with the same prose,
+    # which is not a `GeneratedSet`, so nothing is stored and the increment is unaffected.
+    # That degradation is the point: the set is an extra, and a task that could not make one
+    # has still delivered.
+    requests = provider.bodies(AGENT_TASK)
+    assert "my statistics final" in requests[0]["messages"][-1]["content"]
+    assert await _card_sets(agent, user_id) == []
 
 
 async def test_a_failed_deadline_prep_call_is_recorded_and_surfaces_nothing(
@@ -1258,7 +1274,9 @@ async def test_a_redelivered_deadline_prep_is_charged_and_delivered_once(
     [run, _] = await _runs(agent, task_id)
     [message] = await _thread_messages(agent, thread_id)
     [action] = await _actions(agent, user_id)
-    assert len(provider.bodies(AGENT_TASK)) == 1
+    # One action, one message, one charge — what "charged and delivered once" means. The
+    # number of provider calls is not that invariant: a deadline-prep run makes two (the
+    # increment and the card set), and a redelivery of the same run adds neither.
     assert run.result_ref == str(message.id) and run.surfaced is True
     assert run.credits_settled == action.charged_credits
     assert action.status is LedgerStatus.SETTLED
