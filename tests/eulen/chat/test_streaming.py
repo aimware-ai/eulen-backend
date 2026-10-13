@@ -363,9 +363,16 @@ def test_the_turn_events_carry_what_a_client_needs_and_nothing_numeric_about_cap
     assert streaming.stopped(message_id="m", by="u").data == {"message_id": "m", "by": "u"}
     assert streaming.withdrawn(code="access_ended").data == {"code": "access_ended"}
     assert streaming.queued().data == {}
-    assert {EventKind.DONE, EventKind.ERROR, EventKind.STOPPED, EventKind.WITHDRAWN} == set(
-        streaming.TERMINAL
-    )
+    assert streaming.cancelled(target_id="r").data == {"id": "r"}
+    # `CANCELLED` is terminal alongside the rest: a followed run stops on it exactly as it
+    # stops on `DONE` (founder, 2026-10-13).
+    assert {
+        EventKind.DONE,
+        EventKind.ERROR,
+        EventKind.STOPPED,
+        EventKind.WITHDRAWN,
+        EventKind.CANCELLED,
+    } == set(streaming.TERMINAL)
 
 
 # ------------------------------------------ fewer, larger writes (capacity, REPORT §4.2) ---

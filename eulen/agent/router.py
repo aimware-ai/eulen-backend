@@ -89,7 +89,11 @@ internal_router = APIRouter(prefix="/internal/v1/agent", tags=["internal"], incl
 
 
 def _follow(
-    runtime: AgentRuntime, key: str, after: str | None, *, expired: Event | None = None
+    runtime: AgentRuntime,
+    generation_id: str,
+    after: str | None,
+    *,
+    expired: Event | None = None,
 ) -> StreamingResponse:
     """Follow one run's or session's own stream from `after` to its end (§7.5, §12.3).
 
@@ -103,14 +107,17 @@ def _follow(
     expired (an hour after the last write, §7.5), so a late reattachment still ends rather than
     waiting on a key that will never be written again.
     """
-    hub = runtime.hub
     stream = runtime.stream
 
     async def frames() -> AsyncIterator[str]:
-        if expired is not None and not await stream.exists(key):
+        # `exists` takes the **id**, not the key `GenerationStream.key` builds: it namespaces
+        # whatever it is given, so handing it a key looked up a double-namespaced key that never
+        # existed and always took the `expired` branch below — serving a synthetic terminal event
+        # for a run whose stream was right there (founder, 2026-10-13).
+        if expired is not None and not await stream.exists(generation_id):
             yield expired.sse()
             return
-        events = hub.follow(key, after=after)
+        events = runtime.hub.follow(stream.key(generation_id), after=after)
         try:
             async for event in events:
                 if event is None:
@@ -203,7 +210,7 @@ async def deep_research_events(
             expired = cancelled(target_id=str(run_id))
         elif run.status is DeepResearchStatus.FAILED:
             expired = error(errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
-    return _follow(runtime, runtime.stream.key(str(run_id)), last_event_id, expired=expired)
+    return _follow(runtime, str(run_id), last_event_id, expired=expired)
 
 
 async def _deep_research_response(
@@ -436,7 +443,7 @@ async def council_events(
             expired = cancelled(target_id=str(session_id))
         elif found.status is CouncilStatus.FAILED:
             expired = error(errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
-    return _follow(runtime, runtime.stream.key(str(session_id)), last_event_id, expired=expired)
+    return _follow(runtime, str(session_id), last_event_id, expired=expired)
 
 
 @router.post("/council/sessions/{session_id}/cancel", summary="Cancel a Council session")

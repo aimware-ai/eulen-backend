@@ -83,6 +83,17 @@ PAGE = "<html><body><p>" + ("The midterm moves to week nine. " * 20) + "</p></bo
 AGENT_TASK = Purpose.AGENT_TASK.value
 
 
+def _changed(page: str) -> str:
+    """`page` with a paragraph added **inside** its body.
+
+    Appending after `</body>` is a change a parser may or may not surface — lxml's recovery of
+    trailing markup is not guaranteed — so a page mutated that way read as unchanged on the
+    gate's host while reading as changed here, and every digest assertion went with it. The
+    paragraph goes where a parser must see it (founder, 2026-10-13).
+    """
+    return page.replace("</body>", "<p>and the midterm moved.</p></body>", 1)
+
+
 class _Firecrawl:
     """The two members `monitoring.check` reads, and nothing else — the same narrow double
     `test_monitoring.py` uses. Firecrawl is a vendor SDK with its own transport; the
@@ -862,7 +873,7 @@ async def test_a_changed_page_is_digested_into_the_thread_and_an_unchanged_one_i
     assert await _notifications(agent, user_id) == []
 
     # The page changes; now a digest.
-    firecrawl.page = ScrapedPage(url=URL, html=PAGE + "<p>and the midterm moved.</p>")
+    firecrawl.page = ScrapedPage(url=URL, html=_changed(PAGE))
     provider.say(AGENT_TASK, answer("The midterm has moved to week nine."))
     assert await _run_next(agent, task_id, collaborators) == "ok"
 
@@ -902,7 +913,7 @@ async def test_a_digest_the_provider_could_not_write_surfaces_the_raw_excerpt(
     collaborators = _collaborators(agent, firecrawl, priced)
     await _baseline(agent, task_id, collaborators)
 
-    firecrawl.page = ScrapedPage(url=URL, html=PAGE + "<p>and the midterm moved.</p>")
+    firecrawl.page = ScrapedPage(url=URL, html=_changed(PAGE))
     provider.fail(AGENT_TASK)
     assert await _run_next(agent, task_id, collaborators) == "ok"
 
@@ -1124,7 +1135,7 @@ async def test_a_monitoring_digest_and_a_research_query_carry_the_skill_too(
     monitor_collaborators = _collaborators(agent, firecrawl, priced)
     await _baseline(agent, monitoring_id, monitor_collaborators)
     # A digest is only earned by a change, which is only meaningful after the baseline.
-    firecrawl.page = ScrapedPage(url=URL, html=PAGE + "<p>and the midterm moved.</p>")
+    firecrawl.page = ScrapedPage(url=URL, html=_changed(PAGE))
     provider.say(AGENT_TASK, answer("A digest."))
 
     await _run_next(agent, monitoring_id, monitor_collaborators)
@@ -1325,7 +1336,7 @@ async def test_a_change_that_could_not_be_delivered_is_neither_remembered_nor_ch
         raise ConnectionError("the database went away")
 
     monkeypatch.setattr(chat_service, "extend", unavailable)
-    firecrawl.page = ScrapedPage(url=URL, html=PAGE + "<p>and the midterm moved.</p>")
+    firecrawl.page = ScrapedPage(url=URL, html=_changed(PAGE))
     provider.say(AGENT_TASK, answer("The midterm has moved to week nine."))
     assert await _run_next(agent, task_id, collaborators) == "failed"
 
@@ -1374,7 +1385,7 @@ async def test_a_redelivered_check_is_concluded_from_its_record_and_charged_once
     firecrawl = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
     collaborators = _collaborators(agent, firecrawl, priced)
     await _baseline(agent, task_id, collaborators)
-    firecrawl.page = ScrapedPage(url=URL, html=PAGE + "<p>and the midterm moved.</p>")
+    firecrawl.page = ScrapedPage(url=URL, html=_changed(PAGE))
     provider.say(AGENT_TASK, answer("The midterm has moved to week nine."))
     _fail_once(monkeypatch, step)
     run_id = await _pending_run(agent, task_id)

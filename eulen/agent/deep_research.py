@@ -404,34 +404,44 @@ async def execute(
         # in the rolling window, a purchase silently converted into an allowance.
         reservation = await reservation_for(session, run.reservation_id)
         subscription = await resolve_subscription(session, run.user_id)
+        # The two terminal redeliveries close **in this session**, not through `_settle` /
+        # `_release` / `_clear_checkpoint`: those helpers each open a session of their own, and
+        # nesting one inside the transaction that holds the run's lock starved the connection
+        # pool and hung rather than settling (founder, 2026-10-13).
         if run.status in (DeepResearchStatus.COMPLETED, DeepResearchStatus.CANCELLED):
             # The work is done and the report (or the cancellation) stands; what a crash may
             # have interrupted is only the settlement, finished here from the checkpoint's
             # calls — the same charge the run's own flow would have made. Idempotent: a run
             # already settled has no open hold, so a redelivery returns at once.
-            if reservation is None:
-                return
-            checkpoint = ResearchCheckpoint.load(run.checkpoint)
-            await _settle(
-                collaborators,
-                subscription,
-                reservation,
-                calls=checkpoint.calls if checkpoint is not None else (),
-            )
-            await _clear_checkpoint(collaborators.database, run_id)
+            if reservation is not None:
+                kept = ResearchCheckpoint.load(run.checkpoint)
+                await collaborators.credits.settle(
+                    session,
+                    subscription,
+                    reservation=reservation,
+                    calls=kept.calls if kept is not None else (),
+                    at=moment,
+                )
+                if run.checkpoint is not None:
+                    run.checkpoint = None
+                    await session.flush()
             return
         if run.status is DeepResearchStatus.FAILED:
             if reservation is not None:
                 # A failure whose release a crash interrupted, finished from the checkpoint the
                 # run kept — the calls it made are still nowhere in the ledger, so without them
                 # the register would lose what the run cost.
-                checkpoint = ResearchCheckpoint.load(run.checkpoint)
-                await _release(
-                    collaborators,
+                kept = ResearchCheckpoint.load(run.checkpoint)
+                await collaborators.credits.release(
+                    session,
                     subscription,
-                    reservation,
-                    calls=checkpoint.calls if checkpoint is not None else (),
+                    reservation=reservation,
+                    calls=kept.calls if kept is not None else (),
+                    at=moment,
                 )
+                if run.checkpoint is not None:
+                    run.checkpoint = None
+                    await session.flush()
             return
         if reservation is None:
             # Closed already — settled or released by whoever closed it — so there is

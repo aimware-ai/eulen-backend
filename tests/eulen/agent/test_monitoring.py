@@ -253,7 +253,8 @@ async def test_identical_content_is_unchanged_and_a_new_fingerprint_is_changed()
     assert same.outcome is monitoring.CheckOutcome.UNCHANGED
 
     changed = await check(
-        ladder(_Cheap(body=PAGE + "<p>and a new paragraph</p>")), known=baseline.fingerprint
+        ladder(_Cheap(body=PAGE.replace("</body>", "<p>and a new paragraph</p></body>", 1))),
+        known=baseline.fingerprint,
     )
     assert changed.outcome is monitoring.CheckOutcome.CHANGED
     assert changed.excerpt
