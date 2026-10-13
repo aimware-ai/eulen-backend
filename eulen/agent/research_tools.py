@@ -48,7 +48,6 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from eulen.accounts.ledger import ModelCall
-from eulen.accounts.models import Language
 from eulen.agent.toolloop import ToolExecution
 from eulen.inference.tools import ToolDefinition
 from eulen.knowledge import passages, retrieval
@@ -261,13 +260,6 @@ def build_search_tool(
     )
 
 
-def language_of(language: Language) -> str:
-    """The BCP-47 subtag `SourceRequest.language` wants, from the account's own
-    preference — the same fallback an ordinary turn uses absent a per-turn detection
-    (§7.8, §10.5)."""
-    return language.value
-
-
 __all__ = [
     "QUERY_BUDGET_EXHAUSTED",
     "RESULTS_PER_QUERY",
@@ -279,5 +271,4 @@ __all__ = [
     "ResearchBudget",
     "SearchContext",
     "build_search_tool",
-    "language_of",
 ]

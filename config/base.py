@@ -1594,11 +1594,6 @@ class AppSettings(BaseSettings):
     (`eulen.agent.council`), so changing this changes the hold with it rather than drifting
     from a weight."""
 
-    scheduled_task_min_interval_minutes: int = Field(default=5, gt=0)
-    """The floor on a recurring task's interval, in minutes (§14.2). [DECIDED]
-
-    Prevents a runaway schedule from becoming a self-inflicted denial of service."""
-
     monitoring_max_consecutive_failures: int = Field(default=3, gt=0)
     """How many consecutive failures a recurring-monitoring task tolerates before it
     self-pauses and notifies (§14.3).

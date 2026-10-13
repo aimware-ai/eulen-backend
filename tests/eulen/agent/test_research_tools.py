@@ -13,7 +13,6 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from eulen.accounts.models import Language
 from eulen.agent import research_tools, skills
 from eulen.agent.models import Skill, SkillProvenance, SkillStatus
 from eulen.agent.runtime import AgentRuntime
@@ -157,11 +156,6 @@ async def test_a_search_that_finds_nothing_says_so(agent: AgentRuntime) -> None:
 
     assert result
     assert PASSAGE not in result
-
-
-def test_the_language_subtag_is_the_accounts_own() -> None:
-    assert research_tools.language_of(Language.AR) == "ar"
-    assert research_tools.language_of(Language.EN) == "en"
 
 
 # ---------------------------------------------------------------------- the catalog ---
