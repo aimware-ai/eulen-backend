@@ -738,7 +738,15 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
                     ),
                 ]
             )
-            for document_id in (survivor_id, duplicate_id):
+            # One document per upload row, at both doors: an upload's document id *is* its row's id
+            # (`library_items.id`, `attachments.id`), which is what makes the hidden-document half
+            # of the reconciliation observable below.
+            for document_id in (
+                survivor_id,
+                duplicate_id,
+                kept_attachment_id,
+                dropped_attachment_id,
+            ):
                 session.add(
                     CorpusDocument(
                         id=document_id,
@@ -861,11 +869,13 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
             ).scalar_one() == survivor_id
 
             # The chat door, reconciled the same way, with the message that carried the loser
-            # repointed at the row that survived.
+            # repointed at the row that survived. An attachment has no `deleted_at` — soft
+            # deletion is the Library's arrangement, and this door reconciles by removing the
+            # redundant row outright, the losing document hidden behind it exactly as above.
             attachments = (
                 await connection.execute(
                     text(
-                        "SELECT id, deleted_at FROM attachments "
+                        "SELECT id FROM attachments "
                         "WHERE owner_user_id = :user AND sha256 = :digest"
                     ),
                     {"user": user_id, "digest": digest},
@@ -873,6 +883,12 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
             ).all()
             assert len(attachments) == 1
             assert attachments[0].id == kept_attachment_id, "the older row is the one kept"
+            assert (
+                await connection.execute(
+                    text("SELECT deleted_at FROM corpus_documents WHERE id = :id"),
+                    {"id": dropped_attachment_id},
+                )
+            ).scalar_one() is not None
             assert (
                 await connection.execute(
                     text("SELECT attachment_id FROM message_attachments WHERE message_id = :id"),
