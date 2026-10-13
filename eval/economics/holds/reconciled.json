@@ -21,5 +21,13 @@
     "name the record's digest and the tree's exactly is inert, so it cannot outlive the state it",
     "describes or be widened to cover an edit it was not reviewed for."
   ],
-  "modules": {}
+  "modules": {
+    "eulen/inference/structured.py": {
+      "measured": "e156842ddfbfed097ce035677603b497e5c404c469e80ba14fa4ae3cc06db11b",
+      "current": "f0b9941e3851ee33a4bd2ce76fc5003bf20ba9e96536bbbd1abd1a0703d8752b",
+      "commit": "4e6a40f2e1476cacff3f83006e261a8cd38785af",
+      "surface": "4f672f83ef3e83d2577160ecf672c37a5b2e74d4b868aa46dbcb9e5674c31d1e",
+      "reason": "The capacity hardening bounds a structured call from outside, as InferenceClient.complete is, so a timed-out request is never re-sent while the provider may still be generating it. That is transport: the request body, the response schema, the fallback instruction and its JSON-object response format are the ones the record was measured with, and the module's model-facing surface, recomputed from the measured revision and from the tree, is the same digest."
+    }
+  }
 }

@@ -77,6 +77,10 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/capabilities/attachments",
         "/v1/attachments",
         "/v1/attachments/{attachment_id}",
+        # Ingestion's read surface: a scholarly PDF's reference list, and the rendered page
+        # behind a verified citation (§6.2). The Library item's list is under Phase 11 below.
+        "/v1/attachments/{attachment_id}/references",
+        "/v1/citations/{citation_id}/page",
         # Phase 10 — §26.2's Deep Research, Council, Agent tasks and Skills areas
         # (§12–§15). Study groups have no row of their own in §26.2's table; their
         # routes are this document's own answer, per §16.5's implementation-phase remit.
@@ -108,6 +112,7 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/library/items",
         "/v1/library/items/upload",
         "/v1/library/items/{item_id}",
+        "/v1/library/items/{item_id}/references",
         "/v1/library/items/bookmark",
         "/v1/library/items/pin",
         "/v1/documents",

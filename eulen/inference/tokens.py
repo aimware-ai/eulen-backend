@@ -23,7 +23,6 @@ costs a turn.
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
@@ -31,6 +30,8 @@ from pathlib import Path
 from typing import Any, Final
 
 import tiktoken
+
+from config import default_third_party_variable
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +109,7 @@ def _encoding() -> tiktoken.Encoding:
     per turn would be measurable on the busiest path in the product. It reads the ranks from
     `ENCODING_CACHE` unless the process was pointed elsewhere.
     """
-    os.environ.setdefault(ENCODING_CACHE_VARIABLE, str(ENCODING_CACHE))
+    default_third_party_variable(ENCODING_CACHE_VARIABLE, str(ENCODING_CACHE))
     return tiktoken.get_encoding(ENCODING)
 
 

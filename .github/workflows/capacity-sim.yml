@@ -136,9 +136,8 @@ jobs:
           sudo setpriv --reuid="$(id -u)" --regid="$CAPSIM_GID" --clear-groups -- \
             /usr/bin/env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 \
               DATABASE_URL="$DATABASE_URL" REDIS_URL="$REDIS_URL" \
-              GITHUB_RUN_ID="$GITHUB_RUN_ID" \
               "$GITHUB_WORKSPACE/.venv/bin/python" -m tools.capacity_sim.run \
-                "${{ matrix.scenario }}" --out "$OUT"
+                "${{ matrix.scenario }}" --out "$OUT" --run-id "$GITHUB_RUN_ID"
 
       - name: Analyse
         if: ${{ always() }}

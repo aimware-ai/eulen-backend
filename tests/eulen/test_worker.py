@@ -77,6 +77,7 @@ from eulen.worker import (
     CLAIM_TTL,
     JOB_QUEUES,
     JOB_TIMEOUT_SECONDS,
+    JOB_TIMEOUTS,
     KEEP_RESULT_SECONDS,
     MAX_TRIES,
     QUEUE_FUNCTIONS,
@@ -313,8 +314,6 @@ def test_an_upload_ingestion_has_a_longer_time_limit_than_a_memory_write(
     """A scanned upload is read a page at a time by a hosted service; the worker-wide limit
     sized for the post-turn class would kill it mid-document, with the student's credits held
     and their file `processing` until a sweep found it."""
-    from eulen.worker import JOB_TIMEOUT_SECONDS, JOB_TIMEOUTS, worker_functions
-
     assert JOB_TIMEOUTS[ingest_attachment] == INGESTION_JOB_TIMEOUT_SECONDS
     assert INGESTION_JOB_TIMEOUT_SECONDS > JOB_TIMEOUT_SECONDS
     registered = {
@@ -1185,7 +1184,8 @@ def test_work_that_waits_for_capacity_is_bounded_by_its_hold(
     queue: JobQueue, settings: AppSettings
 ) -> None:
     """Under load, 900 s cancelled turns mid-answer and Council runs mid-deliberation for
-    having queued (REPORT §4.3); a job that waits for capacity lives as long as its hold."""
+    having queued (REPORT §4.3); a job that waits for capacity lives as long as its hold, and
+    any other has the limit of its own (`JOB_TIMEOUTS`) or ARQ's worker-wide one."""
     ceiling = admitted_work_ceiling(settings).total_seconds()
     for job, function in zip(
         QUEUE_FUNCTIONS[queue], worker_functions(queue, settings), strict=True
@@ -1193,7 +1193,7 @@ def test_work_that_waits_for_capacity_is_bounded_by_its_hold(
         if job in WAITS_FOR_ADMISSION:
             assert function.timeout_s == ceiling, job.__qualname__
         else:
-            assert function.timeout_s is None, job.__qualname__
+            assert function.timeout_s == JOB_TIMEOUTS.get(job), job.__qualname__
     assert ceiling < settings.metering_concurrency_lease_seconds
     assert ceiling > JOB_TIMEOUT_SECONDS
 

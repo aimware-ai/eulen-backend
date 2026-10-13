@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -234,14 +235,18 @@ def test_the_report_renders_every_run(
 ) -> None:
     monkeypatch.setattr(capacity, "DRAWS", 500)
     out = tmp_path_factory.mktemp("report")
-    assert report.main(["--runs", str(run.parent), "--out", str(out)]) == 0
+    # A directory of its own: `run`'s parent is pytest's shared base, which holds every other
+    # test's files, and `report` renders each directory under `--runs` that has a manifest.
+    runs = tmp_path_factory.mktemp("runs")
+    shutil.copytree(run, runs / "synthetic")
+    assert report.main(["--runs", str(runs), "--out", str(out)]) == 0
     rendered = (out / "report.md").read_text("utf-8")
     assert "Scenario `synthetic`" in rendered
     assert "I2_no_hard_failure_under_saturation | **no**" in rendered
     assert (
         json.loads((out / "report.json").read_text("utf-8"))["runs"][0]["scenario"] == "synthetic"
     )
-    assert (run / "analysis.json").is_file()
+    assert (runs / "synthetic" / "analysis.json").is_file()
 
 
 def test_main_writes_analysis(run: Path) -> None:

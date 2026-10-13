@@ -53,7 +53,7 @@ import psutil
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from config import Environment, load_settings
+from config import Environment, inherited_environment, load_settings
 from eulen.data.engine import normalise_database_url
 from eulen.knowledge.external.pacing import KNOWN_VENDORS
 from tools.capacity_sim import seed as seeding
@@ -100,11 +100,9 @@ class Started:
 def backend_environment(database_url: str, redis_url: str) -> dict[str, str]:
     """The backend's configuration: production's serving settings, every endpoint on loopback."""
     provider = f"http://127.0.0.1:{PROVIDER_PORT}"
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith(("INFERENCE_", "WEB_SEARCH_", "STRIPE_", "SENTRY_", "TINYBIRD_"))
-    }
+    environment = inherited_environment(
+        without_prefixes=("INFERENCE_", "WEB_SEARCH_", "STRIPE_", "SENTRY_", "TINYBIRD_")
+    )
     environment.update(
         {
             "EULEN_ENV": Environment.LOCAL.value,
@@ -163,7 +161,7 @@ def egress_blocked() -> dict[str, str]:
     return results
 
 
-def runner_facts() -> dict[str, Any]:
+def runner_facts(run_id: str | None) -> dict[str, Any]:
     memory = psutil.virtual_memory()
     return {
         "host": platform.node(),
@@ -175,7 +173,7 @@ def runner_facts() -> dict[str, Any]:
         "git_revision": subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=REPOSITORY_ROOT, capture_output=True, text=True
         ).stdout.strip(),
-        "github_run_id": os.environ.get("GITHUB_RUN_ID"),
+        "github_run_id": run_id,
     }
 
 
@@ -365,6 +363,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=None, help="Overrides the scenario's.")
     parser.add_argument("--allow-egress", action="store_true")
+    parser.add_argument(
+        "--run-id",
+        default=None,
+        help="The CI run this belongs to, recorded in the manifest. The workflow passes "
+        "$GITHUB_RUN_ID; a local run leaves it unset.",
+    )
     arguments = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     # One line per simulated request would be the load generator's largest CPU cost.
@@ -376,8 +380,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     out: Path = arguments.out
     logs = out / "logs"
     logs.mkdir(parents=True, exist_ok=True)
-    database_url = os.environ.get("DATABASE_URL")
-    redis_url = os.environ.get("REDIS_URL")
+    settings = load_settings(Environment.LOCAL)
+    database_url = settings.database_url
+    redis_url = settings.redis_url
     if not database_url or not redis_url:
         raise RunError("DATABASE_URL and REDIS_URL must both be set.")
 
@@ -385,7 +390,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "scenario": scenario.as_json(),
         "seed": arguments.seed,
         "started_at": datetime.now(UTC).isoformat(),
-        "runner": runner_facts(),
+        "runner": runner_facts(arguments.run_id),
         "evidence": [fingerprint(path) for path in EVIDENCE_FILES],
         "topology": ["api-1", "api-2", *(role for role, _ in TOPOLOGY)],
     }

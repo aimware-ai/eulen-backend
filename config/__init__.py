@@ -83,6 +83,29 @@ def get_settings() -> AppSettings:
     return load_settings()
 
 
+def inherited_environment(*, without_prefixes: tuple[str, ...] = ()) -> dict[str, str]:
+    """This process's environment as a child process should inherit it, less every variable
+    whose name begins with one of `without_prefixes`.
+
+    For code that launches a process and must hand it the surroundings the launcher itself
+    runs in (a `PATH`, a `HOME`). It is not a way to read a setting: a value this backend
+    acts on is a field of `AppSettings`.
+    """
+    return {
+        name: value for name, value in os.environ.items() if not name.startswith(without_prefixes)
+    }
+
+
+def default_third_party_variable(name: str, value: str) -> None:
+    """Point a library that reads its own environment variable at `value`, unless the
+    operator set that variable already.
+
+    For the variables a dependency documents and this backend does not own (`tiktoken`'s
+    `TIKTOKEN_CACHE_DIR`), so the one place the process environment is touched stays `config/`.
+    """
+    os.environ.setdefault(name, value)
+
+
 __all__ = [
     "ENVIRONMENT_VARIABLE",
     "REQUIRED_IN_PRODUCTION",
@@ -96,7 +119,9 @@ __all__ = [
     "TestSettings",
     "UnknownEnvironmentError",
     "WebSearchProvider",
+    "default_third_party_variable",
     "get_settings",
+    "inherited_environment",
     "load_settings",
     "resolve_environment",
 ]
