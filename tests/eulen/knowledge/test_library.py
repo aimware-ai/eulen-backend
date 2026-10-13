@@ -681,3 +681,101 @@ def test_a_library_item_scope_is_not_excluded_up_front_from_either_rung() -> Non
 
     assert library._scope_exclusion(scope, owned=False) is None
     assert library._scope_exclusion(scope, owned=True) is None
+
+
+# ---------------------------------- a Library scope is checked before a turn is submitted ---
+
+
+async def _new_document(
+    session: AsyncSession, *, owner: uuid.UUID | None, kind: DocumentKind, cleared: bool = True
+) -> uuid.UUID:
+    document = await corpus.add_document(
+        session,
+        kind=kind,
+        title="A document",
+        language="en",
+        licence_cleared_at=datetime.now(UTC) if cleared else None,
+        owner_user_id=owner,
+    )
+    return document.id
+
+
+async def _new_student(session: AsyncSession) -> uuid.UUID:
+    user = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
+    session.add(user)
+    await session.flush()
+    return user.id
+
+
+async def test_a_scope_naming_only_what_the_student_can_read_is_available(
+    database: Database,
+) -> None:
+    async with database.session() as session:
+        student = await _new_student(session)
+        upload = await _new_document(session, owner=student, kind=DocumentKind.USER_UPLOAD)
+        await _library_item(session, student, kind=LibraryItemKind.UPLOAD, item_id=upload)
+        book = await _new_document(session, owner=None, kind=DocumentKind.BOOK)
+        bookmark = await _library_item(
+            session, student, kind=LibraryItemKind.BOOKMARK, bookmarked=book
+        )
+
+        unavailable = await library.unavailable_scope_ids(
+            session,
+            Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(upload, bookmark, book)),
+            user_id=student,
+        )
+
+    assert unavailable == ()
+
+
+async def test_every_unreadable_item_is_unavailable_whatever_the_reason(
+    database: Database,
+) -> None:
+    """Nonexistent, another student's (an upload or a bookmark), and a bookmark whose book is not
+    cleared are all just unavailable — the result cannot tell them apart."""
+    async with database.session() as session:
+        student = await _new_student(session)
+        stranger = await _new_student(session)
+        theirs = await _new_document(session, owner=stranger, kind=DocumentKind.USER_UPLOAD)
+        await _library_item(session, stranger, kind=LibraryItemKind.UPLOAD, item_id=theirs)
+        their_book = await _new_document(session, owner=None, kind=DocumentKind.BOOK)
+        their_bookmark = await _library_item(
+            session, stranger, kind=LibraryItemKind.BOOKMARK, bookmarked=their_book
+        )
+        uncleared = await _new_document(session, owner=None, kind=DocumentKind.BOOK, cleared=False)
+        own_uncleared = await _library_item(
+            session, student, kind=LibraryItemKind.BOOKMARK, bookmarked=uncleared
+        )
+        wanted = (theirs, their_bookmark, own_uncleared, uuid.uuid4())
+
+        unavailable = await library.unavailable_scope_ids(
+            session, Scope(kind=ScopeKind.LIBRARY_ITEM, ids=wanted), user_id=student
+        )
+
+    assert unavailable == wanted
+
+
+async def test_only_the_unreadable_ids_are_named_in_the_order_given(database: Database) -> None:
+    async with database.session() as session:
+        student = await _new_student(session)
+        upload = await _new_document(session, owner=student, kind=DocumentKind.USER_UPLOAD)
+        await _library_item(session, student, kind=LibraryItemKind.UPLOAD, item_id=upload)
+        missing = uuid.uuid4()
+
+        unavailable = await library.unavailable_scope_ids(
+            session, Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(missing, upload)), user_id=student
+        )
+
+    assert unavailable == (missing,)
+
+
+@pytest.mark.parametrize("kind", [ScopeKind.ATTACHMENT, ScopeKind.COURSE_CONTEXT, None])
+async def test_only_a_library_scope_is_checked_here(
+    database: Database, kind: ScopeKind | None
+) -> None:
+    ids = () if kind is ScopeKind.COURSE_CONTEXT else (uuid.uuid4(),)
+    scope = None if kind is None else Scope(kind=kind, ids=ids)
+    async with database.session() as session:
+        student = await _new_student(session)
+
+        assert await library.unavailable_scope_ids(session, scope, user_id=student) == ()

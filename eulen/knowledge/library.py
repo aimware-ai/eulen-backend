@@ -37,7 +37,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Final
 
-from sqlalchemy import column, select, table
+from sqlalchemy import column, or_, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.credits import CreditService
@@ -454,14 +454,52 @@ async def resolve_scope(
         return None
     if scope.kind is not ScopeKind.LIBRARY_ITEM or user_id is None:
         return scope.ids
+    standing_for = await _standing_for(session, scope.ids, user_id)
+    return tuple(dict.fromkeys(standing_for.values()))
+
+
+async def _standing_for(
+    session: AsyncSession, identifiers: tuple[uuid.UUID, ...], user_id: uuid.UUID
+) -> dict[uuid.UUID, uuid.UUID]:
+    """Each Library identifier, and the document it stands for (`resolve_scope`)."""
     found = await session.execute(
         select(_LIBRARY_ITEMS.c.id, _LIBRARY_ITEMS.c.bookmarked_document_id).where(
-            _LIBRARY_ITEMS.c.id.in_(scope.ids), _LIBRARY_ITEMS.c.user_id == user_id
+            _LIBRARY_ITEMS.c.id.in_(identifiers), _LIBRARY_ITEMS.c.user_id == user_id
         )
     )
-    standing_for = {row.id: row.bookmarked_document_id or row.id for row in found}
+    standing = {row.id: row.bookmarked_document_id or row.id for row in found}
+    return {identifier: standing.get(identifier, identifier) for identifier in identifiers}
+
+
+async def unavailable_scope_ids(
+    session: AsyncSession, scope: Scope | None, *, user_id: uuid.UUID
+) -> tuple[uuid.UUID, ...]:
+    """The identifiers in a Library-item `scope` that this student cannot read, in the order given.
+
+    Checked when a turn is submitted, so a scope that could only ever step aside as
+    `scope_excluded` is refused while the student can still act on it. **One answer for every
+    reason**: an item that does not exist, that is another student's, that was deleted, or whose
+    document is not cleared for use (§10.3.1) is the same entry here. Telling them apart would
+    let a student probe which identifiers belong to someone else. It is the predicate
+    retrieval applies (`ranking.eligible`): cleared, and ownerless or the student's own.
+    """
+    if scope is None or scope.kind is not ScopeKind.LIBRARY_ITEM:
+        return ()
+    standing_for = await _standing_for(session, scope.ids, user_id)
+    readable = set(
+        await session.scalars(
+            select(CorpusDocument.id).where(
+                CorpusDocument.id.in_(tuple(set(standing_for.values()))),
+                CorpusDocument.licence_cleared_at.is_not(None),
+                or_(
+                    CorpusDocument.owner_user_id.is_(None),
+                    CorpusDocument.owner_user_id == user_id,
+                ),
+            )
+        )
+    )
     return tuple(
-        dict.fromkeys(standing_for.get(identifier, identifier) for identifier in scope.ids)
+        identifier for identifier, document in standing_for.items() if document not in readable
     )
 
 
@@ -763,4 +801,5 @@ __all__ = [
     "book_library_visual",
     "personal_material",
     "resolve_scope",
+    "unavailable_scope_ids",
 ]
