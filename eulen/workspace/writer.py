@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy import delete, func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
@@ -74,10 +74,10 @@ def _stored(parsed: BaseModel, max_content_bytes: int) -> dict[str, Any]:
     return stored
 
 
-async def _verify_citations(
+async def _resolved_citations(
     session: AsyncSession, *, owner_user_id: uuid.UUID, citations: tuple[Citation, ...]
-) -> None:
-    """§10.12's two checks, run against every citation a `doc`'s content carries.
+) -> dict[uuid.UUID, corpus.CitableChunk]:
+    """§10.12's two checks, over every citation that still names a readable chunk.
 
     Unlike Chat, a failed citation here is refused outright rather than stripped and
     retried: a document is edited deliberately rather than streamed, so there is no
@@ -89,26 +89,54 @@ async def _verify_citations(
     retrieval applies (`corpus.chunk_texts_readable`, §32.21): another student's private
     upload reads here exactly as a chunk that never existed, which is what makes
     "the quote is not in the source" the whole of what a refusal can mean.
+
+    **A citation whose chunk is gone is absent from the result rather than refused here**, and
+    that split is deliberate: whether it may be kept is a question about the *document's
+    history* (has this document already cited it?) which only `_write_revision` can answer. A
+    school that deleted its source must still be editable; a draft that cites something that
+    never existed must not be.
     """
     if not citations:
-        return
+        return {}
     chunks = await corpus.chunk_texts_readable(
         session,
         user_id=owner_user_id,
         chunk_ids=tuple(citation.chunk_id for citation in citations),
     )
     for citation in citations:
-        body, page = chunks.get(citation.chunk_id, (None, None))
-        if body is None:
-            raise CitationVerificationError(f"chunk {citation.chunk_id} does not exist")
-        if text_tools.contains(body, citation.quote) < 0:
+        resolved = chunks.get(citation.chunk_id)
+        if resolved is None:
+            continue
+        if text_tools.contains(resolved.text, citation.quote) < 0:
             raise CitationVerificationError(
                 f"the quoted text does not appear in chunk {citation.chunk_id}"
             )
-        if citation.page is not None and citation.page != page:
+        if citation.page is not None and citation.page != resolved.page:
             raise CitationVerificationError(
                 f"page {citation.page} does not match chunk {citation.chunk_id}"
             )
+    return chunks
+
+
+async def _accepted_citations(
+    session: AsyncSession, document_id: uuid.UUID
+) -> dict[tuple[uuid.UUID, str], DocumentCitation]:
+    """Every citation this document has already had verified, by `(chunk, quote)`.
+
+    The document's own history is what licenses keeping a citation whose source is gone: a
+    source the student has since deleted purges its chunks, and refusing the next save because
+    of it would make their own document uneditable for a reason they cannot see. Keyed on the
+    **snapshot's** chunk id, because the live pointer is null once the source is deleted.
+    """
+    found = await session.execute(
+        select(DocumentCitation).where(DocumentCitation.document_id == document_id)
+    )
+    accepted: dict[tuple[uuid.UUID, str], DocumentCitation] = {}
+    for row in found.scalars().all():
+        identity = row.source_chunk_id if row.source_chunk_id is not None else row.chunk_id
+        if identity is not None:
+            accepted[(identity, row.quote)] = row
+    return accepted
 
 
 async def list_documents(
@@ -182,7 +210,6 @@ async def update_document(
     generation_id: uuid.UUID | None = None,
     diagram_max_characters: int,
     max_content_bytes: int,
-    max_revisions: int,
     expected_version: int | None = None,
 ) -> Document:
     """Apply one edit — a student's own, or an assistant-authored suggestion — as a new
@@ -190,7 +217,12 @@ async def update_document(
 
     **An edit that changes nothing writes no revision.** A `PATCH` that re-sends the content
     it already had is the same document, and recording it would put a duplicate snapshot in
-    the history whose only effect is to grow it — the bounded-snapshot side of §32.54.
+    the history whose only effect is to grow it.
+
+    **Revisions are append-only and are never pruned** (§32.54). Every accepted write adds one
+    and nothing removes one, so "what did this document look like an hour ago" is answerable
+    for as long as the document exists — the reason §32.54 makes the history append-only rather
+    than a bounded ring.
 
     **`expected_version` is optimistic concurrency** (§16.2). A caller that loaded the
     document at a version sends it back, and a save whose version the document has already
@@ -219,7 +251,6 @@ async def update_document(
                 generation_id=generation_id,
                 owner_user_id=owner_user_id,
             )
-            await _prune_revisions(session, document.id, max_revisions)
     await session.flush()
     await _read_back_updated_at(session, document)
     return document
@@ -251,12 +282,19 @@ async def _write_revision(
 ) -> DocumentRevision:
     """Append one revision, and the citation rows that belong to it (§16.2, §32.54).
 
-    `verify` is `False` only for a revert. The content of an earlier revision was checked
-    against the corpus when it was written, and re-checking it now would refuse a student's
-    own restore because a source it cited has since been deleted or superseded — the case
-    §32.54's "reversible" has to survive. The citations are copied from the revision being
-    restored rather than re-derived, so a passage whose source is gone keeps its quote and
-    the `chunk_id` the corpus already nulled, instead of being re-checked into a refusal.
+    **`verify` is `True` when the content is a new claim.** Each citation is resolved against
+    the corpus and its **snapshot** — the source document's id and title at this moment — is
+    written beside it, so a bibliography line can still name the source after the source is
+    deleted. A citation whose chunk is gone is kept only if this document already had it
+    verified (`_accepted_citations`): deleting a source must not make a document uneditable,
+    and it must not let a draft cite something that never existed.
+
+    **`verify` is `False` only for a revert.** The content of an earlier revision was checked
+    when it was written, and re-checking it now would refuse a student's own restore because a
+    source it cited has since been deleted or superseded — the case §32.54's "reversible" has
+    to survive. The citations *and their snapshots* are copied from the revision being restored
+    rather than re-derived, so a passage whose source is gone keeps its quote, its title and
+    the pointers the corpus already nulled.
     """
     revision = DocumentRevision(
         id=uuid.uuid4(),
@@ -274,19 +312,12 @@ async def _write_revision(
     if isinstance(parsed, DocContent):
         if verify:
             citations = writer_content.citations_in(parsed)
-            await _verify_citations(session, owner_user_id=owner_user_id, citations=citations)
+            resolved = await _resolved_citations(
+                session, owner_user_id=owner_user_id, citations=citations
+            )
+            accepted = await _accepted_citations(session, document.id)
             for citation in citations:
-                session.add(
-                    DocumentCitation(
-                        id=uuid.uuid4(),
-                        document_id=document.id,
-                        revision_id=revision.id,
-                        chunk_id=citation.chunk_id,
-                        quote=citation.quote,
-                        page=citation.page,
-                        verified=True,
-                    )
-                )
+                session.add(_citation_row(document, revision, citation, resolved, accepted))
         elif citations_from is not None:
             source = await session.execute(
                 select(DocumentCitation).where(DocumentCitation.revision_id == citations_from.id)
@@ -297,7 +328,12 @@ async def _write_revision(
                         id=uuid.uuid4(),
                         document_id=document.id,
                         revision_id=revision.id,
+                        # The live pointer only where the source still exists; the snapshot is
+                        # carried regardless, which is what a restored citation is made of.
                         chunk_id=row.chunk_id,
+                        source_chunk_id=row.source_chunk_id,
+                        source_document_id=row.source_document_id,
+                        source_title=row.source_title,
                         quote=row.quote,
                         page=row.page,
                         verified=row.verified,
@@ -305,6 +341,51 @@ async def _write_revision(
                 )
         await session.flush()
     return revision
+
+
+def _citation_row(
+    document: Document,
+    revision: DocumentRevision,
+    citation: Citation,
+    resolved: dict[uuid.UUID, corpus.CitableChunk],
+    accepted: dict[tuple[uuid.UUID, str], DocumentCitation],
+) -> DocumentCitation:
+    """One citation as it is written: verified against its source, with that source snapshotted.
+
+    A citation whose chunk no longer resolves is written from the snapshot this document
+    already holds for it — the source is gone, so the live pointer is null and the title comes
+    from the earlier verification. With no such history it is a claim about nothing, and the
+    write is refused.
+    """
+    chunk = resolved.get(citation.chunk_id)
+    if chunk is not None:
+        return DocumentCitation(
+            id=uuid.uuid4(),
+            document_id=document.id,
+            revision_id=revision.id,
+            chunk_id=citation.chunk_id,
+            source_chunk_id=citation.chunk_id,
+            source_document_id=chunk.document_id,
+            source_title=chunk.document_title,
+            quote=citation.quote,
+            page=citation.page,
+            verified=True,
+        )
+    previous = accepted.get((citation.chunk_id, citation.quote))
+    if previous is None:
+        raise CitationVerificationError(f"chunk {citation.chunk_id} does not exist")
+    return DocumentCitation(
+        id=uuid.uuid4(),
+        document_id=document.id,
+        revision_id=revision.id,
+        chunk_id=None,
+        source_chunk_id=previous.source_chunk_id or citation.chunk_id,
+        source_document_id=previous.source_document_id,
+        source_title=previous.source_title,
+        quote=citation.quote,
+        page=citation.page,
+        verified=previous.verified,
+    )
 
 
 async def list_revisions(
@@ -370,35 +451,6 @@ async def diff(
     )
 
 
-async def _prune_revisions(
-    session: AsyncSession, document_id: uuid.UUID, max_revisions: int
-) -> None:
-    """Keep only the newest `max_revisions` of a document's revisions (§16.2, §32.54).
-
-    `document_revision_max_per_document`'s bound. Only the oldest tail is dropped, so the
-    states a student is most likely to want back — the recent ones — are the ones kept, and a
-    document edited in a loop cannot grow the table without bound. The revision's own
-    citations go first, because `document_citations.revision_id` references it.
-
-    The common case is a single `COUNT` and no deletes: a document with fewer revisions than
-    the bound pays one extra statement per write, not a scan.
-    """
-    count = await session.scalar(
-        select(func.count()).where(DocumentRevision.document_id == document_id)
-    )
-    excess = (count or 0) - max_revisions
-    if excess <= 0:
-        return
-    doomed = (
-        select(DocumentRevision.id)
-        .where(DocumentRevision.document_id == document_id)
-        .order_by(DocumentRevision.sequence.asc())
-        .limit(excess)
-    )
-    await session.execute(delete(DocumentCitation).where(DocumentCitation.revision_id.in_(doomed)))
-    await session.execute(delete(DocumentRevision).where(DocumentRevision.id.in_(doomed)))
-
-
 async def revert_to(
     session: AsyncSession,
     owner_user_id: uuid.UUID,
@@ -406,7 +458,6 @@ async def revert_to(
     revision_id: uuid.UUID,
     *,
     diagram_max_characters: int,
-    max_revisions: int,
 ) -> Document:
     """Restore an earlier revision's content, as a new revision (§32.54).
 
@@ -437,7 +488,6 @@ async def revert_to(
         verify=False,
         citations_from=target,
     )
-    await _prune_revisions(session, document.id, max_revisions)
     await session.flush()
     await _read_back_updated_at(session, document)
     return document

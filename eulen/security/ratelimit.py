@@ -52,14 +52,19 @@ _INCREMENT_AND_EXPIRE: Final = """
 local current = redis.call('INCR', KEYS[1])
 if current == 1 then
   redis.call('PEXPIRE', KEYS[1], ARGV[1])
+  return {current, tonumber(ARGV[1])}
 end
-return current
+return {current, redis.call('PTTL', KEYS[1])}
 """
-"""Increment a window counter, setting its expiry on the first request of the window.
+"""Increment a window counter, and report how long the window has left.
 
 The expiry is set only when the counter is created, so a burst does not keep extending
 its own window — a sliding expiry would let sustained traffic hold one window open
 indefinitely and never reset the count.
+
+**The remaining TTL comes back with the count** because a refusal has to say when to come
+back: `Retry-After` is the standard way a `429` says that, and reading the TTL afterwards in a
+second round trip would race the window it is describing.
 """
 
 _TAKE_TOKEN: Final = """
@@ -116,6 +121,14 @@ class RateLimitDecision:
     limit: int
     """The ceiling the count was compared against."""
 
+    retry_after_seconds: float = 0.0
+    """How long until this window resets — what a refusal's `Retry-After` states.
+
+    A `429` that does not say when to come back leaves a client guessing, and the guess a
+    client makes is a tight retry loop (§6.4). The window is fixed, so this is exact rather
+    than an estimate: it is the counter's own remaining life.
+    """
+
 
 class RateLimiter:
     """A fixed-window limiter over the process's shared Redis connection."""
@@ -135,24 +148,42 @@ class RateLimiter:
             self._script = self._connection.client.register_script(_INCREMENT_AND_EXPIRE)
         return self._script
 
-    async def check(self, *parts: str, limit: int, window: timedelta) -> RateLimitDecision:
+    async def check(
+        self, *parts: str, limit: int, window: timedelta, label: str | None = None
+    ) -> RateLimitDecision:
         """Count one request against `parts`' window and say whether it is allowed.
 
         The request is counted whether or not it is allowed. Counting only the allowed
         ones would let a client that is already over the limit reset its own window by
         continuing to hammer, since the counter would stop advancing while the key's TTL
         ran down.
+
+        `label` names the limit in the log line and nowhere else — a fixed-window limiter has no
+        counter to increment (no metrics facility exists here, §25.1 keeps diagnostics in
+        structured logs), so an operator reads refusals from the log. It is deliberately a
+        caller-supplied label rather than the key's parts, because those carry the account id
+        and a log line about *which* limit fired does not need to name *who* hit it.
         """
         key = namespaced_key(KeyRole.CACHE, SEGMENT, *parts)
         milliseconds = int(window.total_seconds() * 1000)
-        count = int(await self._increment()(keys=[key], args=[milliseconds]))
+        count, remaining_ms = (
+            int(value) for value in await self._increment()(keys=[key], args=[milliseconds])
+        )
         allowed = count <= limit
+        retry_after = max(0.0, remaining_ms / 1000.0)
         if not allowed:
             logger.warning(
                 "Rate limit exceeded",
-                extra={"rate_limit_scope": SEGMENT, "rate_limit_count": count},
+                extra={
+                    "rate_limit_label": label or SEGMENT,
+                    "rate_limit_count": count,
+                    "rate_limit_limit": limit,
+                    "rate_limit_retry_after_seconds": round(retry_after, 3),
+                },
             )
-        return RateLimitDecision(allowed=allowed, count=count, limit=limit)
+        return RateLimitDecision(
+            allowed=allowed, count=count, limit=limit, retry_after_seconds=retry_after
+        )
 
 
 @dataclass(frozen=True, slots=True)

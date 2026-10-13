@@ -67,7 +67,6 @@ class WorkspaceRuntime:
     reference_manager_import_max_entries: int = 2_000
     diagram_max_characters: int = 20_000
     document_content_max_bytes: int = 2_000_000
-    document_revision_max_per_document: int = 1_000
 
 
 def runtime_of(request: Request) -> WorkspaceRuntime:
@@ -139,7 +138,6 @@ def build_workspace_runtime(
         reference_manager_import_max_entries=settings.reference_manager_import_max_entries,
         diagram_max_characters=settings.diagram_max_characters,
         document_content_max_bytes=settings.document_content_max_bytes,
-        document_revision_max_per_document=settings.document_revision_max_per_document,
     )
 
 

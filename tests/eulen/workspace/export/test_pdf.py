@@ -250,6 +250,46 @@ def test_an_arabic_document_renders_its_letters_through_an_arabic_font() -> None
     assert any("Arabic" in name or "Naskh" in name for name in _fonts(reader)), _fonts(reader)
 
 
+def _arabic_sequence(text: str) -> str:
+    """Arabic letters in `text` **in the order they appear**, presentation forms folded back.
+
+    `_arabic_letters` answers "is every letter there"; this answers "are they in the order they
+    were written", which is what a bidi reordering bug breaks — a reversed or reordered line
+    still contains every letter, so membership alone cannot see it.
+    """
+    return "".join(
+        character for character in unicodedata.normalize("NFKC", text) if "ء" <= character <= "ي"
+    )
+
+
+def test_a_mixed_block_is_marked_right_to_left_with_its_latin_left_alone() -> None:
+    """Direction is per block, and the Latin inside it is the student's own text — the HTML
+    intermediate WeasyPrint reorders is where that decision is made and can be asserted without
+    a PDF engine (§22.1)."""
+    mixed = f"{ARABIC_PARAGRAPH} DNA replication"
+    content = DocContent(blocks=(ParagraphBlock(runs=(Run(text=mixed),)),))
+
+    html = _doc_html(content, title="m", language=Language.AR, sources={}, diagrams={})
+
+    assert f'<p dir="rtl">{mixed}</p>' in html
+
+
+@renders
+def test_a_mixed_arabic_and_latin_line_keeps_its_order_and_its_latin_text() -> None:
+    """§22.1's PDF half, on the case naive shaping gets wrong: an English term inside an Arabic
+    sentence. The Arabic letters reach the file in logical order, and the Latin survives."""
+    from eulen.workspace.export.pdf_export import render_doc_pdf
+
+    mixed = f"{ARABIC_HEADING} DNA replication"
+    content = DocContent(blocks=(ParagraphBlock(runs=(Run(text=mixed),)),))
+
+    data = render_doc_pdf(content, title="m", language=Language.AR, sources={}, diagrams={})
+    text = "\n".join(page.extract_text() for page in PdfReader(io.BytesIO(data)).pages)
+
+    assert _arabic_sequence(ARABIC_HEADING) in _arabic_sequence(text)
+    assert "DNA replication" in text
+
+
 @renders
 def test_a_slide_deck_renders_one_page_per_slide() -> None:
     from eulen.workspace.export.pdf_export import render_slides_pdf

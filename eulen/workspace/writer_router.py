@@ -183,7 +183,6 @@ async def update_document(
                 origin=RevisionOrigin.USER,
                 diagram_max_characters=runtime.diagram_max_characters,
                 max_content_bytes=runtime.document_content_max_bytes,
-                max_revisions=runtime.document_revision_max_per_document,
                 expected_version=expected_version,
             )
             session.expunge_all()
@@ -252,7 +251,6 @@ async def revert_document(
                 document_id,
                 revision_id,
                 diagram_max_characters=runtime.diagram_max_characters,
-                max_revisions=runtime.document_revision_max_per_document,
             )
             session.expunge_all()
     except ContentValidationError as error:

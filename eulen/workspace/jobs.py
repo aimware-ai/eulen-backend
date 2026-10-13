@@ -46,6 +46,7 @@ from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor
 from eulen.workspace.models import (
     Document,
+    DocumentCitation,
     EditorKind,
     Export,
     ExportFormat,
@@ -539,9 +540,16 @@ def _cited_chunks(content: DocContent) -> set[uuid.UUID]:
 
 
 async def _sources(
-    session: AsyncSession, content: DocContent
+    session: AsyncSession, content: DocContent, *, document_id: uuid.UUID | None = None
 ) -> dict[uuid.UUID, references.Source]:
-    """The document and page each cited passage came from, for its reference line."""
+    """The document and page each cited passage came from, for its reference line.
+
+    **A source that is gone is still named.** Where a cited chunk no longer exists — the student
+    deleted the Library item it came from — the citation's own snapshot supplies the title it had
+    when the citation was verified (`document_citations`, §16.2), and the line is marked as
+    removed. A citation with no snapshot title is left out of the map on purpose, so its line
+    falls back to the quoted words plus the same mark rather than to an empty title.
+    """
     chunk_ids = _cited_chunks(content)
     if not chunk_ids:
         return {}
@@ -550,9 +558,28 @@ async def _sources(
         .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
         .where(CorpusChunk.id.in_(chunk_ids))
     )
-    return {
+    sources = {
         chunk_id: references.Source(title=title, page=page) for chunk_id, page, title in found.all()
     }
+    missing = chunk_ids - sources.keys()
+    if not missing or document_id is None:
+        return sources
+    snapshots = await session.execute(
+        select(
+            DocumentCitation.source_chunk_id,
+            DocumentCitation.source_title,
+            DocumentCitation.page,
+        ).where(
+            DocumentCitation.document_id == document_id,
+            DocumentCitation.source_chunk_id.in_(missing),
+        )
+    )
+    for source_chunk_id, source_title, page in snapshots.all():
+        if source_chunk_id in missing and source_title:
+            sources[source_chunk_id] = references.Source(
+                title=source_title, page=page, removed=True
+            )
+    return sources
 
 
 async def _render_doc(
@@ -562,10 +589,11 @@ async def _render_doc(
     title: str,
     owner_id: uuid.UUID,
     export_format: ExportFormat,
+    document_id: uuid.UUID | None = None,
 ) -> bytes:
     async with jobs.database.session() as session:
         language = await _language(session, owner_id)
-        sources = await _sources(session, content)
+        sources = await _sources(session, content, document_id=document_id)
     rendered = await _rendered_diagrams(jobs, diagram_blocks(content))
     if export_format is ExportFormat.DOCX:
         return await _offload(
@@ -644,6 +672,7 @@ async def _render_document(
             title=title,
             owner_id=owner_id,
             export_format=export_format,
+            document_id=document_id,
         )
     if kind is EditorKind.SHEET:
         sheet = SheetContent.model_validate(content)

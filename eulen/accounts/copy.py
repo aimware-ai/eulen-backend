@@ -604,6 +604,18 @@ afterthought" §22.1 rules out, in the one artifact a student hands in."""
 EXPORT_PAGE: Final = LocalisedText(en="p. {0}", ar="ص. {0}")
 """The page a cited passage came from, in a reference line — `{0}` is the page number."""
 
+EXPORT_SOURCE_REMOVED: Final = LocalisedText(
+    en="source removed",
+    ar="المصدر محذوف",
+)
+"""Beside a reference line whose source the student has since deleted (§16.4, §16.2).
+
+A bibliography must not present a quotation as though it were an entry: a quote names nothing
+a reader can look up. The citation's own snapshot supplies the title the source had when it was
+verified, and this marks that the source itself is gone — plainly, without inventing an author
+or a year to fill the gap, and without hiding that something was removed. Where even the title
+is unavailable, this is what keeps a bare quotation from reading as a valid entry."""
+
 EXPORT_DIAGRAM_SOURCE: Final = LocalisedText(
     en="Diagram, as its source text:",
     ar="مخطط، بنصه المصدري:",

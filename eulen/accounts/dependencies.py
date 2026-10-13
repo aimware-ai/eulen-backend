@@ -416,9 +416,10 @@ async def require_principal(
         identity.subject,
         limit=runtime.rate_limit_per_minute,
         window=RATE_LIMIT_WINDOW,
+        label="principal",
     )
     if not decision.allowed:
-        raise errors.rate_limited()
+        raise errors.rate_limited(decision.retry_after_seconds)
 
     now = datetime.now(UTC)
     async with runtime.database.session() as session:
@@ -510,6 +511,9 @@ async def enforce_workload_limit(
         str(principal.user_id),
         limit=getattr(runtime.settings, setting),
         window=timedelta(hours=1),
+        # The action is what an operator needs; the account id is not logged with it, so the
+        # line stays about *which* workload is being hammered rather than *who* is hammering it.
+        label=f"workload:{action}",
     )
     if not decision.allowed:
-        raise errors.rate_limited()
+        raise errors.rate_limited(decision.retry_after_seconds)

@@ -31,6 +31,8 @@ import uuid
 from collections.abc import Mapping
 from typing import Annotated, Any, Final, Literal
 
+from openpyxl.formula import Tokenizer
+from openpyxl.formula.tokenizer import TokenizerError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from eulen.workspace import diagrams
@@ -151,22 +153,38 @@ _A1_REFERENCE: Final = re.compile(r"^([A-Z]{1,3})([1-9][0-9]{0,6})$")
 """One canonical `A1` address. Anchored and uppercase, so a reference is normalised before
 it is ever a key — the shape every export reads `coordinate_from_string` for."""
 
-_DANGEROUS_FORMULA: Final = re.compile(
-    r"(?i)(?:"
-    r"\b(?:WEBSERVICE|HYPERLINK|IMAGE|DDE|RTD|FILTERXML|IMPORTXML|IMPORTDATA|"
-    r"IMPORTHTML|IMPORTFEED|CALL|EXEC|REGISTER\.ID|FOPEN)\b"
-    r"|\||\["
-    r")"
+_DANGEROUS_FUNCTIONS: Final[frozenset[str]] = frozenset(
+    {
+        # Reach the network.
+        "WEBSERVICE",
+        "HYPERLINK",
+        "IMAGE",
+        "FILTERXML",
+        "IMPORTXML",
+        "IMPORTDATA",
+        "IMPORTHTML",
+        "IMPORTFEED",
+        "STOCKHISTORY",
+        # Reach the shell or another program: the Excel-4 macro surface and DDE.
+        "CALL",
+        "EXEC",
+        "REGISTER.ID",
+        "FOPEN",
+        "ENVIRON",
+        "DDE",
+        "RTD",
+    }
 )
-"""What a stored formula may not contain.
+"""The functions a stored formula may not call.
 
-Two of Excel's own surfaces make a formula more than arithmetic: the functions that reach
-the network or the shell (`WEBSERVICE`, `HYPERLINK`, `IMAGE`, the `IMPORT*` family, `RTD`,
-`DDE`, `CALL`/`EXEC`), and the operators that make a formula address something outside the
-workbook — `|`, the DDE command separator, and `[`, the external-workbook bracket. A study
-sheet's arithmetic needs none of them, and refusing them is what keeps a `value` the model
-wrote from becoming a live request when the file is opened (the same posture §21.4 takes
-toward untrusted content, applied to a spreadsheet cell)."""
+Two of Excel's surfaces make a formula more than arithmetic: the ones that reach the network
+(`WEBSERVICE`, `HYPERLINK`, `IMAGE`, the `IMPORT*` family, `STOCKHISTORY`) and the ones that
+reach the shell or another process (`CALL`, `EXEC`, `REGISTER.ID`, `FOPEN`, `ENVIRON`, and the
+DDE/RTD feeds). A study sheet's arithmetic needs none of them, and refusing them is what keeps
+a formula the model wrote from becoming a live request when the file is opened — the same
+posture §21.4 takes toward untrusted content, applied to a spreadsheet cell.
+
+**Matched against tokens, never against text** — see `validate_formula`."""
 
 
 def _column_index(letters: str) -> int:
@@ -193,11 +211,70 @@ def normalise_reference(reference: str) -> str:
     return f"{column}{row}"
 
 
+def _function_name(token_value: str) -> str:
+    """The function a `FUNC` token calls, normalised.
+
+    `openpyxl`'s token keeps the parenthesis (`"HYPERLINK("`), and Excel marks a function newer
+    than the file format with a `_xlfn.`/`_xlws.` prefix (and an implicit-intersection `@`).
+    All three are stripped, so the comparison is against the name Excel would actually call.
+    """
+    name = token_value.rstrip("(").lstrip("@")
+    for prefix in ("_XLFN.", "_XLWS."):
+        if name.upper().startswith(prefix):
+            return name[len(prefix) :].upper()
+    return name.upper()
+
+
+def validate_formula(formula: str) -> str:
+    """`formula` as a storable formula, or a `ValueError` (§16.2, §16.4).
+
+    **Tokenised, not pattern-matched.** `openpyxl.formula.Tokenizer` is a real lexer — the one
+    `openpyxl` itself uses to translate formulas — so a call is a `FUNC` token and a quoted
+    string is a `TEXT` operand. A regular expression cannot tell those apart: it refuses
+    `="WEBSERVICE"` (a harmless string) and cannot see `=SUM(A1,HYPERLINK("…"))`, where the
+    dangerous call is nested inside a safe one.
+
+    **A formula that cannot be parsed is refused.** A control that only understands the inputs
+    it was shown is not a control, and nothing Eulen's sheet schema can express needs a
+    construct Excel's own lexer rejects — the DDE form `=cmd|'…'!A0` is exactly such a
+    construct, and it fails closed here.
+
+    Two policies, each deliberately narrow:
+
+    - a **function** in `_DANGEROUS_FUNCTIONS` — one that reaches the network, the shell or
+      another process rather than the workbook;
+    - a **reference into another workbook** (`[book.xlsx]Sheet1!A1`), which is how a formula
+      reads a file the student does not have.
+
+    Everything else is left alone: arithmetic, `SUM`/`IF`/`VLOOKUP`, numbers including `-5` and
+    `1e5`, and strings that merely contain a dangerous word.
+    """
+    stripped = formula.strip()
+    if not stripped:
+        raise ValueError("a formula must not be empty")
+    if _CONTROL_CHARACTERS.search(stripped):
+        raise ValueError("a formula carries a control character")
+    try:
+        tokens = Tokenizer(f"={stripped}").items
+    except TokenizerError as error:
+        raise ValueError(f"the formula could not be parsed: {error}") from error
+    for token in tokens:
+        if token.type == "FUNC":
+            called = _function_name(token.value)
+            if called in _DANGEROUS_FUNCTIONS:
+                raise ValueError(
+                    f"the formula calls {called}, which this spreadsheet does not accept"
+                )
+        elif token.type == "OPERAND" and token.subtype == "RANGE" and "[" in token.value:
+            raise ValueError("the formula reads another workbook")
+    return formula
+
+
 class SheetCell(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     value: str | float | int | bool | None = None
-    formula: str | None = Field(default=None, max_length=1_000)
+    formula: str | None = Field(default=None, min_length=1, max_length=1_000)
 
     @field_validator("value")
     @classmethod
@@ -218,11 +295,7 @@ class SheetCell(BaseModel):
     def _check_formula(cls, formula: str | None) -> str | None:
         if formula is None:
             return None
-        if _CONTROL_CHARACTERS.search(formula):
-            raise ValueError("a formula carries a control character")
-        if _DANGEROUS_FORMULA.search(formula):
-            raise ValueError("a formula uses a construct this spreadsheet does not accept")
-        return formula
+        return validate_formula(formula)
 
 
 class SheetTab(BaseModel):
@@ -489,4 +562,5 @@ __all__ = [
     "serialise",
     "size_of",
     "validate",
+    "validate_formula",
 ]

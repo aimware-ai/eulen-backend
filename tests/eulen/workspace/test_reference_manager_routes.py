@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import replace
+from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
@@ -18,7 +19,11 @@ from fastapi import FastAPI, status
 from sqlalchemy import select
 
 from eulen.workspace import reference_manager_router as routes
-from eulen.workspace.models import ReferenceManagerConnection, ReferenceManagerVendor
+from eulen.workspace.models import (
+    ReferenceManagerConnection,
+    ReferenceManagerVendor,
+    ReferenceSyncStatus,
+)
 from eulen.workspace.runtime import STATE_ATTRIBUTE, WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 from tests.eulen.agent.conftest import RecordingQueue, signed_in
@@ -201,6 +206,50 @@ async def test_sync_dispatches_or_says_the_queue_is_unavailable(
         setattr(api_app.state, STATE_ATTRIBUTE, replace(workspace, queue=broken))
         down = await api.post("/v1/reference-managers/mendeley/sync", headers=bearer(TOKEN))
         assert down.json() == {"status": "queue_unavailable"}
+
+
+async def test_the_sync_status_surface_reports_the_last_run(
+    api: httpx2.AsyncClient, student: uuid.UUID, configured: WorkspaceRuntime
+) -> None:
+    """§16.1: a sync runs on a worker, so its outcome — including one that stopped at the entry
+    cap — is readable afterwards, and only for its own account."""
+    other = uuid.uuid4()
+    async with configured.database.session() as session:
+        session.add(
+            ReferenceManagerConnection(
+                id=uuid.uuid4(),
+                user_id=student,
+                vendor=ReferenceManagerVendor.ZOTERO,
+                access_token="z-access",
+                access_token_secret="z-secret",
+                external_account_id="4242",
+                last_status=ReferenceSyncStatus.TRUNCATED,
+                last_imported=1,
+                last_skipped=0,
+                last_synced_at=datetime.now(UTC),
+            )
+        )
+        session.add(
+            ReferenceManagerConnection(
+                id=uuid.uuid4(),
+                user_id=other,
+                vendor=ReferenceManagerVendor.MENDELEY,
+                access_token="m-access",
+                last_status=ReferenceSyncStatus.FAILED,
+                last_error="the Mendeley API could not be reached, or the token has expired",
+            )
+        )
+
+    listed = await api.get("/v1/reference-managers", headers=bearer(TOKEN))
+
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    (entry,) = listed.json()
+    assert entry["vendor"] == "zotero"
+    assert entry["last_status"] == ReferenceSyncStatus.TRUNCATED.value
+    assert entry["last_imported"] == 1
+    assert entry["last_skipped"] == 0
+    assert entry["last_synced_at"] is not None
+    assert entry["last_error"] is None
 
 
 class TestAFileImport:

@@ -488,6 +488,18 @@ class DocumentCitation(Base):
     answer, made declarative here. Also null for a citation whose verification never
     resolved a chunk."""
 
+    source_chunk_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The chunk the citation named **as written**, which outlives the pointer above
+    (migration 0028). A deleted source nulls `chunk_id` through the foreign key; this keeps the
+    identity the snapshot belongs to, so the export can tell "the source is gone" from "there
+    never was one"."""
+    source_document_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The corpus document the passage came from, as written — the snapshot's provenance."""
+    source_title: Mapped[str | None] = mapped_column(default=None)
+    """The source's title at the moment the citation was verified (§16.2). It is what a
+    bibliography line names once the source itself is gone, so a removed source is *marked*
+    rather than silently rendered as a bare quotation."""
+
     quote: Mapped[str] = mapped_column(nullable=False)
     page: Mapped[int | None] = mapped_column(Integer, default=None)
     verified: Mapped[bool] = mapped_column(Boolean, nullable=False)

@@ -13,14 +13,18 @@ import csv
 import io
 import uuid
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import httpx2
 import pytest
 from docx import Document as DocxDocument
 from fastapi import FastAPI, status
+from sqlalchemy import delete
 
+from eulen.accounts.dependencies import STATE_ATTRIBUTE as ACCOUNTS_STATE_ATTRIBUTE
+from eulen.accounts.dependencies import AccountsRuntime
 from eulen.accounts.models import Language, User
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent.models import (
@@ -33,8 +37,8 @@ from eulen.agent.models import (
 )
 from eulen.chat.models import MessageCitation, MessageRole, Thread
 from eulen.data.objects import ObjectStorage
-from eulen.knowledge import corpus
-from eulen.knowledge.models import DocumentKind
+from eulen.knowledge import corpus, lifecycle
+from eulen.knowledge.models import CorpusDocument, DocumentKind
 from eulen.worker import JobQueue
 from eulen.workspace import jobs as workspace_jobs
 from eulen.workspace.export_router import RENDER_EXPORT_JOB
@@ -202,7 +206,125 @@ async def test_an_ordinary_chat_answer_stays_in_the_conversation(
     assert "stays in the conversation" in response.json()["error"]["details"]["reason"]
 
 
+async def test_a_flood_of_export_requests_is_rate_limited_with_retry_after(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    workspace: WorkspaceRuntime,
+    queue: RecordingQueue,
+) -> None:
+    """§6.4's workload limit over the wire, against the real limiter: the request past the
+    bound is refused, and the refusal says when to come back rather than leaving a client to
+    guess (which a client guesses as a tight retry loop)."""
+    accounts = cast(AccountsRuntime, getattr(api_app.state, ACCOUNTS_STATE_ATTRIBUTE))
+    setattr(
+        api_app.state,
+        ACCOUNTS_STATE_ATTRIBUTE,
+        replace(
+            accounts,
+            settings=accounts.settings.model_copy(update={"export_rate_limit_per_hour": 1}),
+        ),
+    )
+    await signed_in(api, identity, TOKEN)
+    document_id = await _document(api, "doc", DOC)
+
+    first = await _export(api, "document", document_id, "docx")
+    second = await _export(api, "document", document_id, "docx")
+
+    assert first.status_code == status.HTTP_202_ACCEPTED, first.text
+    assert second.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+    assert second.json()["error"]["code"] == "rate_limited"
+    assert int(second.headers["Retry-After"]) >= 1
+
+
 # ------------------------------------------------------------------------- rendering ---
+
+
+async def _cited_document(
+    api: httpx2.AsyncClient, runtime: WorkspaceRuntime, *, owner: uuid.UUID
+) -> tuple[str, uuid.UUID, uuid.UUID]:
+    """A document citing one passage of a personal source, and the source's identity.
+
+    The source is the student's own upload, so deleting it is the purge path a Library item
+    takes — and `page` is on the citation as well as the chunk, so the reference line's page is
+    the citation's own.
+    """
+    async with runtime.database.session() as session:
+        source = await corpus.add_document(
+            session,
+            kind=DocumentKind.USER_UPLOAD,
+            title="Cell Biology",
+            language="en",
+            licence_cleared_at=datetime.now(UTC),
+            owner_user_id=owner,
+        )
+        chunk = await corpus.add_chunk(
+            session,
+            source,
+            body=PASSAGE,
+            order_index=0,
+            page=41,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+        source_id, chunk_id = source.id, chunk.id
+    document_id = await _document(
+        api,
+        "doc",
+        {
+            "blocks": [
+                {
+                    "type": "paragraph",
+                    "runs": [
+                        {
+                            "text": PASSAGE,
+                            "citation": {
+                                "chunk_id": str(chunk_id),
+                                "quote": PASSAGE,
+                                "page": 41,
+                            },
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+    return document_id, source_id, chunk_id
+
+
+async def _delete_source(runtime: WorkspaceRuntime, source_id: uuid.UUID) -> None:
+    """Delete a personal source exactly as `library.delete_item` does: purge, then the row."""
+    async with runtime.database.session() as session:
+        await lifecycle.purge(session, source_id)
+        await session.execute(delete(CorpusDocument).where(CorpusDocument.id == source_id))
+
+
+@renders
+async def test_a_deleted_source_is_named_and_marked_removed_never_leaked(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    """§16.2/§16.4: a citation whose source the student deleted keeps its snapshot, so the
+    bibliography still names the source — marked as removed, never a bare quotation, and never
+    an internal id."""
+    student = await signed_in(api, identity, TOKEN)
+    document_id, source_id, chunk_id = await _cited_document(api, stored, owner=student)
+    await _delete_source(stored, source_id)
+
+    export_id = (await _export(api, "document", document_id, "docx")).json()["id"]
+    assert await _render(api_app, stored, export_id) == "ready"
+
+    row = await _row(stored, export_id)
+    assert row.storage_key is not None
+    rendered = DocxDocument(io.BytesIO(await bucket.get(row.storage_key)))
+    texts = [paragraph.text for paragraph in rendered.paragraphs]
+
+    assert "[1] Cell Biology, p. 41 — source removed" in texts
+    # Nothing internal reaches the reader: not the chunk, not the document it came from.
+    assert not any(str(chunk_id) in text or str(source_id) in text for text in texts)
 
 
 @renders

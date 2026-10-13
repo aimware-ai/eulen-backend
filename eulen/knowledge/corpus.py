@@ -327,10 +327,26 @@ async def chunk_texts(
     return {row.id: (row.text, row.page) for row in rows}
 
 
+@dataclass(frozen=True, slots=True)
+class CitableChunk:
+    """A passage a Writer document may cite, with the source it belongs to (§10.12, §16.2).
+
+    The source's id and title travel with the text because a citation keeps a **snapshot** of
+    them: when the source is later deleted its chunks are purged and the citation's pointer to
+    them goes with it, and what keeps the bibliography honest afterwards is the title captured
+    at the moment the citation was verified.
+    """
+
+    text: str
+    page: int | None
+    document_id: uuid.UUID
+    document_title: str
+
+
 async def chunk_texts_readable(
     session: AsyncSession, *, user_id: uuid.UUID | None, chunk_ids: Sequence[uuid.UUID]
-) -> dict[uuid.UUID, tuple[str, int | None]]:
-    """The text and page of each named chunk **this caller may cite** (§10.12, §32.21).
+) -> dict[uuid.UUID, CitableChunk]:
+    """Every named chunk **this caller may cite**, with its source (§10.12, §32.21).
 
     `chunk_texts` resolves a citation already written — a released answer whose footnote must
     keep pointing at what it pointed at, so it applies no filter at all. A *new* citation is
@@ -351,7 +367,13 @@ async def chunk_texts_readable(
     if user_id is not None:
         owned = or_(owned, CorpusDocument.owner_user_id == user_id)
     rows = await session.execute(
-        select(CorpusChunk.id, CorpusChunk.text, CorpusChunk.page)
+        select(
+            CorpusChunk.id.label("chunk_id"),
+            CorpusChunk.text,
+            CorpusChunk.page,
+            CorpusDocument.id.label("document_id"),
+            CorpusDocument.title,
+        )
         .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
         .where(
             CorpusChunk.id.in_(tuple(chunk_ids)),
@@ -359,10 +381,19 @@ async def chunk_texts_readable(
             CorpusDocument.licence_cleared_at.is_not(None),
         )
     )
-    return {row.id: (row.text, row.page) for row in rows}
+    return {
+        row.chunk_id: CitableChunk(
+            text=row.text,
+            page=row.page,
+            document_id=row.document_id,
+            document_title=row.title,
+        )
+        for row in rows
+    }
 
 
 __all__ = [
+    "CitableChunk",
     "EmbedManyFn",
     "Embedded",
     "PageEmbedFn",

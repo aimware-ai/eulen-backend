@@ -320,23 +320,81 @@ def test_a_cell_value_may_not_carry_a_control_character() -> None:
 @pytest.mark.parametrize(
     "formula",
     [
+        # Reach the network.
         'WEBSERVICE("http://evil.test")',
         'HYPERLINK("http://evil.test","x")',
+        'IMAGE("http://evil.test")',
+        'FILTERXML("<a/>","//a")',
+        'IMPORTXML("http://evil.test","//a")',
+        'IMPORTDATA("http://evil.test")',
+        'IMPORTHTML("http://evil.test","table",1)',
+        'IMPORTFEED("http://evil.test")',
+        'STOCKHISTORY("MSFT",1,2)',
+        # Reach the shell or another process.
+        'CALL("kernel32","x")',
+        'EXEC("cmd")',
+        'REGISTER.ID("x","y")',
         "cmd|' /C calc'!A0",
+        'DDE("cmd","x")',
+        'RTD("prog","srv","topic")',
+        # Read another workbook.
         "[book.xlsx]Sheet1!A1",
-        'IMPORTXML("http://evil.test","//x")',
+        "'[book.xlsx]Sheet 1'!$A$1",
+        # Nested inside a safe call, and behind the prefixes Excel adds itself.
+        'SUM(A1,HYPERLINK("http://evil.test"))',
+        'IF(A1>0,WEBSERVICE("http://x"),0)',
+        '_xlfn.WEBSERVICE("http://evil.test")',
+        '_xlws.DDE("cmd")',
+        '@HYPERLINK("http://evil.test")',
+        # Nothing to vet.
+        "",
+        "   ",
     ],
 )
-def test_a_formula_using_a_dangerous_construct_is_refused(formula: str) -> None:
+def test_a_formula_that_reaches_out_or_cannot_be_parsed_is_refused(formula: str) -> None:
+    """A control that only understands the inputs it was shown is not a control: an
+    unparseable formula fails closed (§16.2, §16.4)."""
     with pytest.raises(content.ContentValidationError):
         _validate(
             EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {"A1": {"formula": formula}}}]}
         )
 
 
-def test_an_ordinary_formula_is_accepted() -> None:
+@pytest.mark.parametrize(
+    "formula",
+    [
+        # Ordinary arithmetic and the functions a study sheet actually uses.
+        "SUM(B1:B9)",
+        "SUM(A1,MAX(B1,C1))",
+        'IF(A1>0,"yes","no")',
+        "VLOOKUP(A1,B1:C9,2,FALSE)",
+        "AVERAGE(B2:B10)",
+        "ROUND(A1,2)",
+        "A1+B1*2",
+        "100*(1+0.15)",
+        'A1&" x"',
+        'CONCATENATE("a","b")',
+        'TEXT(A1,"0.00")',
+        # Numbers, including the negative and exponent forms a CSV or a paste produces.
+        "-5",
+        "1e5",
+        # Text that merely *contains* something dangerous is text, not a call — the reason this
+        # is tokenised rather than pattern-matched.
+        '="WEBSERVICE and [brackets] and | pipes"',
+        '="=HYPERLINK(x)"',
+    ],
+)
+def test_a_legitimate_formula_is_accepted_and_preserved(formula: str) -> None:
     parsed = _validate(
-        EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {"A1": {"formula": "SUM(B1:B9)"}}}]}
+        EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {"A1": {"formula": formula}}}]}
     )
     assert isinstance(parsed, content.SheetContent)
-    assert parsed.sheets[0].cells["A1"].formula == "SUM(B1:B9)"
+    assert parsed.sheets[0].cells["A1"].formula == formula
+
+
+def test_the_validator_is_the_one_the_field_uses() -> None:
+    """The model's own field validator delegates, so a caller cannot reach a formula the
+    export would then have to defend against alone."""
+    assert content.validate_formula("SUM(A1:A9)") == "SUM(A1:A9)"
+    with pytest.raises(ValueError):
+        content.validate_formula('WEBSERVICE("http://evil.test")')

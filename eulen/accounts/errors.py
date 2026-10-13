@@ -20,6 +20,7 @@ would only be useful to someone probing the boundary.
 from __future__ import annotations
 
 import logging
+import math
 from datetime import datetime
 from enum import StrEnum
 from typing import Final
@@ -432,15 +433,28 @@ def account_deleted() -> ApiError:
     )
 
 
-def rate_limited() -> ApiError:
-    """§6.4's bare `429`.
+def rate_limited(retry_after_seconds: float | None = None) -> ApiError:
+    """§6.4's bare `429`, carrying `Retry-After` where the window's life is known.
 
-    No copy, by decision. Rate limiting is an infrastructure control and is never
+    **No copy, by decision.** Rate limiting is an infrastructure control and is never
     conflated with credit metering, which has honest user-visible exhaustion copy naming
     the binding window and its reset instant (§18.8). A message here would be the first
     step toward a student reading an infrastructure hiccup as a billing wall.
+
+    **A header is not copy.** `Retry-After` is the standard way a `429` says when to come back,
+    and without it a client's only honest option is to guess — which is a tight retry loop, the
+    thing a limiter exists to prevent. It is emitted only where the caller knows the remaining
+    window (both limiters do), and only as a whole number of seconds, which is what the header's
+    delta form requires; a sub-second remainder is reported as `1`, never `0`.
     """
-    return ApiError(ErrorCode.RATE_LIMITED, status.HTTP_429_TOO_MANY_REQUESTS)
+    headers: dict[str, str] | None = None
+    if retry_after_seconds is not None:
+        headers = {"Retry-After": str(max(1, math.ceil(retry_after_seconds)))}
+    return ApiError(
+        ErrorCode.RATE_LIMITED,
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        headers=headers,
+    )
 
 
 def not_entitled() -> ApiError:

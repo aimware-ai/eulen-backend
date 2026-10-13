@@ -94,6 +94,87 @@ def test_docx_export_sets_bidi_on_arabic_paragraphs_and_not_on_english_ones() ->
     assert not _bidi_present(english_paragraph_xml)
 
 
+def _presentation_forms(text: str) -> list[str]:
+    """Any Arabic Presentation Form in `text` (U+FB50–U+FDFF, U+FE70–U+FEFF).
+
+    A document must carry **logical-order Unicode** and leave shaping to the renderer. A
+    pre-shaped glyph is a rendering frozen into the text: it re-shapes wrongly on the next
+    renderer, cannot be searched or copied as the letter it is, and would break the moment the
+    surrounding text changed. Checking for it is what makes "the Arabic is correct" about the
+    content rather than about one screenshot of it (§22.1).
+    """
+    return [
+        character
+        for character in text
+        if 0xFB50 <= ord(character) <= 0xFDFF or 0xFE70 <= ord(character) <= 0xFEFF
+    ]
+
+
+def test_docx_directs_a_latin_span_inside_an_arabic_paragraph_from_its_own_text() -> None:
+    """Direction is decided **per span**: a Latin term set beside an Arabic one in the same
+    paragraph is left alone, so a URL or an English name is not carried right-to-left by the
+    paragraph's own direction (§16.4, §22.1)."""
+    content = DocContent(
+        blocks=(ParagraphBlock(runs=(Run(text=ARABIC_HEADING), Run(text=" DNA replication"))),)
+    )
+
+    data = render_doc_docx(content, title="t", language=Language.AR, sources={}, diagrams={})
+    paragraph = next(
+        p for p in DocxDocument(io.BytesIO(data)).paragraphs if ARABIC_HEADING in p.text
+    )
+    arabic, latin = paragraph.runs
+
+    assert _bidi_present(paragraph._p.xml)
+    assert "w:jc" in paragraph._p.xml and 'w:val="right"' in paragraph._p.xml
+    assert '<w:rtl w:val="1"/>' in arabic._r.xml
+    assert '<w:rtl w:val="1"/>' not in latin._r.xml
+
+
+def test_arabic_content_is_stored_in_logical_order_and_never_pre_shaped() -> None:
+    """The same invariant in every Office writer: the text is the student's own codepoints, not
+    glyphs. Shaping is the renderer's job and is verified separately at the PDF boundary."""
+    docx = render_doc_docx(
+        DocContent(blocks=(ParagraphBlock(runs=(Run(text=ARABIC_PARAGRAPH),)),)),
+        title=ARABIC_HEADING,
+        language=Language.AR,
+        sources={},
+        diagrams={},
+    )
+    docx_paragraphs = _text(docx)
+    assert ARABIC_PARAGRAPH in docx_paragraphs
+    assert not _presentation_forms("".join(docx_paragraphs))
+
+    xlsx = load_workbook(
+        io.BytesIO(
+            render_sheet_xlsx(
+                SheetContent(
+                    sheets=(
+                        SheetTab(name="Arabic", cells={"A1": SheetCell(value=ARABIC_PARAGRAPH)}),
+                    )
+                )
+            )
+        )
+    )
+    xlsx_value = xlsx["Arabic"]["A1"].value
+    assert xlsx_value == ARABIC_PARAGRAPH
+    assert not _presentation_forms(str(xlsx_value))
+
+    pptx = Presentation(
+        io.BytesIO(
+            render_slides_pptx(
+                SlidesContent(slides=(Slide(title=ARABIC_HEADING, bullets=(ARABIC_PARAGRAPH,)),)),
+                language=Language.AR,
+                diagrams={},
+            )
+        )
+    )
+    deck_text = " ".join(
+        shape.text_frame.text for shape in pptx.slides[0].shapes if shape.has_text_frame
+    )
+    assert ARABIC_PARAGRAPH in deck_text
+    assert not _presentation_forms(deck_text)
+
+
 def _text(data: bytes) -> list[str]:
     return [paragraph.text for paragraph in DocxDocument(io.BytesIO(data)).paragraphs]
 
@@ -135,15 +216,17 @@ def test_docx_export_lists_each_cited_passage_by_its_source_and_page() -> None:
 
 
 def test_a_citation_page_overrides_the_passages_own_and_a_lost_source_shows_its_words() -> None:
-    """A passage whose document is gone — a deleted Library item — is described by the words
-    quoted from it, the most a reader can still check."""
-    kept, lost = uuid.uuid4(), uuid.uuid4()
+    """A passage whose document is gone — a deleted Library item — is named by its snapshot
+    when one exists, and by the words quoted from it otherwise. Either way the line is marked
+    as removed, because a quotation alone is not a bibliography entry (§16.4)."""
+    kept, lost, unsnapshotted = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     content = DocContent(
         blocks=(
             ParagraphBlock(
                 runs=(
                     Run(text="one", citation=Citation(chunk_id=kept, quote="one", page=7)),
                     Run(text=" two", citation=Citation(chunk_id=lost, quote="the quoted words")),
+                    Run(text=" three", citation=Citation(chunk_id=unsnapshotted, quote="no title")),
                 )
             ),
         )
@@ -153,11 +236,18 @@ def test_a_citation_page_overrides_the_passages_own_and_a_lost_source_shows_its_
         content,
         title="t",
         language=Language.EN,
-        sources={kept: Source(title="Anatomy", page=3)},
+        sources={
+            kept: Source(title="Anatomy", page=3),
+            lost: Source(title="Cell Biology", page=41, removed=True),
+        },
         diagrams={},
     )
 
-    assert _text(data)[-2:] == ["[1] Anatomy, p. 7", "[2] “the quoted words”"]
+    assert _text(data)[-3:] == [
+        "[1] Anatomy, p. 7",
+        "[2] Cell Biology, p. 41 — source removed",
+        "[3] “no title” — source removed",
+    ]
 
 
 def test_an_arabic_students_export_heads_its_sources_in_arabic() -> None:
@@ -352,7 +442,8 @@ def test_sheet_csv_export_orders_rows_and_columns() -> None:
 
 def test_xlsx_export_keeps_a_formula_shaped_value_as_text() -> None:
     """`openpyxl` would type a leading `=` as a formula and a spreadsheet would evaluate it
-    when the file is opened, so the value must be stored as a string (§16.4)."""
+    when the file is opened. Two independent guards: the stored type is a string (so no formula
+    element is written) and `quotePrefix` is Excel's own "this cell is text" flag (§16.4)."""
     content = SheetContent(
         sheets=(
             SheetTab(
@@ -361,10 +452,39 @@ def test_xlsx_export_keeps_a_formula_shaped_value_as_text() -> None:
             ),
         )
     )
-    workbook = load_workbook(io.BytesIO(render_sheet_xlsx(content)))
+    data = render_sheet_xlsx(content)
+    workbook = load_workbook(io.BytesIO(data))
     cell = workbook["Sheet1"]["A1"]
     assert cell.data_type == "s"
     assert cell.value == '=HYPERLINK("http://evil.test","x")'
+    assert cell.quotePrefix is True
+    # Carried by the package, not only by openpyxl's in-memory model.
+    with zipfile.ZipFile(io.BytesIO(data)) as package:
+        assert 'quotePrefix="1"' in package.read("xl/styles.xml").decode()
+        assert "<f>" not in package.read("xl/worksheets/sheet1.xml").decode()
+
+
+def test_xlsx_export_still_writes_a_vetted_formula_and_a_plain_number() -> None:
+    """The defence is narrow: a formula the schema vetted is a formula, and a number is a
+    number — a control that broke the spreadsheet would be a different bug (§16.2, §16.4)."""
+    content = SheetContent(
+        sheets=(
+            SheetTab(
+                name="Sheet1",
+                cells={
+                    "A1": SheetCell(formula="SUM(B1:B2)"),
+                    "A2": SheetCell(value=-5),
+                    "A3": SheetCell(value="100%"),
+                },
+            ),
+        )
+    )
+    sheet = load_workbook(io.BytesIO(render_sheet_xlsx(content)))["Sheet1"]
+
+    assert sheet["A1"].value == "=SUM(B1:B2)"
+    assert sheet["A1"].data_type == "f"
+    assert sheet["A2"].value == -5
+    assert sheet["A3"].value == "100%"
 
 
 def test_sheet_csv_neutralises_a_formula_and_keeps_a_number() -> None:
@@ -411,6 +531,25 @@ def test_pptx_export_sets_rtl_on_an_arabic_slide_title() -> None:
     assert title_paragraph._p.get_or_add_pPr().get("rtl") == "1"
     notes = reopened.slides[0].notes_slide.notes_text_frame.paragraphs[0]
     assert notes._p.get_or_add_pPr().get("rtl") == "1"
+
+
+def test_pptx_directs_each_bullet_from_its_own_text() -> None:
+    """A mixed deck sets each paragraph by its own script, so an English bullet in an Arabic
+    deck is not forced right-to-left (§16.4, §22.1)."""
+    content = SlidesContent(
+        slides=(Slide(title=ARABIC_HEADING, bullets=(ARABIC_PARAGRAPH, ENGLISH_PARAGRAPH)),)
+    )
+    deck = Presentation(io.BytesIO(render_slides_pptx(content, language=Language.AR, diagrams={})))
+
+    body = next(
+        shape
+        for shape in deck.slides[0].shapes
+        if shape.has_text_frame and ARABIC_PARAGRAPH in shape.text_frame.text
+    )
+    arabic, english = body.text_frame.paragraphs
+
+    assert arabic._p.get_or_add_pPr().get("rtl") == "1"
+    assert english._p.get_or_add_pPr().get("rtl") == "0"
 
 
 # --------------------------------------------------------------- a slide's diagram ---

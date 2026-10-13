@@ -35,7 +35,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any, ClassVar
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import (
     BaseSettings,
     EnvSettingsSource,
@@ -1758,16 +1758,6 @@ class AppSettings(BaseSettings):
     an unbounded write is an unbounded allocation and an unbounded row, whichever student
     or assistant edit happens to produce it."""
 
-    document_revision_max_per_document: int = Field(default=1_000, gt=0)
-    """The most revisions one Writer document keeps (§16.2, §32.54).
-
-    Every edit stores a full content snapshot, so a document edited in a loop grows without
-    bound; this bounds that growth. The newest `n` are kept and the oldest beyond it are
-    pruned — a thousand edits is far past any real document, so the genesis revision
-    survives in practice while a runaway loop cannot fill the table. §32.54 makes revisions
-    append-only, so this is the one place that deletes them, and it deletes only the oldest
-    tail, never a middle state that would make a recent revert impossible."""
-
     # ------------------------------------------- workspace workload limits (§6.4) ---
     #
     # §6.4's global per-minute limiter is a general abuse control; it does not bound how much
@@ -1786,6 +1776,33 @@ class AppSettings(BaseSettings):
 
     library_upload_rate_limit_per_hour: int = Field(default=120, gt=0)
     """Library uploads one account may open per hour (§16.1)."""
+
+    @model_validator(mode="after")
+    def _workload_limits_can_bind(self) -> AppSettings:
+        """Refuse a workload limit the global limiter would always answer first (§6.4).
+
+        **A limit that cannot be reached is not a limit.** `rate_limit_per_user_per_minute`
+        admits at most that many requests a minute, so an hourly workload limit above sixty
+        times it could never fire: the generic limiter would refuse every request long before
+        the workload's own window filled. An operator who set one would believe they had a bound
+        they did not, and nothing else in the system would tell them.
+
+        Checked here rather than left to a comment, because a number in a deployment's
+        environment is exactly the kind of value nobody re-derives.
+        """
+        ceiling = self.rate_limit_per_user_per_minute * 60
+        for name in (
+            "export_rate_limit_per_hour",
+            "reference_import_rate_limit_per_hour",
+            "library_upload_rate_limit_per_hour",
+        ):
+            limit = getattr(self, name)
+            if limit > ceiling:
+                raise ValueError(
+                    f"{name} is {limit}, above the {ceiling} requests an hour the per-minute "
+                    "limit already admits — the global limiter would refuse first"
+                )
+        return self
 
     # ------------------------------------------------------ analytics (§23) — P12 ---
 

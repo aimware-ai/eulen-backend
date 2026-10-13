@@ -9,7 +9,7 @@ cell by cell is not a shape §16.3's constrained schema, or any real spreadsheet
 wrote would become a live `=HYPERLINK(...)` the student never typed. `render_sheet_xlsx` forces
 the string type on exactly those cells, and the CSV arm neutralises every field
 (`eulen.workspace.csv_safety`). Only the `formula` field, which the schema has already vetted
-(`writer_content._DANGEROUS_FORMULA`), is written as a formula.
+(`writer_content.validate_formula`), is written as a formula.
 """
 
 from __future__ import annotations
@@ -56,9 +56,15 @@ def render_sheet_xlsx(content: SheetContent) -> bytes:
                 continue
             target.value = cell.value
             if isinstance(cell.value, str) and looks_like_formula(cell.value):
-                # `openpyxl` reads a leading `=` as a formula; forcing the string type keeps a
-                # student's literal text literal when the file is opened (§16.4).
+                # Two independent guarantees, because either one alone has failed in the wild:
+                # the stored type is forced to a string, so the writer emits no `<f>` element
+                # for a spreadsheet to evaluate; and `quotePrefix` is Excel's own "this cell is
+                # text" flag, which is what shows the value as written without an apostrophe in
+                # the formula bar. Neither is the whole control — the schema refuses a value
+                # that reaches the network only through its `formula` field, and the CSV arm
+                # neutralises independently (§16.4).
                 target.data_type = "s"
+                target.quotePrefix = True
 
     buffer = io.BytesIO()
     workbook.save(buffer)
