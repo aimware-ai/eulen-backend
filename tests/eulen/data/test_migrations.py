@@ -766,6 +766,49 @@ async def test_stored_reference_tokens_are_encrypted_by_the_migration_and_restor
         await engine.dispose()
 
 
+async def test_the_rollback_opens_what_the_application_sealed(
+    unmigrated_url: str, token_keys: str
+) -> None:
+    """The migration carries its own copy of the envelope format (`eulen/data` may import no
+    functional area), so the other direction is checked too: a value sealed by the application's
+    `SecretBox` is left alone by the upgrade and restored by the rollback."""
+    from eulen.security.secretbox import parse_keys
+    from eulen.workspace.models import ReferenceManagerVendor
+    from eulen.workspace.reference_manager.connections import context_for
+
+    box = parse_keys(token_keys)
+    engine = create_async_engine(unmigrated_url)
+    try:
+        async with engine.begin() as connection:
+
+            def scenario(sync_connection: Connection) -> None:
+                owners = _seed_plain_connections(sync_connection)
+                zotero_user = owners[0][0]
+                application_sealed = box.seal(
+                    "app-sealed-key",
+                    context=context_for(zotero_user, ReferenceManagerVendor.ZOTERO, "access_token"),
+                )
+                sync_connection.execute(
+                    text(
+                        "UPDATE reference_manager_connections SET access_token = :v "
+                        "WHERE user_id = :u"
+                    ),
+                    {"v": application_sealed, "u": zotero_user},
+                )
+
+                _run(sync_connection, "head")
+                assert (
+                    _stored_tokens(sync_connection)["zotero"][0] == application_sealed
+                )  # untouched
+
+                _run(sync_connection, "0024", downgrade=True)
+                assert _stored_tokens(sync_connection)["zotero"][0] == "app-sealed-key"
+
+            await connection.run_sync(scenario)
+    finally:
+        await engine.dispose()
+
+
 async def test_the_migration_refuses_to_leave_tokens_readable_when_it_has_no_key(
     unmigrated_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
