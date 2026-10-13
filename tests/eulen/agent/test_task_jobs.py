@@ -77,7 +77,10 @@ from tests.eulen.agent.conftest import (
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
-TOKEN = "planner"
+# Distinct from `test_task_routes.py`'s token on purpose: the rate limiter keys on identity
+# subject in a Redis window shared across the run, so two files signed in as the same student
+# spend one bucket between them and can drive each other into `429` in a random order.
+TOKEN = "task-jobs"
 URL = "https://example.edu/syllabus"
 PAGE = "<html><body><p>" + ("The midterm moves to week nine. " * 20) + "</p></body></html>"
 AGENT_TASK = Purpose.AGENT_TASK.value

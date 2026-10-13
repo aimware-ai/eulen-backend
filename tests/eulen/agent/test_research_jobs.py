@@ -74,7 +74,11 @@ from tests.eulen.agent.conftest import (
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
-TOKEN = "researcher"
+# Distinct from `test_research_routes.py`'s token on purpose. `require_principal` rate-limits
+# by identity subject in Redis — a minute's window shared across the whole run and never
+# flushed — so two files signed in as the same student spend one bucket between them, and a
+# random test order that put this file's requests beside that file's drove both into `429`.
+TOKEN = "research-jobs"
 
 PASSAGE = (
     "Mitosis is the process by which a eukaryotic cell separates the chromosomes in its "
