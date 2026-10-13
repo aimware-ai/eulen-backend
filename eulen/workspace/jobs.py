@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 import httpx2
 from arq.worker import Retry
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language, User
@@ -25,6 +26,8 @@ from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat.models import MessageCitation
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix
+from eulen.data.redis import BROKER_UNAVAILABLE
+from eulen.data.scheduling import DueWorkRepository
 from eulen.knowledge.ingestion.upload import UploadJob
 from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.workspace import bibliography, cards, diagrams, exports, writer
@@ -57,6 +60,7 @@ from eulen.workspace.models import (
 from eulen.workspace.reference_manager import file_import, mendeley, zotero
 from eulen.workspace.reference_manager import service as reference_service
 from eulen.workspace.reference_manager.entries import ImportedEntry
+from eulen.workspace.schedules import EXPORT_SWEEP_INTERVAL, SWEEP_EXPORTS
 from eulen.workspace.writer_content import (
     DiagramBlock,
     DocContent,
@@ -333,13 +337,28 @@ async def render_export(ctx: dict[str, Any], export_id: str) -> str:
     jobs = _jobs(ctx)
     identifier = uuid.UUID(export_id)
 
+    # Claimed under the row's lock, so two jobs for one export (a redispatch the recovery sweep
+    # made while the first sat in a backed-up queue) cannot both render it: the second finds it
+    # claimed and leaves. A `processing` row past its lease is a dead worker's, and is taken over.
+    now = datetime.now(UTC)
     async with jobs.database.session() as session:
-        export = await session.get(Export, identifier)
+        export = await session.get(Export, identifier, with_for_update=True)
         if export is None:
             return "missing"
         if export.status is ExportStatus.READY:
             return "ready"
+        if export.status in (ExportStatus.FAILED, ExportStatus.EXPIRED):
+            # A job queued before the export was settled. Regenerating resets the row to
+            # `pending` first (`exports.regenerate`), so a terminal row here is not wanted.
+            return "settled"
+        if (
+            export.status is ExportStatus.PROCESSING
+            and export.status_changed_at > now - exports.PROCESSING_LEASE
+        ):
+            return "in_progress"
         export.status = ExportStatus.PROCESSING
+        export.status_changed_at = now
+        export.attempts += 1
         subject_kind = export.subject_kind
         subject_id = export.subject_id
         export_format = export.format
@@ -347,7 +366,12 @@ async def render_export(ctx: dict[str, Any], export_id: str) -> str:
 
     try:
         data, content_type = await _render(jobs, subject_kind, subject_id, export_format, owner_id)
-        key = await jobs.storage.put(StoragePrefix.EXPORT, data, content_type=content_type)
+        key = await jobs.storage.put_named(
+            StoragePrefix.EXPORT,
+            exports.export_name(identifier),
+            data,
+            content_type=content_type,
+        )
     except exports.SubjectNotFoundError:
         return await _fail(jobs, identifier, "The item this export was of no longer exists.")
     except exports.NotExportableError as error:
@@ -359,13 +383,16 @@ async def render_export(ctx: dict[str, Any], export_id: str) -> str:
         logger.exception("Export render failed", extra={"export_id": export_id})
         return await _fail(jobs, identifier, RENDER_FAILED)
 
+    completed = datetime.now(UTC)
     async with jobs.database.session() as session:
         export = await session.get(Export, identifier)
         if export is not None:
             export.status = ExportStatus.READY
+            export.status_changed_at = completed
             export.storage_key = key
             export.error_reason = None
-            export.completed_at = datetime.now(UTC)
+            export.completed_at = completed
+            export.expires_at = exports.expiry_of(completed)
     return "ready"
 
 
@@ -374,8 +401,134 @@ async def _fail(jobs: WorkspaceJobs, identifier: uuid.UUID, reason: str) -> str:
         export = await session.get(Export, identifier)
         if export is not None:
             export.status = ExportStatus.FAILED
+            export.status_changed_at = datetime.now(UTC)
             export.error_reason = reason
     return "failed"
+
+
+# ------------------------------------------------------------------------ recovery ---
+
+EXPORT_SWEEP_BATCH: Final = 200
+"""The most rows one pass handles, so a first sweep after a long outage is several short passes
+rather than one long lock."""
+
+
+@dataclass(frozen=True, slots=True)
+class ExportRecovery:
+    """What one pass did."""
+
+    redispatched: int = 0
+    failed: int = 0
+    expired: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.redispatched + self.failed + self.expired
+
+
+async def recover_exports(
+    database: Database,
+    storage: ObjectStorage,
+    enqueue: Callable[[str], Awaitable[None]],
+    now: datetime,
+) -> ExportRecovery:
+    """Put every export that has outlived its state back on a path to a terminal one (§24.3).
+
+    - **`pending` past the grace period** was never dispatched (no queue, a broker outage when
+      it was asked for) or was dispatched and lost. It is dispatched again.
+    - **`processing` past the lease** belongs to a worker that died. It goes back to `pending`
+      and is dispatched again — unless a worker has already begun it `MAX_ATTEMPTS` times, which
+      is a render that kills its worker, and that is failed with a reason instead.
+    - **`ready` past `expires_at`** is expired and its object removed. The bucket's own rule
+      would remove it anyway; doing it here is what makes the row say so.
+
+    The row is changed and committed *before* it is dispatched, so a row whose dispatch then
+    fails stays `pending` and is found again next pass — never lost between the two. A job that
+    runs twice for one row is harmless (`render_export` claims the row).
+    """
+    redispatch: list[uuid.UUID] = []
+    removable: list[str] = []
+    failed = expired = 0
+    async with database.session() as session:
+        found = await session.execute(
+            select(Export)
+            .where(
+                or_(
+                    and_(
+                        Export.status == ExportStatus.PENDING,
+                        Export.status_changed_at < now - exports.PENDING_GRACE,
+                    ),
+                    and_(
+                        Export.status == ExportStatus.PROCESSING,
+                        Export.status_changed_at < now - exports.PROCESSING_LEASE,
+                    ),
+                    and_(Export.status == ExportStatus.READY, Export.expires_at <= now),
+                )
+            )
+            .order_by(Export.status_changed_at)
+            .limit(EXPORT_SWEEP_BATCH)
+            .with_for_update(skip_locked=True)
+        )
+        for export in found.scalars():
+            if export.status is ExportStatus.READY:
+                export.status = ExportStatus.EXPIRED
+                export.status_changed_at = now
+                expired += 1
+                if export.storage_key is not None:
+                    removable.append(export.storage_key)
+            elif export.attempts >= exports.MAX_ATTEMPTS:
+                export.status = ExportStatus.FAILED
+                export.status_changed_at = now
+                export.error_reason = RENDER_FAILED
+                failed += 1
+            else:
+                export.status = ExportStatus.PENDING
+                export.status_changed_at = now
+                redispatch.append(export.id)
+
+    dispatched = 0
+    for identifier in redispatch:
+        try:
+            await enqueue(str(identifier))
+            dispatched += 1
+        except BROKER_UNAVAILABLE:
+            logger.warning(
+                "Export render could not be redispatched; it stays pending",
+                exc_info=True,
+                extra={"export_id": str(identifier)},
+            )
+    for key in removable:
+        try:
+            await storage.delete(key)
+        except Exception:
+            logger.warning("An expired export's object could not be deleted", exc_info=True)
+    return ExportRecovery(redispatched=dispatched, failed=failed, expired=expired)
+
+
+async def sweep_exports(ctx: dict[str, Any]) -> int:
+    """The scheduled pass of `recover_exports`. Returns how many rows it handled."""
+    jobs = _jobs(ctx)
+    now = datetime.now(UTC)
+    async with jobs.database.session() as session:
+        await DueWorkRepository(session).ensure_scheduled(
+            SWEEP_EXPORTS, now + EXPORT_SWEEP_INTERVAL, reference=SWEEP_EXPORTS
+        )
+    pool = ctx["redis"]
+
+    async def enqueue(export_id: str) -> None:
+        await pool.enqueue_job(render_export.__name__, export_id, _queue_name=jobs.queue_name)
+
+    recovery = await recover_exports(jobs.database, jobs.storage, enqueue, now)
+    if recovery.total:
+        logger.info(
+            "Exports were recovered",
+            extra={
+                "exports_redispatched": recovery.redispatched,
+                "exports_failed": recovery.failed,
+                "exports_expired": recovery.expired,
+            },
+        )
+    return recovery.total
 
 
 _CONTENT_TYPES: Final[dict[ExportFormat, str]] = {
@@ -626,10 +779,13 @@ async def _render_card_set(
 
 __all__ = [
     "STATE_KEY",
+    "ExportRecovery",
     "WorkspaceJobs",
     "import_mendeley",
     "import_reference_file",
     "import_zotero",
     "ingest_library_item",
+    "recover_exports",
     "render_export",
+    "sweep_exports",
 ]

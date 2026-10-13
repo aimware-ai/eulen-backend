@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Final
 
 from sqlalchemy import select
@@ -32,12 +33,15 @@ from eulen.agent.models import (
 )
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole
+from eulen.data.objects import RETENTION, ObjectStorage, StoragePrefix
 from eulen.retention import recap
 from eulen.workspace.models import (
     CardSet,
     Document,
     EditorKind,
+    Export,
     ExportFormat,
+    ExportStatus,
     ExportSubjectKind,
     LibraryItem,
 )
@@ -56,6 +60,112 @@ SUBJECT_FORMATS: Final[dict[ExportSubjectKind, frozenset[ExportFormat]]] = {
     ExportSubjectKind.COUNCIL_SESSION: frozenset({ExportFormat.DOCX, ExportFormat.PDF}),
 }
 """§16.4's other rows. A document's formats depend on its editor, so it is not listed here."""
+
+
+_configured_retention = RETENTION[StoragePrefix.EXPORT]
+if _configured_retention is None:  # pragma: no cover - a change to the table, caught at import
+    raise RuntimeError("exports are regenerable artifacts and expire (§4.3)")
+_RETENTION: Final[timedelta] = _configured_retention
+
+EXPIRY_MARGIN: Final = timedelta(hours=1)
+"""How much sooner than the bucket's seven days a row is declared expired. The bucket's rule is
+evaluated on a day boundary and deletes some time after an object comes of age, never before; the
+margin is for clock skew between this process and the store, so a link is never offered in the
+last hour of an object's life, when it might be gone by the time the student clicks it."""
+
+PENDING_GRACE: Final = timedelta(minutes=2)
+"""How long a row may sit `pending` before it is assumed lost: a job normally starts within
+seconds, and a queue backed up for longer than this is redispatched harmlessly (a claimed row is
+never rendered twice)."""
+
+PROCESSING_LEASE: Final = timedelta(minutes=20)
+"""How long a row may sit `processing` before its worker is assumed dead: the worker's job
+ceiling (`JOB_TIMEOUT_SECONDS`, 15 minutes) and a margin."""
+
+MAX_ATTEMPTS: Final = 5
+"""How many times a worker may begin a render. A render that keeps killing its worker — an
+out-of-memory on a pathological document — is failed with a reason, not redispatched for ever."""
+
+
+def expiry_of(completed_at: datetime) -> datetime:
+    """When an export rendered at `completed_at` stops being offered for download."""
+    return completed_at + _RETENTION - EXPIRY_MARGIN
+
+
+def export_name(export_id: uuid.UUID) -> str:
+    """The object's name under `exp/`: the row's own id (`ObjectStorage.put_named`)."""
+    return str(export_id)
+
+
+def is_expired(export: Export, now: datetime) -> bool:
+    """Whether a `ready` export's retention has run out, by its own record.
+
+    An export that predates the `expires_at` column and was not backfilled is judged from when it
+    completed, so no row is ever treated as immortal.
+    """
+    if export.status is not ExportStatus.READY:
+        return False
+    if export.expires_at is not None:
+        return export.expires_at <= now
+    return expiry_of(export.completed_at or export.created_at) <= now
+
+
+async def settle(export: Export, storage: ObjectStorage, now: datetime) -> Export:
+    """Bring a `ready` export's status in line with whether its file can still be downloaded.
+
+    **The object is the authority, not the clock.** A row past its retention is expired; so is
+    one whose object is missing for any reason (the bucket's rule ran early, someone deleted it,
+    the render stored nothing) — a `ready` row that hands out a link to nothing is the defect
+    this exists to end. A store that cannot be asked (an outage) leaves the row as it is: an
+    unreachable bucket says nothing about whether the object exists, and expiring a good export
+    on a blip would be worse than the brief uncertainty.
+
+    Mutates `export`; the caller's transaction commits it. Idempotent.
+    """
+    if export.status is not ExportStatus.READY:
+        return export
+    expired = is_expired(export, now)
+    if not expired and storage.is_configured() and export.storage_key is not None:
+        try:
+            expired = not await storage.exists(export.storage_key)
+        except Exception:
+            return export
+    if expired:
+        export.status = ExportStatus.EXPIRED
+        export.status_changed_at = now
+    return export
+
+
+async def regenerate(
+    session: AsyncSession, *, owner_id: uuid.UUID, export_id: uuid.UUID, now: datetime
+) -> tuple[Export, bool]:
+    """Ask for an export to be rendered again: `(row, whether a job must now be dispatched)`.
+
+    Only an `expired` or `failed` export is reset; one still `pending`, `processing` or `ready`
+    is returned as it is, because asking twice is not a reason to render twice. The subject is
+    checked again as at any request (`check`): it may have been deleted since, or the student's
+    access to it may have changed, and a regenerated export must not outlive either.
+    """
+    export = await session.get(Export, export_id, with_for_update=True)
+    if export is None or export.user_id != owner_id:
+        raise SubjectNotFoundError
+    if export.status not in (ExportStatus.EXPIRED, ExportStatus.FAILED):
+        return export, False
+    await check(
+        session,
+        owner_id=owner_id,
+        subject_kind=export.subject_kind,
+        subject_id=export.subject_id,
+        export_format=export.format,
+    )
+    export.status = ExportStatus.PENDING
+    export.status_changed_at = now
+    export.attempts = 0
+    export.error_reason = None
+    export.storage_key = None
+    export.completed_at = None
+    export.expires_at = None
+    return export, True
 
 
 class SubjectNotFoundError(LookupError):
@@ -198,10 +308,19 @@ def _names(formats: frozenset[ExportFormat]) -> str:
 
 __all__ = [
     "DOCUMENT_FORMATS",
+    "EXPIRY_MARGIN",
+    "MAX_ATTEMPTS",
+    "PENDING_GRACE",
+    "PROCESSING_LEASE",
     "SUBJECT_FORMATS",
     "NotExportableError",
     "Report",
     "SubjectNotFoundError",
     "check",
+    "expiry_of",
+    "export_name",
+    "is_expired",
+    "regenerate",
     "report",
+    "settle",
 ]

@@ -40,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import uuid
 from datetime import timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
@@ -256,6 +257,41 @@ class ObjectStorage:
         if await self.exists(key):
             return key
 
+        await asyncio.to_thread(
+            self.client.put_object,
+            Bucket=self.bucket,
+            Key=key,
+            Body=data,
+            ContentType=content_type,
+        )
+        return key
+
+    async def put_named(
+        self,
+        prefix: StoragePrefix,
+        name: str,
+        data: bytes,
+        *,
+        content_type: str,
+    ) -> str:
+        """Store `data` under `prefix` + `name`, replacing whatever is there, and return the key.
+
+        **For an object that belongs to one row rather than to its content**, which is what a
+        generated export is. `put` addresses by content, so two exports of the same bytes share
+        an object, a re-render of an unchanged document finds it already there and writes
+        nothing — and the bucket's seven-day clock, which runs from when the object was
+        *written*, is never restarted. The student's fresh export would then expire with the old
+        one's last hours, and deleting either row's object would break the other. Named by the
+        row, each export has its own object and its own lifetime.
+
+        `name` is a UUID the caller generated; it is refused if it is anything else, so a key can
+        never be built from text a student chose.
+        """
+        try:
+            uuid.UUID(name)
+        except ValueError as error:
+            raise ValueError(f"{name!r} is not an identifier.") from error
+        key = f"{prefix.value}{name}"
         await asyncio.to_thread(
             self.client.put_object,
             Bucket=self.bucket,

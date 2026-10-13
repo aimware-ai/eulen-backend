@@ -556,6 +556,10 @@ class ExportStatus(StrEnum):
     PROCESSING = "processing"
     READY = "ready"
     FAILED = "failed"
+    EXPIRED = "expired"
+    """Rendered, and no longer downloadable: past its retention, or its object is gone. Distinct
+    from `failed` because nothing went wrong — the artifact is regenerable and the client's
+    next move is to ask for it again (`POST /v1/exports/{id}/regenerate`)."""
 
 
 class Export(Base, UserScopedMixin):
@@ -571,6 +575,9 @@ class Export(Base, UserScopedMixin):
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_exports_user_id_users"),
         Index("ix_exports_user_id_created_at", "user_id", "created_at"),
+        # What the recovery sweep reads: the non-terminal rows that have sat too long, and the
+        # ready ones past their retention (`workspace/jobs.sweep_exports`).
+        Index("ix_exports_status_status_changed_at", "status", "status_changed_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -587,6 +594,19 @@ class Export(Base, UserScopedMixin):
     storage_key: Mapped[str | None] = mapped_column(default=None)
     error_reason: Mapped[str | None] = mapped_column(default=None)
     completed_at: Mapped[datetime | None] = mapped_column(default=None)
+
+    expires_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the rendered object stops being downloadable: set when it is stored, a little before
+    the bucket's own seven-day rule removes it (`eulen.workspace.exports.expiry_of`). What a
+    client reads to say "this link lasts until", and what the sweep expires the row by."""
+
+    status_changed_at: Mapped[datetime] = mapped_column(server_default=func.now(), nullable=False)
+    """When `status` last changed: how long a row has sat `pending` (never dispatched, or
+    dispatched and lost) or `processing` (a worker that died), which is what recovery reads."""
+
+    attempts: Mapped[int] = mapped_column(Integer, server_default=sql_text("0"), nullable=False)
+    """How many times a worker has begun rendering this row. Bounds recovery: a render that
+    keeps killing its worker is failed with a reason rather than redispatched for ever."""
 
 
 __all__ = [

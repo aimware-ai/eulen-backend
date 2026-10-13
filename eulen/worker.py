@@ -145,6 +145,7 @@ from eulen.workspace.jobs import (
     import_zotero,
     ingest_library_item,
     render_export,
+    sweep_exports,
 )
 
 logger = logging.getLogger(__name__)
@@ -534,6 +535,7 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         roll_usage_windows,
         sweep_superseded_chunks,
         sweep_stalled_ingestions,
+        sweep_exports,
         sweep_stalled_turns,
         sweep_holds,
         reconcile_cost_ledger,

@@ -1,11 +1,19 @@
 """§26.2's export routes (§16.4): full parity, every tier, rendered asynchronously into
 `exp/` and delivered by presigned URL.
+
+**An export has a lifecycle, and the status says where it is in it.** `pending` and `processing`
+end in `ready` or `failed`; a `ready` export is downloadable until `expires_at` and then `expired`
+— by the clock, or earlier if its file is gone for any reason — and an `expired` or `failed` one
+is asked for again with `POST /v1/exports/{id}/regenerate`. A row whose job was never dispatched,
+or whose worker died, is recovered by the sweep (`workspace/jobs.sweep_exports`) instead of
+waiting for ever.
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request, status
 from pydantic import BaseModel, ConfigDict
@@ -40,6 +48,8 @@ class ExportResponse(BaseModel):
     status: ExportStatus
     error_reason: str | None = None
     url: str | None = None
+    expires_at: datetime | None = None
+    """When `url`'s file stops being downloadable; null until the export is ready."""
 
 
 async def _response(request: Request, export: Export) -> ExportResponse:
@@ -50,8 +60,33 @@ async def _response(request: Request, export: Export) -> ExportResponse:
         assert export.storage_key is not None
         url = await runtime.storage.presigned_read_url(export.storage_key)
     return ExportResponse(
-        id=export.id, status=export.status, error_reason=export.error_reason, url=url
+        id=export.id,
+        status=export.status,
+        error_reason=export.error_reason,
+        url=url,
+        expires_at=export.expires_at if export.status is ExportStatus.READY else None,
     )
+
+
+async def _dispatch(request: Request, export_id: uuid.UUID) -> bool:
+    """Hand an export to a worker, and say whether that happened.
+
+    A `False` is not a failure of the request: the row exists and is `pending`, and the recovery
+    sweep dispatches it once a broker is reachable (`workspace/jobs.sweep_exports`) — which is
+    why this answers `202` either way rather than an error the student can do nothing about.
+    """
+    runtime = runtime_of(request)
+    if runtime.queue is None:
+        logger.warning("No job queue is reachable; the export stays pending for the sweep")
+        return False
+    try:
+        await runtime.queue.enqueue_job(
+            RENDER_EXPORT_JOB, str(export_id), _queue_name=queue_for(RENDER_EXPORT_JOB).value
+        )
+    except BROKER_UNAVAILABLE:
+        logger.warning("Export render could not be enqueued; the sweep will", exc_info=True)
+        return False
+    return True
 
 
 @router.post("/exports", status_code=status.HTTP_202_ACCEPTED, summary="Render an export")
@@ -93,16 +128,7 @@ async def create_export(
         export_id = export.id
         session.expunge_all()
 
-    if runtime.queue is None:
-        logger.warning("No job queue is reachable; the export stays pending")
-    else:
-        try:
-            await runtime.queue.enqueue_job(
-                RENDER_EXPORT_JOB, str(export_id), _queue_name=queue_for(RENDER_EXPORT_JOB).value
-            )
-        except BROKER_UNAVAILABLE:
-            logger.warning("Export render could not be enqueued", exc_info=True)
-
+    await _dispatch(request, export_id)
     return await _response(request, export)
 
 
@@ -115,7 +141,45 @@ async def read_export(
         export = await session.get(Export, export_id)
         if export is None or export.user_id != principal.user_id:
             raise errors.not_found()
+        # A `ready` export whose retention has run out, or whose file is gone, is reported as
+        # `expired` — and recorded as such — rather than handed a link to nothing.
+        await exports.settle(export, runtime.storage, datetime.now(UTC))
         session.expunge_all()
+    return await _response(request, export)
+
+
+@router.post(
+    "/exports/{export_id}/regenerate",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Render an expired or failed export again",
+)
+async def regenerate_export(
+    request: Request, principal: PrincipalDep, export_id: uuid.UUID
+) -> ExportResponse:
+    """Render the same export again, under the same id.
+
+    Only an `expired` or `failed` export is reset; asking for one that is still in flight or
+    still downloadable returns it as it is. The subject is checked afresh: if it has been
+    deleted, or is no longer the student's to export, this is a `404` and not a render.
+    """
+    runtime = runtime_of(request)
+    now = datetime.now(UTC)
+    try:
+        async with runtime.database.session() as session:
+            export = await session.get(Export, export_id, with_for_update=True)
+            if export is None or export.user_id != principal.user_id:
+                raise errors.not_found()
+            await exports.settle(export, runtime.storage, now)
+            export, reset = await exports.regenerate(
+                session, owner_id=principal.user_id, export_id=export_id, now=now
+            )
+            session.expunge_all()
+    except exports.SubjectNotFoundError as error:
+        raise errors.not_found() from error
+    except exports.NotExportableError as error:
+        raise errors.invalid_scope(error.reason) from error
+    if reset:
+        await _dispatch(request, export_id)
     return await _response(request, export)
 
 
