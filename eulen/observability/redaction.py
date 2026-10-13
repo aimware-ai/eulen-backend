@@ -75,7 +75,7 @@ than plain substring matching is what stops `monkey_patched` matching `key`.
 """
 
 NON_CREDENTIAL_SEGMENTS: Final[frozenset[str]] = frozenset(
-    {"keyword", "keywords", "tokenized", "tokenizer", "tokens"}
+    {"author", "authors", "keyword", "keywords", "tokenized", "tokenizer", "tokens"}
 )
 """Segments that prefix-match a marker but never denote a credential.
 
@@ -86,6 +86,15 @@ Redacting them would blind the one measurement that turns the credit model's ass
 into facts. The distinction is real rather than convenient: in this codebase's
 vocabulary a credential is always the singular `token` and a count is always the plural
 `tokens`.
+
+`author` and `authors` are the same kind of entry, and they are matched **exactly** rather
+than by prefix, which is the whole point of the distinction: `authority` does not appear
+here, and neither does the `authorization` header — both still match `auth` and are still
+redacted. What the two entries stop is the accident that made §25.4's archive unusable in
+the one place it matters most: `messages.author_user_id` was `[redacted]` on every row of
+every message, so an investigation into what happened in a shared thread could not say who
+wrote what, and `reference_import_records.authors` — a bibliography's authors — was blank.
+Neither is a credential in any sense; a person's name is not a secret the way a token is.
 """
 
 _SEGMENT_SPLIT: Final = re.compile(r"[^a-z0-9]+")

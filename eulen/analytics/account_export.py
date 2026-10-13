@@ -8,18 +8,30 @@ There is no user-facing surface, no `/v1` route, and no student token that reach
 (§25.4). `EULEN_UX_BLUEPRINT.md` §9.9's user-facing half is per-artifact export (§16.4),
 which is a different capability that already exists.
 
-**What the archive holds** (§25.4's own list): newline-delimited JSON per table —
-`users` minus credentials, `threads`, `messages` **including soft-deleted rows**,
-`turn_requests` — every submission the account made, including those withdrawn or refused
-before they became messages (§7.9) — `generations`, `message_citations`, `user_memories`
-**including superseded rows**,
-`library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`
-with every `ledger_lines` row that priced it, `notifications`, and the account's part in
-every study group (§16.5) — the groups it owns or was ever in, its own memberships, the
-invites it issued or redeemed, the reports it filed or was the subject of, and the group
-history entries it took part in — plus a **manifest of
-object-storage keys rather than the objects themselves**. The archive references a 200 MB
-lecture recording; it does not contain one.
+**What the archive holds: everything the account's own record touches, and nothing else.**
+§25.4 says "a **full** per-account dataset", and the archive is only worth its access controls if
+a whole record means a whole record: the tables that existed when that sentence was written, and
+every one a later phase added — the account's identities and its plan, its threads and messages
+**including soft-deleted rows**, `turn_requests` — every submission the account made, including
+those withdrawn or refused before they became messages (§7.9) — its generations, citations and
+**retrieval events** (what a turn actually asked for and what it was allowed to see), its uploads
+and their ingestion state, its memories **including superseded rows**, its Library and the
+documents and passages behind it, its imported references and its reference-manager connections,
+its Writer documents with revisions, citations and **assistant edit requests**, its card sets,
+cards and **reviews**, its exports, its scheduled tasks and runs, its Deep Research runs, Council
+sessions and takes, its skills and their publication state, its credit ledger with every
+`ledger_lines` row that priced it, its notifications and notification preferences, its daily
+activity and recaps, the audit rows of its own exports, and its part in every study group (§16.5)
+— the groups it owns or was ever in, its own memberships, the invites it issued or redeemed, the
+reports it filed or was the subject of, and the group history entries it took part in — plus a
+**manifest of object-storage keys rather than the objects themselves**. The archive references a
+200 MB lecture recording; it does not contain one.
+
+**The list is a decision, not a remainder.** `extracts` and `OUT_OF_SCOPE` must between them name
+every table the schema has, and a test fails if they do not — the same rule `row_of` applies to a
+table's columns, one level up. A hand-kept list of tables is a list that silently omits the next
+one a phase adds, and the omission is invisible until an investigation needs exactly the thing
+that is missing; what makes it safe to leave a table out is having written down why.
 
 **Five controls, because this is a bulk-PII operation** (§25.4). Four of them are here:
 
@@ -67,10 +79,23 @@ from sqlalchemy import Select, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.inspection import inspect
 
-from eulen.accounts.metering import CreditLedgerEntry, LedgerLine
-from eulen.accounts.models import User
+from eulen.accounts.institutions import InstitutionSeat
+from eulen.accounts.metering import (
+    CreditBucket,
+    CreditLedgerEntry,
+    LedgerLine,
+    OverageBalance,
+    WebSearchQuota,
+)
+from eulen.accounts.models import User, UserIdentity
+from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.agent.models import (
+    CouncilSession,
+    CouncilTake,
+    DeepResearchRun,
     ScheduledTask,
+    Skill,
+    SkillPublication,
     StudyGroup,
     StudyGroupEvent,
     StudyGroupInvite,
@@ -79,14 +104,39 @@ from eulen.agent.models import (
     TaskRun,
 )
 from eulen.analytics.models import AccountExport, AccountExportStatus
-from eulen.chat.attachments import Attachment
+from eulen.billing.models import OveragePurchase
+from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import Generation, Message, MessageCitation, Thread, TurnRequest
 from eulen.data.base import Base
 from eulen.data.objects import ObjectStorage, StoragePrefix
+from eulen.knowledge.models import (
+    CorpusChunk,
+    CorpusDocument,
+    CorpusDocumentReferences,
+    RetrievalEvent,
+)
 from eulen.memory.models import UserMemory
 from eulen.observability.redaction import REDACTED, is_credential_field
-from eulen.retention.models import Notification
-from eulen.workspace.models import Document, DocumentRevision, Export, LibraryItem
+from eulen.retention.models import (
+    DailyActivity,
+    Notification,
+    NotificationPreference,
+    Recap,
+)
+from eulen.workspace.models import (
+    Card,
+    CardAttempt,
+    CardSet,
+    CardSetAttempt,
+    Document,
+    DocumentCitation,
+    DocumentEditRequest,
+    DocumentRevision,
+    Export,
+    LibraryItem,
+    ReferenceImportRecord,
+    ReferenceManagerConnection,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -96,12 +146,14 @@ references rather than contains (§25.4)."""
 
 ARCHIVE_CONTENT_TYPE: Final = "application/zip"
 
-EXCLUDED_COLUMNS: Final[frozenset[str]] = frozenset({"embedding"})
+EXCLUDED_COLUMNS: Final[frozenset[str]] = frozenset({"embedding", "search_vector"})
 """Non-credential columns kept out of the archive by name.
 
-One entry, and it is not a security exclusion — see the module docstring. Credentials are
-excluded by §21.1's predicate rather than by this list, because a list is a thing someone
-forgets to add to and a predicate is not.
+Neither entry is a security exclusion — see the module docstring. Credentials are excluded by
+§21.1's predicate rather than by this list, because a list is a thing someone forgets to add to
+and a predicate is not. What is here is the pair of columns the archive cannot carry: a vector,
+because a thousand floats per row answer nothing an investigation asks, and a `tsvector`, because
+it is text-search machinery rather than a record and is not JSON at all.
 """
 
 
@@ -204,129 +256,293 @@ async def _extract(session: AsyncSession, name: str, statement: Select[Any]) -> 
     return TableExtract(name=name, rows=tuple(row_of(row) for row in result.scalars().all()))
 
 
-async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive:
-    """Build one account's complete archive (§25.4).
+OUT_OF_SCOPE: Final[dict[str, str]] = {
+    "device_signals": (
+        "§25.4's credential-exclusion control names this one outright: no raw device signals. "
+        "A browser fingerprint and an IP hash are the account's identifiers, not its record."
+    ),
+    "due_work": (
+        "The scheduler's own queue and claim state. Its `owner_user_id` is who a job belongs to, "
+        "and its `reference` names a job — operational machinery rather than a fact about the "
+        "account. What the job *did* is in the tables its work wrote."
+    ),
+    "disposable_domains": "Reference data: a domain list, with no account in it.",
+    "universities": "Reference data: the institution lookup, with no account in it.",
+    "majors": "Reference data: the field-of-study lookup, with no account in it.",
+    "institutions": (
+        "Reference data: the institutional customer, which is not the subject. A seat the "
+        "account *holds* is exported (`institution_seats`)."
+    ),
+    "source_records": (
+        "The shared external-source cache (§10.7): DOI metadata fetched for whoever asked first. "
+        "An account's own fetches are in `retrieval_events`."
+    ),
+    "web_cache": (
+        "The shared scraped-content cache (§10.10), the same for every account that reads the "
+        "same URL. Another account's fetch is not this account's record, and this account's is "
+        "already named by its `retrieval_events` rows."
+    ),
+    "stripe_events": (
+        "Stripe's own webhook log, keyed by Stripe's event id with no account column. The "
+        "account's part in it is `subscriptions`, `entitlement_snapshots` and "
+        "`overage_purchases`."
+    ),
+    "outbound_events": (
+        "§23.3's platform outbox: the signed aggregate feed to Track A, which is not the "
+        "account's record and is never assembled per person."
+    ),
+    "corpus_page_images": (
+        "Derived and content-addressed: a page render belongs to the corpus document, and one is "
+        "shared across every account whose upload produced the same bytes (§32.22). Its storage "
+        "key is not in the manifest for the same reason."
+    ),
+    "corpus_page_embeddings": "A vector, for the reason `EXCLUDED_COLUMNS` gives.",
+    "corpus_chunk_embeddings": "A vector, for the reason `EXCLUDED_COLUMNS` gives.",
+    "ocr_page_results": (
+        "The OCR engine's checkpointed per-page work, whose text the archive already carries as "
+        "`corpus_chunks` — the purchased artifact rather than the purchase."
+    ),
+}
+"""Every table the archive deliberately does not carry, and why (§25.4).
 
-    **Every query is scoped to this one account, and the two that cannot be are scoped
-    through it.** `messages` and `message_citations` carry no `user_id` — a message
-    belongs to a thread and a citation to a message — so both are reached through the
-    subject's own threads, and through the messages the subject authored in threads shared
-    with them (§16.5), rather than by a filter on a column they do not have. That is
-    the same tenant boundary §32.21 puts in application code everywhere else, applied to
-    the one surface that reads a person's entire record.
+**Nothing is here for being inconvenient.** The two kinds of entry are *not this account's record*
+— reference data, a shared cache, the platform's own queue, outbox and webhook log — and *already
+somewhere else in this archive*, which is the case for the derived artifacts. `device_signals` is
+the one exclusion §25.4 makes itself.
 
-    Soft-deleted rows are included throughout: §25.4 names `messages` "including
-    soft-deleted rows" and `user_memories` "including superseded rows", and the account
-    itself is included whether or not it is deleted.
+A table absent from both this mapping and `extracts` is a table nobody decided about, and
+`tests/eulen/analytics/test_account_export.py` fails for it. That is the point: the failure is the
+question "does this belong in a person's record?", asked at the moment a table is added rather
+than during an investigation that needs it.
+"""
+
+
+def extracts(subject_user_id: uuid.UUID) -> tuple[tuple[str, Select[Any]], ...]:
+    """Every `(table, query)` the archive carries for one account, in manifest order (§25.4).
+
+    **Pure, and that is a requirement rather than an accident.** The coverage test above compares
+    this function's names against the mapped schema without a database, so what the archive
+    carries is checkable on a host that has none — and the same property is what lets an operator
+    read the whole scope of a bulk-PII operation as one list instead of by tracing twenty joins.
+
+    **Every query is scoped to this one account, and the ones that cannot be are scoped through
+    it** — the same tenant boundary §32.21 puts in application code everywhere else, applied to
+    the one surface that reads a person's entire record. Three shapes appear below and no others:
+    a column on the row (`X.user_id == subject`), a subquery through something the subject owns
+    (`X.document_id.in_(select(...))`), or the one case where the subject is the *subject* of
+    somebody else's row (`study_group_reports`, `institution_seats`), which is named where it
+    happens.
     """
-    subject = await session.get(User, subject_user_id)
-    if subject is None:
-        raise SubjectNotFoundError(subject_user_id)
-
-    threads = select(Thread).where(Thread.user_id == subject_user_id)
-    thread_ids = select(Thread.id).where(Thread.user_id == subject_user_id).scalar_subquery()
-    # The subject's messages are those in their own threads **and** those they wrote in
-    # threads other students shared with them through a study group (§16.5) — the second
-    # half is where their turns there live, and without it the `generations` below would
-    # reference messages the archive does not contain. Other participants' words in those
-    # threads are theirs, and stay out.
+    subject_threads = select(Thread.id).where(Thread.user_id == subject_user_id).scalar_subquery()
+    # The subject's messages are those in their own threads **and** those they wrote in threads
+    # other students shared with them through a study group (§16.5) — the second half is where
+    # their turns there live, and without it the `generations` below would reference messages the
+    # archive does not contain. Other participants' words in those threads are theirs, and stay
+    # out, as they do everywhere else in this function.
     subjects_messages = or_(
-        Message.thread_id.in_(thread_ids), Message.author_user_id == subject_user_id
+        Message.thread_id.in_(subject_threads), Message.author_user_id == subject_user_id
     )
-    messages = select(Message).where(subjects_messages)
-    message_ids = select(Message.id).where(subjects_messages).scalar_subquery()
-    documents = select(Document).where(Document.user_id == subject_user_id)
-    document_ids = select(Document.id).where(Document.user_id == subject_user_id).scalar_subquery()
-    tasks = select(ScheduledTask).where(ScheduledTask.user_id == subject_user_id)
-    task_ids = (
+    subject_messages = select(Message.id).where(subjects_messages).scalar_subquery()
+    subject_documents = (
+        select(Document.id).where(Document.user_id == subject_user_id).scalar_subquery()
+    )
+    subject_tasks = (
         select(ScheduledTask.id).where(ScheduledTask.user_id == subject_user_id).scalar_subquery()
     )
+    subject_corpus = (
+        select(CorpusDocument.id)
+        .where(CorpusDocument.owner_user_id == subject_user_id)
+        .scalar_subquery()
+    )
+    subject_generations = (
+        select(Generation.id).where(Generation.user_id == subject_user_id).scalar_subquery()
+    )
+    subject_sets = select(CardSet.id).where(CardSet.user_id == subject_user_id).scalar_subquery()
+    subject_attempts = (
+        select(CardSetAttempt.id).where(CardSetAttempt.user_id == subject_user_id).scalar_subquery()
+    )
+    subject_skills = (
+        select(Skill.id).where(Skill.owner_user_id == subject_user_id).scalar_subquery()
+    )
+    subject_sessions = (
+        select(CouncilSession.id).where(CouncilSession.user_id == subject_user_id).scalar_subquery()
+    )
 
-    # A group the account owns, is in, or ever was in — a departed member's row is gone, and
-    # what remains of their time there is the history (`StudyGroupEvent`). Only the
-    # subject's own rows of each group table: other members' words and memberships are
-    # theirs, and stay out, as they do for messages.
+    # A group the account owns, is in, or ever was in — a departed member's row is gone, and what
+    # remains of their time there is the history (`StudyGroupEvent`). Only the subject's own rows
+    # of each group table: other members' words and memberships are theirs, and stay out.
     took_part = or_(
         StudyGroupEvent.actor_user_id == subject_user_id,
         StudyGroupEvent.subject_user_id == subject_user_id,
     )
-    groups = select(StudyGroup).where(
-        or_(
-            StudyGroup.owner_user_id == subject_user_id,
-            StudyGroup.id.in_(
-                select(StudyGroupMember.group_id).where(StudyGroupMember.user_id == subject_user_id)
-            ),
-            StudyGroup.id.in_(select(StudyGroupEvent.group_id).where(took_part)),
-        )
-    )
 
-    tables = (
-        TableExtract(name="users", rows=(row_of(subject),)),
-        await _extract(session, "threads", threads),
-        await _extract(session, "messages", messages.order_by(Message.created_at)),
-        # What the account submitted, including what never became a message: a queued
-        # message was readable by the whole thread while it waited (§7.9), so an abuse
-        # investigation needs it even after its author withdrew it.
-        await _extract(
-            session,
+    return (
+        ("users", select(User).where(User.id == subject_user_id)),
+        ("user_identities", select(UserIdentity).where(UserIdentity.user_id == subject_user_id)),
+        ("subscriptions", select(Subscription).where(Subscription.user_id == subject_user_id)),
+        (
+            "entitlement_snapshots",
+            select(EntitlementSnapshot).where(EntitlementSnapshot.user_id == subject_user_id),
+        ),
+        # The seat the account holds. Scoped by `redeemed_by_user_id` rather than by a `user_id`
+        # it does not have, because a seat is the institution's row until a student redeems it.
+        (
+            "institution_seats",
+            select(InstitutionSeat).where(InstitutionSeat.redeemed_by_user_id == subject_user_id),
+        ),
+        ("credit_buckets", select(CreditBucket).where(CreditBucket.user_id == subject_user_id)),
+        (
+            "web_search_quota",
+            select(WebSearchQuota).where(WebSearchQuota.user_id == subject_user_id),
+        ),
+        (
+            "overage_balances",
+            select(OverageBalance).where(OverageBalance.user_id == subject_user_id),
+        ),
+        (
+            "overage_purchases",
+            select(OveragePurchase).where(OveragePurchase.user_id == subject_user_id),
+        ),
+        ("threads", select(Thread).where(Thread.user_id == subject_user_id)),
+        ("messages", select(Message).where(subjects_messages).order_by(Message.created_at)),
+        (
             "turn_requests",
             select(TurnRequest)
             .where(TurnRequest.author_user_id == subject_user_id)
             .order_by(TurnRequest.created_at),
         ),
-        await _extract(
-            session,
-            "generations",
-            select(Generation).where(Generation.user_id == subject_user_id),
-        ),
-        await _extract(
-            session,
+        ("generations", select(Generation).where(Generation.user_id == subject_user_id)),
+        (
             "message_citations",
-            select(MessageCitation).where(MessageCitation.message_id.in_(message_ids)),
+            select(MessageCitation).where(MessageCitation.message_id.in_(subject_messages)),
         ),
-        await _extract(
-            session,
+        # What a turn asked the retrieval layer for and what it was allowed to see (§10.1.1) —
+        # the closest thing in the schema to "what this turn actually saw" without the prompt.
+        (
+            "retrieval_events",
+            select(RetrievalEvent).where(RetrievalEvent.generation_id.in_(subject_generations)),
+        ),
+        (
+            "attachments",
+            select(Attachment).where(Attachment.owner_user_id == subject_user_id),
+        ),
+        (
+            "message_attachments",
+            select(MessageAttachment).where(MessageAttachment.message_id.in_(subject_messages)),
+        ),
+        (
             "user_memories",
             select(UserMemory).where(UserMemory.user_id == subject_user_id),
         ),
-        await _extract(
-            session,
+        (
             "library_items",
             select(LibraryItem).where(LibraryItem.user_id == subject_user_id),
         ),
-        await _extract(session, "documents", documents),
-        await _extract(
-            session,
-            "document_revisions",
-            select(DocumentRevision).where(DocumentRevision.document_id.in_(document_ids)),
+        # The Library's own material: the document a Library item points at, the passages a turn
+        # was allowed to ground on, and the bibliography read out of it.
+        (
+            "corpus_documents",
+            select(CorpusDocument).where(CorpusDocument.owner_user_id == subject_user_id),
         ),
-        await _extract(session, "scheduled_tasks", tasks),
-        await _extract(session, "task_runs", select(TaskRun).where(TaskRun.task_id.in_(task_ids))),
-        await _extract(
-            session,
+        ("corpus_chunks", select(CorpusChunk).where(CorpusChunk.document_id.in_(subject_corpus))),
+        (
+            "corpus_document_references",
+            select(CorpusDocumentReferences).where(
+                CorpusDocumentReferences.document_id.in_(subject_corpus)
+            ),
+        ),
+        (
+            "reference_import_records",
+            select(ReferenceImportRecord).where(ReferenceImportRecord.user_id == subject_user_id),
+        ),
+        # The connection itself, not its secret: `access_token`, `access_token_secret` and
+        # `refresh_token` are redacted by §21.1's predicate, which catches every one of them by
+        # name. What survives is which vendor the account connected and when it last refreshed.
+        (
+            "reference_manager_connections",
+            select(ReferenceManagerConnection).where(
+                ReferenceManagerConnection.user_id == subject_user_id
+            ),
+        ),
+        ("documents", select(Document).where(Document.user_id == subject_user_id)),
+        (
+            "document_revisions",
+            select(DocumentRevision).where(DocumentRevision.document_id.in_(subject_documents)),
+        ),
+        (
+            "document_citations",
+            select(DocumentCitation).where(DocumentCitation.document_id.in_(subject_documents)),
+        ),
+        # What the assistant was asked to change, in the student's own words, and which revision
+        # answered it (§16.2) — the request, where `document_revisions.origin` is only the fact
+        # that the assistant wrote something.
+        (
+            "document_edit_requests",
+            select(DocumentEditRequest).where(DocumentEditRequest.user_id == subject_user_id),
+        ),
+        ("card_sets", select(CardSet).where(CardSet.user_id == subject_user_id)),
+        ("cards", select(Card).where(Card.card_set_id.in_(subject_sets))),
+        # §16.3's review surface: what the account scored, and what it answered on each card.
+        (
+            "card_set_attempts",
+            select(CardSetAttempt).where(CardSetAttempt.user_id == subject_user_id),
+        ),
+        ("card_attempts", select(CardAttempt).where(CardAttempt.attempt_id.in_(subject_attempts))),
+        ("exports", select(Export).where(Export.user_id == subject_user_id)),
+        ("scheduled_tasks", select(ScheduledTask).where(ScheduledTask.user_id == subject_user_id)),
+        ("task_runs", select(TaskRun).where(TaskRun.task_id.in_(subject_tasks))),
+        (
+            "deep_research_runs",
+            select(DeepResearchRun).where(DeepResearchRun.user_id == subject_user_id),
+        ),
+        (
+            "council_sessions",
+            select(CouncilSession).where(CouncilSession.user_id == subject_user_id),
+        ),
+        ("council_takes", select(CouncilTake).where(CouncilTake.session_id.in_(subject_sessions))),
+        ("skills", select(Skill).where(Skill.owner_user_id == subject_user_id)),
+        # Its own submissions and the decision on each. The deciding reviewer's note is included
+        # deliberately: it is a decision about the account's own artifact, and an appeal an
+        # investigation has to be able to read.
+        (
+            "skill_publications",
+            select(SkillPublication).where(SkillPublication.skill_id.in_(subject_skills)),
+        ),
+        (
             "credit_ledger",
             select(CreditLedgerEntry).where(CreditLedgerEntry.user_id == subject_user_id),
         ),
-        await _extract(
-            session,
-            "ledger_lines",
-            select(LedgerLine).where(LedgerLine.user_id == subject_user_id),
+        ("ledger_lines", select(LedgerLine).where(LedgerLine.user_id == subject_user_id)),
+        ("notifications", select(Notification).where(Notification.user_id == subject_user_id)),
+        (
+            "notification_preferences",
+            select(NotificationPreference).where(NotificationPreference.user_id == subject_user_id),
         ),
-        await _extract(
-            session,
-            "notifications",
-            select(Notification).where(Notification.user_id == subject_user_id),
+        ("daily_activity", select(DailyActivity).where(DailyActivity.user_id == subject_user_id)),
+        ("recaps", select(Recap).where(Recap.user_id == subject_user_id)),
+        (
+            "study_groups",
+            select(StudyGroup)
+            .where(
+                or_(
+                    StudyGroup.owner_user_id == subject_user_id,
+                    StudyGroup.id.in_(
+                        select(StudyGroupMember.group_id).where(
+                            StudyGroupMember.user_id == subject_user_id
+                        )
+                    ),
+                    StudyGroup.id.in_(select(StudyGroupEvent.group_id).where(took_part)),
+                )
+            )
+            .order_by(StudyGroup.created_at),
         ),
-        await _extract(session, "study_groups", groups.order_by(StudyGroup.created_at)),
-        await _extract(
-            session,
+        (
             "study_group_members",
             select(StudyGroupMember)
             .where(StudyGroupMember.user_id == subject_user_id)
             .order_by(StudyGroupMember.created_at),
         ),
-        await _extract(
-            session,
+        (
             "study_group_invites",
             select(StudyGroupInvite)
             .where(
@@ -337,8 +553,7 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
             )
             .order_by(StudyGroupInvite.created_at),
         ),
-        await _extract(
-            session,
+        (
             "study_group_reports",
             select(StudyGroupReport)
             .where(
@@ -349,11 +564,37 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
             )
             .order_by(StudyGroupReport.created_at),
         ),
-        await _extract(
-            session,
+        (
             "study_group_events",
             select(StudyGroupEvent).where(took_part).order_by(StudyGroupEvent.created_at),
         ),
+        # Who assembled this person's record, and why. Included because it is a fact about the
+        # account's own record — and because an investigation that finds a previous archive wants
+        # to be able to say who asked for it.
+        (
+            "account_exports",
+            select(AccountExport).where(AccountExport.subject_user_id == subject_user_id),
+        ),
+    )
+
+
+async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive:
+    """Build one account's complete archive (§25.4).
+
+    What it carries, and the scoping each query applies, is `extracts` — read there. What this
+    function adds is the account's existence and the manifest.
+
+    Soft-deleted rows are included throughout: §25.4 names `messages` "including soft-deleted
+    rows" and `user_memories` "including superseded rows", and the account itself is included
+    whether or not it is deleted. None of the queries filters on a soft-deletion column, which is
+    what makes that true rather than promised — and `test_account_export` pins it.
+    """
+    subject = await session.get(User, subject_user_id)
+    if subject is None:
+        raise SubjectNotFoundError(subject_user_id)
+
+    tables = tuple(
+        [await _extract(session, name, statement) for name, statement in extracts(subject_user_id)]
     )
 
     keys = await _object_keys(session, subject_user_id)
@@ -517,10 +758,12 @@ __all__ = [
     "ARCHIVE_CONTENT_TYPE",
     "EXCLUDED_COLUMNS",
     "MANIFEST_NAME",
+    "OUT_OF_SCOPE",
     "Archive",
     "SubjectNotFoundError",
     "TableExtract",
     "assemble",
+    "extracts",
     "fail",
     "listing",
     "request",

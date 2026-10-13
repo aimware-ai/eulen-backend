@@ -422,11 +422,25 @@ POST /internal/v1/exports/accounts     # signed with ADMIN_API_SECRET
 GET  /internal/v1/exports/accounts/{id}
 ```
 
-The archive holds `messages` **including soft-deleted rows**, `generations`,
-`message_citations` and `user_memories` **including superseded rows** (§25.4). It is
-audited before it runs, its artifact expires after seven days, and credentials are excluded
-by §21.1's own predicate. **Every run leaves a row in `account_exports` naming who ran it
-and why** — that is a control, not bookkeeping, so state a real reason.
+**The archive holds the whole record**: every table the account's own rows reach — its
+identities, plan and credit state, its threads, messages **including soft-deleted rows**,
+`generations`, citations and retrieval events, its uploads, memories **including superseded
+rows**, Library documents and passages, imported references and reference-manager connections,
+Writer documents with revisions, citations and assistant edit requests, card sets, cards and
+their reviews, exports, scheduled tasks and runs, Deep Research and Council runs, skills and
+their publication state, its ledger, notifications, activity, recaps, and its part in its study
+groups — plus a manifest of object-storage keys rather than the objects themselves (§25.4).
+
+**Read `eulen/analytics/account_export.py` before running one**, and specifically `extracts` and
+`OUT_OF_SCOPE`: together they name every table, and the test suite fails if a table is in
+neither. What is *not* in the archive is there with a stated reason — reference data, shared
+caches, the platform's own outbound queue and webhook log, derived vectors and page renders, and
+**raw device signals**, which §25.4 excludes outright.
+
+It is audited before it runs, its artifact expires after seven days, and credentials are excluded
+by §21.1's own predicate — including the reference-manager tokens, which is the one row in a
+person's record that *is* a credential. **Every run leaves a row in `account_exports` naming who
+ran it and why** — that is a control, not bookkeeping, so state a real reason.
 
 ---
 
