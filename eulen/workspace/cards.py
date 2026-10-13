@@ -103,7 +103,10 @@ async def create_set(
         created_by=created_by,
         source_task_id=source_task_id,
         source_skill_id=source_skill_id,
-        idempotency_key=idempotency_key,
+        # `or None` rather than the parameter: a blank key is not a key, and storing one would
+        # put every keyless set a student makes behind a single unique-index entry
+        # (`by_idempotency_key`'s note).
+        idempotency_key=idempotency_key or None,
     )
     try:
         async with session.begin_nested():
@@ -143,8 +146,14 @@ async def by_idempotency_key(
     asked for a different kind would punish the client for the model's choice and lose the very
     answer the first attempt paid for. A client that genuinely means a different set sends a
     different key, which is what a key is for.
+
+    **A blank key is not a key.** An empty string is what a client that builds the header from
+    an unset variable sends, and it is the one value that must never reach the unique index:
+    every blank-keyed set a student makes would collide with every other, so a client asking
+    twice would be handed the first answer. It is treated as absent here and where the row is
+    written (`create_set`).
     """
-    if idempotency_key is None:
+    if not idempotency_key:
         return None
     found = await session.execute(
         select(CardSet).where(

@@ -286,7 +286,11 @@ async def _reserve_request(
             instruction=instruction,
             target=target.model_dump(mode="json") if target is not None else None,
             status=EditRequestStatus.PENDING,
-            idempotency_key=idempotency_key,
+            # `or None` rather than the parameter: a blank key is not a key, and storing one
+            # would put every keyless edit a student asks for behind a single unique-index entry,
+            # so their second edit would be answered with their first one's outcome
+            # (`_by_key`'s note).
+            idempotency_key=idempotency_key or None,
         )
         session.add(row)
         try:
@@ -306,7 +310,13 @@ async def _reserve_request(
 async def _by_key(
     session: AsyncSession, owner_user_id: uuid.UUID, idempotency_key: str | None
 ) -> DocumentEditRequest | None:
-    if idempotency_key is None:
+    """The request a key already names, or `None` where it names none.
+
+    A *blank* key is no key: it is what a client sends when it builds the header from a variable
+    that was never set, and `(user_id, '')` would make every keyless edit share one row — so the
+    second edit a student asked for would be answered with the first one's outcome.
+    """
+    if not idempotency_key:
         return None
     found = await session.execute(
         select(DocumentEditRequest).where(

@@ -135,9 +135,12 @@ async def _claimed(
     answers** — so there is no claim to take and nobody to contend with. Yielding `True` rather
     than refusing keeps one code path in the route, and the branch is here rather than in
     `Claims.hold` because "no key means no identity to claim under" is this endpoint's policy
-    rather than the primitive's rule.
+    rather than the primitive's rule. A *blank* header is that same case rather than a third one:
+    a key is a claim's whole identity, and a key of nothing identifies nobody — and it is also
+    what a client sends when it builds the header from a variable that was never set, which is
+    not a client asking to be deduplicated.
     """
-    if idempotency_key is None:
+    if not idempotency_key:
         yield True
         return
     async with runtime.claims.hold(

@@ -388,6 +388,45 @@ async def test_two_keys_are_two_edits(
     ]
 
 
+async def test_a_blank_idempotency_key_is_not_a_key(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """Two edits under an empty key are two edits, not one answered twice.
+
+    `(user_id, idempotency_key)` is unique and an empty string is not null, so a blank header
+    stored verbatim would make the student's second edit return the first one's outcome — which
+    is to say their second edit would never happen, silently, because that is exactly what a
+    retry of the first looks like.
+    """
+    document_id = await _create(api)
+    answering.say(
+        PURPOSE,
+        _drafted([{"type": "paragraph", "runs": [{"text": "First."}]}]),
+        _drafted([{"type": "paragraph", "runs": [{"text": "Second."}]}]),
+    )
+    headers = {**bearer(TOKEN), "Idempotency-Key": ""}
+
+    first = await api.post(
+        f"/v1/documents/{document_id}/drafts",
+        json={"instruction": "Say it in one sentence."},
+        headers=headers,
+    )
+    second = await api.post(
+        f"/v1/documents/{document_id}/drafts",
+        json={"instruction": "Say it in one sentence."},
+        headers=headers,
+    )
+
+    assert first.status_code == status.HTTP_200_OK, first.text
+    assert second.status_code == status.HTTP_200_OK, second.text
+    assert first.json()["content"] != second.json()["content"]
+    assert len(answering.bodies(PURPOSE)) == 2
+    assert len(await _revisions(api, document_id)) == 3
+
+
 async def test_a_credit_refusal_does_not_burn_the_idempotency_key(
     api: httpx2.AsyncClient,
     student: uuid.UUID,

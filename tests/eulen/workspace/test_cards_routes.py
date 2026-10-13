@@ -403,6 +403,35 @@ async def test_two_overlapping_generations_under_one_key_make_one_call(
             assert response.json()["error"]["code"] == "too_many_actions"
 
 
+async def test_a_blank_idempotency_key_is_not_a_key(
+    api: httpx2.AsyncClient,
+    generator: str,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """Two generations with an empty key are two generations, not one deduplicated twice.
+
+    `(user_id, idempotency_key)` is unique and an empty string is not null, so a blank header
+    stored verbatim would put every keyless set a student makes behind one index entry: their
+    second ask would be handed their first answer. It is also what a client sends when it builds
+    the header from a variable that was never set — the case most likely to be shipped.
+    """
+    source_id = await _cells(api, generator)
+    answering.say("agent_task", answer(_flashcard_answer()))
+    request = {"source": "document", "source_id": source_id, "kind": "flashcards", "count": 1}
+    headers = {**bearer(generator), "Idempotency-Key": ""}
+
+    first = await api.post("/v1/card-sets/generate", json=request, headers=headers)
+    second = await api.post("/v1/card-sets/generate", json=request, headers=headers)
+
+    assert first.status_code == status.HTTP_201_CREATED, first.text
+    assert second.status_code == status.HTTP_201_CREATED, second.text
+    assert first.json()["id"] != second.json()["id"]
+    assert len(answering.bodies("agent_task")) == 2
+    listed = await api.get("/v1/card-sets", headers=bearer(generator))
+    assert len(listed.json()) == 2
+
+
 async def test_a_lease_that_lapses_frees_the_key_for_the_next_attempt(
     api: httpx2.AsyncClient,
     generator: str,
