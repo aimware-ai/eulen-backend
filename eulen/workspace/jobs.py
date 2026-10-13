@@ -29,6 +29,7 @@ from eulen.knowledge.ingestion.upload import UploadJob
 from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.workspace import bibliography, cards, diagrams, exports, writer
 from eulen.workspace.export import (
+    SheetExportError,
     rasterise,
     references,
     render_doc_docx,
@@ -351,6 +352,9 @@ async def render_export(ctx: dict[str, Any], export_id: str) -> str:
         return await _fail(jobs, identifier, "The item this export was of no longer exists.")
     except exports.NotExportableError as error:
         return await _fail(jobs, identifier, error.reason)
+    except SheetExportError as error:
+        # A spreadsheet that cannot be laid out says why, in words the student can act on.
+        return await _fail(jobs, identifier, str(error))
     except Exception:
         logger.exception("Export render failed", extra={"export_id": export_id})
         return await _fail(jobs, identifier, RENDER_FAILED)

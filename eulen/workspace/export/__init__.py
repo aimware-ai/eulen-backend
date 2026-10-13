@@ -19,9 +19,14 @@ from __future__ import annotations
 from eulen.workspace.export.docx_export import render_doc_docx
 from eulen.workspace.export.pdf_export import rasterise, render_doc_pdf, render_slides_pdf
 from eulen.workspace.export.pptx_export import render_slides_pptx
-from eulen.workspace.export.xlsx_export import render_sheet_csv, render_sheet_xlsx
+from eulen.workspace.export.xlsx_export import (
+    SheetExportError,
+    render_sheet_csv,
+    render_sheet_xlsx,
+)
 
 __all__ = [
+    "SheetExportError",
     "rasterise",
     "render_doc_docx",
     "render_doc_pdf",
