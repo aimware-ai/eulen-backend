@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import io
 import uuid
+import zipfile
 from typing import Any
 
+import pytest
 from docx import Document as DocxDocument
 from docx.shared import Emu
 from openpyxl import load_workbook
@@ -25,7 +27,11 @@ from eulen.workspace.export.docx_export import (
 )
 from eulen.workspace.export.pptx_export import render_slides_pptx
 from eulen.workspace.export.references import Source
-from eulen.workspace.export.xlsx_export import render_sheet_csv, render_sheet_xlsx
+from eulen.workspace.export.xlsx_export import (
+    SheetTooLargeError,
+    render_sheet_csv,
+    render_sheet_xlsx,
+)
 from eulen.workspace.writer_content import (
     Citation,
     DiagramBlock,
@@ -337,10 +343,51 @@ def test_sheet_csv_export_orders_rows_and_columns() -> None:
         )
     )
     csv_bytes = render_sheet_csv(content)
-    text = csv_bytes.decode("utf-8")
+    assert csv_bytes.startswith(b"\xef\xbb\xbf"), "Excel needs the BOM to read UTF-8 Arabic"
+    text = csv_bytes.decode("utf-8-sig")
     rows = [line.split(",") for line in text.strip().splitlines()]
     assert rows[0] == ["Name", "Score"]
     assert rows[1] == ["Alice", "95"]
+
+
+def test_xlsx_export_keeps_a_formula_shaped_value_as_text() -> None:
+    """`openpyxl` would type a leading `=` as a formula and a spreadsheet would evaluate it
+    when the file is opened, so the value must be stored as a string (§16.4)."""
+    content = SheetContent(
+        sheets=(
+            SheetTab(
+                name="Sheet1",
+                cells={"A1": SheetCell(value='=HYPERLINK("http://evil.test","x")')},
+            ),
+        )
+    )
+    workbook = load_workbook(io.BytesIO(render_sheet_xlsx(content)))
+    cell = workbook["Sheet1"]["A1"]
+    assert cell.data_type == "s"
+    assert cell.value == '=HYPERLINK("http://evil.test","x")'
+
+
+def test_sheet_csv_neutralises_a_formula_and_keeps_a_number() -> None:
+    content = SheetContent(
+        sheets=(
+            SheetTab(
+                name="Sheet1",
+                cells={"A1": SheetCell(value="=1+1"), "A2": SheetCell(value=-5)},
+            ),
+        )
+    )
+    rows = render_sheet_csv(content).decode("utf-8-sig").strip().splitlines()
+    assert rows == ["'=1+1", "-5"]
+
+
+def test_a_sparse_far_cell_cannot_expand_the_csv_without_bound() -> None:
+    """A handful of bytes naming one distant cell used to expand to a table of millions of
+    empties; the bound turns that into a refusal rather than an out-of-memory."""
+    cells = {f"A{row}": SheetCell(value="x") for row in range(1, 2001)}
+    cells["XFD1"] = SheetCell(value="far")
+    content = SheetContent(sheets=(SheetTab(name="Sheet1", cells=cells),))
+    with pytest.raises(SheetTooLargeError):
+        render_sheet_csv(content)
 
 
 def test_pptx_export_produces_a_reopenable_presentation() -> None:
@@ -454,3 +501,61 @@ def test_a_slide_with_nothing_in_its_body_leaves_no_empty_placeholder() -> None:
     deck = _deck(Slide(title="Section break"), diagrams={})
 
     assert _body_shapes(deck.slides[0]) == []
+
+
+# --------------------------------------------------------------- file metadata ---
+
+
+def test_docx_export_names_eulen_and_not_its_library() -> None:
+    data = render_doc_docx(
+        DocContent(blocks=(ParagraphBlock(runs=(Run(text="Hello."),)),)),
+        title="My Essay",
+        language=Language.EN,
+        sources={},
+        diagrams={},
+    )
+    properties = DocxDocument(io.BytesIO(data)).core_properties
+    assert properties.title == "My Essay"
+    assert properties.author == "Eulen"
+    assert properties.last_modified_by == "Eulen"
+    assert "python-docx" not in (properties.comments or "")
+    assert properties.created is not None and properties.created.year > 2013
+
+
+def test_pptx_export_names_eulen_and_not_its_library() -> None:
+    data = render_slides_pptx(
+        SlidesContent(slides=(Slide(title="Overview"),)), language=Language.EN, diagrams={}
+    )
+    properties = Presentation(io.BytesIO(data)).core_properties
+    assert properties.author == "Eulen"
+    assert properties.last_modified_by == "Eulen"
+
+
+def test_xlsx_export_names_eulen_and_not_its_library() -> None:
+    data = render_sheet_xlsx(
+        SheetContent(sheets=(SheetTab(name="S", cells={"A1": SheetCell(value="x")}),))
+    )
+    workbook = load_workbook(io.BytesIO(data))
+    assert workbook.properties.creator == "Eulen"
+    assert workbook.properties.lastModifiedBy == "Eulen"
+    with zipfile.ZipFile(io.BytesIO(data)) as package:
+        application = package.read("docProps/app.xml").decode()
+    assert "openpyxl" not in application.lower()
+    assert "<Application>Eulen</Application>" in application
+
+
+def test_a_bold_arabic_run_carries_complex_script_emphasis() -> None:
+    """Word applies `w:bCs`/`w:iCs` to Arabic text, not `w:b`/`w:i` (§16.4)."""
+    data = render_doc_docx(
+        DocContent(
+            blocks=(ParagraphBlock(runs=(Run(text=ARABIC_PARAGRAPH, bold=True, italic=True),)),)
+        ),
+        title=ARABIC_HEADING,
+        language=Language.AR,
+        sources={},
+        diagrams={},
+    )
+    reopened = DocxDocument(io.BytesIO(data))
+    paragraph = next(p for p in reopened.paragraphs if p.text == ARABIC_PARAGRAPH)
+    assert "w:bCs" in paragraph._p.xml
+    assert "w:iCs" in paragraph._p.xml

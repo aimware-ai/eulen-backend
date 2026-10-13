@@ -319,6 +319,7 @@ def _from_zotero_item(item: dict[str, object]) -> ImportedEntry:
         doi=str(fields["DOI"]) if fields.get("DOI") else None,
         venue=str(fields.get("publicationTitle") or fields.get("bookTitle") or "") or None,
         url=str(fields.get("url")) if fields.get("url") else None,
+        abstract=str(fields["abstractNote"]) if fields.get("abstractNote") else None,
         item_type=str(fields.get("itemType") or "") or None,
         vendor_item_id=str(item.get("key")) if item.get("key") else None,
         raw=dict(fields),

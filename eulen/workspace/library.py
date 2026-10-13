@@ -34,7 +34,19 @@ from eulen.knowledge.models import (
     DocumentKind,
 )
 from eulen.workspace.indexing import Indexing
-from eulen.workspace.models import LibraryItem, LibraryItemKind
+from eulen.workspace.models import LibraryItem, LibraryItemKind, ReferenceImportRecord
+
+
+def _like_pattern(query: str) -> str:
+    """`query` as a `LIKE` pattern with its own wildcards escaped (§16.1).
+
+    A student searching for `100%` or `a_b` means those characters literally; unescaped, `%`
+    matches any run of characters and `_` any single one, so the search quietly returns rows
+    the student did not ask for. The backslash is escaped first, so it cannot escape this
+    function's own escaping.
+    """
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 
 async def list_items(
@@ -50,11 +62,11 @@ async def list_items(
 
     `query` matches the denormalised `title` alone — a Library item's title is what a
     student searches by, and the corpus text behind it is retrieval's own concern, not
-    a second search surface duplicating it.
+    a second search surface duplicating it — and its `%`/`_` are literal, not wildcards.
     """
     statement = select(LibraryItem).where(LibraryItem.user_id == owner_user_id)
     if query:
-        statement = statement.where(LibraryItem.title.ilike(f"%{query}%"))
+        statement = statement.where(LibraryItem.title.ilike(_like_pattern(query), escape="\\"))
     if tag:
         statement = statement.where(LibraryItem.tags.contains([tag]))
     if before is not None:
@@ -120,10 +132,21 @@ async def delete_item(
         # resolvable would answer a data-ownership request with a retention guarantee.
         # `purge` takes the citations with the chunks, which is what this path could not do
         # before: deleting a chunk a released answer had cited raised a foreign-key
-        # violation and the removal failed outright (`eval/thinking/REPORT.md` §3.6).
+        # violation and the removal failed outright (`eval/thinking/REPORT.md` §3.6). A Writer
+        # document that cited one of these chunks keeps its citation row, whose `chunk_id` the
+        # schema now nulls rather than the row being lost (migration 0024).
         await lifecycle.purge(session, item.id)
         await session.execute(delete(CorpusDocument).where(CorpusDocument.id == item.id))
     await session.delete(item)
+    # A `reference_import` item owns its bibliographic record, and the record goes with it.
+    # Kept, it counted the entry as a duplicate on the next sync (`reference_manager/service.
+    # _existing` reads records, not items) and held the row's full `raw_metadata` the student
+    # had asked to be rid of — so a deleted entry could never be imported again. Deleted
+    # through the ORM so the unit of work orders it after the item that references it.
+    if item.source_record_id is not None:
+        record = await session.get(ReferenceImportRecord, item.source_record_id)
+        if record is not None:
+            await session.delete(record)
     await session.flush()
     return tuple(orphaned)
 

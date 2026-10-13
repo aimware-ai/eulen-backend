@@ -372,6 +372,25 @@ conversation, and the product has no such operation — asking for another answe
 (§7.3's alternative response), which is a different route.
 """
 
+VERSION_CONFLICT: Final = LocalisedText(
+    en=(
+        "This document changed somewhere else since you opened it. "
+        "Reload to get the latest version, then save your change again."
+    ),
+    ar=(
+        "تغيّر هذا المستند في مكان آخر بعد فتحه. "
+        "أعِد التحميل للحصول على أحدث نسخة، ثم احفظ تغييرك مرة أخرى."
+    ),
+)
+"""§16.2's optimistic concurrency: a save aimed at a version another device has moved past.
+
+**Honest about what happened and never blaming the student.** Two devices — or two tabs —
+is the ordinary case rather than a mistake, so it says the document moved and what to do
+next. It does not claim the save was wrong, and it does not promise the student's edit was
+stored: nothing was written, and reloading is what gets them back to a state they can save
+from.
+"""
+
 READ_ONLY: Final = LocalisedText(
     en="Your role in this group is to read, so you can see this conversation but not post in it.",
     ar="دورك في هذه المجموعة هو القراءة، لذا يمكنك الاطلاع على هذه المحادثة دون المشاركة فيها.",

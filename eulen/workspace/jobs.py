@@ -9,8 +9,10 @@ values, and rebuilding either per job would reopen a connection pool per run.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
@@ -29,6 +31,7 @@ from eulen.knowledge.ingestion.upload import UploadJob
 from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.workspace import bibliography, cards, diagrams, exports
 from eulen.workspace.export import (
+    SheetTooLargeError,
     rasterise,
     references,
     render_doc_docx,
@@ -52,6 +55,7 @@ from eulen.workspace.models import (
     ReferenceImportRecord,
     ReferenceManagerConnection,
     ReferenceManagerVendor,
+    ReferenceSyncStatus,
 )
 from eulen.workspace.reference_manager import file_import, mendeley, zotero
 from eulen.workspace.reference_manager import service as reference_service
@@ -114,6 +118,19 @@ def _jobs(ctx: dict[str, Any]) -> WorkspaceJobs:
     if not isinstance(jobs, WorkspaceJobs):  # pragma: no cover — wiring defect
         raise RuntimeError("The worker context carries no workspace jobs collaborators.")
     return jobs
+
+
+async def _offload[Result](function: Callable[..., Result], *args: Any, **kwargs: Any) -> Result:
+    """Run a synchronous renderer on a thread, keeping the worker's event loop free.
+
+    WeasyPrint, `python-docx`, `openpyxl` and `python-pptx` are synchronous CPU work, and the
+    job that calls them runs on the one event loop the process has. `worker.py`'s claim
+    renewal (`claimed`) — a 60-second TTL renewed every 15 — runs on that same loop, so a
+    render that blocked it for longer than the TTL would lapse *every* concurrent job's claim,
+    not just this one's (`CLAIM_TTL`). A thread hop is what a synchronous renderer costs to
+    keep that from happening.
+    """
+    return await asyncio.to_thread(function, *args, **kwargs)
 
 
 # ------------------------------------------------------------------- Library upload ---
@@ -184,6 +201,13 @@ async def import_zotero(ctx: dict[str, Any], user_id: str) -> str:
         )
     except zotero.ZoteroRateLimitedError as asked:
         if _last_attempt(ctx, jobs):
+            await _record(
+                jobs,
+                owner_id,
+                ReferenceManagerVendor.ZOTERO,
+                status=ReferenceSyncStatus.FAILED,
+                error="Zotero asked for a longer pause than a sync could wait",
+            )
             raise
         # Zotero said how long to stay away, and a worker asleep for that long is a worker
         # nobody else can use: hand the job back, deferred by exactly the instruction.
@@ -192,7 +216,22 @@ async def import_zotero(ctx: dict[str, Any], user_id: str) -> str:
             extra={"zotero_wait_seconds": asked.retry_after_seconds},
         )
         raise Retry(defer=timedelta(seconds=asked.retry_after_seconds)) from asked
-    return await _import(jobs, owner_id, ReferenceManagerVendor.ZOTERO, entries)
+    except zotero.ZoteroError:
+        await _record(
+            jobs,
+            owner_id,
+            ReferenceManagerVendor.ZOTERO,
+            status=ReferenceSyncStatus.FAILED,
+            error="the Zotero API could not be reached",
+        )
+        raise
+    return await _import(
+        jobs,
+        owner_id,
+        ReferenceManagerVendor.ZOTERO,
+        entries,
+        truncated=len(entries) >= jobs.reference_manager_import_max_entries,
+    )
 
 
 async def import_mendeley(ctx: dict[str, Any], user_id: str) -> str:
@@ -208,10 +247,28 @@ async def import_mendeley(ctx: dict[str, Any], user_id: str) -> str:
             access_token=connection.access_token, refresh_token=connection.refresh_token or ""
         )
 
-    entries = await mendeley.fetch_documents(
-        jobs.http, credentials=credentials, max_entries=jobs.reference_manager_import_max_entries
+    try:
+        entries = await mendeley.fetch_documents(
+            jobs.http,
+            credentials=credentials,
+            max_entries=jobs.reference_manager_import_max_entries,
+        )
+    except mendeley.MendeleyError:
+        await _record(
+            jobs,
+            owner_id,
+            ReferenceManagerVendor.MENDELEY,
+            status=ReferenceSyncStatus.FAILED,
+            error="the Mendeley API could not be reached, or the token has expired",
+        )
+        raise
+    return await _import(
+        jobs,
+        owner_id,
+        ReferenceManagerVendor.MENDELEY,
+        entries,
+        truncated=len(entries) >= jobs.reference_manager_import_max_entries,
     )
-    return await _import(jobs, owner_id, ReferenceManagerVendor.MENDELEY, entries)
 
 
 class ReferenceFileNotUploadedError(RuntimeError):
@@ -243,7 +300,15 @@ async def import_reference_file(
         entries = file_import.parse(filename, data)
     except file_import.UnrecognisedReferenceFileError:
         return "unrecognised_file"
-    result = await _import(jobs, owner_id, ReferenceManagerVendor.ENDNOTE, entries)
+    # EndNote is file import, so the whole export is in hand and truncation is exact: only
+    # more entries than the cap means the cap actually cut something.
+    result = await _import(
+        jobs,
+        owner_id,
+        ReferenceManagerVendor.ENDNOTE,
+        entries,
+        truncated=len(entries) > jobs.reference_manager_import_max_entries,
+    )
     await jobs.storage.delete(storage_key)
     return result
 
@@ -260,11 +325,44 @@ async def _connection(
     return found.scalars().first()
 
 
+async def _record(
+    jobs: WorkspaceJobs,
+    owner_id: uuid.UUID,
+    vendor: ReferenceManagerVendor,
+    *,
+    status: ReferenceSyncStatus,
+    imported: int | None = None,
+    skipped: int | None = None,
+    error: str | None = None,
+) -> None:
+    """Record a sync's outcome on the connection it ran for (§16.1).
+
+    A no-op where there is no connection row — an EndNote file import has none — and where the
+    write itself fails, because a status that could not be written must not fail a sync that
+    otherwise succeeded. `last_error` is a closed-set sentence, never a vendor's own text.
+    """
+    try:
+        async with jobs.database.session() as session:
+            connection = await _connection(session, owner_id, vendor)
+            if connection is None:
+                return
+            connection.last_synced_at = datetime.now(UTC)
+            connection.last_status = status
+            connection.last_imported = imported
+            connection.last_skipped = skipped
+            connection.last_error = error
+    except Exception:
+        # A status that could not be written must never fail the sync it describes.
+        logger.warning("A sync outcome could not be recorded", exc_info=True)
+
+
 async def _import(
     jobs: WorkspaceJobs,
     owner_id: uuid.UUID,
     vendor: ReferenceManagerVendor,
     entries: tuple[ImportedEntry, ...],
+    *,
+    truncated: bool,
 ) -> str:
     """Write the entries, embedding them as one charged indexing action (§16.1, §18.9).
 
@@ -305,6 +403,14 @@ async def _import(
     logger.info(
         "Reference-manager import completed",
         extra={"import_vendor": vendor.value, "import_count": result.imported},
+    )
+    await _record(
+        jobs,
+        owner_id,
+        vendor,
+        status=ReferenceSyncStatus.TRUNCATED if truncated else ReferenceSyncStatus.OK,
+        imported=result.imported,
+        skipped=result.skipped_duplicates,
     )
     return f"imported={result.imported} skipped={result.skipped_duplicates}"
 
@@ -352,6 +458,8 @@ async def render_export(ctx: dict[str, Any], export_id: str) -> str:
         return await _fail(jobs, identifier, "The item this export was of no longer exists.")
     except exports.NotExportableError as error:
         return await _fail(jobs, identifier, error.reason)
+    except SheetTooLargeError as error:
+        return await _fail(jobs, identifier, str(error))
     except Exception:
         logger.exception("Export render failed", extra={"export_id": export_id})
         return await _fail(jobs, identifier, RENDER_FAILED)
@@ -460,22 +568,24 @@ async def _render_doc(
         sources = await _sources(session, content)
     rendered = await _rendered_diagrams(jobs, diagram_blocks(content))
     if export_format is ExportFormat.DOCX:
-        return render_doc_docx(
+        return await _offload(
+            render_doc_docx,
             content,
             title=title,
             language=language,
             sources=sources,
-            diagrams=_rasterised(rendered),
+            diagrams=await _offload(_rasterised, rendered),
         )
-    return render_doc_pdf(
-        content, title=title, language=language, sources=sources, diagrams=rendered
+    return await _offload(
+        render_doc_pdf, content, title=title, language=language, sources=sources, diagrams=rendered
     )
 
 
 def _rasterised(
     rendered: dict[int, diagrams.RenderedDiagram],
 ) -> dict[int, diagrams.RenderedDiagram]:
-    """Every picture as PNG, for DOCX and PPTX, which cannot hold SVG."""
+    """Every picture as PNG, for DOCX and PPTX, which cannot hold SVG — each drawn by
+    WeasyPrint, so the whole set is offloaded to a thread together."""
     return {index: rasterise(diagram) for index, diagram in rendered.items()}
 
 
@@ -502,7 +612,7 @@ async def _rendered_diagrams(
         except diagrams.DiagramValidationError:
             continue
         if isinstance(spec, diagrams.ChartSpec):
-            rendered[index] = diagrams.render_chart(spec)
+            rendered[index] = await _offload(diagrams.render_chart, spec)
         else:
             mermaid[index] = spec
     if mermaid and jobs.diagrams is not None:
@@ -538,15 +648,20 @@ async def _render_document(
     if kind is EditorKind.SHEET:
         sheet = SheetContent.model_validate(content)
         if export_format is ExportFormat.XLSX:
-            return render_sheet_xlsx(sheet)
-        return render_sheet_csv(sheet)
+            return await _offload(render_sheet_xlsx, sheet)
+        return await _offload(render_sheet_csv, sheet)
     slides = SlidesContent.model_validate(content)
     async with jobs.database.session() as session:
         language = await _language(session, owner_id)
     rendered = await _rendered_diagrams(jobs, diagram_blocks(slides))
     if export_format is ExportFormat.PPTX:
-        return render_slides_pptx(slides, language=language, diagrams=_rasterised(rendered))
-    return render_slides_pdf(slides, language=language, diagrams=rendered)
+        return await _offload(
+            render_slides_pptx,
+            slides,
+            language=language,
+            diagrams=await _offload(_rasterised, rendered),
+        )
+    return await _offload(render_slides_pdf, slides, language=language, diagrams=rendered)
 
 
 async def _render_report(
@@ -573,9 +688,12 @@ async def _render_report(
                 StoredCitation(quote=row.quote, chunk_id=row.chunk_id, page=row.page)
                 for row in rows.scalars().all()
             ]
+    # Markdown parsing is CPU on a report that can be long, so it is offloaded with the
+    # renderers rather than run on the job's loop.
+    document = await _offload(document_from, found.text, stored)
     return await _render_doc(
         jobs,
-        document_from(found.text, stored),
+        document,
         title=found.title,
         owner_id=owner_id,
         export_format=export_format,
@@ -606,7 +724,9 @@ async def _render_card_set(
 ) -> bytes:
     async with jobs.database.session() as session:
         rows = await cards.list_cards(session, owner_id, card_set_id)
-    return cards.to_csv(rows).encode("utf-8")
+    # UTF-8 with a BOM, so Excel reads an Arabic quiz as UTF-8 rather than in a legacy code
+    # page — the same reason the sheet CSV carries one (§22.1).
+    return cards.to_csv(rows).encode("utf-8-sig")
 
 
 __all__ = [

@@ -6,6 +6,7 @@ Every property here is checked against `writer_content.validate`, the same bound
 
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
@@ -228,3 +229,114 @@ def test_every_documents_diagrams_are_found_by_position() -> None:
 def test_a_bullet_list_requires_at_least_one_item() -> None:
     with pytest.raises(content.ContentValidationError):
         _validate(EditorKind.DOC, {"blocks": [{"type": "bullet_list", "items": []}]})
+
+
+def test_a_citation_in_a_list_item_is_found() -> None:
+    """A list item carries runs like a paragraph, and the export numbers its citations — so
+    the verification path must see them too (§10.12, §16.2)."""
+    chunk_id = uuid.uuid4()
+    parsed = _validate(
+        EditorKind.DOC,
+        {
+            "blocks": [
+                {
+                    "type": "bullet_list",
+                    "items": [
+                        [
+                            {
+                                "text": "a claim",
+                                "citation": {"chunk_id": str(chunk_id), "quote": "a claim"},
+                            }
+                        ]
+                    ],
+                }
+            ]
+        },
+    )
+    assert isinstance(parsed, content.DocContent)
+    found = content.citations_in(parsed)
+    assert len(found) == 1
+    assert found[0].chunk_id == chunk_id
+
+
+def test_validation_stores_only_what_the_schema_knows() -> None:
+    """An unknown key the model dropped must not reach the database or a later export."""
+    parsed = _validate(
+        EditorKind.DOC,
+        {"blocks": [{"type": "paragraph", "runs": [{"text": "x"}], "zzz": 1}], "top": 2},
+    )
+    stored = content.serialise(parsed)
+    assert "top" not in stored
+    assert "zzz" not in stored["blocks"][0]
+
+
+def test_serialise_normalises_references_and_size_is_utf8_bytes() -> None:
+    parsed = _validate(
+        EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {"a1": {"value": "مرحبا"}}}]}
+    )
+    stored = content.serialise(parsed)
+    assert stored["sheets"][0]["cells"]["A1"]["value"] == "مرحبا"
+    assert content.size_of(stored) == len(
+        json.dumps(stored, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Q1/Q2", "a:b", "a[b]", "a*b", "a?b", "a\\b", "x" * 32, " leading", "trailing ", "'quote"],
+)
+def test_a_tab_name_office_forbids_is_refused(name: str) -> None:
+    with pytest.raises(content.ContentValidationError):
+        _validate(EditorKind.SHEET, {"sheets": [{"name": name, "cells": {}}]})
+
+
+def test_two_tabs_may_not_share_a_name() -> None:
+    with pytest.raises(content.ContentValidationError):
+        _validate(
+            EditorKind.SHEET,
+            {"sheets": [{"name": "Data", "cells": {}}, {"name": "data", "cells": {}}]},
+        )
+
+
+def test_a_cell_reference_is_normalised_and_bounded() -> None:
+    parsed = _validate(EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {"b2": {"value": 1}}}]})
+    assert isinstance(parsed, content.SheetContent)
+    assert "B2" in parsed.sheets[0].cells
+
+
+@pytest.mark.parametrize("reference", ["foo", "A0", "XFE1", "A1048577", "1A", "", "A"])
+def test_a_cell_reference_outside_the_grid_is_refused(reference: str) -> None:
+    with pytest.raises(content.ContentValidationError):
+        _validate(EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {reference: {"value": 1}}}]})
+
+
+def test_a_cell_value_may_not_carry_a_control_character() -> None:
+    with pytest.raises(content.ContentValidationError):
+        _validate(
+            EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {"A1": {"value": "a\x00b"}}}]}
+        )
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        'WEBSERVICE("http://evil.test")',
+        'HYPERLINK("http://evil.test","x")',
+        "cmd|' /C calc'!A0",
+        "[book.xlsx]Sheet1!A1",
+        'IMPORTXML("http://evil.test","//x")',
+    ],
+)
+def test_a_formula_using_a_dangerous_construct_is_refused(formula: str) -> None:
+    with pytest.raises(content.ContentValidationError):
+        _validate(
+            EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {"A1": {"formula": formula}}}]}
+        )
+
+
+def test_an_ordinary_formula_is_accepted() -> None:
+    parsed = _validate(
+        EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {"A1": {"formula": "SUM(B1:B9)"}}}]}
+    )
+    assert isinstance(parsed, content.SheetContent)
+    assert parsed.sheets[0].cells["A1"].formula == "SUM(B1:B9)"

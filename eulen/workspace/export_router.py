@@ -11,7 +11,7 @@ from fastapi import APIRouter, Request, status
 from pydantic import BaseModel, ConfigDict
 
 from eulen.accounts import errors
-from eulen.accounts.dependencies import PrincipalDep
+from eulen.accounts.dependencies import PrincipalDep, enforce_workload_limit
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.worker import queue_for
 from eulen.workspace import exports
@@ -67,6 +67,9 @@ async def create_export(
     subject can be deleted in between.
     """
     runtime = runtime_of(request)
+    await enforce_workload_limit(
+        request, principal, action="export", setting="export_rate_limit_per_hour"
+    )
     async with runtime.database.session() as session:
         try:
             await exports.check(

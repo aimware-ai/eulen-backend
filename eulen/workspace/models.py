@@ -143,6 +143,26 @@ class ReferenceManagerVendor(StrEnum):
     ENDNOTE = "endnote"
 
 
+class ReferenceSyncStatus(StrEnum):
+    """How one reference-manager sync last ended (§16.1).
+
+    A sync runs on a worker, so its result is not a response the student sees; without a
+    recorded outcome an import that silently stopped at the entry cap, or failed on an
+    expired token, is indistinguishable from one that found nothing new.
+    """
+
+    OK = "ok"
+    """Every entry the far side offered was read."""
+
+    TRUNCATED = "truncated"
+    """The run stopped at `reference_manager_import_max_entries` — more entries remain than
+    one run imports, and the student is told so rather than shown a short library."""
+
+    FAILED = "failed"
+    """The sync did not complete — an unreachable vendor, an expired token, an unreadable
+    file. `last_error` says which, from a closed set rather than a vendor's own message."""
+
+
 class LibraryItem(Base, UserScopedMixin):
     """§4.2's `library_items`: one entry in a student's flat, searchable, taggable
     Library (§16.1).
@@ -278,6 +298,10 @@ class ReferenceImportRecord(Base, UserScopedMixin):
     )
     venue: Mapped[str | None] = mapped_column(default=None)
     url: Mapped[str | None] = mapped_column(default=None)
+    abstract: Mapped[str | None] = mapped_column(default=None)
+    """The record's abstract, where the vendor supplied one. Carried to BibTeX/RIS export and
+    into the item's metadata chunk, so an imported paper is retrievable by what it is about
+    (§16.1, §16.4)."""
     item_type: Mapped[str | None] = mapped_column(default=None)
     """The vendor's own item-type string (`journalArticle`, `book`, ...), kept as text
     rather than an enum for the reason `corpus_documents.parse_engine` is: three vendors
@@ -321,6 +345,20 @@ class ReferenceManagerConnection(Base, UserScopedMixin):
     """The vendor's own account/library identifier — Zotero's `userID`, Mendeley's
     profile id — needed to know which library an import call reads."""
 
+    # ---------------------------------------------------------- last sync's outcome ---
+    # Written by the import job after every run, so a sync that truncated at the entry cap or
+    # failed on an expired token is visible to the student (§16.1) rather than being a worker
+    # log line they never see.
+
+    last_synced_at: Mapped[datetime | None] = mapped_column(default=None)
+    last_status: Mapped[ReferenceSyncStatus | None] = mapped_column(
+        _enum(ReferenceSyncStatus, "reference_sync_status"), default=None
+    )
+    last_imported: Mapped[int | None] = mapped_column(Integer, default=None)
+    last_skipped: Mapped[int | None] = mapped_column(Integer, default=None)
+    last_error: Mapped[str | None] = mapped_column(default=None)
+    """A short, closed-set reason the run failed, never a vendor's own error text."""
+
 
 # ---------------------------------------------------------------------------- Writer ---
 
@@ -361,6 +399,13 @@ class Document(Base, UserScopedMixin):
     content: Mapped[dict[str, Any]] = mapped_column(JSONB(none_as_null=True), nullable=False)
     """The current, structured content — never HTML, never a rendered blob (§16.2,
     §32.54). Its shape is `eulen/workspace/writer_content.py`'s, keyed by `kind`."""
+
+    version: Mapped[int] = mapped_column(
+        Integer, default=1, server_default=sql_text("1"), nullable=False
+    )
+    """The document's revision counter, incremented on every write that changes content
+    (§16.2). A client sends the version it loaded as `If-Match`; a save against a version
+    another device has moved past is refused (`409`) rather than silently overwriting it."""
 
     updated_at: Mapped[datetime] = mapped_column(
         server_default=func.now(), onupdate=func.now(), nullable=False
@@ -418,6 +463,12 @@ class DocumentCitation(Base):
             ["document_revisions.id"],
             name="fk_document_citations_revision_id_document_revisions",
         ),
+        ForeignKeyConstraint(
+            ["chunk_id"],
+            ["corpus_chunks.id"],
+            name="fk_document_citations_chunk_id_corpus_chunks",
+            ondelete="SET NULL",
+        ),
         Index("ix_document_citations_revision_id", "revision_id"),
     )
 
@@ -427,7 +478,11 @@ class DocumentCitation(Base):
     chunk_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """References `corpus_chunks` by name rather than by import, exactly as
     `message_citations.chunk_id` does — the direction of the dependency stays the one §1
-    draws. Null for a citation whose verification failed to resolve a chunk at all."""
+    draws. `ON DELETE SET NULL` (migration 0024), so a source a student deletes purges its
+    chunks and this row keeps the quoted words with only its pointer cleared
+    (`knowledge/lifecycle.purge`) — the guarantee `message_citations` gives a released
+    answer, made declarative here. Also null for a citation whose verification never
+    resolved a chunk."""
 
     quote: Mapped[str] = mapped_column(nullable=False)
     page: Mapped[int | None] = mapped_column(Integer, default=None)
@@ -608,5 +663,6 @@ __all__ = [
     "ReferenceImportRecord",
     "ReferenceManagerConnection",
     "ReferenceManagerVendor",
+    "ReferenceSyncStatus",
     "RevisionOrigin",
 ]

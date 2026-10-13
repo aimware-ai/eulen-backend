@@ -364,3 +364,32 @@ def test_rendering_a_pdf_leaves_pillows_decoding_strict() -> None:
     )
 
     assert ImageFile.LOAD_TRUNCATED_IMAGES is False
+
+
+def test_the_pdf_head_names_eulen_and_the_documents_title() -> None:
+    """The HTML intermediate carries the metadata WeasyPrint writes into the PDF (§26.3)."""
+    content = DocContent(blocks=(ParagraphBlock(runs=(Run(text=ENGLISH_PARAGRAPH),)),))
+
+    html = _doc_html(content, title="Essay", language=Language.EN, sources={}, diagrams={})
+
+    assert "<title>Essay</title>" in html
+    assert '<meta name="author" content="Eulen">' in html
+    assert '<meta name="generator" content="Eulen">' in html
+
+
+@renders
+def test_a_rendered_pdf_carries_eulen_and_the_documents_title() -> None:
+    from eulen.workspace.export.pdf_export import render_doc_pdf
+
+    data = render_doc_pdf(
+        DocContent(blocks=(ParagraphBlock(runs=(Run(text=ENGLISH_PARAGRAPH),)),)),
+        title="Essay",
+        language=Language.EN,
+        sources={},
+        diagrams={},
+    )
+
+    information = PdfReader(io.BytesIO(data)).metadata
+    assert information is not None
+    assert information.title == "Essay"
+    assert information.author == "Eulen"

@@ -81,6 +81,10 @@ def _metadata_text(entry: ImportedEntry) -> str:
         venue_line = f"{venue_line} ({entry.year})".strip()
     if venue_line:
         lines.append(venue_line)
+    if entry.abstract:
+        # The abstract is the richest retrieval text an import has: a metadata-only chunk is
+        # what makes a paper findable by what it is about, not only by its title (§16.1).
+        lines.append(entry.abstract)
     if entry.doi:
         lines.append(f"DOI: {entry.doi}")
     return "\n".join(line for line in lines if line)
@@ -133,6 +137,7 @@ async def import_entries(
             ],
             venue=entry.venue,
             url=entry.url,
+            abstract=entry.abstract,
             item_type=entry.item_type,
             raw_metadata=entry.raw,
         )

@@ -57,6 +57,15 @@ from eulen.memory.models import (
 )
 from eulen.observability.redaction import REDACTED
 from eulen.retention.models import Notification, NotificationCategory
+from eulen.workspace.models import (
+    Card,
+    CardKind,
+    CardSet,
+    CardSetCreator,
+    CardSetKind,
+    ReferenceManagerConnection,
+    ReferenceManagerVendor,
+)
 
 EXPECTED_TABLES = {
     "users",
@@ -69,6 +78,11 @@ EXPECTED_TABLES = {
     "library_items",
     "documents",
     "document_revisions",
+    "document_citations",
+    "reference_import_records",
+    "reference_manager_connections",
+    "card_sets",
+    "cards",
     "scheduled_tasks",
     "task_runs",
     "credit_ledger",
@@ -80,13 +94,15 @@ EXPECTED_TABLES = {
     "study_group_reports",
     "study_group_events",
 }
-"""§25.4's own list, restated as the assertion it is.
+"""§25.4's own list plus §16's Workspace records, restated as the assertion it is.
 
 "`users` minus credentials, `threads`, `messages` including soft-deleted rows,
 `turn_requests` (every submission, including those withdrawn or refused), `generations`,
 `message_citations`, `user_memories` including superseded rows,
-`library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`
-with its `ledger_lines`, `notifications`, and the account's part in its study groups."
+`library_items`, `documents` with revisions and their `document_citations`, the imported
+`reference_import_records` and the `reference_manager_connections` behind them,
+`card_sets` with their `cards`, `scheduled_tasks` and runs, `credit_ledger` with its
+`ledger_lines`, `notifications`, and the account's part in its study groups."
 """
 
 
@@ -338,7 +354,11 @@ async def test_the_manifest_references_object_keys_rather_than_inlining_objects(
 
     archive = await account_export.assemble(session, user_id)
 
-    assert set(archive.manifest["object_storage_keys"]) == {"attachments", "exports"}
+    assert set(archive.manifest["object_storage_keys"]) == {
+        "attachments",
+        "library_uploads",
+        "exports",
+    }
     assert "tables" in archive.manifest
 
 
@@ -565,3 +585,51 @@ async def test_a_failure_closes_the_audit_row_with_its_reason(session: AsyncSess
     assert failed.status is AccountExportStatus.FAILED
     assert failed.error_reason == "subject_not_found"
     assert failed.completed_at == at
+
+
+async def test_workspace_records_are_included_and_a_connections_tokens_are_redacted(
+    session: AsyncSession,
+) -> None:
+    """§16's Library, Writer, cards and reference connections are part of the account's
+    record, and a connection's OAuth tokens are scrubbed by §21.1's own predicate (§25.4)."""
+    user_id = await seed(session)
+    session.add(
+        ReferenceManagerConnection(
+            id=uuid.uuid4(),
+            user_id=user_id,
+            vendor=ReferenceManagerVendor.ZOTERO,
+            access_token="z-access-secret",
+            access_token_secret="z-token-secret",
+            external_account_id="4242",
+        )
+    )
+    card_set = CardSet(
+        id=uuid.uuid4(),
+        user_id=user_id,
+        title="Cell biology",
+        kind=CardSetKind.FLASHCARDS,
+        created_by=CardSetCreator.USER,
+    )
+    session.add(card_set)
+    await session.flush()
+    session.add(
+        Card(
+            id=uuid.uuid4(),
+            card_set_id=card_set.id,
+            order_index=0,
+            kind=CardKind.FLASHCARD,
+            prompt="What is mitosis?",
+            answer="Cell division.",
+        )
+    )
+    await session.commit()
+
+    files = entries((await account_export.assemble(session, user_id)).as_zip())
+
+    (connection,) = rows(files["reference_manager_connections.jsonl"])
+    assert connection["external_account_id"] == "4242"
+    assert connection["access_token"] == REDACTED
+    assert connection["access_token_secret"] == REDACTED
+    (card,) = rows(files["cards.jsonl"])
+    assert card["prompt"] == "What is mitosis?"
+    assert "library_uploads" in json.loads(files["manifest.json"])["object_storage_keys"]

@@ -45,13 +45,25 @@ def apply_docx_paragraph_direction(paragraph: DocxParagraph, *, rtl: bool) -> No
     paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
 
 
-def apply_docx_run_direction(run: DocxRun, *, rtl: bool) -> None:
-    """Set `w:rtl` on a DOCX run — the sibling property to a paragraph's `w:bidi`."""
+def apply_docx_run_direction(
+    run: DocxRun, *, rtl: bool, bold: bool = False, italic: bool = False
+) -> None:
+    """Set `w:rtl` on a DOCX run, and the complex-script emphasis beside it.
+
+    A run's `w:b`/`w:i` govern its Latin-script text; OOXML gives complex-script text (Arabic,
+    Hebrew) its own `w:bCs`/`w:iCs`, which Word applies to an Arabic run in place of `w:b`. A
+    bold Arabic sentence written with `w:b` alone renders thin — the same "explicit bidi
+    properties" §16.4 warns are required and not automatic, extended to emphasis.
+    """
     if not rtl:
         return
     run_properties = run._r.get_or_add_rPr()
     rtl_element = run_properties.makeelement(qn("w:rtl"), {qn("w:val"): "1"})
     run_properties.append(rtl_element)
+    if bold:
+        run_properties.append(run_properties.makeelement(qn("w:bCs"), {}))
+    if italic:
+        run_properties.append(run_properties.makeelement(qn("w:iCs"), {}))
 
 
 def apply_pptx_paragraph_direction(paragraph: PptxParagraph, *, rtl: bool) -> None:

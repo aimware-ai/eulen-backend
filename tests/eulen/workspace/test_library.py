@@ -19,7 +19,12 @@ from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.knowledge import corpus as corpus_service
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 from eulen.workspace import library
-from eulen.workspace.models import LibraryItemKind
+from eulen.workspace.models import (
+    LibraryItem,
+    LibraryItemKind,
+    ReferenceImportRecord,
+    ReferenceManagerVendor,
+)
 
 pytestmark = pytest.mark.usefixtures("database")
 
@@ -196,6 +201,55 @@ async def test_deleting_a_bookmark_leaves_the_shared_document_untouched(
     assert await session.get(CorpusDocument, chunk.document_id) is not None
     with pytest.raises(ApiError):
         await library.get_item(session, user.id, item.id)
+
+
+async def test_deleting_a_reference_import_removes_its_record(session: AsyncSession) -> None:
+    """A deleted entry must be importable again rather than counted a duplicate of a record
+    the student asked to be rid of, and its `raw_metadata` goes with it (§16.1)."""
+    user = await _user(session)
+    record = ReferenceImportRecord(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        vendor=ReferenceManagerVendor.ZOTERO,
+        normalised_title="a study",
+        year=2020,
+        title="A Study",
+        raw_metadata={"abstract": "the abstract"},
+    )
+    session.add(record)
+    await session.flush()
+    document_id = uuid.uuid4()
+    document = await corpus_service.add_document(
+        session,
+        kind=DocumentKind.PAPER,
+        title="A Study",
+        language="",
+        licence_cleared_at=datetime.now(UTC),
+        owner_user_id=user.id,
+        document_id=document_id,
+    )
+    await corpus_service.add_chunk(
+        session,
+        document,
+        body="A Study\n(2020)",
+        order_index=0,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+    item = LibraryItem(
+        id=document_id,
+        user_id=user.id,
+        kind=LibraryItemKind.REFERENCE_IMPORT,
+        title="A Study",
+        source_record_id=record.id,
+    )
+    session.add(item)
+    await session.flush()
+    record_id = record.id
+
+    await library.delete_item(session, user.id, item.id)
+
+    assert await session.get(ReferenceImportRecord, record_id) is None
 
 
 # ---------------------------------------------------------------- shared threads ---

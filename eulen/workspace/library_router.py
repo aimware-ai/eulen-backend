@@ -17,7 +17,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.credits import refusal_error
-from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
+from eulen.accounts.dependencies import (
+    ConsumingPrincipalDep,
+    PrincipalDep,
+    enforce_workload_limit,
+)
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
 from eulen.accounts.storage import require_room
@@ -111,6 +115,12 @@ async def create_upload(
     `POST /v1/attachments` uses (§7.6, §16.1, §18.5)."""
     runtime = runtime_of(request)
     accounts = accounts_runtime_of(request)
+    await enforce_workload_limit(
+        request,
+        principal,
+        action="library_upload",
+        setting="library_upload_rate_limit_per_hour",
+    )
 
     # The same two refusals a chat attachment gets, from the same registry: a type this
     # deployment cannot read is not offered, and the cap is the row's own. A Library door that

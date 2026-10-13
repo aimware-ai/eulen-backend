@@ -30,7 +30,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import literal, select, update
+from sqlalchemy import ColumnElement, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import ModelCall
@@ -327,6 +327,41 @@ async def chunk_texts(
     return {row.id: (row.text, row.page) for row in rows}
 
 
+async def chunk_texts_readable(
+    session: AsyncSession, *, user_id: uuid.UUID | None, chunk_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, tuple[str, int | None]]:
+    """The text and page of each named chunk **this caller may cite** (§10.12, §32.21).
+
+    `chunk_texts` resolves a citation already written — a released answer whose footnote must
+    keep pointing at what it pointed at, so it applies no filter at all. A *new* citation is
+    a different question: it asserts a source the student can stand behind, and §32.21 puts
+    the tenant filter in application code, so the two predicates retrieval already applies are
+    applied here too — the document is ownerless or the student's own, and it is
+    licence-cleared (§10.3.1). A chunk that fails either is absent from the result, which the
+    caller reads as "no such source" exactly as it reads a chunk that never existed.
+
+    Supersession is deliberately not filtered: a passage the corpus has since re-ingested is
+    still what the answer quoted, and refusing it would make an old document uneditable for a
+    reason the student cannot see. This mirrors `chunk_texts`'s resolution semantics while
+    adding the authorization `chunk_texts` never needed.
+    """
+    if not chunk_ids:
+        return {}
+    owned: ColumnElement[bool] = CorpusDocument.owner_user_id.is_(None)
+    if user_id is not None:
+        owned = or_(owned, CorpusDocument.owner_user_id == user_id)
+    rows = await session.execute(
+        select(CorpusChunk.id, CorpusChunk.text, CorpusChunk.page)
+        .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
+        .where(
+            CorpusChunk.id.in_(tuple(chunk_ids)),
+            owned,
+            CorpusDocument.licence_cleared_at.is_not(None),
+        )
+    )
+    return {row.id: (row.text, row.page) for row in rows}
+
+
 __all__ = [
     "EmbedManyFn",
     "Embedded",
@@ -337,5 +372,6 @@ __all__ = [
     "add_embedding",
     "add_page_embedding",
     "chunk_texts",
+    "chunk_texts_readable",
     "coverage",
 ]

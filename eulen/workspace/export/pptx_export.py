@@ -32,6 +32,7 @@ from eulen.accounts.models import Language
 from eulen.workspace.diagrams import RenderedDiagram, scale_to_fit
 from eulen.workspace.export.bidi import apply_pptx_paragraph_direction, is_rtl
 from eulen.workspace.export.docx_export import EMU_PER_CSS_PIXEL, MONOSPACE
+from eulen.workspace.export.metadata import stamp_pptx
 from eulen.workspace.writer_content import DiagramBlock, Slide, SlidesContent
 
 _TITLE_AND_CONTENT_LAYOUT_INDEX = 1
@@ -61,6 +62,7 @@ def render_slides_pptx(
 ) -> bytes:
     """`diagrams` maps a slide's index in `content.slides` to its diagram's rendered PNG."""
     presentation = Presentation()
+    stamp_pptx(presentation)
     layout = presentation.slide_layouts[_TITLE_AND_CONTENT_LAYOUT_INDEX]
 
     for index, slide_content in enumerate(content.slides):

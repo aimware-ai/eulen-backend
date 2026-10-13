@@ -170,6 +170,7 @@ def _from_mendeley_document(document: dict[str, object]) -> ImportedEntry:
         doi=str(doi) if doi else None,
         venue=str(document.get("source")) if document.get("source") else None,
         url=url,
+        abstract=str(document["abstract"]) if document.get("abstract") else None,
         item_type=str(document.get("type") or "") or None,
         vendor_item_id=str(document.get("id")) if document.get("id") else None,
         raw=document,

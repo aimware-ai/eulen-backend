@@ -34,6 +34,7 @@ from eulen.workspace.export.bidi import (
     apply_docx_run_direction,
     is_rtl,
 )
+from eulen.workspace.export.metadata import stamp_docx
 from eulen.workspace.export.references import References, Source, collect
 from eulen.workspace.writer_content import (
     DiagramBlock,
@@ -61,6 +62,7 @@ def render_doc_docx(
 ) -> bytes:
     """`diagrams` maps a diagram block's index in `content.blocks` to its rendered PNG."""
     document = DocxDocument()
+    stamp_docx(document, title=title)
     text_width = _text_width(document)
     heading = document.add_heading(title, level=0)
     apply_docx_paragraph_direction(heading, rtl=is_rtl(title))
@@ -118,7 +120,9 @@ def _add_runs(paragraph: DocxParagraph, runs: tuple[Run, ...], references: Refer
         run = paragraph.add_run(block_run.text)
         run.bold = block_run.bold
         run.italic = block_run.italic
-        apply_docx_run_direction(run, rtl=is_rtl(block_run.text))
+        apply_docx_run_direction(
+            run, rtl=is_rtl(block_run.text), bold=block_run.bold, italic=block_run.italic
+        )
         if block_run.citation is not None:
             paragraph.add_run(f" [{references.number(block_run.citation)}]")
 

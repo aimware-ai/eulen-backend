@@ -26,6 +26,7 @@ from eulen.workspace.models import (
     ReferenceImportRecord,
     ReferenceManagerConnection,
     ReferenceManagerVendor,
+    ReferenceSyncStatus,
 )
 from eulen.workspace.reference_manager import zotero
 from eulen.workspace.runtime import WorkspaceRuntime
@@ -113,6 +114,54 @@ async def test_a_connected_zotero_account_imports_and_deduplicates(
 
     assert first == "imported=2 skipped=0"
     assert again == "imported=0 skipped=2"
+
+
+async def _connection_for(
+    workspace: WorkspaceRuntime, owner: uuid.UUID
+) -> ReferenceManagerConnection:
+    async with workspace.database.session() as session:
+        found = await session.execute(
+            select(ReferenceManagerConnection).where(ReferenceManagerConnection.user_id == owner)
+        )
+        return found.scalars().one()
+
+
+async def test_a_sync_records_its_outcome_on_the_connection(
+    api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID
+) -> None:
+    """A sync runs on a worker, so its result must be readable afterwards (§16.1)."""
+    jobs = _jobs(api_app, workspace, zotero_client_id="z-id", zotero_client_secret="z-s")
+    await _connect(workspace, owner, "zotero")
+
+    await workspace_jobs.import_zotero(ctx(jobs), str(owner))
+
+    connection = await _connection_for(workspace, owner)
+    assert connection.last_status is ReferenceSyncStatus.OK
+    assert connection.last_imported == 2
+    assert connection.last_skipped == 0
+    assert connection.last_synced_at is not None
+    assert connection.last_error is None
+
+
+async def test_a_sync_that_stops_at_the_cap_is_recorded_as_truncated(
+    api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID
+) -> None:
+    """An import that hit `reference_manager_import_max_entries` is told apart from one that
+    found nothing new, rather than looking the same in a log line nobody reads."""
+    jobs = _jobs(
+        api_app,
+        workspace,
+        zotero_client_id="z-id",
+        zotero_client_secret="z-s",
+        reference_manager_import_max_entries=1,
+    )
+    await _connect(workspace, owner, "zotero")
+
+    await workspace_jobs.import_zotero(ctx(jobs), str(owner))
+
+    connection = await _connection_for(workspace, owner)
+    assert connection.last_status is ReferenceSyncStatus.TRUNCATED
+    assert connection.last_imported == 1
 
 
 async def test_zotero_without_application_credentials_is_not_configured(

@@ -20,11 +20,13 @@ document look like an hour ago" never depends on nothing having reverted it sinc
 
 from __future__ import annotations
 
+import difflib
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from pydantic import BaseModel
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
@@ -46,17 +48,55 @@ class CitationVerificationError(ValueError):
     corpus (§10.12)."""
 
 
-async def _verify_citations(session: AsyncSession, citations: tuple[Citation, ...]) -> None:
+class VersionConflictError(RuntimeError):
+    """A save carried the version another device has already moved past (§16.2)."""
+
+    def __init__(self, document_id: uuid.UUID, expected: int, actual: int) -> None:
+        self.document_id = document_id
+        self.expected = expected
+        self.actual = actual
+        super().__init__(f"document {document_id} is at version {actual}, not {expected}")
+
+
+def _stored(parsed: BaseModel, max_content_bytes: int) -> dict[str, Any]:
+    """Content as it will be stored, having passed the byte bound — or a refusal.
+
+    The bound is checked against `writer_content.size_of`, the UTF-8 length of the
+    serialised form, rather than against `len(str(...))`, so a document stated to be a
+    number of bytes is held to that number (§16.2, §4.3).
+    """
+    stored = writer_content.serialise(parsed)
+    size = writer_content.size_of(stored)
+    if size > max_content_bytes:
+        raise writer_content.ContentTooLargeError(
+            f"the document is {size} bytes, over the {max_content_bytes}-byte bound"
+        )
+    return stored
+
+
+async def _verify_citations(
+    session: AsyncSession, *, owner_user_id: uuid.UUID, citations: tuple[Citation, ...]
+) -> None:
     """§10.12's two checks, run against every citation a `doc`'s content carries.
 
     Unlike Chat, a failed citation here is refused outright rather than stripped and
     retried: a document is edited deliberately rather than streamed, so there is no
     student-facing answer already in flight to salvage — the honest response to a
     fabricated citation in a draft is to refuse the write and say which one.
+
+    **Read through the reviewer's own eyes.** A citation asserts a source the student can
+    stand behind, so the passage is resolved with the same tenant and licence predicates
+    retrieval applies (`corpus.chunk_texts_readable`, §32.21): another student's private
+    upload reads here exactly as a chunk that never existed, which is what makes
+    "the quote is not in the source" the whole of what a refusal can mean.
     """
     if not citations:
         return
-    chunks = await corpus.chunk_texts(session, tuple(citation.chunk_id for citation in citations))
+    chunks = await corpus.chunk_texts_readable(
+        session,
+        user_id=owner_user_id,
+        chunk_ids=tuple(citation.chunk_id for citation in citations),
+    )
     for citation in citations:
         body, page = chunks.get(citation.chunk_id, (None, None))
         if body is None:
@@ -105,15 +145,28 @@ async def create_document(
     title: str,
     content: dict[str, Any],
     diagram_max_characters: int,
+    max_content_bytes: int,
 ) -> Document:
+    """Create a document and its first revision, from validated, normalised content.
+
+    `stored` is what the schema accepted, never the client's own dict, so a key the model
+    dropped or a reference it normalised is what the row and every later revision hold
+    (§16.2).
+    """
     parsed = writer_content.validate(kind, content, diagram_max_characters=diagram_max_characters)
+    stored = _stored(parsed, max_content_bytes)
     document = Document(
-        id=uuid.uuid4(), user_id=owner_user_id, kind=kind, title=title, content=content
+        id=uuid.uuid4(), user_id=owner_user_id, kind=kind, title=title, content=stored
     )
     session.add(document)
     await session.flush()
     await _write_revision(
-        session, document, content=content, parsed=parsed, origin=RevisionOrigin.USER
+        session,
+        document,
+        content=stored,
+        parsed=parsed,
+        origin=RevisionOrigin.USER,
+        owner_user_id=owner_user_id,
     )
     return document
 
@@ -128,25 +181,45 @@ async def update_document(
     origin: RevisionOrigin = RevisionOrigin.USER,
     generation_id: uuid.UUID | None = None,
     diagram_max_characters: int,
+    max_content_bytes: int,
+    max_revisions: int,
+    expected_version: int | None = None,
 ) -> Document:
     """Apply one edit — a student's own, or an assistant-authored suggestion — as a new
-    revision (§16.2, §32.54)."""
+    revision (§16.2, §32.54).
+
+    **An edit that changes nothing writes no revision.** A `PATCH` that re-sends the content
+    it already had is the same document, and recording it would put a duplicate snapshot in
+    the history whose only effect is to grow it — the bounded-snapshot side of §32.54.
+
+    **`expected_version` is optimistic concurrency** (§16.2). A caller that loaded the
+    document at a version sends it back, and a save whose version the document has already
+    moved past is refused rather than silently overwriting whatever the other device wrote.
+    Absent, the check is skipped — a client that never saw the field loses nothing.
+    """
     document = await get_document(session, owner_user_id, document_id)
+    if expected_version is not None and expected_version != document.version:
+        raise VersionConflictError(document.id, expected_version, document.version)
     if title is not None:
         document.title = title
     if content is not None:
         parsed = writer_content.validate(
             document.kind, content, diagram_max_characters=diagram_max_characters
         )
-        document.content = content
-        await _write_revision(
-            session,
-            document,
-            content=content,
-            parsed=parsed,
-            origin=origin,
-            generation_id=generation_id,
-        )
+        stored = _stored(parsed, max_content_bytes)
+        if stored != document.content:
+            document.content = stored
+            document.version += 1
+            await _write_revision(
+                session,
+                document,
+                content=stored,
+                parsed=parsed,
+                origin=origin,
+                generation_id=generation_id,
+                owner_user_id=owner_user_id,
+            )
+            await _prune_revisions(session, document.id, max_revisions)
     await session.flush()
     await _read_back_updated_at(session, document)
     return document
@@ -171,8 +244,20 @@ async def _write_revision(
     content: dict[str, Any],
     parsed: object,
     origin: RevisionOrigin,
+    owner_user_id: uuid.UUID,
     generation_id: uuid.UUID | None = None,
+    verify: bool = True,
+    citations_from: DocumentRevision | None = None,
 ) -> DocumentRevision:
+    """Append one revision, and the citation rows that belong to it (§16.2, §32.54).
+
+    `verify` is `False` only for a revert. The content of an earlier revision was checked
+    against the corpus when it was written, and re-checking it now would refuse a student's
+    own restore because a source it cited has since been deleted or superseded — the case
+    §32.54's "reversible" has to survive. The citations are copied from the revision being
+    restored rather than re-derived, so a passage whose source is gone keeps its quote and
+    the `chunk_id` the corpus already nulled, instead of being re-checked into a refusal.
+    """
     revision = DocumentRevision(
         id=uuid.uuid4(),
         document_id=document.id,
@@ -184,20 +269,37 @@ async def _write_revision(
     await session.flush()
 
     if isinstance(parsed, DocContent):
-        citations = writer_content.citations_in(parsed)
-        await _verify_citations(session, citations)
-        for citation in citations:
-            session.add(
-                DocumentCitation(
-                    id=uuid.uuid4(),
-                    document_id=document.id,
-                    revision_id=revision.id,
-                    chunk_id=citation.chunk_id,
-                    quote=citation.quote,
-                    page=citation.page,
-                    verified=True,
+        if verify:
+            citations = writer_content.citations_in(parsed)
+            await _verify_citations(session, owner_user_id=owner_user_id, citations=citations)
+            for citation in citations:
+                session.add(
+                    DocumentCitation(
+                        id=uuid.uuid4(),
+                        document_id=document.id,
+                        revision_id=revision.id,
+                        chunk_id=citation.chunk_id,
+                        quote=citation.quote,
+                        page=citation.page,
+                        verified=True,
+                    )
                 )
+        elif citations_from is not None:
+            source = await session.execute(
+                select(DocumentCitation).where(DocumentCitation.revision_id == citations_from.id)
             )
+            for row in source.scalars().all():
+                session.add(
+                    DocumentCitation(
+                        id=uuid.uuid4(),
+                        document_id=document.id,
+                        revision_id=revision.id,
+                        chunk_id=row.chunk_id,
+                        quote=row.quote,
+                        page=row.page,
+                        verified=row.verified,
+                    )
+                )
         await session.flush()
     return revision
 
@@ -214,6 +316,86 @@ async def list_revisions(
     return tuple(found.scalars().all())
 
 
+async def _revision_of(
+    session: AsyncSession, document_id: uuid.UUID, revision_id: uuid.UUID
+) -> DocumentRevision:
+    """One revision of `document_id`, or `not_found` — the ownership check is the caller's."""
+    revision = await session.get(DocumentRevision, revision_id)
+    if revision is None or revision.document_id != document_id:
+        raise errors.not_found()
+    return revision
+
+
+async def get_revision(
+    session: AsyncSession, owner_user_id: uuid.UUID, document_id: uuid.UUID, revision_id: uuid.UUID
+) -> DocumentRevision:
+    """One revision's full content, for a client to inspect rather than only to revert to
+    (§16.2). Ownership is checked through the document, as every other revision read is."""
+    await get_document(session, owner_user_id, document_id)
+    return await _revision_of(session, document_id, revision_id)
+
+
+async def diff(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    document_id: uuid.UUID,
+    revision_id: uuid.UUID,
+    against_id: uuid.UUID,
+) -> str:
+    """A unified diff of two revisions' text (§16.2).
+
+    Compared as **plain text**, not as JSON: what a student reads is the prose, and a
+    structural diff of the content model would show key paths rather than the sentences that
+    changed. Either revision may be the older; the diff is labelled by the two ids, so the
+    direction is in the output rather than assumed.
+
+    A **revert is diffable too**: it is a new revision like any other, so "what did the revert
+    actually change" is the same question with the same answer.
+    """
+    document = await get_document(session, owner_user_id, document_id)
+    target = await _revision_of(session, document.id, revision_id)
+    other = await _revision_of(session, document.id, against_id)
+    before = writer_content.plain_text_of(document.kind, other.content)
+    after = writer_content.plain_text_of(document.kind, target.content)
+    return "".join(
+        difflib.unified_diff(
+            before.splitlines(keepends=True),
+            after.splitlines(keepends=True),
+            fromfile=str(against_id),
+            tofile=str(revision_id),
+        )
+    )
+
+
+async def _prune_revisions(
+    session: AsyncSession, document_id: uuid.UUID, max_revisions: int
+) -> None:
+    """Keep only the newest `max_revisions` of a document's revisions (§16.2, §32.54).
+
+    `document_revision_max_per_document`'s bound. Only the oldest tail is dropped, so the
+    states a student is most likely to want back — the recent ones — are the ones kept, and a
+    document edited in a loop cannot grow the table without bound. The revision's own
+    citations go first, because `document_citations.revision_id` references it.
+
+    The common case is a single `COUNT` and no deletes: a document with fewer revisions than
+    the bound pays one extra statement per write, not a scan.
+    """
+    count = await session.scalar(
+        select(func.count()).where(DocumentRevision.document_id == document_id)
+    )
+    excess = (count or 0) - max_revisions
+    if excess <= 0:
+        return
+    doomed = (
+        select(DocumentRevision.id)
+        .where(DocumentRevision.document_id == document_id)
+        .order_by(DocumentRevision.created_at.asc(), DocumentRevision.id.asc())
+        .limit(excess)
+    )
+    await session.execute(delete(DocumentCitation).where(DocumentCitation.revision_id.in_(doomed)))
+    await session.execute(delete(DocumentRevision).where(DocumentRevision.id.in_(doomed)))
+
+
 async def revert_to(
     session: AsyncSession,
     owner_user_id: uuid.UUID,
@@ -221,6 +403,7 @@ async def revert_to(
     revision_id: uuid.UUID,
     *,
     diagram_max_characters: int,
+    max_revisions: int,
 ) -> Document:
     """Restore an earlier revision's content, as a new revision (§32.54).
 
@@ -234,10 +417,24 @@ async def revert_to(
     parsed = writer_content.validate(
         document.kind, target.content, diagram_max_characters=diagram_max_characters
     )
-    document.content = target.content
+    stored = writer_content.serialise(parsed)
+    document.content = stored
+    document.version += 1
     await _write_revision(
-        session, document, content=target.content, parsed=parsed, origin=RevisionOrigin.USER
+        session,
+        document,
+        content=stored,
+        parsed=parsed,
+        origin=RevisionOrigin.USER,
+        owner_user_id=owner_user_id,
+        # The restore is not a new citation claim: the content was verified when it was first
+        # written, so its citations are copied rather than re-checked (§32.54, see
+        # `_write_revision`). The schema is still validated above — a revision that fails a
+        # rule added since it was written is refused as the edit it would be, never revived.
+        verify=False,
+        citations_from=target,
     )
+    await _prune_revisions(session, document.id, max_revisions)
     await session.flush()
     await _read_back_updated_at(session, document)
     return document
@@ -253,9 +450,12 @@ async def delete_document(
 
 __all__ = [
     "CitationVerificationError",
+    "VersionConflictError",
     "create_document",
     "delete_document",
+    "diff",
     "get_document",
+    "get_revision",
     "list_documents",
     "list_revisions",
     "revert_to",

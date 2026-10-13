@@ -11,7 +11,90 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Any
+from enum import StrEnum
+from typing import Any, Final
+
+
+class ItemType(StrEnum):
+    """A record's kind, in Eulen's own vocabulary (§16.1, §32.53).
+
+    Three vendors answer "what is this" in three vocabularies — Zotero's `journalArticle`,
+    Mendeley's `journal`, RIS's `JOUR`, BibTeX's `article`, EndNote's `Journal Article`. The
+    raw string is kept on `ReferenceImportRecord.item_type` and in `raw` for fidelity;
+    `canonical_type` is the one place they are reduced to this common set, so BibTeX and RIS
+    export can type an entry by what it *is* rather than by which vendor supplied it — the
+    defect that exported every Mendeley, RIS, BibTeX and EndNote article as `@misc`/`GEN`.
+    """
+
+    ARTICLE = "article"
+    BOOK = "book"
+    CHAPTER = "chapter"
+    CONFERENCE = "conference"
+    THESIS = "thesis"
+    REPORT = "report"
+    DATASET = "dataset"
+    MISC = "misc"
+
+
+_TYPE_ALIASES: Final[dict[str, ItemType]] = {
+    # Article, in every vendor's spelling.
+    "article": ItemType.ARTICLE,
+    "journalarticle": ItemType.ARTICLE,
+    "journal": ItemType.ARTICLE,
+    "jour": ItemType.ARTICLE,
+    "ejour": ItemType.ARTICLE,
+    "magazinearticle": ItemType.ARTICLE,
+    "newspaperarticle": ItemType.ARTICLE,
+    "pressarticle": ItemType.ARTICLE,
+    "preprint": ItemType.ARTICLE,
+    # Book.
+    "book": ItemType.BOOK,
+    "monograph": ItemType.BOOK,
+    "manual": ItemType.BOOK,
+    "booklet": ItemType.BOOK,
+    # A part of a book.
+    "booksection": ItemType.CHAPTER,
+    "inbook": ItemType.CHAPTER,
+    "incollection": ItemType.CHAPTER,
+    "chap": ItemType.CHAPTER,
+    "chapter": ItemType.CHAPTER,
+    # A conference paper.
+    "conferencepaper": ItemType.CONFERENCE,
+    "conferenceproceedings": ItemType.CONFERENCE,
+    "inproceedings": ItemType.CONFERENCE,
+    "conference": ItemType.CONFERENCE,
+    "proceedings": ItemType.CONFERENCE,
+    "conf": ItemType.CONFERENCE,
+    "cpaper": ItemType.CONFERENCE,
+    # A thesis or dissertation.
+    "thesis": ItemType.THESIS,
+    "phdthesis": ItemType.THESIS,
+    "mastersthesis": ItemType.THESIS,
+    "thes": ItemType.THESIS,
+    "dissertation": ItemType.THESIS,
+    # A report.
+    "report": ItemType.REPORT,
+    "techreport": ItemType.REPORT,
+    "rprt": ItemType.REPORT,
+    # A dataset.
+    "dataset": ItemType.DATASET,
+    "data": ItemType.DATASET,
+}
+
+_TYPE_NORMALISER: Final = re.compile(r"[^a-z0-9]")
+
+
+def canonical_type(raw: str | None) -> ItemType:
+    """`raw`, a vendor's own type string or Eulen's, reduced to `ItemType`.
+
+    Matched case- and punctuation-insensitively (so `bookSection`, `book_section` and
+    `Book Section` are one), and defaulting to `MISC`, which is what an unknown or absent
+    type honestly is — the same "invent nothing to fill a field" rule `bibliography.py`
+    keeps for every export.
+    """
+    if not raw:
+        return ItemType.MISC
+    return _TYPE_ALIASES.get(_TYPE_NORMALISER.sub("", raw.casefold()), ItemType.MISC)
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +122,9 @@ class ImportedEntry:
     doi: str | None = None
     venue: str | None = None
     url: str | None = None
+    abstract: str | None = None
+    """The record's abstract, where the vendor supplied one — carried onto
+    `ReferenceImportRecord.abstract` and into BibTeX/RIS export (§16.4)."""
     item_type: str | None = None
     vendor_item_id: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
@@ -80,4 +166,11 @@ def normalise_doi(doi: str | None) -> str | None:
     return cleaned or None
 
 
-__all__ = ["Author", "ImportedEntry", "normalise_doi", "normalise_title"]
+__all__ = [
+    "Author",
+    "ImportedEntry",
+    "ItemType",
+    "canonical_type",
+    "normalise_doi",
+    "normalise_title",
+]

@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge.models import CorpusDocumentReferences
 from eulen.workspace import bibliography
+from eulen.workspace.reference_manager.entries import canonical_type
 
 BIBTEX_MEDIA_TYPE = "application/x-bibtex"
 RIS_MEDIA_TYPE = "application/x-research-info-systems"
@@ -81,7 +82,7 @@ def _citable(document_id: uuid.UUID, index: int, entry: dict[str, Any]) -> bibli
         year=int(year) if year.isdigit() else None,
         venue=str(entry.get("journal") or "").strip() or None,
         doi=str(entry.get("doi") or "").strip() or None,
-        item_type="journalArticle" if entry.get("journal") else "misc",
+        item_type=canonical_type("journalArticle" if entry.get("journal") else None).value,
     )
 
 

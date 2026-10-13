@@ -64,6 +64,7 @@ def _from_ris(record: dict[str, object]) -> ImportedEntry:
         doi=str(record["doi"]) if record.get("doi") else None,
         venue=str(record.get("journal_name") or record.get("secondary_title") or "") or None,
         url=str(record["url"]) if record.get("url") else None,
+        abstract=str(record["abstract"]) if record.get("abstract") else None,
         item_type=str(record.get("type_of_reference") or "") or None,
         raw=dict(record.items()),
     )
@@ -92,6 +93,7 @@ def _from_bibtex(entry: dict[str, str]) -> ImportedEntry:
         doi=entry.get("doi") or None,
         venue=entry.get("journal") or entry.get("booktitle") or entry.get("publisher") or None,
         url=entry.get("url") or None,
+        abstract=entry.get("abstract") or None,
         item_type=entry.get("ENTRYTYPE") or None,
         vendor_item_id=entry.get("ID") or None,
         raw=dict(entry),
@@ -133,6 +135,7 @@ def _from_endnote_record(record: Element) -> ImportedEntry:
     url = _text(record.find("./urls/related-urls/url/style")) or _text(
         record.find("./urls/related-urls/url")
     )
+    abstract = _text(record.find("./abstract/style")) or _text(record.find("./abstract"))
     item_type_element = record.find("./ref-type")
     item_type = item_type_element.get("name") if item_type_element is not None else None
     rec_number = _text(record.find("./rec-number"))
@@ -150,9 +153,16 @@ def _from_endnote_record(record: Element) -> ImportedEntry:
         doi=doi or None,
         venue=venue or None,
         url=url or None,
+        abstract=abstract or None,
         item_type=item_type,
         vendor_item_id=rec_number or None,
-        raw={"rec_number": rec_number, "title": title, "venue": venue, "year": year},
+        raw={
+            "rec_number": rec_number,
+            "title": title,
+            "venue": venue,
+            "year": year,
+            "abstract": abstract,
+        },
     )
 
 

@@ -8,18 +8,26 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
 from eulen.knowledge import corpus as corpus_service
-from eulen.knowledge.models import DocumentKind
+from eulen.knowledge import lifecycle
+from eulen.knowledge.models import CorpusDocument, DocumentKind
 from eulen.workspace import writer, writer_content
-from eulen.workspace.models import EditorKind, RevisionOrigin
+from eulen.workspace.models import DocumentCitation, EditorKind, RevisionOrigin
 from tests.eulen.workspace.test_writer_content import DIAGRAM_BOUND
 
 pytestmark = pytest.mark.usefixtures("database")
 
 DOC_CONTENT = {"blocks": [{"type": "paragraph", "runs": [{"text": "Hello, world."}]}]}
+
+CONTENT_BOUND = 2_000_000
+"""`document_content_max_bytes`'s default, which every write path passes."""
+
+REVISION_BOUND = 1_000
+"""`document_revision_max_per_document`'s default, which every write path passes."""
 
 
 async def _user(session: AsyncSession) -> User:
@@ -27,6 +35,23 @@ async def _user(session: AsyncSession) -> User:
     session.add(user)
     await session.flush()
     return user
+
+
+def _content(text: str) -> dict[str, object]:
+    """A one-paragraph document's content, as the client sends it."""
+    return {"blocks": [{"type": "paragraph", "runs": [{"text": text}]}]}
+
+
+def _citing(quote: str, chunk_id: uuid.UUID) -> dict[str, object]:
+    """A one-paragraph document citing `chunk_id` with `quote`, as the client sends it."""
+    return {
+        "blocks": [
+            {
+                "type": "paragraph",
+                "runs": [{"text": quote, "citation": {"chunk_id": str(chunk_id), "quote": quote}}],
+            }
+        ]
+    }
 
 
 async def test_creating_a_document_writes_its_first_revision(session: AsyncSession) -> None:
@@ -39,6 +64,7 @@ async def test_creating_a_document_writes_its_first_revision(session: AsyncSessi
         title="Essay draft",
         content=DOC_CONTENT,
         diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
     )
 
     revisions = await writer.list_revisions(session, user.id, document.id)
@@ -56,6 +82,7 @@ async def test_invalid_content_is_refused(session: AsyncSession) -> None:
             title="Bad",
             content={"sheets": []},
             diagram_max_characters=DIAGRAM_BOUND,
+            max_content_bytes=CONTENT_BOUND,
         )
 
 
@@ -100,6 +127,7 @@ async def test_a_true_citation_is_accepted_and_recorded(session: AsyncSession) -
         title="Biology notes",
         content=content,
         diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
     )
 
     assert document.id is not None
@@ -147,6 +175,7 @@ async def test_a_fabricated_citation_is_refused(session: AsyncSession) -> None:
             title="Biology notes",
             content=content,
             diagram_max_characters=DIAGRAM_BOUND,
+            max_content_bytes=CONTENT_BOUND,
         )
 
 
@@ -161,6 +190,7 @@ async def test_revert_adds_a_new_revision_rather_than_deleting_history(
         title="Essay",
         content=DOC_CONTENT,
         diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
     )
     first_revision_id = (await writer.list_revisions(session, user.id, document.id))[0].id
 
@@ -171,10 +201,17 @@ async def test_revert_adds_a_new_revision_rather_than_deleting_history(
         document.id,
         content=updated_content,
         diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
+        max_revisions=REVISION_BOUND,
     )
 
     reverted = await writer.revert_to(
-        session, user.id, document.id, first_revision_id, diagram_max_characters=DIAGRAM_BOUND
+        session,
+        user.id,
+        document.id,
+        first_revision_id,
+        diagram_max_characters=DIAGRAM_BOUND,
+        max_revisions=REVISION_BOUND,
     )
 
     assert reverted.content == DOC_CONTENT
@@ -191,9 +228,245 @@ async def test_deleting_a_document_hides_it_from_listing(session: AsyncSession) 
         title="Essay",
         content=DOC_CONTENT,
         diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
     )
 
     await writer.delete_document(session, user.id, document.id)
 
     listed = await writer.list_documents(session, user.id)
     assert document.id not in {item.id for item in listed}
+
+
+async def test_a_citation_to_another_students_upload_is_refused(session: AsyncSession) -> None:
+    """§32.21: a citation asserts a source the student can stand behind, so a chunk that is
+    another student's own upload reads here as one that never existed."""
+    owner = await _user(session)
+    other_student = await _user(session)
+    document_row = await corpus_service.add_document(
+        session,
+        kind=DocumentKind.USER_UPLOAD,
+        title="The owner's private notes",
+        language="en",
+        licence_cleared_at=datetime.now(UTC),
+        owner_user_id=owner.id,
+    )
+    chunk = await corpus_service.add_chunk(
+        session,
+        document_row,
+        body="A private sentence about sorting.",
+        order_index=0,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+
+    with pytest.raises(writer.CitationVerificationError):
+        await writer.create_document(
+            session,
+            other_student.id,
+            kind=EditorKind.DOC,
+            title="Notes",
+            content=_citing("A private sentence about sorting.", chunk.id),
+            diagram_max_characters=DIAGRAM_BOUND,
+            max_content_bytes=CONTENT_BOUND,
+        )
+
+
+async def test_reverting_after_the_cited_source_is_purged_restores_the_document(
+    session: AsyncSession,
+) -> None:
+    """The student who deletes the source their document cited can still revert their own
+    document: the revision was checked when it was written, and its citation keeps its quote
+    with the pointer the schema nulls (migration 0024) rather than the revert failing."""
+    user = await _user(session)
+    document_row = await corpus_service.add_document(
+        session,
+        kind=DocumentKind.USER_UPLOAD,
+        title="Source",
+        language="en",
+        licence_cleared_at=datetime.now(UTC),
+        owner_user_id=user.id,
+    )
+    chunk = await corpus_service.add_chunk(
+        session,
+        document_row,
+        body="The mitochondria is the powerhouse of the cell.",
+        order_index=0,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+    quote = "The mitochondria is the powerhouse of the cell."
+    chunk_id = str(chunk.id)
+    document = await writer.create_document(
+        session,
+        user.id,
+        kind=EditorKind.DOC,
+        title="Biology notes",
+        content=_citing(quote, chunk.id),
+        diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
+    )
+    first_revision_id = (await writer.list_revisions(session, user.id, document.id))[0].id
+    await writer.update_document(
+        session,
+        user.id,
+        document.id,
+        content=DOC_CONTENT,
+        diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
+        max_revisions=REVISION_BOUND,
+    )
+
+    # The student deletes the source, purging its chunks exactly as `library.delete_item` does.
+    await lifecycle.purge(session, document_row.id)
+    await session.execute(delete(CorpusDocument).where(CorpusDocument.id == document_row.id))
+    await session.flush()
+    session.expire_all()
+
+    reverted = await writer.revert_to(
+        session,
+        user.id,
+        document.id,
+        first_revision_id,
+        diagram_max_characters=DIAGRAM_BOUND,
+        max_revisions=REVISION_BOUND,
+    )
+
+    assert reverted.content["blocks"][0]["runs"][0]["citation"]["chunk_id"] == chunk_id
+    latest = (await writer.list_revisions(session, user.id, document.id))[0]
+    rows = (
+        (
+            await session.execute(
+                select(DocumentCitation).where(DocumentCitation.revision_id == latest.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(rows) == 1
+    assert rows[0].quote == "The mitochondria is the powerhouse of the cell."
+    assert rows[0].chunk_id is None
+
+
+async def test_a_save_at_a_stale_version_is_refused(session: AsyncSession) -> None:
+    """§16.2's optimistic concurrency: another device moved the document, so this save is a
+    conflict the client recovers from, not a silent overwrite of what it wrote."""
+    user = await _user(session)
+    document = await writer.create_document(
+        session,
+        user.id,
+        kind=EditorKind.DOC,
+        title="Essay",
+        content=DOC_CONTENT,
+        diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
+    )
+    assert document.version == 1
+    await writer.update_document(
+        session,
+        user.id,
+        document.id,
+        content=_content("First edit"),
+        diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
+        max_revisions=REVISION_BOUND,
+    )
+
+    with pytest.raises(writer.VersionConflictError):
+        await writer.update_document(
+            session,
+            user.id,
+            document.id,
+            content=_content("Second edit"),
+            diagram_max_characters=DIAGRAM_BOUND,
+            max_content_bytes=CONTENT_BOUND,
+            max_revisions=REVISION_BOUND,
+            expected_version=1,
+        )
+
+
+async def test_a_save_at_the_current_version_succeeds_and_bumps_it(
+    session: AsyncSession,
+) -> None:
+    user = await _user(session)
+    document = await writer.create_document(
+        session,
+        user.id,
+        kind=EditorKind.DOC,
+        title="Essay",
+        content=DOC_CONTENT,
+        diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
+    )
+
+    updated = await writer.update_document(
+        session,
+        user.id,
+        document.id,
+        content=_content("First edit"),
+        diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
+        max_revisions=REVISION_BOUND,
+        expected_version=document.version,
+    )
+
+    assert updated.version == 2
+
+
+async def test_a_revision_is_inspectable_and_diffable(session: AsyncSession) -> None:
+    """§16.2: a client reads a revision's content and sees exactly what changed."""
+    user = await _user(session)
+    document = await writer.create_document(
+        session,
+        user.id,
+        kind=EditorKind.DOC,
+        title="Essay",
+        content=_content("Original sentence."),
+        diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
+    )
+    first = (await writer.list_revisions(session, user.id, document.id))[0]
+    await writer.update_document(
+        session,
+        user.id,
+        document.id,
+        content=_content("Changed sentence."),
+        diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
+        max_revisions=REVISION_BOUND,
+    )
+    second = (await writer.list_revisions(session, user.id, document.id))[0]
+
+    inspected = await writer.get_revision(session, user.id, document.id, first.id)
+    assert inspected.content["blocks"][0]["runs"][0]["text"] == "Original sentence."
+
+    text = await writer.diff(session, user.id, document.id, second.id, first.id)
+    assert "-Original sentence." in text
+    assert "+Changed sentence." in text
+
+
+async def test_the_revision_bound_prunes_the_oldest(session: AsyncSession) -> None:
+    """`document_revision_max_per_document` keeps the newest snapshots so a document edited in
+    a loop cannot grow the table without bound (§16.2, §32.54)."""
+    user = await _user(session)
+    document = await writer.create_document(
+        session,
+        user.id,
+        kind=EditorKind.DOC,
+        title="Essay",
+        content=_content("0"),
+        diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
+    )
+    for step in range(1, 5):
+        await writer.update_document(
+            session,
+            user.id,
+            document.id,
+            content=_content(str(step)),
+            diagram_max_characters=DIAGRAM_BOUND,
+            max_content_bytes=CONTENT_BOUND,
+            max_revisions=3,
+        )
+
+    revisions = await writer.list_revisions(session, user.id, document.id)
+    assert len(revisions) == 3

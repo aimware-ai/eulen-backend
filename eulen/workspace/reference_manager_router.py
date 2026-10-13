@@ -21,22 +21,25 @@ from __future__ import annotations
 import logging
 import secrets
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import NoReturn
 
-import httpx2
 from fastapi import APIRouter, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
-from eulen.accounts.dependencies import PrincipalDep
+from eulen.accounts.dependencies import PrincipalDep, enforce_workload_limit
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.worker import queue_for
 from eulen.workspace.jobs import import_mendeley, import_reference_file, import_zotero
-from eulen.workspace.models import ReferenceManagerConnection, ReferenceManagerVendor
+from eulen.workspace.models import (
+    ReferenceManagerConnection,
+    ReferenceManagerVendor,
+    ReferenceSyncStatus,
+)
 from eulen.workspace.reference_manager import mendeley, zotero
 from eulen.workspace.runtime import runtime_of
 
@@ -70,8 +73,18 @@ class StateMismatchError(ValueError):
 
 
 def _verify_state_cookie(request: Request, cookie_name: str, state: str) -> None:
+    """Refuse unless this browser's cookie equals the callback's `state`, in constant time.
+
+    Compared as **bytes**: `secrets.compare_digest` refuses a `str` carrying a non-ASCII
+    character, and `state` arrives from a query parameter — so `?state=é` raised a `TypeError`
+    the exception handler did not catch, answering an unauthenticated `500` instead of the
+    `not_found` a mismatched state earns (§21.2). `Token.urlsafe` state is ASCII, which is why
+    the defect hid until someone sent one that was not.
+    """
     cookie_value = request.cookies.get(cookie_name)
-    if cookie_value is None or not secrets.compare_digest(cookie_value, state):
+    if cookie_value is None or not secrets.compare_digest(
+        cookie_value.encode("utf-8"), state.encode("utf-8")
+    ):
         raise StateMismatchError(cookie_name)
 
 
@@ -97,13 +110,13 @@ async def connect_zotero(
     ):
         _unconfigured()
 
-    async with httpx2.AsyncClient() as http:
-        token = await zotero.request_authorization(
-            http,
-            client_id=runtime.zotero_client_id,
-            client_secret=runtime.zotero_client_secret,
-            redirect_uri=runtime.zotero_redirect_uri,
-        )
+    # The process's shared client, not a fresh connection pool per connect request (§21.4).
+    token = await zotero.request_authorization(
+        runtime.http,
+        client_id=runtime.zotero_client_id,
+        client_secret=runtime.zotero_client_secret,
+        redirect_uri=runtime.zotero_redirect_uri,
+    )
     state = secrets.token_urlsafe(16)
     await runtime.oauth_state.set(
         "zotero-request-token", state, value=f"{token.token}:{token.secret}", ttl=_STATE_TTL
@@ -137,14 +150,13 @@ async def zotero_callback(
         raise errors.not_found()
     token, secret = stored.split(":", 1)
 
-    async with httpx2.AsyncClient() as http:
-        credentials = await zotero.exchange_verifier(
-            http,
-            client_id=runtime.zotero_client_id,
-            client_secret=runtime.zotero_client_secret,
-            request_token=zotero.RequestToken(token=token, secret=secret),
-            verifier=oauth_verifier,
-        )
+    credentials = await zotero.exchange_verifier(
+        runtime.http,
+        client_id=runtime.zotero_client_id,
+        client_secret=runtime.zotero_client_secret,
+        request_token=zotero.RequestToken(token=token, secret=secret),
+        verifier=oauth_verifier,
+    )
 
     async with runtime.database.session() as session:
         await _upsert_connection(
@@ -206,14 +218,13 @@ async def mendeley_callback(
     if owner is None:
         raise errors.not_found()
 
-    async with httpx2.AsyncClient() as http:
-        credentials = await mendeley.exchange_code(
-            http,
-            client_id=runtime.mendeley_client_id,
-            client_secret=runtime.mendeley_client_secret,
-            redirect_uri=runtime.mendeley_redirect_uri,
-            code=code,
-        )
+    credentials = await mendeley.exchange_code(
+        runtime.http,
+        client_id=runtime.mendeley_client_id,
+        client_secret=runtime.mendeley_client_secret,
+        redirect_uri=runtime.mendeley_redirect_uri,
+        code=code,
+    )
 
     async with runtime.database.session() as session:
         await _upsert_connection(
@@ -295,6 +306,12 @@ async def _upsert_connection(
 async def sync_reference_manager(
     request: Request, principal: PrincipalDep, vendor: ReferenceManagerVendor
 ) -> dict[str, str]:
+    await enforce_workload_limit(
+        request,
+        principal,
+        action="reference_import",
+        setting="reference_import_rate_limit_per_hour",
+    )
     if vendor is ReferenceManagerVendor.ENDNOTE:
         raise errors.not_found()
     is_zotero = vendor is ReferenceManagerVendor.ZOTERO
@@ -302,6 +319,51 @@ async def sync_reference_manager(
     if not await _dispatch_import(request, job, str(principal.user_id)):
         return {"status": "queue_unavailable"}
     return {"status": "queued"}
+
+
+class ConnectionStatus(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    vendor: ReferenceManagerVendor
+    last_synced_at: datetime | None = None
+    last_status: ReferenceSyncStatus | None = None
+    last_imported: int | None = None
+    last_skipped: int | None = None
+    last_error: str | None = None
+
+
+@router.get(
+    "/reference-managers",
+    summary="The connected reference managers and how their last sync ended",
+)
+async def list_reference_managers(
+    request: Request, principal: PrincipalDep
+) -> list[ConnectionStatus]:
+    """Every connection this student holds, with the outcome of its last sync (§16.1).
+
+    A sync runs on a worker, so without this its result — an import that stopped at the entry
+    cap, or a failure on an expired token — is a log line the student never sees.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        found = await session.execute(
+            select(ReferenceManagerConnection)
+            .where(ReferenceManagerConnection.user_id == principal.user_id)
+            .order_by(ReferenceManagerConnection.vendor)
+        )
+        rows = found.scalars().all()
+        session.expunge_all()
+    return [
+        ConnectionStatus(
+            vendor=row.vendor,
+            last_synced_at=row.last_synced_at,
+            last_status=row.last_status,
+            last_imported=row.last_imported,
+            last_skipped=row.last_skipped,
+            last_error=row.last_error,
+        )
+        for row in rows
+    ]
 
 
 class FileImportRequest(BaseModel):
@@ -335,6 +397,12 @@ async def import_endnote_file(
     request: Request, principal: PrincipalDep, body: FileImportRequest
 ) -> FileImportResponse:
     runtime = runtime_of(request)
+    await enforce_workload_limit(
+        request,
+        principal,
+        action="reference_import",
+        setting="reference_import_rate_limit_per_hour",
+    )
     if body.bytes > _MAX_FILE_BYTES:
         raise errors.attachment_too_large(_MAX_FILE_BYTES)
     if not runtime.storage.is_configured():

@@ -60,6 +60,7 @@ import functools
 import hashlib
 import json
 import logging
+import math
 import re
 import time
 from collections.abc import Sequence
@@ -88,14 +89,23 @@ MERMAID_DIRECTIVES: Final[tuple[str, ...]] = (
 these is not one of the diagrams this phase supports, whatever else it might parse as."""
 
 _DISALLOWED_PATTERN: Final = re.compile(
-    r"\bclick\b|\bhref\b|</?script|javascript:|%%\{\s*init\b", re.IGNORECASE
+    r"(?im)^[ \t]*click\b"  # Mermaid's interactive-statement keyword, at the start of a line
+    r"|</?script"  # markup, in either direction
+    r"|javascript:"  # a script URL
+    r"|%%\{"  # any Mermaid directive block, `%%{init: ...}%%` included
 )
-"""Mermaid's own interactivity and init-directive surface, refused outright.
+"""Mermaid's interactivity and directive surface, refused outright.
 
-`click` and `href` attach a URL or a callback to a node; `%%{init: ...}%%` can override
-the renderer's own configuration, including the security level this module sets
-explicitly below. None of §16.4.1's four families needs any of this to be a correct
-diagram, so refusing it costs nothing a real diagram wants.
+**`click` only means something at the start of a line.** Mermaid's interactive statement is
+`click NodeId ...`; a node the model labelled `Click to expand` is ordinary text and must
+validate. Anchoring rather than matching the word anywhere is what stops a real diagram being
+refused for a word that merely appears in a label — the previous `\\bclick\\b` refused
+`A[Click button] --> B`, which is not interactivity.
+
+**Any `%%{ ... }%%` directive, not only `init`.** Mermaid's directive block overrides the
+renderer's configuration — including the security level this module sets explicitly below —
+and `%%{initialize: ...}%%` slips past a pattern that names only `init`. None of §16.4.1's four
+families needs a directive to be a correct diagram, so the whole construct is refused.
 
 `</?script` catches both directions of the tag, not only `<script`. A specification is
 rendered by a client's own Mermaid as well as by `MermaidRenderer`, and markup that can
@@ -185,7 +195,10 @@ def validate_mermaid(spec: str, *, max_characters: int) -> MermaidSpec:
     """
     stripped = _bounded(spec, max_characters=max_characters)
     first_line = stripped.splitlines()[0].strip()
-    if not any(first_line.startswith(directive) for directive in MERMAID_DIRECTIVES):
+    # The whole first word, not a prefix of it: `startswith` accepted `graphviz` because it
+    # begins with `graph`, letting a diagram through that Mermaid cannot parse.
+    directive = first_line.split(maxsplit=1)[0] if first_line else ""
+    if directive not in MERMAID_DIRECTIVES:
         raise DiagramValidationError(
             DiagramInvalidReason.UNSUPPORTED_KIND,
             f"{first_line!r} does not open with a recognised Mermaid directive",
@@ -284,6 +297,11 @@ def scale_to_fit(picture: RenderedDiagram, *, width: float, height: float) -> fl
 _CHART_WIDTH: Final = 640
 _CHART_HEIGHT: Final = 400
 _MARGIN: Final = 48
+_LEGEND_ITEM_WIDTH: Final = 120
+_LEGEND_ROW_HEIGHT: Final = 16
+_AXIS_TICKS: Final = 4
+_PIE_LEGEND_ITEM_WIDTH: Final = 140
+_PIE_LEGEND_TOP: Final = _CHART_HEIGHT - _MARGIN + 8
 _PALETTE: Final[tuple[str, ...]] = (
     "#4C72B0", "#DD8452", "#55A868", "#C44E52", "#8172B2",
     "#937860", "#DA8BC3", "#8C8C8C", "#CCB974", "#64B5CD",
@@ -305,6 +323,34 @@ def _escape(text: str) -> str:
     )
 
 
+def _legend_columns(count: int, width: float) -> int:
+    """How many legend items fit on one row, at least one."""
+    return max(1, int(width // _LEGEND_ITEM_WIDTH))
+
+
+def _canvas_height(chart: ChartSpec) -> int:
+    """The canvas, grown by any legend row that does not fit inside the base height.
+
+    A legend that runs past the canvas is a series or a category a student cannot see, so the
+    SVG grows rather than clipping — every export scales a chart to fit wherever it places it,
+    so a taller drawing costs nothing.
+    """
+    if chart.kind == "pie":
+        columns = _legend_columns(len(chart.categories), _CHART_WIDTH - 2 * _MARGIN)
+        rows = math.ceil(len(chart.categories) / columns)
+        return max(_CHART_HEIGHT, _PIE_LEGEND_TOP + rows * _LEGEND_ROW_HEIGHT + 4)
+    columns = _legend_columns(len(chart.series), _CHART_WIDTH - 2 * _MARGIN - 20)
+    rows = math.ceil(len(chart.series) / columns)
+    return _CHART_HEIGHT + max(0, rows - 1) * _LEGEND_ROW_HEIGHT
+
+
+def _format_number(value: float) -> str:
+    """A value-axis tick label: an integer where it is one, brief otherwise."""
+    if math.isfinite(value) and abs(value) < 1e15 and value == int(value):
+        return str(int(value))
+    return f"{value:.3g}"
+
+
 def render_chart_svg(chart: ChartSpec) -> bytes:
     """Render a validated chart to SVG — bar, line or pie, in bounded pure Python.
 
@@ -313,10 +359,10 @@ def render_chart_svg(chart: ChartSpec) -> bytes:
     Nothing here reads a font file or shells out; every glyph is the viewer's own,
     exactly as any other inline SVG text element is.
     """
-    body = _render_pie(chart) if chart.kind == "pie" else _render_cartesian(chart)
+    body, height = _render_pie(chart) if chart.kind == "pie" else _render_cartesian(chart)
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{_CHART_WIDTH}" '
-        f'height="{_CHART_HEIGHT}" viewBox="0 0 {_CHART_WIDTH} {_CHART_HEIGHT}">'
+        f'height="{height}" viewBox="0 0 {_CHART_WIDTH} {height}">'
         f'<rect width="100%" height="100%" fill="white"/>'
         f'<text x="{_CHART_WIDTH / 2}" y="24" text-anchor="middle" '
         f'font-family="{_FONT_FAMILY}" font-size="16" font-weight="bold">'
@@ -332,11 +378,12 @@ def render_chart(chart: ChartSpec) -> RenderedDiagram:
         data=render_chart_svg(chart),
         media_type="image/svg+xml",
         width=_CHART_WIDTH,
-        height=_CHART_HEIGHT,
+        height=_canvas_height(chart),
     )
 
 
-def _render_cartesian(chart: ChartSpec) -> str:
+def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
+    height = _canvas_height(chart)
     plot_left = _MARGIN + 20
     plot_right = _CHART_WIDTH - _MARGIN
     plot_top = _MARGIN
@@ -347,17 +394,39 @@ def _render_cartesian(chart: ChartSpec) -> str:
     all_values = [value for series in chart.series for value in series.values]
     maximum = max(all_values) if all_values else 0.0
     minimum = min(0.0, min(all_values) if all_values else 0.0)
-    span = (maximum - minimum) or 1.0
+    span = maximum - minimum
+    if not math.isfinite(span) or span == 0.0:
+        # `1e308 - (-1e308)` overflows to infinity — a span no coordinate can divide by.
+        span = 1.0
 
     def y_of(value: float) -> float:
-        return plot_bottom - (value - minimum) / span * plot_height
+        position = (value - minimum) / span
+        # Clamped, so a value whose span overflowed still lands on the plot rather than at a
+        # coordinate — `nan` or `inf` — no SVG renderer can draw.
+        position = min(max(position, 0.0), 1.0) if math.isfinite(position) else 0.0
+        return plot_bottom - position * plot_height
 
-    parts: list[str] = [
+    parts: list[str] = []
+    # The value axis: gridlines and their labels, drawn first so they sit behind the data.
+    for step in range(_AXIS_TICKS + 1):
+        value = minimum + span * step / _AXIS_TICKS
+        y = y_of(value)
+        parts.append(
+            f'<line x1="{plot_left}" y1="{y:.1f}" x2="{plot_right}" y2="{y:.1f}" '
+            f'stroke="#e6e6e6" stroke-width="1"/>'
+        )
+        parts.append(
+            f'<text x="{plot_left - 6}" y="{y + 3:.1f}" text-anchor="end" '
+            f'font-family="{_FONT_FAMILY}" font-size="10">{_escape(_format_number(value))}</text>'
+        )
+    parts.append(
         f'<line x1="{plot_left}" y1="{plot_bottom}" x2="{plot_right}" y2="{plot_bottom}" '
-        f'stroke="black" stroke-width="1"/>',
+        f'stroke="black" stroke-width="1"/>'
+    )
+    parts.append(
         f'<line x1="{plot_left}" y1="{plot_top}" x2="{plot_left}" y2="{plot_bottom}" '
-        f'stroke="black" stroke-width="1"/>',
-    ]
+        f'stroke="black" stroke-width="1"/>'
+    )
 
     category_count = len(chart.categories)
     slot_width = plot_width / category_count
@@ -383,10 +452,10 @@ def _render_cartesian(chart: ChartSpec) -> str:
                     + bar_width * series_index
                 )
                 y = y_of(value)
-                height = plot_bottom - y
+                bar_height = plot_bottom - y
                 parts.append(
                     f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_width:.1f}" '
-                    f'height="{height:.1f}" fill="{colour}"/>'
+                    f'height="{bar_height:.1f}" fill="{colour}"/>'
                 )
     else:  # line
         for series_index, series in enumerate(chart.series):
@@ -399,23 +468,40 @@ def _render_cartesian(chart: ChartSpec) -> str:
                 f'<polyline points="{points}" fill="none" stroke="{colour}" stroke-width="2"/>'
             )
 
-    legend_y = _MARGIN - 8
+    parts.append(_cartesian_legend(chart, plot_left, plot_width, plot_bottom))
+    return "".join(parts), height
+
+
+def _cartesian_legend(
+    chart: ChartSpec, plot_left: float, plot_width: float, plot_bottom: float
+) -> str:
+    """The series legend, wrapped so every entry stays on the canvas.
+
+    Row 0 sits in the top margin; any further row drops below the category labels, into the
+    band `_canvas_height` grew for it. Unbounded horizontal spacing put a fifth series off the
+    right edge, where no viewer could read it.
+    """
+    columns = _legend_columns(len(chart.series), plot_width)
+    parts: list[str] = []
     for series_index, series in enumerate(chart.series):
         colour = _PALETTE[series_index % len(_PALETTE)]
-        legend_x = plot_left + series_index * 120
+        column = series_index % columns
+        row = series_index // columns
+        legend_x = plot_left + column * _LEGEND_ITEM_WIDTH
+        legend_y = _MARGIN - 8 if row == 0 else plot_bottom + 28 + (row - 1) * _LEGEND_ROW_HEIGHT
         parts.append(
-            f'<rect x="{legend_x}" y="{legend_y - 10}" width="10" height="10" fill="{colour}"/>'
+            f'<rect x="{legend_x:.1f}" y="{legend_y - 10:.1f}" width="10" height="10" '
+            f'fill="{colour}"/>'
         )
         parts.append(
-            f'<text x="{legend_x + 14}" y="{legend_y - 1}" font-family="{_FONT_FAMILY}" '
-            f'font-size="11">{_escape(series.name)}</text>'
+            f'<text x="{legend_x + 14:.1f}" y="{legend_y - 1:.1f}" '
+            f'font-family="{_FONT_FAMILY}" font-size="11">{_escape(series.name)}</text>'
         )
     return "".join(parts)
 
 
-def _render_pie(chart: ChartSpec) -> str:
-    import math
-
+def _render_pie(chart: ChartSpec) -> tuple[str, int]:
+    height = _canvas_height(chart)
     centre_x = _CHART_WIDTH / 2
     centre_y = _CHART_HEIGHT / 2 + 10
     radius = min(_CHART_WIDTH, _CHART_HEIGHT) / 2 - _MARGIN - 20
@@ -426,14 +512,25 @@ def _render_pie(chart: ChartSpec) -> str:
     angle = -math.pi / 2
     for index, value in enumerate(values):
         sweep = (value / total) * 2 * math.pi
+        colour = _PALETTE[index % len(_PALETTE)]
+        label = chart.categories[index] if index < len(chart.categories) else ""
+        if sweep <= 0.0:
+            # A zero share has no wedge; drawing one is a degenerate path that renders nothing.
+            continue
+        if sweep >= 2 * math.pi - 1e-9:
+            # A single slice covers the whole circle, and a 360° arc's start and end points
+            # coincide — which SVG draws as nothing — so a full pie is a circle.
+            parts.append(
+                f'<circle cx="{centre_x:.1f}" cy="{centre_y:.1f}" r="{radius:.1f}" '
+                f'fill="{colour}"><title>{_escape(label)}</title></circle>'
+            )
+            break
         end_angle = angle + sweep
         x1 = centre_x + radius * math.cos(angle)
         y1 = centre_y + radius * math.sin(angle)
         x2 = centre_x + radius * math.cos(end_angle)
         y2 = centre_y + radius * math.sin(end_angle)
         large_arc = 1 if sweep > math.pi else 0
-        colour = _PALETTE[index % len(_PALETTE)]
-        label = chart.categories[index] if index < len(chart.categories) else ""
         parts.append(
             f'<path d="M {centre_x:.1f} {centre_y:.1f} L {x1:.1f} {y1:.1f} '
             f'A {radius:.1f} {radius:.1f} 0 {large_arc} 1 {x2:.1f} {y2:.1f} Z" '
@@ -441,20 +538,20 @@ def _render_pie(chart: ChartSpec) -> str:
         )
         angle = end_angle
 
-    legend_y = _CHART_HEIGHT - _MARGIN + 8
+    columns = _legend_columns(len(chart.categories), _CHART_WIDTH - 2 * _MARGIN)
     for index, label in enumerate(chart.categories):
         colour = _PALETTE[index % len(_PALETTE)]
-        legend_x = _MARGIN + (index % 4) * 140
-        row = index // 4
+        legend_x = _MARGIN + (index % columns) * _PIE_LEGEND_ITEM_WIDTH
+        row = index // columns
+        legend_y = _PIE_LEGEND_TOP + row * _LEGEND_ROW_HEIGHT
         parts.append(
-            f'<rect x="{legend_x}" y="{legend_y + row * 14}" width="10" height="10" '
-            f'fill="{colour}"/>'
+            f'<rect x="{legend_x}" y="{legend_y}" width="10" height="10" fill="{colour}"/>'
         )
         parts.append(
-            f'<text x="{legend_x + 14}" y="{legend_y + row * 14 + 9}" '
+            f'<text x="{legend_x + 14}" y="{legend_y + 9}" '
             f'font-family="{_FONT_FAMILY}" font-size="11">{_escape(label)}</text>'
         )
-    return "".join(parts)
+    return "".join(parts), height
 
 
 # -------------------------------------------------------- diagrams in written answers ---

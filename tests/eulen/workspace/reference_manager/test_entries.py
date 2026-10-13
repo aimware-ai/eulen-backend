@@ -1,8 +1,16 @@
-"""§16.1's dedup keys: DOI, then normalised title+year."""
+"""§16.1's dedup keys: DOI, then normalised title+year. And the canonical item type three
+vendors' vocabularies reduce to (§32.53)."""
 
 from __future__ import annotations
 
-from eulen.workspace.reference_manager.entries import normalise_doi, normalise_title
+import pytest
+
+from eulen.workspace.reference_manager.entries import (
+    ItemType,
+    canonical_type,
+    normalise_doi,
+    normalise_title,
+)
 
 
 def test_normalise_title_folds_case_accents_and_punctuation() -> None:
@@ -26,3 +34,36 @@ def test_normalise_doi_of_none_or_empty_is_none() -> None:
     assert normalise_doi(None) is None
     assert normalise_doi("") is None
     assert normalise_doi("   ") is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # The same article, spelled five ways by five sources.
+        ("journalArticle", ItemType.ARTICLE),
+        ("journal", ItemType.ARTICLE),
+        ("JOUR", ItemType.ARTICLE),
+        ("article", ItemType.ARTICLE),
+        ("Journal Article", ItemType.ARTICLE),
+        ("book", ItemType.BOOK),
+        ("BOOK", ItemType.BOOK),
+        ("bookSection", ItemType.CHAPTER),
+        ("incollection", ItemType.CHAPTER),
+        ("conferencePaper", ItemType.CONFERENCE),
+        ("inproceedings", ItemType.CONFERENCE),
+        ("CONF", ItemType.CONFERENCE),
+        ("phdthesis", ItemType.THESIS),
+        ("thesis", ItemType.THESIS),
+        ("techreport", ItemType.REPORT),
+        ("RPRT", ItemType.REPORT),
+        ("dataset", ItemType.DATASET),
+    ],
+)
+def test_canonical_type_reduces_every_vendors_spelling(raw: str, expected: ItemType) -> None:
+    assert canonical_type(raw) is expected
+
+
+def test_canonical_type_defaults_to_misc_and_tolerates_absence() -> None:
+    assert canonical_type(None) is ItemType.MISC
+    assert canonical_type("") is ItemType.MISC
+    assert canonical_type("somethingElse") is ItemType.MISC

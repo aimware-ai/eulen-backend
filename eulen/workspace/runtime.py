@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
+import httpx2
 from arq import ArqRedis
 from fastapi import Request
 
@@ -48,6 +49,11 @@ class WorkspaceRuntime:
     request/callback pair needs, and the same `Cache` role every other short-lived value
     in this backend uses (§4.4)."""
 
+    http: httpx2.AsyncClient
+    """The process's shared outbound client, for the three OAuth token calls the
+    reference-manager connect routes make (§21.4). The same client every other runtime holds,
+    not a fresh connection pool built per connect request."""
+
     queue: ArqRedis | None = None
     """Where Library ingestion, reference-manager import and export-render jobs are
     dispatched, or `None` where no broker is reachable (§24.2)."""
@@ -61,6 +67,7 @@ class WorkspaceRuntime:
     reference_manager_import_max_entries: int = 2_000
     diagram_max_characters: int = 20_000
     document_content_max_bytes: int = 2_000_000
+    document_revision_max_per_document: int = 1_000
 
 
 def runtime_of(request: Request) -> WorkspaceRuntime:
@@ -82,6 +89,7 @@ def build_workspace_runtime(
     redis: RedisConnection,
     queue: ArqRedis | None,
     metering: CreditService,
+    http: httpx2.AsyncClient,
 ) -> WorkspaceRuntime:
     """Assemble §16's workspace layer.
 
@@ -120,6 +128,7 @@ def build_workspace_runtime(
             embed=embed,
         ),
         oauth_state=Cache(redis),
+        http=http,
         queue=queue,
         zotero_client_id=settings.zotero_client_id,
         zotero_client_secret=settings.zotero_client_secret,
@@ -130,6 +139,7 @@ def build_workspace_runtime(
         reference_manager_import_max_entries=settings.reference_manager_import_max_entries,
         diagram_max_characters=settings.diagram_max_characters,
         document_content_max_bytes=settings.document_content_max_bytes,
+        document_revision_max_per_document=settings.document_revision_max_per_document,
     )
 
 

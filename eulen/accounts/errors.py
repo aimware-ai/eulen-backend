@@ -59,6 +59,7 @@ from eulen.accounts.copy import (
     TOO_MANY_ACTIONS,
     TURN_ALREADY_STARTED,
     UNAUTHENTICATED,
+    VERSION_CONFLICT,
     WINDOW_EXHAUSTED_GENERAL,
     WINDOW_EXHAUSTED_GENERAL_WITH_OVERAGE,
     WINDOW_EXHAUSTED_WEB_SEARCH,
@@ -158,6 +159,15 @@ class ErrorCode(StrEnum):
 
     NOT_EDITABLE = "not_editable"
     """§7.3's edit was aimed at something other than the student's own turn."""
+
+    VERSION_CONFLICT = "version_conflict"
+    """§16.2's optimistic concurrency: a Writer save carried a version the document has
+    moved past, because another device or tab saved first.
+
+    Distinct from `not_editable`, which refuses the wrong *target* and has nothing to do
+    with concurrency, and from `not_entitled`: no plan changes it. `409`, for the same
+    reason `queue_full` and `turn_already_started` use it — the request is well-formed and
+    the resource's current state is what refuses it."""
 
     READ_ONLY = "read_only"
     """§16.5's `reader` tried to post in a shared thread they can read.
@@ -596,6 +606,17 @@ def not_found() -> ApiError:
 def not_editable() -> ApiError:
     """§7.3's edit aimed at something other than a student's own turn."""
     return ApiError(ErrorCode.NOT_EDITABLE, status.HTTP_409_CONFLICT, copy=NOT_EDITABLE)
+
+
+def version_conflict() -> ApiError:
+    """§16.2's optimistic concurrency: the save's version is behind the document's.
+
+    `409` rather than `400` or `412`: the request is well-formed and current, and the
+    document's own state is what refuses it — precisely the status a client's generic HTTP
+    layer treats as "rebase and retry" rather than as a bug. Nothing was written, so the
+    copy's remedy (reload, then save again) loses none of the student's edit.
+    """
+    return ApiError(ErrorCode.VERSION_CONFLICT, status.HTTP_409_CONFLICT, copy=VERSION_CONFLICT)
 
 
 def read_only() -> ApiError:

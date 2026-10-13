@@ -1758,6 +1758,35 @@ class AppSettings(BaseSettings):
     an unbounded write is an unbounded allocation and an unbounded row, whichever student
     or assistant edit happens to produce it."""
 
+    document_revision_max_per_document: int = Field(default=1_000, gt=0)
+    """The most revisions one Writer document keeps (§16.2, §32.54).
+
+    Every edit stores a full content snapshot, so a document edited in a loop grows without
+    bound; this bounds that growth. The newest `n` are kept and the oldest beyond it are
+    pruned — a thousand edits is far past any real document, so the genesis revision
+    survives in practice while a runaway loop cannot fill the table. §32.54 makes revisions
+    append-only, so this is the one place that deletes them, and it deletes only the oldest
+    tail, never a middle state that would make a recent revert impossible."""
+
+    # ------------------------------------------- workspace workload limits (§6.4) ---
+    #
+    # §6.4's global per-minute limiter is a general abuse control; it does not bound how much
+    # *work* one account can queue, and these routes each cost orders of magnitude more than a
+    # read — an export render is CPU-bound work on a shared worker, a reference sync reads a
+    # whole external library, an upload holds credits and hands a file to the pipeline. Each
+    # gets its own hourly window so one account cannot make the shared workers do an hour's
+    # work in a minute. They are infrastructure controls, not metering: over one is a bare
+    # `429` with no copy, because no honest student reaches it (§6.4, §18).
+
+    export_rate_limit_per_hour: int = Field(default=60, gt=0)
+    """Export renders one account may request per hour (§16.4)."""
+
+    reference_import_rate_limit_per_hour: int = Field(default=30, gt=0)
+    """Reference-manager syncs and file imports one account may start per hour (§16.1)."""
+
+    library_upload_rate_limit_per_hour: int = Field(default=120, gt=0)
+    """Library uploads one account may open per hour (§16.1)."""
+
     # ------------------------------------------------------ analytics (§23) — P12 ---
 
     analytics_api_url: str | None = None

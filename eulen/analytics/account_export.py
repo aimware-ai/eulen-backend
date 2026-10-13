@@ -13,7 +13,9 @@ which is a different capability that already exists.
 `turn_requests` — every submission the account made, including those withdrawn or refused
 before they became messages (§7.9) — `generations`, `message_citations`, `user_memories`
 **including superseded rows**,
-`library_items`, `documents` with revisions, `scheduled_tasks` and runs, `credit_ledger`
+`library_items`, `documents` with revisions and their `document_citations`, the imported
+`reference_import_records` and the `reference_manager_connections` behind them,
+`card_sets` with their `cards`, `scheduled_tasks` and runs, `credit_ledger`
 with every `ledger_lines` row that priced it, `notifications`, and the account's part in
 every study group (§16.5) — the groups it owns or was ever in, its own memberships, the
 invites it issued or redeemed, the reports it filed or was the subject of, and the group
@@ -86,7 +88,17 @@ from eulen.data.objects import ObjectStorage, StoragePrefix
 from eulen.memory.models import UserMemory
 from eulen.observability.redaction import REDACTED, is_credential_field
 from eulen.retention.models import Notification
-from eulen.workspace.models import Document, DocumentRevision, Export, LibraryItem
+from eulen.workspace.models import (
+    Card,
+    CardSet,
+    Document,
+    DocumentCitation,
+    DocumentRevision,
+    Export,
+    LibraryItem,
+    ReferenceImportRecord,
+    ReferenceManagerConnection,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -300,6 +312,45 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
             "document_revisions",
             select(DocumentRevision).where(DocumentRevision.document_id.in_(document_ids)),
         ),
+        # The citations a document's revisions carry — §16.2's `document_citations` — reached
+        # through the subject's own documents, the same way `message_citations` is reached
+        # through their messages.
+        await _extract(
+            session,
+            "document_citations",
+            select(DocumentCitation).where(DocumentCitation.document_id.in_(document_ids)),
+        ),
+        # §16.1's imported bibliographic records and the OAuth connections behind them. The
+        # connections carry `access_token`/`access_token_secret`/`refresh_token`, all redacted
+        # by §21.1's own predicate (`is_credential_field`), so the archive records that a
+        # vendor is linked without carrying the credential that links it.
+        await _extract(
+            session,
+            "reference_import_records",
+            select(ReferenceImportRecord).where(ReferenceImportRecord.user_id == subject_user_id),
+        ),
+        await _extract(
+            session,
+            "reference_manager_connections",
+            select(ReferenceManagerConnection).where(
+                ReferenceManagerConnection.user_id == subject_user_id
+            ),
+        ),
+        # §16.3's flashcards and quizzes, through the subject's own sets.
+        await _extract(
+            session,
+            "card_sets",
+            select(CardSet).where(CardSet.user_id == subject_user_id),
+        ),
+        await _extract(
+            session,
+            "cards",
+            select(Card).where(
+                Card.card_set_id.in_(
+                    select(CardSet.id).where(CardSet.user_id == subject_user_id).scalar_subquery()
+                )
+            ),
+        ),
         await _extract(session, "scheduled_tasks", tasks),
         await _extract(session, "task_runs", select(TaskRun).where(TaskRun.task_id.in_(task_ids))),
         await _extract(
@@ -378,20 +429,26 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
 async def _object_keys(session: AsyncSession, subject_user_id: uuid.UUID) -> dict[str, list[str]]:
     """The storage keys this account's record references (§25.4, §4.3).
 
-    Two classes, and both are named rather than inlined: attachments, which are the
-    student's own uploads, and generated exports, which are regenerable artifacts that may
-    already have expired. Rendered page images are omitted deliberately — they belong to
-    the corpus document rather than to the account, and a content-addressed page image is
-    shared across every student whose upload produced the same bytes (§32.22).
+    Three classes, and all named rather than inlined: chat attachments and Library
+    uploads, which are the student's own files, and generated exports, which are regenerable
+    artifacts that may already have expired. Rendered page images are omitted deliberately —
+    they belong to the corpus document rather than to the account, and a content-addressed
+    page image is shared across every student whose upload produced the same bytes (§32.22).
     """
     attachments = await session.execute(
         select(Attachment.storage_key).where(Attachment.owner_user_id == subject_user_id)
+    )
+    uploads = await session.execute(
+        select(LibraryItem.storage_key).where(
+            LibraryItem.user_id == subject_user_id, LibraryItem.storage_key.is_not(None)
+        )
     )
     exports = await session.execute(
         select(Export.storage_key).where(Export.user_id == subject_user_id)
     )
     return {
         "attachments": sorted({key for key in attachments.scalars().all() if key}),
+        "library_uploads": sorted({key for key in uploads.scalars().all() if key}),
         "exports": sorted({key for key in exports.scalars().all() if key}),
     }
 
