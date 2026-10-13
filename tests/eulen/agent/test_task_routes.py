@@ -297,12 +297,23 @@ async def test_pause_withdraws_the_pending_run_and_resume_schedules_a_fresh_one(
     task_id = uuid.UUID((await _create(api, _monitoring(thread_id))).json()["id"])
     path = f"/v1/tasks/{task_id}"
 
+    # A task that paused itself for repeated failures (§14.3). Resuming is the student saying
+    # "try again", so it clears the count — left where the self-pause put it, the very next
+    # single failure paused the task again immediately (§14.5).
+    async with agent.database.session() as session:
+        from eulen.agent.models import ScheduledTask
+
+        row = await session.get(ScheduledTask, task_id)
+        assert row is not None
+        row.consecutive_failures = agent.settings.monitoring_max_consecutive_failures
+
     paused = await api.patch(path, params={"action": "pause"}, headers=bearer(TOKEN))
     assert paused.json()["status"] == TaskStatus.PAUSED.value
     assert await _pending(agent, task_id) == []
 
     resumed = await api.patch(path, params={"action": "resume"}, headers=bearer(TOKEN))
     assert resumed.json()["status"] == TaskStatus.ACTIVE.value
+    assert resumed.json()["consecutive_failures"] == 0
     assert len(await _pending(agent, task_id)) == 1
 
     # Resuming a task that is not paused changes nothing.

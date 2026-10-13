@@ -239,10 +239,14 @@ async def test_the_first_check_is_a_baseline_and_a_later_change_is_changed() -> 
     second = await check(walk, known=first.fingerprint)
     assert second.outcome is monitoring.CheckOutcome.UNCHANGED
 
-    # Content that differs from the baseline is a change, with the excerpt to digest.
-    changed = await check(ladder(_Cheap(body=PAGE + "<p>week ten</p>")), known=first.fingerprint)
+    # A stored fingerprint the page does not match is a change, with the excerpt to digest.
+    # The change is made by the *stored* value, not by serving different HTML: a page's
+    # fingerprinted text is the extractor's own main-content choice, and a test should not
+    # depend on which paragraph that is.
+    changed = await check(walk, known="a-fingerprint-no-real-page-produces")
     assert changed.outcome is monitoring.CheckOutcome.CHANGED
     assert changed.excerpt
+    assert changed.fingerprint == first.fingerprint
 
 
 async def test_a_page_the_cheap_rung_reads_costs_no_hosted_credits() -> None:
