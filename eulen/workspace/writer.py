@@ -22,11 +22,12 @@ from __future__ import annotations
 
 import difflib
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
@@ -119,17 +120,29 @@ async def _resolved_citations(
 
 
 async def _accepted_citations(
-    session: AsyncSession, document_id: uuid.UUID
+    session: AsyncSession, document_id: uuid.UUID, *, chunk_ids: Sequence[uuid.UUID]
 ) -> dict[tuple[uuid.UUID, str], DocumentCitation]:
-    """Every citation this document has already had verified, by `(chunk, quote)`.
+    """This document's already-verified citations for `chunk_ids`, by `(chunk, quote)`.
 
     The document's own history is what licenses keeping a citation whose source is gone: a
     source the student has since deleted purges its chunks, and refusing the next save because
     of it would make their own document uneditable for a reason they cannot see. Keyed on the
     **snapshot's** chunk id, because the live pointer is null once the source is deleted.
+
+    **Narrowed to the chunks actually in question**, so the read does not grow with a document's
+    history — which is append-only and unbounded (`list_revisions`). Only the citations that did
+    not resolve are looked up, and there are usually none.
     """
+    if not chunk_ids:
+        return {}
     found = await session.execute(
-        select(DocumentCitation).where(DocumentCitation.document_id == document_id)
+        select(DocumentCitation).where(
+            DocumentCitation.document_id == document_id,
+            or_(
+                DocumentCitation.source_chunk_id.in_(tuple(chunk_ids)),
+                DocumentCitation.chunk_id.in_(tuple(chunk_ids)),
+            ),
+        )
     )
     accepted: dict[tuple[uuid.UUID, str], DocumentCitation] = {}
     for row in found.scalars().all():
@@ -315,7 +328,10 @@ async def _write_revision(
             resolved = await _resolved_citations(
                 session, owner_user_id=owner_user_id, citations=citations
             )
-            accepted = await _accepted_citations(session, document.id)
+            unresolved = tuple(
+                citation.chunk_id for citation in citations if citation.chunk_id not in resolved
+            )
+            accepted = await _accepted_citations(session, document.id, chunk_ids=unresolved)
             for citation in citations:
                 session.add(_citation_row(document, revision, citation, resolved, accepted))
         elif citations_from is not None:
