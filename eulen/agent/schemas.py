@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from decimal import Decimal
+from enum import StrEnum
 from typing import Annotated, Final
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -96,6 +97,35 @@ class CouncilResponse(BaseModel):
 # ---------------------------------------------------------------- agent tasks ---
 
 
+class PreparationLead(StrEnum):
+    """How far ahead of a one-shot deadline the preparation runs (§14.1, §14.2).
+
+    A whole-deadline vocabulary rather than a raw minute count, so the value a client sends
+    is one a student would recognise and a typo cannot schedule a preparation that is late by
+    an arbitrary amount. `AT_DEADLINE` is the explicit zero: prepare at the deadline itself,
+    preserved for a student who wants the task to run on the day and not before.
+    """
+
+    AT_DEADLINE = "at_deadline"
+    ONE_HOUR = "one_hour"
+    ONE_DAY = "one_day"
+    THREE_DAYS = "three_days"
+    ONE_WEEK = "one_week"
+
+
+PREPARATION_LEAD_MINUTES: Final[dict[PreparationLead, int]] = {
+    PreparationLead.AT_DEADLINE: 0,
+    PreparationLead.ONE_HOUR: 60,
+    PreparationLead.ONE_DAY: 24 * 60,
+    PreparationLead.THREE_DAYS: 3 * 24 * 60,
+    PreparationLead.ONE_WEEK: 7 * 24 * 60,
+}
+"""Each preset's lead in minutes, the single place a preset and a stored figure meet.
+
+The stored column is the minute count, so a schedule's own computation (`tasks._next_for`)
+needs no knowledge of this vocabulary; the enum is only the API's spelling of it."""
+
+
 class TaskRequest(BaseModel):
     """`POST /v1/tasks` (§14.1, §14.2)."""
 
@@ -108,6 +138,13 @@ class TaskRequest(BaseModel):
     timezone: str
     rrule: str | None = None
     deadline_at: datetime | None = None
+    prepare_before: PreparationLead = PreparationLead.ONE_DAY
+    """How far ahead of `deadline_at` a one-shot deadline task prepares (§14.1).
+
+    Meaningful only for `schedule_kind=deadline` without a rule, where the occurrence is
+    `deadline_at - lead` rather than `deadline_at`; ignored for a recurring task, whose
+    occurrences come from its rule. Defaults to a day before, so a student who says nothing
+    gets a preparation they can still act on rather than one that arrives with the deadline."""
     monitoring_target_url: str | None = None
     skill_id: uuid.UUID | None = None
 
@@ -124,6 +161,9 @@ class TaskResponse(BaseModel):
     rrule: str | None
     next_run_at: datetime
     deadline_at: datetime | None
+    prepare_before_minutes: int
+    """How far ahead of `deadline_at` this task prepares, in minutes — the stored figure a
+    `PreparationLead` preset maps to (§14.1). `0` is `at_deadline`."""
     consecutive_failures: int
     check_credits: Decimal | None
     """The most one check of an ordinary page costs a student, in credits — set for a monitoring
@@ -180,6 +220,10 @@ class SkillResponse(BaseModel):
     provenance: SkillProvenance
     name: str
     description: str
+    status: SkillStatus
+    """The student's own on/off switch (§15.5), echoed so a client can render it. `dormant`
+    is switched off: hidden from the catalog, un-invocable, and not offered in the community
+    library."""
     owned_by_me: bool
 
 

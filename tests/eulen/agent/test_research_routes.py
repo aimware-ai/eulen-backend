@@ -209,6 +209,33 @@ async def test_mach_gets_one_run_per_rolling_five_days(
     assert await _remaining(api) >= before
 
 
+async def test_a_run_that_failed_on_eulens_side_does_not_consume_the_allowance(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    queue: RecordingQueue,
+) -> None:
+    """§12.4 (founder, 2026-10-13): a run that failed on Eulen's or the provider's side is not
+    a use of the capability, so it does not burn the one run Mach gets per rolling five days —
+    a provider outage or a deploy must not spend a student's whole allowance."""
+    user_id = await signed_in(api, identity, TOKEN)
+    await subscribe(user_id, Tier.MACH)
+    thread_id = await open_thread(api, TOKEN)
+    first = await _start(api, thread_id, confirmed=True)
+    assert first.status_code == status.HTTP_200_OK, first.text
+
+    async with agent.database.session() as session:
+        run = await session.get(DeepResearchRun, uuid.UUID(first.json()["id"]))
+        assert run is not None
+        run.status = DeepResearchStatus.FAILED
+
+    second = await _start(api, thread_id, confirmed=True)
+
+    assert second.status_code == status.HTTP_200_OK, second.text
+    assert len(queue.jobs) == 2
+
+
 async def test_a_run_cannot_be_pointed_at_another_students_thread(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,

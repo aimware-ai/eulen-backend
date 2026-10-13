@@ -41,6 +41,7 @@ from eulen.agent.models import (
     SkillProvenance,
     SkillPublication,
     SkillPublicationStatus,
+    SkillStatus,
     StudyGroup,
     StudyGroupMember,
     TaskKind,
@@ -48,6 +49,7 @@ from eulen.agent.models import (
 )
 from eulen.agent.runtime import AgentRuntime, runtime_of
 from eulen.agent.schemas import (
+    PREPARATION_LEAD_MINUTES,
     CouncilRequest,
     CouncilResponse,
     CouncilTakeResponse,
@@ -419,6 +421,7 @@ async def create_task(
                 timezone_name=body.timezone,
                 rrule=body.rrule,
                 deadline_at=body.deadline_at,
+                prepare_before_minutes=PREPARATION_LEAD_MINUTES[body.prepare_before],
                 monitoring_target_url=body.monitoring_target_url,
                 skill_id=body.skill_id,
                 max_active=runtime.settings.agent_tasks_max_per_user,
@@ -534,6 +537,7 @@ def _task_response(runtime: AgentRuntime, task: ScheduledTask) -> TaskResponse:
         rrule=task.rrule,
         next_run_at=task.next_run_at,
         deadline_at=task.deadline_at,
+        prepare_before_minutes=task.prepare_before_minutes,
         consecutive_failures=task.consecutive_failures,
         check_credits=_check_credits(runtime, task),
     )
@@ -693,6 +697,7 @@ async def get_skill(
             provenance=SkillProvenance(skill.provenance.value),
             name=skill.name,
             description=skill.description,
+            status=SkillStatus(skill.status.value),
             body=skill.body,
             owned_by_me=skill.owner_user_id == principal.user_id,
         )
@@ -733,6 +738,7 @@ def _skill_response(skill: Skill, *, user_id: uuid.UUID) -> SkillResponse:
         provenance=SkillProvenance(skill.provenance.value),
         name=skill.name,
         description=skill.description,
+        status=SkillStatus(skill.status.value),
         owned_by_me=skill.owner_user_id == user_id,
     )
 

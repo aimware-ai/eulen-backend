@@ -240,9 +240,7 @@ async def test_the_first_check_is_a_baseline_and_a_later_change_is_changed() -> 
     assert second.outcome is monitoring.CheckOutcome.UNCHANGED
 
     # Content that differs from the baseline is a change, with the excerpt to digest.
-    changed = await check(
-        ladder(_Cheap(body=PAGE + "<p>week ten</p>")), known=first.fingerprint
-    )
+    changed = await check(ladder(_Cheap(body=PAGE + "<p>week ten</p>")), known=first.fingerprint)
     assert changed.outcome is monitoring.CheckOutcome.CHANGED
     assert changed.excerpt
 

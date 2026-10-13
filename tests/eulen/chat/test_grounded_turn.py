@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -25,6 +25,7 @@ import httpx2
 import pytest
 from fastapi import FastAPI, status
 
+from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.chat.models import MessageCitation
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.knowledge import corpus
@@ -600,6 +601,94 @@ async def test_a_general_question_signals_nothing(
     )
 
     assert "course_context_missing" not in [kind for kind, _ in frames(answered.text)]
+
+
+Subscribe = Callable[..., Awaitable[Subscription]]
+
+
+async def _mach_deep_research_student(
+    api: httpx2.AsyncClient, identity: Any, subscribe: Subscribe, token: str
+) -> None:
+    identity.issue(token, email=f"{token}@example.edu.jo")
+    me = await api.get("/v1/me", headers=bearer(token))
+    assert me.status_code == status.HTTP_200_OK, me.text
+    await subscribe(uuid.UUID(me.json()["id"]), Tier.MACH)
+
+
+async def test_a_high_scoring_turn_on_a_deep_research_tier_suggests_it(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any, subscribe: Subscribe
+) -> None:
+    """§6.3: the auto-suggested Deep Research door reaches the client — after the answer, and
+    only on a tier that can act on it, when the router's second threshold was crossed."""
+    install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=False, deep_research_score=0.95),
+            answers=["Here you go."],
+        ),
+    )
+    await _mach_deep_research_student(api, identity, subscribe, "deeper")
+    thread = await _thread(api, "deeper")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("deeper"),
+        json={"content": "Trace the historiography of the 1948 war"},
+    )
+
+    kinds = [kind for kind, _ in frames(answered.text)]
+    assert kinds.index("delta") < kinds.index("deep_research_suggested") < kinds.index("done")
+    [(_, payload)] = [
+        frame for frame in frames(answered.text) if frame[0] == "deep_research_suggested"
+    ]
+    assert payload["score"] == 0.95
+
+
+async def test_a_low_scoring_turn_is_not_suggested_deep_research(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any, subscribe: Subscribe
+) -> None:
+    """Below the router's second threshold there is nothing to suggest."""
+    install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=False, deep_research_score=0.2),
+            answers=["Here you go."],
+        ),
+    )
+    await _mach_deep_research_student(api, identity, subscribe, "shallow")
+    thread = await _thread(api, "shallow")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("shallow"),
+        json={"content": "what is mitosis"},
+    )
+
+    assert "deep_research_suggested" not in [kind for kind, _ in frames(answered.text)]
+
+
+async def test_an_idle_turn_is_never_suggested_deep_research(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """Idle cannot escalate, so no suggestion is sent whatever the score would be — the router
+    is not even asked for one for a tier that cannot act on it (§12.4)."""
+    install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=False, deep_research_score=0.95),
+            answers=["Here you go."],
+        ),
+    )
+    identity.issue("idle-suggest", email="idlesuggest@example.edu.jo")
+    thread = await _thread(api, "idle-suggest")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("idle-suggest"),
+        json={"content": "Trace the historiography of the 1948 war"},
+    )
+
+    assert "deep_research_suggested" not in [kind for kind, _ in frames(answered.text)]
 
 
 # ------------------------------------------------------------------------ scope ---

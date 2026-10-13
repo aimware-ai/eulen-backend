@@ -55,9 +55,7 @@ def upgrade() -> None:
 
     # ------------------------------------------------------------- idempotency ---
 
-    op.add_column(
-        "deep_research_runs", sa.Column("idempotency_key", sa.Text(), nullable=True)
-    )
+    op.add_column("deep_research_runs", sa.Column("idempotency_key", sa.Text(), nullable=True))
     op.create_unique_constraint(
         "uq_deep_research_runs_user_id_idempotency_key",
         "deep_research_runs",
@@ -70,12 +68,35 @@ def upgrade() -> None:
         ["user_id", "idempotency_key"],
     )
 
+    # -------------------------------------------------- the run's own effort (§12.3) ---
+
+    # Nullable, not defaulted: a run created before this column has no recorded effort, and
+    # `execute` falls back to the live dial for exactly those, as it did before. A default
+    # would invent an effort the run may not have been admitted at.
+    op.add_column("deep_research_runs", sa.Column("reasoning_effort", sa.Text(), nullable=True))
+
+    # ------------------------------------------- the deadline's lead (§14.1, §14.2) ---
+
+    # Added with the preset default so every existing task carries it. Its already-scheduled
+    # `next_run_at` is deliberately left where it was: recomputing a pending deadline task's
+    # occurrence could move it into the past and fire it at once, so only occurrences computed
+    # after this migration apply the lead (`tasks.create`, `tasks._next_for`).
+    op.add_column(
+        "scheduled_tasks",
+        sa.Column(
+            "prepare_before_minutes", sa.Integer(), server_default=sa.text("1440"), nullable=False
+        ),
+    )
+
     # ------------------------------------------------------- the ledger's purpose ---
 
     op.execute("ALTER TYPE model_purpose ADD VALUE IF NOT EXISTS 'deep_research_round'")
 
 
 def downgrade() -> None:
+    op.drop_column("scheduled_tasks", "prepare_before_minutes")
+    op.drop_column("deep_research_runs", "reasoning_effort")
+
     op.drop_constraint(
         "uq_council_sessions_user_id_idempotency_key", "council_sessions", type_="unique"
     )

@@ -135,6 +135,16 @@ class DeepResearchRun(Base, UserScopedMixin):
     query: Mapped[str] = mapped_column(nullable=False)
     """The student's original question, verbatim (§12.3)."""
 
+    reasoning_effort: Mapped[str | None] = mapped_column(default=None)
+    """The wire effort this run was admitted at (§12.3, §18.5), stored as text for the
+    reason `council_sessions.reasoning_effort` is.
+
+    Read back by `execute` so the rounds, the planning call and the report run at the effort
+    the hold was taken against, rather than at a dial read afresh: a student who raised their
+    preference between starting a run and its execution could otherwise spend past the hold
+    the run was admitted against. Nullable for a run created before this column existed, which
+    falls back to the live dial exactly as it did then."""
+
     plan: Mapped[dict[str, object] | None] = mapped_column(JSONB, default=None)
     """The structured research plan the planning call produced, or null before it has
     run (§12.3). `jsonb` because a plan's shape is this module's own concern, not a set
@@ -356,6 +366,22 @@ class ScheduledTask(Base, UserScopedMixin):
 
     next_run_at: Mapped[datetime] = mapped_column(nullable=False)
     deadline_at: Mapped[datetime | None] = mapped_column(default=None)
+
+    prepare_before_minutes: Mapped[int] = mapped_column(
+        Integer, server_default=text("1440"), nullable=False
+    )
+    """How far ahead of `deadline_at` this task prepares, in minutes (§14.1).
+
+    A one-shot `deadline` task's occurrence is `deadline_at - prepare_before_minutes`, not
+    `deadline_at` — the preparation is meant to be read and acted on *before* the date, not
+    on it. `0` prepares at the deadline. Ignored for a recurring task, whose occurrences come
+    from its rule. The subtraction is an absolute offset from an aware instant, so a DST
+    transition between now and the deadline moves nothing.
+
+    The default is one day, and it is a `server_default` so a task created before this column
+    existed carries it too — **its already-scheduled occurrence is left where it was**, since
+    moving a pending deadline task could fire it immediately; only occurrences computed after
+    the migration apply the lead."""
 
     status: Mapped[TaskStatus] = mapped_column(_enum(TaskStatus, "task_status"), nullable=False)
 

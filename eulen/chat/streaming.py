@@ -207,6 +207,22 @@ class EventKind(StrEnum):
     Until it arrives a client shows a diagram block as the code it is: the text has streamed,
     but a specification is judged only whole, and one that fails is never drawn."""
 
+    DEEP_RESEARCH_SUGGESTED = "deep_research_suggested"
+    """This turn looks like it needs more than a baseline answer, and the tier can act on it
+    (§6.3, §12.4).
+
+    The auto-suggested Deep Research door reaching the client: a suggestion, never a change
+    of course, so what to say and whether to say it now is the client's, exactly as
+    `COURSE_CONTEXT_MISSING` is. Emitted once, after the answer, and **only when the router's
+    second threshold was crossed** — a tier that cannot escalate never sees it, and neither
+    does a turn the router scored below the threshold, so it is not a fact about every turn.
+    Carries the score itself, a number the architecture's own threshold is stated in terms of
+    and not internal mechanics of the kind §26.3 forbids disclosing, so a client can render the
+    suggestion against its own confidence if it wants to.
+
+    A run the student accepts from this is a normal, confirmed, manually started one — it
+    names its cost before committing (§6.3), exactly as the manual door does."""
+
     DONE = "done"
     """The generation finished. Carries the assistant message id."""
 
@@ -610,6 +626,11 @@ def research_progress(*, batches_completed: int, confidence: float) -> Event:
         kind=EventKind.RESEARCH_PROGRESS,
         data={"batches_completed": batches_completed, "confidence": confidence},
     )
+
+
+def deep_research_suggested(*, score: float) -> Event:
+    """The auto-suggested Deep Research door (§6.3). See `EventKind.DEEP_RESEARCH_SUGGESTED`."""
+    return Event(kind=EventKind.DEEP_RESEARCH_SUGGESTED, data={"score": score})
 
 
 def notification_event(*, notification_id: str, category: str, payload: Mapping[str, Any]) -> Event:

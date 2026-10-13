@@ -42,7 +42,6 @@ author never reaches an adopter, because there is no reference left to change.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
 
@@ -243,7 +242,11 @@ async def update(
 
     **`status` is the student's own on/off switch** (§15.5): `dormant` hides the skill from
     the catalog and refuses invocation without deleting anything, exactly as a downgrade
-    does — and it is independent of the tier computation `usable_provenances` performs.
+    does — and it is independent of the tier computation `usable_provenances` performs. A
+    switch that changes the status **withdraws a listing too**, for the reason an edit does:
+    a listing is a reviewed artefact of a skill a student was offering, and "off" means off
+    everywhere, not only in their own catalog (founder, 2026-10-13). Switching back on leaves
+    the listing `pending`, so it is reviewed again before it is offered to anyone.
     """
     changed = False
     if name is not None and name != skill.name:
@@ -255,8 +258,9 @@ async def update(
     if body is not None and body != skill.body:
         skill.body = body[: settings.skill_body_max_characters]
         changed = True
-    if status is not None:
+    if status is not None and status is not skill.status:
         skill.status = status
+        changed = True
     skill.updated_at = datetime.now(UTC)
     if changed:
         await _withdraw_listing(session, skill.id)
@@ -346,11 +350,18 @@ async def decide_publication(
 async def community_library(
     session: AsyncSession, *, limit: int, before: datetime | None
 ) -> list[Skill]:
-    """Every publicly listed skill, newest first, cursor-paginated (§26.3)."""
+    """Every publicly listed skill, newest first, cursor-paginated (§26.3).
+
+    Filtered to `active`, belt and braces with the withdraw-on-switch: a skill its author
+    switched off is not offered in the library, whatever state its listing is in.
+    """
     query = (
         select(Skill)
         .join(SkillPublication, SkillPublication.skill_id == Skill.id)
-        .where(SkillPublication.status == SkillPublicationStatus.LISTED)
+        .where(
+            SkillPublication.status == SkillPublicationStatus.LISTED,
+            Skill.status == SkillStatus.ACTIVE,
+        )
     )
     if before is not None:
         query = query.where(Skill.created_at < before)
@@ -392,52 +403,12 @@ async def adopt(
     return copy
 
 
-@dataclass(frozen=True, slots=True)
-class SuggestionCandidate:
-    """One skill Eulen noticed a repeated pattern might warrant (§15.1).
-
-    Never created silently — this is a proposal a student is asked about, and
-    `apply_suggestion` below is the only path that turns one into a real, active
-    `Skill` row.
-    """
-
-    name: str
-    description: str
-    body: str
-
-
-async def apply_suggestion(
-    session: AsyncSession,
-    *,
-    user_id: uuid.UUID,
-    subscription: Subscription,
-    candidate: SuggestionCandidate,
-    settings: AppSettings,
-) -> Skill:
-    """The student accepted a suggested skill — Mach+ (§15.1). Agent-created, and the
-    account's own from the moment it is accepted."""
-    if entitlements_for(subscription).skills is SkillAccess.PLATFORM:
-        raise errors.not_entitled()
-    skill = Skill(
-        owner_user_id=user_id,
-        provenance=SkillProvenance.AGENT_CREATED,
-        name=candidate.name,
-        description=candidate.description[: settings.skill_description_max_characters],
-        body=candidate.body[: settings.skill_body_max_characters],
-        status=SkillStatus.ACTIVE,
-    )
-    session.add(skill)
-    await session.flush()
-    return skill
-
-
 __all__ = [
     "CATALOG_CLOSE",
     "CATALOG_OPEN",
+    "SKILL_NAME_MAX_CHARACTERS",
     "SkillNotInvocableError",
-    "SuggestionCandidate",
     "adopt",
-    "apply_suggestion",
     "catalog_for",
     "catalog_message",
     "community_library",

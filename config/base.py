@@ -1552,6 +1552,20 @@ class AppSettings(BaseSettings):
     morphology" — a single shared threshold would silently assume the two calibrate
     alike."""
 
+    deep_research_escalation_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
+    """The router's second threshold, above which a turn's answer suggests Deep Research
+    (§6.3, §12.4).
+
+    The classification produces `deep_research_score` in `[0, 1]` for a tier that can act on
+    it, and this is the value at or above which the chat stream emits
+    `deep_research_suggested` — the auto-suggested door reaching the client, after the answer.
+    The blueprint names "a second threshold" without a number, so the figure is Eulen's own
+    and lives here: it is a tuning value, and a deployment can move it without a code change.
+    Idle never crosses it in practice — the router is not asked for a score there
+    (`escalation_applies`), so no suggestion is ever emitted for a tier that cannot escalate.
+    **Unvalidated, like the stop thresholds** — calibrated against real turns before it is
+    trusted."""
+
     deep_research_stop_weight_coverage: float = Field(default=0.4, ge=0.0, le=1.0)
     """The coverage term's weight in §12.3's stop-condition formula."""
 

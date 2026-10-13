@@ -411,6 +411,7 @@ class TurnRunner:
         embedding_model: str | None = None,
         diagram_max_characters: int = 20_000,
         attachment_byte_budget: int = 262_144,
+        deep_research_escalation_threshold: float = 0.7,
     ) -> None:
         self._database = database
         self._metered = metered
@@ -428,6 +429,9 @@ class TurnRunner:
         (§9.3). Read here as well as at the wire so that only the files that will fit are ever
         read out of the database."""
         """`diagram_max_characters`, the bound an answer's diagram blocks are judged by."""
+        self._deep_research_escalation_threshold = deep_research_escalation_threshold
+        """`deep_research_escalation_threshold`, the router's second threshold the
+        auto-suggested Deep Research door fires at (§6.3)."""
 
     def effort(self, dial: ReasoningTemperature) -> ReasoningEffort:
         """The wire effort this runner sends for a chat turn (§9.5, §32.34).
@@ -944,6 +948,7 @@ class TurnRunner:
                 for call in prepared.embedding_calls:
                     metered.record_call(call)
                 assembled: assembly.Assembly | None = None
+                decision: routing.RoutingDecision | None = None
                 held = False
                 received = False
                 generation_started: datetime | None = None
@@ -1059,6 +1064,19 @@ class TurnRunner:
                 ),
             )
             return
+        # §6.3's auto-suggested Deep Research door. After the answer, and only when the
+        # router's second threshold was crossed and the tier can act on it — a suggestion,
+        # never a change of course, so the client decides what to say (§6.3, §12.4). A turn
+        # whose router never scored it, or scored it below the threshold, says nothing.
+        if (
+            decision is not None
+            and decision.deep_research_score >= self._deep_research_escalation_threshold
+            and routing.escalation_applies(entitlements_for(subscription).deep_research)
+        ):
+            yield await self._publish(
+                generation_id,
+                streaming.deep_research_suggested(score=decision.deep_research_score),
+            )
         yield await self._publish(
             generation_id, streaming.done(message_id=str(prepared.assistant_message_id))
         )

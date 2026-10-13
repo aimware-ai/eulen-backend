@@ -234,6 +234,11 @@ async def start(
     Council and holds one reservation, not two.
     """
     if idempotency_key is not None:
+        # Locked before the key is looked up, so two retries arriving at once serialise: the
+        # second waits for the first's session to commit and finds it, rather than both
+        # missing it and racing the unique constraint to a `500` (the same row
+        # `deep_research.start` locks for the same reason).
+        await session.execute(select(User.id).where(User.id == user.id).with_for_update())
         existing = (
             (
                 await session.execute(

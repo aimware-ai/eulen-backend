@@ -13,11 +13,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-import pytest
-
-from eulen.accounts import errors
-from eulen.accounts.models import Language, User
-from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
+from eulen.accounts.models import Language
 from eulen.agent import research_tools, skills
 from eulen.agent.models import Skill, SkillProvenance, SkillStatus
 from eulen.agent.runtime import AgentRuntime
@@ -200,42 +196,3 @@ def test_the_catalog_is_one_user_message_of_bounded_descriptions() -> None:
         "- Explain Simply: Plain word",
         skills.CATALOG_CLOSE,
     ]
-
-
-async def test_an_accepted_suggestion_becomes_an_agent_created_skill_on_mach_and_up(
-    agent: AgentRuntime,
-) -> None:
-    """§15.1's middle rung: offered, never created silently, and the account's own once
-    accepted. Idle cannot accept one."""
-    candidate = skills.SuggestionCandidate(
-        name="Three Questions", description="d" * 10_000, body="Ask me three questions."
-    )
-    user_id = uuid.uuid4()
-    async with agent.database.session() as session:
-        session.add(User(id=user_id, email=f"{user_id.hex}@example.edu.jo"))
-        await session.flush()
-
-        def on(tier: Tier) -> Subscription:
-            return Subscription(user_id=user_id, tier=tier, status=SubscriptionStatus.ACTIVE)
-
-        with pytest.raises(errors.ApiError) as refused:
-            await skills.apply_suggestion(
-                session,
-                user_id=user_id,
-                subscription=on(Tier.IDLE),
-                candidate=candidate,
-                settings=agent.settings,
-            )
-        assert refused.value.code is errors.ErrorCode.NOT_ENTITLED
-
-        skill = await skills.apply_suggestion(
-            session,
-            user_id=user_id,
-            subscription=on(Tier.MACH),
-            candidate=candidate,
-            settings=agent.settings,
-        )
-
-    assert skill.provenance is SkillProvenance.AGENT_CREATED
-    assert skill.owner_user_id == user_id
-    assert len(skill.description) == agent.settings.skill_description_max_characters

@@ -90,7 +90,7 @@ from eulen.inference.metered import (
     Turn as MeteredTurn,
 )
 from eulen.inference.prompt import region_a
-from eulen.inference.reasoning import effort_for
+from eulen.inference.reasoning import ReasoningEffort, effort_for
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import citations as citation_rules
@@ -160,21 +160,27 @@ def _stop_weights(settings: AppSettings, *, arabic: bool) -> StopWeights:
 async def _mach_runs_in_window(
     session: AsyncSession, user_id: uuid.UUID, *, since: datetime
 ) -> int:
-    """How many Deep Research runs this student has started in the trailing window
-    (§12.4). Every run counts, including one that later failed or was cancelled — the
-    allowance is about how many times the capability was drawn on, not how many
-    finished cleanly."""
+    """How many Deep Research runs this student has drawn on in the trailing window (§12.4).
+
+    A run the student got value from — one that completed, or one they cancelled themselves —
+    counts. A run that **failed on Eulen's or the provider's side** does not (founder,
+    2026-10-13): a dispatch that errored, a deploy that closed the run, or a provider outage
+    is not a use of the capability, and letting a bad provider day burn the whole of Mach's
+    allowance charged the student for Eulen's fault. Every other status counts, including a
+    run still in flight, so a burst of concurrent starts cannot each read a count below the
+    cap — the count is taken under the student's own row lock (`start`).
+    """
     found = await session.execute(
         select(DeepResearchRun).where(
-            DeepResearchRun.user_id == user_id, DeepResearchRun.created_at >= since
+            DeepResearchRun.user_id == user_id,
+            DeepResearchRun.created_at >= since,
+            DeepResearchRun.status != DeepResearchStatus.FAILED,
         )
     )
     return len(found.scalars().all())
 
 
-def _planning_request(
-    language: Language, query: str, dial: ReasoningTemperature
-) -> InferenceRequest:
+def _planning_request(language: Language, query: str, effort: ReasoningEffort) -> InferenceRequest:
     return InferenceRequest(
         messages=(
             region_a(language),
@@ -182,14 +188,14 @@ def _planning_request(
             WireMessage.user(PLANNING_INSTRUCTION),
         ),
         purpose=Purpose.DEEP_RESEARCH_PLAN,
-        effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial),
+        effort=effort,
     )
 
 
 def synthesis_reserve(
     metering: CreditService,
     client: InferenceClient,
-    dial: ReasoningTemperature,
+    effort: ReasoningEffort,
     at: datetime,
 ) -> Decimal:
     """What a run keeps aside for its report from the first step (§12.3).
@@ -203,7 +209,7 @@ def synthesis_reserve(
         metering,
         client,
         input_tokens=metering.settings.context_budget_tokens,
-        effort=effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial),
+        effort=effort,
         at=at,
     )
 
@@ -223,8 +229,12 @@ def opening_hold(
     plan's own prompt. Held at start so an admitted run always researches at least once and
     always reports; every round after it is held as it comes (`Turn.enable_steps`).
     """
-    plan = request_bound(metering, client, _planning_request(language, query, dial), at)
-    return hold_credits(usd_of(plan * 2 + synthesis_reserve(metering, client, dial, at)))
+    plan_effort = effort_for(Purpose.DEEP_RESEARCH_PLAN, dial)
+    synthesis_effort = effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial)
+    plan = request_bound(metering, client, _planning_request(language, query, plan_effort), at)
+    return hold_credits(
+        usd_of(plan * 2 + synthesis_reserve(metering, client, synthesis_effort, at))
+    )
 
 
 async def start(
@@ -259,6 +269,11 @@ async def start(
         raise errors.confirmation_required()
 
     if idempotency_key is not None:
+        # The student's own row, locked before the key is looked up, so two retries that
+        # arrive at once serialise: the second waits for the first's run to commit and finds
+        # it, rather than both missing it and racing the unique constraint to a `500`. The
+        # same row the Mach cap locks below, taken once.
+        await session.execute(select(User.id).where(User.id == user.id).with_for_update())
         existing = (
             (
                 await session.execute(
@@ -292,6 +307,7 @@ async def start(
         ):
             raise errors.deep_research_allowance_exhausted()
 
+    dial = user.reasoning_default
     admission = await credit_service.reserve(
         session,
         subscription,
@@ -302,7 +318,7 @@ async def start(
             client,
             language=user.preferred_language,
             query=query,
-            dial=user.reasoning_default,
+            dial=dial,
             at=moment,
         ),
     )
@@ -314,6 +330,9 @@ async def start(
         thread_id=thread_id,
         status=DeepResearchStatus.QUEUED,
         query=query,
+        # The effort the hold above was taken at, stored so `execute` runs the rounds and the
+        # report at the same one rather than at whatever the dial has since become (§18.5).
+        reasoning_effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial).value,
         idempotency_key=idempotency_key,
         reservation_id=admission.reservation.id,
         credits_reserved=admission.reservation.credits,
@@ -399,7 +418,15 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
         language = user.preferred_language
         university_id = user.university_id
         major_id = user.major_id
-        dial = user.reasoning_default
+        # The effort the run was admitted at, from its own row: the plan, the rounds and the
+        # report all run at it, so a dial raised between start and execution cannot spend past
+        # the hold the run took (§18.5). A run created before the column existed has none, and
+        # falls back to the dial exactly as it did then.
+        effort = (
+            ReasoningEffort(run.reasoning_effort)
+            if run.reasoning_effort is not None
+            else effort_for(Purpose.DEEP_RESEARCH_PLAN, user.reasoning_default)
+        )
 
     turn = MeteredTurn(
         client=collaborators.client,
@@ -412,7 +439,7 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
     )
     turn.enable_steps(
         protected=synthesis_reserve(
-            collaborators.credits, collaborators.client, dial, datetime.now(UTC)
+            collaborators.credits, collaborators.client, effort, datetime.now(UTC)
         )
     )
 
@@ -435,7 +462,7 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
         ):
             transcript: tuple[WireMessage, ...] = (region_a(language), WireMessage.user(query))
 
-            planning_request = _planning_request(language, query, dial)
+            planning_request = _planning_request(language, query, effort)
             try:
                 planned = await turn.parse(planning_request, DeepResearchPlan)
                 if planned.value.angles:
@@ -481,7 +508,7 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
                         turn,
                         messages=tuple(batch_transcript),
                         purpose=Purpose.DEEP_RESEARCH_ROUND,
-                        effort=effort_for(Purpose.DEEP_RESEARCH_ROUND, dial),
+                        effort=effort,
                         tools=tools,
                         call_ceiling=settings.deep_research_tool_call_ceiling,
                         default_timeout_seconds=settings.tool_call_timeout_seconds,
@@ -543,7 +570,7 @@ async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
                     database=collaborators.database,
                     transcript=transcript,
                     passages_gathered=tuple(budget.gathered.values()),
-                    dial=dial,
+                    effort=effort,
                     thread_id=thread_id,
                     author=user_id,
                     title=query,
@@ -628,7 +655,7 @@ async def _synthesise_and_publish(
     database: Database,
     transcript: tuple[WireMessage, ...],
     passages_gathered: tuple[Passage, ...],
-    dial: ReasoningTemperature,
+    effort: ReasoningEffort,
     thread_id: uuid.UUID,
     author: uuid.UUID,
     title: str,
@@ -648,7 +675,7 @@ async def _synthesise_and_publish(
     request = InferenceRequest(
         messages=base,
         purpose=Purpose.DEEP_RESEARCH_SYNTHESIS,
-        effort=effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial),
+        effort=effort,
     )
     current = (await turn.complete(request)).message.content
 
@@ -673,7 +700,7 @@ async def _synthesise_and_publish(
                 WireMessage.user(citation_rules.CORRECTIVE_INSTRUCTION),
             ),
             purpose=Purpose.DEEP_RESEARCH_SYNTHESIS,
-            effort=effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial),
+            effort=effort,
         )
         try:
             # Eulen's own error to correct, so Eulen's cost (§18.9 Group B) — made only

@@ -144,6 +144,7 @@ async def create(
     timezone_name: str,
     rrule: str | None,
     deadline_at: datetime | None,
+    prepare_before_minutes: int,
     monitoring_target_url: str | None,
     skill_id: uuid.UUID | None,
     max_active: int,
@@ -171,9 +172,7 @@ async def create(
         )
     )
     if (standing or 0) >= max_active:
-        raise TaskValidationError(
-            "This account already has as many standing tasks as it can have."
-        )
+        raise TaskValidationError("This account already has as many standing tasks as it can have.")
 
     moment = now if now is not None else datetime.now(UTC)
     if kind is TaskKind.RECURRING_MONITORING:
@@ -209,8 +208,13 @@ async def create(
                 anchor=moment,
                 deadline=deadline_at,
             )
-        else:
-            next_run = deadline_at
+        elif deadline_at is not None:
+            # A one-shot deadline prepares `prepare_before_minutes` ahead of the deadline,
+            # not at it — a preparation that arrives with the deadline is one the student
+            # cannot act on. An absolute offset from an aware instant, so DST moves nothing.
+            next_run = deadline_at - timedelta(minutes=prepare_before_minutes)
+        else:  # pragma: no cover — a ruleless task is `deadline`, whose deadline was required
+            raise TaskValidationError("A deadline-scheduled task needs a deadline.")
     except (
         scheduling.InvalidTimezoneError,
         scheduling.InvalidRecurrenceError,
@@ -225,7 +229,22 @@ async def create(
     # A deadline already behind us is no future occurrence either: scheduled as given, it
     # would be claimed the moment the dispatcher next polled, preparing for a date that
     # has passed.
-    if next_run is None or next_run <= moment:
+    if next_run is None:
+        raise TaskValidationError("This schedule has no future occurrence.")
+    if next_run <= moment:
+        if (
+            schedule_kind is ScheduleKind.DEADLINE
+            and deadline_at is not None
+            and deadline_at > moment
+        ):
+            # The deadline is still ahead but the lead reaches past now: there is no future
+            # instant to prepare at. Named so the student knows which of the two to move,
+            # rather than a bare "no future occurrence". A deadline already behind us is the
+            # ordinary no-future-occurrence case below.
+            raise TaskValidationError(
+                "The deadline is less than the preparation lead away. Choose a shorter lead "
+                "or a later deadline."
+            )
         raise TaskValidationError("This schedule has no future occurrence.")
 
     task = ScheduledTask(
@@ -239,6 +258,7 @@ async def create(
         timezone=timezone_name,
         next_run_at=next_run,
         deadline_at=deadline_at,
+        prepare_before_minutes=prepare_before_minutes,
         status=TaskStatus.ACTIVE,
         monitoring_target_url=monitoring_target_url,
         # The recurrence's fixed anchor (`scheduling._anchor`), so it is set to the instant
@@ -351,6 +371,11 @@ def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
     one-shot deadline otherwise, whatever the schedule kind: `create` decides on the rule's
     presence, and deciding here on the kind instead gave a deadline task with a rule its
     first occurrence from the rule and every later one from the deadline.
+
+    The one-shot occurrence is `deadline_at - prepare_before_minutes`, the same lead `create`
+    schedules the first one by, so a resumed or advanced one-shot lands where it would have
+    (`DeadlineWindow` is not used here for exactly that reason: its `next_run` returns the
+    deadline itself, without the lead).
     """
     if task.rrule:
         return scheduling.next_occurrence(
@@ -360,8 +385,10 @@ def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
             anchor=task.created_at,
             deadline=task.deadline_at,
         )
-    window = scheduling.DeadlineWindow(task.deadline_at) if task.deadline_at else None
-    return window.next_run(after=after) if window is not None else None
+    if task.deadline_at is None:
+        return None
+    occurrence = task.deadline_at - timedelta(minutes=task.prepare_before_minutes)
+    return occurrence if occurrence > after else None
 
 
 _FINITE_RULE: Final = re.compile(r"\b(COUNT|UNTIL)=", re.IGNORECASE)
