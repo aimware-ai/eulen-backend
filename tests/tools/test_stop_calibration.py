@@ -351,6 +351,6 @@ def test_the_record_prices_its_tokens_from_the_committed_serving_model(
     assert serving["INFERENCE_MODEL"]
     rate = calibration._input_rate(serving)
     assert rate is not None
-    assert (
-        derived["languages"]["en"]["efficiency"]["cost_per_million_input_tokens_usd"] == str(rate)
+    assert derived["languages"]["en"]["efficiency"]["cost_per_million_input_tokens_usd"] == str(
+        rate
     )

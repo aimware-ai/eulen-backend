@@ -1526,10 +1526,11 @@ class AppSettings(BaseSettings):
     deep_research_stop_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
     """The confidence threshold a Deep Research run stops at (§12.3, §32.47).
 
-    Calibrated per language on the gold set (`tools/stop_calibration.py`, record at
-    `eval/launch/stop_calibration.json`, kept true by `--check`): the smallest threshold at
-    which at most 1 simulated run in 400 stops before reading the source that answers the
-    question. This is English's; see `deep_research_stop_threshold_ar` for Arabic's."""
+    Calibrated per language on the gold set and on a curated multi-source set
+    (`tools/stop_calibration.py`, record at `eval/launch/stop_calibration.json`, kept true by
+    `--check`): the smallest threshold at which at most 1 simulated run in 400 stops before
+    reading the sources that answer the question. This is English's; see
+    `deep_research_stop_threshold_ar` for Arabic's."""
 
     deep_research_stop_threshold_ar: float = Field(default=0.75, ge=0.0, le=1.0)
     """Arabic's stop threshold, held separately from English's (§12.3).
@@ -1546,15 +1547,15 @@ class AppSettings(BaseSettings):
     deep_research_stop_min_sources: int = Field(default=3, gt=0)
     """The fewest distinct sources an English run reads before it may be judged saturated
     (§12.3, `eulen.agent.stopcondition`): a signal computed from fewer is an artefact of how
-    little was read, not of the question. At the calibrated threshold the number of simulated
-    runs that stop prematurely is the same at every minimum from 2 to 5
-    (`eval/launch/stop_calibration.json`), so the minimum is not what makes a run safe; it is
-    kept at 3 so that agreement is never judged on a single pair of sources."""
+    little was read, not of the question. Held at 3 so that agreement is never judged on a
+    single pair of sources, and on the multi-source scenario it is also the number of distinct
+    sources a run is asked to read. The record carries the premature count at every value from
+    2 to 5 at the threshold it chose, so the knob's effect is visible rather than assumed."""
 
     deep_research_stop_min_sources_ar: int = Field(default=3, gt=0)
     """Arabic's minimum sources, held apart from English's for the reason the threshold is —
-    the two term units are not comparable. Held at 3 for the same reason, with the
-    same check recorded for Arabic (`eval/launch/stop_calibration.json`)."""
+    the two term units are not comparable. Held at 3 for the same reason, with the same count
+    for every value recorded for Arabic (`eval/launch/stop_calibration.json`)."""
 
     deep_research_stop_min_batches: int = Field(default=2, gt=0)
     """The fewest searched batches before a run may be judged saturated: saturation is a
