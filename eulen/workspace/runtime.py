@@ -24,6 +24,7 @@ from eulen.knowledge import ingest as batch_embed
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
+from eulen.security.secretbox import SecretBox, SecretBoxError, parse_keys
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor
 
@@ -52,6 +53,10 @@ class WorkspaceRuntime:
     """Where Library ingestion, reference-manager import and export-render jobs are
     dispatched, or `None` where no broker is reachable (§24.2)."""
 
+    secrets: SecretBox | None = None
+    """What a student's Zotero and Mendeley tokens are encrypted with. `None` means the vendors
+    are unavailable — a connection is refused, never stored in the clear (§32.44)."""
+
     zotero_client_id: str | None = None
     zotero_client_secret: str | None = None
     zotero_redirect_uri: str | None = None
@@ -71,6 +76,21 @@ def runtime_of(request: Request) -> WorkspaceRuntime:
             "`create_app` builds it in the lifespan."
         )
     return runtime
+
+
+def build_secret_box(settings: AppSettings) -> SecretBox | None:
+    """The box the reference-manager tokens are sealed with, or `None` where none is configured.
+
+    A malformed key is a boot failure, not a silent `None`: a deployment that meant to encrypt
+    and mistyped the key must not come up offering connections it cannot protect.
+    """
+    spec = settings.oauth_token_encryption_keys
+    if spec is None:
+        return None
+    try:
+        return parse_keys(spec.get_secret_value())
+    except SecretBoxError as error:
+        raise RuntimeError(f"OAUTH_TOKEN_ENCRYPTION_KEYS is malformed: {error}") from error
 
 
 def build_workspace_runtime(
@@ -110,6 +130,7 @@ def build_workspace_runtime(
         embed=embed,
     )
     return WorkspaceRuntime(
+        secrets=build_secret_box(settings),
         database=database,
         storage=storage,
         ingestor=ingestor,
@@ -133,4 +154,10 @@ def build_workspace_runtime(
     )
 
 
-__all__ = ["STATE_ATTRIBUTE", "WorkspaceRuntime", "build_workspace_runtime", "runtime_of"]
+__all__ = [
+    "STATE_ATTRIBUTE",
+    "WorkspaceRuntime",
+    "build_secret_box",
+    "build_workspace_runtime",
+    "runtime_of",
+]

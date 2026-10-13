@@ -11,6 +11,7 @@ from __future__ import annotations
 import types
 import uuid
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
@@ -18,17 +19,24 @@ import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select
 
+from eulen.security import secretbox
+from eulen.security.secretbox import SecretBox
 from eulen.workspace import reference_manager_router as routes
 from eulen.workspace.models import ReferenceManagerConnection, ReferenceManagerVendor
+from eulen.workspace.reference_manager import connections
 from eulen.workspace.runtime import STATE_ATTRIBUTE, WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 from tests.eulen.agent.conftest import RecordingQueue, signed_in
 
 TOKEN = "reference-student"
 DIGEST = "ab" * 32
+BOX = SecretBox(keys={"k1": b"\x01" * 32}, primary="k1")
+ASKED: list[httpx2.Request] = []
+"""Every request the in-process vendors received, so a test can see what was and was not asked."""
 
 
 def _vendors(request: httpx2.Request) -> httpx2.Response:
+    ASKED.append(request)
     if request.url.host == "www.zotero.org" and request.url.path == "/oauth/request":
         # Signed in the query string (`client.sign` with the default signature placement).
         assert "oauth_signature" in request.url.params
@@ -49,8 +57,10 @@ def _vendors(request: httpx2.Request) -> httpx2.Response:
 def configured(
     api_app: FastAPI, workspace: WorkspaceRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> WorkspaceRuntime:
+    ASKED.clear()
     runtime = replace(
         workspace,
+        secrets=BOX,
         zotero_client_id="z-id",
         zotero_client_secret="z-secret",
         zotero_redirect_uri="https://eulen.test/v1/reference-managers/zotero/callback",
@@ -60,7 +70,8 @@ def configured(
     )
     setattr(api_app.state, STATE_ATTRIBUTE, runtime)
     vendor = types.SimpleNamespace(
-        AsyncClient=lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(_vendors))
+        AsyncClient=lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(_vendors)),
+        HTTPError=httpx2.HTTPError,
     )
     monkeypatch.setattr(routes, "httpx2", vendor)
     return runtime
@@ -107,7 +118,14 @@ async def test_zotero_connects_and_its_first_import_is_dispatched(
     assert callback.json() == {"status": "connected"}
     [connection] = await _connections(configured)
     assert connection.vendor is ReferenceManagerVendor.ZOTERO
-    assert (connection.access_token, connection.external_account_id) == ("acc-token", "4242")
+    assert connection.external_account_id == "4242"
+    # Stored encrypted: the column holds an envelope, and only the service can open it.
+    assert connection.access_token.startswith(secretbox.PREFIX)
+    assert "acc-token" not in connection.access_token
+    assert connection.access_token_secret is not None
+    assert "acc-secret" not in connection.access_token_secret
+    opened = connections.open_tokens(BOX, connection)
+    assert (opened.access_token, opened.access_token_secret) == ("acc-token", "acc-secret")
     assert queue.jobs == [("import_zotero", (str(student),))]
 
     # The state is single-use: replaying the callback finds nothing.
@@ -137,7 +155,19 @@ async def test_mendeley_connects_twice_into_one_connection(
         assert callback.json() == {"status": "connected"}
 
     [connection] = await _connections(configured)
-    assert (connection.access_token, connection.refresh_token) == ("m-access", "m-refresh")
+    opened = connections.open_tokens(BOX, connection)
+    assert (opened.access_token, opened.refresh_token) == ("m-access", "m-refresh")
+    assert connection.access_token.startswith(secretbox.PREFIX)
+    assert connection.refresh_token is not None and connection.refresh_token.startswith(
+        secretbox.PREFIX
+    )
+    # Mendeley's token lives an hour; the connection knows when, so the job refreshes in time.
+    assert connection.token_expires_at is not None
+    assert (
+        timedelta(minutes=50)
+        < connection.token_expires_at - datetime.now(UTC)
+        <= timedelta(hours=1)
+    )
     assert [name for name, _ in queue.jobs] == ["import_mendeley", "import_mendeley"]
 
 
@@ -189,6 +219,15 @@ async def test_sync_dispatches_or_says_the_queue_is_unavailable(
     workspace: WorkspaceRuntime,
     queue: RecordingQueue,
 ) -> None:
+    for vendor in (ReferenceManagerVendor.ZOTERO, ReferenceManagerVendor.MENDELEY):
+        async with workspace.database.session() as session:
+            await connections.save(
+                session,
+                BOX,
+                user_id=student,
+                vendor=vendor,
+                tokens=connections.Tokens(access_token="at", access_token_secret="ats"),
+            )
     queued = await api.post("/v1/reference-managers/zotero/sync", headers=bearer(TOKEN))
     assert (queued.status_code, queued.json()) == (202, {"status": "queued"})
     assert queue.jobs == [("import_zotero", (str(student),))]
@@ -201,6 +240,221 @@ async def test_sync_dispatches_or_says_the_queue_is_unavailable(
         setattr(api_app.state, STATE_ATTRIBUTE, replace(workspace, queue=broken))
         down = await api.post("/v1/reference-managers/mendeley/sync", headers=bearer(TOKEN))
         assert down.json() == {"status": "queue_unavailable"}
+
+
+# ------------------------------------------------- availability, health, disconnection ---
+
+
+async def _connect_directly(
+    runtime: WorkspaceRuntime, user_id: uuid.UUID, vendor: ReferenceManagerVendor
+) -> None:
+    zotero = vendor is ReferenceManagerVendor.ZOTERO
+    async with runtime.database.session() as session:
+        await connections.save(
+            session,
+            BOX,
+            user_id=user_id,
+            vendor=vendor,
+            tokens=connections.Tokens(
+                access_token="the-z-key" if zotero else "m-at",
+                access_token_secret="the-z-secret" if zotero else None,
+                refresh_token=None if zotero else "m-rt",
+            ),
+            external_account_id="4242" if zotero else None,
+        )
+
+
+async def test_the_list_shows_what_is_offered_and_how_each_connection_is_doing(
+    api: httpx2.AsyncClient, student: uuid.UUID, configured: WorkspaceRuntime
+) -> None:
+    await _connect_directly(configured, student, ReferenceManagerVendor.ZOTERO)
+    async with configured.database.session() as session:
+        await connections.record_sync(
+            session,
+            student,
+            ReferenceManagerVendor.ZOTERO,
+            connections.SyncOutcome.OK,
+            now=datetime.now(UTC),
+            imported=5,
+            skipped=2,
+        )
+
+    listed = await api.get("/v1/reference-managers", headers=bearer(TOKEN))
+
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    by_vendor = {entry["vendor"]: entry for entry in listed.json()}
+    assert set(by_vendor) == {"zotero", "mendeley", "endnote"}
+    zotero_entry = by_vendor["zotero"]
+    assert zotero_entry["available"] is True
+    assert zotero_entry["connection"]["status"] == "connected"
+    assert zotero_entry["connection"]["last_sync_outcome"] == "ok"
+    assert (
+        zotero_entry["connection"]["last_sync_imported"],
+        zotero_entry["connection"]["last_sync_skipped"],
+    ) == (5, 2)
+    assert by_vendor["mendeley"] == {"vendor": "mendeley", "available": True, "connection": None}
+    # A token, or anything derived from one, is never in the body.
+    assert "the-z-key" not in listed.text and "the-z-secret" not in listed.text
+    assert secretbox.PREFIX not in listed.text
+
+
+async def test_a_vendor_the_deployment_cannot_protect_tokens_for_is_not_offered(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    student: uuid.UUID,
+    configured: WorkspaceRuntime,
+) -> None:
+    """Credentials for the vendor but no encryption key: it is unavailable, and nothing is stored
+    in the clear instead."""
+    setattr(api_app.state, STATE_ATTRIBUTE, replace(configured, secrets=None))
+
+    listed = await api.get("/v1/reference-managers", headers=bearer(TOKEN))
+    started = [
+        await api.post(f"/v1/reference-managers/{vendor}/connect", headers=bearer(TOKEN))
+        for vendor in ("zotero", "mendeley")
+    ]
+
+    by_vendor = {entry["vendor"]: entry for entry in listed.json()}
+    assert by_vendor["zotero"]["available"] is False
+    assert by_vendor["mendeley"]["available"] is False
+    assert [response.status_code for response in started] == [404, 404]
+    assert await _connections(configured) == []
+
+
+async def test_disconnecting_zotero_removes_the_grant_and_asks_zotero_to_end_it(
+    api: httpx2.AsyncClient, student: uuid.UUID, configured: WorkspaceRuntime
+) -> None:
+    await _connect_directly(configured, student, ReferenceManagerVendor.ZOTERO)
+    ASKED.clear()
+
+    gone = await api.delete("/v1/reference-managers/zotero", headers=bearer(TOKEN))
+
+    assert gone.json() == {"status": "disconnected", "revoked": True}
+    assert await _connections(configured) == []
+    assert [(request.method, request.url.path) for request in ASKED] == [
+        ("DELETE", "/keys/the-z-key")
+    ]
+
+
+async def test_disconnecting_mendeley_says_the_vendor_could_not_be_asked_to_revoke(
+    api: httpx2.AsyncClient, student: uuid.UUID, configured: WorkspaceRuntime
+) -> None:
+    """Mendeley documents no revocation endpoint. The honest answer is `revoked: false` — the
+    student ends access at Mendeley themselves — not a revocation that never happened."""
+    await _connect_directly(configured, student, ReferenceManagerVendor.MENDELEY)
+    ASKED.clear()
+
+    gone = await api.delete("/v1/reference-managers/mendeley", headers=bearer(TOKEN))
+
+    assert gone.json() == {"status": "disconnected", "revoked": False}
+    assert await _connections(configured) == []
+    assert ASKED == []
+
+
+async def test_disconnecting_what_is_not_connected_is_not_found(
+    api: httpx2.AsyncClient, student: uuid.UUID, configured: WorkspaceRuntime
+) -> None:
+    for vendor in ("zotero", "mendeley", "endnote"):
+        response = await api.delete(f"/v1/reference-managers/{vendor}", headers=bearer(TOKEN))
+        assert response.status_code == status.HTTP_404_NOT_FOUND, vendor
+
+
+async def test_disconnecting_never_touches_another_students_connection(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    student: uuid.UUID,
+    configured: WorkspaceRuntime,
+) -> None:
+    other = await signed_in(api, identity, "someone-else")
+    await _connect_directly(configured, other, ReferenceManagerVendor.ZOTERO)
+
+    mine = await api.delete("/v1/reference-managers/zotero", headers=bearer(TOKEN))
+
+    assert mine.status_code == status.HTTP_404_NOT_FOUND
+    assert [row.user_id for row in await _connections(configured)] == [other]
+
+
+async def test_a_connection_that_needs_the_student_says_so_instead_of_queueing_a_failure(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    configured: WorkspaceRuntime,
+    queue: RecordingQueue,
+) -> None:
+    await _connect_directly(configured, student, ReferenceManagerVendor.MENDELEY)
+    async with configured.database.session() as session:
+        await connections.record_sync(
+            session,
+            student,
+            ReferenceManagerVendor.MENDELEY,
+            connections.SyncOutcome.UNAUTHORIZED,
+            now=datetime.now(UTC),
+        )
+
+    synced = await api.post("/v1/reference-managers/mendeley/sync", headers=bearer(TOKEN))
+    listed = await api.get("/v1/reference-managers", headers=bearer(TOKEN))
+
+    assert synced.json() == {"status": "reauthorization_required"}
+    assert queue.jobs == []
+    mendeley_entry = next(entry for entry in listed.json() if entry["vendor"] == "mendeley")
+    assert mendeley_entry["connection"]["status"] == "reauthorization_required"
+    assert mendeley_entry["connection"]["last_sync_outcome"] == "unauthorized"
+
+
+async def test_syncing_a_vendor_that_is_not_connected_is_not_found(
+    api: httpx2.AsyncClient, student: uuid.UUID, configured: WorkspaceRuntime, queue: RecordingQueue
+) -> None:
+    response = await api.post("/v1/reference-managers/zotero/sync", headers=bearer(TOKEN))
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert queue.jobs == []
+
+
+async def test_a_vendor_failing_during_authorization_is_unavailable_not_a_500(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    configured: WorkspaceRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def down(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(500)
+
+    monkeypatch.setattr(
+        routes,
+        "httpx2",
+        types.SimpleNamespace(
+            AsyncClient=lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(down)),
+            HTTPError=httpx2.HTTPError,
+        ),
+    )
+    started = await api.post("/v1/reference-managers/mendeley/connect", headers=bearer(TOKEN))
+    state = _state(started, routes._MENDELEY_STATE_COOKIE)
+
+    callback = await api.get(
+        "/v1/reference-managers/mendeley/callback",
+        params={"code": "c", "state": state},
+        headers={"Cookie": f"{routes._MENDELEY_STATE_COOKIE}={state}"},
+    )
+
+    assert callback.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert await _connections(configured) == []
+
+
+async def test_deleting_an_account_removes_its_reference_manager_connections(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    student: uuid.UUID,
+    configured: WorkspaceRuntime,
+) -> None:
+    """A student who leaves has not left their Zotero key with us."""
+    other = await signed_in(api, identity, "stays")
+    await _connect_directly(configured, student, ReferenceManagerVendor.ZOTERO)
+    await _connect_directly(configured, student, ReferenceManagerVendor.MENDELEY)
+    await _connect_directly(configured, other, ReferenceManagerVendor.ZOTERO)
+
+    deleted = await api.delete("/v1/me", headers=bearer(TOKEN))
+
+    assert deleted.status_code == status.HTTP_204_NO_CONTENT, deleted.text
+    assert [row.user_id for row in await _connections(configured)] == [other]
 
 
 class TestAFileImport:

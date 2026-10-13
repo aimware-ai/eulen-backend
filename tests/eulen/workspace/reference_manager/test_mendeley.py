@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import parse_qs
+
 import httpx2
 import pytest
 
@@ -92,3 +94,163 @@ async def test_fetch_documents_follows_the_link_header_marker() -> None:
 
     assert [entry.title for entry in entries] == ["One", "Two"]
     assert calls == [None, "page2"]
+
+
+# ----------------------------------------------------------------- token refresh ---
+
+
+def _refresh_calls(
+    responses: list[httpx2.Response],
+) -> tuple[httpx2.MockTransport, list[httpx2.Request]]:
+    seen: list[httpx2.Request] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return responses[len(seen) - 1]
+
+    return httpx2.MockTransport(respond), seen
+
+
+async def _refresh(transport: httpx2.MockTransport) -> mendeley.MendeleyCredentials:
+    async with httpx2.AsyncClient(transport=transport) as http:
+        return await mendeley.refresh(
+            http,
+            client_id="app-id",
+            client_secret="app-secret",
+            redirect_uri="https://eulen.ai/callback/mendeley",
+            refresh_token="old-refresh",
+        )
+
+
+async def test_a_refresh_is_the_documented_request() -> None:
+    transport, seen = _refresh_calls(
+        [httpx2.Response(200, json={"access_token": "new-at", "expires_in": 3600})]
+    )
+
+    await _refresh(transport)
+
+    (request,) = seen
+    assert request.method == "POST"
+    assert str(request.url) == mendeley.TOKEN_URL
+    # HTTP Basic with the application id and secret, as Mendeley's authorization docs state.
+    assert request.headers["authorization"].startswith("Basic ")
+    body = parse_qs(request.content.decode())
+    assert body == {
+        "grant_type": ["refresh_token"],
+        "refresh_token": ["old-refresh"],
+        "redirect_uri": ["https://eulen.ai/callback/mendeley"],
+    }
+
+
+async def test_a_refresh_that_rotates_the_refresh_token_returns_the_new_one() -> None:
+    """Mendeley "may" issue a new refresh token; storing only the one we sent would strand the
+    connection at the next refresh."""
+    transport, _ = _refresh_calls(
+        [
+            httpx2.Response(
+                200,
+                json={"access_token": "new-at", "refresh_token": "new-rt", "expires_in": 3600},
+            )
+        ]
+    )
+
+    credentials = await _refresh(transport)
+
+    assert (credentials.access_token, credentials.refresh_token) == ("new-at", "new-rt")
+    assert credentials.expires_in == 3600
+
+
+async def test_a_refresh_that_does_not_rotate_keeps_the_refresh_token_we_sent() -> None:
+    transport, _ = _refresh_calls([httpx2.Response(200, json={"access_token": "new-at"})])
+
+    credentials = await _refresh(transport)
+
+    assert credentials.refresh_token == "old-refresh"
+    assert credentials.expires_in is None  # the caller assumes Mendeley's documented hour
+
+
+@pytest.mark.parametrize("expires_in", [0, -5, "3600", None, 3600.5])
+async def test_an_implausible_lifetime_is_not_believed(expires_in: object) -> None:
+    transport, _ = _refresh_calls(
+        [httpx2.Response(200, json={"access_token": "at", "expires_in": expires_in})]
+    )
+
+    assert (await _refresh(transport)).expires_in is None
+
+
+@pytest.mark.parametrize("refused", [400, 401])
+async def test_a_refused_refresh_token_means_the_grant_is_gone(refused: int) -> None:
+    """`400 invalid_grant` (revoked, or already used) and `401` (bad client credentials) are
+    both beyond what retrying can fix."""
+    transport, _ = _refresh_calls([httpx2.Response(refused, json={"error": "invalid_grant"})])
+
+    with pytest.raises(mendeley.MendeleyReauthorizationRequiredError):
+        await _refresh(transport)
+
+
+async def test_a_refresh_under_a_rate_limit_waits_as_told() -> None:
+    transport, _ = _refresh_calls([httpx2.Response(429, headers={"retry-after": "42"})])
+
+    with pytest.raises(mendeley.MendeleyRateLimitedError) as limited:
+        await _refresh(transport)
+
+    assert limited.value.retry_after_seconds == 42
+
+
+@pytest.mark.parametrize("failure", [500, 502, 503])
+async def test_a_failing_provider_is_a_plain_retryable_error(failure: int) -> None:
+    transport, _ = _refresh_calls([httpx2.Response(failure)])
+
+    with pytest.raises(mendeley.MendeleyError) as raised:
+        await _refresh(transport)
+
+    assert not isinstance(raised.value, mendeley.MendeleyReauthorizationRequiredError)
+
+
+async def test_a_refresh_with_no_access_token_is_refused() -> None:
+    transport, _ = _refresh_calls([httpx2.Response(200, json={"refresh_token": "rt"})])
+
+    with pytest.raises(mendeley.MendeleyError, match="incomplete"):
+        await _refresh(transport)
+
+
+async def test_the_code_exchange_reads_the_access_token_lifetime_too() -> None:
+    transport, _ = _refresh_calls(
+        [
+            httpx2.Response(
+                200, json={"access_token": "at", "refresh_token": "rt", "expires_in": 3600}
+            )
+        ]
+    )
+    async with httpx2.AsyncClient(transport=transport) as http:
+        credentials = await mendeley.exchange_code(
+            http, client_id="c", client_secret="s", redirect_uri="https://eulen.ai", code="x"
+        )
+
+    assert credentials.expires_in == 3600
+
+
+@pytest.mark.parametrize(
+    ("status_code", "error"),
+    [(401, mendeley.MendeleyUnauthorizedError), (429, mendeley.MendeleyRateLimitedError)],
+)
+async def test_documents_report_a_refused_token_and_a_rate_limit_distinctly(
+    status_code: int, error: type[Exception]
+) -> None:
+    transport, _ = _refresh_calls([httpx2.Response(status_code, headers={"retry-after": "5"})])
+    credentials = mendeley.MendeleyCredentials(access_token="at", refresh_token="rt")
+
+    async with httpx2.AsyncClient(transport=transport) as http:
+        with pytest.raises(error):
+            await mendeley.fetch_documents(http, credentials=credentials, max_entries=10)
+
+
+async def test_a_server_error_on_documents_stays_a_plain_error() -> None:
+    transport, _ = _refresh_calls([httpx2.Response(500)])
+    credentials = mendeley.MendeleyCredentials(access_token="at", refresh_token="rt")
+
+    async with httpx2.AsyncClient(transport=transport) as http:
+        with pytest.raises(mendeley.MendeleyError) as raised:
+            await mendeley.fetch_documents(http, credentials=credentials, max_entries=10)
+
+    assert type(raised.value) is mendeley.MendeleyError

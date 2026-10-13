@@ -18,7 +18,7 @@ from typing import Any, Final
 
 import httpx2
 from arq.worker import Retry
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language, User
@@ -30,6 +30,7 @@ from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.data.scheduling import DueWorkRepository
 from eulen.knowledge.ingestion.upload import UploadJob
 from eulen.knowledge.models import CorpusChunk, CorpusDocument
+from eulen.security.secretbox import SecretBox, SecretBoxError
 from eulen.workspace import bibliography, cards, diagrams, exports, writer
 from eulen.workspace.export import (
     SheetExportError,
@@ -57,10 +58,15 @@ from eulen.workspace.models import (
     ReferenceManagerConnection,
     ReferenceManagerVendor,
 )
-from eulen.workspace.reference_manager import file_import, mendeley, zotero
+from eulen.workspace.reference_manager import connections, file_import, mendeley, zotero
 from eulen.workspace.reference_manager import service as reference_service
 from eulen.workspace.reference_manager.entries import ImportedEntry
-from eulen.workspace.schedules import EXPORT_SWEEP_INTERVAL, SWEEP_EXPORTS
+from eulen.workspace.schedules import (
+    EXPORT_SWEEP_INTERVAL,
+    REFERENCE_CONNECTION_SWEEP_INTERVAL,
+    SWEEP_EXPORTS,
+    SWEEP_REFERENCE_CONNECTIONS,
+)
 from eulen.workspace.writer_content import (
     DiagramBlock,
     DocContent,
@@ -92,6 +98,14 @@ class WorkspaceJobs:
     zotero_client_secret: str | None = None
     mendeley_client_id: str | None = None
     mendeley_client_secret: str | None = None
+    mendeley_redirect_uri: str | None = None
+    """What Mendeley's token refresh is asked with (its documentation requires the registered
+    redirect URI on a refresh as on the code exchange)."""
+
+    secrets: SecretBox | None = None
+    """Opens and seals the reference-manager tokens. `None` where this process has no key: a
+    sealed token then cannot be read, and the import says so rather than guess."""
+
     indexer: LibraryIndexer | None = None
     """Embeds and charges a reference-manager import's entries (`eulen.workspace.indexing`),
     or `None` where nothing may embed them — they are then lexically rankable only."""
@@ -159,21 +173,60 @@ async def ingest_library_item(
 # ------------------------------------------------------------ reference-manager import ---
 
 
+async def _record_sync(
+    jobs: WorkspaceJobs,
+    owner_id: uuid.UUID,
+    vendor: ReferenceManagerVendor,
+    outcome: connections.SyncOutcome,
+    *,
+    imported: int | None = None,
+    skipped: int | None = None,
+) -> None:
+    """Leave how a sync ended where the student can read it (`GET /v1/reference-managers`).
+
+    Its own transaction, never part of the import's: a sync that failed has nothing else to
+    commit, and one that succeeded must not lose its record to a later failure.
+    """
+    async with jobs.database.session() as session:
+        await connections.record_sync(
+            session,
+            owner_id,
+            vendor,
+            outcome,
+            now=datetime.now(UTC),
+            imported=imported,
+            skipped=skipped,
+        )
+
+
 async def import_zotero(ctx: dict[str, Any], user_id: str) -> str:
-    """§16.1's Zotero sync, for a student who has already connected an account."""
+    """§16.1's Zotero sync, for a student who has already connected an account.
+
+    Ends in a state the student can see: `ok`, `rate_limited` (retried, after exactly what Zotero
+    asked), `provider_error` (retried) or `unauthorized` — Zotero refused the key, which only the
+    student can renew, so it is not retried and the connection says so.
+    """
     jobs = _jobs(ctx)
     if jobs.zotero_client_id is None or jobs.zotero_client_secret is None:
         logger.warning("Zotero import requested with no application credentials configured")
         return "not_configured"
     owner_id = uuid.UUID(user_id)
+    vendor = ReferenceManagerVendor.ZOTERO
 
     async with jobs.database.session() as session:
-        connection = await _connection(session, owner_id, ReferenceManagerVendor.ZOTERO)
-        if connection is None:
+        try:
+            loaded = await connections.load(session, jobs.secrets, owner_id, vendor)
+        except SecretBoxError:
+            logger.error("A Zotero token could not be opened; is the key configured?")
+            return "tokens_unreadable"
+        if loaded is None:
             return "not_connected"
+        connection, tokens = loaded
+        if connection.status == connections.ConnectionStatus.REAUTHORIZATION_REQUIRED:
+            return connection.status
         credentials = zotero.ZoteroCredentials(
-            access_token=connection.access_token,
-            access_token_secret=connection.access_token_secret or "",
+            access_token=tokens.access_token,
+            access_token_secret=tokens.access_token_secret or "",
             user_id=connection.external_account_id or "",
             username="",
         )
@@ -187,6 +240,7 @@ async def import_zotero(ctx: dict[str, Any], user_id: str) -> str:
             max_entries=jobs.reference_manager_import_max_entries,
         )
     except zotero.ZoteroRateLimitedError as asked:
+        await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.RATE_LIMITED)
         if _last_attempt(ctx, jobs):
             raise
         # Zotero said how long to stay away, and a worker asleep for that long is a worker
@@ -196,26 +250,152 @@ async def import_zotero(ctx: dict[str, Any], user_id: str) -> str:
             extra={"zotero_wait_seconds": asked.retry_after_seconds},
         )
         raise Retry(defer=timedelta(seconds=asked.retry_after_seconds)) from asked
-    return await _import(jobs, owner_id, ReferenceManagerVendor.ZOTERO, entries)
+    except zotero.ZoteroUnauthorizedError:
+        await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.UNAUTHORIZED)
+        return connections.ConnectionStatus.REAUTHORIZATION_REQUIRED.value
+    except (zotero.ZoteroError, httpx2.HTTPError):
+        await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.PROVIDER_ERROR)
+        raise
+    return await _import_and_record(jobs, owner_id, vendor, entries)
+
+
+class _ReauthorizationRequiredError(Exception):
+    """The connection cannot be used until the student connects again."""
+
+
+class _NotConfiguredError(Exception):
+    """This process cannot refresh a Mendeley token: no key, or no application credentials. A
+    deployment fact, not the student's to fix, so it is never reported as a lapsed grant."""
+
+
+async def _mendeley_credentials(
+    jobs: WorkspaceJobs, owner_id: uuid.UUID, *, force: bool
+) -> mendeley.MendeleyCredentials | None:
+    """An access token that works, refreshed first if it is about to lapse (or `force`).
+
+    **The refresh happens under the connection row's lock.** Mendeley may rotate the refresh
+    token, so two jobs refreshing at once would present the same one twice and the second would
+    be refused as if the grant were gone; serialised, the second finds the first's fresh token
+    and uses it. A rotated token is stored with the new one in the same transaction as the lock,
+    so there is never a moment where Mendeley has issued a token we have not kept.
+
+    `None` where the student has no connection. Raises `_ReauthorizationRequiredError` where the
+    connection needs them, and Mendeley's own errors for anything transient.
+    """
+    if (
+        jobs.secrets is None
+        or jobs.mendeley_client_id is None
+        or jobs.mendeley_client_secret is None
+        or jobs.mendeley_redirect_uri is None
+    ):
+        raise _NotConfiguredError
+    now = datetime.now(UTC)
+    async with jobs.database.session() as session:
+        loaded = await connections.load(
+            session, jobs.secrets, owner_id, ReferenceManagerVendor.MENDELEY, for_update=True
+        )
+        if loaded is None:
+            return None
+        connection, tokens = loaded
+        if connection.status == connections.ConnectionStatus.REAUTHORIZATION_REQUIRED:
+            raise _ReauthorizationRequiredError
+        if tokens.refresh_token is None:
+            raise _ReauthorizationRequiredError
+        if not force and not connections.needs_refresh(connection, now):
+            return mendeley.MendeleyCredentials(
+                access_token=tokens.access_token, refresh_token=tokens.refresh_token
+            )
+        fresh = await mendeley.refresh(
+            jobs.http,
+            client_id=jobs.mendeley_client_id,
+            client_secret=jobs.mendeley_client_secret,
+            redirect_uri=jobs.mendeley_redirect_uri,
+            refresh_token=tokens.refresh_token,
+        )
+        lifetime = (
+            timedelta(seconds=fresh.expires_in)
+            if fresh.expires_in is not None
+            else connections.DEFAULT_ACCESS_TOKEN_LIFETIME
+        )
+        await connections.replace_tokens(
+            session,
+            jobs.secrets,
+            connection,
+            connections.Tokens(access_token=fresh.access_token, refresh_token=fresh.refresh_token),
+            expires_at=now + lifetime,
+        )
+        return fresh
 
 
 async def import_mendeley(ctx: dict[str, Any], user_id: str) -> str:
-    """§16.1's Mendeley sync, for a student who has already connected an account."""
+    """§16.1's Mendeley sync, for a student who has already connected an account.
+
+    **Mendeley's access tokens last an hour**, so a sync a day after the connection used to
+    send a dead token and fail five times, silently. Now the token is refreshed before it is
+    used when it is about to lapse, and once more if Mendeley refuses it anyway (revoked, clock
+    skew); a refresh Mendeley refuses means the grant is gone, and the connection says so
+    (`reauthorization_required`) instead of retrying. Transient failures are retried, and each
+    leaves its outcome where the student can read it.
+    """
     jobs = _jobs(ctx)
     owner_id = uuid.UUID(user_id)
+    vendor = ReferenceManagerVendor.MENDELEY
 
-    async with jobs.database.session() as session:
-        connection = await _connection(session, owner_id, ReferenceManagerVendor.MENDELEY)
-        if connection is None:
-            return "not_connected"
-        credentials = mendeley.MendeleyCredentials(
-            access_token=connection.access_token, refresh_token=connection.refresh_token or ""
-        )
+    entries: tuple[ImportedEntry, ...] | None = None
+    try:
+        for attempt in (False, True):
+            credentials = await _mendeley_credentials(jobs, owner_id, force=attempt)
+            if credentials is None:
+                return "not_connected"
+            try:
+                entries = await mendeley.fetch_documents(
+                    jobs.http,
+                    credentials=credentials,
+                    max_entries=jobs.reference_manager_import_max_entries,
+                )
+                break
+            except mendeley.MendeleyUnauthorizedError:
+                if attempt:
+                    raise mendeley.MendeleyReauthorizationRequiredError(
+                        "Mendeley refused a freshly refreshed token"
+                    ) from None
+    except _NotConfiguredError:
+        logger.warning("Mendeley import requested with no key or application credentials")
+        return "not_configured"
+    except (_ReauthorizationRequiredError, mendeley.MendeleyReauthorizationRequiredError):
+        await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.UNAUTHORIZED)
+        return connections.ConnectionStatus.REAUTHORIZATION_REQUIRED.value
+    except mendeley.MendeleyRateLimitedError as asked:
+        await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.RATE_LIMITED)
+        if _last_attempt(ctx, jobs):
+            raise
+        raise Retry(defer=timedelta(seconds=asked.retry_after_seconds)) from asked
+    except SecretBoxError:
+        logger.error("A Mendeley token could not be opened; is the key configured?")
+        return "tokens_unreadable"
+    except (mendeley.MendeleyError, httpx2.HTTPError):
+        await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.PROVIDER_ERROR)
+        raise
+    assert entries is not None
+    return await _import_and_record(jobs, owner_id, vendor, entries)
 
-    entries = await mendeley.fetch_documents(
-        jobs.http, credentials=credentials, max_entries=jobs.reference_manager_import_max_entries
+
+async def _import_and_record(
+    jobs: WorkspaceJobs,
+    owner_id: uuid.UUID,
+    vendor: ReferenceManagerVendor,
+    entries: tuple[ImportedEntry, ...],
+) -> str:
+    result = await _write_entries(jobs, owner_id, vendor, entries)
+    await _record_sync(
+        jobs,
+        owner_id,
+        vendor,
+        connections.SyncOutcome.OK,
+        imported=result.imported,
+        skipped=result.skipped_duplicates,
     )
-    return await _import(jobs, owner_id, ReferenceManagerVendor.MENDELEY, entries)
+    return _summary(result)
 
 
 class ReferenceFileNotUploadedError(RuntimeError):
@@ -252,16 +432,23 @@ async def import_reference_file(
     return result
 
 
-async def _connection(
-    session: AsyncSession, owner_id: uuid.UUID, vendor: ReferenceManagerVendor
-) -> ReferenceManagerConnection | None:
-    found = await session.execute(
-        select(ReferenceManagerConnection).where(
-            ReferenceManagerConnection.user_id == owner_id,
-            ReferenceManagerConnection.vendor == vendor,
-        )
+async def _one_import_at_a_time(session: AsyncSession, owner_id: uuid.UUID) -> None:
+    """Make a student's imports take turns, until this transaction ends.
+
+    Deduplication reads what is already there and then writes, so two imports for one student
+    that overlap — the sync a connection starts and one the student asks for, or a retry that
+    started while the first attempt was still working — each find nothing and each write the same
+    references. A transaction-scoped advisory lock keyed on the student orders them: the second
+    waits, then finds the first's rows and skips them. Other students are not delayed.
+    """
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"reference-import:{owner_id}"},
     )
-    return found.scalars().first()
+
+
+def _summary(result: reference_service.ImportResult) -> str:
+    return f"imported={result.imported} skipped={result.skipped_duplicates}"
 
 
 async def _import(
@@ -270,6 +457,15 @@ async def _import(
     vendor: ReferenceManagerVendor,
     entries: tuple[ImportedEntry, ...],
 ) -> str:
+    return _summary(await _write_entries(jobs, owner_id, vendor, entries))
+
+
+async def _write_entries(
+    jobs: WorkspaceJobs,
+    owner_id: uuid.UUID,
+    vendor: ReferenceManagerVendor,
+    entries: tuple[ImportedEntry, ...],
+) -> reference_service.ImportResult:
     """Write the entries, embedding them as one charged indexing action (§16.1, §18.9).
 
     The action closes after the import's own transaction: an import whose write failed is
@@ -277,6 +473,7 @@ async def _import(
     """
     if jobs.indexer is None:
         async with jobs.database.session() as session:
+            await _one_import_at_a_time(session, owner_id)
             result = await reference_service.import_entries(
                 session,
                 owner_user_id=owner_id,
@@ -296,6 +493,7 @@ async def _import(
             jobs.indexer.charging(subscription) as indexing,
             jobs.database.session() as session,
         ):
+            await _one_import_at_a_time(session, owner_id)
             result = await reference_service.import_entries(
                 session,
                 owner_user_id=owner_id,
@@ -310,7 +508,64 @@ async def _import(
         "Reference-manager import completed",
         extra={"import_vendor": vendor.value, "import_count": result.imported},
     )
-    return f"imported={result.imported} skipped={result.skipped_duplicates}"
+    return result
+
+
+# ------------------------------------------------- connections of deleted accounts ---
+
+
+async def sweep_reference_connections(ctx: dict[str, Any]) -> int:
+    """End every reference-manager connection whose account has been deleted.
+
+    The deletion hook (`connections.departure`) removes a student's connections when they delete
+    their account; this finds the ones it never saw — accounts deleted before it existed, a
+    deletion whose hook failed. A deleted student's standing access to their library is not
+    something to keep. Each is removed first and revoked at the vendor after, as everywhere:
+    the credential stops existing whether or not the vendor answers.
+    """
+    jobs = _jobs(ctx)
+    now = datetime.now(UTC)
+    async with jobs.database.session() as session:
+        await DueWorkRepository(session).ensure_scheduled(
+            SWEEP_REFERENCE_CONNECTIONS,
+            now + REFERENCE_CONNECTION_SWEEP_INTERVAL,
+            reference=SWEEP_REFERENCE_CONNECTIONS,
+        )
+
+    removed: list[tuple[ReferenceManagerVendor, connections.Tokens]] = []
+    async with jobs.database.session() as session:
+        found = await session.execute(
+            select(ReferenceManagerConnection.user_id, ReferenceManagerConnection.vendor)
+            .join(User, User.id == ReferenceManagerConnection.user_id)
+            .where(User.deleted_at.is_not(None))
+            .limit(CONNECTION_SWEEP_BATCH)
+        )
+        for user_id, vendor in found.all():
+            tokens = await connections.remove(session, jobs.secrets, user_id, vendor)
+            if tokens is not None:
+                removed.append((vendor, tokens))
+
+    application = connections.VendorApplication(
+        zotero_client_id=jobs.zotero_client_id, zotero_client_secret=jobs.zotero_client_secret
+    )
+    for vendor, tokens in removed:
+        try:
+            await connections.revoke(jobs.http, vendor, tokens, application)
+        except Exception:
+            logger.warning(
+                "A deleted account's grant could not be revoked",
+                exc_info=True,
+                extra={"vendor": vendor.value},
+            )
+    if removed:
+        logger.info(
+            "Connections of deleted accounts were removed", extra={"connections": len(removed)}
+        )
+    return len(removed)
+
+
+CONNECTION_SWEEP_BATCH: Final = 100
+"""The most one pass removes, so a first sweep over a long backlog is several short passes."""
 
 
 # ---------------------------------------------------------------------------- export ---
@@ -788,4 +1043,5 @@ __all__ = [
     "recover_exports",
     "render_export",
     "sweep_exports",
+    "sweep_reference_connections",
 ]

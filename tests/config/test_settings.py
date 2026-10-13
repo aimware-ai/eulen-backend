@@ -143,6 +143,42 @@ def test_production_refuses_to_boot_with_no_required_variables() -> None:
     assert missing == set(REQUIRED_IN_PRODUCTION)
 
 
+@pytest.mark.parametrize(
+    "vendor_variable",
+    ["ZOTERO_CLIENT_ID", "ZOTERO_CLIENT_SECRET", "MENDELEY_CLIENT_ID", "MENDELEY_CLIENT_SECRET"],
+)
+def test_production_will_not_offer_a_vendor_it_cannot_encrypt_tokens_for(
+    monkeypatch: pytest.MonkeyPatch, vendor_variable: str
+) -> None:
+    """A student's Zotero or Mendeley grant is never stored in the clear: a deployment that
+    configures a vendor application without the key refuses to boot, rather than accept the
+    grant at the first connection and have nowhere safe to put it."""
+    _set_all_required(monkeypatch)
+    monkeypatch.setenv(vendor_variable, "configured")
+
+    with pytest.raises(ValidationError, match="OAUTH_TOKEN_ENCRYPTION_KEYS"):
+        load_settings(Environment.PRODUCTION)
+
+
+def test_production_boots_with_a_vendor_and_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_all_required(monkeypatch)
+    monkeypatch.setenv("ZOTERO_CLIENT_ID", "configured")
+    monkeypatch.setenv("OAUTH_TOKEN_ENCRYPTION_KEYS", "k1:" + "A" * 43)
+
+    settings = load_settings(Environment.PRODUCTION)
+
+    assert settings.oauth_token_encryption_keys is not None
+    assert "A" * 10 not in repr(settings)  # a SecretStr: the object never prints the key
+
+
+def test_production_needs_no_key_where_no_vendor_is_offered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_all_required(monkeypatch)
+
+    assert load_settings(Environment.PRODUCTION).oauth_token_encryption_keys is None
+
+
 @pytest.mark.parametrize("omitted", REQUIRED_IN_PRODUCTION)
 def test_production_refuses_to_boot_with_any_one_required_variable_missing(
     monkeypatch: pytest.MonkeyPatch, omitted: str

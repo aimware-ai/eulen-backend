@@ -363,6 +363,30 @@ def register_departure(departure: AccountDeparture | None) -> None:
     _departure = departure
 
 
+def compose_departures(*departures: AccountDeparture) -> AccountDeparture:
+    """One hook that runs several, for the single slot `register_departure` offers.
+
+    Each departure does its work in the deletion's own transaction, in the order given; their
+    aftermaths then run after the commit, **each on its own**: one that fails is logged and the
+    next still runs, because they are unrelated cleanups (telling a thread's watchers, revoking a
+    vendor grant) and none of them is a reason for another not to happen.
+    """
+
+    async def leave(session: AsyncSession, user_id: uuid.UUID, at: datetime) -> Aftermath:
+        aftermaths = [await departure(session, user_id, at) for departure in departures]
+
+        async def after() -> None:
+            for aftermath in aftermaths:
+                try:
+                    await aftermath()
+                except Exception:
+                    logger.warning("An account-deletion aftermath failed", exc_info=True)
+
+        return after
+
+    return leave
+
+
 async def _nothing() -> None:
     return None
 

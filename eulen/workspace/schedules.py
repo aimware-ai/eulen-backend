@@ -23,18 +23,36 @@ EXPORT_SWEEP_INTERVAL: Final = timedelta(minutes=5)
 """How often exports are looked at. A student waiting on a stalled export waits at most this on
 top of the grace period; nothing is wrong between sweeps that a poll does not already show."""
 
+SWEEP_REFERENCE_CONNECTIONS: Final = "sweep_reference_connections"
+"""The `due_work.kind` of the sweep that ends connections belonging to deleted accounts."""
+
+REFERENCE_CONNECTION_SWEEP_INTERVAL: Final = timedelta(hours=6)
+"""How often. The account-deletion hook removes a student's connections when they delete their
+account; this finds the ones that hook never saw (accounts deleted before it existed, or a
+deletion whose hook failed), so it is slow on purpose."""
+
 
 async def ensure_workspace_schedules(database: Database, now: datetime) -> None:
-    """Make sure the export recovery sweep has a pending row.
+    """Make sure each recovery sweep has a pending row.
 
-    Due at one interval rather than immediately: a fresh deployment has no export to recover.
+    Due at one interval rather than immediately: a fresh deployment has nothing to recover.
     """
-    async with database.session() as session:
-        inserted = await DueWorkRepository(session).ensure_scheduled(
-            SWEEP_EXPORTS, now + EXPORT_SWEEP_INTERVAL, reference=SWEEP_EXPORTS
-        )
-    if inserted:
-        logger.info("System schedule created", extra={"due_work_kind": SWEEP_EXPORTS})
+    for kind, interval in (
+        (SWEEP_EXPORTS, EXPORT_SWEEP_INTERVAL),
+        (SWEEP_REFERENCE_CONNECTIONS, REFERENCE_CONNECTION_SWEEP_INTERVAL),
+    ):
+        async with database.session() as session:
+            inserted = await DueWorkRepository(session).ensure_scheduled(
+                kind, now + interval, reference=kind
+            )
+        if inserted:
+            logger.info("System schedule created", extra={"due_work_kind": kind})
 
 
-__all__ = ["EXPORT_SWEEP_INTERVAL", "SWEEP_EXPORTS", "ensure_workspace_schedules"]
+__all__ = [
+    "EXPORT_SWEEP_INTERVAL",
+    "REFERENCE_CONNECTION_SWEEP_INTERVAL",
+    "SWEEP_EXPORTS",
+    "SWEEP_REFERENCE_CONNECTIONS",
+    "ensure_workspace_schedules",
+]

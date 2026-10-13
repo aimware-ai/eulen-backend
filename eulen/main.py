@@ -56,7 +56,7 @@ from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.errors import ApiError, handle_api_error
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
 from eulen.accounts.institution_admin import router as institution_router
-from eulen.accounts.service import register_departure
+from eulen.accounts.service import compose_departures, register_departure
 from eulen.agent import study_groups
 from eulen.agent.router import internal_router as agent_internal_router
 from eulen.agent.router import router as agent_router
@@ -104,9 +104,10 @@ from eulen.workspace.cards_router import router as cards_router
 from eulen.workspace.diagrams_router import router as diagrams_router
 from eulen.workspace.export_router import router as export_router
 from eulen.workspace.library_router import router as library_router
+from eulen.workspace.reference_manager import connections as reference_connections
 from eulen.workspace.reference_manager_router import router as reference_manager_router
 from eulen.workspace.runtime import STATE_ATTRIBUTE as WORKSPACE_STATE_ATTRIBUTE
-from eulen.workspace.runtime import build_workspace_runtime
+from eulen.workspace.runtime import build_secret_box, build_workspace_runtime
 from eulen.workspace.writer_router import router as writer_router
 
 logger = logging.getLogger(__name__)
@@ -219,7 +220,23 @@ def _build_lifespan(
         # cannot import the package that owns them, so the departure is registered here,
         # where both exist. Registered with the process's own database and the chat layer's
         # activity stream, which is what tells a thread's watchers its queue changed.
-        register_departure(study_groups.departure(database, chat.activity))
+        #
+        # A student who deletes their account has not left their Zotero key with us either:
+        # their reference-manager connections go in the same transaction, and the vendor is
+        # asked to end the grant after it commits (`reference_manager/connections.departure`).
+        register_departure(
+            compose_departures(
+                study_groups.departure(database, chat.activity),
+                reference_connections.departure(
+                    build_secret_box(settings),
+                    http,
+                    reference_connections.VendorApplication(
+                        zotero_client_id=settings.zotero_client_id,
+                        zotero_client_secret=settings.zotero_client_secret,
+                    ),
+                ),
+            )
+        )
 
         # §12–§16.5, built after chat because Deep Research writes into a thread the
         # same way an ordinary turn does, and shares its reattachment mechanism (§7.5).

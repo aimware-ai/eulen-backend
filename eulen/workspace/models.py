@@ -311,16 +311,39 @@ class ReferenceManagerConnection(Base, UserScopedMixin):
         _enum(ReferenceManagerVendor, "reference_manager_vendor"), nullable=False
     )
     access_token: Mapped[str] = mapped_column(nullable=False)
+    """**Stored encrypted** (AES-256-GCM, `eulen/security/secretbox.py`), as are the two columns
+    below, each bound to this row and column. Read and written only through
+    `reference_manager/connections.py`, which is the one place that opens or seals them; nothing
+    else may select these three columns and use the value."""
+
     access_token_secret: Mapped[str | None] = mapped_column(default=None)
     """Zotero's OAuth1 token secret, paired with `access_token` (§32.53). OAuth1 tokens
     are issued in pairs and Zotero's do not expire, so this is null for Mendeley's plain
-    OAuth2 `access_token`, which carries a `refresh_token` instead."""
+    OAuth2 `access_token`, which carries a `refresh_token` instead. Stored encrypted."""
 
     refresh_token: Mapped[str | None] = mapped_column(default=None)
+    """Mendeley's refresh token. Stored encrypted; replaced whenever Mendeley rotates it."""
+
     token_expires_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When `access_token` stops working: Mendeley's, an hour after it is issued. Null for
+    Zotero's, which do not expire."""
+
     external_account_id: Mapped[str | None] = mapped_column(default=None)
     """The vendor's own account/library identifier — Zotero's `userID`, Mendeley's
     profile id — needed to know which library an import call reads."""
+
+    status: Mapped[str] = mapped_column(server_default="connected", nullable=False)
+    """`connected`, or `reauthorization_required` once the vendor has revoked or refused the
+    grant and only the student can renew it (`connections.ConnectionStatus`)."""
+
+    last_sync_at: Mapped[datetime | None] = mapped_column(default=None)
+    last_sync_outcome: Mapped[str | None] = mapped_column(default=None)
+    """How the last sync ended: `ok`, `rate_limited`, `unauthorized` or `provider_error`
+    (`connections.SyncOutcome`). A typed code, for a client to write its own copy for (§26.3)."""
+
+    last_sync_imported: Mapped[int | None] = mapped_column(Integer, default=None)
+    last_sync_skipped: Mapped[int | None] = mapped_column(Integer, default=None)
+    """What the last successful sync wrote and what it found already there."""
 
 
 # ---------------------------------------------------------------------------- Writer ---

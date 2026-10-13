@@ -38,6 +38,19 @@ def test_a_matching_cookie_is_accepted() -> None:
     _verify_state_cookie(request, _ZOTERO_STATE_COOKIE, "abc123")
 
 
+def test_a_state_with_a_non_ascii_character_is_a_mismatch_not_an_error() -> None:
+    """`secrets.compare_digest` refuses a non-ASCII `str` with a `TypeError`, and both values are
+    attacker-controlled: the callback is unauthenticated, so this was an unhandled 500 on demand."""
+    with pytest.raises(StateMismatchError):
+        _verify_state_cookie(
+            _request_with_cookie(_ZOTERO_STATE_COOKIE, "abc123"), _ZOTERO_STATE_COOKIE, "abc\u00e9"
+        )
+    with pytest.raises(StateMismatchError):
+        _verify_state_cookie(
+            _request_with_cookie(_ZOTERO_STATE_COOKIE, "abc\u00e9"), _ZOTERO_STATE_COOKIE, "abc123"
+        )
+
+
 def test_a_missing_cookie_is_refused() -> None:
     request = _request_with_cookie(_ZOTERO_STATE_COOKIE, None)
     with pytest.raises(StateMismatchError):

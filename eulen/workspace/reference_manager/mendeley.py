@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 
 import httpx2
 
+from eulen.knowledge.external.throttle import retry_after_delay
 from eulen.workspace.reference_manager.entries import Author, ImportedEntry
 
 logger = logging.getLogger(__name__)
@@ -30,12 +31,36 @@ class MendeleyError(RuntimeError):
     """A Mendeley API or OAuth call did not succeed."""
 
 
+class MendeleyUnauthorizedError(MendeleyError):
+    """Mendeley refused the access token (`401`): it has expired or been revoked. Recoverable
+    once, by refreshing it; if the refresh is refused too, only the student can renew the grant."""
+
+
+class MendeleyReauthorizationRequiredError(MendeleyError):
+    """Mendeley refused the **refresh** token (`400 invalid_grant` or `401`): the grant is gone.
+
+    Not retryable by anything this backend can do. The connection is marked
+    `reauthorization_required` and the student connects again.
+    """
+
+
+class MendeleyRateLimitedError(MendeleyError):
+    """Mendeley answered `429`, or `503` with a `Retry-After`."""
+
+    def __init__(self, retry_after_seconds: float) -> None:
+        self.retry_after_seconds = retry_after_seconds
+        super().__init__(f"Mendeley asked for {retry_after_seconds:.0f}s before the next request")
+
+
 @dataclass(frozen=True, slots=True)
 class MendeleyCredentials:
     """What `reference_manager_connections` stores for a Mendeley connection."""
 
     access_token: str
     refresh_token: str
+    expires_in: int | None = None
+    """Seconds the access token lives from now (Mendeley: 3600), or `None` where the response
+    said nothing — in which case the caller assumes the shortest it has ever been told."""
 
 
 def authorization_url(*, client_id: str, redirect_uri: str, state: str) -> str:
@@ -73,11 +98,69 @@ async def exchange_code(
     if response.status_code != httpx2.codes.OK:
         raise MendeleyError(f"Mendeley token exchange failed: {response.status_code}")
     body = response.json()
+    return _credentials(body, fallback_refresh_token=None)
+
+
+def _credentials(body: object, *, fallback_refresh_token: str | None) -> MendeleyCredentials:
+    """The credentials a token response carries.
+
+    **Mendeley may or may not rotate the refresh token** ("a new refresh token may be issued";
+    its own sample returns the same one). A response without one keeps the one we sent, and a
+    response with one replaces it — storing only what was sent would lose a rotated token and
+    strand the connection at the next refresh.
+    """
+    if not isinstance(body, dict):
+        raise MendeleyError("Mendeley token response was not an object")
     access_token = body.get("access_token")
-    refresh_token = body.get("refresh_token")
+    refresh_token = body.get("refresh_token") or fallback_refresh_token
     if not access_token or not refresh_token:
         raise MendeleyError("Mendeley token response was incomplete")
-    return MendeleyCredentials(access_token=access_token, refresh_token=refresh_token)
+    expires_in = body.get("expires_in")
+    return MendeleyCredentials(
+        access_token=str(access_token),
+        refresh_token=str(refresh_token),
+        expires_in=expires_in if isinstance(expires_in, int) and expires_in > 0 else None,
+    )
+
+
+async def refresh(
+    http: httpx2.AsyncClient,
+    *,
+    client_id: str,
+    client_secret: str,
+    redirect_uri: str,
+    refresh_token: str,
+) -> MendeleyCredentials:
+    """A new access token (and maybe a new refresh token) for a connection whose access token
+    has expired or been refused.
+
+    Mendeley's refresh request is the code exchange's, with `grant_type=refresh_token`,
+    authenticated with the application id and secret over HTTP Basic. A refusal of the *grant*
+    (`400`, `401`) is `MendeleyReauthorizationRequiredError`; anything else is transient.
+    """
+    response = await http.post(
+        TOKEN_URL,
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "redirect_uri": redirect_uri,
+        },
+        auth=(client_id, client_secret),
+    )
+    if response.status_code in (httpx2.codes.BAD_REQUEST, httpx2.codes.UNAUTHORIZED):
+        raise MendeleyReauthorizationRequiredError(
+            f"Mendeley refused the refresh token: {response.status_code}"
+        )
+    if response.status_code == httpx2.codes.TOO_MANY_REQUESTS:
+        raise MendeleyRateLimitedError(_retry_after(response))
+    if response.status_code != httpx2.codes.OK:
+        raise MendeleyError(f"Mendeley token refresh failed: {response.status_code}")
+    return _credentials(response.json(), fallback_refresh_token=refresh_token)
+
+
+def _retry_after(response: httpx2.Response) -> float:
+    delay = retry_after_delay(response.headers.get("retry-after"))
+    return delay.total_seconds() if delay is not None else 60.0
 
 
 async def fetch_documents(
@@ -107,6 +190,10 @@ async def fetch_documents(
                 "Accept": "application/vnd.mendeley-document.1+json",
             },
         )
+        if response.status_code == httpx2.codes.UNAUTHORIZED:
+            raise MendeleyUnauthorizedError("Mendeley refused the access token")
+        if response.status_code == httpx2.codes.TOO_MANY_REQUESTS:
+            raise MendeleyRateLimitedError(_retry_after(response))
         if response.status_code != httpx2.codes.OK:
             raise MendeleyError(f"Mendeley documents call failed: {response.status_code}")
         page = response.json()
@@ -179,7 +266,11 @@ def _from_mendeley_document(document: dict[str, object]) -> ImportedEntry:
 __all__ = [
     "MendeleyCredentials",
     "MendeleyError",
+    "MendeleyRateLimitedError",
+    "MendeleyReauthorizationRequiredError",
+    "MendeleyUnauthorizedError",
     "authorization_url",
     "exchange_code",
     "fetch_documents",
+    "refresh",
 ]

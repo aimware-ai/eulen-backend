@@ -23,8 +23,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import base64
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 
 import pytest
 from alembic import command
@@ -637,3 +638,188 @@ def test_the_visual_migration_and_the_model_agree_on_the_visual_embedding_dimens
     migration = _migration("0013_visual_page_embeddings.py")
 
     assert expected == migration.VISUAL_EMBEDDING_DIMENSIONS  # type: ignore[attr-defined]
+
+
+# ---------------------------------------------- 0025: reference-manager token encryption ---
+
+
+_TOKEN_KEYS = "k1:" + base64.urlsafe_b64encode(b"\x07" * 32).decode()
+
+
+@pytest.fixture
+def token_keys(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """`OAUTH_TOKEN_ENCRYPTION_KEYS` in the environment a migration reads its settings from."""
+    monkeypatch.setenv("OAUTH_TOKEN_ENCRYPTION_KEYS", _TOKEN_KEYS)
+    get_settings.cache_clear()
+    try:
+        yield _TOKEN_KEYS
+    finally:
+        get_settings.cache_clear()
+
+
+def _seed_plain_connections(connection: Connection) -> list[tuple[uuid.UUID, str]]:
+    """Two students' connections written as the application did before encryption: at the head
+    schema, then rolled back to 0024 so the plain values are what the migration finds."""
+    _run(connection, "head")
+    from sqlalchemy.orm import Session
+
+    from eulen.accounts.models import User
+    from eulen.workspace.models import ReferenceManagerConnection, ReferenceManagerVendor
+
+    with Session(bind=connection) as session:
+        zotero_user, mendeley_user = (
+            User(email=f"{uuid.uuid4().hex}@example.edu.jo") for _ in range(2)
+        )
+        session.add_all([zotero_user, mendeley_user])
+        session.flush()
+        session.add_all(
+            [
+                ReferenceManagerConnection(
+                    id=uuid.uuid4(),
+                    user_id=zotero_user.id,
+                    vendor=ReferenceManagerVendor.ZOTERO,
+                    access_token="plain-z-key",
+                    access_token_secret="plain-z-secret",
+                ),
+                ReferenceManagerConnection(
+                    id=uuid.uuid4(),
+                    user_id=mendeley_user.id,
+                    vendor=ReferenceManagerVendor.MENDELEY,
+                    access_token="plain-m-at",
+                    refresh_token="plain-m-rt",
+                ),
+            ]
+        )
+        session.flush()
+        owners = [(zotero_user.id, "zotero"), (mendeley_user.id, "mendeley")]
+    _run(connection, "0024", downgrade=True)
+    return owners
+
+
+def _stored_tokens(connection: Connection) -> dict[str, tuple[str, str | None, str | None]]:
+    rows = connection.execute(
+        text(
+            "SELECT vendor::text, access_token, access_token_secret, refresh_token "
+            "FROM reference_manager_connections"
+        )
+    )
+    return {row[0]: (row[1], row[2], row[3]) for row in rows}
+
+
+async def test_stored_reference_tokens_are_encrypted_by_the_migration_and_restored_by_its_rollback(
+    unmigrated_url: str, token_keys: str
+) -> None:
+    from eulen.security.secretbox import PREFIX, is_sealed, parse_keys
+    from eulen.workspace.models import ReferenceManagerVendor
+    from eulen.workspace.reference_manager.connections import context_for
+
+    box = parse_keys(token_keys)
+    engine = create_async_engine(unmigrated_url)
+    try:
+        async with engine.begin() as connection:
+
+            def scenario(sync_connection: Connection) -> None:
+                owners = _seed_plain_connections(sync_connection)
+                before = _stored_tokens(sync_connection)
+                assert before["zotero"][:2] == ("plain-z-key", "plain-z-secret")
+
+                _run(sync_connection, "head")
+                sealed = _stored_tokens(sync_connection)
+                for vendor, values in sealed.items():
+                    assert all(value is None or value.startswith(PREFIX) for value in values), (
+                        vendor
+                    )
+                assert "plain" not in str(sealed)
+
+                # What the migration sealed, the application's own code opens: the associated
+                # data in the migration and in `connections.context_for` are the same string.
+                zotero_user = owners[0][0]
+                assert (
+                    box.open(
+                        sealed["zotero"][0],
+                        context=context_for(
+                            zotero_user, ReferenceManagerVendor.ZOTERO, "access_token"
+                        ),
+                    )
+                    == "plain-z-key"
+                )
+                mendeley_user = owners[1][0]
+                assert (
+                    box.open(
+                        sealed["mendeley"][2] or "",
+                        context=context_for(
+                            mendeley_user, ReferenceManagerVendor.MENDELEY, "refresh_token"
+                        ),
+                    )
+                    == "plain-m-rt"
+                )
+                assert sealed["zotero"][2] is None  # an absent value stays absent
+
+                _run(sync_connection, "0024", downgrade=True)
+                assert _stored_tokens(sync_connection) == before
+                assert not any(
+                    is_sealed(value) for values in before.values() for value in values if value
+                )
+
+            await connection.run_sync(scenario)
+    finally:
+        await engine.dispose()
+
+
+async def test_the_migration_refuses_to_leave_tokens_readable_when_it_has_no_key(
+    unmigrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A migration that reported success and left every grant in plain text would be worse than
+    one that stops the deploy."""
+    monkeypatch.delenv("OAUTH_TOKEN_ENCRYPTION_KEYS", raising=False)
+    get_settings.cache_clear()
+    engine = create_async_engine(unmigrated_url)
+    try:
+        async with engine.begin() as connection:
+
+            def scenario(sync_connection: Connection) -> None:
+                _seed_plain_connections(sync_connection)
+                with pytest.raises(RuntimeError, match="OAUTH_TOKEN_ENCRYPTION_KEYS"):
+                    _run(sync_connection, "head")
+
+            await connection.run_sync(scenario)
+    finally:
+        await engine.dispose()
+        get_settings.cache_clear()
+
+
+async def test_the_migration_needs_no_key_where_there_is_nothing_to_encrypt(
+    unmigrated_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fresh database, or one with no connections: the common case must not demand a secret."""
+    monkeypatch.delenv("OAUTH_TOKEN_ENCRYPTION_KEYS", raising=False)
+    get_settings.cache_clear()
+    engine = create_async_engine(unmigrated_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, "head")
+            assert "reference_manager_connections" in await connection.run_sync(_tables)
+    finally:
+        await engine.dispose()
+        get_settings.cache_clear()
+
+
+async def test_the_rollback_will_not_write_anything_it_cannot_decrypt(
+    unmigrated_url: str, token_keys: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = create_async_engine(unmigrated_url)
+    try:
+        async with engine.begin() as connection:
+
+            def scenario(sync_connection: Connection) -> None:
+                _seed_plain_connections(sync_connection)
+                _run(sync_connection, "head")  # sealed under k1
+                monkeypatch.setenv("OAUTH_TOKEN_ENCRYPTION_KEYS", "k2:" + "B" * 43)
+                get_settings.cache_clear()
+                with pytest.raises(RuntimeError, match="cannot be opened"):
+                    _run(sync_connection, "0024", downgrade=True)
+
+            await connection.run_sync(scenario)
+    finally:
+        await engine.dispose()
+        get_settings.cache_clear()
