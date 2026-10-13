@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
 from eulen.knowledge import corpus, lifecycle
-from eulen.knowledge.models import DocumentKind
+from eulen.knowledge.models import CorpusChunk, DocumentKind
 
 pytestmark = pytest.mark.usefixtures("database")
 
@@ -37,7 +37,7 @@ async def _chunk(
     owner: uuid.UUID | None = None,
     cleared: bool = True,
     kind: DocumentKind = DocumentKind.USER_UPLOAD,
-) -> uuid.UUID:
+) -> CorpusChunk:
     document = await corpus.add_document(
         session,
         kind=kind,
@@ -46,7 +46,7 @@ async def _chunk(
         licence_cleared_at=datetime.now(UTC) if cleared else None,
         owner_user_id=owner,
     )
-    chunk = await corpus.add_chunk(
+    return await corpus.add_chunk(
         session,
         document,
         body=BODY,
@@ -54,25 +54,24 @@ async def _chunk(
         english_configuration="english",
         arabic_configuration="arabic",
     )
-    return chunk.id
 
 
 async def test_a_student_may_cite_the_corpus(session: AsyncSession) -> None:
     me = await _user(session)
     chunk = await _chunk(session, owner=None, kind=DocumentKind.BOOK)
 
-    citable = await corpus.citable_chunk_texts(session, (chunk,), user_id=me)
+    citable = await corpus.citable_chunk_texts(session, (chunk.id,), user_id=me)
 
-    assert citable[chunk] == (BODY, None)
+    assert citable[chunk.id] == (BODY, None)
 
 
 async def test_a_student_may_cite_their_own_upload(session: AsyncSession) -> None:
     me = await _user(session)
     chunk = await _chunk(session, owner=me)
 
-    citable = await corpus.citable_chunk_texts(session, (chunk,), user_id=me)
+    citable = await corpus.citable_chunk_texts(session, (chunk.id,), user_id=me)
 
-    assert chunk in citable
+    assert chunk.id in citable
 
 
 async def test_a_student_may_not_cite_another_students_upload(session: AsyncSession) -> None:
@@ -83,9 +82,11 @@ async def test_a_student_may_not_cite_another_students_upload(session: AsyncSess
     theirs = await _chunk(session, owner=other)
     mine = await _chunk(session, owner=me)
 
-    citable = await corpus.citable_chunk_texts(session, (theirs, mine, uuid.uuid4()), user_id=me)
+    citable = await corpus.citable_chunk_texts(
+        session, (theirs.id, mine.id, uuid.uuid4()), user_id=me
+    )
 
-    assert set(citable) == {mine}
+    assert set(citable) == {mine.id}
 
 
 async def test_an_uncleared_document_is_never_citable(session: AsyncSession) -> None:
@@ -94,7 +95,7 @@ async def test_an_uncleared_document_is_never_citable(session: AsyncSession) -> 
     me = await _user(session)
     chunk = await _chunk(session, owner=me, cleared=False)
 
-    assert await corpus.citable_chunk_texts(session, (chunk,), user_id=me) == {}
+    assert await corpus.citable_chunk_texts(session, (chunk.id,), user_id=me) == {}
 
 
 async def test_a_superseded_chunk_stays_citable(session: AsyncSession) -> None:
@@ -104,7 +105,7 @@ async def test_a_superseded_chunk_stays_citable(session: AsyncSession) -> None:
     chunk = await _chunk(session, owner=None, kind=DocumentKind.BOOK)
     await lifecycle.supersede(session, chunk.document_id)
 
-    assert chunk in await corpus.citable_chunk_texts(session, (chunk,), user_id=me)
+    assert chunk.id in await corpus.citable_chunk_texts(session, (chunk.id,), user_id=me)
 
 
 async def test_no_ids_is_no_work(session: AsyncSession) -> None:

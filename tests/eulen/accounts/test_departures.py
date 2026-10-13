@@ -58,7 +58,7 @@ async def test_a_failing_transactional_half_stops_the_others_and_returns_none() 
 
         return after
 
-    composed = compose_departures(first, second)  # type: ignore[arg-type, list-item]
+    composed = compose_departures(first, second)  # type: ignore[arg-type]
 
     try:
         await composed(session, uuid.uuid4(), datetime.now(UTC))  # type: ignore[arg-type]

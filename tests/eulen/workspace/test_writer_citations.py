@@ -17,7 +17,7 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
@@ -127,9 +127,7 @@ async def test_a_citation_already_verified_survives_its_sources_deletion(
     )
 
     await lifecycle.purge(session, chunk.document_id)
-    await session.execute(
-        CorpusDocument.__table__.delete().where(CorpusDocument.id == chunk.document_id)
-    )
+    await session.execute(delete(CorpusDocument).where(CorpusDocument.id == chunk.document_id))
     await session.flush()
     assert (await session.get(CorpusChunk, chunk.id)) is None
 

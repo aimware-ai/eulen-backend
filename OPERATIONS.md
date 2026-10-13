@@ -455,6 +455,30 @@ presented — those rows say so.
 | `FIRECRAWL_API_KEY`, `WEB_SEARCH_API_KEY`, `OPENALEX_API_KEY`, `SPRINGER_NATURE_API_KEY`, `PUBMED_API_KEY`, `CORE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY` | `api`, workers | Rotate, redeploy | A skipped rung of §10.1.1's hierarchy, never a failure |
 | `ZOTERO_CLIENT_SECRET`, `MENDELEY_CLIENT_SECRET` | `api`, `worker-long-running` | Rotate at the vendor, redeploy | New connections fail; §16.1's file import is unaffected |
 | `DIAGRAM_BROWSER_TOKEN` (and `DIAGRAM_RENDER_BROWSER_URL`, which references it) | `diagram-browser`, `worker-long-running` | Set a new token on `diagram-browser`, redeploy it, then redeploy `worker-long-running` | Exports in the gap carry their Mermaid diagrams as labelled source; nothing fails |
+| `CREDENTIAL_ENCRYPTION_KEY` | `api`, `worker-long-running` | **Re-encrypt first** — see below | Reference-manager connections are unreadable until re-encrypted; imports stop, nothing is lost |
+
+### `CREDENTIAL_ENCRYPTION_KEY` — the one secret rotation is not a redeploy
+
+It is the AES-256-GCM key that encrypts a stored Zotero or Mendeley token at rest
+(`eulen/security/secrets.py`, §21.6). Generate one with:
+
+```
+python -c "import base64,os;print(base64.b64encode(os.urandom(32)).decode())"
+```
+
+**Absent means the capability is not offered, never that it stores a token in the clear**
+(§32.44): with no key the two connect routes answer `not_found`, exactly as they do for an
+unset vendor client id. A *malformed* key fails settings construction at boot rather than at a
+student's first connection.
+
+**Rotating it requires re-encrypting the rows, because a `v1:` value cannot be read by a
+different key.** The stride is: deploy the new key alongside the old, re-encrypt each
+`reference_manager_connections` row from old to new, then remove the old key. There is no
+in-place re-encrypt path in this release, so a rotation without that step is a rotation to be
+avoided — the alternative, decrypting the column back to plaintext to make rotation easy,
+would re-introduce exactly the exposure the key exists to remove. A connection that has become
+unreadable is recovered by the student reconnecting (§16.1), which issues a new grant and
+writes it under the configured key.
 
 **Two rules that apply to every row.**
 

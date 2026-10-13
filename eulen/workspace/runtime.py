@@ -79,7 +79,7 @@ class WorkspaceRuntime:
     mendeley_client_id: str | None = None
     mendeley_client_secret: str | None = None
     mendeley_redirect_uri: str | None = None
-    reference_manager_token_refresh_margin_seconds: int = 300
+    reference_manager_refresh_margin_seconds: int = 300
     reference_manager_import_max_entries: int = 2_000
     diagram_max_characters: int = 20_000
     document_content_max_bytes: int = 2_000_000
@@ -159,8 +159,8 @@ def build_workspace_runtime(
         mendeley_client_id=settings.mendeley_client_id,
         mendeley_client_secret=settings.mendeley_client_secret,
         mendeley_redirect_uri=settings.mendeley_redirect_uri,
-        reference_manager_token_refresh_margin_seconds=(
-            settings.reference_manager_token_refresh_margin_seconds
+        reference_manager_refresh_margin_seconds=(
+            settings.reference_manager_refresh_margin_seconds
         ),
         reference_manager_import_max_entries=settings.reference_manager_import_max_entries,
         diagram_max_characters=settings.diagram_max_characters,

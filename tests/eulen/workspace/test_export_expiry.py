@@ -36,7 +36,7 @@ from eulen.workspace.export_sweep import (
 )
 from eulen.workspace.models import Export, ExportStatus
 from eulen.workspace.runtime import STATE_ATTRIBUTE, WorkspaceRuntime
-from tests.conftest import StubIdentityProvider, bearer
+from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 from tests.eulen.agent.conftest import RecordingQueue, signed_in
 from tests.eulen.workspace.conftest import ctx, jobs_for
 from tests.eulen.workspace.export.test_pdf import renders
@@ -255,13 +255,10 @@ async def test_an_export_that_cannot_be_dispatched_records_its_own_failure(
     await signed_in(api, identity, TOKEN)
     document_id = await _document(api)
 
-    class Broken(RecordingQueue):
-        async def enqueue_job(self, *args: object, **kwargs: object) -> None:
-            from eulen.data.redis import BROKER_UNAVAILABLE
-
-            raise BROKER_UNAVAILABLE
-
-    setattr(api_app.state, STATE_ATTRIBUTE, replace(workspace, queue=Broken()))
+    # A real pool pointed at a port nothing is listening on, not a double that raises an
+    # exception of this test's choosing — `unreachable_broker`'s own docstring records why a
+    # double is the wrong shape for a guard like this one.
+    setattr(api_app.state, STATE_ATTRIBUTE, replace(workspace, queue=unreachable_broker()))
 
     response = await api.post(
         "/v1/exports",

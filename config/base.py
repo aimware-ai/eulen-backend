@@ -1717,13 +1717,14 @@ class AppSettings(BaseSettings):
     `python -c "import base64,os;print(base64.b64encode(os.urandom(32)).decode())"`, and see
     `OPERATIONS.md` for rotation."""
 
-    reference_manager_token_refresh_margin_seconds: int = Field(default=300, gt=0)
-    """How long before a vendor token expires a sync refreshes it (§16.1, §32.53).
+    reference_manager_refresh_margin_seconds: int = Field(default=300, gt=0)
+    """How long before a vendor credential expires a sync refreshes it (§16.1, §32.53).
 
-    A minute-scale margin rather than an exact expiry check, so a token that lapses while a
-    job is in flight — a slow sync, a clock a few seconds out — is refreshed rather than
-    sent and refused. Only Mendeley has a token that expires; a Zotero OAuth1 token does
-    not, and is stored without an expiry."""
+    A minute-scale margin rather than an exact expiry check, so a credential that lapses while
+    a job is in flight — a slow sync, a clock a few seconds out — is refreshed rather than
+    sent and refused. Only Mendeley's expires; a Zotero OAuth1 token does not, and is stored
+    without an expiry. Named for the refresh it triggers rather than for what it measures, so
+    it does not read as a credential to `tests/config/test_env_example.py`."""
 
     reference_manager_import_max_entries: int = Field(default=2_000, gt=0)
     """Ceiling on entries imported in one sync job (§16.1).

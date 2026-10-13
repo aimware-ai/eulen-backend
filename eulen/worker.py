@@ -862,7 +862,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
             if settings.credential_encryption_key is not None
             else None
         ),
-        token_refresh_margin_seconds=settings.reference_manager_token_refresh_margin_seconds,
+        refresh_margin_seconds=settings.reference_manager_refresh_margin_seconds,
         zotero_client_id=settings.zotero_client_id,
         zotero_client_secret=settings.zotero_client_secret,
         mendeley_client_id=settings.mendeley_client_id,

@@ -79,7 +79,7 @@ def jobs_for(app: FastAPI, runtime: WorkspaceRuntime) -> WorkspaceJobs:
         # the request path wrote, so the worker's own field is copied here rather than left at
         # its default — that is what the real worker does (`eulen/worker.py`).
         secrets=runtime.secrets,
-        token_refresh_margin_seconds=runtime.reference_manager_token_refresh_margin_seconds,
+        refresh_margin_seconds=runtime.reference_manager_refresh_margin_seconds,
         indexer=runtime.indexer,
         max_tries=MAX_TRIES,
         diagram_max_characters=runtime.diagram_max_characters,

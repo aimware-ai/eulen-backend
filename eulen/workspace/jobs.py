@@ -88,8 +88,8 @@ class WorkspaceJobs:
     """The box that decrypts a stored vendor credential (§21.6), or `None` where no key is
     configured. A job with no box cannot reach a connection's token, so an import reports
     `not_configured` rather than reading a token it cannot decrypt."""
-    token_refresh_margin_seconds: int = 300
-    """How long before expiry a sync refreshes a Mendeley token (`config.base`)."""
+    refresh_margin_seconds: int = 300
+    """How long before expiry a sync refreshes a Mendeley credential (`config.base`)."""
     zotero_client_id: str | None = None
     zotero_client_secret: str | None = None
     mendeley_client_id: str | None = None
@@ -234,7 +234,7 @@ async def import_mendeley(ctx: dict[str, Any], user_id: str) -> str:
         access_token=stored.access_token, refresh_token=stored.refresh_token or ""
     )
     if stored.refresh_token is not None and stored.expires_within(
-        timedelta(seconds=jobs.token_refresh_margin_seconds), now=datetime.now(UTC)
+        timedelta(seconds=jobs.refresh_margin_seconds), now=datetime.now(UTC)
     ):
         try:
             credentials = await _rotate_mendeley(jobs, owner_id, stored.refresh_token)
