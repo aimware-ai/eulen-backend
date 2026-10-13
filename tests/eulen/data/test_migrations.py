@@ -212,6 +212,8 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "library_item_kind",
         "library_ingest_status",
         "reference_manager_vendor",
+        # 0026 — how a reference-manager sync last ended (§16.1).
+        "reference_sync_status",
         "editor_kind",
         "revision_origin",
         "card_set_kind",

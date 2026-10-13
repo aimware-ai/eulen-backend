@@ -262,6 +262,9 @@ async def _write_revision(
         id=uuid.uuid4(),
         document_id=document.id,
         content=content,
+        # The document's own counter, bumped before this call — a total order for the history
+        # that `created_at` cannot give (`DocumentRevision.sequence`).
+        sequence=document.version,
         origin=origin,
         generation_id=generation_id,
     )
@@ -311,7 +314,7 @@ async def list_revisions(
     found = await session.execute(
         select(DocumentRevision)
         .where(DocumentRevision.document_id == document_id)
-        .order_by(DocumentRevision.created_at.desc())
+        .order_by(DocumentRevision.sequence.desc())
     )
     return tuple(found.scalars().all())
 
@@ -389,7 +392,7 @@ async def _prune_revisions(
     doomed = (
         select(DocumentRevision.id)
         .where(DocumentRevision.document_id == document_id)
-        .order_by(DocumentRevision.created_at.asc(), DocumentRevision.id.asc())
+        .order_by(DocumentRevision.sequence.asc())
         .limit(excess)
     )
     await session.execute(delete(DocumentCitation).where(DocumentCitation.revision_id.in_(doomed)))

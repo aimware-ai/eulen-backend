@@ -214,7 +214,8 @@ async def test_revert_adds_a_new_revision_rather_than_deleting_history(
         max_revisions=REVISION_BOUND,
     )
 
-    assert reverted.content == DOC_CONTENT
+    # Content is stored normalised, so the assertion is on what the student wrote.
+    assert reverted.content["blocks"][0]["runs"][0]["text"] == "Hello, world."
     revisions = await writer.list_revisions(session, user.id, document.id)
     assert len(revisions) == 3  # create, update, revert — nothing removed
 
@@ -295,21 +296,22 @@ async def test_reverting_after_the_cited_source_is_purged_restores_the_document(
         arabic_configuration="arabic",
     )
     quote = "The mitochondria is the powerhouse of the cell."
-    chunk_id = str(chunk.id)
+    user_id, document_row_id, chunk_id = user.id, document_row.id, str(chunk.id)
     document = await writer.create_document(
         session,
-        user.id,
+        user_id,
         kind=EditorKind.DOC,
         title="Biology notes",
         content=_citing(quote, chunk.id),
         diagram_max_characters=DIAGRAM_BOUND,
         max_content_bytes=CONTENT_BOUND,
     )
-    first_revision_id = (await writer.list_revisions(session, user.id, document.id))[0].id
+    document_id = document.id
+    first_revision_id = (await writer.list_revisions(session, user_id, document_id))[0].id
     await writer.update_document(
         session,
-        user.id,
-        document.id,
+        user_id,
+        document_id,
         content=DOC_CONTENT,
         diagram_max_characters=DIAGRAM_BOUND,
         max_content_bytes=CONTENT_BOUND,
@@ -317,22 +319,26 @@ async def test_reverting_after_the_cited_source_is_purged_restores_the_document(
     )
 
     # The student deletes the source, purging its chunks exactly as `library.delete_item` does.
-    await lifecycle.purge(session, document_row.id)
-    await session.execute(delete(CorpusDocument).where(CorpusDocument.id == document_row.id))
+    await lifecycle.purge(session, document_row_id)
+    await session.execute(delete(CorpusDocument).where(CorpusDocument.id == document_row_id))
     await session.flush()
+    # The revisions' citation rows are in this session's identity map and their `chunk_id` was
+    # just nulled by the foreign key; expiring them makes the revert read the database's state
+    # rather than the stale one. Every id it needs was captured above, so nothing expired is
+    # read once IO is no longer allowed.
     session.expire_all()
 
     reverted = await writer.revert_to(
         session,
-        user.id,
-        document.id,
+        user_id,
+        document_id,
         first_revision_id,
         diagram_max_characters=DIAGRAM_BOUND,
         max_revisions=REVISION_BOUND,
     )
 
     assert reverted.content["blocks"][0]["runs"][0]["citation"]["chunk_id"] == chunk_id
-    latest = (await writer.list_revisions(session, user.id, document.id))[0]
+    latest = (await writer.list_revisions(session, user_id, document_id))[0]
     rows = (
         (
             await session.execute(

@@ -8,7 +8,6 @@ dispatch and every refusal are the application's own.
 
 from __future__ import annotations
 
-import types
 import uuid
 from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
@@ -46,11 +45,16 @@ def _vendors(request: httpx2.Request) -> httpx2.Response:
 
 
 @pytest.fixture
-def configured(
-    api_app: FastAPI, workspace: WorkspaceRuntime, monkeypatch: pytest.MonkeyPatch
-) -> WorkspaceRuntime:
+def configured(api_app: FastAPI, workspace: WorkspaceRuntime) -> WorkspaceRuntime:
+    """A configured runtime whose shared HTTP client answers as the vendors do.
+
+    The routes reach the vendors through `runtime.http` — the process's own client, not a
+    fresh one per request — so the mock transport goes on that client rather than on a
+    module attribute the router no longer has.
+    """
     runtime = replace(
         workspace,
+        http=httpx2.AsyncClient(transport=httpx2.MockTransport(_vendors)),
         zotero_client_id="z-id",
         zotero_client_secret="z-secret",
         zotero_redirect_uri="https://eulen.test/v1/reference-managers/zotero/callback",
@@ -59,10 +63,6 @@ def configured(
         mendeley_redirect_uri="https://eulen.test/v1/reference-managers/mendeley/callback",
     )
     setattr(api_app.state, STATE_ATTRIBUTE, runtime)
-    vendor = types.SimpleNamespace(
-        AsyncClient=lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(_vendors))
-    )
-    monkeypatch.setattr(routes, "httpx2", vendor)
     return runtime
 
 

@@ -434,6 +434,10 @@ class DocumentRevision(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     document_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     content: Mapped[dict[str, Any]] = mapped_column(JSONB(none_as_null=True), nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    """The document's `version` at the moment of this write — a total order for the history
+    (§16.2). `created_at` alone cannot order it: two revisions written in one transaction
+    share that transaction's instant exactly, which leaves "the one before this" to chance."""
     origin: Mapped[RevisionOrigin] = mapped_column(
         _enum(RevisionOrigin, "revision_origin"), nullable=False
     )

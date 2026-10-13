@@ -416,11 +416,14 @@ async def test_a_card_set_exports_as_question_answer_pairs_and_neutralises_formu
 
     row = await _row(stored, export_id)
     assert row.storage_key is not None
-    rows = list(csv.reader(io.StringIO((await bucket.get(row.storage_key)).decode("utf-8"))))
+    payload = await bucket.get(row.storage_key)
+    # A BOM, so Excel reads an Arabic quiz as UTF-8 rather than in a legacy code page.
+    assert payload.startswith(b"\xef\xbb\xbf")
+    rows = list(csv.reader(io.StringIO(payload.decode("utf-8-sig"))))
     assert rows == [
-        ["question", "answer"],
-        ["What divides?", "The cell"],
-        ['\'=HYPERLINK("https://evil.test")', "'+1"],
+        ["question", "answer", "choices"],
+        ["What divides?", "The cell", ""],
+        ['\'=HYPERLINK("https://evil.test")', "'+1", ""],
     ]
 
 

@@ -17,7 +17,11 @@ from eulen.accounts.entitlements import WriterAccess
 from eulen.workspace import writer
 from eulen.workspace.models import Document, EditorKind, RevisionOrigin
 from eulen.workspace.runtime import runtime_of
-from eulen.workspace.writer_content import ContentTooLargeError, ContentValidationError
+from eulen.workspace.writer_content import (
+    ContentTooLargeError,
+    ContentValidationError,
+    size_of,
+)
 
 router = APIRouter(prefix="/v1", tags=["writer"])
 
@@ -102,6 +106,11 @@ async def create_document(
 ) -> DocumentResponse:
     runtime = runtime_of(request)
     _require_editor_entitlement(principal.entitlements.capabilities.writer, body.kind)
+    # Checked before validation, so a body that is both oversized and malformed is answered
+    # `context_too_large` — the fact the student can act on — rather than the schema error its
+    # size happened to produce first.
+    if size_of(body.content) > runtime.document_content_max_bytes:
+        raise errors.context_too_large()
     try:
         async with runtime.database.session() as session:
             document = await writer.create_document(
@@ -159,6 +168,8 @@ async def update_document(
     """
     runtime = runtime_of(request)
     expected_version = _expected_version(if_match)
+    if body.content is not None and size_of(body.content) > runtime.document_content_max_bytes:
+        raise errors.context_too_large()
     try:
         async with runtime.database.session() as session:
             existing = await writer.get_document(session, principal.user_id, document_id)

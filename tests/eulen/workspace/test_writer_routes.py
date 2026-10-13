@@ -44,6 +44,16 @@ async def _create(
     )
 
 
+def _text(content: dict[str, Any]) -> str:
+    """A `doc`'s first paragraph as text.
+
+    Content is stored **normalised** — the schema's own dump, with every field the client
+    omitted — so a round trip is asserted on what the student wrote, not on the exact dict
+    they sent.
+    """
+    return str(content["blocks"][0]["runs"][0]["text"])
+
+
 async def test_a_document_is_created_listed_edited_revised_reverted_and_deleted(
     api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
 ) -> None:
@@ -60,24 +70,28 @@ async def test_a_document_is_created_listed_edited_revised_reverted_and_deleted(
         json={"title": "Final essay", "content": second},
         headers=bearer(TOKEN),
     )
-    assert (edited.json()["title"], edited.json()["content"]) == ("Final essay", second)
+    assert (edited.json()["title"], _text(edited.json()["content"])) == (
+        "Final essay",
+        "Second draft.",
+    )
 
     revisions = (
         await api.get(f"/v1/documents/{document_id}/revisions", headers=bearer(TOKEN))
     ).json()
     assert len(revisions) == 2
-    first_revision = min(revisions, key=lambda revision: revision["created_at"])
+    # Newest first, so the last entry is the revision the document was created at.
+    first_revision = revisions[-1]
 
     reverted = await api.post(
         f"/v1/documents/{document_id}/revisions/{first_revision['id']}/revert",
         headers=bearer(TOKEN),
     )
-    assert reverted.json()["content"] == DOC
+    assert _text(reverted.json()["content"]) == "First draft."
     history = await api.get(f"/v1/documents/{document_id}/revisions", headers=bearer(TOKEN))
     assert len(history.json()) == 3
 
     read = await api.get(f"/v1/documents/{document_id}", headers=bearer(TOKEN))
-    assert read.json()["content"] == DOC
+    assert _text(read.json()["content"]) == "First draft."
 
     deleted = await api.delete(f"/v1/documents/{document_id}", headers=bearer(TOKEN))
     assert deleted.status_code == status.HTTP_204_NO_CONTENT
@@ -164,4 +178,4 @@ async def test_content_that_is_too_large_or_invalid_is_refused_on_create_and_edi
     assert patched_huge.json()["error"]["code"] == "context_too_large"
     assert patched_invalid.status_code == 422
     unchanged = await api.get(f"/v1/documents/{document_id}", headers=bearer(TOKEN))
-    assert unchanged.json()["content"] == DOC
+    assert _text(unchanged.json()["content"]) == "First draft."
