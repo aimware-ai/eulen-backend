@@ -144,6 +144,9 @@ async def read_export(
         # A `ready` export whose retention has run out, or whose file is gone, is reported as
         # `expired` — and recorded as such — rather than handed a link to nothing.
         await exports.settle(export, runtime.storage, datetime.now(UTC))
+        # Flushed before the row is detached: an expunged instance's pending change is dropped,
+        # and this is the change that records the export as expired.
+        await session.flush()
         session.expunge_all()
     return await _response(request, export)
 
@@ -173,6 +176,7 @@ async def regenerate_export(
             export, reset = await exports.regenerate(
                 session, owner_id=principal.user_id, export_id=export_id, now=now
             )
+            await session.flush()  # before detaching: an expunged row's pending reset is dropped
             session.expunge_all()
     except exports.SubjectNotFoundError as error:
         raise errors.not_found() from error
