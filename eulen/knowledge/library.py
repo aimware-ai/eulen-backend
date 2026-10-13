@@ -37,6 +37,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Final
 
+from sqlalchemy import column, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.credits import CreditService
@@ -48,6 +49,7 @@ from eulen.knowledge import text as text_config
 from eulen.knowledge.charging import charge_call
 from eulen.knowledge.models import (
     CapabilityState,
+    CorpusDocument,
     DocumentKind,
     NotCheckedReason,
     PageEmbeddingRole,
@@ -62,6 +64,24 @@ logger = logging.getLogger(__name__)
 
 BOOK_KINDS: Final[tuple[DocumentKind, ...]] = (DocumentKind.BOOK,)
 PERSONAL_KINDS: Final[tuple[DocumentKind, ...]] = (DocumentKind.USER_UPLOAD,)
+SAVED_KINDS: Final[tuple[DocumentKind, ...]] = (DocumentKind.PAPER,)
+"""What the student's own rung additionally serves **when a turn names it**: a reference
+imported from Zotero, Mendeley or EndNote (`workspace/reference_manager/service.py`), stored as a
+`PAPER` the student owns, whose one chunk is its bibliographic metadata.
+
+Never in an unscoped turn. That chunk is a title, authors and a DOI, not course material, and
+letting it compete with the student's uploads for every question would be noise; the student
+asks for it by scoping the turn to the item (§10.6, §16.1). Owner-only whenever it is served
+(`ranking.eligible(owned_only=True)`): the corpus's own cached papers are also `PAPER`, and none
+of them is the student's.
+"""
+
+_LIBRARY_ITEMS = table(
+    "library_items", column("id"), column("user_id"), column("bookmarked_document_id")
+)
+"""`library_items`, referenced **by name rather than by import**, as `lifecycle.py` references
+`message_citations`: `workspace` depends on `knowledge`, and the retrieval path must not invert
+that. Only the three columns that resolve a scope identifier to a document."""
 
 LEXICAL_QUERY_CHARACTERS: Final = 4_000
 """The most of a turn the lexical arm searches for (`_lexical_query`).
@@ -108,9 +128,11 @@ class CorpusSource:
         relevance_floor: float,
         owned: bool,
         rerank_ceiling: int = 0,
+        scoped_kinds: Sequence[DocumentKind] = (),
     ) -> None:
         self._kind = kind
         self._document_kinds = tuple(document_kinds)
+        self._scoped_kinds = tuple(scoped_kinds)
         self._database = database
         self._reranker = reranker
         self._embedding_model = embedding_model
@@ -155,6 +177,13 @@ class CorpusSource:
             passages, empty_is_absent = await asyncio.wait_for(
                 self._consult(request), timeout=request.deadline_seconds
             )
+        except _OutOfScopeError:
+            return SourceOutcome(
+                source=self._kind,
+                rung=0,
+                state=CapabilityState.NOT_CHECKED,
+                not_checked_reason=NotCheckedReason.SCOPE_EXCLUDED,
+            )
         except TimeoutError:
             logger.warning(
                 "Retrieval rung timed out; recorded as error rather than empty",
@@ -196,14 +225,24 @@ class CorpusSource:
             major_id=_as_uuid(request.major_id),
         )
         owner = _as_uuid(request.user_id) if self._owned else None
-        documents = _scoped_documents(request.scope)
 
         async with self._database.session() as session:
+            documents = await resolve_scope(
+                session, request.scope, user_id=_as_uuid(request.user_id)
+            )
+            # A scope that names documents also admits this rung's saved kinds, so a turn scoped
+            # to an imported reference can read it; an unscoped turn never does.
+            kinds = self._document_kinds + (self._scoped_kinds if documents is not None else ())
+            if _names_library_items(request.scope) and not await self._holds_any(
+                session, documents or (), kinds=kinds, owner=owner
+            ):
+                raise _OutOfScopeError
             candidates = await self._candidates(
                 session,
                 request=request,
                 owner=owner,
                 document_ids=documents,
+                kinds=kinds,
             )
             passages = await ranking.rank(
                 candidates,
@@ -232,6 +271,7 @@ class CorpusSource:
         request: SourceRequest,
         owner: uuid.UUID | None,
         document_ids: Sequence[uuid.UUID] | None,
+        kinds: Sequence[DocumentKind],
     ) -> list[ranking.Candidate]:
         """Both arms of §10.5's hybrid candidate generation, degrading independently.
 
@@ -247,10 +287,11 @@ class CorpusSource:
             session,
             query=lexical_text,
             configuration=configuration,
-            kinds=self._document_kinds,
+            kinds=kinds,
             user_id=owner,
             document_ids=document_ids,
             limit=self._candidate_limit,
+            owned_only=self._owned,
         )
         vector: list[ranking.Candidate] = []
         if request.embedding is not None and self._embedding_model is not None:
@@ -258,12 +299,49 @@ class CorpusSource:
                 session,
                 embedding=request.embedding,
                 model=self._embedding_model,
-                kinds=self._document_kinds,
+                kinds=kinds,
                 user_id=owner,
                 document_ids=document_ids,
                 limit=self._candidate_limit,
+                owned_only=self._owned,
             )
         return ranking.merge(lexical, vector)
+
+    async def _holds_any(
+        self,
+        session: AsyncSession,
+        documents: Sequence[uuid.UUID],
+        *,
+        kinds: Sequence[DocumentKind],
+        owner: uuid.UUID | None,
+    ) -> bool:
+        """Whether any of the documents a scope names could be served by *this* rung.
+
+        What keeps `scope_excluded` meaning what it says. A turn scoped to a bookmarked book is
+        for the book library, and a turn scoped to an upload is for the student's own rung;
+        each rung that holds none of what was named steps aside rather than reporting `empty`
+        about material the student never asked it to search.
+        """
+        if not documents:
+            return False
+        ownership = (
+            CorpusDocument.owner_user_id == owner
+            if self._owned
+            else CorpusDocument.owner_user_id.is_(None)
+        )
+        found = await session.scalar(
+            select(
+                select(CorpusDocument.id)
+                .where(
+                    CorpusDocument.id.in_(tuple(documents)),
+                    CorpusDocument.kind.in_(tuple(kinds)),
+                    CorpusDocument.licence_cleared_at.is_not(None),
+                    ownership,
+                )
+                .exists()
+            )
+        )
+        return bool(found)
 
 
 def _scope_exclusion(
@@ -282,6 +360,11 @@ def _scope_exclusion(
     narrowed the turn and "your course material had nothing on this" would be a claim
     nobody made.
 
+    **A Library item is not decided here.** It may be an upload or an imported reference (the
+    student's own rung) or a bookmark of a book (the book library's), and which it is cannot
+    be read off the scope: each rung resolves the items to documents and steps aside with the
+    same `scope_excluded` if it holds none of them (`CorpusSource._holds_any`).
+
     `course_context` excludes no rung: it narrows *which* material is preferred rather
     than which source holds it, and §10.5's silo boost is already how that preference
     is expressed.
@@ -298,9 +381,17 @@ def _scope_exclusion(
     )
     if owned and shared and not wants_owned:
         return NotCheckedReason.SHARED_THREAD
-    if wants_owned and not owned:
+    if isinstance(scope, Scope) and scope.kind is ScopeKind.ATTACHMENT and not owned:
         return NotCheckedReason.SCOPE_EXCLUDED
     return None
+
+
+class _OutOfScopeError(Exception):
+    """The documents a scope names are none of this rung's to serve."""
+
+
+def _names_library_items(scope: object) -> bool:
+    return isinstance(scope, Scope) and scope.kind is ScopeKind.LIBRARY_ITEM
 
 
 def _lexical_query(request: SourceRequest) -> str:
@@ -342,19 +433,36 @@ def _as_uuid(value: object) -> uuid.UUID | None:
     return value if isinstance(value, uuid.UUID) else None
 
 
-def _scoped_documents(scope: object) -> tuple[uuid.UUID, ...] | None:
+async def resolve_scope(
+    session: AsyncSession, scope: object, *, user_id: uuid.UUID | None
+) -> tuple[uuid.UUID, ...] | None:
     """§10.6's explicit scope, as the document ids it names, or `None` for automatic.
 
-    An attachment id and a Library item id are both, at this layer, the document that was
-    ingested from them — the identifier the student sees resolves to the identifier the
-    corpus holds, which is what "visible object identifiers only" means once it has crossed
-    the boundary. The resolution is the identity function today because Phase 9's ingestion
-    is what creates the mapping; a phase that separates the two changes this function and
-    nothing else.
+    **An attachment's id is its document's id**, so that scope needs no lookup. **A Library
+    item's id is its document's id for an upload, a pinned passage and a reference import — and
+    not for a bookmark**, which points at a document it does not own: the item's own id names
+    nothing in the corpus. So a Library item is resolved here, through the student's own
+    `library_items` row, to the document it stands for. A scope naming a bookmark therefore
+    reaches the book it points at, from the identifier the student sees.
+
+    An id that matches no item of this student's passes through unchanged: a raw document id
+    (what a bookmark's `bookmarked_document_id` is) still works, and a stranger's item id
+    resolves to a document `ranking.eligible` then refuses, because that is the tenant filter's
+    job and not this function's.
     """
     if not isinstance(scope, Scope) or scope.is_course_context:
         return None
-    return scope.ids
+    if scope.kind is not ScopeKind.LIBRARY_ITEM or user_id is None:
+        return scope.ids
+    found = await session.execute(
+        select(_LIBRARY_ITEMS.c.id, _LIBRARY_ITEMS.c.bookmarked_document_id).where(
+            _LIBRARY_ITEMS.c.id.in_(scope.ids), _LIBRARY_ITEMS.c.user_id == user_id
+        )
+    )
+    standing_for = {row.id: row.bookmarked_document_id or row.id for row in found}
+    return tuple(
+        dict.fromkeys(standing_for.get(identifier, identifier) for identifier in scope.ids)
+    )
 
 
 def book_library(
@@ -464,7 +572,10 @@ class VisualPageSource:
         if (
             not self._embedder.is_configured
             or _scope_exclusion(request.scope, owned=False) is not None
+            or _names_library_items(request.scope)
         ):
+            # A Library item is resolved to its document by the hybrid rung, which also decides
+            # whether this rung holds it at all; the visual path ranks the whole library.
             return await self._delegate.search(request)
 
         try:
@@ -550,7 +661,7 @@ class VisualPageSource:
                 role=self._role,
                 kinds=BOOK_KINDS,
                 user_id=None,
-                document_ids=_scoped_documents(request.scope),
+                document_ids=None,
                 silo=silo,
                 disclosure=self.kind.disclosure,
                 top_k=request.wanted,
@@ -588,6 +699,7 @@ def personal_material(
         relevance_floor=relevance_floor,
         rerank_ceiling=rerank_ceiling,
         owned=True,
+        scoped_kinds=SAVED_KINDS,
     )
 
 
@@ -644,9 +756,11 @@ def book_library_visual(
 __all__ = [
     "BOOK_KINDS",
     "PERSONAL_KINDS",
+    "SAVED_KINDS",
     "CorpusSource",
     "VisualPageSource",
     "book_library",
     "book_library_visual",
     "personal_material",
+    "resolve_scope",
 ]

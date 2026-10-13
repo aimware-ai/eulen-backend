@@ -25,8 +25,9 @@ student's nothing (there is no such thing; a bookmark only ever names a document
 student can already see) — must never duplicate licensed content into a second, personally
 owned copy (`corpus_documents.licence_cleared_at`, §10.3.1). So `bookmarked_document_id`
 points at the *existing* document, `library_items.id` is its own identity, and scoping a
-turn to a bookmarked source is `scope: {kind: library_item, ids: [bookmarked_document_id]}`
-— the same document id every other rung already resolves, needing no new retrieval code.
+turn to a bookmarked source is `scope: {kind: library_item, ids: [the item's id]}`, which
+retrieval resolves to the document it points at (`knowledge/library.resolve_scope`) — the
+same identifier the student sees for every kind of item. The document's own id still works.
 
 **A pinned passage does duplicate content, deliberately narrowly.** Pinning a specific
 quoted citation out of a chat answer copies only that excerpt — never the whole source —

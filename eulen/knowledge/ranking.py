@@ -54,7 +54,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, Select, and_, func, literal, or_, select
+from sqlalchemy import ColumnElement, Select, and_, false, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge import text as text_tools
@@ -164,6 +164,7 @@ def eligible(
     kinds: Sequence[DocumentKind],
     user_id: uuid.UUID | None,
     document_ids: Sequence[uuid.UUID] | None,
+    owned_only: bool = False,
 ) -> Select[Any]:
     """Every predicate that decides whether a chunk may be returned at all.
 
@@ -190,10 +191,15 @@ def eligible(
     `user_id=None` therefore restricts to ownerless documents rather than widening to all
     of them — the safe direction, and the one a missing principal should produce.
 
+    **`owned_only` is the student's-own-material rung's tenant filter** (§32.21): it admits a
+    document only if its owner is `user_id`, with no ownerless fallback. The corpus's own
+    documents — a cached paper, a book — are ownerless, and a rung that serves *someone's own
+    material* must never serve those as if they were, whichever kinds it is asked for.
+
     `document_ids` is §10.6's explicit scope, already resolved from visible identifiers to
     the documents they name.
     """
-    owned: ColumnElement[bool] = CorpusDocument.owner_user_id.is_(None)
+    owned: ColumnElement[bool] = false() if owned_only else CorpusDocument.owner_user_id.is_(None)
     if user_id is not None:
         owned = or_(owned, CorpusDocument.owner_user_id == user_id)
 
@@ -217,6 +223,7 @@ async def lexical_arm(
     user_id: uuid.UUID | None,
     document_ids: Sequence[uuid.UUID] | None,
     limit: int,
+    owned_only: bool = False,
 ) -> list[Candidate]:
     """Postgres full-text ranking over `corpus_chunks.search_vector` (§10.5).
 
@@ -237,6 +244,7 @@ async def lexical_arm(
         kinds=kinds,
         user_id=user_id,
         document_ids=document_ids,
+        owned_only=owned_only,
     ).where(CorpusChunk.search_vector.op("@@")(tsquery))
     rows = await session.execute(statement.order_by(score.desc()).limit(limit))
     return [_candidate(row, lexical=float(row.score)) for row in rows]
@@ -251,6 +259,7 @@ async def vector_arm(
     user_id: uuid.UUID | None,
     document_ids: Sequence[uuid.UUID] | None,
     limit: int,
+    owned_only: bool = False,
 ) -> list[Candidate]:
     """pgvector approximate nearest neighbours over `corpus_chunk_embeddings` (§10.5).
 
@@ -269,6 +278,7 @@ async def vector_arm(
         kinds=kinds,
         user_id=user_id,
         document_ids=document_ids,
+        owned_only=owned_only,
     ).join(
         CorpusChunkEmbedding,
         and_(

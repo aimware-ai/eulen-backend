@@ -146,6 +146,11 @@ async def _bookmarkable(
     document = await session.get(CorpusDocument, document_id)
     if document is None:
         raise errors.not_found()
+    if document.licence_cleared_at is None:
+        # Not cleared for a student's eyes, so not theirs to point at: a bookmark would show its
+        # title, and retrieval would never serve it (`ranking.eligible`). Answered as an id that
+        # names nothing, which it is, as far as any student is concerned.
+        raise errors.not_found()
     if document.owner_user_id is not None and document.owner_user_id != owner_user_id:
         raise NotBookmarkableError(str(document_id))
     return document
