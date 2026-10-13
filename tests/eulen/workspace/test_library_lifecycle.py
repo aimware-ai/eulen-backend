@@ -256,7 +256,9 @@ async def test_restoring_reconnects_a_citation_whose_pointer_was_nulled(
     item, chunk = await _uploaded_item(session, user.id)
     document_id = await _cite(session, user.id, chunk.id)
     (citation,) = await _citations(session, document_id)
-    citation_id = citation.id
+    # Every id the assertions below need, captured before the expiry: reading an expired
+    # attribute would attempt IO outside an `await`, which SQLAlchemy refuses.
+    citation_id, chunk_id = citation.id, chunk.id
 
     # What a destructive removal used to leave behind: the row kept, the pointer gone.
     citation.chunk_id = None
@@ -268,7 +270,7 @@ async def test_restoring_reconnects_a_citation_whose_pointer_was_nulled(
     session.expire_all()
     reconnected = await session.get(DocumentCitation, citation_id)
     assert reconnected is not None
-    assert reconnected.chunk_id == chunk.id
+    assert reconnected.chunk_id == chunk_id
     assert reconnected.quote == QUOTE
 
 

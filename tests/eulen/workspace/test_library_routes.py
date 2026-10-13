@@ -473,28 +473,30 @@ class TestRemovalRestorationAndErasure:
 
     async def test_removal_alone_destroys_nothing_and_erasure_drops_the_rows(
         self,
+        api_app: FastAPI,
         api: httpx2.AsyncClient,
         student: uuid.UUID,
         stored: WorkspaceRuntime,
+        queue: RecordingQueue,
     ) -> None:
         """The two routes are different acts: the plain `DELETE` keeps every row, and only the
         explicitly named erasure removes them (§16.1)."""
         data = NOTES + f"\n<!-- {uuid.uuid4()} -->\n".encode()
-        item_id = uuid.UUID(
-            (
-                await api.post(
-                    "/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN)
-                )
-            ).json()["id"]
-        )
+        item_id = uuid.UUID(await self._ingested(api, api_app, stored, queue, data))
 
         removed = await api.delete(f"/v1/library/items/{item_id}", headers=bearer(TOKEN))
         assert removed.status_code == status.HTTP_204_NO_CONTENT
         async with stored.database.session() as session:
             kept = await session.get(LibraryItem, item_id)
-            assert kept is not None
-            assert kept.deleted_at is not None
-            assert (await session.get(CorpusDocument, item_id)) is not None
+            document = await session.get(CorpusDocument, item_id)
+            assert kept is not None and kept.deleted_at is not None
+            # The ingested document is kept — hidden rather than deleted — which is the row an
+            # identical re-upload needs to hand back what the student already paid for.
+            assert document is not None and document.deleted_at is not None
+            chunks = (
+                await session.execute(select(CorpusChunk).where(CorpusChunk.document_id == item_id))
+            ).scalars()
+            assert chunks.all() != []
 
         erased = await api.delete(f"/v1/library/items/{item_id}/permanent", headers=bearer(TOKEN))
 
