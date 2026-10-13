@@ -196,15 +196,12 @@ async def test_the_lines_that_are_estimates_are_reported_beside_the_divergence(
         await session.commit()
 
     today = datetime.now(UTC).date()
+    [row] = await tool.estimated(database, today, today)
 
-    assert await tool.estimated(database, today, today) == [
-        {
-            "purpose": "chat",
-            "cause": "failed_action",
-            "lines": 1,
-            "estimated_usd": "0.003",
-        }
-    ]
+    assert (row["purpose"], row["cause"], row["lines"]) == ("chat", "failed_action", 1)
+    # Compared as a decimal rather than as a string: the column carries the ledger's own scale,
+    # so the rendering is `0.0030000000` and pinning the text would pin the column's typmod.
+    assert Decimal(str(row["estimated_usd"])) == Decimal("0.003")
 
 
 async def test_an_unreadable_stream_is_unmeasured_not_agreed(

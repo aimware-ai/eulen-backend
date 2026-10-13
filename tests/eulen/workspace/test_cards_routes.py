@@ -11,7 +11,7 @@ from datetime import timedelta
 
 import httpx2
 import pytest
-from fastapi import status
+from fastapi import FastAPI, status
 from sqlalchemy import select
 
 from eulen.accounts.metering import (
@@ -30,6 +30,7 @@ from eulen.workspace.models import CardAttempt, CardSetAttempt, CardSetKind
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import Provider, answer, signed_in, signed_in_fresh
+from tests.eulen.workspace.conftest import workspace_of
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -502,8 +503,8 @@ async def test_two_callers_that_both_reach_the_write_leave_one_set_and_one_charg
 
 async def test_a_second_winner_under_one_key_stores_nothing_and_is_charged_nothing(
     api: httpx2.AsyncClient,
+    api_app: FastAPI,
     generator: str,
-    workspace: WorkspaceRuntime,
     answering: Provider,
 ) -> None:
     """**The same failure, driven deterministically at the service.**
@@ -516,7 +517,12 @@ async def test_a_second_winner_under_one_key_stores_nothing_and_is_charged_nothi
       student pays for one answer and not two;
     - and the discarded answer's cost is on Eulen's ledger as `FAILED_ACTION` rather than
       nowhere, which is what made the old behaviour silent rather than merely wrong.
+
+    The runtime is read off the application rather than taken as a fixture, because `answering`
+    installs the provider *after* the workspace fixture captured it — a service called on the
+    stale runtime would fail with no provider configured instead of exercising the race.
     """
+    workspace = workspace_of(api_app)
     answering.say("agent_task", answer(_flashcard_answer()))
     user_id = uuid.UUID((await api.get("/v1/me", headers=bearer(generator))).json()["id"])
 

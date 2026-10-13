@@ -1354,11 +1354,12 @@ async def test_a_worker_that_died_before_settling_costs_one_charge_and_not_two(
     )
     provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
     real = chat_service.extend
-    state = {"crashed": False}
+    # Unavailable for as long as the flag is set, rather than once: `extend` is reached more than
+    # once on this path, and a one-shot would be spent on a call that cannot fail the run.
+    state = {"unavailable": True}
 
     async def flaky(*args: Any, **kwargs: Any) -> Any:
-        if not state["crashed"]:
-            state["crashed"] = True
+        if state["unavailable"]:
             raise ConnectionError("the database went away")
         return await real(*args, **kwargs)
 
@@ -1376,6 +1377,8 @@ async def test_a_worker_that_died_before_settling_costs_one_charge_and_not_two(
     assert interrupted.charged_credits == 0
     assert await _thread_messages(agent, thread_id) == []
 
+    # The worker's next attempt, with the database reachable again.
+    state["unavailable"] = False
     assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "ok"
 
     released, settled = await _actions(agent, user_id)
