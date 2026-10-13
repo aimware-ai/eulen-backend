@@ -39,6 +39,7 @@ from eulen.accounts.metering import (
     Pool,
     Window,
 )
+from eulen.accounts.models import ReasoningTemperature, User
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent import council, deep_research, jobs
 from eulen.agent.models import (
@@ -55,6 +56,7 @@ from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.data.redis import RedisConnection
 from eulen.inference.client import InferenceError
+from eulen.inference.reasoning import effort_for
 from eulen.knowledge import citations, corpus
 from eulen.knowledge.models import DocumentKind
 from eulen.retention.models import Notification, NotificationCategory
@@ -838,3 +840,266 @@ async def test_a_council_session_grounds_its_question_in_the_threads_conversatio
         assert "cosmological constant" in rendered
         # Nothing private: the context is the thread's words, not an internal identifier.
         assert str(user_id) not in rendered
+
+
+# ------------------------------------------------------- immutable reasoning & report ---
+#
+# Founder decision 2026-10-13: the reason a run or session was admitted at is the reason it is
+# served at — a dial moved between the request and the worker must not make it serve an intensity
+# its hold does not cover — and the report itself is crash-safe and delivered exactly once.
+
+
+async def test_a_run_serves_the_dial_its_hold_was_taken_at(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """A dial raised between the request and the run does not reach the run: its plan call carries
+    the effort of the dial the opening hold was computed at, so the calls it makes are the calls
+    that hold covers (founder, 2026-10-13)."""
+    user_id = await _student(api, identity, subscribe)
+    async with bounded.database.session() as session:
+        user = await session.get(User, user_id)
+        assert user is not None
+        user.reasoning_default = ReasoningTemperature.LOW
+    run_id, _ = await _started(api)
+    async with bounded.database.session() as session:
+        user = await session.get(User, user_id)
+        assert user is not None
+        user.reasoning_default = ReasoningTemperature.HIGH
+
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), answer("done"))
+    provider.say(DEEP_RESEARCH_SYNTHESIS, answer("The report."))
+    assert await jobs.run_deep_research(_ctx(bounded), str(run_id)) == "done"
+
+    low = effort_for(Purpose.DEEP_RESEARCH_PLAN, ReasoningTemperature.LOW).value
+    plan_bodies = provider.bodies(DEEP_RESEARCH_PLAN)
+    assert plan_bodies  # the planning call and at least one batch
+    assert all(body["reasoning_effort"] == low for body in plan_bodies)
+    run = await _run(bounded, run_id)
+    assert run.reasoning_temperature == ReasoningTemperature.LOW.value
+
+
+async def test_a_council_session_serves_the_dial_its_hold_was_taken_at(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """Council's own half of the same rule, on its own dial (§13.4)."""
+    user_id = await _student(api, identity, subscribe)
+    async with bounded.database.session() as session:
+        user = await session.get(User, user_id)
+        assert user is not None
+        user.council_reasoning_default = ReasoningTemperature.LOW
+    session_id = await _council(api)
+    async with bounded.database.session() as session:
+        user = await session.get(User, user_id)
+        assert user is not None
+        user.council_reasoning_default = ReasoningTemperature.HIGH
+
+    count = bounded.settings.council_panelist_count
+    provider.say(Purpose.COUNCIL_TAKE.value, *(answer(f"take {i}") for i in range(count)))
+    provider.say(Purpose.COUNCIL_REVIEW.value, answer("a review"))
+    provider.say(Purpose.COUNCIL_SYNTHESIS.value, answer("The considered answer."))
+    assert await jobs.run_council(_ctx(bounded), str(session_id)) == "done"
+
+    low = effort_for(Purpose.COUNCIL_TAKE, ReasoningTemperature.LOW).value
+    takes = provider.bodies(Purpose.COUNCIL_TAKE.value)
+    assert takes
+    assert all(take["reasoning_effort"] == low for take in takes)
+    async with bounded.database.session() as session:
+        row = await session.get(CouncilSession, session_id)
+        assert row is not None
+        assert row.reasoning_temperature == ReasoningTemperature.LOW.value
+
+
+async def test_a_report_written_before_a_crash_is_delivered_without_a_second_call(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    never_saturates: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The report is crash-safe too (founder, 2026-10-13).
+
+    A crash between the synthesis call and the delivery reuses the text the checkpoint kept —
+    making no second synthesis call — and delivers it once, because the message and the run's
+    `message_id` are written together."""
+    runtime = never_saturates
+    await _student(api, identity, subscribe)
+    chunk_id = await _corpus(runtime)
+    run_id, thread_id = await _started(api)
+    provider.say(
+        DEEP_RESEARCH_PLAN,
+        answer(PLAN),
+        tool_call("mitosis chromosomes nuclei"),
+        answer("Found the passage."),
+        tool_call("nuclei"),
+        answer("Nothing more."),
+    )
+    report = 'Mitosis "separates the chromosomes" [1].'
+    provider.say(DEEP_RESEARCH_SYNTHESIS, answer(report))
+
+    real = chat_service.deliver
+    deliveries = {"count": 0}
+
+    async def flaky(
+        session: Any, target: uuid.UUID, *, author: Any, content: Any, title: Any
+    ) -> Any:
+        deliveries["count"] += 1
+        if deliveries["count"] == 1:
+            raise ConnectionError("the thread write failed")
+        return await real(session, target, author=author, content=content, title=title)
+
+    monkeypatch.setattr(chat_service, "deliver", flaky)
+    resumable = {jobs.CONTEXT_AGENT: runtime, "job_try": 1}
+
+    with pytest.raises(ConnectionError):
+        await jobs.run_deep_research(resumable, str(run_id))
+
+    run = await _run(runtime, run_id)
+    assert run.status is DeepResearchStatus.RUNNING
+    assert run.message_id is None
+    assert run.checkpoint is not None
+    assert run.checkpoint["report"] == report
+    assert run.checkpoint["report_done"] is True
+    synthesis_calls = len(provider.bodies(DEEP_RESEARCH_SYNTHESIS))
+    assert synthesis_calls == 1
+
+    # Resume: the checkpoint's report is delivered, and the synthesis is not called again.
+    assert await jobs.run_deep_research(resumable, str(run_id)) == "done"
+
+    run = await _run(runtime, run_id)
+    assert run.status is DeepResearchStatus.COMPLETED
+    assert run.message_id is not None
+    assert len(provider.bodies(DEEP_RESEARCH_SYNTHESIS)) == synthesis_calls
+    [message] = await _assistant_messages(runtime, thread_id)
+    assert message.content == report
+    async with runtime.database.session() as session:
+        stored = (await session.execute(select(MessageCitation))).scalars().all()
+    assert [(row.chunk_id, row.quote) for row in stored] == [
+        (chunk_id, "separates the chromosomes")
+    ]
+    assert await _ledger_status(runtime, run.reservation_id) is LedgerStatus.SETTLED
+
+
+async def test_a_cancelled_run_is_not_overwritten_by_a_finishing_attempt(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+) -> None:
+    """A cancel takes the run's row under the same lock the finishing attempt does, so the
+    terminal state that happened first stands (founder, 2026-10-13): a run the student stopped
+    is never rewritten to `completed`, the way it was when `_finish` wrote unconditionally."""
+    await _student(api, identity, subscribe)
+    run_id, _ = await _started(api)
+    async with bounded.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        assert run is not None
+        run.status = DeepResearchStatus.CANCELLED
+
+    # The attempt that was still finishing would have marked it completed.
+    await deep_research._finish(
+        bounded.database,
+        run_id=run_id,
+        status=DeepResearchStatus.COMPLETED,
+        stop_reason=DeepResearchStopReason.SATURATED,
+        message_id=uuid.uuid4(),
+    )
+
+    assert (await _run(bounded, run_id)).status is DeepResearchStatus.CANCELLED
+
+
+async def test_a_cancelled_run_is_settled_and_delivers_nothing(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """A run cancelled before its worker reached it is settled against the work it performed —
+    none — and no report is written into the thread (§12.3)."""
+    await _student(api, identity, subscribe)
+    run_id, thread_id = await _started(api)
+    async with bounded.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        assert run is not None
+        run.status = DeepResearchStatus.CANCELLED
+
+    await jobs.run_deep_research(_ctx(bounded), str(run_id))
+
+    assert provider.requests == []
+    assert await _assistant_messages(bounded, thread_id) == []
+    run = await _run(bounded, run_id)
+    assert run.status is DeepResearchStatus.CANCELLED
+    assert await _ledger_status(bounded, run.reservation_id) is LedgerStatus.SETTLED
+
+
+async def test_a_failed_council_session_raises_no_ready_notification(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§26.3: a session that failed and was refunded never told the student it was ready.
+
+    The notification was raised from a `finally`, so it fired on failures too — a claim about a
+    session that did not complete. It now belongs where the session actually finished."""
+    user_id = await _student(api, identity, subscribe)
+    session_id = await _council(api)
+    provider.fail(Purpose.COUNCIL_REVIEW.value)
+
+    with pytest.raises(InferenceError):
+        await jobs.run_council(_ctx(bounded), str(session_id))
+
+    async with bounded.database.session() as session:
+        notified = (
+            (await session.execute(select(Notification).where(Notification.user_id == user_id)))
+            .scalars()
+            .all()
+        )
+    assert [row.category for row in notified] == []
+    async with bounded.database.session() as session:
+        row = await session.get(CouncilSession, session_id)
+        assert row is not None
+        assert row.status is CouncilStatus.FAILED
+
+
+async def test_council_takes_are_ordered_by_position_within_a_stage(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """A stage's rows are ordered by their panelist position, which is what the reviews'
+    "Take N" refers to (§13.2, founder 2026-10-13)."""
+    await _student(api, identity, subscribe)
+    session_id = await _council(api)
+    count = bounded.settings.council_panelist_count
+    provider.say(Purpose.COUNCIL_TAKE.value, *(answer(f"take {i}") for i in range(count)))
+    provider.say(Purpose.COUNCIL_REVIEW.value, answer("a review"))
+    provider.say(Purpose.COUNCIL_SYNTHESIS.value, answer("The considered answer."))
+
+    assert await jobs.run_council(_ctx(bounded), str(session_id)) == "done"
+
+    stored = await _takes(bounded, session_id)
+    takes = [take for take in stored if take.stage is CouncilStage.TAKE]
+    assert len(takes) == count
+    assert sorted(take.position for take in takes if take.position is not None) == list(
+        range(count)
+    )
+    # The API returns a stage in that order — the order the reviews' "Take N" refers to — not in
+    # the arbitrary order a shared `created_at` leaves.
+    by_position = sorted(takes, key=lambda take: take.position or 0)
+
+    read = (await api.get(f"/v1/council/sessions/{session_id}", headers=bearer(TOKEN))).json()
+    take_entries = [entry for entry in read["takes"] if entry["stage"] == CouncilStage.TAKE.value]
+    assert [entry["content"] for entry in take_entries] == [take.content for take in by_position]

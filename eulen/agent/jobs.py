@@ -111,7 +111,14 @@ async def dispatch(
         logger.warning("No job queue is reachable; the run cannot be dispatched")
         return False
     try:
-        await queue.enqueue_job(job, str(target_id), _queue_name=queue_name)
+        # **A deterministic job id, so a re-dispatch never runs a run twice.** ARQ deduplicates
+        # by it, so the recovery sweep re-dispatching a `queued` run whose first hand-over may or
+        # may not have arrived produces one job, not two — the id is the same either way, and a
+        # second enqueue while the first is still queued or running is dropped. Derived from the
+        # run's own id, which is what makes "the same run" the same id across processes.
+        await queue.enqueue_job(
+            job, str(target_id), _queue_name=queue_name, _job_id=f"{job}:{target_id}"
+        )
     except BROKER_UNAVAILABLE:
         logger.warning(
             "A reserved run could not be enqueued",

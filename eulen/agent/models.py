@@ -126,6 +126,18 @@ class DeepResearchRun(Base, UserScopedMixin):
     query: Mapped[str] = mapped_column(nullable=False)
     """The student's original question, verbatim (§12.3)."""
 
+    reasoning_temperature: Mapped[str | None] = mapped_column(default=None)
+    """The reasoning dial this run was admitted at, captured at admission (founder, 2026-10-13).
+
+    **Stored rather than read live when the worker picks the run up.** The opening hold is
+    computed from the dial in force when the student asked, and the calls the run then makes must
+    be covered by that hold: a student who moved their dial between the request and the worker
+    running it would otherwise be held — and charged — for one intensity while being served
+    another. The value is the dial's own (`ReasoningTemperature`), resolved back through the same
+    ladder `effort_for` walks. Null on a run written before this column, which falls back to the
+    live dial: the behaviour such a run always had.
+    """
+
     plan: Mapped[dict[str, object] | None] = mapped_column(JSONB, default=None)
     """The structured research plan the planning call produced, or null before it has
     run (§12.3). `jsonb` because a plan's shape is this module's own concern, not a set
@@ -231,9 +243,22 @@ class CouncilSession(Base, UserScopedMixin):
     )
 
     reasoning_effort: Mapped[str] = mapped_column(nullable=False)
-    """The wire effort this session ran at (§13.4), stored as text for the reason
+    """The wire take effort this session was opened at (§13.4), stored as text for the reason
     `generations.reasoning_effort` is (§9.5's ladder has already been corrected once
     against the route's real vocabulary)."""
+
+    reasoning_temperature: Mapped[str | None] = mapped_column(default=None)
+    """The reasoning dial this session was admitted at, captured at admission (founder,
+    2026-10-13).
+
+    **Stored rather than read live when the worker picks the session up**, for the reason
+    `deep_research_runs.reasoning_temperature` is: the whole-session hold is computed from the
+    dial in force when the student asked, and every call the session then makes — takes, reviews
+    and synthesis — must be covered by that hold. Reading the dial live at execution let a
+    student who moved it between the request and the run be charged for one intensity and served
+    another (and, moving it up, served past what was held). Null on a session written before this
+    column, which falls back to the live dial.
+    """
 
     reservation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     credits_reserved: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
@@ -271,6 +296,15 @@ class CouncilTake(Base):
     agent_role: Mapped[str | None] = mapped_column(default=None)
     """The panelist's trailing-message role for a take or review (§13.3), or null for
     the synthesis pass, which speaks in Eulen's own voice rather than as a panelist."""
+
+    position: Mapped[int | None] = mapped_column(Integer, default=None)
+    """This row's index within its stage, or null for the synthesis (founder, 2026-10-13).
+
+    The `council_panelist_count` takes of one stage are written in one transaction and so share
+    one `created_at`, which cannot order them — and each review names the others' takes by this
+    index ("Take N", `council.py`), so an arbitrary read order labelled the panelists wrongly in
+    the client. The API orders a stage by this column. Null for the single synthesis row, which
+    needs no order."""
 
     content: Mapped[str] = mapped_column(nullable=False)
 
@@ -352,6 +386,17 @@ class ScheduledTask(Base, UserScopedMixin):
 
     next_run_at: Mapped[datetime] = mapped_column(nullable=False)
     deadline_at: Mapped[datetime | None] = mapped_column(default=None)
+
+    deadline_lead_seconds: Mapped[int | None] = mapped_column(Integer, default=None)
+    """How far before `deadline_at` a one-shot deadline task's prep runs (founder, 2026-10-13),
+    or null for a task with no single deadline.
+
+    §14.1 item 2's prep "builds toward" the date, so a one-shot prep that fired *at* the deadline
+    would assemble material for an exam already sitting. The occurrence is therefore scheduled
+    `deadline_at - lead` while `deadline_at` stays the hard boundary. Stored rather than read from
+    configuration at run time so it is **immutable per task** — the timing a student's task was
+    created under does not change beneath them on a later deploy. Null on a task created before
+    this column, which reproduces that task's own behaviour: the prep ran at the deadline."""
 
     status: Mapped[TaskStatus] = mapped_column(_enum(TaskStatus, "task_status"), nullable=False)
 

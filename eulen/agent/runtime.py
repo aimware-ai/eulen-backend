@@ -66,6 +66,15 @@ class AgentRuntime:
     settings: AppSettings
     queue: ArqRedis | None = None
 
+    agent_queue_name: str = ""
+    """The queue a reserved run or session is dispatched onto, named by the process that built
+    this runtime (`queue_for(RUN_DEEP_RESEARCH)`).
+
+    Held here so the recovery sweep (`eulen.agent.recovery`) can re-dispatch a run whose first
+    dispatch was lost without importing `eulen.worker`, which imports the recovery job's own
+    registry and would be a cycle. Empty where a runtime was built without a queue — a unit
+    test — and a sweep that finds no queue reports rather than dispatches."""
+
 
 def runtime_of(request: Request) -> AgentRuntime:
     """The runtime this application was built with."""
@@ -88,6 +97,7 @@ def build_agent_runtime(
     notifier: Notifier,
     activity: ThreadActivity,
     queue: ArqRedis | None,
+    agent_queue_name: str = "",
 ) -> AgentRuntime:
     """Assemble Phase 10's collaborators from the settings surface and the runtimes
     Phases 4/5/7/8 already built — nothing here duplicates a provider client, an
@@ -107,6 +117,7 @@ def build_agent_runtime(
         activity=activity,
         settings=settings,
         queue=queue,
+        agent_queue_name=agent_queue_name,
     )
 
 

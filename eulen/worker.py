@@ -58,7 +58,13 @@ from config.base import AppSettings, ServiceRole
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService, admitted_work_ceiling
 from eulen.accounts.jobs import CONTEXT_METERING, sweep_holds, watch_identity_provider
-from eulen.agent.jobs import CONTEXT_AGENT, run_council, run_deep_research
+from eulen.agent.jobs import (
+    CONTEXT_AGENT,
+    RUN_DEEP_RESEARCH,
+    run_council,
+    run_deep_research,
+)
+from eulen.agent.recovery import recover_agent_runs
 from eulen.agent.runtime import build_agent_runtime
 from eulen.agent.tasks import CONTEXT_TASKS, TaskCollaborators, run_scheduled_task
 from eulen.analytics.jobs import (
@@ -538,6 +544,7 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         sweep_holds,
         reconcile_cost_ledger,
         watch_identity_provider,
+        recover_agent_runs,
     ),
 }
 """Which jobs each queue serves.
@@ -802,7 +809,11 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         agent_notifications,
         notifier,
         ThreadActivity(redis),
-        None,
+        # This process's own pool and the queue a reserved run belongs on: the recovery sweep
+        # (`eulen/agent/recovery`) re-dispatches a run whose first hand-over was lost, and it
+        # reads both from here rather than resolving them through `eulen.worker` (a cycle).
+        queue,
+        queue_of(RUN_DEEP_RESEARCH),
     )
     ctx[CONTEXT_TASKS] = TaskCollaborators(
         database=ctx[CONTEXT_DATABASE],
@@ -821,7 +832,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         # from this module's own registry, which is why it is passed in rather than derived in
         # `tasks.py`.
         queue=queue,
-        agent_queue_name=queue_of(run_deep_research),
+        agent_queue_name=queue_of(RUN_DEEP_RESEARCH),
     )
 
     # §16.1–§16.4, sharing the ingestion pipeline and Grobid client every ingestion job

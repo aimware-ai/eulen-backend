@@ -148,10 +148,14 @@ class RecordingQueue:
     def __init__(self) -> None:
         self.jobs: list[tuple[str, tuple[str, ...]]] = []
         self.queues: list[str] = []
+        self.job_ids: list[str | None] = []
 
-    async def enqueue_job(self, name: str, *arguments: str, _queue_name: str) -> None:
+    async def enqueue_job(
+        self, name: str, *arguments: str, _queue_name: str, _job_id: str | None = None
+    ) -> None:
         self.jobs.append((name, arguments))
         self.queues.append(_queue_name)
+        self.job_ids.append(_job_id)
 
 
 # ------------------------------------------------------------------------ the wiring ---

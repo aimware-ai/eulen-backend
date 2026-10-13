@@ -15,11 +15,20 @@ always mints its own id) with `DueWork.id` set to the `TaskRun.id` it is schedul
 look up everything it needs by the one id ARQ actually hands it.
 
 **Dormancy is never stored, and downgrade needs no special handling** (§14.5, §32.58).
-A schedule keeps ticking regardless of the owner's tier; each tick re-checks
-`entitlements_for(subscription).agent_tasks` live and records a `skipped` run if it is
-false, then reschedules the *next* tick exactly as it would have anyway. A student who
-re-upgrades resumes at their exact `next_run_at` because nothing about the schedule
-ever depended on their tier in the first place.
+Each tick re-checks `entitlements_for(subscription).agent_tasks` live, and a dormant
+tick is handled by the kind of schedule it belongs to: an **unbounded recurrence** is
+skipped and advanced, losing nothing (the series continues), while a **finite or
+one-shot** schedule is *frozen* — the occurrence is neither run nor advanced, so a
+re-upgrade resumes exactly where it was and no occurrence is silently consumed
+(`_freeze`). Nothing about either is written on the downgrade itself: dormancy stays
+computed.
+
+**A one-shot deadline's prep runs ahead of its date, not on it** (§14.1 item 2, founder
+2026-10-13). A prep that fired *at* the deadline would assemble material for an exam
+already sitting, so the single occurrence is scheduled `deadline_at - lead`, with the
+deadline still the boundary. The lead is copied onto the task when it is created
+(`deadline_lead_seconds`) and never read from configuration again, so it cannot move
+beneath a standing task on a later deploy.
 """
 
 from __future__ import annotations
@@ -149,6 +158,7 @@ async def create(
     deadline_at: datetime | None,
     monitoring_target_url: str | None,
     skill_id: uuid.UUID | None,
+    settings: AppSettings,
     now: datetime | None = None,
 ) -> ScheduledTask:
     """Create one standing task and schedule its first occurrence (§14.1, §14.2).
@@ -183,6 +193,7 @@ async def create(
     if schedule_kind is ScheduleKind.RECURRING and not rrule:
         raise TaskValidationError("A recurring task needs a recurrence rule.")
 
+    lead: timedelta | None = None
     try:
         scheduling.resolve_zone(timezone_name)
         if deadline_at is not None:
@@ -202,8 +213,16 @@ async def create(
                 anchor=moment,
                 deadline=deadline_at,
             )
-        else:
-            next_run = deadline_at
+        elif deadline_at is not None:
+            # The one-shot: its single occurrence is the prep, scheduled a lead before the
+            # deadline so the material is ready in time rather than assembled on the day
+            # (§14.1 item 2, founder 2026-10-13). `deadline_at` stays the boundary; only the
+            # occurrence moves. `lead` is copied onto the row below and never read from
+            # configuration again, so a later deploy cannot move a standing task's date.
+            lead = timedelta(hours=settings.scheduled_task_deadline_lead_hours)
+            next_run = deadline_at - lead
+        else:  # pragma: no cover — a deadline task always has a deadline, a recurring one a rule
+            next_run = None
     except (
         scheduling.InvalidTimezoneError,
         scheduling.InvalidRecurrenceError,
@@ -215,11 +234,15 @@ async def create(
         # left as themselves they escaped the route as a `500`.
         raise TaskValidationError(str(error)) from error
 
-    # A deadline already behind us is no future occurrence either: scheduled as given, it
-    # would be claimed the moment the dispatcher next polled, preparing for a date that
-    # has passed.
     if next_run is None or next_run <= moment:
-        raise TaskValidationError("This schedule has no future occurrence.")
+        # A one-shot whose lead window has already opened still has a deadline ahead of it: run
+        # it as soon as the dispatcher next polls rather than refuse help the student can still
+        # be given. A rule that produced nothing, or a deadline already behind us, has no future
+        # occurrence to schedule.
+        if rrule is None and deadline_at is not None and deadline_at > moment:
+            next_run = moment
+        else:
+            raise TaskValidationError("This schedule has no future occurrence.")
 
     task = ScheduledTask(
         user_id=user.id,
@@ -232,6 +255,7 @@ async def create(
         timezone=timezone_name,
         next_run_at=next_run,
         deadline_at=deadline_at,
+        deadline_lead_seconds=None if lead is None else int(lead.total_seconds()),
         status=TaskStatus.ACTIVE,
         monitoring_target_url=monitoring_target_url,
         # The recurrence's fixed anchor (`scheduling._anchor`), so it is set to the instant
@@ -347,8 +371,13 @@ def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
             anchor=task.created_at,
             deadline=task.deadline_at,
         )
-    window = scheduling.DeadlineWindow(task.deadline_at) if task.deadline_at else None
-    return window.next_run(after=after) if window is not None else None
+    if task.deadline_at is None:
+        return None
+    # The one-shot's single occurrence is the prep, a lead before the deadline. The lead is read
+    # from the row rather than configuration, so resuming a paused task recomputes the same
+    # instant it was created with (§14.1 item 2, founder 2026-10-13).
+    lead = timedelta(seconds=task.deadline_lead_seconds or 0)
+    return scheduling.DeadlineWindow(task.deadline_at, lead).next_run(after=after)
 
 
 @dataclass(frozen=True, slots=True)

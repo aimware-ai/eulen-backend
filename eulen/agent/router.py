@@ -347,7 +347,11 @@ async def _council_response(
         takes = await session.execute(
             select(CouncilTake)
             .where(CouncilTake.session_id == session_id)
-            .order_by(CouncilTake.created_at)
+            # A stage's rows share one transaction and so one `created_at`; `position` is what
+            # orders them within the stage, matching the "Take N" the reviews reference (§13.2,
+            # founder 2026-10-13). Across stages `created_at` already increases, transaction by
+            # transaction.
+            .order_by(CouncilTake.created_at, CouncilTake.position)
         )
         return CouncilResponse(
             id=found.id,
@@ -408,6 +412,7 @@ async def create_task(
                 deadline_at=body.deadline_at,
                 monitoring_target_url=body.monitoring_target_url,
                 skill_id=body.skill_id,
+                settings=runtime.settings,
             )
         except tasks.TaskValidationError as error:
             raise errors.invalid_scope(str(error)) from error

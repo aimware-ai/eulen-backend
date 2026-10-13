@@ -39,6 +39,7 @@ from eulen import worker as worker_module
 from eulen.accounts.credits import admitted_work_ceiling
 from eulen.accounts.jobs import sweep_holds, watch_identity_provider
 from eulen.agent.jobs import run_council, run_deep_research
+from eulen.agent.recovery import recover_agent_runs
 from eulen.agent.tasks import run_scheduled_task
 from eulen.analytics.jobs import (
     deliver_outbound_events,
@@ -212,6 +213,11 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
     ledger with its analytical copy. The identity watch inspects the key set the provider
     publishes (§5.2), because the provider rotates inside its own container and that document
     is the one thing a student's sign-in depends on that this deployment can observe.
+
+    Phase 10's agent-run recovery sweep (§12.3) joins them: a reserved Deep Research run or
+    Council session is dispatched by the request that opened it, so a dispatch lost between the
+    commit and the enqueue leaves a run holding credits no worker will pick up — and nothing else
+    sweeps it back into the queue.
     """
     assert QUEUE_FUNCTIONS[JobQueue.SCHEDULED] == (
         refresh_disposable_domains,
@@ -228,6 +234,7 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         sweep_holds,
         reconcile_cost_ledger,
         watch_identity_provider,
+        recover_agent_runs,
     )
 
 
@@ -949,7 +956,11 @@ def test_every_dispatch_in_the_application_names_its_queue() -> None:
 
 DISPATCHING_MODULES: frozenset[str] = frozenset(
     {
-        "eulen/agent/router.py",
+        # Deep Research and Council are handed over by `eulen/agent/jobs.py::dispatch` — shared
+        # by the route that starts a run and the recovery sweep that re-dispatches one whose
+        # first hand-over was lost (founder, 2026-10-13) — so the call site moved from the route
+        # to the helper.
+        "eulen/agent/jobs.py",
         "eulen/analytics/router.py",
         "eulen/billing/router.py",
         "eulen/chat/attachment_router.py",

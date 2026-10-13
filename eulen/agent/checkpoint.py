@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -164,6 +164,25 @@ class ResearchCheckpoint:
     last_new_term_rate: int
     calls: tuple[ModelCall, ...]
 
+    report: str | None = None
+    """The report text as far as it has been written, or null before the synthesis call.
+
+    **What makes the report itself crash-safe** (founder, 2026-10-13). The synthesis and any
+    citation regeneration are model calls the run pays for, so a crash after one of them must not
+    spend it again: the latest text is written here and a resumed attempt reuses it rather than
+    re-calling. `report_attempts` counts the citation passes already decided, and `report_done`
+    says the loop finished (verification passed, or the citations were stripped), after which only
+    delivery remains."""
+
+    report_attempts: int = 0
+    """How many of the run's citation passes have already been decided, so a resume continues the
+    verification loop rather than restarting it."""
+
+    report_done: bool = False
+    """Whether the report is final — verified or stripped — and only delivery is left. The
+    delivered message id is not here: it is written on the run's own row in the same transaction
+    as the delivery (`deep_research_runs.message_id`), which is what makes delivery idempotent."""
+
     def dump(self) -> dict[str, Any]:
         return {
             "batches_completed": self.batches_completed,
@@ -180,6 +199,9 @@ class ResearchCheckpoint:
             "initial_new_term_rate": self.initial_new_term_rate,
             "last_new_term_rate": self.last_new_term_rate,
             "calls": [_dump_call(call) for call in self.calls],
+            "report": self.report,
+            "report_attempts": self.report_attempts,
+            "report_done": self.report_done,
         }
 
     @classmethod
@@ -194,6 +216,9 @@ class ResearchCheckpoint:
         budget: ResearchBudget,
         stats: RunTermStatistics,
         calls: Sequence[ModelCall],
+        report: str | None = None,
+        report_attempts: int = 0,
+        report_done: bool = False,
     ) -> ResearchCheckpoint:
         """A checkpoint of a run's live state — what `execute` writes after each batch."""
         return cls(
@@ -210,6 +235,50 @@ class ResearchCheckpoint:
             document_terms=tuple(frozenset(terms) for terms in stats.document_terms),
             initial_new_term_rate=stats.initial_new_term_rate,
             last_new_term_rate=stats.last_new_term_rate,
+            calls=tuple(calls),
+            report=report,
+            report_attempts=report_attempts,
+            report_done=report_done,
+        )
+
+    @classmethod
+    def blank(cls) -> ResearchCheckpoint:
+        """An empty checkpoint, for a report stage reached with nothing to build on — a run
+        written before this column existed, whose batch phase left no checkpoint. Only the report
+        fields are read from here; everything the batches produced is already behind it."""
+        return cls(
+            batches_completed=0,
+            planned=True,
+            angles=(),
+            stop_reason=None,
+            transcript=(),
+            gathered=(),
+            queries_remaining=0,
+            results_remaining=0,
+            characters_remaining=0,
+            seen_terms=frozenset(),
+            document_terms=(),
+            initial_new_term_rate=None,
+            last_new_term_rate=0,
+            calls=(),
+        )
+
+    def with_report(
+        self,
+        *,
+        report: str,
+        attempts: int,
+        done: bool,
+        calls: Sequence[ModelCall],
+    ) -> ResearchCheckpoint:
+        """This checkpoint with the report stage advanced — the state a resume reads to pick the
+        report up where it stopped, with the calls made so far so settlement prices them once
+        (§18.6)."""
+        return replace(
+            self,
+            report=report,
+            report_attempts=attempts,
+            report_done=done,
             calls=tuple(calls),
         )
 
@@ -236,6 +305,9 @@ class ResearchCheckpoint:
             initial_new_term_rate=payload.get("initial_new_term_rate"),
             last_new_term_rate=int(payload.get("last_new_term_rate", 0)),
             calls=tuple(_load_call(c) for c in payload.get("calls", ())),
+            report=payload.get("report"),
+            report_attempts=int(payload.get("report_attempts", 0)),
+            report_done=bool(payload.get("report_done", False)),
         )
 
     def restore_budget(self) -> ResearchBudget:

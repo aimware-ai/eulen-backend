@@ -47,9 +47,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Final
+from typing import Final, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -253,6 +254,10 @@ async def start(
         thread_id=thread_id,
         status=CouncilStatus.QUEUED,
         reasoning_effort=effort.value,
+        # The dial the whole-session hold was computed at, captured here so the worker serves
+        # exactly what was held and charged for (founder, 2026-10-13;
+        # `council_sessions.reasoning_temperature`).
+        reasoning_temperature=dial.value,
         reservation_id=admission.reservation.id,
         credits_reserved=admission.reservation.credits,
     )
@@ -316,7 +321,15 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
         user_id = council_session.user_id
         question = council_session.question
         thread_id = council_session.thread_id
-        dial = user.council_reasoning_default
+        # The dial the whole-session hold was computed at, not the student's current one: a change
+        # between the request and this attempt must not make the session serve an intensity its
+        # hold does not cover (founder, 2026-10-13). A session written before this column falls
+        # back to the live dial, which is the behaviour it always had.
+        dial = (
+            ReasoningTemperature(council_session.reasoning_temperature)
+            if council_session.reasoning_temperature is not None
+            else user.council_reasoning_default
+        )
         language = user.preferred_language
         # The conversation the session was grounded in, if any, read at execution time under
         # the same boundaries Deep Research's context has (`eulen/agent/context`).
@@ -350,28 +363,42 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
         async with asyncio.timeout(
             collaborators.credits.seconds_left(reservation, datetime.now(UTC))
         ):
-            takes = tuple(
+            takes = _settled(
                 await asyncio.gather(
                     *(
                         _take(turn, prefix=prefix, effort=effort, role=_panelist_role(index))
                         for index in range(panelist_count)
-                    )
+                    ),
+                    return_exceptions=True,
                 )
             )
             await _record(
-                collaborators.database, session_id, stage=CouncilStage.TAKE, entries=takes
+                collaborators.database,
+                session_id,
+                stage=CouncilStage.TAKE,
+                entries=tuple(
+                    (index, role, content, call_id)
+                    for index, (role, content, call_id) in enumerate(takes)
+                ),
             )
 
-            reviews = tuple(
+            reviews = _settled(
                 await asyncio.gather(
                     *(
                         _review(turn, prefix=prefix, effort=effort, index=index, takes=takes)
                         for index in range(panelist_count)
-                    )
+                    ),
+                    return_exceptions=True,
                 )
             )
             await _record(
-                collaborators.database, session_id, stage=CouncilStage.REVIEW, entries=reviews
+                collaborators.database,
+                session_id,
+                stage=CouncilStage.REVIEW,
+                entries=tuple(
+                    (index, role, content, call_id)
+                    for index, (role, content, call_id) in enumerate(reviews)
+                ),
             )
 
             synthesis_text, synthesis_id = await _synthesise(
@@ -381,7 +408,7 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
                 collaborators.database,
                 session_id,
                 stage=CouncilStage.SYNTHESIS,
-                entries=((None, synthesis_text, synthesis_id),),
+                entries=((None, None, synthesis_text, synthesis_id),),
             )
 
             async with collaborators.database.session() as session:
@@ -423,10 +450,13 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
                 calls=turn.recorded,
                 at=datetime.now(UTC),
             )
-    finally:
-        # §17.4's `council_ready`: a **durable** notification, not only a stream event.
-        # A session finishes minutes after it was started and the student may well have
-        # closed the tab, which is exactly the case §17.4 requires a durable row for.
+        # §17.4's `council_ready`: a **durable** notification, not only a stream event. A session
+        # finishes minutes after it was started and the student may well have closed the tab,
+        # which is exactly the case §17.4 requires a durable row for.
+        #
+        # **On success only.** It was raised from a `finally`, so a session that failed and was
+        # refunded still told the student "your Council session is ready" (§26.3) — a claim about
+        # a session that did not complete. It belongs where the session actually finished.
         await collaborators.notifier.raise_for(
             user_id,
             category=NotificationCategory.COUNCIL_READY,
@@ -499,19 +529,37 @@ async def _synthesise(
     return completion.message.content, uuid.uuid4()
 
 
+def _settled(
+    results: Sequence[object],
+) -> tuple[tuple[str, str, uuid.UUID], ...]:
+    """One concurrent stage's successful results, or its first failure.
+
+    **The failure is raised only once every sibling has finished.** `asyncio.gather`'s default
+    propagates the first exception immediately, while the other calls are still running; the hold
+    is then released before those calls are recorded on the `Turn`, so their cost is lost from the
+    ledger the release prices (§18.6). Waiting for all of them and raising afterwards keeps every
+    call a stage made on the settlement that closes it.
+    """
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+    return tuple(cast("tuple[str, str, uuid.UUID]", result) for result in results)
+
+
 async def _record(
     database: Database,
     session_id: uuid.UUID,
     *,
     stage: CouncilStage,
-    entries: tuple[tuple[str | None, str, uuid.UUID], ...],
+    entries: tuple[tuple[int | None, str | None, str, uuid.UUID], ...],
 ) -> None:
     async with database.session() as session:
-        for agent_role, content, call_id in entries:
+        for position, agent_role, content, call_id in entries:
             session.add(
                 CouncilTake(
                     session_id=session_id,
                     stage=stage,
+                    position=position,
                     agent_role=agent_role,
                     content=content,
                     generation_id=call_id,

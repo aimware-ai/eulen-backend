@@ -1606,6 +1606,18 @@ class AppSettings(BaseSettings):
     re-check, not a delay: the occurrence the task fires is the one it was frozen at, and
     its instant is preserved exactly."""
 
+    scheduled_task_deadline_lead_hours: int = Field(default=24, gt=0)
+    """How long before its deadline a one-shot deadline task's prep runs (§14.1 item 2).
+
+    §14.1 item 2's prep "builds toward" the student's date with material ready in time; a prep
+    that fired *at* the deadline would prepare for an exam already sitting. So the one-shot
+    occurrence is scheduled `deadline_at - this`, with `deadline_at` still the boundary, and a
+    deadline landing inside the lead runs as soon as the task is created rather than in the past.
+    Copied onto the task when it is created (`scheduled_tasks.deadline_lead_seconds`) so the
+    timing is immutable per task and a later deploy does not move a standing deadline beneath the
+    student. A day is the default: long enough to read and act, short enough to be about this
+    deadline rather than a term's worth of work."""
+
     monitoring_max_consecutive_failures: int = Field(default=3, gt=0)
     """How many consecutive failures a recurring-monitoring task tolerates before it
     self-pauses and notifies (§14.3).

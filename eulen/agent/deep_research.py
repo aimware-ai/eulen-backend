@@ -325,6 +325,9 @@ async def start(
         thread_id=thread_id,
         status=DeepResearchStatus.QUEUED,
         query=query,
+        # The dial this hold was computed at, captured here so the worker serves exactly what was
+        # held and charged for (founder, 2026-10-13; `deep_research_runs.reasoning_temperature`).
+        reasoning_temperature=user.reasoning_default.value,
         reservation_id=admission.reservation.id,
         credits_reserved=admission.reservation.credits,
     )
@@ -442,7 +445,15 @@ async def execute(
         language = user.preferred_language
         university_id = user.university_id
         major_id = user.major_id
-        dial = user.reasoning_default
+        # The dial the hold was computed at, not the student's current one: a change between the
+        # request and this attempt must not make the run serve an intensity its whole hold does
+        # not cover (founder, 2026-10-13). A run written before this column falls back to the
+        # live dial, which is the behaviour it always had.
+        dial = (
+            ReasoningTemperature(run.reasoning_temperature)
+            if run.reasoning_temperature is not None
+            else user.reasoning_default
+        )
         checkpoint = ResearchCheckpoint.load(run.checkpoint)
         # The conversation that travels with the request (§12.2): the thread's own recent
         # messages, region C and nothing else — no memory, no private profile, and no widening
@@ -582,9 +593,10 @@ async def execute(
                 await _clear_checkpoint(collaborators.database, run_id)
             else:
                 turn.release_protection()
-                message_id = await _synthesise_and_publish(
+                message_id = await _write_report(
                     turn,
-                    database=collaborators.database,
+                    collaborators=collaborators,
+                    run_id=run_id,
                     transcript=transcript,
                     passages_gathered=tuple(budget.gathered.values()),
                     dial=dial,
@@ -592,15 +604,29 @@ async def execute(
                     author=user_id,
                     title=query,
                 )
-                await _finish(
-                    collaborators.database,
-                    run_id=run_id,
-                    status=DeepResearchStatus.COMPLETED,
-                    stop_reason=stop_reason,
-                    message_id=message_id,
-                )
-                completed_run = True
-                await collaborators.stream.publish(str(run_id), done(message_id=str(message_id)))
+                if message_id is None:
+                    # The student cancelled while the report was being written: the report is not
+                    # delivered, and the calls made are settled as the cancelled run's (§12.3).
+                    await _finish(
+                        collaborators.database,
+                        run_id=run_id,
+                        status=DeepResearchStatus.CANCELLED,
+                        stop_reason=DeepResearchStopReason.CANCELLED,
+                        message_id=None,
+                    )
+                    await _clear_checkpoint(collaborators.database, run_id)
+                else:
+                    await _finish(
+                        collaborators.database,
+                        run_id=run_id,
+                        status=DeepResearchStatus.COMPLETED,
+                        stop_reason=stop_reason,
+                        message_id=message_id,
+                    )
+                    completed_run = True
+                    await collaborators.stream.publish(
+                        str(run_id), done(message_id=str(message_id))
+                    )
 
     except BaseException:
         logger.exception("Deep Research run failed", extra={"deep_research_run_id": str(run_id)})
@@ -835,48 +861,77 @@ async def _cancelled(database: Database, run_id: uuid.UUID) -> bool:
         return run is not None and run.status == DeepResearchStatus.CANCELLED
 
 
-async def _synthesise_and_publish(
+async def _write_report(
     turn: MeteredTurn,
     *,
-    database: Database,
+    collaborators: RunCollaborators,
+    run_id: uuid.UUID,
     transcript: tuple[WireMessage, ...],
     passages_gathered: tuple[Passage, ...],
     dial: ReasoningTemperature,
     thread_id: uuid.UUID,
     author: uuid.UUID,
     title: str,
-) -> uuid.UUID:
-    """§12.3's final pass, §10.12's citation guarantee applied to the whole run's
-    report, and the report published as the thread's next assistant message — at the tip
-    of its active path, under the thread's lock, authored by the student who ran it.
+) -> uuid.UUID | None:
+    """§12.3's final pass, §10.12's citation guarantee applied to the whole run's report, and the
+    report published as the thread's next assistant message — **crash-safe and idempotent**
+    (founder, 2026-10-13).
 
-    **Delivered to its payer** (`chat.service.deliver`, §16.5.1): where the student has
-    lost access to the thread since starting the run, the report lands in their own copy
-    of it rather than where they can no longer read it. `title` names a thread made for it
-    only when there is no copy to land in."""
+    Every model call the report needs — the synthesis and any citation regeneration — is written
+    to the run's checkpoint as soon as it returns, and the calls made travel with it, so a
+    redelivery after a crash reuses the text instead of spending the call again and the settlement
+    prices every call exactly once (§18.6). Delivery is idempotent: the message and the run's
+    `message_id` are written in one transaction (`_deliver`), so a crash between the model and the
+    thread cannot produce a second report.
+
+    Returns `None` when the student cancelled while the report was being written: the work
+    performed is still settled as theirs (§12.3), but the report is not put in front of them.
+    """
     rendered = passages.block(list(passages_gathered))
     body = rendered if rendered is not None else "No passages were retrieved."
     base = (*transcript, WireMessage.user(f"{body}\n\n{SYNTHESIS_INSTRUCTION}"))
-    request = InferenceRequest(
-        messages=base,
-        purpose=Purpose.DEEP_RESEARCH_SYNTHESIS,
-        effort=effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial),
-    )
-    current = (await turn.complete(request)).message.content
-
     cited_chunk_ids = tuple(passage.chunk_id for passage in passages_gathered)
-    async with database.session() as session:
+    async with collaborators.database.session() as session:
         chunks = await corpus.chunk_texts(session, cited_chunk_ids)
 
-    checked: tuple[citation_rules.Citation, ...] = ()
-    for attempt in range(1, MAX_CITATION_ATTEMPTS + 1):
+    checkpoint = await _load_checkpoint(collaborators.database, run_id)
+    progress = checkpoint if checkpoint is not None else ResearchCheckpoint.blank()
+    current = progress.report
+    attempts = progress.report_attempts
+    done = progress.report_done
+
+    if current is None:
+        request = InferenceRequest(
+            messages=base,
+            purpose=Purpose.DEEP_RESEARCH_SYNTHESIS,
+            effort=effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial),
+        )
+        current = (await turn.complete(request)).message.content
+        await _save_report(
+            collaborators,
+            run_id,
+            progress,
+            current=current,
+            attempts=0,
+            done=False,
+            turn=turn,
+        )
+
+    while not done and attempts < MAX_CITATION_ATTEMPTS:
         verification = citation_rules.verify(current, list(passages_gathered), chunks)
-        citation_rules.log_outcome(verification, attempt=attempt)
-        checked = verification.citations
-        if verification.passed:
-            break
-        if attempt == MAX_CITATION_ATTEMPTS:
-            current = citation_rules.strip_all(current)
+        citation_rules.log_outcome(verification, attempt=attempts + 1)
+        if verification.passed or attempts + 1 >= MAX_CITATION_ATTEMPTS:
+            if not verification.passed:
+                current = citation_rules.strip_all(current)
+            await _save_report(
+                collaborators,
+                run_id,
+                progress,
+                current=current,
+                attempts=attempts + 1,
+                done=True,
+                turn=turn,
+            )
             break
         corrective = InferenceRequest(
             messages=(
@@ -888,20 +943,117 @@ async def _synthesise_and_publish(
             effort=effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial),
         )
         try:
-            # Eulen's own error to correct, so Eulen's cost (§18.9 Group B) — made only
-            # while the student's absorbed budget can cover it.
+            # Eulen's own error to correct, so Eulen's cost (§18.9 Group B) — made only while
+            # the student's absorbed budget can cover it.
             current = (
                 await turn.complete(corrective, absorbed=AbsorbedCause.CITATION_REGENERATION)
             ).message.content
         except InferenceError:
             current = citation_rules.strip_all(current)
+            await _save_report(
+                collaborators,
+                run_id,
+                progress,
+                current=current,
+                attempts=attempts + 1,
+                done=True,
+                turn=turn,
+            )
             break
-
-    async with database.session() as session:
-        message = await chat_service.deliver(
-            session, thread_id, author=author, content=current, title=title
+        attempts += 1
+        await _save_report(
+            collaborators,
+            run_id,
+            progress,
+            current=current,
+            attempts=attempts,
+            done=False,
+            turn=turn,
         )
-        for citation in checked:
+
+    # The citations the **final** text carries, re-derived from it — a local check, no model call.
+    # Re-deriving rather than carrying the last verification's result keeps a stripped report from
+    # recording citations its own text no longer holds, and is exactly what a resumed attempt needs
+    # when the citation loop is already behind it.
+    checked = citation_rules.verify(current, list(passages_gathered), chunks).citations
+    return await _deliver(
+        collaborators,
+        run_id=run_id,
+        thread_id=thread_id,
+        author=author,
+        content=current,
+        citations=checked,
+        title=title,
+    )
+
+
+async def _save_report(
+    collaborators: RunCollaborators,
+    run_id: uuid.UUID,
+    checkpoint: ResearchCheckpoint,
+    *,
+    current: str,
+    attempts: int,
+    done: bool,
+    turn: MeteredTurn,
+) -> None:
+    """Write the report stage's progress onto the run's checkpoint (founder, 2026-10-13).
+
+    The calls made so far travel with it, so a resumed attempt settles them exactly once (§18.6)
+    and never re-spends a call whose result is already here.
+    """
+    updated = checkpoint.with_report(report=current, attempts=attempts, done=done, calls=turn.calls)
+    async with collaborators.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        if run is not None:
+            run.checkpoint = updated.dump()
+            await session.flush()
+
+
+async def _load_checkpoint(database: Database, run_id: uuid.UUID) -> ResearchCheckpoint | None:
+    """The run's checkpoint as it stands, read fresh.
+
+    The batch phase and the report stage write it in separate transactions, so a copy carried
+    across them would resume the report from the wrong place.
+    """
+    async with database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        return ResearchCheckpoint.load(run.checkpoint if run is not None else None)
+
+
+async def _deliver(
+    collaborators: RunCollaborators,
+    *,
+    run_id: uuid.UUID,
+    thread_id: uuid.UUID,
+    author: uuid.UUID,
+    content: str,
+    citations: tuple[citation_rules.Citation, ...],
+    title: str,
+) -> uuid.UUID | None:
+    """Put the report in the thread once, and record that it landed (§12.3, founder 2026-10-13).
+
+    The message and the run's `message_id` are written in one transaction, so a crash between them
+    cannot leave a delivered report the run does not know about — which would be delivered again —
+    nor a recorded id for a message that rolled back. A run that already carries a `message_id`
+    returns it without writing a second message, and a run the student cancelled in the meantime
+    returns `None`: the report is not put in front of them, though the work done is charged.
+
+    **Delivered to its payer** (`chat.service.deliver`, §16.5.1): where the student has lost access
+    to the thread since starting the run, the report lands in their own copy of it rather than where
+    they can no longer read it. `title` names a thread made for it only when there is no copy to
+    land in.
+    """
+    async with collaborators.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id, with_for_update=True)
+        if run is None or run.status is DeepResearchStatus.CANCELLED:
+            return None
+        if run.message_id is not None:
+            return run.message_id
+        message = await chat_service.deliver(
+            session, thread_id, author=author, content=content, title=title
+        )
+        for citation in citations:
             if citation.chunk_id is None:
                 continue
             session.add(
@@ -915,6 +1067,7 @@ async def _synthesise_and_publish(
                     verified=citation.verified,
                 )
             )
+        run.message_id = message.id
         await session.flush()
         return message.id
 
@@ -928,14 +1081,28 @@ async def _finish(
     message_id: uuid.UUID | None,
 ) -> None:
     async with database.session() as session:
-        run = await session.get(DeepResearchRun, run_id)
-        if run is not None:
-            run.status = status
-            run.stop_reason = stop_reason
-            run.finished_at = datetime.now(UTC)
-            if message_id is not None:
-                run.message_id = message_id
-            await session.flush()
+        run = await session.get(DeepResearchRun, run_id, with_for_update=True)
+        if run is None:
+            return
+        if (
+            run.status
+            in (
+                DeepResearchStatus.COMPLETED,
+                DeepResearchStatus.CANCELLED,
+                DeepResearchStatus.FAILED,
+            )
+            and run.status != status
+        ):
+            # A terminal state somebody else already took — above all a student's cancel, which
+            # locks this same row — is never overwritten by the attempt that was still finishing.
+            # The transition that happened first is the one that stands.
+            return
+        run.status = status
+        run.stop_reason = stop_reason
+        run.finished_at = datetime.now(UTC)
+        if message_id is not None:
+            run.message_id = message_id
+        await session.flush()
 
 
 __all__ = [

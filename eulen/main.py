@@ -58,6 +58,7 @@ from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
 from eulen.accounts.institution_admin import router as institution_router
 from eulen.accounts.service import register_departure
 from eulen.agent import study_groups
+from eulen.agent.jobs import RUN_DEEP_RESEARCH
 from eulen.agent.router import internal_router as agent_internal_router
 from eulen.agent.router import router as agent_router
 from eulen.agent.runtime import STATE_ATTRIBUTE as AGENT_STATE_ATTRIBUTE
@@ -236,6 +237,7 @@ def _build_lifespan(
                 notifier,
                 chat.activity,
                 queue,
+                queue_of(RUN_DEEP_RESEARCH),
             ),
         )
 

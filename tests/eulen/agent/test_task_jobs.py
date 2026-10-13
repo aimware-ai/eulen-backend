@@ -468,7 +468,11 @@ async def test_a_naive_deadline_is_stored_as_the_instant_in_the_tasks_timezone(
     agent: AgentRuntime,
 ) -> None:
     """§14.2 on the deadline: a wall-clock time is read in the task's own timezone, never as
-    UTC — the silent, once-a-year misfire arriving through the deadline instead of the rule."""
+    UTC — the silent, once-a-year misfire arriving through the deadline instead of the rule.
+
+    And its single occurrence is the *prep*, a lead ahead of the deadline (founder, 2026-10-13):
+    the deadline itself is stored as the boundary the student named, and `next_run_at` is that
+    instant less the lead the task was created with."""
     await _student(api, identity, subscribe)
 
     created = await _create_task(
@@ -483,9 +487,91 @@ async def test_a_naive_deadline_is_stored_as_the_instant_in_the_tasks_timezone(
     )
 
     assert created.status_code == status.HTTP_200_OK, created.text
-    assert (await _task_row(agent, uuid.UUID(created.json()["id"]))).next_run_at == datetime(
-        2027, 1, 1, 6, 0, tzinfo=UTC
+    task = await _task_row(agent, uuid.UUID(created.json()["id"]))
+    assert task.deadline_at == datetime(2027, 1, 1, 6, 0, tzinfo=UTC)
+    assert task.deadline_lead_seconds is not None
+    assert task.next_run_at == task.deadline_at - timedelta(seconds=task.deadline_lead_seconds)
+
+
+async def test_a_one_shot_deadline_is_scheduled_a_lead_ahead_of_its_date(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """The prep runs *before* the deadline, not on it (founder, 2026-10-13, §14.1 item 2).
+
+    A prep that fired at the deadline would assemble material for an exam already sitting, so
+    the single occurrence is `deadline_at - lead`, with the deadline still the boundary — and
+    the lead is copied onto the task, immutable, rather than read from configuration again."""
+    await _student(api, identity, subscribe)
+    deadline = datetime.now(UTC) + timedelta(days=10)
+
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        schedule_kind=ScheduleKind.DEADLINE.value,
+        rrule=None,
+        monitoring_target_url=None,
+        deadline_at=deadline.isoformat(),
     )
+
+    task = await _task_row(agent, task_id)
+    assert task.deadline_at == deadline
+    assert task.deadline_lead_seconds is not None and task.deadline_lead_seconds > 0
+    assert task.next_run_at == task.deadline_at - timedelta(seconds=task.deadline_lead_seconds)
+    assert task.next_run_at < task.deadline_at
+
+
+async def test_a_deadline_inside_the_lead_is_prepared_as_soon_as_it_is_created(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """A deadline landing inside the lead window is still a deadline ahead of the student.
+
+    The occurrence it wants is in the past, so it runs as soon as the dispatcher next polls
+    rather than the task being refused — the helper the student asked for is still owed, and
+    "no future occurrence" is for a date already behind them."""
+    await _student(api, identity, subscribe)
+    before = datetime.now(UTC)
+    deadline = before + timedelta(hours=2)
+
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        schedule_kind=ScheduleKind.DEADLINE.value,
+        rrule=None,
+        monitoring_target_url=None,
+        deadline_at=deadline.isoformat(),
+    )
+
+    task = await _task_row(agent, task_id)
+    assert before - timedelta(seconds=1) <= task.next_run_at <= datetime.now(UTC)
+    assert task.next_run_at < task.deadline_at
+
+
+async def test_a_deadline_already_past_is_refused(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+) -> None:
+    """A deadline already behind the student has no future occurrence and is refused, not
+    scheduled to prepare for a date that has passed."""
+    await _student(api, identity, subscribe)
+    created = await _create_task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        schedule_kind=ScheduleKind.DEADLINE.value,
+        rrule=None,
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) - timedelta(hours=1)).isoformat(),
+    )
+    assert created.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 async def test_a_deleted_account_gets_a_skipped_run_and_its_task_ends(

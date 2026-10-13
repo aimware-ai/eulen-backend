@@ -232,13 +232,19 @@ def validate_recurrence(rrule_text: str, *, timezone_name: str, now: datetime) -
 
 @dataclass(frozen=True, slots=True)
 class DeadlineWindow:
-    """A one-shot `deadline` task's own schedule (§14.2): due once, at the deadline
-    itself, never recurring."""
+    """A one-shot `deadline` task's own schedule (§14.2): due once, never recurring.
+
+    `lead` is how far before `deadline_at` the single occurrence fires — the prep runs ahead of
+    the date, not on it, so the student has the material before the exam (founder, 2026-10-13,
+    §14.1 item 2). A lead of zero reproduces the original behaviour: due at the deadline exactly.
+    """
 
     deadline_at: datetime
+    lead: timedelta = timedelta(0)
 
     def next_run(self, *, after: datetime) -> datetime | None:
-        return self.deadline_at if self.deadline_at > after else None
+        occurrence = self.deadline_at - self.lead
+        return occurrence if occurrence > after else None
 
 
 __all__ = [

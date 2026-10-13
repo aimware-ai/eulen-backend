@@ -43,6 +43,7 @@ from arq.connections import ArqRedis
 from config import get_settings
 from config.base import AppSettings, ServiceRole
 from eulen.accounts.jobs import ensure_accounts_schedules
+from eulen.agent.recovery import ensure_agent_schedules
 from eulen.analytics.jobs import ensure_analytics_schedules
 from eulen.billing.jobs import ensure_billing_schedules
 from eulen.chat.conductor import ensure_chat_schedules
@@ -245,6 +246,9 @@ async def serve(settings: AppSettings) -> None:
     # holds a dead process stranded, so a restart after an incident gives students back the
     # credits the incident locked.
     await ensure_accounts_schedules(database, seeded_at)
+    # §12.3's agent-run recovery sweep, due immediately: a run whose dispatch was lost is
+    # re-dispatched, and one the incident stranded is closed, on the first poll after a restart.
+    await ensure_agent_schedules(database, seeded_at)
     queue = await create_pool(redis_settings(settings))
     dispatcher = Dispatcher(database, queue, dispatcher_identity())
 
