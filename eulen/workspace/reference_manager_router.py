@@ -32,6 +32,7 @@ from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
+from eulen.security.secretbox import SecretBoxError
 from eulen.worker import queue_for
 from eulen.workspace.jobs import import_mendeley, import_reference_file, import_zotero
 from eulen.workspace.models import ReferenceManagerVendor
@@ -83,6 +84,10 @@ class ConnectionResponse(BaseModel):
 
 def _unconfigured() -> NoReturn:
     raise errors.not_found()
+
+
+def _request_token_context(state: str) -> str:
+    return f"zotero-request-token:{state}"
 
 
 def _zotero_offered(runtime: WorkspaceRuntime) -> bool:
@@ -210,6 +215,7 @@ async def connect_zotero(
     runtime = runtime_of(request)
     if (
         not _zotero_offered(runtime)
+        or runtime.secrets is None
         or runtime.zotero_client_id is None
         or runtime.zotero_client_secret is None
         or runtime.zotero_redirect_uri is None
@@ -228,8 +234,15 @@ async def connect_zotero(
         logger.warning("Zotero authorization could not be started", exc_info=True)
         raise errors.provider_unavailable() from error
     state = secrets.token_urlsafe(16)
+    # The request-token secret signs the exchange for the student's access token, so it is
+    # sealed like the grant it leads to, and bound to this state so a value cannot be moved.
     await runtime.oauth_state.set(
-        "zotero-request-token", state, value=f"{token.token}:{token.secret}", ttl=_STATE_TTL
+        "zotero-request-token",
+        state,
+        value=runtime.secrets.seal(
+            f"{token.token}:{token.secret}", context=_request_token_context(state)
+        ),
+        ttl=_STATE_TTL,
     )
     await runtime.oauth_state.set(
         "zotero-user", state, value=str(principal.user_id), ttl=_STATE_TTL
@@ -260,9 +273,15 @@ async def zotero_callback(
 
     stored = await runtime.oauth_state.get("zotero-request-token", state)
     owner = await runtime.oauth_state.get("zotero-user", state)
-    if stored is None or owner is None or ":" not in stored:
+    if stored is None or owner is None:
         raise errors.not_found()
-    token, secret = stored.split(":", 1)
+    try:
+        opened = runtime.secrets.open(stored, context=_request_token_context(state))
+    except SecretBoxError as error:
+        raise errors.not_found() from error
+    if ":" not in opened:
+        raise errors.not_found()
+    token, secret = opened.split(":", 1)
 
     try:
         async with httpx2.AsyncClient() as http:

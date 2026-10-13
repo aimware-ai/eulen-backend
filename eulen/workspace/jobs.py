@@ -9,6 +9,7 @@ values, and rebuilding either per job would reopen a connection pool per run.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
@@ -881,16 +882,19 @@ async def _render_doc(
             session, content, owner_id=owner_id if writer_document_id is not None else None
         )
     rendered = await _rendered_diagrams(jobs, diagram_blocks(content))
+    # Typesetting is CPU work over the whole document: in a worker thread, so the loop that
+    # holds this worker's heartbeat and every other job's I/O is not stalled behind it.
     if export_format is ExportFormat.DOCX:
-        return render_doc_docx(
+        return await asyncio.to_thread(
+            render_doc_docx,
             content,
             title=title,
             language=language,
             sources=sources,
-            diagrams=_rasterised(rendered),
+            diagrams=await asyncio.to_thread(_rasterised, rendered),
         )
-    return render_doc_pdf(
-        content, title=title, language=language, sources=sources, diagrams=rendered
+    return await asyncio.to_thread(
+        render_doc_pdf, content, title=title, language=language, sources=sources, diagrams=rendered
     )
 
 
@@ -961,15 +965,20 @@ async def _render_document(
     if kind is EditorKind.SHEET:
         sheet = SheetContent.model_validate(content)
         if export_format is ExportFormat.XLSX:
-            return render_sheet_xlsx(sheet)
-        return render_sheet_csv(sheet)
+            return await asyncio.to_thread(render_sheet_xlsx, sheet)
+        return await asyncio.to_thread(render_sheet_csv, sheet)
     slides = SlidesContent.model_validate(content)
     async with jobs.database.session() as session:
         language = await _language(session, owner_id)
     rendered = await _rendered_diagrams(jobs, diagram_blocks(slides))
     if export_format is ExportFormat.PPTX:
-        return render_slides_pptx(slides, language=language, diagrams=_rasterised(rendered))
-    return render_slides_pdf(slides, language=language, diagrams=rendered)
+        return await asyncio.to_thread(
+            render_slides_pptx,
+            slides,
+            language=language,
+            diagrams=await asyncio.to_thread(_rasterised, rendered),
+        )
+    return await asyncio.to_thread(render_slides_pdf, slides, language=language, diagrams=rendered)
 
 
 async def _render_report(

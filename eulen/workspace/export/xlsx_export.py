@@ -17,6 +17,13 @@ format allows it: a tab name Excel would reject is made one (illegal characters 
 shortened, de-duplicated) rather than failing the whole workbook. An address that names no
 cell cannot be exported at all, and says so (`SheetInvalidError`) instead of "could not be
 rendered".
+
+**A cell is data, never an instruction.** Text that begins like a formula is written as text
+(an XLSX string cell; a CSV field with a leading apostrophe), because a spreadsheet opened by
+the student would otherwise evaluate what a classmate, an import or an assistant put in it. A
+formula that reaches outside the workbook (`is_dangerous_formula`) is exported as the text of
+that formula, so a document stored before the write gate refused one is still exportable and
+nothing in it runs.
 """
 
 from __future__ import annotations
@@ -35,11 +42,14 @@ from eulen.workspace.writer_content import (
     MAX_CSV_CELLS,
     SheetContent,
     SheetTab,
+    is_dangerous_formula,
     layout_of,
     normalise_reference,
 )
 
 _ILLEGAL_TAB_CHARACTERS: Final = re.compile(r"[\[\]:*?/\\\x00-\x1f]")
+_FORMULA_TRIGGERS: Final = ("=", "+", "-", "@", "\t", "\r")
+"""What a spreadsheet application takes as the start of a formula when it opens a text field."""
 
 
 class SheetExportError(ValueError):
@@ -74,6 +84,24 @@ def _tab_name(name: str, taken: set[str]) -> str:
     return candidate
 
 
+def _csv_field(value: str | float | int | bool | None) -> str:
+    """One cell as CSV text, with a leading apostrophe on text a spreadsheet would run.
+
+    Only text is guarded: a number the student typed (`-5`) is a number, and so is a text that
+    reads as one.
+    """
+    if value is None:
+        return ""
+    text = str(value)
+    if not isinstance(value, str) or not text.startswith(_FORMULA_TRIGGERS):
+        return text
+    try:
+        float(text)
+    except ValueError:
+        return f"'{text}"
+    return text
+
+
 def _locate(reference: str) -> tuple[str, int, int]:
     try:
         return normalise_reference(reference)
@@ -99,7 +127,13 @@ def render_sheet_xlsx(content: SheetContent) -> bytes:
             if canonical in written:
                 raise SheetInvalidError(f"the cell {canonical} is given twice")
             written.add(canonical)
-            worksheet[canonical].value = f"={cell.formula}" if cell.formula else cell.value
+            target = worksheet[canonical]
+            if cell.formula and not is_dangerous_formula(cell.formula):
+                target.value = f"={cell.formula}"
+            else:
+                target.value = f"={cell.formula}" if cell.formula else cell.value
+                if isinstance(target.value, str):
+                    target.data_type = "s"
 
     buffer = io.BytesIO()
     workbook.save(buffer)
@@ -125,7 +159,7 @@ def iter_sheet_csv(content: SheetContent) -> Iterator[bytes]:
     by_row: dict[int, dict[int, str]] = {}
     for reference, cell in tab.cells.items():
         _, column, row = _locate(reference)
-        by_row.setdefault(row, {})[column] = "" if cell.value is None else str(cell.value)
+        by_row.setdefault(row, {})[column] = _csv_field(cell.value)
 
     line = io.StringIO()
     writer = csv.writer(line)

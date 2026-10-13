@@ -16,7 +16,7 @@ from eulen.accounts.entitlements import WriterAccess
 from eulen.workspace import pagination, writer
 from eulen.workspace.models import Document, EditorKind, RevisionOrigin
 from eulen.workspace.runtime import runtime_of
-from eulen.workspace.writer_content import ContentValidationError
+from eulen.workspace.writer_content import ContentTooLargeError, ContentValidationError
 
 router = APIRouter(prefix="/v1", tags=["writer"])
 
@@ -92,8 +92,6 @@ async def create_document(
 ) -> DocumentResponse:
     runtime = runtime_of(request)
     _require_editor_entitlement(principal.entitlements.capabilities.writer, body.kind)
-    if len(str(body.content)) > runtime.document_content_max_bytes:
-        raise errors.context_too_large()
     try:
         async with runtime.database.session() as session:
             document = await writer.create_document(
@@ -103,8 +101,11 @@ async def create_document(
                 title=body.title,
                 content=body.content,
                 diagram_max_characters=runtime.diagram_max_characters,
+                max_content_bytes=runtime.document_content_max_bytes,
             )
             session.expunge_all()
+    except ContentTooLargeError as error:
+        raise errors.context_too_large() from error
     except (ContentValidationError, writer.CitationVerificationError) as error:
         raise errors.invalid_scope(str(error)) from error
     return _response(document)
@@ -137,8 +138,6 @@ async def update_document(
     on an account that has since dropped to Idle is dormant (§10.8), readable and exportable
     but not editable until the student is back on a tier that includes it."""
     runtime = runtime_of(request)
-    if body.content is not None and len(str(body.content)) > runtime.document_content_max_bytes:
-        raise errors.context_too_large()
     try:
         async with runtime.database.session() as session:
             existing = await writer.get_document(session, principal.user_id, document_id)
@@ -151,8 +150,11 @@ async def update_document(
                 content=body.content,
                 origin=RevisionOrigin.USER,
                 diagram_max_characters=runtime.diagram_max_characters,
+                max_content_bytes=runtime.document_content_max_bytes,
             )
             session.expunge_all()
+    except ContentTooLargeError as error:
+        raise errors.context_too_large() from error
     except (ContentValidationError, writer.CitationVerificationError) as error:
         raise errors.invalid_scope(str(error)) from error
     return _response(document)

@@ -20,6 +20,7 @@ document look like an hour ago" never depends on nothing having reverted it sinc
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -161,8 +162,15 @@ async def create_document(
     title: str,
     content: dict[str, Any],
     diagram_max_characters: int,
+    max_content_bytes: int | None = None,
 ) -> Document:
-    parsed = writer_content.validate(kind, content, diagram_max_characters=diagram_max_characters)
+    parsed = await asyncio.to_thread(
+        writer_content.gate,
+        kind,
+        content,
+        diagram_max_characters=diagram_max_characters,
+        max_content_bytes=max_content_bytes,
+    )
     document = Document(
         id=uuid.uuid4(), user_id=owner_user_id, kind=kind, title=title, content=content
     )
@@ -189,15 +197,27 @@ async def update_document(
     origin: RevisionOrigin = RevisionOrigin.USER,
     generation_id: uuid.UUID | None = None,
     diagram_max_characters: int,
+    max_content_bytes: int | None = None,
 ) -> Document:
     """Apply one edit — a student's own, or an assistant-authored suggestion — as a new
-    revision (§16.2, §32.54)."""
+    revision (§16.2, §32.54).
+
+    A spreadsheet's tabs that this edit leaves as they were are carried over without meeting
+    write rules they predate (`writer_content.check_sheet`); the ones it changes meet all of
+    them."""
     document = await get_document(session, owner_user_id, document_id)
     if title is not None:
         document.title = title
     if content is not None:
-        parsed = writer_content.validate(
-            document.kind, content, diagram_max_characters=diagram_max_characters
+        parsed = await asyncio.to_thread(
+            writer_content.gate,
+            document.kind,
+            content,
+            diagram_max_characters=diagram_max_characters,
+            max_content_bytes=max_content_bytes,
+            unchanged=writer_content.unchanged_tabs(document.content)
+            if document.kind is EditorKind.SHEET
+            else frozenset(),
         )
         document.content = content
         await _write_revision(
@@ -300,8 +320,16 @@ async def revert_to(
     target = await session.get(DocumentRevision, revision_id)
     if target is None or target.document_id != document.id:
         raise errors.not_found()
-    parsed = writer_content.validate(
-        document.kind, target.content, diagram_max_characters=diagram_max_characters
+    # Content that was once stored is restorable whatever rules have been added since: every tab
+    # of a revision is one the document has held, so none is held to a rule it predates.
+    parsed = await asyncio.to_thread(
+        writer_content.gate,
+        document.kind,
+        target.content,
+        diagram_max_characters=diagram_max_characters,
+        unchanged=writer_content.unchanged_tabs(target.content)
+        if document.kind is EditorKind.SHEET
+        else frozenset(),
     )
     document.content = target.content
     await _write_revision(

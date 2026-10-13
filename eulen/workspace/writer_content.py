@@ -24,9 +24,11 @@ ten-thousand-row one.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import uuid
+from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -165,6 +167,25 @@ _ILLEGAL_TAB_NAME: Final = re.compile(r"[\[\]:*?/\\]")
 _ILLEGAL_XML_CHARACTERS: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 """Characters an XLSX part cannot carry; `openpyxl` refuses a cell that holds one."""
 
+_DANGEROUS_FORMULA: Final = re.compile(
+    r"(?:\b(?:WEBSERVICE|HYPERLINK|IMAGE|DDE|RTD|FILTERXML|IMPORT[A-Z]+|CALL|EXEC|"
+    r"REGISTER\.ID|FOPEN)\b|[|\[])",
+    re.IGNORECASE,
+)
+"""What a stored formula may not contain: the functions that reach the network or the shell, and
+the two characters that make a formula address something outside the workbook (`|`, the DDE
+command separator, and `[`, the external-workbook bracket). A study sheet's arithmetic needs
+none of them, and a spreadsheet opened by the student would run them."""
+
+
+def is_dangerous_formula(formula: str) -> bool:
+    """Whether `formula` would reach beyond the workbook when the file is opened.
+
+    A write refuses one; an export of a document stored before that rule writes it as **text**
+    rather than as a live formula, so the student's own words survive and nothing runs.
+    """
+    return _DANGEROUS_FORMULA.search(formula) is not None
+
 
 def column_number(letters: str) -> int:
     """`A` is 1, `Z` 26, `AA` 27: the base-26 number a column's letters spell."""
@@ -202,7 +223,23 @@ def layout_of(tab: SheetTab) -> tuple[int, int]:
     return len(rows), widest
 
 
-def check_sheet(content: SheetContent) -> None:
+def tab_key(raw_tab: object) -> str:
+    """One stored tab, as the string two stored tabs are compared by: canonical JSON."""
+    return json.dumps(raw_tab, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def unchanged_tabs(stored: Mapping[str, Any] | None) -> frozenset[str]:
+    """The tabs a stored spreadsheet already has, by `tab_key` — what a write may carry over
+    without meeting rules the document was stored before."""
+    if stored is None:
+        return frozenset()
+    tabs = stored.get("sheets")
+    if not isinstance(tabs, list):
+        return frozenset()
+    return frozenset(tab_key(tab) for tab in tabs)
+
+
+def check_sheet(content: SheetContent, *, unchanged: Sequence[bool] = ()) -> None:
     """The rules a spreadsheet must meet **to be written** (§16.2); `ContentValidationError`
     names the first it breaks.
 
@@ -215,15 +252,24 @@ def check_sheet(content: SheetContent) -> None:
     "could not be rendered" to say why: a tab name Excel rejects, an address that names no
     cell, a character the file format cannot hold, and an extent that CSV expands past
     `MAX_CSV_CELLS`.
+
+    **A tab the document already had is not held to rules it was stored before.** `unchanged[i]`
+    says tab `i` is byte-for-byte one the stored document (or the revision being restored) holds:
+    it is skipped, so a student editing one tab of an older spreadsheet is not refused over
+    another they never touched, and restoring an old revision is not refused over what it always
+    contained. A tab they *do* change meets every rule, and the refusal names it and the rule.
     """
-    seen: set[str] = set()
+    seen: dict[str, bool] = {}
     for number, tab in enumerate(content.sheets, start=1):
+        carried = number <= len(unchanged) and unchanged[number - 1]
         where = f"tab {number} ({tab.name!r})"
-        _check_tab_name(tab.name, where)
         folded = tab.name.casefold()
-        if folded in seen:
+        if folded in seen and not (carried and seen[folded]):
             raise ContentValidationError(f"{where}: two tabs share the name")
-        seen.add(folded)
+        seen[folded] = carried
+        if carried:
+            continue
+        _check_tab_name(tab.name, where)
         if len(tab.cells) > MAX_CELLS_PER_TAB:
             raise ContentValidationError(f"{where}: at most {MAX_CELLS_PER_TAB} cells")
         for reference, cell in tab.cells.items():
@@ -267,6 +313,16 @@ def _check_cell(reference: str, cell: SheetCell, where: str) -> None:
             raise ContentValidationError(f"{where}: {reference} holds a control character")
     if isinstance(cell.value, float) and not math.isfinite(cell.value):
         raise ContentValidationError(f"{where}: {reference} is not a finite number")
+    if cell.formula is not None:
+        if _ILLEGAL_XML_CHARACTERS.search(cell.formula):
+            raise ContentValidationError(
+                f"{where}: {reference}'s formula holds a control character"
+            )
+        if is_dangerous_formula(cell.formula):
+            raise ContentValidationError(
+                f"{where}: {reference}'s formula reaches outside the sheet, which this "
+                "spreadsheet does not allow"
+            )
 
 
 class Slide(BaseModel):
@@ -305,7 +361,11 @@ class ContentValidationError(ValueError):
 
 
 def validate(
-    kind: EditorKind, content: dict[str, Any], *, diagram_max_characters: int
+    kind: EditorKind,
+    content: dict[str, Any],
+    *,
+    diagram_max_characters: int,
+    unchanged: frozenset[str] = frozenset(),
 ) -> BaseModel:
     """Parse and validate one document's content against its editor kind's schema.
 
@@ -320,6 +380,10 @@ def validate(
     `diagrams.py` refuses as untrusted content, was stored and served as written. Validating
     where every write already passes means no write can skip it. `diagram_max_characters`
     is required so each caller passes the configured bound rather than a default.
+
+    `unchanged` is `unchanged_tabs` of the stored spreadsheet being edited, or of the revision
+    being restored: those tabs are carried over without meeting rules they predate
+    (`check_sheet`).
     """
     model = CONTENT_MODEL[kind]
     try:
@@ -327,7 +391,11 @@ def validate(
     except Exception as error:
         raise ContentValidationError(str(error)) from error
     if isinstance(parsed, SheetContent):
-        check_sheet(parsed)
+        raw_tabs = content.get("sheets")
+        carried = (
+            [tab_key(tab) in unchanged for tab in raw_tabs] if isinstance(raw_tabs, list) else []
+        )
+        check_sheet(parsed, unchanged=carried)
     for where, block in diagram_blocks(parsed).items():
         try:
             diagrams.validate(block.format, block.spec, max_characters=diagram_max_characters)
@@ -335,6 +403,46 @@ def validate(
             unit = "slide" if isinstance(parsed, SlidesContent) else "block"
             raise ContentValidationError(f"{unit} {where + 1}: {error}") from error
     return parsed
+
+
+class ContentTooLargeError(ContentValidationError):
+    """`documents.content` is larger than the bound its kind is stored under.
+
+    A subclass, so a caller that knows only the validation failure still refuses the write; a
+    distinct class so the route can answer `context_too_large` — a size the student can act on —
+    rather than the generic invalid.
+    """
+
+
+def size_of(content: Mapping[str, Any]) -> int:
+    """The UTF-8 size of `content` as JSON — the number a bound stated in bytes is against.
+
+    Measured on the JSON, not on `len(str(content))`: that counts characters of a Python `repr`,
+    which lets Arabic text (two bytes a character) walk a byte bound at twice its size.
+    """
+    return len(json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def gate(
+    kind: EditorKind,
+    content: dict[str, Any],
+    *,
+    diagram_max_characters: int,
+    max_content_bytes: int | None = None,
+    unchanged: frozenset[str] = frozenset(),
+) -> BaseModel:
+    """Everything a write must pass before it is stored: the size bound, then `validate`.
+
+    The size first, because a document over the bound is refused as too large however it would
+    have failed the schema. **Synchronous CPU work over up to the whole bound** (serialising,
+    schema, diagram and sheet checks); `writer.py` calls it in a worker thread so a large edit
+    never holds the event loop every other request shares.
+    """
+    if max_content_bytes is not None and size_of(content) > max_content_bytes:
+        raise ContentTooLargeError(f"the content is larger than {max_content_bytes:,} bytes")
+    return validate(
+        kind, content, diagram_max_characters=diagram_max_characters, unchanged=unchanged
+    )
 
 
 def diagram_blocks(content: BaseModel) -> dict[int, DiagramBlock]:
@@ -417,6 +525,7 @@ __all__ = [
     "MAX_CSV_CELLS",
     "Block",
     "Citation",
+    "ContentTooLargeError",
     "ContentValidationError",
     "DiagramBlock",
     "DocContent",
@@ -433,9 +542,14 @@ __all__ = [
     "citations_in",
     "column_number",
     "diagram_blocks",
+    "gate",
+    "is_dangerous_formula",
     "layout_of",
     "normalise_reference",
     "plain_text",
     "run_groups",
+    "size_of",
+    "tab_key",
+    "unchanged_tabs",
     "validate",
 ]

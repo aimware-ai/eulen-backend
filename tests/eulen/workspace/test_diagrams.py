@@ -63,6 +63,11 @@ def test_an_oversized_specification_is_refused() -> None:
         'flowchart TD\nA --> B\nclick A href "https://example.com"',
         "flowchart TD\n<script>alert(1)</script>",
         "%%{init: {'theme':'dark'}}%%\nflowchart TD\nA-->B",
+        # Every spelling of a directive: the alias `initialize`, `wrap`, odd casing and space.
+        "flowchart TD\n%%{initialize: {'theme':'dark'}}%%\nA-->B",
+        "flowchart TD\n%%{ wrap }%%\nA-->B",
+        "flowchart TD\n%% { init: {'securityLevel':'loose'} }%%\nA-->B",
+        "sequenceDiagram\n%%{INITIALIZE: {}}%%\nA->>B: hi",
     ],
 )
 def test_interactive_and_init_constructs_are_refused(spec: str) -> None:

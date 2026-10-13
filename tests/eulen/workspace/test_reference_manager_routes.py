@@ -108,6 +108,10 @@ async def test_zotero_connects_and_its_first_import_is_dispatched(
     state = _state(started, routes._ZOTERO_STATE_COOKIE)
     authorize = urlsplit(started.json()["authorize_url"])
     assert parse_qs(authorize.query) == {"oauth_token": ["req-token"], "state": [state]}
+    # The request-token secret waits in Redis sealed, never as the vendor sent it.
+    waiting = await configured.oauth_state.get("zotero-request-token", state)
+    assert waiting is not None and waiting.startswith(secretbox.PREFIX)
+    assert "req-secret" not in waiting
 
     callback = await api.get(
         "/v1/reference-managers/zotero/callback",
@@ -135,6 +139,31 @@ async def test_zotero_connects_and_its_first_import_is_dispatched(
         headers={"Cookie": f"{routes._ZOTERO_STATE_COOKIE}={state}"},
     )
     assert replayed.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_a_request_token_sealed_for_another_state_is_refused(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    configured: WorkspaceRuntime,
+    queue: RecordingQueue,
+) -> None:
+    started = await api.post("/v1/reference-managers/zotero/connect", headers=bearer(TOKEN))
+    state = _state(started, routes._ZOTERO_STATE_COOKIE)
+    # The same envelope, moved under a different state: it opens for nothing but its own.
+    moved = BOX.seal("req-token:req-secret", context="zotero-request-token:another-state")
+    await configured.oauth_state.set(
+        "zotero-request-token", state, value=moved, ttl=timedelta(seconds=60)
+    )
+
+    callback = await api.get(
+        "/v1/reference-managers/zotero/callback",
+        params={"oauth_verifier": "verifier-1", "state": state},
+        headers={"Cookie": f"{routes._ZOTERO_STATE_COOKIE}={state}"},
+    )
+
+    assert callback.status_code == status.HTTP_404_NOT_FOUND
+    assert await _connections(configured) == []
+    assert queue.jobs == []
 
 
 async def test_mendeley_connects_twice_into_one_connection(
