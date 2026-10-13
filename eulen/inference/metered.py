@@ -61,19 +61,21 @@ from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController, Lease, QueuedCallback
 from eulen.inference.client import (
     Completion,
+    ContentDelta,
     InferenceClient,
     InferenceError,
     InferenceRequest,
     ProviderBusyError,
     ProviderError,
     ProviderTimeoutError,
+    ReasoningDelta,
     StreamEvent,
     Usage,
     UsageReported,
 )
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.structured import StructuredOutput, StructuredOutputError, StructuredResult
-from eulen.inference.tokens import count_messages
+from eulen.inference.tokens import count_messages, count_text
 from eulen.inference.wire import serialise
 
 logger = logging.getLogger(__name__)
@@ -320,6 +322,73 @@ class Turn:
             )
         )
 
+    def record_abandoned(
+        self,
+        request: InferenceRequest,
+        *,
+        started: datetime,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+    ) -> None:
+        """File a call abandoned while the provider may still have been generating it (§20.5,
+        §25.2, §18.9).
+
+        **The one outcome this backend can neither observe nor rule out.** A non-streamed request
+        that timed out, or one cancelled as its process went away, may have been generated and
+        billed in full — `abandoned_hold` already assumes exactly that, which is why the
+        request's admission slot is kept rather than handed on to the next caller. What was
+        missing was the same assumption on the *cost* side: the provider's invoice could name a
+        call this backend held no ledger line for, and a ledger meant to be the complete record
+        of what was spent cannot have a hole shaped like the one case it cannot see.
+
+        **Defaulting to the request's own bound, which is the honest number for a call whose
+        output nobody saw** — the prompt's estimate plus the full output cap, the figure the hold
+        was sized from. A caller that *did* see part of the answer passes what it saw instead
+        (`Turn.stream`), because overstating a known quantity would spend the student's absorbed
+        budget on tokens the provider never generated.
+
+        Attributed to Eulen with `FAILED_ACTION` and flagged `estimated`, in the direction the
+        budget is sized for: a call the provider did abort leaves Eulen's recorded absorbed cost
+        slightly over rather than under, and `estimated` is what lets `tools.reconcile_invoice`
+        separate an estimate from a report.
+
+        **Synchronous, so it is safe inside a cancellation handler** — an `CancelledError` may be
+        arriving because the process is going away, and an `await` there is the one thing that
+        cannot be counted on. The line reaches the ledger when `adopt` closes the hold, which it
+        attempts on every `BaseException`; where the kill is hard enough that even that attempt
+        cannot finish, the hold is stranded and the sweep releases it. The student is refunded
+        either way, and the estimate is what a hard stop can lose.
+        """
+        self._recorded.append(
+            Recorded(
+                call=ModelCall(
+                    purpose=request.purpose,
+                    model_requested=self._client.model,
+                    occurred_at=started,
+                    input_tokens=(
+                        input_tokens
+                        if input_tokens is not None
+                        else count_messages(
+                            serialise(
+                                request.messages,
+                                attachment_byte_budget=(
+                                    self._credits.settings.inference_attachment_byte_budget
+                                ),
+                            )
+                        )
+                    ),
+                    output_tokens=(
+                        output_tokens
+                        if output_tokens is not None
+                        else self._client.max_output_tokens(request.effort)
+                    ),
+                    estimated=True,
+                ),
+                attribution=Attribution.PLATFORM,
+                cause=AbsorbedCause.FAILED_ACTION,
+            )
+        )
+
     def record_call(self, call: ModelCall) -> None:
         """Charge a call this turn caused but did not make through this object — the
         student's query embedding, made before the turn's hold was open (§10.5) — like any
@@ -397,11 +466,20 @@ class Turn:
         if absorbed is None:
             await self._hold_step(request, started)
         priority = entitlements_for(self._subscription).queue_priority
-        async with (
-            self._admission.admit(priority, on_queued=on_queued) as lease,
-            reported(self._admission, self._client, lease, request),
-        ):
-            completion = await self._client.complete(request)
+        try:
+            async with (
+                self._admission.admit(priority, on_queued=on_queued) as lease,
+                reported(self._admission, self._client, lease, request),
+            ):
+                completion = await self._client.complete(request)
+        except (ProviderTimeoutError, asyncio.CancelledError):
+            # **The provider may still be generating this, and may still bill for it.** A
+            # timeout is never retried (a second copy beside the first is worse than one unknown
+            # outcome), and the slot is kept by `reported`; this is the same judgement on the
+            # ledger. Both exits — the timeout and the shutdown — are ambiguous, and both are
+            # exactly the case a caller cannot record for itself: nobody saw any output.
+            self.record_abandoned(request, started=started)
+            raise
         self._record(
             request.purpose,
             completion.usage,
@@ -432,6 +510,7 @@ class Turn:
         priority = entitlements_for(self._subscription).queue_priority
         async with self._admission.admit(priority, on_queued=on_queued) as lease:
             answered = False
+            seen = ""
             try:
                 async for event in self._client.stream(request):
                     if not answered:
@@ -445,11 +524,25 @@ class Turn:
                             provider_request_id=None,
                             absorbed=None,
                         )
+                    elif isinstance(event, ContentDelta | ReasoningDelta):
+                        seen += event.text
                     yield event
             except ProviderBusyError:
                 raise
             except ProviderError:
                 await self._admission.record_failure(lease)
+                # **A stream that broke part-way is not the same unknown as a timeout, and the
+                # estimate says so.** The prompt was certainly sent and the tokens that arrived
+                # were certainly generated, so those are what is filed — the request's own input
+                # estimate and the output this generator actually yielded — rather than the full
+                # output cap. The student is charged nothing for it either way (the caller fails
+                # the turn and the hold is released); what this buys is that Eulen's own cost of
+                # a broken stream is on the ledger instead of only in the provider's invoice.
+                self.record_abandoned(
+                    request,
+                    started=started,
+                    output_tokens=count_text(seen),
+                )
                 raise
 
     async def parse[T: BaseModel](
@@ -464,30 +557,39 @@ class Turn:
         The retry after an answer that did not validate is Eulen's cost, so it is allowed
         only while the student's absorbed budget covers it. Whatever happens, every attempt
         the provider billed is recorded — the accepted one as the student's, a discarded one
-        as `STRUCTURED_RETRY` — including when the call fails outright.
+        as `STRUCTURED_RETRY`, and one abandoned by a timeout or a shutdown as an *estimate*
+        under `FAILED_ACTION`, because that is the attempt whose cost is unknowable and
+        unrecorded cost is what an invoice cannot be reconciled against.
         """
         started = datetime.now(UTC)
         await self._hold_step(request, started)
         allow_retry = await self._may_absorb(request, started)
         priority = entitlements_for(self._subscription).queue_priority
-        async with (
-            self._admission.admit(priority, on_queued=on_queued) as lease,
-            reported(self._admission, self._client, lease, request),
-        ):
-            try:
-                result = await self._structured.parse(
-                    request, response_model, allow_retry=allow_retry
-                )
-            except StructuredOutputError as failed:
-                for discarded in failed.discarded:
-                    self._record(
-                        request.purpose,
-                        discarded,
-                        started=started,
-                        provider_request_id=None,
-                        absorbed=AbsorbedCause.STRUCTURED_RETRY,
+        try:
+            async with (
+                self._admission.admit(priority, on_queued=on_queued) as lease,
+                reported(self._admission, self._client, lease, request),
+            ):
+                try:
+                    result = await self._structured.parse(
+                        request, response_model, allow_retry=allow_retry
                     )
-                raise
+                except StructuredOutputError as failed:
+                    for discarded in failed.discarded:
+                        self._record(
+                            request.purpose,
+                            discarded,
+                            started=started,
+                            provider_request_id=None,
+                            absorbed=AbsorbedCause.STRUCTURED_RETRY,
+                        )
+                    raise
+        except (ProviderTimeoutError, asyncio.CancelledError):
+            # Same ambiguity, same answer as `complete`: an abandoned structured call is recorded
+            # so the provider's invoice reconciles, and the `StructuredOutputError` above is
+            # deliberately *not* caught here — that one answered, and is already filed.
+            self.record_abandoned(request, started=started)
+            raise
         self._record(
             request.purpose, result.usage, started=started, provider_request_id=None, absorbed=None
         )

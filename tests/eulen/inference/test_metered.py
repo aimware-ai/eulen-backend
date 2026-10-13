@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -37,6 +38,7 @@ from eulen.accounts.metering import (
     CreditLedgerEntry,
     LedgerLine,
     LedgerStatus,
+    LineKind,
     Pool,
     Window,
 )
@@ -49,14 +51,19 @@ from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference.admission import BreakerState
 from eulen.inference.client import (
+    ContentDelta,
+    InferenceClient,
     InferenceRequest,
     ProviderBusyError,
     ProviderError,
+    ProviderTimeoutError,
+    StreamEvent,
     WireContractViolationError,
 )
 from eulen.inference.metered import HoldExhaustedError, MeteredInference, request_bound
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.structured import StructuredOutput
+from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message
 from tests.eulen.inference.conftest import (
     Handler,
@@ -344,6 +351,145 @@ async def test_a_provider_failure_leaves_the_student_charged_for_nothing(
     row = await ledger_row(database, reservation_id)
     assert row.status is LedgerStatus.RELEASED
     assert row.charged_credits == Decimal(0)
+
+
+async def ledger_lines(database: Database, reservation_id: uuid.UUID) -> list[LedgerLine]:
+    async with database.session() as session:
+        found = await session.execute(
+            select(LedgerLine).where(LedgerLine.reservation_id == reservation_id)
+        )
+        rows = list(found.scalars().all())
+        session.expunge_all()
+        return rows
+
+
+async def _abandon(self: InferenceClient, request: InferenceRequest, **_kwargs: object) -> None:
+    """A call that never came back — the injection both non-streamed tests use."""
+    raise ProviderTimeoutError("the provider did not answer in time")
+
+
+async def test_an_abandoned_call_is_recorded_as_a_platform_estimate(
+    database: Database,
+    redis: RedisConnection,
+    metering: CreditService,
+    student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**The one outcome this backend can neither observe nor rule out, and the ledger line
+    that says so.**
+
+    A timed-out request may have been generated and billed in full: the provider keeps going
+    after the connection closes, which is exactly what `abandoned_hold` assumes when it keeps
+    the admission slot rather than handing it on. The cost side had no equivalent, so a
+    provider invoice could name a call this backend held no record of making — and §25.2's
+    ledger is meant to be the complete record of what was spent.
+
+    Filed at the request's own bound, attributed to Eulen, flagged `estimated`, and the student
+    charged nothing for it.
+    """
+    service = metered(database, redis, metering)
+    plan = subscription(student)
+    monkeypatch.setattr(InferenceClient, "complete", _abandon)
+    reservation_id: uuid.UUID | None = None
+
+    with pytest.raises(ProviderTimeoutError):
+        async with service.turn(plan, action=Action.HIGH_REASONING_MESSAGE) as turn:
+            reservation_id = turn.reservation.id
+            await turn.complete(chat())
+
+    assert reservation_id is not None
+    row = await ledger_row(database, reservation_id)
+    assert row.status is LedgerStatus.RELEASED
+    assert row.charged_credits == Decimal(0)
+    [line] = await ledger_lines(database, reservation_id)
+    assert line.kind is LineKind.MODEL_CALL
+    assert line.attribution is Attribution.PLATFORM
+    assert line.cause is AbsorbedCause.FAILED_ACTION
+    assert line.estimated is True
+    assert line.credits > 0
+    assert line.input_tokens is not None and line.input_tokens > 0
+    # The **full output cap**, not zero: the estimate assumes the worst case for the one case
+    # that cannot be measured, in the direction the absorbed budget is sized for.
+    assert line.output_tokens == service.client.max_output_tokens(ReasoningEffort.HIGH)
+
+
+async def test_an_abandoned_structured_call_is_recorded_too(
+    database: Database,
+    redis: RedisConnection,
+    metering: CreditService,
+    student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other non-streamed path: §9.6's structured call is abandoned the same way, and
+    `parse`'s own docstring claims every attempt the provider billed is recorded."""
+
+    async def abandon(self: StructuredOutput, *_args: object, **_kwargs: object) -> None:
+        raise ProviderTimeoutError("the provider did not answer in time")
+
+    service = metered(database, redis, metering)
+    plan = subscription(student)
+    monkeypatch.setattr(StructuredOutput, "parse", abandon)
+    reservation_id: uuid.UUID | None = None
+
+    with pytest.raises(ProviderTimeoutError):
+        async with service.turn(plan, action=Action.HIGH_REASONING_MESSAGE) as turn:
+            reservation_id = turn.reservation.id
+            await turn.parse(chat(), Decision)
+
+    assert reservation_id is not None
+    row = await ledger_row(database, reservation_id)
+    assert row.status is LedgerStatus.RELEASED
+    assert row.charged_credits == Decimal(0)
+    [line] = await ledger_lines(database, reservation_id)
+    assert line.attribution is Attribution.PLATFORM
+    assert line.cause is AbsorbedCause.FAILED_ACTION
+    assert line.estimated is True
+
+
+async def test_a_broken_stream_records_the_prompt_and_the_tokens_that_arrived(
+    database: Database,
+    redis: RedisConnection,
+    metering: CreditService,
+    student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stream that broke part-way is a *different* unknown, and the estimate says so.
+
+    The prompt was certainly sent and the tokens that arrived were certainly generated, so
+    those are what is filed — the request's own input estimate and the output actually
+    yielded — rather than the full output cap. The student pays nothing either way; what this
+    buys is that Eulen's cost of a broken stream is on the ledger instead of only on the
+    provider's invoice.
+    """
+    sent = "Enthalpy is the heat content"
+
+    async def broken(
+        self: InferenceClient, request: InferenceRequest, **_kwargs: object
+    ) -> AsyncIterator[StreamEvent]:
+        yield ContentDelta(text="Enthalpy is ")
+        yield ContentDelta(text="the heat content")
+        raise ProviderError("the stream dropped")
+
+    service = metered(database, redis, metering)
+    plan = subscription(student)
+    monkeypatch.setattr(InferenceClient, "stream", broken)
+    reservation_id: uuid.UUID | None = None
+
+    with pytest.raises(ProviderError):
+        async with service.turn(plan, action=Action.LOW_REASONING_MESSAGE) as turn:
+            reservation_id = turn.reservation.id
+            async for _ in turn.stream(chat()):
+                pass
+
+    assert reservation_id is not None
+    row = await ledger_row(database, reservation_id)
+    assert row.status is LedgerStatus.RELEASED
+    assert row.charged_credits == Decimal(0)
+    [line] = await ledger_lines(database, reservation_id)
+    assert line.attribution is Attribution.PLATFORM
+    assert line.cause is AbsorbedCause.FAILED_ACTION
+    assert line.estimated is True
+    assert line.output_tokens == count_text(sent)
 
 
 async def test_a_cancelled_turn_releases_its_reservation_too(
