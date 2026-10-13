@@ -780,6 +780,9 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
                     sequence=0,
                 )
             )
+            # The same dependency order as above: `message_attachments` names both a message and an
+            # attachment, and the unit of work orders neither for it.
+            await session.flush()
             for attachment_id, when in (
                 (kept_attachment_id, older),
                 (dropped_attachment_id, newer),
@@ -797,6 +800,7 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
                         created_at=when,
                     )
                 )
+            await session.flush()
             # The message carried the row that is about to lose.
             session.add(
                 MessageAttachment(message_id=message_id, attachment_id=dropped_attachment_id)

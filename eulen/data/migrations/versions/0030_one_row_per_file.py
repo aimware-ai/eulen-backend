@@ -132,11 +132,11 @@ UPDATE library_items AS winner
    SET tags = COALESCE(merged.tags, ARRAY[]::text[])
   FROM (
         SELECT pairs.survivor_id,
-               array_agg(DISTINCT tag ORDER BY tag) AS tags
+               array_agg(DISTINCT expansion.tag ORDER BY expansion.tag) AS tags
           FROM pairs
           JOIN library_items AS grouped
             ON grouped.id = pairs.survivor_id OR grouped.id = pairs.duplicate_id
-          CROSS JOIN LATERAL unnest(grouped.tags) AS tag
+          CROSS JOIN LATERAL unnest(grouped.tags) AS expansion(tag)
          GROUP BY pairs.survivor_id
        ) AS merged
  WHERE winner.id = merged.survivor_id
