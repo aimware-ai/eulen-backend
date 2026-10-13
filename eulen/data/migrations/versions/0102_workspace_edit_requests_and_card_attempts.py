@@ -79,6 +79,10 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name="pk_card_set_attempts"),
     )
+    # `UserScopedMixin`'s own index, which every user-scoped table carries (§4.2): the
+    # authorization predicate is this column on every read, so it is declared by the mixin
+    # and has to be created here or the models and the migrations disagree.
+    op.create_index("ix_card_set_attempts_user_id", "card_set_attempts", ["user_id"])
     op.create_index(
         "ix_card_set_attempts_user_id_card_set_id_created_at",
         "card_set_attempts",
@@ -134,6 +138,7 @@ def upgrade() -> None:
             name="uq_document_edit_requests_user_id_idempotency_key",
         ),
     )
+    op.create_index("ix_document_edit_requests_user_id", "document_edit_requests", ["user_id"])
     op.create_index(
         "ix_document_edit_requests_document_id_created_at",
         "document_edit_requests",
@@ -145,11 +150,13 @@ def downgrade() -> None:
     op.drop_index(
         "ix_document_edit_requests_document_id_created_at", table_name="document_edit_requests"
     )
+    op.drop_index("ix_document_edit_requests_user_id", table_name="document_edit_requests")
     op.drop_table("document_edit_requests")
     op.drop_table("card_attempts")
     op.drop_index(
         "ix_card_set_attempts_user_id_card_set_id_created_at", table_name="card_set_attempts"
     )
+    op.drop_index("ix_card_set_attempts_user_id", table_name="card_set_attempts")
     op.drop_table("card_set_attempts")
     op.drop_constraint("uq_card_sets_user_id_idempotency_key", "card_sets", type_="unique")
     op.drop_column("card_sets", "idempotency_key")
