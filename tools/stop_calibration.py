@@ -127,7 +127,9 @@ class Case:
 
 
 def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """The file's content digest, line endings normalised: the repository stores LF and a
+    Windows checkout may hold CRLF, and the same gold set must give the same record."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def documents_of(gold: gold_set.GoldSet, language: str) -> dict[str, Document]:

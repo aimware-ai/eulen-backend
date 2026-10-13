@@ -5,12 +5,12 @@
     "set_by": "founder decision, 2026-10-13"
   },
   "gold": {
-    "corpus_sha256": "5440adaf561d5e27cb43501e7fdb16ff4aaa7fcf2b3090bd175c529efc3a5d37",
+    "corpus_sha256": "ae8707b767a8d452c82bc9e94509c912519ba82afd40c5be085a4839b3ba2acc",
     "documents": {
       "ar": 107,
       "en": 108
     },
-    "pairs_sha256": "cca6acc3e1f76465bd2bcdc39882a25318f0407d8e2b33b65bf6a29735bead36",
+    "pairs_sha256": "d4bb6a38f0a2a0451e9eda69183800bfa6cdacaf59e566baa7543b74ff4e5ee6",
     "version": "v2"
   },
   "languages": {
