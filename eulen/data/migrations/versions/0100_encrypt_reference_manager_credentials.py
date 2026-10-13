@@ -1,15 +1,19 @@
 """Encrypt the vendor credentials already stored, in place
 
-Revision ID: 0030
+Revision ID: 0100
 Revises: 0023
 Created: 2026-10-13
 
-**Numbered above every other line in flight, deliberately.** `0024` and `0025` were taken
-independently by two branches being reviewed alongside this one, and two migrations sharing a
-revision id is not a cosmetic clash: they would both be applied as `alembic_version = '0024'`, so
-whichever was applied second would be silently considered already applied on any deployed
-database. `0030`–`0032` are unused by all three, which leaves the merge a question of *ordering*
-rather than of identity.
+**Numbered in a range no line in flight can reach, deliberately.** Five branches are being
+reviewed together and every one of them adds migrations starting at `0024` — three of them claim
+`0024` itself, and one has already reached `0030`. Two different migrations sharing a revision id
+is not a cosmetic clash: each would be recorded as the same `alembic_version`, so whichever was
+applied second would be silently considered already applied, its tables never created, and the
+failure would arrive as a runtime error on a deployed database rather than at merge.
+
+`0100`–`0102` are therefore this line's own ids, and the merge is left a question of *ordering* —
+which reparenting has to settle anyway — rather than of identity. A reviewer integrating these
+branches should keep it that way: renumber rather than reuse a neighbour's id.
 
 **A data migration, and the only one in this set whose subject is rows rather than shape.**
 `reference_manager_connections` has held a student's Zotero and Mendeley tokens as plaintext
@@ -45,7 +49,7 @@ from alembic import op
 from config import get_settings
 from eulen.security.secrets import SecretBox
 
-revision: str = "0030"
+revision: str = "0100"
 down_revision: str | None = "0023"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

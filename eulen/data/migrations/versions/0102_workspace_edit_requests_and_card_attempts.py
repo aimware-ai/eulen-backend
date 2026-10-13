@@ -1,7 +1,7 @@
 """Assistant edit requests, and what a student scored on a card set
 
-Revision ID: 0032
-Revises: 0031
+Revision ID: 0102
+Revises: 0101
 Created: 2026-10-13
 
 **Expand-only** (§30.4). Every statement adds a nullable column or a new table, and the
@@ -35,8 +35,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0032"
-down_revision: str | None = "0031"
+revision: str = "0102"
+down_revision: str | None = "0101"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

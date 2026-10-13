@@ -1,8 +1,8 @@
 """Give a rendered export its own expiry: `expires_at`, a status-change stamp and an
 `expired` state
 
-Revision ID: 0031
-Revises: 0030
+Revision ID: 0101
+Revises: 0100
 Created: 2026-10-13
 
 **Expand-only** (§30.4). Every statement adds; nothing rewrites a live row, and the previous
@@ -35,8 +35,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0031"
-down_revision: str | None = "0030"
+revision: str = "0101"
+down_revision: str | None = "0100"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
