@@ -354,3 +354,95 @@ async def test_an_export_accepts_a_recorded_citation_whose_source_is_gone(
     await writer.verify_exportable(
         session, user.id, document.id, writer_content.DocContent.model_validate(content)
     )
+
+
+# ------------------------------------------------------------- spreadsheets stored earlier ---
+
+_LEGACY_TAB = {
+    "name": "Old/Name",
+    "cells": {"A1": {"formula": 'HYPERLINK("http://x.example")'}},
+}
+
+
+def _sheet_with(*tabs: dict[str, Any]) -> dict[str, Any]:
+    return {"sheets": list(tabs)}
+
+
+async def _legacy_sheet(session: AsyncSession, user: User) -> Document:
+    """A spreadsheet stored before the write gate's rules: its content is set directly, the way
+    a row written by an earlier release is."""
+    document = await writer.create_document(
+        session,
+        user.id,
+        kind=EditorKind.SHEET,
+        title="Old sheet",
+        content=_sheet_with({"name": "Notes", "cells": {"A1": {"value": "hello"}}}),
+        diagram_max_characters=DIAGRAM_BOUND,
+    )
+    document.content = _sheet_with(_LEGACY_TAB, {"name": "Notes", "cells": {"A1": {"value": "x"}}})
+    await session.flush()
+    return document
+
+
+async def test_editing_one_tab_of_an_older_sheet_is_not_refused_over_another(
+    session: AsyncSession,
+) -> None:
+    user = await _user(session)
+    document = await _legacy_sheet(session, user)
+    edited = _sheet_with(_LEGACY_TAB, {"name": "Notes", "cells": {"A1": {"value": "changed"}}})
+
+    updated = await writer.update_document(
+        session,
+        user.id,
+        document.id,
+        content=edited,
+        diagram_max_characters=DIAGRAM_BOUND,
+    )
+
+    assert updated.content == edited
+
+
+async def test_a_tab_changed_in_an_older_sheet_meets_the_current_rules(
+    session: AsyncSession,
+) -> None:
+    user = await _user(session)
+    document = await _legacy_sheet(session, user)
+    changed = {"name": "Old/Name", "cells": {"A1": {"formula": 'WEBSERVICE("http://y.example")'}}}
+
+    with pytest.raises(writer_content.ContentValidationError):
+        await writer.update_document(
+            session,
+            user.id,
+            document.id,
+            content=_sheet_with(changed, {"name": "Notes", "cells": {}}),
+            diagram_max_characters=DIAGRAM_BOUND,
+        )
+
+
+async def test_an_older_sheet_revision_can_be_restored(session: AsyncSession) -> None:
+    user = await _user(session)
+    document = await _legacy_sheet(session, user)
+    legacy = _sheet_with(_LEGACY_TAB)
+    await writer.update_document(
+        session,
+        user.id,
+        document.id,
+        content=_sheet_with(_LEGACY_TAB, {"name": "Notes", "cells": {}}),
+        diagram_max_characters=DIAGRAM_BOUND,
+    )
+    stored = (await writer.list_revisions(session, user.id, document.id))[0]  # newest first
+    stored.content = legacy
+    await session.flush()
+    await writer.update_document(
+        session,
+        user.id,
+        document.id,
+        content=_sheet_with({"name": "Fresh", "cells": {}}),
+        diagram_max_characters=DIAGRAM_BOUND,
+    )
+
+    restored = await writer.revert_to(
+        session, user.id, document.id, stored.id, diagram_max_characters=DIAGRAM_BOUND
+    )
+
+    assert restored.content == legacy
