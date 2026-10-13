@@ -97,9 +97,12 @@ def bounded(api_app: FastAPI, provider: Provider, queue: RecordingQueue) -> Agen
     return install(api_app, provider, queue=queue, settings=settings)
 
 
-def _ctx(runtime: AgentRuntime) -> dict[str, Any]:
-    """Exactly what `eulen/worker.py` puts in a job's context for this package."""
-    return {jobs.CONTEXT_AGENT: runtime}
+def _ctx(runtime: AgentRuntime, *, attempt: int | None = None) -> dict[str, Any]:
+    """Exactly what `eulen/worker.py` puts in a job's context for this package.
+
+    `attempt` is which try of the job this is (ARQ's `job_try`); by default the last one, the
+    attempt on which a failure ends the run rather than being retried."""
+    return {jobs.CONTEXT_AGENT: runtime, "job_try": attempt or runtime.max_tries}
 
 
 async def _student(
@@ -198,7 +201,7 @@ async def test_a_run_plans_searches_and_publishes_a_verified_report(
     )
     provider.say(DEEP_RESEARCH_SYNTHESIS, answer('Mitosis "separates the chromosomes" [1].'))
 
-    assert await jobs.run_deep_research(_ctx(bounded), str(run_id)) == "done"
+    assert await jobs.run_deep_research(_ctx(bounded), str(run_id)) == "completed"
 
     run = await _run(bounded, run_id)
     assert run.status is DeepResearchStatus.COMPLETED
@@ -278,7 +281,9 @@ async def test_a_run_cancelled_mid_flight_settles_for_what_it_did(
 
     async def cancel() -> None:
         response = await api.post(f"/v1/deep-research/{run_id}/cancel", headers=bearer(TOKEN))
-        assert response.json()["status"] == DeepResearchStatus.CANCELLED.value
+        # A worker holds the run, so the request is recorded and the worker closes the run.
+        assert response.json()["status"] == DeepResearchStatus.RUNNING.value
+        assert response.json()["cancel_requested"] is True
 
     provider.before(DEEP_RESEARCH_PLAN, cancel)
     provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
@@ -502,7 +507,7 @@ async def test_council_takes_review_the_others_and_synthesises_in_one_voice(
     provider.say(Purpose.COUNCIL_REVIEW.value, answer("a review"))
     provider.say(Purpose.COUNCIL_SYNTHESIS.value, answer("The considered answer."))
 
-    assert await jobs.run_council(_ctx(bounded), str(session_id)) == "done"
+    assert await jobs.run_council(_ctx(bounded), str(session_id)) == "completed"
 
     takes = provider.bodies(Purpose.COUNCIL_TAKE.value)
     assert len(takes) == count
@@ -601,7 +606,7 @@ async def test_a_council_synthesis_reads_back_with_its_diagrams_judged(
     provider.say(Purpose.COUNCIL_REVIEW.value, answer("a review"))
     provider.say(Purpose.COUNCIL_SYNTHESIS.value, answer(synthesis))
 
-    assert await jobs.run_council(_ctx(bounded), str(session_id)) == "done"
+    assert await jobs.run_council(_ctx(bounded), str(session_id)) == "completed"
 
     read = (await api.get(f"/v1/council/sessions/{session_id}", headers=bearer(TOKEN))).json()
     (final,) = [take for take in read["takes"] if take["stage"] == CouncilStage.SYNTHESIS.value]

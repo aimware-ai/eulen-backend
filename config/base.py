@@ -1498,28 +1498,34 @@ class AppSettings(BaseSettings):
     saturation on an ordinary query and a firm backstop against one that never will."""
 
     deep_research_tool_call_ceiling: int = Field(default=20, gt=0)
-    """The hard ceiling on tool calls across one Deep Research run (§14.4).
+    """The hard ceiling on tool calls across one whole Deep Research run (§14.4).
 
-    The backstop behind the repeat-tool-reminder: a model that ignores the reminder and
-    keeps calling tools must still stop, because a runaway loop spends the student's
-    credits directly."""
+    **Per run, shared by every batch** — a run's batches draw down one allowance, so six batches
+    are not six allowances. The backstop behind the repeat-tool-reminder: a model that ignores
+    the reminder and keeps calling tools must still stop, because a runaway loop spends the
+    student's credits directly."""
 
     deep_research_search_result_budget: int = Field(default=30, gt=0)
-    """Hidden, non-model-facing cap on search results merged into one run (§14.4).
+    """Hidden, non-model-facing cap on the passages shown to one run (§14.4), counted **per
+    run** and paced across its rounds: a round may use at most `ceil(remaining / rounds_left)`
+    of it, so the first cannot spend what the last needs.
 
-    Round-robin merged across queries rather than concatenated and truncated, which is
-    what makes this a coverage bound rather than a first-queries-win bound. Not
+    Round-robin merged across the queries of a round rather than concatenated and truncated,
+    which is what makes this a coverage bound rather than a first-queries-win bound. Not
     disclosed to the model: the tool schema stays stable regardless of what this value
     is tuned to."""
 
     deep_research_query_budget: int = Field(default=8, gt=0)
-    """Hidden, non-model-facing cap on distinct search queries per run (§14.4)."""
+    """Hidden, non-model-facing cap on distinct search queries per **run** (§14.4), paced
+    across its rounds exactly as the result budget is."""
 
     deep_research_output_character_budget: int = Field(default=20_000, gt=0)
-    """Hidden, non-model-facing cap on merged tool-result characters per round (§14.4).
+    """Hidden, non-model-facing cap on tool-result characters per **round** (§14.4) — it
+    refills for each round.
 
     Bounds how much a single round of tool results can grow the run's own context,
-    independent of the model's own context budget (§8)."""
+    independent of the model's own context budget (§8). A passage is shown whole or not at
+    all: nothing is cut to fit, and a query that gets no room is told so."""
 
     tool_call_timeout_seconds: float = Field(default=25.0, gt=0.0)
     """Cooperative per-tool-call timeout, where a tool does not declare its own (§14.4).
@@ -1541,6 +1547,21 @@ class AppSettings(BaseSettings):
     purely lexical and surface term-frequency is a poor coverage proxy under Arabic
     morphology" — a single shared threshold would silently assume the two calibrate
     alike."""
+
+    deep_research_stop_min_sources: int = Field(default=3, gt=0)
+    """The fewest distinct sources an English run reads before it may be judged saturated
+    (§12.3, `eulen.agent.stopcondition`): a signal computed from fewer is an artefact of how
+    little was read, not of the question."""
+
+    deep_research_stop_min_sources_ar: int = Field(default=3, gt=0)
+    """Arabic's minimum sources, held apart from English's for the reason the threshold is —
+    the two term units are not comparable. Chosen against the same scenario suite
+    (`tests/eulen/agent/stop_corpus.py`); to be re-measured on Eulen's own corpora."""
+
+    deep_research_stop_min_batches: int = Field(default=2, gt=0)
+    """The fewest searched batches before a run may be judged saturated: saturation is a
+    comparison of a later batch with the first, and one batch has nothing to be compared
+    with."""
 
     deep_research_stop_weight_coverage: float = Field(default=0.4, ge=0.0, le=1.0)
     """The coverage term's weight in §12.3's stop-condition formula."""
@@ -1574,6 +1595,23 @@ class AppSettings(BaseSettings):
     """The floor on a recurring task's interval, in minutes (§14.2). [DECIDED]
 
     Prevents a runaway schedule from becoming a self-inflicted denial of service."""
+
+    agent_run_lease_seconds: int = Field(default=60, gt=0)
+    """How long a Deep Research or Council executor's claim on a run lasts without being
+    renewed.
+
+    One executor works a run at a time, and every write it makes about the run is fenced by
+    the token of this lease: an executor that stalled past it, and found the run taken over,
+    can no longer change it. Renewed every `agent_run_heartbeat_seconds`, so a live executor
+    keeps it and a dead one's run is taken over within about this long — the same horizon
+    as the job's own ARQ claim (`eulen.worker.CLAIM_TTL`)."""
+
+    agent_run_heartbeat_seconds: float = Field(default=15.0, gt=0.0)
+    """How often a running executor renews its lease — four times inside one lease."""
+
+    agent_run_redispatch_seconds: int = Field(default=120, gt=0)
+    """How long a run may sit with no executor and no job in the queue before the recovery
+    sweep (`eulen.agent.recovery`) dispatches it again."""
 
     monitoring_max_consecutive_failures: int = Field(default=3, gt=0)
     """How many consecutive failures a recurring-monitoring task tolerates before it

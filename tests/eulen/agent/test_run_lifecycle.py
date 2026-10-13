@@ -1,0 +1,901 @@
+"""A Deep Research run's whole lifecycle — resumed, cancelled, settled once (F1, F5, F6 of the
+agentic-boundary audit), against real Postgres and the doubles in `harness`.
+
+The properties, each stated as what the audit found missing:
+
+- **Nothing is lost when a run is interrupted.** A call is in the ledger when it completes; a
+  round is a checkpoint; a restarted executor continues from the last one — it does not plan
+  again, search again or pay again.
+- **Settlement happens once, and with the delivery.** A report and the end of its run are one
+  transaction; a redelivered job charges nothing; an executor that lost its lease writes nothing.
+- **A Cancel is honoured exactly.** Seen before the next provider call; decided against a
+  delivery under one lock; charged for what was done; nothing delivered after it.
+- **One executor at a time.**
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+
+from config.base import AppSettings
+from eulen.accounts.metering import Attribution, CreditLedgerEntry, LedgerLine, LedgerStatus
+from eulen.accounts.models import User
+from eulen.agent import deep_research, runs
+from eulen.agent.checkpoint import RunCheckpoint
+from eulen.agent.models import (
+    DeepResearchRun,
+    DeepResearchStatus,
+    DeepResearchStopReason,
+    ScheduledTask,
+    ScheduleKind,
+    TaskKind,
+    TaskRun,
+    TaskRunStatus,
+    TaskStatus,
+)
+from eulen.chat import service as chat_service
+from eulen.chat.models import Message, MessageRole
+from eulen.chat.streaming import EventKind
+from eulen.data.engine import Database
+from eulen.inference.client import ProviderError
+from eulen.knowledge import retrieval
+from eulen.knowledge.passages import Passage
+from eulen.retention.models import NotificationCategory
+from tests.conftest import until_waiting_on_a_lock
+from tests.eulen.agent.harness import (
+    Call,
+    Fail,
+    Interrupt,
+    Retrieval,
+    Say,
+    World,
+    build_world,
+    passage,
+)
+from tests.eulen.agent.stop_corpus import AR, EN, Corpus
+
+PLAN = '{"angles": ["what mitosis separates", "how the nuclei form"]}'
+QUERY = "How does mitosis separate chromosomes?"
+PLAN_PURPOSE = "deep_research_plan"
+SYNTHESIS_PURPOSE = "deep_research_synthesis"
+
+
+@pytest.fixture
+async def world(
+    database: Database, database_settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> World:
+    built = await build_world(database, database_settings)
+    index = Retrieval()
+    built.retrieval = index
+    monkeypatch.setattr(retrieval, "descend", index.descend)
+    return built
+
+
+def _index(world: World) -> Retrieval:
+    assert isinstance(world.retrieval, Retrieval)
+    return world.retrieval
+
+
+def _collaborators(world: World) -> deep_research.RunCollaborators:
+    return deep_research.RunCollaborators(
+        database=world.database,
+        client=world.client,  # type: ignore[arg-type]
+        structured=world.structured,  # type: ignore[arg-type]
+        admission=world.admission,  # type: ignore[arg-type]
+        credit_service=world.credits,
+        knowledge=world.knowledge,
+        stream=world.stream,  # type: ignore[arg-type]
+        notifications=world.notifications,  # type: ignore[arg-type]
+        activity=world.activity,  # type: ignore[arg-type]
+        settings=world.settings,
+        notifier=world.notifier,  # type: ignore[arg-type]
+    )
+
+
+async def _start(
+    world: World, *, query: str = QUERY, origin: dict[str, str] | None = None
+) -> uuid.UUID:
+    async with world.database.session() as session:
+        user = await session.get(User, world.user.id)
+        assert user is not None
+        run = await deep_research.start(
+            session,
+            user=user,
+            subscription=world.subscription(),
+            thread_id=world.thread_id,
+            query=query,
+            confirmed=True,
+            credit_service=world.credits,
+            client=world.client,  # type: ignore[arg-type]
+            settings=world.settings,
+            origin=origin,
+        )
+        return run.id
+
+
+async def _run(world: World, run_id: uuid.UUID) -> DeepResearchRun:
+    async with world.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        assert run is not None
+        session.expunge(run)
+        return run
+
+
+async def _entry(world: World, run: DeepResearchRun) -> CreditLedgerEntry:
+    async with world.database.session() as session:
+        found = await session.execute(
+            select(CreditLedgerEntry).where(CreditLedgerEntry.reservation_id == run.reservation_id)
+        )
+        entry = found.scalar_one()
+        session.expunge(entry)
+        return entry
+
+
+async def _lines(world: World, run: DeepResearchRun) -> list[LedgerLine]:
+    async with world.database.session() as session:
+        found = await session.execute(
+            select(LedgerLine).where(LedgerLine.reservation_id == run.reservation_id)
+        )
+        rows = list(found.scalars().all())
+        session.expunge_all()
+        return rows
+
+
+async def _messages(world: World) -> list[Message]:
+    async with world.database.session() as session:
+        found = await session.execute(
+            select(Message).where(
+                Message.thread_id == world.thread_id, Message.role == MessageRole.ASSISTANT
+            )
+        )
+        return list(found.scalars().all())
+
+
+def _student_credits(lines: list[LedgerLine]) -> Decimal:
+    return sum(
+        (line.credits for line in lines if line.attribution is Attribution.STUDENT), Decimal(0)
+    )
+
+
+def _script_two_rounds(world: World) -> None:
+    world.client.say("plan", Say(PLAN))
+    world.client.say(
+        PLAN_PURPOSE,
+        Call(("mitosis",)),
+        Say("note one"),
+        Call(("nuclei",)),
+        Say("note two"),
+    )
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    _index(world).table = {
+        "mitosis": [passage("m1"), passage("m2")],
+        "nuclei": [passage("n1")],
+    }
+
+
+def _plan_calls(world: World) -> int:
+    from eulen.agent.deep_research import PLANNING_INSTRUCTION
+
+    return sum(
+        1
+        for request in world.client.calls(PLAN_PURPOSE)
+        if request.messages[-1].content == PLANNING_INSTRUCTION
+    )
+
+
+# ----------------------------------------------------------------- the whole run ---
+
+
+async def test_a_run_completes_delivers_once_and_charges_exactly_what_its_calls_cost(
+    world: World,
+) -> None:
+    _script_two_rounds(world)
+    world.client.script[PLAN_PURPOSE].extend([Say("note three")])
+    run_id = await _start(world)
+
+    outcome = await deep_research.execute(run_id, _collaborators(world))
+
+    assert outcome.status == "completed"
+    run = await _run(world, run_id)
+    assert run.status is DeepResearchStatus.COMPLETED
+    assert run.finished_at is not None
+    assert run.lease_token is None and run.lease_expires_at is None
+    assert run.batches_completed == 3
+    assert run.stop_reason is DeepResearchStopReason.BATCH_CEILING
+    [message] = await _messages(world)
+    assert message.id == run.message_id and message.content == "The report."
+
+    entry = await _entry(world, run)
+    lines = await _lines(world, run)
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits == _student_credits(lines)
+    assert entry.charged_credits > 0
+    assert entry.charged_credits < entry.held_credits
+    # One line per call the provider answered — the plan, six model calls, the report —
+    # never zero (lost) and never two (charged twice).
+    provider_calls = len(world.client.requests)
+    assert len([line for line in lines if line.model_requested]) == provider_calls
+    assert len({line.step_key for line in lines}) == len(lines)
+
+
+async def test_progress_reaches_the_runs_stream_and_its_threads_activity(world: World) -> None:
+    _script_two_rounds(world)
+    run_id = await _start(world)
+
+    await deep_research.execute(run_id, _collaborators(world))
+
+    key = str(run_id)
+    # The run's own stream: a progress event per finished round, then the ending.
+    kinds = world.stream.kinds(key)
+    assert kinds.count(EventKind.RESEARCH_PROGRESS.value) == 4  # three rounds, then "completed"
+    assert kinds[-1] == EventKind.DONE.value
+    # The thread's activity stream — what a study group watching the thread follows.
+    thread_events = [event for _, event in world.activity.published]
+    assert {event.kind for event in thread_events} == {EventKind.RESEARCH_PROGRESS}
+    assert [event.data["status"] for event in thread_events] == [
+        "running",
+        "running",
+        "running",
+        "completed",
+    ]
+    assert all(event.data["run_id"] == key for event in thread_events)
+    assert thread_events[-1].data["message_id"] is not None
+    assert [event.data["batches_completed"] for event in thread_events[:3]] == [1, 2, 3]
+
+
+# ----------------------------------------------------------------- resumability ---
+
+
+async def test_every_call_is_in_the_ledger_when_it_completes_not_when_the_run_ends(
+    world: World,
+) -> None:
+    world.client.say("plan", Say(PLAN))
+    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
+    _index(world).table = {"mitosis": [passage("m1")]}
+    run_id = await _start(world)
+
+    with pytest.raises(ProviderError):
+        await deep_research.execute(run_id, _collaborators(world), final_attempt=False)
+
+    run = await _run(world, run_id)
+    entry = await _entry(world, run)
+    lines = await _lines(world, run)
+    # The run is not over — its hold is open — but what it spent is already on the ledger:
+    # the plan and the two calls of round one.
+    assert entry.status is LedgerStatus.RESERVED
+    assert len(lines) == 3
+    assert _student_credits(lines) > 0
+
+
+async def test_a_transient_failure_is_retried_from_the_last_finished_round(world: World) -> None:
+    world.client.say("plan", Say(PLAN))
+    world.client.say(
+        PLAN_PURPOSE,
+        Call(("mitosis",)),
+        Say("note one"),
+        Fail(),
+        Call(("nuclei",)),
+        Say("note two"),
+    )
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    _index(world).table = {"mitosis": [passage("m1")], "nuclei": [passage("n1")]}
+    run_id = await _start(world)
+    collaborators = _collaborators(world)
+
+    with pytest.raises(ProviderError):
+        await deep_research.execute(run_id, collaborators, final_attempt=False)
+
+    interrupted = await _run(world, run_id)
+    assert interrupted.status is DeepResearchStatus.RUNNING
+    assert interrupted.lease_token is None  # handed back, so the retry can take it at once
+    assert interrupted.batches_completed == 1
+    checkpoint = RunCheckpoint.from_json(interrupted.checkpoint)
+    assert checkpoint.rounds_done == 1 and checkpoint.planned
+    assert len(checkpoint.passages) == 1
+
+    outcome = await deep_research.execute(run_id, collaborators, final_attempt=False)
+
+    assert outcome.status == "completed"
+    # Resumed, not restarted: one plan, round one's search run once, never repeated.
+    assert _plan_calls(world) == 1
+    assert _index(world).asked == ["mitosis", "nuclei"]
+    # The resumed round continued the conversation round one left, not a fresh one.
+    resumed = [
+        request
+        for request in world.client.calls(PLAN_PURPOSE)
+        if any("note one" in message.content for message in request.messages)
+    ]
+    assert resumed
+    run = await _run(world, run_id)
+    assert run.status is DeepResearchStatus.COMPLETED
+    assert run.batches_completed == 3
+    entry = await _entry(world, run)
+    lines = await _lines(world, run)
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits == _student_credits(lines)
+    # Every call the provider answered is charged once; the one it refused cost nothing.
+    answered = len(world.client.requests) - 1
+    assert len([line for line in lines if line.model_requested]) == answered
+
+
+async def test_the_last_attempt_failing_fails_the_run_and_returns_the_whole_hold(
+    world: World,
+) -> None:
+    world.client.say("plan", Say(PLAN))
+    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
+    _index(world).table = {"mitosis": [passage("m1")]}
+    run_id = await _start(world)
+    held = (await _entry(world, await _run(world, run_id))).held_credits
+    before = world.buckets.credits_of(world.user.id)
+
+    with pytest.raises(ProviderError):
+        await deep_research.execute(run_id, _collaborators(world), final_attempt=True)
+
+    run = await _run(world, run_id)
+    assert run.status is DeepResearchStatus.FAILED
+    assert run.stop_reason is DeepResearchStopReason.FAILED
+    assert await _messages(world) == []
+    entry = await _entry(world, run)
+    assert entry.status is LedgerStatus.RELEASED and entry.charged_credits == 0
+    # What it had cost is Eulen's (§20.5), not the student's.
+    lines = await _lines(world, run)
+    assert lines and all(line.attribution is Attribution.PLATFORM for line in lines)
+    assert world.buckets.credits_of(world.user.id) == before + held
+    assert world.stream.kinds(str(run_id))[-1] == EventKind.ERROR.value
+
+
+async def test_a_worker_shutdown_hands_the_run_back_and_the_next_worker_continues(
+    world: World,
+) -> None:
+    world.client.say("plan", Say(PLAN))
+    world.client.say(
+        PLAN_PURPOSE,
+        Call(("mitosis",)),
+        Say("note one"),
+        Interrupt(),
+        Call(("nuclei",)),
+        Say("note two"),
+    )
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    _index(world).table = {"mitosis": [passage("m1")], "nuclei": [passage("n1")]}
+    run_id = await _start(world)
+    collaborators = _collaborators(world)
+
+    with pytest.raises(asyncio.CancelledError):
+        await deep_research.execute(run_id, collaborators, final_attempt=True)
+
+    # Cancelled by its worker is not failed by it: the run is still running, unleased,
+    # nothing refunded, and its first round is kept.
+    stopped = await _run(world, run_id)
+    assert stopped.status is DeepResearchStatus.RUNNING and stopped.lease_token is None
+    assert stopped.batches_completed == 1
+    assert (await _entry(world, stopped)).status is LedgerStatus.RESERVED
+
+    outcome = await deep_research.execute(run_id, collaborators)
+
+    assert outcome.status == "completed"
+    assert _plan_calls(world) == 1
+    assert (await _entry(world, await _run(world, run_id))).status is LedgerStatus.SETTLED
+
+
+async def test_a_failure_after_the_report_was_written_delivers_it_without_writing_it_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The most expensive call a run makes is the report, and the ending that follows it is a
+    transaction that can fail. The draft is checkpointed first, so the retry delivers it."""
+    _script_two_rounds(world)
+    run_id = await _start(world)
+    collaborators = _collaborators(world)
+    real_settle = world.credits.settle
+    failures = {"left": 1}
+
+    async def settle_then_fail(*args: Any, **kwargs: Any) -> Any:
+        settled = await real_settle(*args, **kwargs)
+        if failures["left"]:
+            failures["left"] -= 1
+            raise RuntimeError("the connection dropped before the commit")
+        return settled
+
+    monkeypatch.setattr(world.credits, "settle", settle_then_fail)
+
+    with pytest.raises(RuntimeError):
+        await deep_research.execute(run_id, collaborators, final_attempt=False)
+
+    # The whole ending rolled back together: no message, no settlement, run still running.
+    pending = await _run(world, run_id)
+    assert pending.status is DeepResearchStatus.RUNNING
+    assert await _messages(world) == []
+    assert (await _entry(world, pending)).status is LedgerStatus.RESERVED
+    assert RunCheckpoint.from_json(pending.checkpoint).draft == "The report."
+    syntheses = len(world.client.calls(SYNTHESIS_PURPOSE))
+
+    outcome = await deep_research.execute(run_id, collaborators, final_attempt=False)
+
+    assert outcome.status == "completed"
+    assert len(world.client.calls(SYNTHESIS_PURPOSE)) == syntheses
+    [message] = await _messages(world)
+    assert message.content == "The report."
+    run = await _run(world, run_id)
+    entry = await _entry(world, run)
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits == _student_credits(await _lines(world, run))
+
+
+async def test_a_job_redelivered_after_completion_charges_nothing_and_delivers_nothing(
+    world: World,
+) -> None:
+    _script_two_rounds(world)
+    run_id = await _start(world)
+    collaborators = _collaborators(world)
+    await deep_research.execute(run_id, collaborators)
+    charged = (await _entry(world, await _run(world, run_id))).charged_credits
+    calls = len(world.client.requests)
+
+    again = await deep_research.execute(run_id, collaborators)
+
+    assert again.status == "terminal"
+    assert len(world.client.requests) == calls
+    assert len(await _messages(world)) == 1
+    assert (await _entry(world, await _run(world, run_id))).charged_credits == charged
+
+
+async def test_a_run_whose_hold_was_closed_by_someone_else_is_failed_not_run_unpaid(
+    world: World,
+) -> None:
+    run_id = await _start(world)
+    run = await _run(world, run_id)
+    async with world.database.session() as session:
+        entry = (
+            await session.execute(
+                select(CreditLedgerEntry).where(
+                    CreditLedgerEntry.reservation_id == run.reservation_id
+                )
+            )
+        ).scalar_one()
+        entry.status = LedgerStatus.RELEASED
+
+    outcome = await deep_research.execute(run_id, _collaborators(world))
+
+    assert outcome.status == "failed"
+    assert world.client.requests == []
+    assert (await _run(world, run_id)).status is DeepResearchStatus.FAILED
+
+
+# --------------------------------------------------------- one executor at a time ---
+
+
+async def test_a_run_another_executor_holds_is_left_to_it(world: World) -> None:
+    _script_two_rounds(world)
+    run_id = await _start(world)
+    async with world.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        assert run is not None
+        run.status = DeepResearchStatus.RUNNING
+        runs.grant(run, datetime.now(UTC), 120)
+
+    outcome = await deep_research.execute(run_id, _collaborators(world))
+
+    assert outcome.status == "leased"
+    assert outcome.retry_after is not None and 100 < outcome.retry_after < 125
+    assert world.client.requests == []
+
+
+async def test_a_second_executor_started_while_the_first_works_does_nothing(
+    world: World,
+) -> None:
+    """The lease is taken under the row lock, so of any number of jobs sent to one run — a
+    redelivery, a recovery sweep's, the original — exactly one works it. Staged: the second
+    executor runs to its end while the first is held inside its first provider call."""
+    _script_two_rounds(world)
+    collaborators = _collaborators(world)
+    second: list[runs.Outcome] = []
+
+    async def start_the_second() -> None:
+        second.append(await deep_research.execute(run_id, collaborators))
+
+    world.client.script["plan"] = [Say(PLAN, before=start_the_second)]
+    run_id = await _start(world)
+
+    first = await deep_research.execute(run_id, collaborators)
+
+    assert first.status == "completed"
+    assert [outcome.status for outcome in second] == ["leased"]
+    assert _plan_calls(world) == 1
+    assert len(await _messages(world)) == 1
+    run = await _run(world, run_id)
+    assert (await _entry(world, run)).charged_credits == _student_credits(await _lines(world, run))
+
+
+async def test_an_executor_that_lost_its_lease_writes_nothing_more(world: World) -> None:
+    """Another executor takes the run over while this one is inside a provider call; when the
+    call returns, this one finds it is not the executor and stops without touching the run."""
+    thief = uuid.uuid4()
+
+    async def take_over() -> None:
+        async with world.database.session() as session:
+            run = await session.get(DeepResearchRun, run_id)
+            assert run is not None
+            run.lease_token = thief
+            run.lease_expires_at = datetime.now(UTC) + timedelta(seconds=60)
+
+    world.client.say("plan", Say(PLAN))
+    world.client.say(PLAN_PURPOSE, Call(("mitosis",), before=take_over), Say("note one"))
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    _index(world).table = {"mitosis": [passage("m1")]}
+    run_id = await _start(world)
+
+    outcome = await deep_research.execute(run_id, _collaborators(world))
+
+    assert outcome.status == "lost"
+    run = await _run(world, run_id)
+    assert run.status is DeepResearchStatus.RUNNING and run.lease_token == thief
+    assert run.batches_completed == 0
+    assert await _messages(world) == []
+    assert (await _entry(world, run)).status is LedgerStatus.RESERVED
+
+
+# ------------------------------------------------------------------ cancellation ---
+
+
+async def _cancel(world: World, run_id: uuid.UUID) -> bool:
+    """The route's part of a Cancel: the request, under the row lock."""
+    async with world.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id, with_for_update=True)
+        assert run is not None
+        return await deep_research.request_cancel(world.credits, session, run, world.subscription())
+
+
+async def test_a_cancel_is_seen_before_the_next_provider_call(world: World) -> None:
+    async def cancel_during_plan() -> None:
+        assert await _cancel(world, run_id) is False  # a live executor will close it
+
+    world.client.say("plan", Say(PLAN, before=cancel_during_plan))
+    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"))
+    run_id = await _start(world)
+
+    outcome = await deep_research.execute(run_id, _collaborators(world))
+
+    assert outcome.status == "cancelled"
+    run = await _run(world, run_id)
+    assert run.status is DeepResearchStatus.CANCELLED
+    assert run.stop_reason is DeepResearchStopReason.CANCELLED
+    assert run.message_id is None and run.lease_token is None
+    # The one call in flight finished; not one more was made.
+    assert len(world.client.requests) == 1
+    assert await _messages(world) == []
+    entry = await _entry(world, run)
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits == _student_credits(await _lines(world, run)) > 0
+    assert world.stream.kinds(str(run_id))[-1] == EventKind.STOPPED.value
+    assert world.activity.published[-1][1].data["status"] == "cancelled"
+
+
+async def test_a_cancel_that_lands_after_the_report_was_written_still_beats_the_delivery(
+    world: World,
+) -> None:
+    """The race the audit found: a run cancelled during its synthesis was overwritten as
+    completed and its report delivered. The cancellation is read under the same row lock the
+    delivery is written under, so the report is not delivered — and is still charged for,
+    because it was written."""
+
+    async def cancel_during_report() -> None:
+        await _cancel(world, run_id)
+
+    world.client.say("plan", Say(PLAN))
+    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"))
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report.", before=cancel_during_report))
+    _index(world).table = {"mitosis": [passage("m1")]}
+    run_id = await _start(world)
+
+    outcome = await deep_research.execute(run_id, _collaborators(world))
+
+    assert outcome.status == "cancelled"
+    run = await _run(world, run_id)
+    assert run.status is DeepResearchStatus.CANCELLED and run.message_id is None
+    assert await _messages(world) == []
+    lines = await _lines(world, run)
+    entry = await _entry(world, run)
+    assert any(line.purpose == SYNTHESIS_PURPOSE for line in lines)
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits == _student_credits(lines)
+
+
+async def test_a_cancel_that_arrives_during_the_ending_waits_for_it_and_changes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Staged, not hoped for: the cancel is started while the executor's ending holds the row
+    lock, and Postgres is asked to confirm it is blocked behind it. The delivery commits first;
+    the cancel then finds a finished run and does nothing — exactly one of the two happened."""
+    _script_two_rounds(world)
+    run_id = await _start(world)
+    real_deliver = chat_service.deliver
+    attempts: list[asyncio.Task[bool]] = []
+
+    async def deliver_while_a_cancel_waits(*args: Any, **kwargs: Any) -> Any:
+        attempts.append(asyncio.create_task(_cancel(world, run_id)))
+        await until_waiting_on_a_lock(world.database)
+        return await real_deliver(*args, **kwargs)
+
+    monkeypatch.setattr(chat_service, "deliver", deliver_while_a_cancel_waits)
+
+    outcome = await deep_research.execute(run_id, _collaborators(world))
+
+    assert outcome.status == "completed"
+    assert await attempts[0] is False
+    run = await _run(world, run_id)
+    assert run.status is DeepResearchStatus.COMPLETED and run.cancel_requested_at is None
+    assert len(await _messages(world)) == 1
+
+
+async def test_a_cancel_of_a_finished_run_changes_nothing(world: World) -> None:
+    _script_two_rounds(world)
+    run_id = await _start(world)
+    await deep_research.execute(run_id, _collaborators(world))
+
+    assert await _cancel(world, run_id) is False
+
+    run = await _run(world, run_id)
+    assert run.status is DeepResearchStatus.COMPLETED and run.cancel_requested_at is None
+
+
+async def test_a_cancel_with_no_executor_alive_closes_the_run_and_returns_the_hold(
+    world: World,
+) -> None:
+    run_id = await _start(world)
+    before = world.buckets.credits_of(world.user.id)
+    held = (await _entry(world, await _run(world, run_id))).held_credits
+    assert world.buckets.credits_of(world.user.id) == before
+
+    assert await _cancel(world, run_id) is True
+
+    run = await _run(world, run_id)
+    assert run.status is DeepResearchStatus.CANCELLED
+    assert (await _entry(world, run)).status is LedgerStatus.RELEASED
+    assert world.buckets.credits_of(world.user.id) == before + held
+
+
+async def test_a_run_cancelled_while_its_worker_was_dead_is_closed_by_the_next_one(
+    world: World,
+) -> None:
+    run_id = await _start(world)
+    async with world.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        assert run is not None
+        run.status = DeepResearchStatus.RUNNING
+        run.cancel_requested_at = datetime.now(UTC)
+        run.lease_token = uuid.uuid4()
+        run.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+
+    outcome = await deep_research.execute(run_id, _collaborators(world))
+
+    assert outcome.status == "cancelled"
+    assert world.client.requests == []
+    assert (await _run(world, run_id)).status is DeepResearchStatus.CANCELLED
+
+
+# ------------------------------------------------------------- stopping, honestly ---
+
+
+async def test_a_run_that_cannot_search_any_more_ends_on_its_allowance_not_on_saturation(
+    database: Database, database_settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit's F3 and F2 together: a run that spent its searches used to read the empty
+    rounds after as "nothing new" and stop as saturated."""
+    built = await build_world(
+        database,
+        database_settings,
+        deep_research_batch_ceiling=6,
+        deep_research_query_budget=2,
+        deep_research_search_result_budget=30,
+    )
+    index = Retrieval()
+    index.table = {"a": [passage("a1")], "b": [passage("b1")]}
+    monkeypatch.setattr(retrieval, "descend", index.descend)
+    built.client.say("plan", Say(PLAN))
+    built.client.say(
+        PLAN_PURPOSE, Call(("a",)), Say("one"), Call(("b",)), Say("two"), Call(("c",)), Say("three")
+    )
+    built.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    run_id = await _start(built)
+
+    await deep_research.execute(run_id, _collaborators(built))
+
+    run = await _run(built, run_id)
+    assert run.status is DeepResearchStatus.COMPLETED
+    assert run.stop_reason is DeepResearchStopReason.SEARCH_CEILING
+    assert run.batches_completed == 2  # not six, and not "saturated"
+    assert index.asked == ["a", "b"]
+
+
+async def _saturating_run(
+    database: Database,
+    database_settings: AppSettings,
+    monkeypatch: pytest.MonkeyPatch,
+    corpus: Corpus,
+) -> tuple[World, uuid.UUID]:
+    built = await build_world(
+        database,
+        database_settings,
+        deep_research_batch_ceiling=6,
+        deep_research_query_budget=24,
+        deep_research_search_result_budget=60,
+    )
+    index = Retrieval()
+    topic = corpus.topic
+
+    def of(slice_: Any) -> list[Any]:
+        return [
+            Passage(
+                chunk_id=uuid.uuid4(),
+                document_id=uuid.uuid5(uuid.NAMESPACE_URL, item.source),
+                document_title=f"Title {item.source}",
+                text=item.text,
+                disclosure="Course material",
+                score=1.0,
+            )
+            for item in slice_
+        ]
+
+    index.table = {"q1": of(topic[:3]), "q2": of(topic[3:5]), "q3": of(topic[5:]), "q4": of(topic)}
+    monkeypatch.setattr(retrieval, "descend", index.descend)
+    built.client.say("plan", Say(PLAN))
+    built.client.say(
+        PLAN_PURPOSE,
+        Call(("q1",)),
+        Say("one"),
+        Call(("q2",)),
+        Say("two"),
+        Call(("q3",)),
+        Say("three"),
+        Call(("q4",)),
+        Say("four"),
+    )
+    built.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    built.retrieval = index
+    # The language is the student's, fixed for the run when it starts.
+    async with database.session() as session:
+        user = await session.get(User, built.user.id)
+        assert user is not None
+        user.preferred_language = type(user.preferred_language)(corpus.language)
+    return built, await _start(built, query=corpus.query)
+
+
+@pytest.mark.parametrize("corpus", [EN, AR], ids=lambda corpus: corpus.language)
+async def test_a_topic_read_until_it_repeats_ends_saturated_before_the_ceiling(
+    database: Database,
+    database_settings: AppSettings,
+    monkeypatch: pytest.MonkeyPatch,
+    corpus: Corpus,
+) -> None:
+    built, run_id = await _saturating_run(database, database_settings, monkeypatch, corpus)
+
+    await deep_research.execute(run_id, _collaborators(built))
+
+    run = await _run(built, run_id)
+    assert run.status is DeepResearchStatus.COMPLETED
+    assert run.stop_reason is DeepResearchStopReason.SATURATED
+    assert 2 <= run.batches_completed < 6
+    assert run.confidence is not None and run.confidence >= Decimal("0.7")
+
+
+# ------------------------------------------------------------------- task origin ---
+
+
+async def test_a_run_a_task_launched_reports_back_to_the_occurrence_that_launched_it(
+    world: World,
+) -> None:
+    async with world.database.session() as session:
+        task = ScheduledTask(
+            user_id=world.user.id,
+            thread_id=world.thread_id,
+            kind=TaskKind.PARALLEL_RESEARCH,
+            instruction="Compare theories of motivation",
+            schedule_kind=ScheduleKind.DEADLINE,
+            timezone="UTC",
+            next_run_at=datetime.now(UTC),
+            status=TaskStatus.ACTIVE,
+        )
+        session.add(task)
+        await session.flush()
+        occurrence = TaskRun(
+            task_id=task.id, scheduled_instant=datetime.now(UTC), status=TaskRunStatus.SUCCEEDED
+        )
+        session.add(occurrence)
+        await session.flush()
+        task_id, occurrence_id = task.id, occurrence.id
+    _script_two_rounds(world)
+    run_id = await _start(
+        world,
+        origin={"task_id": str(task_id), "task_run_id": str(occurrence_id), "label": "Motivation"},
+    )
+
+    await deep_research.execute(run_id, _collaborators(world))
+
+    async with world.database.session() as session:
+        reported = await session.get(TaskRun, occurrence_id)
+    run = await _run(world, run_id)
+    assert reported is not None
+    assert reported.surfaced is True and reported.result_ref == str(run.message_id)
+    [notice] = world.notifier.raised
+    assert notice["category"] is NotificationCategory.AGENT_TASK_RESULT
+    assert notice["payload"]["task"] == "Motivation"
+    assert notice["payload"]["degraded"] is False
+    assert notice["payload"]["result_ref"] == str(run.message_id)
+
+
+async def test_a_run_a_task_launched_that_fails_gives_its_occurrence_the_honest_reason(
+    world: World,
+) -> None:
+    async with world.database.session() as session:
+        task = ScheduledTask(
+            user_id=world.user.id,
+            thread_id=world.thread_id,
+            kind=TaskKind.PARALLEL_RESEARCH,
+            instruction="x",
+            schedule_kind=ScheduleKind.DEADLINE,
+            timezone="UTC",
+            next_run_at=datetime.now(UTC),
+            status=TaskStatus.ACTIVE,
+        )
+        session.add(task)
+        await session.flush()
+        occurrence = TaskRun(
+            task_id=task.id, scheduled_instant=datetime.now(UTC), status=TaskRunStatus.SUCCEEDED
+        )
+        session.add(occurrence)
+        await session.flush()
+        task_id, occurrence_id = task.id, occurrence.id
+    world.client.say("plan", Say(PLAN))
+    world.client.say(PLAN_PURPOSE, Fail())
+    run_id = await _start(
+        world, origin={"task_id": str(task_id), "task_run_id": str(occurrence_id), "label": "X"}
+    )
+
+    with pytest.raises(ProviderError):
+        await deep_research.execute(run_id, _collaborators(world), final_attempt=True)
+
+    async with world.database.session() as session:
+        reported = await session.get(TaskRun, occurrence_id)
+    assert reported is not None
+    assert reported.failure_reason == deep_research.RESEARCH_FAILED_REASON
+    assert reported.surfaced is False
+    [notice] = world.notifier.raised
+    assert notice["payload"]["degraded"] is True
+
+
+# -------------------------------------------------------------------- the hold ---
+
+
+async def test_a_resumed_run_sizes_its_steps_against_what_it_has_already_spent(
+    world: World,
+) -> None:
+    """Spend before a restart counts: the resumed executor reads it back from the ledger, so a
+    run cannot spend its hold twice by being restarted."""
+    world.client.say("plan", Say(PLAN))
+    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
+    _index(world).table = {"mitosis": [passage("m1")]}
+    run_id = await _start(world)
+    collaborators = _collaborators(world)
+    first = await deep_research._claim(run_id, collaborators)
+    assert not isinstance(first, runs.Outcome)
+    assert first.carried == 0
+    with pytest.raises(ProviderError):
+        async with world.database.session() as session:
+            run = await session.get(DeepResearchRun, run_id)
+            assert run is not None
+            runs.surrender(run)
+        await deep_research.execute(run_id, collaborators, final_attempt=False)
+    spent = _student_credits(await _lines(world, await _run(world, run_id)))
+    assert spent > 0
+
+    resumed = await deep_research._claim(run_id, collaborators)
+
+    assert not isinstance(resumed, runs.Outcome)
+    assert resumed.carried == spent

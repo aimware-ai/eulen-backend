@@ -135,23 +135,39 @@ def next_occurrence(
     — "every Tuesday at 9pm" is a statement about a clock face, not an offset from UTC.
     `anchor` is the task's fixed `DTSTART` (see `_anchor`): the same value on every lookup,
     so every lookup walks the same series.
+
+    **The result is strictly later than `after` in UTC, whatever the clock did in between.**
+    The rule is walked in naive local time, and local time is not monotonic across a DST
+    fall-back: a lookup made during the *second* pass of the repeated hour starts its walk at
+    a wall-clock reading that the *first* pass already went through, so the first candidate can
+    map (at `fold=0`, the earlier instant §14.2 requires) to an instant that is already in the
+    past — in the worst case the very occurrence that is being advanced from, which `task_runs`
+    would then refuse as a duplicate `(task_id, scheduled_instant)` and strand the task. A
+    candidate at or before `after` is therefore skipped, never returned; the series stays
+    strictly increasing and no instant is produced twice.
     """
     zone = resolve_zone(timezone_name)
-    local_after = after.astimezone(zone).replace(tzinfo=None)
+    after_utc = after.astimezone(UTC)
+    local_after = after_utc.astimezone(zone).replace(tzinfo=None)
     try:
         rule = rrulestr(rrule_text, dtstart=_anchor(anchor, zone))
     except (ValueError, TypeError) as error:
         raise InvalidRecurrenceError(f"'{rrule_text}' could not be parsed: {error}") from error
 
     for candidate in rule.xafter(local_after, inc=False):
-        if deadline is not None and _to_utc(candidate, zone) > deadline:
+        instant = _to_utc(candidate, zone)
+        if deadline is not None and instant > deadline:
             return None
         if not _exists(candidate, zone):
             # A DST gap: this exact wall-clock time never happens. Skipped rather
             # than nudged forward, since dateutil's own iterator already knows the
             # next real occurrence the rule intends.
             continue
-        return _to_utc(candidate, zone)
+        if instant <= after_utc:
+            # The repeated hour's second pass: this reading already happened, at its
+            # earlier instant, before `after`.
+            continue
+        return instant
     return None
 
 

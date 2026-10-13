@@ -950,7 +950,10 @@ async def _research(
     )
     assert started.status_code == status.HTTP_200_OK, started.text
     run_id = started.json()["id"]
-    assert await agent_jobs.run_deep_research({agent_jobs.CONTEXT_AGENT: runtime}, run_id) == "done"
+    assert (
+        await agent_jobs.run_deep_research({agent_jobs.CONTEXT_AGENT: runtime}, run_id)
+        == "completed"
+    )
     async with runtime.database.session() as session:
         run = await session.get(DeepResearchRun, uuid.UUID(run_id))
         assert run is not None
@@ -1380,7 +1383,7 @@ async def test_a_departed_members_deep_research_lands_in_their_copy(
     outcome = await agent_jobs.run_deep_research({agent_jobs.CONTEXT_AGENT: researching}, run_id)
 
     assert removed.status_code == status.HTTP_204_NO_CONTENT
-    assert outcome == "done"
+    assert outcome == "completed"
     [copy] = await _copies(runtime, thread_id, circle.member_id)
     found = (await api.get(f"/v1/deep-research/{run_id}", headers=bearer(MEMBER))).json()
     assert found["thread_id"] == str(copy.id)

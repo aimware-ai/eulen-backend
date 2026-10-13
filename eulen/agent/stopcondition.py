@@ -17,20 +17,56 @@ The weights and the 0.7 default threshold are unvalidated defaults, held in
 configuration rather than as constants here precisely so they can move without a
 release once measured against Eulen's own corpora (§12.3).
 
-**Calibrated separately per language, because the coverage term is purely lexical and
-surface term-frequency is a poor coverage proxy under Arabic morphology** (§12.3).
-Rather than a stemmer or an embedding fallback, the term unit itself changes: English
-(and everything else) tokenises on whitespace-delimited words, while Arabic tokenises
-on character trigrams over normalised text — a standard, dependency-free technique for
-morphology-robust lexical matching that stays "term statistics... no LLM and no
-embeddings" rather than adding a new NLP dependency or the embedding fallback §12.3
-names as the alternative. `deep_research_stop_threshold_ar` is a separate configuration
-value for exactly this reason: the two term units are not directly comparable, so
-nothing requires their thresholds to be the same number.
+## What is measured: the evidence, and only the evidence
 
-**Ported as a small strategy, not vendored.** This module is under 150 lines including
-its docstrings, deliberately — §12.3 names this exact trade against a ~1,900-line
-module doing the same job.
+**The unit is a distinct source, and the text is the source's own words.** `Evidence` is
+one retrieved passage's title and text, keyed by the document it came from. What a search
+tool *returned to the model* — the citation instructions, the disclosure instructions, the
+grounding delimiters, a "budget used up" notice — is the product's own scaffolding and says
+nothing about what was found. An earlier version fed the statistic the whole tool-result
+string, so the fixed instructions wrapped around every result were counted as the most
+corroborated vocabulary in the run: two unrelated passages scored a consistency of 1.00,
+and a batch that introduced an entirely new topic read as 0.80 saturated. Scaffolding no
+longer reaches this module at all, which is a stronger guarantee than filtering it out.
+
+- **coverage** — the share of the question's own significant terms that the gathered
+  evidence touches: "are we finding what was asked for".
+- **consistency** — the share of the question's terms that **two or more independent
+  sources** use: "do separate sources agree on what was asked". Anchored to the question
+  rather than to whatever vocabulary happens to be frequent, so common words that every
+  document shares corroborate nothing. It can never exceed coverage.
+- **saturation** — `1 - recent/initial` of the *rate* at which a batch's evidence brings
+  new terms, new distinct terms per term read. A rate, because a raw count of new terms
+  falls whenever a batch happens to be smaller and would read as saturation.
+
+**Saturation must be earned by evidence.** A batch that found nothing because the run's
+search allowance was spent is not "nothing new" — it is no search — and is not observed at
+all (`searched=False`); the caller ends the run on its allowance instead (`SEARCH_CEILING`).
+A batch that searched and found only what was already gathered is the real signal and counts
+as a zero rate. Beyond that, `satisfied` refuses to stop a run that has read fewer than
+`min_sources` distinct sources or fewer than `min_batches` batches searched since evidence
+first arrived: a signal computed from one batch or two documents is an artefact of how little
+was read.
+
+## Calibrated separately per language
+
+The coverage term is purely lexical, and surface term-frequency is a poor coverage proxy
+under Arabic morphology (§12.3). Rather than a stemmer or an embedding fallback, the term
+unit itself changes: English (and everything else) tokenises on whitespace-delimited words,
+while Arabic tokenises on character trigrams over normalised text — a standard,
+dependency-free technique for morphology-robust lexical matching.
+
+The two units are not comparable, so nothing requires their calibration to match, and the
+**threshold** and the **minimum sources** are held per language (`StopWeights`). Two things
+make the Arabic unit usable as a coverage proxy rather than a noisy one. Trigrams are cut
+**within words**, after spelling variants are folded and the definite article is stripped: a
+trigram that spans two words matches nothing but that word pair, and the article (`ال` plus
+a letter) gives every Arabic text trigrams in common with every other, which made two
+unrelated passages score 0.14 coverage by chance. And the calibration is held to the same
+scenarios as English: `tests/eulen/agent/test_stopcondition.py` runs one question and the
+same eleven passages in each language — unrelated evidence never satisfies the run, a topic
+read repeatedly does, a new sub-topic does not — and the defaults in `config/base.py` were
+chosen against that suite. They remain defaults to be re-measured on Eulen's own corpora.
 """
 
 from __future__ import annotations
@@ -113,31 +149,111 @@ _DIACRITICS: re.Pattern[str] = re.compile(r"[ؐ-ًؚ-ٟۖ-ۜ۟-۪ۨ-ۭ]")
 _NON_ARABIC_LETTER: re.Pattern[str] = re.compile(r"[^ء-ي\s]")
 
 
+_ARABIC_FOLDS: dict[int, str | None] = {
+    ord("\u0623"): "\u0627",  # alef with hamza above
+    ord("\u0625"): "\u0627",  # alef with hamza below
+    ord("\u0622"): "\u0627",  # alef with madda
+    ord("\u0649"): "\u064a",  # alef maqsura
+    ord("\u0629"): "\u0647",  # teh marbuta
+    ord("\u0640"): None,  # tatweel
+}
+"""The spelling variants Arabic writes one word with, folded to one form before any term is
+cut — so a word spelled with either alef, or with a stretched letter, is one term."""
+
+_ARABIC_PREFIX: re.Pattern[str] = re.compile(
+    "^(?:\u0648|\u0628|\u0643|\u0641)?(?:\u0627\u0644|\u0644\u0644)"
+)
+"""The definite article, with the one-letter conjunction or preposition that attaches to it
+(wa-, bi-, ka-, fa-). The article is on most Arabic nouns, so left in it gives every text a
+set of trigrams in common with every other (`ال` plus a letter) and is the largest single
+source of chance overlap between unrelated documents."""
+
+_STOPWORDS_AR: frozenset[str] = frozenset(
+    word.translate(_ARABIC_FOLDS)
+    for word in {
+        "على",
+        "الى",
+        "التي",
+        "الذي",
+        "الذين",
+        "هذا",
+        "هذه",
+        "ذلك",
+        "تلك",
+        "كان",
+        "كانت",
+        "بعد",
+        "قبل",
+        "منذ",
+        "حول",
+        "بين",
+        "عند",
+        "لكن",
+        "ايضا",
+        "كما",
+        "حتى",
+        "انه",
+        "انها",
+        "هناك",
+    }
+)
+"""Arabic's counterpart of `_STOPWORDS_EN`: the highest-frequency function words, in their
+folded spelling, and nothing more."""
+
+
 def _terms(text: str, *, arabic: bool) -> list[str]:
     """The term units one passage contributes (§12.3).
 
-    Word tokens for English and everything else; character trigrams over normalised
-    text for Arabic, which is what stays a coverage proxy across inflected forms a
-    plain word split would count as unrelated tokens.
+    Word tokens for English and everything else. For Arabic, character trigrams **within each
+    word** after folding spelling variants and stripping the definite article, which is what
+    stays a coverage proxy across inflected forms a plain word split would count as unrelated
+    tokens. Within words rather than across the text: a trigram spanning two words is a
+    property of that word pair, matches nothing but the same pair, and dilutes coverage with
+    terms no morphology could ever recover.
     """
     if not arabic:
         return [word for word in _WORD.findall(text.casefold()) if word not in _STOPWORDS_EN]
 
     normalised = unicodedata.normalize("NFC", text)
-    normalised = _DIACRITICS.sub("", normalised)
+    normalised = _DIACRITICS.sub("", normalised).translate(_ARABIC_FOLDS)
     normalised = _NON_ARABIC_LETTER.sub(" ", normalised)
-    letters = re.sub(r"\s+", "", normalised)
-    if len(letters) < 3:
-        return []
-    return [letters[index : index + 3] for index in range(len(letters) - 2)]
+    grams: list[str] = []
+    for word in normalised.split():
+        stem = _ARABIC_PREFIX.sub("", word)
+        if len(stem) < 3:
+            stem = word
+        if len(stem) < 3 or stem in _STOPWORDS_AR:
+            continue
+        grams.extend(stem[index : index + 3] for index in range(len(stem) - 2))
+    return grams
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    """One retrieved passage's own words, keyed by the source it came from.
+
+    `source` identifies the document, not the passage: two passages of one paper are not
+    independent corroboration of each other (§12.3).
+    """
+
+    source: str
+    text: str
 
 
 @dataclass(frozen=True, slots=True)
 class StopWeights:
+    """The formula's weights and one language's calibration of it (see the module docs)."""
+
     coverage: float
     consistency: float
     saturation: float
     threshold: float
+    min_sources: int = 1
+    """The fewest distinct sources a run reads before it may be judged saturated."""
+
+    min_batches: int = 2
+    """The fewest batches that searched, starting from the first that brought evidence, before
+    a run may be judged saturated."""
 
 
 @dataclass(slots=True)
@@ -146,38 +262,52 @@ class RunTermStatistics:
 
     Mutable and per-run: the whole point of the saturation term is comparing *this*
     run's first batch against its most recent one, which a stateless function cannot
-    do without the caller re-supplying the entire history on every call.
+    do without the caller re-supplying the entire history on every call. It is also
+    **rebuildable**: it is a pure function of the batches observed, in order, so a run
+    resumed from a checkpoint replays its stored evidence through `observe_batch` and
+    arrives at exactly the state it left.
     """
 
     query_terms: frozenset[str]
     arabic: bool
     seen_terms: set[str] = field(default_factory=set)
-    document_terms: list[set[str]] = field(default_factory=list)
-    """Which terms each distinct document contributed, in arrival order — what the
-    consistency measure checks corroboration across."""
+    source_terms: dict[str, set[str]] = field(default_factory=dict)
+    """Which terms each distinct source has contributed — what the consistency measure
+    checks corroboration across."""
 
-    initial_new_term_rate: int | None = None
-    last_new_term_rate: int = 0
+    rates: list[float] = field(default_factory=list)
+    """The new-term rate of each batch that searched, in order, starting with the first
+    batch that brought evidence."""
 
-    def observe_batch(self, documents: Sequence[str]) -> None:
-        """Fold one batch's newly gathered documents into the running statistics.
+    def observe_batch(self, evidence: Sequence[Evidence], *, searched: bool = True) -> None:
+        """Fold one batch's newly gathered evidence into the running statistics.
 
-        `documents` is one string per distinct source document gathered this batch —
-        not per passage, because §12.3's consistency question is "do independent
-        *sources* agree", and two passages from one document are not independent
-        corroboration of each other.
+        `evidence` is the batch's *new* passages — what the model was shown for the first
+        time. `searched` is whether the batch actually ran searches: a batch that could not
+        (the run's allowance was already spent) says nothing about the sources and is not
+        observed. A batch that searched and brought nothing new, after evidence had been
+        read, is the diminishing-returns signal itself and records a zero rate.
         """
-        new_terms_this_batch: set[str] = set()
-        for document in documents:
-            terms = set(_terms(document, arabic=self.arabic))
-            self.document_terms.append(terms)
-            new_terms_this_batch |= terms - self.seen_terms
-            self.seen_terms |= terms
+        if not searched:
+            return
+        tokens: list[str] = []
+        for item in evidence:
+            terms = _terms(item.text, arabic=self.arabic)
+            tokens.extend(terms)
+            self.source_terms.setdefault(item.source, set()).update(terms)
 
-        rate = len(new_terms_this_batch)
-        if self.initial_new_term_rate is None:
-            self.initial_new_term_rate = rate
-        self.last_new_term_rate = rate
+        if not tokens:
+            if self.rates:
+                self.rates.append(0.0)
+            return
+
+        fresh = set(tokens) - self.seen_terms
+        self.rates.append(len(fresh) / len(tokens))
+        self.seen_terms |= set(tokens)
+
+    @property
+    def source_count(self) -> int:
+        return len(self.source_terms)
 
     def confidence(self, weights: StopWeights) -> float:
         """§12.3's formula, from whatever has been observed so far.
@@ -185,13 +315,19 @@ class RunTermStatistics:
         Zero for every term before the first batch — a run that has read nothing
         cannot be confident it has read enough, and the caller's hard batch ceiling is
         what stops that being read as "start empty, therefore stop immediately"."""
-        coverage = self._coverage()
-        consistency = self._consistency()
-        saturation = self._saturation()
         return (
-            weights.coverage * coverage
-            + weights.consistency * consistency
-            + weights.saturation * saturation
+            weights.coverage * self._coverage()
+            + weights.consistency * self._consistency()
+            + weights.saturation * self._saturation()
+        )
+
+    def satisfied(self, weights: StopWeights) -> bool:
+        """Whether this run has read enough to stop: the signal crossed the threshold *and*
+        was computed from enough evidence to mean something."""
+        return (
+            self.source_count >= weights.min_sources
+            and len(self.rates) >= weights.min_batches
+            and self.confidence(weights) >= weights.threshold
         )
 
     def _coverage(self) -> float:
@@ -202,37 +338,29 @@ class RunTermStatistics:
         return len(self.query_terms & self.seen_terms) / len(self.query_terms)
 
     def _consistency(self) -> float:
-        """What fraction of the vocabulary's most frequent terms are corroborated by
-        more than one independent document — a lexical proxy for "do sources agree"
-        rather than one source dominating the run's whole picture."""
-        if len(self.document_terms) < 2:
+        """What fraction of the question's terms two or more independent sources use —
+        "do separate sources agree on what was asked", rather than one source dominating
+        the run's whole picture."""
+        if not self.query_terms:
+            return 1.0 if self.source_count >= 2 else 0.0
+        if self.source_count < 2:
             return 0.0
-        counts: dict[str, int] = {}
-        for terms in self.document_terms:
-            for term in terms:
-                counts[term] = counts.get(term, 0) + 1
-        if not counts:
-            return 0.0
-        prominent = sorted(counts, key=lambda term: counts[term], reverse=True)[:20]
-        corroborated = sum(1 for term in prominent if counts[term] > 1)
-        return corroborated / len(prominent)
+        corroborated = sum(
+            1
+            for term in self.query_terms
+            if sum(1 for terms in self.source_terms.values() if term in terms) >= 2
+        )
+        return corroborated / len(self.query_terms)
 
     def _saturation(self) -> float:
-        """`1 - (recent_new_term_rate / initial_new_term_rate)` (§12.3), verbatim.
+        """`1 - (recent_new_term_rate / initial_new_term_rate)` (§12.3).
 
-        Zero before any batch has been observed at all — a run that has not started
-        cannot be "already saturated", and the hard batch ceiling rather than this
-        signal is what bounds an empty run (§12.3). A run whose first batch *did* run
-        and introduced no new terms at all is a different fact and is saturated in the
-        ordinary sense — there was nothing to learn from it — rather than a division by
-        zero.
-        """
-        if self.initial_new_term_rate is None:
+        Zero until two batches have searched: one batch has nothing to be compared with,
+        and the hard batch ceiling rather than this signal is what bounds a run that has
+        not yet been able to show diminishing returns."""
+        if len(self.rates) < 2 or self.rates[0] <= 0.0:
             return 0.0
-        if self.initial_new_term_rate == 0:
-            return 1.0
-        ratio = self.last_new_term_rate / self.initial_new_term_rate
-        return max(0.0, min(1.0, 1.0 - ratio))
+        return max(0.0, min(1.0, 1.0 - self.rates[-1] / self.rates[0]))
 
 
 def new_statistics(query: str, *, language: str | None) -> RunTermStatistics:
@@ -242,4 +370,4 @@ def new_statistics(query: str, *, language: str | None) -> RunTermStatistics:
     return RunTermStatistics(query_terms=frozenset(_terms(query, arabic=arabic)), arabic=arabic)
 
 
-__all__ = ["RunTermStatistics", "StopWeights", "new_statistics"]
+__all__ = ["Evidence", "RunTermStatistics", "StopWeights", "new_statistics"]

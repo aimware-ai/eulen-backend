@@ -1,0 +1,356 @@
+"""A Council session's lifecycle — resumed from the calls already made, cancelled, and ended
+once (F5, F6 of the agentic-boundary audit, and the defects of the same code the audit listed:
+siblings left running after a failure, a "ready" notice for a failed session, an unstable order).
+
+The same doubles as `test_run_lifecycle`: real Postgres, the real ledger and lease, a scripted
+provider.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+
+from config.base import AppSettings
+from eulen.accounts.metering import Attribution, CreditLedgerEntry, LedgerLine, LedgerStatus
+from eulen.accounts.models import User
+from eulen.agent import council
+from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, CouncilTake
+from eulen.chat.streaming import EventKind
+from eulen.data.engine import Database
+from eulen.inference.client import ProviderError
+from eulen.retention.models import NotificationCategory
+from tests.eulen.agent.harness import Fail, Say, World, build_world
+
+TAKE = "council_take"
+REVIEW = "council_review"
+SYNTHESIS = "council_synthesis"
+QUESTION = "Is dark matter a particle?"
+
+
+@pytest.fixture
+async def world(database: Database, database_settings: AppSettings) -> World:
+    return await build_world(database, database_settings)
+
+
+def _collaborators(world: World) -> council.RunCollaborators:
+    return council.RunCollaborators(
+        database=world.database,
+        client=world.client,  # type: ignore[arg-type]
+        structured=world.structured,  # type: ignore[arg-type]
+        admission=world.admission,  # type: ignore[arg-type]
+        credit_service=world.credits,
+        stream=world.stream,  # type: ignore[arg-type]
+        notifications=world.notifications,  # type: ignore[arg-type]
+        notifier=world.notifier,  # type: ignore[arg-type]
+        settings=world.settings,
+    )
+
+
+async def _start(world: World) -> uuid.UUID:
+    async with world.database.session() as session:
+        user = await session.get(User, world.user.id)
+        assert user is not None
+        row = await council.start(
+            session,
+            user=user,
+            subscription=world.subscription(),
+            question=QUESTION,
+            credit_service=world.credits,
+            client=world.client,  # type: ignore[arg-type]
+        )
+        return row.id
+
+
+async def _row(world: World, session_id: uuid.UUID) -> CouncilSession:
+    async with world.database.session() as session:
+        row = await session.get(CouncilSession, session_id)
+        assert row is not None
+        session.expunge(row)
+        return row
+
+
+async def _takes(world: World, session_id: uuid.UUID) -> list[CouncilTake]:
+    async with world.database.session() as session:
+        found = await session.execute(
+            select(CouncilTake)
+            .where(CouncilTake.session_id == session_id)
+            .order_by(CouncilTake.stage, CouncilTake.position)
+        )
+        rows = list(found.scalars().all())
+        session.expunge_all()
+        return rows
+
+
+async def _lines(world: World, row: CouncilSession) -> list[LedgerLine]:
+    async with world.database.session() as session:
+        found = await session.execute(
+            select(LedgerLine).where(LedgerLine.reservation_id == row.reservation_id)
+        )
+        rows = list(found.scalars().all())
+        session.expunge_all()
+        return rows
+
+
+async def _entry(world: World, row: CouncilSession) -> CreditLedgerEntry:
+    async with world.database.session() as session:
+        found = await session.execute(
+            select(CreditLedgerEntry).where(CreditLedgerEntry.reservation_id == row.reservation_id)
+        )
+        entry = found.scalar_one()
+        session.expunge(entry)
+        return entry
+
+
+def _script(world: World) -> int:
+    count = world.settings.council_panelist_count
+    world.client.say(TAKE, *(Say(f"take {i}") for i in range(count)))
+    world.client.say(REVIEW, Say("a review"))
+    world.client.say(SYNTHESIS, Say("The considered answer."))
+    return count
+
+
+async def test_a_session_completes_stores_every_call_in_order_and_notifies_once(
+    world: World,
+) -> None:
+    count = _script(world)
+    session_id = await _start(world)
+
+    outcome = await council.execute(session_id, _collaborators(world))
+
+    assert outcome.status == "completed"
+    row = await _row(world, session_id)
+    assert row.status is CouncilStatus.COMPLETED and row.finished_at is not None
+    assert row.lease_token is None
+    stored = await _takes(world, session_id)
+    # A stable order the client can rely on: stage, then panelist.
+    assert [(take.stage, take.position) for take in stored] == (
+        [(CouncilStage.TAKE, i) for i in range(count)]
+        + [(CouncilStage.REVIEW, i) for i in range(count)]
+        + [(CouncilStage.SYNTHESIS, 0)]
+    )
+    assert stored[-1].content == "The considered answer." and stored[-1].agent_role is None
+    # Each review lists every take but the reviewer's own.
+    reviews = world.client.calls(REVIEW)
+    assert len(reviews) == count
+    for review in reviews:
+        text = review.messages[-1].content
+        assert sum(f"take {i}" in text for i in range(count)) == count - 1
+    lines = await _lines(world, row)
+    entry = await _entry(world, row)
+    assert len(lines) == 2 * count + 1
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits == sum(line.credits for line in lines)
+    assert [raised["category"] for raised in world.notifier.raised] == [
+        NotificationCategory.COUNCIL_READY
+    ]
+    assert world.stream.kinds(str(session_id)) == [EventKind.DONE.value]
+
+
+async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running(
+    world: World,
+) -> None:
+    """With `asyncio.gather`, a failed take left its siblings calling the provider after the
+    session had been released — spend recorded nowhere. A task group cancels them."""
+    count = world.settings.council_panelist_count
+
+    async def slow() -> None:
+        await asyncio.sleep(0.5)
+
+    async def soon() -> None:
+        await asyncio.sleep(0.05)
+
+    world.client.say(
+        TAKE,
+        Say("take 0"),
+        Fail(before=soon),
+        *(Say(f"take {i}", before=slow) for i in range(2, count)),
+    )
+    session_id = await _start(world)
+
+    with pytest.raises(ProviderError):
+        await council.execute(session_id, _collaborators(world), final_attempt=False)
+
+    # Only the call that finished before the failure is stored and on the ledger.
+    row = await _row(world, session_id)
+    assert [(t.stage, t.position) for t in await _takes(world, session_id)] == [
+        (CouncilStage.TAKE, 0)
+    ]
+    assert len(await _lines(world, row)) == 1
+    assert row.status is CouncilStatus.RUNNING and row.lease_token is None
+    # Give the cancelled calls the time they would have needed: nothing more appears.
+    await asyncio.sleep(0.6)
+    assert len(await _lines(world, row)) == 1
+
+
+async def test_a_retried_session_makes_only_the_calls_it_still_owes(world: World) -> None:
+    count = world.settings.council_panelist_count
+
+    async def soon() -> None:
+        await asyncio.sleep(0.05)
+
+    async def slow() -> None:
+        await asyncio.sleep(0.5)
+
+    world.client.say(REVIEW, Say("a review"))
+    world.client.say(SYNTHESIS, Say("The considered answer."))
+    session_id = await _start(world)
+    collaborators = _collaborators(world)
+
+    # The second answer fails, so one take is stored before it; the rest are slow enough
+    # for the failure to cancel them.
+    world.client.say(
+        TAKE,
+        Say("take 0"),
+        Fail(before=soon),
+        *(Say(f"take {i}", before=slow) for i in range(2, count)),
+    )
+    with pytest.raises(ProviderError):
+        await council.execute(session_id, collaborators, final_attempt=False)
+    stored_first = len(await _takes(world, session_id))
+    answered_first = len(world.client.calls(TAKE)) - 1  # the failed one answered nothing
+    assert 1 <= stored_first <= answered_first
+
+    outcome = await council.execute(session_id, collaborators, final_attempt=False)
+
+    assert outcome.status == "completed"
+    stored = await _takes(world, session_id)
+    assert len(stored) == 2 * count + 1
+    # No panelist's take was asked for twice once it was stored.
+    answered_takes = len(world.client.calls(TAKE)) - 1
+    assert answered_takes == count + (answered_first - stored_first)
+    row = await _row(world, session_id)
+    entry = await _entry(world, row)
+    lines = await _lines(world, row)
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits == sum(line.credits for line in lines)
+
+
+async def test_the_last_attempt_failing_releases_the_hold_and_does_not_say_the_session_is_ready(
+    world: World,
+) -> None:
+    """The audit's finding: a failed, refunded session raised "Your Council session is ready"."""
+    world.client.say(TAKE, *(Say(f"take {i}") for i in range(4)))
+    world.client.say(REVIEW, Fail())
+    session_id = await _start(world)
+
+    with pytest.raises(ProviderError):
+        await council.execute(session_id, _collaborators(world), final_attempt=True)
+
+    row = await _row(world, session_id)
+    assert row.status is CouncilStatus.FAILED
+    entry = await _entry(world, row)
+    assert entry.status is LedgerStatus.RELEASED and entry.charged_credits == 0
+    assert all(line.attribution is Attribution.PLATFORM for line in await _lines(world, row))
+    assert world.notifier.raised == []
+    assert world.stream.kinds(str(session_id)) == [EventKind.ERROR.value]
+
+
+async def test_a_cancel_stops_before_the_next_call_and_charges_for_what_was_done(
+    world: World,
+) -> None:
+    async def cancel() -> None:
+        async with world.database.session() as session:
+            row = await session.get(CouncilSession, session_id, with_for_update=True)
+            assert row is not None
+            await council.request_cancel(world.credits, session, row, world.subscription())
+
+    count = _script(world)
+    world.client.script[REVIEW] = [Say("a review", before=cancel)]
+    session_id = await _start(world)
+
+    outcome = await council.execute(session_id, _collaborators(world))
+
+    assert outcome.status == "cancelled"
+    row = await _row(world, session_id)
+    assert row.status is CouncilStatus.CANCELLED and row.finished_at is not None
+    # The takes were stored; the reviews that were in flight finished and are stored too, and
+    # the synthesis was never asked for.
+    assert world.client.calls(SYNTHESIS) == []
+    assert all(take.stage is not CouncilStage.SYNTHESIS for take in await _takes(world, session_id))
+    entry = await _entry(world, row)
+    lines = await _lines(world, row)
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits == sum(line.credits for line in lines)
+    assert len(lines) >= count
+    assert world.notifier.raised == []
+    assert world.stream.kinds(str(session_id)) == [EventKind.STOPPED.value]
+
+
+async def test_a_cancel_with_no_executor_alive_closes_the_session_here(world: World) -> None:
+    session_id = await _start(world)
+    held = (await _entry(world, await _row(world, session_id))).held_credits
+    before = world.buckets.credits_of(world.user.id)
+
+    async with world.database.session() as session:
+        row = await session.get(CouncilSession, session_id, with_for_update=True)
+        assert row is not None
+        closed = await council.request_cancel(world.credits, session, row, world.subscription())
+
+    assert closed is True
+    row = await _row(world, session_id)
+    assert row.status is CouncilStatus.CANCELLED
+    assert (await _entry(world, row)).status is LedgerStatus.RELEASED
+    assert world.buckets.credits_of(world.user.id) == before + held
+    # And a worker arriving later finds nothing to do.
+    assert (await council.execute(session_id, _collaborators(world))).status == "terminal"
+    assert world.client.requests == []
+
+
+async def test_a_session_runs_at_the_setting_its_hold_was_sized_for(world: World) -> None:
+    """The audit's finding: the executor read the student's dial when it ran, so a dial raised
+    while the session waited made calls the hold had not been sized for."""
+    _script(world)
+    session_id = await _start(world)
+    stored = (await _row(world, session_id)).reasoning_effort
+    async with world.database.session() as session:
+        user = await session.get(User, world.user.id)
+        assert user is not None
+        user.council_reasoning_default = type(user.council_reasoning_default).HIGH
+
+    await council.execute(session_id, _collaborators(world))
+
+    efforts = {request.effort.value for request in world.client.requests}
+    assert efforts == {stored}
+
+
+async def test_a_session_another_executor_holds_is_left_to_it(world: World) -> None:
+    session_id = await _start(world)
+    async with world.database.session() as session:
+        row = await session.get(CouncilSession, session_id)
+        assert row is not None
+        row.status = CouncilStatus.RUNNING
+        row.lease_token = uuid.uuid4()
+        row.lease_expires_at = datetime.now(UTC).replace(year=datetime.now(UTC).year + 1)
+
+    outcome = await council.execute(session_id, _collaborators(world))
+
+    assert outcome.status == "leased" and outcome.retry_after is not None
+    assert world.client.requests == []
+
+
+async def test_a_session_whose_hold_is_closed_is_failed_not_run_unpaid(world: World) -> None:
+    session_id = await _start(world)
+    row = await _row(world, session_id)
+    async with world.database.session() as session:
+        entry = (
+            await session.execute(
+                select(CreditLedgerEntry).where(
+                    CreditLedgerEntry.reservation_id == row.reservation_id
+                )
+            )
+        ).scalar_one()
+        entry.status = LedgerStatus.RELEASED
+
+    outcome = await council.execute(session_id, _collaborators(world))
+
+    assert outcome.status == "failed" and world.client.requests == []
+    assert (await _row(world, session_id)).status is CouncilStatus.FAILED
+
+
+def _keep(_: Any) -> None: ...

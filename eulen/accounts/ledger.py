@@ -417,6 +417,15 @@ async def _totals(
     )
 
 
+async def student_credits(session: AsyncSession, reservation_id: uuid.UUID) -> Decimal:
+    """What the action's student lines have cost so far, in credits.
+
+    How a stepped action that is resumed after an interruption learns what it has already
+    spent: the lines were written as each call completed (`CreditService.record_calls`), so the
+    ledger — not the process that died — is the record of it."""
+    return (await _totals(session, reservation_id, Attribution.STUDENT)).credits
+
+
 async def settle(
     session: AsyncSession,
     *,

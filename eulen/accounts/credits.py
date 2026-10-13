@@ -941,6 +941,34 @@ class CreditService:
             written = await self._write_late(session, entry, lines, at)
         await self._stream_lines(written, entry.action, None)
 
+    async def record_calls(
+        self, reservation_id: uuid.UUID, calls: Sequence[Recorded], *, at: datetime | None = None
+    ) -> None:
+        """Write the cost of model calls an action has made, as they complete.
+
+        **Write-ahead, for an action whose process can be interrupted.** Deep Research and
+        Council run for minutes on a worker that can be stopped at any call; if their cost lived
+        only in the process, an interruption would lose it from the ledger while the provider
+        still billed it. Each line is keyed by its call's `step_key`, so a call recorded twice —
+        here and again by the settlement that closes the action — is one line. How a line is
+        charged follows the action's state exactly as `record_use`'s do.
+        """
+        if not calls:
+            return
+        async with self._database.session() as session:
+            entry = await ledger.entry_for(session, reservation_id, lock=True)
+            if entry is None:
+                raise LookupError(f"No action {reservation_id} to charge calls to.")
+            lines = self.price_calls(ledger.reservation_of(entry), calls)
+            written = await self._write_late(
+                session, entry, lines, at if at is not None else lines[0].occurred_at
+            )
+        await self._stream_lines(written, entry.action, None)
+
+    async def student_spend(self, session: AsyncSession, reservation_id: uuid.UUID) -> Decimal:
+        """What an open action's student lines have cost so far (`ledger.student_credits`)."""
+        return await ledger.student_credits(session, reservation_id)
+
     # ------------------------------------------------------------ absorbed work ---
 
     async def absorbed_remaining(

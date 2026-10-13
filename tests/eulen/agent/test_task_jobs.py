@@ -38,9 +38,12 @@ from eulen.accounts.metering import (
     LedgerStatus,
 )
 from eulen.accounts.subscriptions import Subscription, Tier
-from eulen.agent import monitoring, tasks
+from eulen.agent import monitoring, recovery, runs, tasks
+from eulen.agent.checkpoint import RunCheckpoint
+from eulen.agent.jobs import RUN_DEEP_RESEARCH
 from eulen.agent.models import (
     DeepResearchRun,
+    DeepResearchStatus,
     ScheduledTask,
     ScheduleKind,
     Skill,
@@ -64,7 +67,8 @@ from eulen.knowledge.external.guard import PinnedUrl
 from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal
 from eulen.knowledge.external.throttle import ThrottleDecision
 from eulen.retention.models import Notification, NotificationCategory
-from tests.conftest import StubIdentityProvider, bearer, catalog_pricing
+from eulen.worker import queue_of
+from tests.conftest import StubIdentityProvider, bearer, catalog_pricing, unreachable_broker
 from tests.eulen.agent.conftest import (
     Provider,
     RecordingQueue,
@@ -1334,3 +1338,109 @@ async def test_a_redelivered_parallel_research_occurrence_launches_one_run(
             .all()
         )
     assert [str(research.id) for research in launched] == [run.result_ref]
+
+
+async def _parallel_research_task(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+) -> tuple[uuid.UUID, uuid.UUID]:
+    await _student(api, identity, subscribe)
+    return await _task(
+        api,
+        kind=TaskKind.PARALLEL_RESEARCH.value,
+        instruction="Compare three theories of motivation",
+        monitoring_target_url=None,
+    )
+
+
+async def test_a_parallel_research_occurrence_hands_its_run_to_the_research_queue(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    queue: RecordingQueue,
+) -> None:
+    """The audit's finding: the occurrence committed a run and a hold and enqueued nothing, so
+    no worker ever ran it and its hold waited for the sweeper to refund it. It is dispatched
+    now, under the name its id fixes, onto the queue Deep Research runs on."""
+    task_id, _ = await _parallel_research_task(api, identity, subscribe)
+    collaborators = replace(_collaborators(agent), queue=queue, queue_of=queue_of)  # type: ignore[arg-type]
+
+    assert await _run_next(agent, task_id, collaborators) == "ok"
+
+    [occurrence, _] = await _runs(agent, task_id)
+    assert occurrence.status is TaskRunStatus.SUCCEEDED
+    # Launched, not delivered: the report belongs to the run, which reports back when it ends.
+    assert occurrence.surfaced is False
+    research_id = uuid.UUID(str(occurrence.result_ref))
+    assert queue.jobs == [(RUN_DEEP_RESEARCH, (str(research_id),))]
+    assert queue.queues == [queue_of(RUN_DEEP_RESEARCH)]
+    assert queue.ids == [runs.job_id(RUN_DEEP_RESEARCH, research_id, 0)]
+    async with agent.database.session() as session:
+        research = await session.get(DeepResearchRun, research_id)
+        assert research is not None
+        assert research.status is DeepResearchStatus.QUEUED
+        origin = RunCheckpoint.from_json(research.checkpoint).origin
+        assert origin is not None and origin["task_run_id"] == str(occurrence.id)
+
+
+async def test_a_redelivered_occurrence_does_not_dispatch_its_run_a_second_time(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    queue: RecordingQueue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task_id, _ = await _parallel_research_task(api, identity, subscribe)
+    collaborators = replace(_collaborators(agent), queue=queue, queue_of=queue_of)  # type: ignore[arg-type]
+    _fail_once(monkeypatch, "_conclude")
+    run_id = await _pending_run(agent, task_id)
+
+    with pytest.raises(ConnectionError):
+        await tasks.run_scheduled_task(_ctx(collaborators), str(run_id))
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "ok"
+
+    assert len(queue.jobs) == 1
+
+
+async def test_a_broker_outage_leaves_the_launched_run_queued_for_the_recovery_sweep(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    queue: RecordingQueue,
+) -> None:
+    """A real pool pointed at nothing: the occurrence still succeeds, the run keeps its hold and
+    stays queued, and the sweep -- finding it old enough, with no job in the queue -- hands it
+    over once the broker is back."""
+    task_id, _ = await _parallel_research_task(api, identity, subscribe)
+    down = unreachable_broker()
+    try:
+        collaborators = replace(_collaborators(agent), queue=down, queue_of=queue_of)
+        assert await _run_next(agent, task_id, collaborators) == "ok"
+    finally:
+        await down.aclose()
+
+    [occurrence, _] = await _runs(agent, task_id)
+    research_id = uuid.UUID(str(occurrence.result_ref))
+    async with agent.database.session() as session:
+        research = await session.get(DeepResearchRun, research_id)
+        assert research is not None and research.status is DeepResearchStatus.QUEUED
+        research.created_at = datetime.now(UTC) - timedelta(hours=1)
+
+    async def nothing_alive(job_id: str, queue_name: str) -> bool:
+        return False
+
+    redispatched = await recovery.recover(
+        agent.database,
+        queue=queue,
+        queue_of=queue_of,
+        alive=nothing_alive,
+        redispatch_after=timedelta(seconds=120),
+        now=datetime.now(UTC),
+    )
+
+    assert redispatched == 1
+    assert queue.ids == [runs.job_id(RUN_DEEP_RESEARCH, research_id, 1)]

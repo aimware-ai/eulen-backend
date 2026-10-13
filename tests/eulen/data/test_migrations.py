@@ -455,6 +455,97 @@ async def test_the_memory_anchor_migration_leaves_every_stored_fact_as_it_was(
     assert kept == "studies physics"
 
 
+async def test_the_agent_run_migration_numbers_the_takes_it_finds_and_rolls_back_cleanly(
+    unmigrated_url: str,
+) -> None:
+    """0024 is expand-only, and the one thing it has to *fill in* is a Council take's position.
+
+    A take stored before positions existed is numbered in the order it was created within its
+    session and stage -- so a deliberation a worker had half-finished resumes with the panelists
+    it already has, in their original order -- and the unique `(session, stage, position)` that
+    makes a resumed take idempotent holds for the rows it inherits. The rollback drops the new
+    columns and keeps every take.
+    """
+    engine = create_async_engine(unmigrated_url)
+    student, session_id = uuid.uuid4(), uuid.uuid4()
+    takes = [(uuid.uuid4(), stage, order) for stage in ("take", "review") for order in range(3)]
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, "0023")
+            await connection.execute(
+                text("INSERT INTO users (id, email) VALUES (:id, 'a@example.edu.jo')"),
+                {"id": student},
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO council_sessions "
+                    "(id, user_id, question, status, reasoning_effort) "
+                    "VALUES (:id, :user, 'why?', 'running', 'medium')"
+                ),
+                {"id": session_id, "user": student},
+            )
+            for take_id, stage, order in takes:
+                await connection.execute(
+                    text(
+                        "INSERT INTO council_takes (id, session_id, stage, content, created_at) "
+                        "VALUES (:id, :session, :stage, :content, "
+                        "now() + make_interval(secs => :order))"
+                    ),
+                    {
+                        "id": take_id,
+                        "session": session_id,
+                        "stage": stage,
+                        "content": f"{stage} {order}",
+                        "order": order,
+                    },
+                )
+
+            await connection.run_sync(_run, "0024")
+            numbered = (
+                await connection.execute(
+                    text(
+                        "SELECT stage, position, content FROM council_takes "
+                        "ORDER BY stage, position"
+                    )
+                )
+            ).all()
+            session_columns = await connection.run_sync(_columns, "council_sessions")
+            run_columns = await connection.run_sync(_columns, "deep_research_runs")
+            dispatches = (
+                await connection.execute(
+                    text(
+                        "SELECT dispatches, lease_token, cancel_requested_at FROM council_sessions"
+                    )
+                )
+            ).one()
+
+            await connection.run_sync(_run, "0023", downgrade=True)
+            kept = (
+                await connection.execute(text("SELECT count(*) FROM council_takes"))
+            ).scalar_one()
+            take_columns = await connection.run_sync(_columns, "council_takes")
+            session_columns_after = await connection.run_sync(_columns, "council_sessions")
+            run_columns_after = await connection.run_sync(_columns, "deep_research_runs")
+    finally:
+        await engine.dispose()
+
+    assert [(row[0], row[1], row[2]) for row in numbered] == [
+        (stage, order, f"{stage} {order}") for stage in ("take", "review") for order in range(3)
+    ]
+    assert {
+        "lease_token",
+        "lease_expires_at",
+        "cancel_requested_at",
+        "dispatches",
+    } <= session_columns
+    assert {"checkpoint", "lease_token", "dispatches"} <= run_columns
+    assert tuple(dispatches) == (0, None, None)
+    assert kept == len(takes)
+    assert "position" not in take_columns
+    assert not {"lease_token", "dispatches", "cancel_requested_at"} & session_columns_after
+    assert not {"checkpoint", "lease_token", "dispatches"} & run_columns_after
+
+
 async def test_the_first_migration_creates_pgvector_itself(unmigrated_url: str) -> None:
     """§32.67 says the same migrations run against any managed Postgres offering pgvector.
 

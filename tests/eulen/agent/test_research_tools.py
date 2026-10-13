@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 import pytest
 
 from eulen.accounts import errors
-from eulen.accounts.models import Language, User
+from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.agent import research_tools, skills
 from eulen.agent.models import Skill, SkillProvenance, SkillStatus
@@ -52,11 +52,16 @@ def _context(
 
 
 def _budget(
-    *, queries: int = 5, results: int = 20, characters: int = 10_000
+    *, queries: int = 5, results: int = 20, characters: int = 10_000, rounds: int = 1
 ) -> research_tools.ResearchBudget:
-    return research_tools.ResearchBudget(
-        queries_remaining=queries, results_remaining=results, characters_remaining=characters
+    budget = research_tools.ResearchBudget(
+        queries_remaining=queries,
+        results_remaining=results,
+        calls_remaining=20,
+        round_characters=characters,
     )
+    budget.begin_round(1, rounds)
+    return budget
 
 
 async def _seed(runtime: AgentRuntime) -> uuid.UUID:
@@ -104,10 +109,12 @@ async def test_a_search_finds_a_passage_and_collects_it_for_the_bibliography(
 
     assert PASSAGE in result
     assert list(budget.gathered) == [chunk_id]
+    assert budget.shown_in_round == {chunk_id: 1}
     assert embedded == ["mitosis chromosomes"]
     assert budget.queries_remaining == 4
-    assert budget.results_remaining == 20 - research_tools.RESULTS_PER_QUERY
-    assert budget.characters_remaining == 10_000 - len(result)
+    # Results are spent by what was shown, not by what was asked for.
+    assert budget.results_remaining == 19
+    assert budget.round_characters_remaining < 10_000
 
 
 async def test_an_empty_query_costs_nothing(agent: AgentRuntime) -> None:
@@ -127,29 +134,33 @@ async def test_a_spent_query_budget_is_said_plainly(agent: AgentRuntime) -> None
     assert await tool.run({"query": "mitosis"}) == research_tools.QUERY_BUDGET_EXHAUSTED
 
 
-async def test_a_spent_result_budget_is_said_plainly(agent: AgentRuntime) -> None:
+async def test_a_spent_result_budget_is_said_plainly_and_spends_no_query(
+    agent: AgentRuntime,
+) -> None:
     budget = _budget(results=0)
     tool = research_tools.build_search_tool(agent.knowledge, context=_context(agent), budget=budget)
 
     assert await tool.run({"query": "mitosis"}) == research_tools.RESULT_BUDGET_EXHAUSTED
-    # The query was still spent: it was asked, and budgets are consumed in arrival order.
-    assert budget.queries_remaining == 4
+    # The search was not run, so it was not charged against the run's queries.
+    assert budget.queries_remaining == 5
 
 
-async def test_the_last_of_the_character_budget_truncates_rather_than_refuses(
+async def test_a_passage_that_does_not_fit_the_round_is_not_cut_and_not_kept(
     agent: AgentRuntime,
 ) -> None:
-    """A partial passage block is still readable; a search that found something is
-    better answered thin than not at all."""
+    """The audit's F3: the third search of a typical run came back as an empty string, with
+    no word of the character budget, while the passages it hid were added to the report's
+    bibliography. A passage is shown whole or not at all, the query is told, and nothing the
+    model did not read is collected."""
     await _seed(agent)
     budget = _budget(characters=40)
     tool = research_tools.build_search_tool(agent.knowledge, context=_context(agent), budget=budget)
 
     result = await tool.run({"query": "mitosis chromosomes"})
 
-    assert len(result) == 40
-    assert budget.characters_remaining == 0
-    assert await tool.run({"query": "nuclei"}) == ""
+    assert result == research_tools.ROUND_ROOM_USED
+    assert budget.gathered == {}
+    assert budget.round_characters_remaining == 40
 
 
 async def test_a_search_that_finds_nothing_says_so(agent: AgentRuntime) -> None:
@@ -163,9 +174,16 @@ async def test_a_search_that_finds_nothing_says_so(agent: AgentRuntime) -> None:
     assert PASSAGE not in result
 
 
-def test_the_language_subtag_is_the_accounts_own() -> None:
-    assert research_tools.language_of(Language.AR) == "ar"
-    assert research_tools.language_of(Language.EN) == "en"
+async def test_a_second_search_for_what_was_already_shown_says_so(agent: AgentRuntime) -> None:
+    await _seed(agent)
+    budget = _budget()
+    tool = research_tools.build_search_tool(agent.knowledge, context=_context(agent), budget=budget)
+    await tool.run({"query": "mitosis chromosomes"})
+
+    again = await tool.run({"query": "chromosomes nuclei"})
+
+    assert again == research_tools.ALREADY_FOUND
+    assert len(budget.gathered) == 1
 
 
 # ---------------------------------------------------------------------- the catalog ---

@@ -88,6 +88,11 @@ class DeepResearchStopReason(StrEnum):
 
     BATCH_CEILING = "batch_ceiling"
     CREDIT_CEILING = "credit_ceiling"
+    SEARCH_CEILING = "search_ceiling"
+    """The run's search allowance — its queries or its results — was spent. Distinct from
+    `SATURATED`: a run that could not search any more has not shown that there is nothing
+    more to find."""
+
     CANCELLED = "cancelled"
     FAILED = "failed"
 
@@ -102,6 +107,8 @@ class DeepResearchRun(Base, UserScopedMixin):
             ["thread_id"], ["threads.id"], name="fk_deep_research_runs_thread_id_threads"
         ),
         Index("ix_deep_research_runs_user_id_created_at", "user_id", "created_at"),
+        # The recovery sweep's query: runs that are not finished.
+        Index("ix_deep_research_runs_status", "status"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -154,6 +161,28 @@ class DeepResearchRun(Base, UserScopedMixin):
     started_at: Mapped[datetime | None] = mapped_column(default=None)
     finished_at: Mapped[datetime | None] = mapped_column(default=None)
 
+    checkpoint: Mapped[dict[str, object] | None] = mapped_column(JSONB, default=None)
+    """What the run has done so far (`eulen/agent/checkpoint.py`): written in the transaction
+    that records each finished round, so an interrupted run resumes from its last round. `jsonb`
+    because its shape is this module's own concern."""
+
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the student asked for this to stop, or null. A request, not a status: the executor
+    (or, with none alive, the cancel route) finalises it under the row lock, so a cancel and the
+    delivery of a result are decided by whichever takes the lock first and can never both
+    happen (`eulen/agent/runs.py`)."""
+
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(default=None)
+    """The claim one executor holds on this row. Every write an executor makes about the run is
+    fenced by `lease_token`, so one that stalled past `lease_expires_at` and was replaced can no
+    longer change it. Null when nobody is working the run."""
+
+    dispatches: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
+    """How many times the run has been handed to the queue; names the job
+    (`run_deep_research:{id}:{n}`), so one dispatch retried is one job and a recovery sweep's is
+    another."""
+
 
 # ----------------------------------------------------------------------------- Council ---
 
@@ -193,6 +222,7 @@ class CouncilSession(Base, UserScopedMixin):
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_council_sessions_user_id_users"),
         Index("ix_council_sessions_user_id_created_at", "user_id", "created_at"),
+        Index("ix_council_sessions_status", "status"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -214,6 +244,23 @@ class CouncilSession(Base, UserScopedMixin):
 
     finished_at: Mapped[datetime | None] = mapped_column(default=None)
 
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the student asked for this to stop, or null. A request, not a status: the executor
+    (or, with none alive, the cancel route) finalises it under the row lock, so a cancel and the
+    delivery of a result are decided by whichever takes the lock first and can never both
+    happen (`eulen/agent/runs.py`)."""
+
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(default=None)
+    """The claim one executor holds on this row. Every write an executor makes about the run is
+    fenced by `lease_token`, so one that stalled past `lease_expires_at` and was replaced can no
+    longer change it. Null when nobody is working the run."""
+
+    dispatches: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
+    """How many times the run has been handed to the queue; names the job
+    (`run_deep_research:{id}:{n}`), so one dispatch retried is one job and a recovery sweep's is
+    another."""
+
 
 class CouncilTake(Base):
     """§13.2's `council_takes`: one row per agent take and per cross-review, plus the
@@ -231,6 +278,11 @@ class CouncilTake(Base):
             name="fk_council_takes_session_id_council_sessions",
         ),
         Index("ix_council_takes_session_id_created_at", "session_id", "created_at"),
+        # One take per panelist per stage: what lets a take be stored the moment it completes,
+        # and a resumed session find which it still owes.
+        UniqueConstraint(
+            "session_id", "stage", "position", name="uq_council_takes_session_id_stage_position"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -240,6 +292,11 @@ class CouncilTake(Base):
     stage: Mapped[CouncilStage] = mapped_column(
         _enum(CouncilStage, "council_stage"), nullable=False
     )
+
+    position: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
+    """Which panelist this take or review belongs to (0-based), and `0` for the synthesis.
+    The order a deliberation is read in; `created_at` cannot give one, because every row a
+    transaction writes shares its instant."""
 
     agent_role: Mapped[str | None] = mapped_column(default=None)
     """The panelist's trailing-message role for a take or review (§13.3), or null for

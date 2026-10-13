@@ -127,3 +127,150 @@ def test_count_is_counted_from_the_anchor_so_a_finite_rule_ends() -> None:
         assert len(seen) <= 3
 
     assert seen == [datetime(2026, 9, day, 9, 0, tzinfo=UTC) for day in (24, 25, 26)]
+
+
+# ------------------------------------------------- strictly increasing across a fall-back ---
+
+LORD_HOWE = "Australia/Lord_Howe"
+"""A zone whose DST shift is thirty minutes, not an hour — its repeated and skipped spans are
+half the length every other zone's are, and a walk that only survives whole hours would not
+survive it."""
+
+FALL_BACK_ZONES = (
+    (NEW_YORK, datetime(2026, 11, 1, 5, 0, tzinfo=UTC)),
+    ("Europe/London", datetime(2026, 10, 25, 0, 0, tzinfo=UTC)),
+    ("Australia/Sydney", datetime(2026, 4, 4, 15, 0, tzinfo=UTC)),
+    (LORD_HOWE, datetime(2026, 4, 4, 14, 0, tzinfo=UTC)),
+    ("America/Santiago", datetime(2026, 4, 5, 2, 0, tzinfo=UTC)),
+)
+"""`(zone, an instant shortly before its autumn clock change)`."""
+
+
+def test_a_late_advance_in_the_repeated_hour_never_returns_the_occurrence_it_advanced_from() -> (
+    None
+):
+    """The audit's F4, as it was demonstrated: a daily 01:30 job due at 05:30Z (01:30 EDT)
+    that finishes at 06:10Z (01:10 EST, the repeated hour's second pass) asked for "the next
+    one" and was handed 05:30Z again — the instant it had just run, which `task_runs`
+    refuses as a duplicate and which left the task with no next occurrence."""
+    anchor = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+    rule = "FREQ=DAILY;BYHOUR=1;BYMINUTE=30"
+    occurred = datetime(2026, 11, 1, 5, 30, tzinfo=UTC)
+    finished = datetime(2026, 11, 1, 6, 10, tzinfo=UTC)
+
+    following = next_occurrence(rule, timezone_name=NEW_YORK, after=finished, anchor=anchor)
+
+    assert following is not None
+    assert following > finished
+    assert following != occurred
+    # The next real 01:30 is the following night's, in EST.
+    assert following == datetime(2026, 11, 2, 6, 30, tzinfo=UTC)
+
+
+def test_a_sub_hour_rule_advanced_in_the_repeated_hour_is_not_sent_back_into_the_first_pass() -> (
+    None
+):
+    """A five-minute rule whose job finishes at 06:01Z used to be answered with 05:05Z — fifty-six
+    minutes in the past, and an instant that already has a run."""
+    anchor = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+    after = datetime(2026, 11, 1, 6, 1, tzinfo=UTC)
+
+    following = next_occurrence(
+        "FREQ=MINUTELY;INTERVAL=5", timezone_name=NEW_YORK, after=after, anchor=anchor
+    )
+
+    assert following is not None
+    assert following > after
+    # 02:00 EST is the first reading after the repeated hour that was not already lived.
+    assert following == datetime(2026, 11, 1, 7, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(("zone_name", "around"), FALL_BACK_ZONES)
+@pytest.mark.parametrize(
+    ("rule", "span_hours"),
+    [
+        ("FREQ=MINUTELY;INTERVAL=5", 4),
+        ("FREQ=MINUTELY;INTERVAL=15", 4),
+        ("FREQ=HOURLY;BYMINUTE=30", 8),
+        ("FREQ=DAILY;BYHOUR=1,2;BYMINUTE=15,45", 30),
+    ],
+)
+@pytest.mark.parametrize("lateness_minutes", [0, 7, 29, 31, 61, 125])
+def test_a_series_advanced_late_across_a_fall_back_is_strictly_increasing_and_never_repeats(
+    zone_name: str, around: datetime, rule: str, span_hours: int, lateness_minutes: int
+) -> None:
+    """Walk a rule through its zone's autumn change the way the dispatcher does — each
+    occurrence's job finishes `lateness_minutes` after it was due, and the next is asked for
+    after `max(finished, occurred)` — and require what `task_runs`' unique constraint requires:
+    every instant later than the last, none twice."""
+    anchor = around - timedelta(days=2)
+    occurrence = next_occurrence(
+        rule, timezone_name=zone_name, after=around - timedelta(hours=3), anchor=anchor
+    )
+    seen: list[datetime] = []
+    horizon = around + timedelta(hours=span_hours)
+    while occurrence is not None and occurrence < horizon:
+        assert not seen or occurrence > seen[-1]
+        seen.append(occurrence)
+        finished = occurrence + timedelta(minutes=lateness_minutes)
+        occurrence = next_occurrence(
+            rule, timezone_name=zone_name, after=max(finished, occurrence), anchor=anchor
+        )
+        if occurrence is not None:
+            assert occurrence > max(finished, seen[-1])
+
+    assert len(seen) == len(set(seen))
+    assert len(seen) >= 2
+
+
+def test_a_deadline_still_bounds_a_series_that_skipped_the_repeated_hour() -> None:
+    anchor = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+    deadline = datetime(2026, 11, 1, 5, 40, tzinfo=UTC)
+    after = datetime(2026, 11, 1, 5, 36, tzinfo=UTC)
+
+    following = next_occurrence(
+        "FREQ=MINUTELY;INTERVAL=5",
+        timezone_name=NEW_YORK,
+        after=after,
+        anchor=anchor,
+        deadline=deadline,
+    )
+
+    assert following == datetime(2026, 11, 1, 5, 40, tzinfo=UTC)
+    assert (
+        next_occurrence(
+            "FREQ=MINUTELY;INTERVAL=5",
+            timezone_name=NEW_YORK,
+            after=following,
+            anchor=anchor,
+            deadline=deadline,
+        )
+        is None
+    )
+
+
+def test_the_lord_howe_half_hour_gap_is_skipped_and_its_overlap_takes_the_earlier_instant() -> None:
+    """Spring (2026-10-04 02:00 → 02:30) loses half an hour; autumn (2026-04-05 02:00 → 01:30)
+    repeats one. The rules of §14.2 hold at thirty minutes as at sixty."""
+    zone = ZoneInfo(LORD_HOWE)
+    anchor = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
+
+    gap = next_occurrence(
+        "FREQ=DAILY;BYHOUR=2;BYMINUTE=15",
+        timezone_name=LORD_HOWE,
+        after=datetime(2026, 10, 3, 12, 0, tzinfo=UTC),
+        anchor=datetime(2026, 9, 1, 12, 0, tzinfo=UTC),
+    )
+    assert gap is not None
+    assert gap.astimezone(zone).date().isoformat() == "2026-10-05"
+
+    overlap = next_occurrence(
+        "FREQ=DAILY;BYHOUR=1;BYMINUTE=45",
+        timezone_name=LORD_HOWE,
+        after=datetime(2026, 4, 4, 12, 0, tzinfo=UTC),
+        anchor=anchor,
+    )
+    assert overlap is not None
+    local = overlap.astimezone(zone)
+    assert local.date().isoformat() == "2026-04-05"
+    assert local.utcoffset() == timedelta(hours=11)  # LHDT, the first pass

@@ -5,13 +5,14 @@
 
 **Model-visible text:** the tool's `name`/`description`/`parameters` declaration
 (costed and reviewed under `inference/tools.py`'s own block), and each call's result —
-`eulen/knowledge/passages.py::render`'s numbered passage block, or one of the honest
-notices below when a query is empty, redundant, or the run's own hidden budget is spent.
+`eulen/knowledge/passages.py::block`'s numbered passage block, or one of the honest notices
+below when a query is empty, redundant, refused for want of allowance, or found nothing.
+Every notice says what happened and what to do next; none is an empty string.
 
-**Token effect:** proportional to how many searches a run actually makes, each one
-already bounded by `deep_research_search_result_budget` and
-`deep_research_output_character_budget` — the hidden budgets this module enforces so
-that the tool's own schema never has to change to express a tighter one (§14.4).
+**Token effect:** proportional to how many searches a run actually makes, each one bounded by
+the hidden budgets below — `deep_research_output_character_budget` per round, and the run's
+query and result allowances shared fairly across its rounds — so the tool's own schema never
+has to change to express a tighter one (§14.4).
 
 **KV cache effect:** none. The tool's own declaration is stable across a run's whole
 tool-calling loop (`toolloop.py` never varies the offered set mid-run), but each
@@ -32,23 +33,47 @@ web rung still checks the student's own `web_search_enabled` toggle and still dr
 **separate** web-search quota exactly as it does inside an ordinary turn (§18.2): this
 module invents no second meaning for that toggle or that pool.
 
-**A round-robin merge across queries, not concatenate-and-truncate** (§14.4). Query
-budget, result-count budget and output-character budget are tracked on one
-`ResearchBudget` shared across a whole run, and results merge fairly across queries
-already made rather than letting the first query exhaust the budget for every one
-after it — the same reasoning §14.4 gives for why a hidden budget beats a model-facing
-one: better coverage per token, and a tool schema that never has to change.
+## The budgets, and what each one means
+
+Four hidden, non-model-facing budgets bound a run (§14.4), and each has one stated scope:
+
+| Budget | Scope | Why |
+|---|---|---|
+| queries (`deep_research_query_budget`) | the run | what a run may spend on searching at all |
+| results (`deep_research_search_result_budget`) | the run | how much evidence it may read |
+| tool calls (`deep_research_tool_call_ceiling`) | the run | the backstop behind the repeat guard |
+| characters (`deep_research_output_character_budget`) | **each round** | what a round adds |
+
+**A run's queries and results are paced across its rounds** (`ResearchBudget.begin_round`):
+a round may use at most its fair share of what remains, `ceil(remaining / rounds_left)`, so
+the first round cannot spend the run's whole allowance and leave every later round to be told
+"the budget is used up". An allowance a round did not use passes to the rounds after it.
+
+**Results are merged round-robin, not first-come** (`_merge_round_robin`). The calls of one
+model turn run together, and the evidence they return is dealt out one passage per query in
+rank order until the round's room is spent, so a query that happens to be listed first cannot
+take the whole of it. Calls that arrive one per turn are held to an equal share of what the
+round has left among the queries it still allows — the same division, taken sequentially.
+
+**Nothing is shown the model silently cut, and nothing is kept that it was not shown.** A
+passage is shown whole or not at all; a query that gets none says why in plain words. The run's
+bibliography (`gathered`) holds exactly the passages that appeared in a result, so the report
+never cites evidence the research loop did not read. The old design truncated results from the
+end — so the third search of a typical run came back empty, with no word of the character
+budget — while still adding the hidden passages to the bibliography.
 """
 
 from __future__ import annotations
 
+import asyncio
+import math
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Final
 
 from eulen.accounts.ledger import ModelCall
-from eulen.accounts.models import Language
+from eulen.agent.stopcondition import Evidence
 from eulen.agent.toolloop import ToolExecution
 from eulen.inference.tools import ToolDefinition
 from eulen.knowledge import passages, retrieval
@@ -92,54 +117,6 @@ EmbedFn = Callable[[str], Awaitable[Embedded]]
 """How a search query becomes a vector, and what that cost (`chat.runtime.build_embedder`)."""
 
 
-@dataclass(slots=True)
-class ResearchBudget:
-    """§14.4's hidden, non-model-facing budgets, shared across one Deep Research run.
-
-    Never exposed on the tool's schema — see this module's docstring — and never reset
-    mid-run: a run's budgets are consumed once, in the order queries actually arrive.
-
-    **Also the run's passage collector.** The tool loop only ever sees rendered text —
-    that is all a model-facing tool result can be — so the structured `Passage`
-    objects a search actually found have nowhere else to live for the synthesis pass
-    to build the run's final, deduplicated bibliography from (§10.12). Collected here
-    rather than parsed back out of a rendered string, which would be lossy and fragile
-    for something citation verification depends on being exact.
-    """
-
-    queries_remaining: int
-    results_remaining: int
-    characters_remaining: int
-    gathered: dict[uuid.UUID, Passage] = field(default_factory=dict)
-    """Every distinct passage found this run, keyed by chunk id — deduplicated as a
-    side effect of the key, since the same chunk can surface from more than one query."""
-
-    def take_query(self) -> bool:
-        if self.queries_remaining <= 0:
-            return False
-        self.queries_remaining -= 1
-        return True
-
-    def take_results(self, count: int) -> int:
-        """How many of `count` results this budget can still afford, taken now."""
-        granted = min(count, self.results_remaining)
-        self.results_remaining -= granted
-        return granted
-
-    def take_characters(self, rendered: str) -> str:
-        """`rendered`, truncated to what remains of the character budget.
-
-        Truncated from the end rather than refused outright: a partial passage block is
-        still readable, and a search that found something is better answered thin than
-        not at all."""
-        if len(rendered) <= self.characters_remaining:
-            self.characters_remaining -= len(rendered)
-            return rendered
-        allowed = max(0, self.characters_remaining)
-        self.characters_remaining = 0
-        return rendered[:allowed]
-
-
 QUERY_BUDGET_EXHAUSTED: Final = (
     "The search budget for this task has been used up. Write your answer from what "
     "you have already found."
@@ -148,7 +125,123 @@ RESULT_BUDGET_EXHAUSTED: Final = (
     "The result budget for this task is exhausted, so this search was not run. Write "
     "your answer from what you have already found."
 )
+ROUND_ALLOWANCE_USED: Final = (
+    "This round's search allowance is used up, so this search was not run. Stop searching "
+    "for now and briefly note what you found and what still feels thin."
+)
+ROUND_ROOM_USED: Final = (
+    "This round's room for evidence is used up, so what this search found is not shown. "
+    "Stop searching for now and briefly note what you found and what still feels thin."
+)
+ALREADY_FOUND: Final = (
+    "Everything this search found is already in the results above. Try a different angle."
+)
+SEARCH_FAILED: Final = (
+    "This search could not be completed. Treat it as though it found nothing, and try a "
+    "narrower query if you need this information."
+)
+NOTHING_FOUND: Final = "Nothing was found for this query."
 EMPTY_QUERY_NOTICE: Final = "A search query cannot be empty."
+
+
+def _overhead() -> int:
+    """The characters `passages.block` adds around its passages — the grounding delimiters and
+    the two fixed instructions — which every non-empty result carries and the round's room pays
+    for, measured from the renderer rather than written down."""
+    sample = Passage(
+        chunk_id=uuid.UUID(int=0),
+        document_id=uuid.UUID(int=0),
+        document_title="",
+        text="",
+        disclosure="",
+        score=0.0,
+    )
+    return len(passages.block([sample]) or "") - len(passages.render([sample]))
+
+
+BLOCK_OVERHEAD: Final = _overhead()
+
+
+def passage_cost(passage: Passage) -> int:
+    """What showing `passage` costs the round's room, in characters."""
+    return len(passages.render([passage])) + 2  # the blank line between passages
+
+
+def evidence_of(shown: tuple[Passage, ...]) -> tuple[Evidence, ...]:
+    """The stop statistic's input from passages the model was shown: their own words, keyed by
+    the document they came from, and nothing the tool wrapped around them (`stopcondition`)."""
+    return tuple(
+        Evidence(source=str(passage.document_id), text=f"{passage.document_title}\n{passage.text}")
+        for passage in shown
+    )
+
+
+@dataclass(slots=True)
+class ResearchBudget:
+    """§14.4's hidden, non-model-facing budgets, shared across one Deep Research run.
+
+    Never exposed on the tool's schema — see this module's docstring. Its state is plain
+    counters and the gathered passages, so a run checkpointed at a round boundary
+    (`eulen/agent/checkpoint.py`) is restored to exactly the allowances it had left.
+
+    **Also the run's passage collector.** The tool loop only ever sees rendered text —
+    that is all a model-facing tool result can be — so the structured `Passage`
+    objects a search actually found have nowhere else to live for the synthesis pass
+    to build the run's final, deduplicated bibliography from (§10.12). Collected here
+    rather than parsed back out of a rendered string, which would be lossy and fragile
+    for something citation verification depends on being exact. Only passages the model
+    was *shown* are collected.
+    """
+
+    queries_remaining: int
+    results_remaining: int
+    calls_remaining: int
+    round_characters: int
+    """What one round's results may add to the context, in characters (per round)."""
+
+    gathered: dict[uuid.UUID, Passage] = field(default_factory=dict)
+    """Every distinct passage shown this run, keyed by chunk id, in the order first shown."""
+
+    shown_in_round: dict[uuid.UUID, int] = field(default_factory=dict)
+    """Which round each gathered passage was first shown in (1-based)."""
+
+    round_number: int = 0
+    round_queries_remaining: int = 0
+    round_results_remaining: int = 0
+    round_characters_remaining: int = 0
+    searches_this_round: int = 0
+    """How many searches this round actually ran — what tells a batch that searched and found
+    nothing new from one that was never able to search."""
+
+    refused_this_round: bool = False
+    """Whether a search was refused this round for want of allowance."""
+
+    def begin_round(self, round_number: int, rounds_left: int) -> None:
+        """Open a round with its fair share of what the run has left (see the module docs)."""
+        left = max(1, rounds_left)
+        self.round_number = round_number
+        self.round_queries_remaining = min(
+            self.queries_remaining, math.ceil(self.queries_remaining / left)
+        )
+        self.round_results_remaining = min(
+            self.results_remaining, math.ceil(self.results_remaining / left)
+        )
+        self.round_characters_remaining = self.round_characters
+        self.searches_this_round = 0
+        self.refused_this_round = False
+
+    @property
+    def exhausted(self) -> bool:
+        """Whether the run can search no more: its queries or its results are spent."""
+        return self.queries_remaining <= 0 or self.results_remaining <= 0
+
+    def round_evidence(self) -> tuple[Passage, ...]:
+        """The passages first shown this round, in order."""
+        return tuple(
+            passage
+            for chunk_id, passage in self.gathered.items()
+            if self.shown_in_round.get(chunk_id) == self.round_number
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,19 +267,68 @@ class SearchContext:
     """Where a search's query embedding is charged — the run's own `Turn` (§18.9)."""
 
 
-async def _run_search(
-    args: dict[str, Any],
+def _merge_round_robin(
+    ranked: list[tuple[Passage, ...]],
+    *,
+    taken: set[uuid.UUID],
+    share_results: int,
+    share_characters: int,
+    round_results: int,
+    round_characters: int,
+) -> list[list[Passage]]:
+    """Deal the round's evidence out one passage per query, in rank order (§14.4).
+
+    `ranked[j]` is query `j`'s results best-first. Each pass over the queries gives every one
+    that still has something to show its next passage the room to take it, until the room
+    runs out. A passage already `taken` — shown earlier this run, or already dealt to another
+    query this round — is skipped, so one passage is never shown twice. A query whose next
+    passage does not fit is finished: rank order is kept, and a smaller, lower-ranked passage
+    is never shown in its place.
+
+    Two rooms bound every passage. The **share** is what these queries are entitled to of the
+    round (their fraction of the queries it allows); the **round** is everything it has left.
+    A query's *first* passage is tested against the round alone, so a share smaller than one
+    passage can never be the reason a query shows nothing while the round still has room.
+    """
+    chosen: list[list[Passage]] = [[] for _ in ranked]
+    cursor = [0] * len(ranked)
+    active = list(range(len(ranked)))
+    share_left, share_room = share_results, share_characters
+    round_left, round_room = round_results, round_characters
+    while active and round_left > 0:
+        for index in list(active):
+            candidate: Passage | None = None
+            while cursor[index] < len(ranked[index]):
+                option = ranked[index][cursor[index]]
+                cursor[index] += 1
+                if option.chunk_id not in taken:
+                    candidate = option
+                    break
+            if candidate is None:
+                active.remove(index)
+                continue
+            first = not chosen[index]
+            cost = passage_cost(candidate) + (BLOCK_OVERHEAD if first else 0)
+            room = round_room if first else min(share_room, round_room)
+            count = round_left if first else min(share_left, round_left)
+            if cost > room or count <= 0:
+                active.remove(index)
+                continue
+            chosen[index].append(candidate)
+            taken.add(candidate.chunk_id)
+            share_room, round_room = share_room - cost, round_room - cost
+            share_left, round_left = share_left - 1, round_left - 1
+            if round_left <= 0:
+                break
+    return chosen
+
+
+async def _search_one(
+    query: str,
     *,
     knowledge: KnowledgeRuntime,
     context: SearchContext,
-    budget: ResearchBudget,
-) -> str:
-    query = str(args.get("query", "")).strip()
-    if not query:
-        return EMPTY_QUERY_NOTICE
-    if not budget.take_query():
-        return QUERY_BUDGET_EXHAUSTED
-
+) -> retrieval.Grounding | None:
     embedding: tuple[float, ...] | None = None
     if context.embed is not None:
         embedded = await context.embed(query)
@@ -196,15 +338,11 @@ async def _run_search(
         vector = embedded.vectors[0] if embedded.vectors else None
         embedding = tuple(vector) if vector is not None else None
 
-    wanted = budget.take_results(RESULTS_PER_QUERY)
-    if wanted <= 0:
-        return RESULT_BUDGET_EXHAUSTED
-
     request = SourceRequest(
         query=query,
         language=context.language,
         embedding=embedding,
-        wanted=wanted,
+        wanted=RESULTS_PER_QUERY,
         deadline_seconds=context.descent_seconds,
         university_id=context.university_id,
         major_id=context.major_id,
@@ -213,20 +351,100 @@ async def _run_search(
         shared=context.shared,
         background=True,
     )
-    grounding = await retrieval.descend(
+    return await retrieval.descend(
         knowledge.registry,
         request=request,
         budget=knowledge.budget(),
         eligible=None,
-        top_k=wanted,
+        top_k=RESULTS_PER_QUERY,
     )
-    for passage in grounding.passages:
-        budget.gathered.setdefault(passage.chunk_id, passage)
 
-    rendered = passages.block(grounding.passages, grounding.states())
-    if rendered is None:
-        rendered = "Nothing was found for this query."
-    return budget.take_characters(rendered)
+
+async def run_searches(
+    calls: list[dict[str, Any]],
+    *,
+    knowledge: KnowledgeRuntime,
+    context: SearchContext,
+    budget: ResearchBudget,
+) -> list[str]:
+    """Run the searches of one model turn together, and answer each in order.
+
+    Admission is decided call by call, in order, against the run's and the round's allowances;
+    the searches admitted run concurrently; their evidence is merged round-robin under the
+    share of the round's room those calls are entitled to (see the module docs). Every call is
+    answered with text — a refusal and a failure included — so the model never reads an empty
+    result and never has to guess what happened.
+    """
+    answers: list[str | None] = [None] * len(calls)
+    admitted: list[tuple[int, str]] = []
+    queries_before_admission = budget.round_queries_remaining
+    for index, args in enumerate(calls):
+        query = str(args.get("query", "")).strip()
+        if not query:
+            answers[index] = EMPTY_QUERY_NOTICE
+        elif budget.queries_remaining <= 0:
+            budget.refused_this_round = True
+            answers[index] = QUERY_BUDGET_EXHAUSTED
+        elif budget.results_remaining <= 0:
+            budget.refused_this_round = True
+            answers[index] = RESULT_BUDGET_EXHAUSTED
+        elif budget.round_queries_remaining <= 0 or budget.round_results_remaining <= 0:
+            budget.refused_this_round = True
+            answers[index] = ROUND_ALLOWANCE_USED
+        else:
+            budget.queries_remaining -= 1
+            budget.round_queries_remaining -= 1
+            budget.searches_this_round += 1
+            admitted.append((index, query))
+    if not admitted:
+        return [answer or "" for answer in answers]
+
+    outcomes = await asyncio.gather(
+        *(_search_one(query, knowledge=knowledge, context=context) for _, query in admitted),
+        return_exceptions=True,
+    )
+
+    # The share of the round these calls are entitled to: their fraction of the queries the
+    # round still allowed when they were admitted, rounded up so a lone final call gets all
+    # that is left.
+    entitled = len(admitted) / max(1, queries_before_admission)
+    round_results = min(budget.round_results_remaining, budget.results_remaining)
+    groundings = [None if isinstance(item, BaseException) else item for item in outcomes]
+    chosen = _merge_round_robin(
+        [grounding.passages if grounding is not None else () for grounding in groundings],
+        taken=set(budget.gathered),
+        share_results=max(1, math.ceil(round_results * entitled)),
+        share_characters=int(budget.round_characters_remaining * entitled),
+        round_results=round_results,
+        round_characters=budget.round_characters_remaining,
+    )
+
+    for position, (index, _query) in enumerate(admitted):
+        outcome = outcomes[position]
+        grounding = groundings[position]
+        selected = chosen[position]
+        if isinstance(outcome, BaseException):
+            answers[index] = SEARCH_FAILED
+        elif selected:
+            used = BLOCK_OVERHEAD + sum(passage_cost(passage) for passage in selected)
+            budget.round_characters_remaining = max(0, budget.round_characters_remaining - used)
+            budget.round_results_remaining = max(0, budget.round_results_remaining - len(selected))
+            budget.results_remaining = max(0, budget.results_remaining - len(selected))
+            for passage in selected:
+                budget.gathered.setdefault(passage.chunk_id, passage)
+                budget.shown_in_round.setdefault(passage.chunk_id, budget.round_number)
+            answers[index] = passages.block(selected, grounding.states() if grounding else ())
+        elif grounding is not None and grounding.passages:
+            answers[index] = (
+                ALREADY_FOUND
+                if all(item.chunk_id in budget.gathered for item in grounding.passages)
+                else ROUND_ROOM_USED
+            )
+        else:
+            answers[index] = (
+                passages.block([], grounding.states()) if grounding is not None else None
+            ) or NOTHING_FOUND
+    return [answer or "" for answer in answers]
 
 
 def build_search_tool(
@@ -240,29 +458,38 @@ def build_search_tool(
     """
 
     async def run(args: dict[str, Any]) -> str:
-        return await _run_search(args, knowledge=knowledge, context=context, budget=budget)
+        [answer] = await run_searches([args], knowledge=knowledge, context=context, budget=budget)
+        return answer
+
+    async def run_group(calls: list[dict[str, Any]]) -> list[str]:
+        return await run_searches(calls, knowledge=knowledge, context=context, budget=budget)
 
     return ToolExecution(
-        definition=SEARCH_TOOL_DEFINITION, run=run, counts_toward_repeat_guard=True
+        definition=SEARCH_TOOL_DEFINITION,
+        run=run,
+        counts_toward_repeat_guard=True,
+        run_group=run_group,
     )
 
 
-def language_of(language: Language) -> str:
-    """The BCP-47 subtag `SourceRequest.language` wants, from the account's own
-    preference — the same fallback an ordinary turn uses absent a per-turn detection
-    (§7.8, §10.5)."""
-    return language.value
-
-
 __all__ = [
+    "ALREADY_FOUND",
+    "BLOCK_OVERHEAD",
+    "EMPTY_QUERY_NOTICE",
+    "NOTHING_FOUND",
     "QUERY_BUDGET_EXHAUSTED",
     "RESULTS_PER_QUERY",
     "RESULT_BUDGET_EXHAUSTED",
+    "ROUND_ALLOWANCE_USED",
+    "ROUND_ROOM_USED",
+    "SEARCH_FAILED",
     "SEARCH_TOOL_DEFINITION",
     "SEARCH_TOOL_NAME",
     "EmbedFn",
     "ResearchBudget",
     "SearchContext",
     "build_search_tool",
-    "language_of",
+    "evidence_of",
+    "passage_cost",
+    "run_searches",
 ]

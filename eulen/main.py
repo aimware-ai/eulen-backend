@@ -99,7 +99,7 @@ from eulen.retention.runtime import STATE_ATTRIBUTE as RETENTION_STATE_ATTRIBUTE
 from eulen.retention.runtime import build_notifier, build_retention_runtime
 from eulen.security import CorrelationThresholds, RateLimiter, TurnstileVerifier
 from eulen.security.headers import SecurityHeadersMiddleware, cors_middleware
-from eulen.worker import queue_of, redis_settings
+from eulen.worker import MAX_TRIES, queue_of, redis_settings
 from eulen.workspace.cards_router import router as cards_router
 from eulen.workspace.diagrams_router import router as diagrams_router
 from eulen.workspace.export_router import router as export_router
@@ -236,6 +236,9 @@ def _build_lifespan(
                 notifier,
                 chat.activity,
                 queue,
+                queue_of=queue_of,
+                hub=chat.hub,
+                max_tries=MAX_TRIES,
             ),
         )
 

@@ -40,6 +40,19 @@ their prompts' bounds, each review at the others' takes' output caps, the synthe
 take and review's — and charged exactly what it cost when it finishes. A session that
 fails on Eulen's or the provider's side is released and its calls recorded as Eulen's
 (§20.5).
+
+## Durable, resumable, cancellable, and settled once
+
+The same machinery as Deep Research (`runs.py`; see `deep_research.py`): one executor at a
+time under a fenced lease; every call written to the ledger as it completes; the ending —
+completed, cancelled or failed — one transaction that settles or releases the hold.
+
+**Each take and each review is stored the moment it completes**, under its stage and
+position, so a session that is interrupted resumes owing only the calls it has not made: the
+takes that finished are read back, not asked again, and the review stage starts from them. The
+stored `reasoning_effort` is the setting the hold was sized for and the setting every call runs
+at, whatever the student's dial says by the time the session starts. When one call of a
+concurrent stage fails, its siblings are cancelled rather than left running unrecorded.
 """
 
 from __future__ import annotations
@@ -47,24 +60,31 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Coroutine, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Final
+from typing import Any, Final
 
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
 from eulen.accounts import errors as accounts_errors
-from eulen.accounts.credits import CreditService, refusal_error
-from eulen.accounts.ledger import Purpose, reservation_for
+from eulen.accounts.credits import CreditService, Recorded, refusal_error
+from eulen.accounts.ledger import Purpose, Reservation, reservation_for
 from eulen.accounts.metering import Action
 from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
+from eulen.agent import runs
 from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, CouncilTake
-from eulen.chat.streaming import GenerationStream, NotificationStream, done, error
+from eulen.agent.runs import Outcome
+from eulen.agent.toolloop import StopRequestedError
+from eulen.chat.streaming import GenerationStream, NotificationStream, done, error, stopped
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient, InferenceRequest
@@ -268,225 +288,446 @@ class RunCollaborators:
         self.settings = settings
 
 
-async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> None:
-    """The worker job body: takes, reviews, synthesis, settle."""
-    async with collaborators.database.session() as session:
-        # Locked for the `queued` → `running` move, as `deep_research.execute` is: the start
-        # route closes a session its dispatch never delivered under the same lock.
-        council_session = await session.get(CouncilSession, session_id, with_for_update=True)
-        if council_session is None or council_session.status not in (
-            CouncilStatus.QUEUED,
-            CouncilStatus.RUNNING,
-        ):
-            return
-        user = await session.get(User, council_session.user_id)
-        if user is None or council_session.reservation_id is None:  # pragma: no cover
-            return
-        # From the ledger, which alone records whether overage paid — see
-        # `deep_research.execute` for what rebuilding it with `from_overage=False` cost.
-        reservation = await reservation_for(session, council_session.reservation_id)
-        if reservation is None:
-            council_session.status = CouncilStatus.FAILED
-            council_session.finished_at = datetime.now(UTC)
-            await session.flush()
-            return
-        subscription = await resolve_subscription(session, council_session.user_id)
-        council_session.status = CouncilStatus.RUNNING
-        await session.flush()
-        user_id = council_session.user_id
-        question = council_session.question
-        dial = user.council_reasoning_default
-        language = user.preferred_language
-
-    turn = MeteredTurn(
-        client=collaborators.client,
-        structured=collaborators.structured,
-        admission=collaborators.admission,
-        metering=collaborators.credits,
-        database=collaborators.database,
-        subscription=subscription,
-        reservation=reservation,
-    )
-    settings = collaborators.settings
-    panelist_count = settings.council_panelist_count
-    prefix: tuple[WireMessage, ...] = (region_a(language), WireMessage.user(question))
-    effort = effort_for(Purpose.COUNCIL_TAKE, dial)
-
-    try:
-        # No action may outlive its hold (`admitted_work_ceiling`): one still working when
-        # `release_stranded` reached it would have its credits returned under it. Running
-        # out is a provider failure like any other, closed by the handler below.
-        async with asyncio.timeout(
-            collaborators.credits.seconds_left(reservation, datetime.now(UTC))
-        ):
-            takes = tuple(
-                await asyncio.gather(
-                    *(
-                        _take(turn, prefix=prefix, effort=effort, role=_panelist_role(index))
-                        for index in range(panelist_count)
-                    )
-                )
-            )
-            await _record(
-                collaborators.database, session_id, stage=CouncilStage.TAKE, entries=takes
-            )
-
-            reviews = tuple(
-                await asyncio.gather(
-                    *(
-                        _review(turn, prefix=prefix, effort=effort, index=index, takes=takes)
-                        for index in range(panelist_count)
-                    )
-                )
-            )
-            await _record(
-                collaborators.database, session_id, stage=CouncilStage.REVIEW, entries=reviews
-            )
-
-            synthesis_text, synthesis_id = await _synthesise(
-                turn, prefix=prefix, dial=dial, takes=takes, reviews=reviews
-            )
-            await _record(
-                collaborators.database,
-                session_id,
-                stage=CouncilStage.SYNTHESIS,
-                entries=((None, synthesis_text, synthesis_id),),
-            )
-
-            async with collaborators.database.session() as session:
-                finished = await session.get(CouncilSession, session_id)
-                if finished is not None:
-                    finished.status = CouncilStatus.COMPLETED
-                    finished.finished_at = datetime.now(UTC)
-                    await session.flush()
-            await collaborators.stream.publish(str(session_id), done(message_id=str(session_id)))
-
-    except BaseException:
-        logger.exception("Council session failed", extra={"council_session_id": str(session_id)})
-        async with collaborators.database.session() as session:
-            failed = await session.get(CouncilSession, session_id)
-            if failed is not None:
-                failed.status = CouncilStatus.FAILED
-                failed.finished_at = datetime.now(UTC)
-                await session.flush()
-        await collaborators.stream.publish(
-            str(session_id), error(accounts_errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
-        )
-        # Failed on Eulen's or the provider's side: nothing is charged, and what the session
-        # had cost is recorded as Eulen's (§20.5).
-        async with collaborators.database.session() as session:
-            await collaborators.credits.release(
-                session,
-                subscription,
-                reservation=reservation,
-                calls=turn.recorded,
-                at=datetime.now(UTC),
-            )
-        raise
-    else:
-        async with collaborators.database.session() as session:
-            await collaborators.credits.settle(
-                session,
-                subscription,
-                reservation=reservation,
-                calls=turn.recorded,
-                at=datetime.now(UTC),
-            )
-    finally:
-        # §17.4's `council_ready`: a **durable** notification, not only a stream event.
-        # A session finishes minutes after it was started and the student may well have
-        # closed the tab, which is exactly the case §17.4 requires a durable row for.
-        await collaborators.notifier.raise_for(
-            user_id,
-            category=NotificationCategory.COUNCIL_READY,
-            payload={"council_session_id": str(session_id)},
-            at=datetime.now(UTC),
-        )
-
-
-async def _take(
-    turn: MeteredTurn, *, prefix: tuple[WireMessage, ...], effort: ReasoningEffort, role: str
-) -> tuple[str, str, uuid.UUID]:
-    """One independent panelist's first-pass answer (§13.2 step 2, §13.3)."""
-    call_id = uuid.uuid4()
-    request = InferenceRequest(
-        messages=(*prefix, WireMessage.user(role)),
-        purpose=Purpose.COUNCIL_TAKE,
-        effort=effort,
-    )
-    completion = await turn.complete(request)
-    return role, completion.message.content, call_id
-
-
-async def _review(
-    turn: MeteredTurn,
+async def request_cancel(
+    metering: CreditService,
+    session: AsyncSession,
+    council_session: CouncilSession,
+    subscription: Subscription,
     *,
-    prefix: tuple[WireMessage, ...],
-    effort: ReasoningEffort,
-    index: int,
-    takes: tuple[tuple[str, str, uuid.UUID], ...],
-) -> tuple[str, str, uuid.UUID]:
-    """One panelist reviewing every *other* take (§13.2 step 3)."""
-    own_role = _panelist_role(index)
-    others = "\n\n".join(
-        f"Take {position + 1}: {content}"
-        for position, (_, content, _) in enumerate(takes)
-        if position != index
-    )
-    call_id = uuid.uuid4()
-    request = InferenceRequest(
-        messages=(*prefix, WireMessage.user(REVIEW_INSTRUCTION_TEMPLATE.format(others=others))),
-        purpose=Purpose.COUNCIL_REVIEW,
-        effort=effort,
-    )
-    completion = await turn.complete(request)
-    return own_role, completion.message.content, call_id
+    now: datetime | None = None,
+) -> bool:
+    """A student's Cancel. The caller holds the session's row lock.
+
+    The same contract as `deep_research.request_cancel`: record the request, and close the
+    session here when no executor is alive to see it. Returns whether it was closed here.
+    """
+    moment = now if now is not None else datetime.now(UTC)
+    if council_session.status not in (CouncilStatus.QUEUED, CouncilStatus.RUNNING):
+        return False
+    if council_session.cancel_requested_at is None:
+        council_session.cancel_requested_at = moment
+    if runs.lease_is_live(council_session, moment):
+        return False
+    await _close_cancelled(metering, session, council_session, subscription, at=moment)
+    return True
 
 
-async def _synthesise(
-    turn: MeteredTurn,
+async def _close_cancelled(
+    metering: CreditService,
+    session: AsyncSession,
+    council_session: CouncilSession,
+    subscription: Subscription,
     *,
-    prefix: tuple[WireMessage, ...],
-    dial: ReasoningTemperature,
-    takes: tuple[tuple[str, str, uuid.UUID], ...],
-    reviews: tuple[tuple[str, str, uuid.UUID], ...],
-) -> tuple[str, uuid.UUID]:
-    """§13.2 step 4: one final pass, in Eulen's own voice."""
-    deliberation = "\n\n".join(
-        (
-            "\n\n".join(f"Take: {content}" for _, content, _ in takes),
-            "\n\n".join(f"Review: {content}" for _, content, _ in reviews),
-        )
-    )
-    instruction = SYNTHESIS_INSTRUCTION.format(deliberation=deliberation)
-    request = InferenceRequest(
-        messages=(*prefix, WireMessage.user(instruction)),
-        purpose=Purpose.COUNCIL_SYNTHESIS,
-        effort=effort_for(Purpose.COUNCIL_SYNTHESIS, dial),
-    )
-    completion = await turn.complete(request)
-    return completion.message.content, uuid.uuid4()
-
-
-async def _record(
-    database: Database,
-    session_id: uuid.UUID,
-    *,
-    stage: CouncilStage,
-    entries: tuple[tuple[str | None, str, uuid.UUID], ...],
+    at: datetime,
+    reservation: Reservation | None = None,
+    recorded: Sequence[Recorded] = (),
 ) -> None:
-    async with database.session() as session:
-        for agent_role, content, call_id in entries:
-            session.add(
-                CouncilTake(
-                    session_id=session_id,
-                    stage=stage,
-                    agent_role=agent_role,
-                    content=content,
-                    generation_id=call_id,
-                )
+    """Finish a session as cancelled, settling what it did. The caller holds the row lock."""
+    council_session.status = CouncilStatus.CANCELLED
+    council_session.finished_at = at
+    runs.surrender(council_session)
+    held = reservation
+    if held is None and council_session.reservation_id is not None:
+        held = await reservation_for(session, council_session.reservation_id)
+    if held is not None:
+        if recorded or await metering.student_spend(session, held.id) > 0:
+            await metering.settle(session, subscription, reservation=held, calls=recorded, at=at)
+        else:
+            # Nothing was done, so nothing is charged and the whole hold goes back — a release,
+            # as a run that never started has always been.
+            await metering.release(session, subscription, reservation=held, at=at)
+
+
+@dataclass(slots=True)
+class _Claimed:
+    session_id: uuid.UUID
+    token: uuid.UUID
+    user_id: uuid.UUID
+    question: str
+    language: Language
+    effort: ReasoningEffort
+    subscription: Subscription
+    reservation: Reservation
+
+
+async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outcome:
+    """Take the lease on a session, or say why there is nothing to do (see
+    `deep_research._claim`, which this mirrors)."""
+    now = datetime.now(UTC)
+    ended: tuple[str, uuid.UUID] | None = None
+    async with c.database.session() as session:
+        row = await session.get(CouncilSession, session_id, with_for_update=True)
+        if row is None or row.status not in (CouncilStatus.QUEUED, CouncilStatus.RUNNING):
+            return Outcome("terminal")
+        if runs.lease_is_live(row, now):
+            assert row.lease_expires_at is not None
+            return Outcome("leased", retry_after=(row.lease_expires_at - now).total_seconds() + 1)
+        user = await session.get(User, row.user_id)
+        if user is None or row.reservation_id is None:  # pragma: no cover — invariant
+            return Outcome("terminal")
+        subscription = await resolve_subscription(session, row.user_id)
+        reservation = await reservation_for(session, row.reservation_id)
+        if reservation is None:
+            row.status = CouncilStatus.FAILED
+            row.finished_at = now
+            runs.surrender(row)
+            ended = ("failed", row.user_id)
+        elif row.cancel_requested_at is not None:
+            await _close_cancelled(
+                c.credits, session, row, subscription, at=now, reservation=reservation
             )
-        await session.flush()
+            ended = ("cancelled", row.user_id)
+        else:
+            token = runs.grant(row, now, c.settings.agent_run_lease_seconds)
+            row.status = CouncilStatus.RUNNING
+            return _Claimed(
+                session_id=row.id,
+                token=token,
+                user_id=row.user_id,
+                question=row.question,
+                language=user.preferred_language,
+                effort=ReasoningEffort(row.reasoning_effort),
+                subscription=subscription,
+                reservation=reservation,
+            )
+    assert ended is not None
+    status, user_id = ended
+    await _announce(c, session_id, user_id, status)
+    return Outcome(status)
+
+
+async def _announce(
+    c: RunCollaborators, session_id: uuid.UUID, user_id: uuid.UUID, status: str
+) -> None:
+    """The session's ending on its own stream. After the commit that decided it, and never able
+    to fail the run."""
+    if status == "completed":
+        event = done(message_id=str(session_id))
+    elif status == "cancelled":
+        event = stopped(message_id="", by=str(user_id))
+    else:
+        event = error(accounts_errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
+    try:
+        await c.stream.publish(str(session_id), event)
+    except Exception:
+        logger.warning(
+            "A Council session's ending could not be announced; its row says it",
+            exc_info=True,
+            extra={"council_session_id": str(session_id)},
+        )
+
+
+async def _all[T](awaitables: Sequence[Coroutine[Any, Any, T]]) -> list[T]:
+    """Run `awaitables` together, and if one fails cancel the rest and raise its error.
+
+    `asyncio.gather` leaves the siblings of a failed call running, still calling the provider
+    after the session has been released — their cost recorded nowhere. A task group cancels
+    them, and its exception group is unwrapped to the failure that caused it.
+    """
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(item) for item in awaitables]
+    except BaseExceptionGroup as failed:
+        raise failed.exceptions[0] from None
+    return [task.result() for task in tasks]
+
+
+class _Execution:
+    """One executor's work on one claimed Council session."""
+
+    def __init__(self, c: RunCollaborators, claimed: _Claimed) -> None:
+        self.c = c
+        self.claimed = claimed
+        self.panelists = c.settings.council_panelist_count
+        self.prefix: tuple[WireMessage, ...] = (
+            region_a(claimed.language),
+            WireMessage.user(claimed.question),
+        )
+        self.turn = MeteredTurn(
+            client=c.client,
+            structured=c.structured,
+            admission=c.admission,
+            metering=c.credits,
+            database=c.database,
+            subscription=claimed.subscription,
+            reservation=claimed.reservation,
+        )
+        self.turn.enable_write_ahead()
+        self.guard = runs.RunGuard(
+            c.database,
+            CouncilSession,
+            claimed.session_id,
+            claimed.token,
+            running=CouncilStatus.RUNNING,
+            lease_seconds=c.settings.agent_run_lease_seconds,
+            heartbeat_seconds=c.settings.agent_run_heartbeat_seconds,
+        )
+
+    # ------------------------------------------------------------------------ running ---
+
+    async def run(self, *, final_attempt: bool) -> Outcome:
+        try:
+            async with self.guard:
+                # No action may outlive its hold (`admitted_work_ceiling`).
+                deadline = asyncio.timeout(
+                    self.c.credits.seconds_left(self.claimed.reservation, datetime.now(UTC))
+                )
+                try:
+                    async with deadline:
+                        await self._deliberate()
+                except TimeoutError:
+                    if not deadline.expired():
+                        raise
+                    logger.warning(
+                        "A Council session ran out of its hold's lifetime",
+                        extra={"council_session_id": str(self.claimed.session_id)},
+                    )
+                    return await self._fail()
+                return await self._complete()
+        except runs.LeaseLostError:
+            return Outcome("lost")
+        except StopRequestedError:
+            if self.guard.lost:
+                return Outcome("lost")
+            return await self._cancel()
+        except asyncio.CancelledError:
+            await asyncio.shield(self._yield_lease())
+            raise
+        except Exception:
+            logger.exception(
+                "Council session failed",
+                extra={"council_session_id": str(self.claimed.session_id)},
+            )
+            if not final_attempt:
+                await self._yield_lease()
+                raise
+            await self._fail()
+            raise
+
+    # ----------------------------------------------------------------- the deliberation ---
+
+    async def _rows(self) -> dict[tuple[CouncilStage, int], str]:
+        async with self.c.database.session() as session:
+            found = await session.execute(
+                select(CouncilTake).where(CouncilTake.session_id == self.claimed.session_id)
+            )
+            return {(row.stage, row.position): row.content for row in found.scalars().all()}
+
+    async def _store(
+        self, stage: CouncilStage, position: int, role: str | None, content: str
+    ) -> None:
+        """Keep one finished call. A conflict means an earlier executor already did."""
+        async with self.c.database.session() as session:
+            await session.execute(
+                insert(CouncilTake)
+                .values(
+                    id=uuid.uuid4(),
+                    session_id=self.claimed.session_id,
+                    stage=stage,
+                    position=position,
+                    agent_role=role,
+                    content=content,
+                    generation_id=uuid.uuid4(),
+                )
+                .on_conflict_do_nothing(constraint="uq_council_takes_session_id_stage_position")
+            )
+
+    async def _deliberate(self) -> None:
+        effort = self.claimed.effort
+        done_rows = await self._rows()
+
+        owed = [i for i in range(self.panelists) if (CouncilStage.TAKE, i) not in done_rows]
+        await _all([self._take(index, effort) for index in owed])
+        done_rows = await self._rows()
+        takes = [done_rows[(CouncilStage.TAKE, i)] for i in range(self.panelists)]
+
+        owed = [i for i in range(self.panelists) if (CouncilStage.REVIEW, i) not in done_rows]
+        await _all([self._review(index, effort, takes) for index in owed])
+        done_rows = await self._rows()
+        reviews = [done_rows[(CouncilStage.REVIEW, i)] for i in range(self.panelists)]
+
+        if (CouncilStage.SYNTHESIS, 0) not in done_rows:
+            await self._synthesise(effort, takes, reviews)
+
+    async def _take(self, index: int, effort: ReasoningEffort) -> None:
+        """One independent panelist's first-pass answer (§13.2 step 2, §13.3)."""
+        await self.guard.check()
+        role = _panelist_role(index)
+        completion = await self.turn.complete(
+            InferenceRequest(
+                messages=(*self.prefix, WireMessage.user(role)),
+                purpose=Purpose.COUNCIL_TAKE,
+                effort=effort,
+            )
+        )
+        await self._store(CouncilStage.TAKE, index, role, completion.message.content)
+
+    async def _review(self, index: int, effort: ReasoningEffort, takes: list[str]) -> None:
+        """One panelist reviewing every *other* take (§13.2 step 3)."""
+        await self.guard.check()
+        others = "\n\n".join(
+            f"Take {position + 1}: {content}"
+            for position, content in enumerate(takes)
+            if position != index
+        )
+        completion = await self.turn.complete(
+            InferenceRequest(
+                messages=(
+                    *self.prefix,
+                    WireMessage.user(REVIEW_INSTRUCTION_TEMPLATE.format(others=others)),
+                ),
+                purpose=Purpose.COUNCIL_REVIEW,
+                effort=effort,
+            )
+        )
+        await self._store(
+            CouncilStage.REVIEW, index, _panelist_role(index), completion.message.content
+        )
+
+    async def _synthesise(
+        self, effort: ReasoningEffort, takes: list[str], reviews: list[str]
+    ) -> None:
+        """§13.2 step 4: one final pass, in Eulen's own voice."""
+        await self.guard.check()
+        deliberation = "\n\n".join(
+            (
+                "\n\n".join(f"Take: {content}" for content in takes),
+                "\n\n".join(f"Review: {content}" for content in reviews),
+            )
+        )
+        completion = await self.turn.complete(
+            InferenceRequest(
+                messages=(
+                    *self.prefix,
+                    WireMessage.user(SYNTHESIS_INSTRUCTION.format(deliberation=deliberation)),
+                ),
+                purpose=Purpose.COUNCIL_SYNTHESIS,
+                effort=effort,
+            )
+        )
+        await self._store(CouncilStage.SYNTHESIS, 0, None, completion.message.content)
+
+    # ------------------------------------------------------------------------ endings ---
+
+    async def _lock(self, session: AsyncSession) -> CouncilSession:
+        row = await session.get(CouncilSession, self.claimed.session_id, with_for_update=True)
+        if (
+            row is None
+            or row.status is not CouncilStatus.RUNNING
+            or not runs.holds(row, self.claimed.token)
+        ):
+            raise runs.LeaseLostError
+        return row
+
+    async def _complete(self) -> Outcome:
+        """Complete the session and settle its hold in one transaction, unless the student
+        cancelled — read under the row lock the cancel route writes it under."""
+        now = datetime.now(UTC)
+        async with self.c.database.session() as session:
+            row = await self._lock(session)
+            if row.cancel_requested_at is not None:
+                await _close_cancelled(
+                    self.c.credits,
+                    session,
+                    row,
+                    self.claimed.subscription,
+                    at=now,
+                    reservation=self.turn.reservation,
+                    recorded=self.turn.recorded,
+                )
+                status = "cancelled"
+            else:
+                row.status = CouncilStatus.COMPLETED
+                row.finished_at = now
+                runs.surrender(row)
+                await self.c.credits.settle(
+                    session,
+                    self.claimed.subscription,
+                    reservation=self.turn.reservation,
+                    calls=self.turn.recorded,
+                    at=now,
+                )
+                status = "completed"
+        await _announce(self.c, self.claimed.session_id, self.claimed.user_id, status)
+        if status == "completed":
+            # §17.4's `council_ready`: a **durable** notification, not only a stream event. A
+            # session finishes minutes after it was started and the student may well have
+            # closed the tab, which is exactly the case §17.4 requires a durable row for. Only
+            # for a session that is ready: a failed or cancelled one has nothing to be ready.
+            await self.c.notifier.raise_for(
+                self.claimed.user_id,
+                category=NotificationCategory.COUNCIL_READY,
+                payload={"council_session_id": str(self.claimed.session_id)},
+                at=datetime.now(UTC),
+            )
+        return Outcome(status)
+
+    async def _cancel(self) -> Outcome:
+        now = datetime.now(UTC)
+        async with self.c.database.session() as session:
+            row = await self._lock(session)
+            await _close_cancelled(
+                self.c.credits,
+                session,
+                row,
+                self.claimed.subscription,
+                at=now,
+                reservation=self.turn.reservation,
+                recorded=self.turn.recorded,
+            )
+        await _announce(self.c, self.claimed.session_id, self.claimed.user_id, "cancelled")
+        return Outcome("cancelled")
+
+    async def _fail(self) -> Outcome:
+        """Failed on Eulen's or the provider's side: nothing is charged, and what the session
+        had cost is recorded as Eulen's (§20.5)."""
+        now = datetime.now(UTC)
+        try:
+            async with self.c.database.session() as session:
+                row = await self._lock(session)
+                row.status = CouncilStatus.FAILED
+                row.finished_at = now
+                runs.surrender(row)
+                await self.c.credits.release(
+                    session,
+                    self.claimed.subscription,
+                    reservation=self.turn.reservation,
+                    calls=self.turn.recorded,
+                    at=now,
+                )
+        except runs.LeaseLostError:
+            return Outcome("lost")
+        await _announce(self.c, self.claimed.session_id, self.claimed.user_id, "failed")
+        return Outcome("failed")
+
+    async def _yield_lease(self) -> None:
+        try:
+            async with self.c.database.session() as session:
+                row = await session.get(
+                    CouncilSession, self.claimed.session_id, with_for_update=True
+                )
+                if row is not None and runs.holds(row, self.claimed.token):
+                    runs.surrender(row)
+        except Exception:
+            logger.warning(
+                "A Council session's lease could not be handed back; it lapses by itself",
+                exc_info=True,
+                extra={"council_session_id": str(self.claimed.session_id)},
+            )
+
+
+async def execute(
+    session_id: uuid.UUID, collaborators: RunCollaborators, *, final_attempt: bool = True
+) -> Outcome:
+    """The worker job body: takes, reviews, synthesis, and the one transaction that ends it.
+
+    Idempotent against a redelivery (§24.3) and resumable from the calls already stored; see
+    `deep_research.execute` for the contract, which this shares.
+    """
+    claimed = await _claim(session_id, collaborators)
+    if isinstance(claimed, Outcome):
+        return claimed
+    return await _Execution(collaborators, claimed).run(final_attempt=final_attempt)
 
 
 __all__ = [
@@ -496,5 +737,6 @@ __all__ = [
     "RunCollaborators",
     "execute",
     "opening_hold",
+    "request_cancel",
     "start",
 ]

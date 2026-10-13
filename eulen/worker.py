@@ -59,6 +59,7 @@ from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService, admitted_work_ceiling
 from eulen.accounts.jobs import CONTEXT_METERING, sweep_holds, watch_identity_provider
 from eulen.agent.jobs import CONTEXT_AGENT, run_council, run_deep_research
+from eulen.agent.recovery import sweep_agent_runs
 from eulen.agent.runtime import build_agent_runtime
 from eulen.agent.tasks import CONTEXT_TASKS, TaskCollaborators, run_scheduled_task
 from eulen.analytics.jobs import (
@@ -536,6 +537,7 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         sweep_stalled_ingestions,
         sweep_stalled_turns,
         sweep_holds,
+        sweep_agent_runs,
         reconcile_cost_ledger,
         watch_identity_provider,
     ),
@@ -802,7 +804,12 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         agent_notifications,
         notifier,
         ThreadActivity(redis),
-        None,
+        # The worker's own pool: a run the recovery sweep finds orphaned is dispatched
+        # again from here, and a scheduled task that launches a Deep Research run
+        # dispatches it (`agent/tasks.py`). Neither enqueues the job it is running.
+        queue,
+        queue_of=queue_of,
+        max_tries=MAX_TRIES,
     )
     ctx[CONTEXT_TASKS] = TaskCollaborators(
         database=ctx[CONTEXT_DATABASE],
@@ -815,6 +822,8 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         notifier=notifier,
         settings=settings,
         credits=metering,
+        queue=queue,
+        queue_of=queue_of,
     )
 
     # §16.1–§16.4, sharing the ingestion pipeline and Grobid client every ingestion job

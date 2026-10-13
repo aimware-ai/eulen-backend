@@ -42,6 +42,22 @@ but that no earlier phase populated.
    student's credits directly" (§14.4) requires regardless of how well-behaved the
    model is expected to be.
 
+**The repeat guard spans the run, not one loop.** `run_tool_loop` takes the set of calls
+already made (`seen`) from its caller and adds to it, so Deep Research — which runs one loop
+per batch — does not pay a second time for a query an earlier batch already ran. The set is
+plain data, and a checkpoint stores it.
+
+**Calls of one model turn may run together.** A tool that declares `run_group` is given every
+call of the turn at once and answers them in order; Deep Research's search uses this to run its
+queries concurrently and to merge their evidence round-robin under one budget
+(`research_tools.run_searches`). Admission — the ceiling, the repeat guard, argument
+parsing — is still decided call by call, in order, before any of them runs.
+
+**A caller can stop the loop between steps** (`should_stop`): it is asked before every model
+call and before every group of tool calls, and `StopRequestedError` ends the loop without
+another provider call being made. A cancelled run therefore waits for at most the one call
+already in flight.
+
 **Cooperative per-tool timeouts** are declared by the tool itself
 (`ToolExecution.timeout_seconds`), with `default_timeout_seconds` as the fallback for a
 tool that declares none (§14.4) — never one uniform timeout imposed from here.
@@ -91,6 +107,7 @@ TOOL_TIMEOUT_NOTICE: Final = (
 )
 
 UNKNOWN_TOOL_NOTICE: Final = "No tool by this name is available."
+TOOL_FAILED_NOTICE: Final = "This tool call failed and returned nothing."
 
 
 def canonicalise(name: str, arguments: str) -> tuple[str, str]:
@@ -110,6 +127,10 @@ def canonicalise(name: str, arguments: str) -> tuple[str, str]:
         normalised = arguments
     return (name, normalised)
 
+
+GroupFn = Callable[[list[dict[str, Any]]], Awaitable[list[str]]]
+"""A tool's execution of every call one model turn made to it: the parsed arguments of each, in
+order, and one answer for each, in the same order."""
 
 ToolFn = Callable[[dict[str, Any]], Awaitable[str]]
 """One tool's execution: parsed arguments in, the text the model reads back out.
@@ -137,6 +158,15 @@ class ToolExecution:
     """Whether a repeat of this exact call should be treated as a loop (§14.4).
     `False` for a bookkeeping tool whose whole point is being called identically many
     times — a genuine "note this down" call is not laundering a loop."""
+
+    run_group: GroupFn | None = None
+    """This tool's execution of a whole turn's calls to it at once, or `None` to have them run
+    one after another through `run`. Declared by a tool whose calls share a budget they must
+    divide fairly between them."""
+
+
+class StopRequestedError(Exception):
+    """The caller asked the loop to stop (`run_tool_loop`'s `should_stop`)."""
 
 
 class DuplicateToolExecutionError(ValueError):
@@ -195,6 +225,8 @@ async def run_tool_loop(
     tools: ToolRunSet,
     call_ceiling: int,
     default_timeout_seconds: float,
+    seen: set[tuple[str, str]] | None = None,
+    should_stop: Callable[[], Awaitable[bool]] | None = None,
 ) -> ToolLoopResult:
     """Run one model-driven tool-calling loop to completion (§14.4).
 
@@ -206,13 +238,18 @@ async def run_tool_loop(
     binds — at which point tools are withdrawn from the request entirely and one final
     call asks the model to answer from what it has, rather than being told to stop
     while still holding the means to keep going.
+
+    `seen` is the run's repeat guard, shared with the caller across loops (see the module
+    docs); `should_stop` is asked between steps and raises `StopRequestedError` when true.
     """
     transcript = list(messages)
     appended: list[WireMessage] = []
-    seen: set[tuple[str, str]] = set()
+    made: set[tuple[str, str]] = seen if seen is not None else set()
     calls_made = 0
 
     while True:
+        if should_stop is not None and await should_stop():
+            raise StopRequestedError
         offer_tools = calls_made < call_ceiling
         request = InferenceRequest(
             messages=tuple(transcript),
@@ -233,35 +270,49 @@ async def run_tool_loop(
         transcript.append(assistant_turn)
         appended.append(assistant_turn)
 
+        if should_stop is not None and await should_stop():
+            raise StopRequestedError
+        answers: list[str | None] = []
+        runnable: list[_Runnable] = []
         for call in completion.message.tool_calls:
             if calls_made >= call_ceiling:
-                result_text = TOOL_CALL_CEILING_NOTICE
-            else:
-                calls_made += 1
-                result_text = await _execute(
-                    call.name, call.arguments, tools, seen, default_timeout_seconds
-                )
-            result = WireMessage.tool_result(tool_call_id=call.id, content=result_text)
+                answers.append(TOOL_CALL_CEILING_NOTICE)
+                continue
+            calls_made += 1
+            decided = _admit(call.name, call.arguments, tools, made)
+            if isinstance(decided, str):
+                answers.append(decided)
+                continue
+            runnable.append(_Runnable(len(answers), decided))
+            answers.append(None)
+
+        await _run_admitted(runnable, answers, default_timeout_seconds)
+
+        for call, answer in zip(completion.message.tool_calls, answers, strict=True):
+            result = WireMessage.tool_result(tool_call_id=call.id, content=answer or "")
             transcript.append(result)
             appended.append(result)
 
-        if calls_made >= call_ceiling:
-            # One more round, with no tools on the request: the model must answer from
-            # what it has rather than being refused outright. `offer_tools` above
-            # already reflects the ceiling, so this loop's next iteration is that round.
-            continue
+
+@dataclass(frozen=True, slots=True)
+class _Admitted:
+    """A call that passed admission: its tool, its parsed arguments."""
+
+    execution: ToolExecution
+    arguments: dict[str, Any]
 
 
-async def _execute(
-    name: str,
-    arguments: str,
-    tools: ToolRunSet,
-    seen: set[tuple[str, str]],
-    default_timeout_seconds: float,
-) -> str:
-    """One tool call, guarded (§14.4). Never raises: every failure becomes the text the
-    model reads back, because a tool executor's exception is not the model's concern
-    and must not become one."""
+@dataclass(frozen=True, slots=True)
+class _Runnable:
+    index: int
+    call: _Admitted
+
+
+def _admit(
+    name: str, arguments: str, tools: ToolRunSet, seen: set[tuple[str, str]]
+) -> _Admitted | str:
+    """Decide one call before anything runs: the text the model reads back for a call that is
+    not going to run, or the call itself. Never raises (§14.4)."""
     execution = tools.get(name)
     if execution is None:
         return UNKNOWN_TOOL_NOTICE
@@ -278,27 +329,81 @@ async def _execute(
             raise TypeError("Tool arguments must be a JSON object.")
     except (json.JSONDecodeError, TypeError) as error:
         return f"These arguments could not be read: {error}."
+    return _Admitted(execution=execution, arguments=parsed)
 
+
+async def _run_admitted(
+    runnable: list[_Runnable], answers: list[str | None], default_timeout_seconds: float
+) -> None:
+    """Run the admitted calls and write each answer into its place.
+
+    Calls to a tool that declares `run_group` run together, one group per tool; every other
+    call runs on its own, in order. A failure or a timeout becomes the text the model reads
+    back, for each call it covers — a tool executor's exception is not the model's concern and
+    must not become one.
+    """
+    grouped: dict[str, list[_Runnable]] = {}
+    for item in runnable:
+        if item.call.execution.run_group is not None:
+            grouped.setdefault(item.call.execution.definition.name, []).append(item)
+            continue
+        answers[item.index] = await _run_one(item.call, default_timeout_seconds)
+
+    for members in grouped.values():
+        execution = members[0].call.execution
+        group = execution.run_group
+        assert group is not None
+        timeout = (
+            execution.timeout_seconds
+            if execution.timeout_seconds is not None
+            else default_timeout_seconds
+        )
+        try:
+            texts = await asyncio.wait_for(
+                group([member.call.arguments for member in members]), timeout=timeout
+            )
+            if len(texts) != len(members):
+                raise ValueError("A group execution must answer every call it was given.")
+        except TimeoutError:
+            texts = [TOOL_TIMEOUT_NOTICE] * len(members)
+        except Exception:
+            logger.warning(
+                "Tool group execution failed",
+                exc_info=True,
+                extra={"tool_name": execution.definition.name},
+            )
+            texts = [TOOL_FAILED_NOTICE] * len(members)
+        for member, text in zip(members, texts, strict=True):
+            answers[member.index] = text
+
+
+async def _run_one(call: _Admitted, default_timeout_seconds: float) -> str:
+    execution = call.execution
     timeout = (
         execution.timeout_seconds
         if execution.timeout_seconds is not None
         else default_timeout_seconds
     )
     try:
-        return await asyncio.wait_for(execution.run(parsed), timeout=timeout)
+        return await asyncio.wait_for(execution.run(call.arguments), timeout=timeout)
     except TimeoutError:
         return TOOL_TIMEOUT_NOTICE
     except Exception:
-        logger.warning("Tool execution failed", exc_info=True, extra={"tool_name": name})
-        return "This tool call failed and returned nothing."
+        logger.warning(
+            "Tool execution failed", exc_info=True, extra={"tool_name": execution.definition.name}
+        )
+        return TOOL_FAILED_NOTICE
 
 
 __all__ = [
     "REPEAT_TOOL_REMINDER",
     "TOOL_CALL_CEILING_NOTICE",
+    "TOOL_FAILED_NOTICE",
     "TOOL_TIMEOUT_NOTICE",
     "UNKNOWN_TOOL_NOTICE",
     "DuplicateToolExecutionError",
+    "GroupFn",
+    "StopRequestedError",
     "ToolExecution",
     "ToolFn",
     "ToolLoopResult",
