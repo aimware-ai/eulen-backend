@@ -1196,7 +1196,9 @@ async def test_a_failed_runs_calls_are_recorded_as_eulens(
     entry = await _entry(runtime, run.reservation_id)
     assert entry.status is LedgerStatus.RELEASED
     assert entry.charged_credits == 0
-    assert entry.absorbed_usd > 0, "the calls the run made are Eulen's, and in the register"
+    assert entry.absorbed_usd is not None and entry.absorbed_usd > 0, (
+        "the calls the run made are Eulen's, and in the register"
+    )
 
 
 async def test_a_run_is_followable_over_its_own_stream(

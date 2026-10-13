@@ -551,7 +551,7 @@ async def test_a_deadline_inside_the_lead_is_prepared_as_soon_as_it_is_created(
 
     task = await _task_row(agent, task_id)
     assert before - timedelta(seconds=1) <= task.next_run_at <= datetime.now(UTC)
-    assert task.next_run_at < task.deadline_at
+    assert task.deadline_at is not None and task.next_run_at < task.deadline_at
 
 
 async def test_a_deadline_already_past_is_refused(

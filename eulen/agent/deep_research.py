@@ -862,7 +862,11 @@ async def _clear_checkpoint(database: Database, run_id: uuid.UUID) -> None:
 
 
 async def _record_progress(
-    collaborators: RunCollaborators, run_id: uuid.UUID, **fields: object
+    collaborators: RunCollaborators,
+    run_id: uuid.UUID,
+    *,
+    checkpoint: ResearchCheckpoint | None = None,
+    **fields: object,
 ) -> None:
     """Write a run's progress and its checkpoint in one transaction (§12.3).
 
@@ -870,7 +874,6 @@ async def _record_progress(
     disagree: a checkpoint that says three batches completed is written with the row that says
     three batches completed.
     """
-    checkpoint = fields.pop("checkpoint", None)
     values = dict(fields)
     if checkpoint is not None:
         values["checkpoint"] = checkpoint.dump()

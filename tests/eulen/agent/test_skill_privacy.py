@@ -8,6 +8,7 @@ The platform library is shared by construction and stays.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Awaitable, Callable
 
 import httpx2
@@ -24,7 +25,7 @@ from tests.eulen.agent.conftest import signed_in
 Subscribe = Callable[..., Awaitable[Subscription]]
 
 
-async def _skills(runtime: AgentRuntime, user_id) -> tuple[Skill, Skill]:
+async def _skills(runtime: AgentRuntime, user_id: uuid.UUID) -> tuple[Skill, Skill]:
     """One personal skill and one platform skill, both active."""
     async with runtime.database.session() as session:
         mine = Skill(
