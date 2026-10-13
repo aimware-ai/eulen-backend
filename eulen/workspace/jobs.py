@@ -17,7 +17,7 @@ from typing import Any, Final
 
 import httpx2
 from arq.worker import Retry
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language, User
@@ -27,7 +27,7 @@ from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix
 from eulen.knowledge.ingestion.upload import UploadJob
 from eulen.knowledge.models import CorpusChunk, CorpusDocument
-from eulen.workspace import bibliography, cards, diagrams, exports
+from eulen.workspace import bibliography, cards, diagrams, exports, writer
 from eulen.workspace.export import (
     rasterise,
     references,
@@ -59,7 +59,6 @@ from eulen.workspace.reference_manager.entries import ImportedEntry
 from eulen.workspace.writer_content import (
     DiagramBlock,
     DocContent,
-    ListBlock,
     SheetContent,
     SlidesContent,
     citations_in,
@@ -418,30 +417,29 @@ async def _language(session: AsyncSession, owner_id: uuid.UUID) -> Language:
     return user.preferred_language if user is not None else DEFAULT_LANGUAGE
 
 
-def _cited_chunks(content: DocContent) -> set[uuid.UUID]:
-    in_lists = {
-        run.citation.chunk_id
-        for block in content.blocks
-        if isinstance(block, ListBlock)
-        for item in block.items
-        for run in item
-        if run.citation is not None
-    }
-    return {citation.chunk_id for citation in citations_in(content)} | in_lists
-
-
 async def _sources(
-    session: AsyncSession, content: DocContent
+    session: AsyncSession, content: DocContent, *, owner_id: uuid.UUID | None
 ) -> dict[uuid.UUID, references.Source]:
-    """The document and page each cited passage came from, for its reference line."""
-    chunk_ids = _cited_chunks(content)
+    """The document and page each cited passage came from, for its reference line.
+
+    With `owner_id`, only passages that student may cite: a Writer document's citations are
+    the student's own claims, so a title is never looked up for a document they could not
+    read. A report's citations were verified for the thread it was written in, which may be a
+    group's, so those are looked up as they always were (`owner_id=None`).
+    """
+    chunk_ids = {citation.chunk_id for citation in citations_in(content)}
     if not chunk_ids:
         return {}
-    found = await session.execute(
+    statement = (
         select(CorpusChunk.id, CorpusChunk.page, CorpusDocument.title)
         .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
         .where(CorpusChunk.id.in_(chunk_ids))
     )
+    if owner_id is not None:
+        statement = statement.where(
+            or_(CorpusDocument.owner_user_id.is_(None), CorpusDocument.owner_user_id == owner_id)
+        )
+    found = await session.execute(statement)
     return {
         chunk_id: references.Source(title=title, page=page) for chunk_id, page, title in found.all()
     }
@@ -454,10 +452,22 @@ async def _render_doc(
     title: str,
     owner_id: uuid.UUID,
     export_format: ExportFormat,
+    writer_document_id: uuid.UUID | None = None,
 ) -> bytes:
+    """`writer_document_id` is set for a Writer document, whose citations are the student's
+    own claims and are verified before anything is drawn (`writer.verify_exportable`)."""
     async with jobs.database.session() as session:
+        if writer_document_id is not None:
+            try:
+                await writer.verify_exportable(session, owner_id, writer_document_id, content)
+            except writer.CitationVerificationError as error:
+                raise exports.NotExportableError(
+                    f"a citation in this document could not be verified ({error})"
+                ) from error
         language = await _language(session, owner_id)
-        sources = await _sources(session, content)
+        sources = await _sources(
+            session, content, owner_id=owner_id if writer_document_id is not None else None
+        )
     rendered = await _rendered_diagrams(jobs, diagram_blocks(content))
     if export_format is ExportFormat.DOCX:
         return render_doc_docx(
@@ -534,6 +544,7 @@ async def _render_document(
             title=title,
             owner_id=owner_id,
             export_format=export_format,
+            writer_document_id=document_id,
         )
     if kind is EditorKind.SHEET:
         sheet = SheetContent.model_validate(content)

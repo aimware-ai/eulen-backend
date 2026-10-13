@@ -4,17 +4,20 @@ revisions, and a revert that adds rather than deletes (§32.54).
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
 from eulen.knowledge import corpus as corpus_service
+from eulen.knowledge import lifecycle
 from eulen.knowledge.models import DocumentKind
 from eulen.workspace import writer, writer_content
-from eulen.workspace.models import EditorKind, RevisionOrigin
+from eulen.workspace.models import Document, DocumentCitation, EditorKind, RevisionOrigin
 from tests.eulen.workspace.test_writer_content import DIAGRAM_BOUND
 
 pytestmark = pytest.mark.usefixtures("database")
@@ -197,3 +200,156 @@ async def test_deleting_a_document_hides_it_from_listing(session: AsyncSession) 
 
     listed = await writer.list_documents(session, user.id)
     assert document.id not in {item.id for item in listed}
+
+
+# ------------------------------------------------------------ citations: every block ---
+
+QUOTE = "The mitochondria is the powerhouse of the cell."
+_UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+
+
+async def _chunk(
+    session: AsyncSession, *, owner: User | None = None, cleared: bool = True
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """A chunk of the corpus's own book, or of one student's private upload: `(document, chunk)`."""
+    row = await corpus_service.add_document(
+        session,
+        kind=DocumentKind.USER_UPLOAD if owner is not None else DocumentKind.BOOK,
+        title="Source",
+        language="en",
+        licence_cleared_at=datetime.now(UTC) if cleared else None,
+        owner_user_id=owner.id if owner is not None else None,
+    )
+    chunk = await corpus_service.add_chunk(
+        session,
+        row,
+        body=QUOTE,
+        order_index=0,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+    return row.id, chunk.id
+
+
+def _list_with(chunk_id: uuid.UUID, quote: str) -> dict[str, object]:
+    cited = {"text": quote, "citation": {"chunk_id": str(chunk_id), "quote": quote}}
+    return {"blocks": [{"type": "bullet_list", "items": [[cited]]}]}
+
+
+async def _create(session: AsyncSession, user: User, content: dict[str, object]) -> Document:
+    return await writer.create_document(
+        session,
+        user.id,
+        kind=EditorKind.DOC,
+        title="Notes",
+        content=content,
+        diagram_max_characters=DIAGRAM_BOUND,
+    )
+
+
+async def test_a_fabricated_citation_in_a_list_item_is_refused(session: AsyncSession) -> None:
+    user = await _user(session)
+    _, chunk_id = await _chunk(session)
+
+    with pytest.raises(writer.CitationVerificationError):
+        await _create(session, user, _list_with(chunk_id, "The moon is made of cheese."))
+
+
+async def test_a_true_citation_in_a_list_item_is_accepted_and_recorded(
+    session: AsyncSession,
+) -> None:
+    user = await _user(session)
+    _, chunk_id = await _chunk(session)
+
+    document = await _create(session, user, _list_with(chunk_id, QUOTE))
+
+    recorded = await session.execute(
+        select(DocumentCitation).where(DocumentCitation.document_id == document.id)
+    )
+    assert [row.chunk_id for row in recorded.scalars()] == [chunk_id]
+
+
+async def test_another_students_private_chunk_cannot_be_cited(session: AsyncSession) -> None:
+    """The refusal reads the same as for a chunk that does not exist, so the check cannot be
+    used to learn whether someone's private upload contains a phrase."""
+    user, other = await _user(session), await _user(session)
+    _, private_chunk = await _chunk(session, owner=other)
+
+    with pytest.raises(writer.CitationVerificationError) as private:
+        await _create(session, user, _list_with(private_chunk, QUOTE))
+    with pytest.raises(writer.CitationVerificationError) as missing:
+        await _create(session, user, _list_with(uuid.uuid4(), QUOTE))
+
+    assert _UUID.sub("X", str(private.value)) == _UUID.sub("X", str(missing.value))
+
+
+async def test_a_chunk_of_an_unlicensed_document_cannot_be_cited(session: AsyncSession) -> None:
+    user = await _user(session)
+    _, chunk_id = await _chunk(session, cleared=False)
+
+    with pytest.raises(writer.CitationVerificationError):
+        await _create(session, user, _list_with(chunk_id, QUOTE))
+
+
+async def test_a_verified_citation_survives_its_source_being_deleted(
+    session: AsyncSession,
+) -> None:
+    """The student removed the source from their Library; the sentence they wrote from it is
+    still theirs. Saving and reverting must not start failing because of it."""
+    user = await _user(session)
+    source_id, chunk_id = await _chunk(session, owner=user)
+    document = await _create(session, user, _list_with(chunk_id, QUOTE))
+    first = (await writer.list_revisions(session, user.id, document.id))[0]
+
+    await lifecycle.purge(session, source_id)
+
+    edited = _list_with(chunk_id, QUOTE)
+    blocks = edited["blocks"]
+    assert isinstance(blocks, list)
+    blocks.append({"type": "paragraph", "runs": [{"text": "A new paragraph."}]})
+    await writer.update_document(
+        session, user.id, document.id, content=edited, diagram_max_characters=DIAGRAM_BOUND
+    )
+    reverted = await writer.revert_to(
+        session, user.id, document.id, first.id, diagram_max_characters=DIAGRAM_BOUND
+    )
+    assert reverted.content == _list_with(chunk_id, QUOTE)
+
+
+async def test_a_new_citation_to_a_deleted_source_is_still_refused(session: AsyncSession) -> None:
+    user = await _user(session)
+    source_id, chunk_id = await _chunk(session, owner=user)
+    await lifecycle.purge(session, source_id)
+
+    with pytest.raises(writer.CitationVerificationError):
+        await _create(session, user, _list_with(chunk_id, QUOTE))
+
+
+async def test_an_export_refuses_a_citation_nothing_ever_verified(session: AsyncSession) -> None:
+    """Content stored before list items were checked can carry a citation with no record. It is
+    verified now, and a fabricated one stops the export."""
+    user = await _user(session)
+    _, chunk_id = await _chunk(session)
+    document = await _create(session, user, DOC_CONTENT)
+    legacy = _list_with(chunk_id, "The moon is made of cheese.")
+    document.content = legacy
+    await session.flush()
+
+    with pytest.raises(writer.CitationVerificationError):
+        await writer.verify_exportable(
+            session, user.id, document.id, writer_content.DocContent.model_validate(legacy)
+        )
+
+
+async def test_an_export_accepts_a_recorded_citation_whose_source_is_gone(
+    session: AsyncSession,
+) -> None:
+    user = await _user(session)
+    source_id, chunk_id = await _chunk(session, owner=user)
+    content = _list_with(chunk_id, QUOTE)
+    document = await _create(session, user, content)
+    await lifecycle.purge(session, source_id)
+
+    await writer.verify_exportable(
+        session, user.id, document.id, writer_content.DocContent.model_validate(content)
+    )

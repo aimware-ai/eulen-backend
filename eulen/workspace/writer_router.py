@@ -206,9 +206,10 @@ async def revert_document(
                 diagram_max_characters=runtime.diagram_max_characters,
             )
             session.expunge_all()
-    except ContentValidationError as error:
+    except (ContentValidationError, writer.CitationVerificationError) as error:
         # A revision stored before a rule it now fails — a diagram written before diagrams
-        # were validated — is refused as the edit it would be, never served back unchecked.
+        # were validated, a list citation nothing verified — is refused as the edit it would
+        # be, never served back unchecked.
         raise errors.invalid_scope(str(error)) from error
     return _response(document)
 

@@ -225,21 +225,34 @@ def diagram_blocks(content: BaseModel) -> dict[int, DiagramBlock]:
     return {}
 
 
+def run_groups(content: DocContent) -> tuple[tuple[Run, ...], ...]:
+    """Every run sequence that can carry a citation: each paragraph's runs and each list
+    item's, in block order.
+
+    The one reading of "where can a citation live". Verification (`citations_in`) and the
+    exporters' numbering (`export/references.py`) share it, because they once disagreed: a
+    citation inside a list item was printed in the export as a numbered source but was never
+    checked on save.
+    """
+    groups: list[tuple[Run, ...]] = []
+    for block in content.blocks:
+        if isinstance(block, ParagraphBlock):
+            groups.append(block.runs)
+        elif isinstance(block, ListBlock):
+            groups.extend(block.items)
+    return tuple(groups)
+
+
 def citations_in(content: DocContent) -> tuple[Citation, ...]:
-    """Every citation a `doc`'s content carries, in block order.
+    """Every citation a `doc`'s content carries, in block order — paragraphs and list items.
 
     What `writer.py` verifies against the corpus before a revision is accepted — the same
     role `eulen/knowledge/citations.extract` plays for a chat answer, applied to content
     that is already structured rather than to prose a regular expression has to find.
     """
-    found: list[Citation] = []
-    for block in content.blocks:
-        if not isinstance(block, ParagraphBlock):
-            continue
-        for run in block.runs:
-            if run.citation is not None:
-                found.append(run.citation)
-    return tuple(found)
+    return tuple(
+        run.citation for runs in run_groups(content) for run in runs if run.citation is not None
+    )
 
 
 def plain_text(content: DocContent) -> str:
@@ -282,5 +295,6 @@ __all__ = [
     "citations_in",
     "diagram_blocks",
     "plain_text",
+    "run_groups",
     "validate",
 ]
