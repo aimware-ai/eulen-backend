@@ -656,6 +656,11 @@ async def test_a_librarys_passages_are_exported_without_the_text_index(
         ),
         {"text": stored.text, "id": stored.id},
     )
+    # The row is in this session's identity map, and a later select hands back the instance it
+    # already has rather than refreshing it — so without this the archive would be assembled from
+    # the stale in-memory row, with a null `search_vector`, and the assertion below would pass for
+    # the wrong reason.
+    await session.refresh(stored, ["search_vector"])
     await session.commit()
 
     files = entries((await account_export.assemble(session, subject_id)).as_zip())
