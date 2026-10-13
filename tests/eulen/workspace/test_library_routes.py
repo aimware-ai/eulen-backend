@@ -415,6 +415,48 @@ async def _item(runtime: WorkspaceRuntime, item_id: str) -> LibraryItem:
         return item
 
 
+class TestSimultaneousUploads:
+    """§32.22's content address, under the one condition a lookup cannot survive on its own."""
+
+    async def test_two_at_once_become_one_entry_one_job_and_one_open_hold(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        stored: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        """Two simultaneous `POST`s for one file must not be two uploads.
+
+        Both requests read "no entry yet" before either writes, which is the race the constraint
+        cannot avoid on its own. The advisory lock makes the second wait for the first, find its
+        entry and take the ordinary "already uploaded" path — having returned the hold it took in
+        the meantime — and the unique index makes that outcome the only possible one.
+        """
+        data = NOTES + f"\n<!-- {uuid.uuid4()} -->\n".encode()
+
+        first, second = await asyncio.gather(
+            api.post("/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN)),
+            api.post("/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN)),
+        )
+
+        assert {first.status_code, second.status_code} == {status.HTTP_201_CREATED}, (
+            first.text,
+            second.text,
+        )
+        # One entry: the same id from both, not two rows for one file.
+        assert first.json()["id"] == second.json()["id"]
+        # One ingestion: a second job would be a second OCR bill and a second embedding run.
+        assert len(queue.jobs) == 1
+        # And exactly one hold still open — the loser's was returned in full rather than expiring
+        # as a charge for an ingestion nobody ran (§18.5).
+        entries = await _ledger(stored)
+        open_holds = [entry for entry in entries if entry.status is not LedgerStatus.RELEASED]
+        assert len(open_holds) == 1
+
+        listed = (await api.get("/v1/library/items", headers=bearer(TOKEN))).json()
+        assert len(listed) == 1
+
+
 class TestRemovalRestorationAndErasure:
     """§16.1's two-step lifecycle over the wire: removal is reversible, erasure is not."""
 

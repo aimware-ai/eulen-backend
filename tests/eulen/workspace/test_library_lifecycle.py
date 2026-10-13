@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.errors import ApiError
@@ -150,6 +151,70 @@ async def _citations(session: AsyncSession, document_id: uuid.UUID) -> list[Docu
         select(DocumentCitation).where(DocumentCitation.document_id == document_id)
     )
     return list(found.scalars().all())
+
+
+# ------------------------------------------------------- the content address (§32.22) ---
+
+
+async def test_one_student_cannot_hold_two_entries_for_the_same_file(
+    session: AsyncSession,
+) -> None:
+    """The database is the invariant, and it is not the same thing as the lookup (§32.22).
+
+    "Has this student already uploaded these bytes" is a read followed by a write, so the upload
+    path can be raced; the unique index cannot. `data/locks.py` settles the race so the loser takes
+    the ordinary path, and this is what makes the duplicate impossible for a writer that never
+    takes it — a migration, a backfill, an older deploy mid-rollout.
+    """
+    user = await _user(session)
+    item, _ = await _uploaded_item(session, user.id)
+    duplicate = LibraryItem(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        kind=LibraryItemKind.UPLOAD,
+        title="Notes again",
+        mime="application/pdf",
+        bytes=2048,
+        sha256=item.sha256,
+        storage_key=item.storage_key,
+        ingest_status=LibraryIngestStatus.READY,
+    )
+
+    # A savepoint, so the refusal rolls back to it and the session stays usable below.
+    with pytest.raises(IntegrityError):
+        async with session.begin_nested():
+            session.add(duplicate)
+            await session.flush()
+
+    # **One row per student, not one per file.** Another student's identical upload is a different
+    # address entirely — the same object, their own entry, which is what content addressing means.
+    other = await _user(session)
+    session.add(
+        LibraryItem(
+            id=uuid.uuid4(),
+            user_id=other.id,
+            kind=LibraryItemKind.UPLOAD,
+            title="Notes",
+            mime="application/pdf",
+            bytes=2048,
+            sha256=item.sha256,
+            storage_key=item.storage_key,
+            ingest_status=LibraryIngestStatus.READY,
+        )
+    )
+    # And the predicate is partial: a kind with no digest is unaffected, so a student may bookmark
+    # as many documents as they like.
+    for _ in range(2):
+        session.add(
+            LibraryItem(
+                id=uuid.uuid4(),
+                user_id=user.id,
+                kind=LibraryItemKind.BOOKMARK,
+                title="Book",
+                bookmarked_document_id=item.id,
+            )
+        )
+    await session.flush()
 
 
 # ------------------------------------------------------------------ removal (§16.1) ---

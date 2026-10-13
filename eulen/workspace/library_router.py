@@ -13,6 +13,7 @@ from typing import Annotated
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
@@ -26,6 +27,7 @@ from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
 from eulen.accounts.storage import require_room
 from eulen.accounts.subscriptions import Subscription
+from eulen.data.locks import lock_content_address
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.knowledge.ingestion.metering import one_page_hold
@@ -135,6 +137,10 @@ async def create_upload(
     digest = body.sha256.casefold()
     retrying: uuid.UUID | None = None
     async with runtime.database.session() as session:
+        # Serialised here as well as at the insert, so two simultaneous requests for one file
+        # cannot both find a removed item and both restore it, and so the answer a client gets is
+        # decided by the order the locks were taken rather than by the order the reads ran.
+        await lock_content_address(session, str(principal.user_id), digest)
         existing = await _existing_upload(session, principal.user_id, digest)
         retry_it = False
         if existing is not None:
@@ -142,9 +148,9 @@ async def create_upload(
                 # **Identical bytes restore the removed item** (§16.1). Same rows, same ids and
                 # nothing charged: the chunks, vectors and page renders are all still there and
                 # the item never left `ready`, so no job is enqueued, no OCR runs and no
-                # reservation is taken — the branch returns before either is reached. The row
-                # lock `_existing_upload` takes is what makes two simultaneous re-uploads settle
-                # to one restoration and one ordinary "already stored" answer.
+                # reservation is taken — the branch returns before either is reached. The
+                # advisory lock taken just above makes two simultaneous re-uploads settle to one
+                # restoration and one ordinary "already stored" answer.
                 existing = await library.restore_item(session, principal.user_id, existing.id)
             elif existing.ingest_status is LibraryIngestStatus.FAILED:
                 # A failed upload is retried by uploading it again (see `POST /v1/attachments`).
@@ -186,30 +192,51 @@ async def create_upload(
     key = content_addressed_key(StoragePrefix.ATTACHMENT, digest)
     already_stored = await runtime.storage.exists(key) if runtime.storage.is_configured() else False
 
-    async with runtime.database.session() as session:
-        item = await session.get(LibraryItem, retrying) if retrying is not None else None
-        if item is None:
-            item = LibraryItem(
-                id=uuid.uuid4(),
-                user_id=principal.user_id,
-                kind=LibraryItemKind.UPLOAD,
-                title=body.filename.strip()[:200] or "Untitled upload",
-                tags=list(body.tags),
-                mime=entry.mime,
-                bytes=body.bytes,
-                sha256=digest,
-                storage_key=key,
-                ingest_status=LibraryIngestStatus.PENDING,
-            )
-            session.add(item)
-        else:
-            item.mime = entry.mime
-            item.ingest_status = LibraryIngestStatus.PENDING
-            item.ingest_status_changed_at = datetime.now(UTC)
-            item.error_reason = None
-        await session.flush()
-        upload = None if already_stored else await _upload_for(request, item)
-        created = _response(item, upload=upload)
+    try:
+        async with runtime.database.session() as session:
+            # **Serialised on the content address before deciding to insert** (`data/locks.py`).
+            # The read above and this write are separate transactions, so a request for the same
+            # bytes may have committed in between — and the answer then is that request's entry,
+            # not a second ingestion of a file the student already has.
+            await lock_content_address(session, str(principal.user_id), digest)
+            raced = await _existing_upload(session, principal.user_id, digest)
+            if raced is not None:
+                session.expunge_all()
+                await _return_reservation(request, principal, admission.reservation.id)
+                return _response(raced, upload=None)
+
+            item = await session.get(LibraryItem, retrying) if retrying is not None else None
+            if item is None:
+                item = LibraryItem(
+                    id=uuid.uuid4(),
+                    user_id=principal.user_id,
+                    kind=LibraryItemKind.UPLOAD,
+                    title=body.filename.strip()[:200] or "Untitled upload",
+                    tags=list(body.tags),
+                    mime=entry.mime,
+                    bytes=body.bytes,
+                    sha256=digest,
+                    storage_key=key,
+                    ingest_status=LibraryIngestStatus.PENDING,
+                )
+                session.add(item)
+            else:
+                item.mime = entry.mime
+                item.ingest_status = LibraryIngestStatus.PENDING
+                item.ingest_status_changed_at = datetime.now(UTC)
+                item.error_reason = None
+            await session.flush()
+            upload = None if already_stored else await _upload_for(request, item)
+            created = _response(item, upload=upload)
+    except IntegrityError:
+        # The unique index is the invariant, and this is its one legitimate refusal: a writer that
+        # did not take the lock above — another process, an older deploy mid-rollout — inserted
+        # the row first. It is not an error to report: the reservation is returned in full
+        # (nothing was ingested) and the answer is the entry that won.
+        settled = await _after_duplicate(request, principal, digest, admission.reservation.id)
+        if settled is None:
+            raise  # a constraint violation with no competing row: a real defect, not this race
+        return settled
 
     dispatched = await _enqueue(
         request,
@@ -228,6 +255,51 @@ async def create_upload(
             "upload": None,
         }
     )
+
+
+async def _return_reservation(
+    request: Request, principal: ConsumingPrincipalDep, reservation_id: uuid.UUID
+) -> None:
+    """Give back a hold nothing was ingested against (§18.5).
+
+    The mirror of `_enqueue`'s failure path: a request that ends without dispatching a job has read
+    no bytes and written no vectors, so the reservation goes back in full rather than expiring as a
+    charge for work nobody did. A student who double-taps upload must not pay for two ingestions
+    of one file — and must not pay for the one that never happened either.
+    """
+    accounts = accounts_runtime_of(request)
+    async with accounts.database.session() as session:
+        await accounts.credits.release_by_id(
+            session,
+            principal.entitlements.subscription,
+            reservation_id=reservation_id,
+            at=datetime.now(UTC),
+        )
+
+
+async def _after_duplicate(
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    digest: str,
+    reservation_id: uuid.UUID,
+) -> LibraryItemResponse | None:
+    """What a request that lost the race for its own content address answers with (§32.22).
+
+    The reservation is returned first and unconditionally: nothing was ingested either way. Then
+    the entry that won is read back, and the response is the same one a second `POST` of the same
+    file gets — the same id, no upload URL, and the row's own state to ingest from.
+
+    `None` where no competing row exists, which is not this race at all but a genuine constraint
+    violation; the caller re-raises rather than disguising a defect as a success.
+    """
+    await _return_reservation(request, principal, reservation_id)
+    async with runtime_of(request).database.session() as session:
+        raced = await _existing_upload(session, principal.user_id, digest)
+        if raced is not None:
+            session.expunge_all()
+    if raced is None:
+        return None
+    return _response(raced, upload=None)
 
 
 async def _existing_upload(

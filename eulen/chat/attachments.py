@@ -41,6 +41,7 @@ from datetime import datetime
 from enum import StrEnum
 
 from sqlalchemy import Enum, ForeignKeyConstraint, Index, Integer, PrimaryKeyConstraint
+from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -107,6 +108,20 @@ class Attachment(Base):
         # §24.3's idempotency key for ingestion, and §32.22's dedupe lookup: "has this student
         # already uploaded these bytes" is one indexed predicate rather than a scan.
         Index("ix_attachments_sha256", "sha256"),
+        # **One attachment per student per file, enforced by the database** (§7.6, §32.22).
+        # The same partial-unique idiom `library_items` carries, and for the same reason: the
+        # dedupe that decides "has this student already uploaded these bytes" is a read followed
+        # by a write, so two simultaneous uploads of one file both read "no" and both insert —
+        # two ingestions, two OCR bills and two embedding runs for bytes already held.
+        # `data/locks.py` serialises the race; this is what makes the duplicate impossible
+        # regardless, including for the migration that reconciles the rows written before it.
+        Index(
+            "uq_attachments_owner_user_id_sha256",
+            "owner_user_id",
+            "sha256",
+            unique=True,
+            postgresql_where=sql_text("sha256 IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

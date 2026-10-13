@@ -188,10 +188,24 @@ class LibraryItem(Base, UserScopedMixin):
         UniqueConstraint("source_record_id", name="uq_library_items_source_record_id"),
         Index("ix_library_items_user_id_created_at", "user_id", "created_at"),
         Index("ix_library_items_tags", "tags", postgresql_using="gin"),
-        # The identical-re-upload lookup: one student's item for these exact bytes. Indexed
-        # because it is read on every upload *and* it is what decides whether the upload
-        # restores a removed item rather than starting a second ingestion of the same file.
-        Index("ix_library_items_user_id_sha256", "user_id", "sha256"),
+        # **One Library entry per student per file, enforced by the database** (§16.1, §32.22).
+        # This is the invariant the upload path reads for, so it is also the index that serves
+        # that read. Partial, because only an upload has a digest — a bookmark, a pinned passage
+        # and an imported entry have none, and "the same bytes twice" is a statement about
+        # uploads alone.
+        #
+        # A constraint rather than a lookup because a lookup is a read followed by a write: two
+        # simultaneous uploads of one file both read "no" and both insert, which is two
+        # ingestions, two OCR bills and two embedding runs for bytes the student already has.
+        # `data/locks.py` serialises the race so the loser takes the ordinary path; this is what
+        # makes the duplicate impossible for a writer that never takes that lock.
+        Index(
+            "uq_library_items_user_upload_sha256",
+            "user_id",
+            "sha256",
+            unique=True,
+            postgresql_where=sql_text("sha256 IS NOT NULL"),
+        ),
         # Soft deletion's small side, on `corpus_documents.deleted_at`'s reasoning.
         Index(
             "ix_library_items_deleted_at",

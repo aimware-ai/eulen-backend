@@ -46,6 +46,7 @@ from typing import Annotated, Final
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
@@ -56,6 +57,7 @@ from eulen.accounts.metering import Action
 from eulen.accounts.storage import require_room
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.runtime import runtime_of
+from eulen.data.locks import lock_content_address
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.knowledge.ingestion.metering import one_page_hold
@@ -271,6 +273,9 @@ async def create_attachment(
     digest = body.sha256.casefold()
     retrying: uuid.UUID | None = None
     async with runtime.database.session() as session:
+        # Serialised on the content address (`data/locks.py`): the dedupe below is a read followed
+        # by a write, so two requests for one file must not both read "no" before either writes.
+        await lock_content_address(session, str(principal.user_id), digest)
         existing = await _existing(session, principal.user_id, digest)
         if existing is not None and existing.ingest_status is IngestStatus.FAILED:
             # **A failed upload is retried by uploading it again, not returned.** Returning the
@@ -324,30 +329,50 @@ async def create_attachment(
     key = content_addressed_key(StoragePrefix.ATTACHMENT, digest)
     already_stored = await runtime.storage.exists(key) if runtime.storage.is_configured() else False
 
-    async with runtime.database.session() as session:
-        attachment = await session.get(Attachment, retrying) if retrying is not None else None
-        if attachment is None:
-            attachment = Attachment(
-                id=uuid.uuid4(),
-                owner_user_id=principal.user_id,
-                filename=body.filename.strip(),
-                storage_key=key,
-                mime=entry.mime,
-                bytes=body.bytes,
-                sha256=digest,
-                ingest_status=IngestStatus.PENDING,
+    try:
+        async with runtime.database.session() as session:
+            # **Serialised on the content address before deciding to insert.** The read above and
+            # this write are separate transactions, so a request for the same bytes may have
+            # committed in between — and the answer then is that request's row, not a second
+            # ingestion of a file the student already has.
+            await lock_content_address(session, str(principal.user_id), digest)
+            raced = await _existing(session, principal.user_id, digest)
+            if raced is not None:
+                session.expunge_all()
+                await _return_reservation(request, principal, admission.reservation.id)
+                return _response(raced, upload=None)
+
+            attachment = await session.get(Attachment, retrying) if retrying is not None else None
+            if attachment is None:
+                attachment = Attachment(
+                    id=uuid.uuid4(),
+                    owner_user_id=principal.user_id,
+                    filename=body.filename.strip(),
+                    storage_key=key,
+                    mime=entry.mime,
+                    bytes=body.bytes,
+                    sha256=digest,
+                    ingest_status=IngestStatus.PENDING,
+                )
+                session.add(attachment)
+            else:
+                attachment.mime = entry.mime
+                attachment.ingest_status = IngestStatus.PENDING
+                attachment.ingest_status_changed_at = datetime.now(UTC)
+                attachment.error_reason = None
+            await session.flush()
+            created = _response(
+                attachment,
+                upload=None if already_stored else await _upload_for(request, attachment),
             )
-            session.add(attachment)
-        else:
-            attachment.mime = entry.mime
-            attachment.ingest_status = IngestStatus.PENDING
-            attachment.ingest_status_changed_at = datetime.now(UTC)
-            attachment.error_reason = None
-        await session.flush()
-        created = _response(
-            attachment,
-            upload=None if already_stored else await _upload_for(request, attachment),
-        )
+    except IntegrityError:
+        # The unique index is the invariant, and this is its one legitimate refusal: a writer that
+        # did not take the lock above inserted the row first. The reservation is returned in full
+        # (nothing was ingested) and the answer is the row that won.
+        settled = await _after_duplicate(request, principal, digest, admission.reservation.id)
+        if settled is None:
+            raise  # a constraint violation with no competing row: a real defect, not this race
+        return settled
 
     dispatched = await _enqueue(
         request,
@@ -421,6 +446,60 @@ async def read_attachment_references(
     if not entries:
         raise errors.not_found()
     return render(attachment_id, entries, format)
+
+
+async def _return_reservation(
+    request: Request, principal: ConsumingPrincipalDep, reservation_id: uuid.UUID
+) -> None:
+    """Give back a hold nothing was ingested against (§18.5).
+
+    The mirror of `_enqueue`'s failure path: a request that ends without dispatching a job has read
+    no bytes and written no vectors, so the reservation goes back in full rather than expiring as a
+    charge for work nobody did. A student who double-taps a send must not pay for two ingestions of
+    one file — and must not pay for the one that never happened either.
+    """
+    accounts = accounts_runtime_of(request)
+    async with accounts.database.session() as session:
+        await accounts.credits.release_by_id(
+            session,
+            principal.entitlements.subscription,
+            reservation_id=reservation_id,
+            at=datetime.now(UTC),
+        )
+
+
+async def _after_duplicate(
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    digest: str,
+    reservation_id: uuid.UUID,
+) -> AttachmentResponse | None:
+    """What a request that lost the race for its own content address answers with (§32.22).
+
+    The reservation is returned first and unconditionally: nothing was ingested either way. Then
+    the row that won is read back, and the response is what a second `POST` of the same file gets —
+    the same id, and no upload URL where the object is already stored.
+
+    `None` where no competing row exists, which is not this race at all but a genuine constraint
+    violation; the caller re-raises rather than disguising a defect as a success.
+    """
+    await _return_reservation(request, principal, reservation_id)
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        raced = await _existing(session, principal.user_id, digest)
+        if raced is not None:
+            session.expunge_all()
+    if raced is None:
+        return None
+    # Where the bytes have not landed yet an upload URL is still the right answer: the row that
+    # won has a job of its own waiting on that exact object, so the client sending them now is
+    # completing the upload that is already in flight rather than starting a second one.
+    stored = (
+        await runtime.storage.exists(raced.storage_key)
+        if runtime.storage.is_configured()
+        else False
+    )
+    return _response(raced, upload=None if stored else await _upload_for(request, raced))
 
 
 async def _upload_for(request: Request, attachment: Attachment) -> UploadInstruction | None:
