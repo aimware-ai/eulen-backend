@@ -177,6 +177,7 @@ async def test_regenerating_an_expired_export_queues_a_fresh_render(
     await _rendered(workspace, export_id)
     await _age(workspace, export_id)
     queue.jobs.clear()
+    queue.queues.clear()
 
     response = await api.post(f"/v1/exports/{export_id}/regenerate", headers=bearer(TOKEN))
 

@@ -916,7 +916,10 @@ async def test_a_tasks_skill_prefaces_its_instruction_exactly_as_a_turn_invokes_
 
     await _run_next(agent, task_id, _collaborators(agent))
 
-    [request] = provider.bodies(AGENT_TASK)
+    # The first `AGENT_TASK` call is the increment the skill shapes; the second is the card
+    # set `_store_cards` asks for, which carries no skill body of its own.
+    requests = provider.bodies(AGENT_TASK)
+    request = requests[0]
     content = request["messages"][-1]["content"]
     assert "Write it as a one-page revision sheet.\n\nThe student is preparing for" in content
     assert len(request["messages"]) == 2
@@ -989,8 +992,10 @@ async def test_a_skill_switched_off_after_the_task_was_made_is_simply_not_applie
 
     await _run_next(agent, task_id, _collaborators(agent))
 
-    [request] = provider.bodies(AGENT_TASK)
-    assert "revision sheet" not in json.dumps(request)
+    # Every call the run makes — the increment and the card set after it — carries no dormant
+    # skill body.
+    for request in provider.bodies(AGENT_TASK):
+        assert "revision sheet" not in json.dumps(request)
 
 
 # ---------------------------------------------------------------------- what a check costs ---

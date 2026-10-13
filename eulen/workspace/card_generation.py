@@ -248,7 +248,9 @@ async def store_task_set(
             source_task_id=task_id,
             cards=_rows_for(kind, generated),
         )
-    except cards.CardShapeError:
+    except (cards.CardShapeError, GenerationRefusedError):
+        # Both halves of the shape rule: the set/card mismatch is refused before the write
+        # (`_rows_for`) and the per-card rules are refused by `create_set` itself.
         logger.warning(
             "An agent task produced a card set that failed the shape rules; it was not stored",
             extra={"task_id": str(task_id)},
