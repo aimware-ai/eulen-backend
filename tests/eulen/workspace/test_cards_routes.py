@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import timedelta
 
 import httpx2
@@ -13,8 +14,19 @@ import pytest
 from fastapi import status
 from sqlalchemy import select
 
+from eulen.accounts.metering import (
+    AbsorbedCause,
+    Attribution,
+    CreditLedgerEntry,
+    LedgerLine,
+    LedgerStatus,
+)
+from eulen.accounts.models import Language
 from eulen.accounts.subscriptions import Subscription, Tier
-from eulen.workspace.models import CardAttempt, CardSetAttempt
+from eulen.accounts.subscriptions import resolve as resolve_subscription
+from eulen.data.redis import Claims
+from eulen.workspace import card_generation, cards
+from eulen.workspace.models import CardAttempt, CardSetAttempt, CardSetKind
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import Provider, answer, signed_in, signed_in_fresh
@@ -430,6 +442,127 @@ async def test_a_blank_idempotency_key_is_not_a_key(
     assert len(answering.bodies("agent_task")) == 2
     listed = await api.get("/v1/card-sets", headers=bearer(generator))
     assert len(listed.json()) == 2
+
+
+async def test_two_callers_that_both_reach_the_write_leave_one_set_and_one_charge(
+    api: httpx2.AsyncClient,
+    generator: str,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**The lease's backstop, under real concurrency.**
+
+    The lease is the first line — a caller that cannot take it does not spend — and it can lapse:
+    a Redis failover, a clock jump, a call that outran its fifteen minutes. The claim is disabled
+    here so both callers win it and both reach the provider, which is exactly that failure.
+
+    What must hold either way is the arithmetic: **one set, and at most one charge.** The unique
+    index gives the first; `DuplicateSetError` released inside its own hold gives the second. If
+    the winner finished before the loser's read, the loser spends nothing at all and answers with
+    the same set — the other correct outcome, and the one the lease usually produces.
+    """
+    source_id = await _cells(api, generator)
+    answering.say("agent_task", answer(_flashcard_answer()))
+    request = {"source": "document", "source_id": source_id, "kind": "flashcards", "count": 1}
+    headers = {**bearer(generator), "Idempotency-Key": "race-1"}
+
+    @asynccontextmanager
+    async def always_free(*_args: object, **_kwargs: object) -> AsyncIterator[bool]:
+        yield True
+
+    monkeypatch.setattr(Claims, "hold", always_free)
+
+    first, second = await asyncio.gather(
+        api.post("/v1/card-sets/generate", json=request, headers=headers),
+        api.post("/v1/card-sets/generate", json=request, headers=headers),
+    )
+
+    assert first.status_code == status.HTTP_201_CREATED, first.text
+    assert second.status_code == status.HTTP_201_CREATED, second.text
+    assert first.json()["id"] == second.json()["id"]
+    listed = await api.get("/v1/card-sets", headers=bearer(generator))
+    assert [item["id"] for item in listed.json()] == [first.json()["id"]]
+
+    user_id = uuid.UUID((await api.get("/v1/me", headers=bearer(generator))).json()["id"])
+    async with workspace.database.session() as session:
+        found = await session.execute(
+            select(CreditLedgerEntry).where(CreditLedgerEntry.user_id == user_id)
+        )
+        entries = list(found.scalars().all())
+    settled = [entry for entry in entries if entry.status is LedgerStatus.SETTLED]
+    assert len(settled) == 1
+    assert all(
+        entry.charged_credits == 0 for entry in entries if entry.status is LedgerStatus.RELEASED
+    )
+    # **The invariant, stated as the sum**: whatever the interleaving, everything charged for
+    # this key together equals the one action that settled.
+    assert sum(entry.charged_credits or 0 for entry in entries) == settled[0].charged_credits
+
+
+async def test_a_second_winner_under_one_key_stores_nothing_and_is_charged_nothing(
+    api: httpx2.AsyncClient,
+    generator: str,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """**The same failure, driven deterministically at the service.**
+
+    Two generations run to completion under one key — which is what two callers whose lease
+    lapsed both do. The second's write finds the first's row and raises `DuplicateSetError`, so:
+
+    - **one set exists**, and the second caller is handed it rather than a second artifact;
+    - **the second caller's hold is released**, because the raise happens inside it, so the
+      student pays for one answer and not two;
+    - and the discarded answer's cost is on Eulen's ledger as `FAILED_ACTION` rather than
+      nowhere, which is what made the old behaviour silent rather than merely wrong.
+    """
+    answering.say("agent_task", answer(_flashcard_answer()))
+    user_id = uuid.UUID((await api.get("/v1/me", headers=bearer(generator))).json()["id"])
+
+    async def generate() -> str:
+        async with workspace.database.session() as session:
+            subscription = await resolve_subscription(session, user_id)
+            card_set = await card_generation.generate(
+                workspace.database,
+                session,
+                metered=workspace.metered,
+                subscription=subscription,
+                owner_user_id=user_id,
+                source_text="Cells divide.",
+                title="Cells",
+                kind=CardSetKind.FLASHCARDS,
+                count=1,
+                language=Language.EN,
+                idempotency_key="race-1",
+            )
+            return str(card_set.id)
+
+    first = await generate()
+    with pytest.raises(cards.DuplicateSetError) as lost:
+        await generate()
+
+    assert str(lost.value.existing.id) == first
+    listed = await api.get("/v1/card-sets", headers=bearer(generator))
+    assert [item["id"] for item in listed.json()] == [first]
+
+    async with workspace.database.session() as session:
+        found = await session.execute(
+            select(CreditLedgerEntry).where(CreditLedgerEntry.user_id == user_id)
+        )
+        entries = list(found.scalars().all())
+        lines = await session.execute(select(LedgerLine).where(LedgerLine.user_id == user_id))
+        ledger_lines = list(lines.scalars().all())
+    settled = [entry for entry in entries if entry.status is LedgerStatus.SETTLED]
+    released = [entry for entry in entries if entry.status is LedgerStatus.RELEASED]
+    assert len(settled) == 1 and settled[0].charged_credits is not None
+    assert len(released) == 1 and released[0].charged_credits == 0
+    # The discarded answer is recorded, attributed to Eulen, at its own request's bound.
+    platform = [line for line in ledger_lines if line.attribution is Attribution.PLATFORM]
+    assert len(platform) == 1
+    assert platform[0].cause is AbsorbedCause.FAILED_ACTION
+    assert platform[0].estimated is True
+    assert platform[0].credits > 0
 
 
 async def test_a_lease_that_lapses_frees_the_key_for_the_next_attempt(

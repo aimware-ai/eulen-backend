@@ -41,6 +41,25 @@ class CardShapeError(ValueError):
     """A card's fields do not match what its `kind` requires."""
 
 
+class DuplicateSetError(RuntimeError):
+    """The key already named a set, so this attempt wrote nothing.
+
+    **Raised rather than returning the winner, because the caller has a decision to make that
+    only it can.** A caller that lost this race has spent a model call on an artifact that was
+    discarded, and whether the student pays for that is a billing decision — the *route* answers
+    no (Eulen's lease lapsed, and the student already has their set), while an agent task that
+    somehow reached here answers yes, because its hold covers the increment it delivered as well.
+    Returning the existing set silently made that decision for everyone, and the answer it made
+    was "the student pays for a call whose result nobody will ever see".
+    """
+
+    def __init__(self, existing: CardSet) -> None:
+        self.existing = existing
+        super().__init__(
+            f"The idempotency key already named set {existing.id}, so nothing was written."
+        )
+
+
 class AttemptError(ValueError):
     """A submitted review does not answer the set it was made against.
 
@@ -86,8 +105,9 @@ async def create_set(
     model call, so a client that retried after a dropped connection and got a second set would
     have paid twice for one answer — and a redelivered agent task would have produced the same
     set twice. The write is attempted inside a savepoint so a duplicate key is a select rather
-    than a poisoned transaction, which is also what makes two genuinely concurrent retries
-    resolve to one set: the second finds the first's row.
+    than a poisoned transaction, which is also what makes two genuinely concurrent attempts
+    resolve to one set: the second finds the first's row and raises `DuplicateSetError`, so the
+    caller decides what a discarded artifact costs (`DuplicateSetError`'s note).
 
     The set and its cards are written together and flushed together, so a card that fails its
     shape rules leaves no set behind — the caller's transaction either holds both or neither.
@@ -116,7 +136,7 @@ async def create_set(
         existing = await by_idempotency_key(session, owner_user_id, idempotency_key)
         if existing is None:  # pragma: no cover — the constraint that fired was that one
             raise
-        return existing
+        raise DuplicateSetError(existing) from None
 
     for index, (card_kind, prompt, answer, choices) in enumerate(cards):
         session.add(
@@ -397,6 +417,7 @@ __all__ = [
     "MAX_ATTEMPT_HISTORY",
     "AttemptError",
     "CardShapeError",
+    "DuplicateSetError",
     "Submitted",
     "attempt_results",
     "by_idempotency_key",

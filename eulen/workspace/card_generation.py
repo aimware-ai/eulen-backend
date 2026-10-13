@@ -215,6 +215,22 @@ async def generate(
                 cards=rows,
                 idempotency_key=idempotency_key,
             )
+    except cards.DuplicateSetError as lost:
+        # **The lease lapsed and someone else wrote the set under this key.** The write raised
+        # *inside* the hold, so `adopt` has already released it: the student is charged nothing
+        # for an artifact that was discarded, and the redundant call is recorded as Eulen's.
+        #
+        # That is the right way round, and it is the whole reason this is not a silent return:
+        # the student asked once and has their set, and the second call exists only because
+        # Eulen's lease — sized to fifteen minutes, released in a `finally` — did not survive a
+        # failover or a clock jump. A spend nobody's result reaches is Eulen's, by the same rule
+        # that gives away a released action. The alternative, charging it, is what the
+        # overlapping case did before this: one artifact, two charges, and no record saying so.
+        logger.warning(
+            "A generation lost the write race for its key; its call is Eulen's",
+            extra={"card_set_id": str(lost.existing.id)},
+        )
+        return lost.existing
     except (cards.CardShapeError, GenerationRefusedError) as error:
         raise GenerationRefusedError(str(error)) from error
 
@@ -273,6 +289,18 @@ async def store_task_set(
             cards=rows,
             idempotency_key=task_set_key(task_id, run_id),
         )
+    except cards.DuplicateSetError as lost:
+        # **The other side of `generate`'s decision, and it is the opposite one on purpose.** A
+        # run that reaches here already stored this set — the lookup above is what usually
+        # catches that, so this is a redelivery that raced itself — and the run's hold covers the
+        # increment it delivered as well as the cards. Releasing it here would give away an
+        # increment the student has already read, so the set is returned and the run settles as
+        # it would have: what the run cost, once.
+        logger.info(
+            "A run's second attempt found the set its first attempt stored",
+            extra={"task_id": str(task_id), "task_run_id": str(run_id)},
+        )
+        return lost.existing
     except (cards.CardShapeError, GenerationRefusedError):
         logger.warning(
             "An agent task produced a card set that failed the shape rules; it was not stored",
