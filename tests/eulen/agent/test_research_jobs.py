@@ -1103,3 +1103,203 @@ async def test_council_takes_are_ordered_by_position_within_a_stage(
     read = (await api.get(f"/v1/council/sessions/{session_id}", headers=bearer(TOKEN))).json()
     take_entries = [entry for entry in read["takes"] if entry["stage"] == CouncilStage.TAKE.value]
     assert [entry["content"] for entry in take_entries] == [take.content for take in by_position]
+
+
+# ----------------------------------------------------- recovery, billing and stream ---
+
+
+async def _entry(runtime: AgentRuntime, reservation_id: uuid.UUID | None) -> CreditLedgerEntry:
+    assert reservation_id is not None
+    async with runtime.database.session() as session:
+        found = await session.execute(
+            select(CreditLedgerEntry).where(CreditLedgerEntry.reservation_id == reservation_id)
+        )
+        entry = found.scalar_one()
+        session.expunge(entry)
+    return entry
+
+
+async def test_a_settlement_a_crash_interrupted_is_finished_from_the_checkpoint(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run's calls live in its checkpoint, not the ledger, so the settlement a crash
+    interrupted reads them from there.
+
+    The redelivery of a run the report reached settles from `checkpoint.calls` — and it must,
+    because a model call is priced only at settlement, so the ledger holds none of them. A list
+    of bare `ModelCall`s where the ledger wants `Recorded` did nothing but raise, leaving the run
+    delivered and never charged (founder, 2026-10-13)."""
+    runtime = bounded
+    await _student(api, identity, subscribe)
+    run_id, _ = await _started(api)
+    await _corpus(runtime)
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), answer("Mitosis is the thing."))
+    provider.say(DEEP_RESEARCH_SYNTHESIS, answer('Mitosis "separates the chromosomes" [1].'))
+
+    real = runtime.credits.settle
+    attempts = {"count": 0}
+
+    async def flaky(*args: Any, **kwargs: Any) -> Any:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise ConnectionError("the ledger write failed")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(runtime.credits, "settle", flaky)
+
+    with pytest.raises(ConnectionError):
+        await jobs.run_deep_research(_ctx(runtime), str(run_id))
+
+    run = await _run(runtime, run_id)
+    # The report was delivered and the run marked complete; only its charge is outstanding, and
+    # the checkpoint is still there for the redelivery to read.
+    assert run.status is DeepResearchStatus.COMPLETED
+    assert run.message_id is not None
+    assert run.checkpoint is not None
+    assert await _ledger_status(runtime, run.reservation_id) is LedgerStatus.RESERVED
+
+    # The redelivery finishes the settlement, from the checkpoint's recorded calls.
+    await jobs.run_deep_research(_ctx(runtime), str(run_id))
+    assert await _ledger_status(runtime, run.reservation_id) is LedgerStatus.SETTLED
+
+
+async def test_a_failed_runs_calls_are_recorded_as_eulens(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§20.5: a run that fails charges the student nothing, and what it spent is in the register.
+
+    The calls are handed to the release because the ledger does not hold them yet — a release
+    that named none of them refunded the hold and dropped the run's real cost out of the register
+    entirely (founder, 2026-10-13)."""
+    runtime = bounded
+    await _student(api, identity, subscribe)
+    run_id, _ = await _started(api)
+    await _corpus(runtime)
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), answer("Mitosis is the thing."))
+    provider.say(DEEP_RESEARCH_SYNTHESIS, unavailable())
+
+    with pytest.raises(InferenceError):
+        await jobs.run_deep_research(_ctx(runtime), str(run_id))
+
+    run = await _run(runtime, run_id)
+    assert run.status is DeepResearchStatus.FAILED
+
+    entry = await _entry(runtime, run.reservation_id)
+    assert entry.status is LedgerStatus.RELEASED
+    assert entry.charged_credits == 0
+    assert entry.absorbed_usd > 0, "the calls the run made are Eulen's, and in the register"
+
+
+async def test_a_run_is_followable_over_its_own_stream(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§12.3's progress reaches a client through the run's own stream (founder, 2026-10-13).
+
+    The batches it publishes, and the terminal event that ends the follow — before this route
+    existed the events were written to a key nothing read, so progress was pollable only."""
+    runtime = bounded
+    await _student(api, identity, subscribe)
+    run_id, _ = await _started(api)
+    await _corpus(runtime)
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), answer("Mitosis is the thing."))
+    provider.say(DEEP_RESEARCH_SYNTHESIS, answer('Mitosis "separates the chromosomes" [1].'))
+    assert await jobs.run_deep_research(_ctx(runtime), str(run_id)) == "done"
+
+    response = await api.get(f"/v1/deep-research/{run_id}/events", headers=bearer(TOKEN))
+
+    assert response.status_code == 200
+    kinds = [
+        line[len("event: ") :] for line in response.text.splitlines() if line.startswith("event: ")
+    ]
+    assert "research_progress" in kinds, "the batch progress the run published"
+    assert kinds[-1] == "done", "and the terminal event, which ends the follow"
+
+
+async def test_cancelling_a_queued_session_releases_it_and_publishes_cancelled(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+) -> None:
+    """§13.2, founder 2026-10-13: a session cancelled before its job started is released here,
+    because nothing else will settle it, and the stream says so rather than going quiet."""
+    runtime = bounded
+    await _student(api, identity, subscribe)
+    session_id = await _council(api)
+
+    response = await api.post(f"/v1/council/sessions/{session_id}/cancel", headers=bearer(TOKEN))
+
+    assert response.status_code == 200
+    assert response.json()["status"] == CouncilStatus.CANCELLED.value
+    async with runtime.database.session() as session:
+        found = await session.get(CouncilSession, session_id)
+        assert found is not None
+        assert found.status is CouncilStatus.CANCELLED
+        reservation_id = found.reservation_id
+    assert await _ledger_status(runtime, reservation_id) is LedgerStatus.RELEASED
+
+    events = await runtime.stream.replay(str(session_id), after=None)
+    assert [event.kind.value for event in events][-1] == "cancelled"
+
+
+async def test_a_cancelled_session_stops_at_a_boundary_and_pays_for_what_it_did(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§13.2, founder 2026-10-13: a session cancelled while its takes are in flight stops before
+    the reviews, delivers no answer, is charged for the takes it made, and never says it is
+    ready."""
+    runtime = bounded
+    user_id = await _student(api, identity, subscribe)
+    session_id = await _council(api)
+
+    async def cancel() -> None:
+        async with runtime.database.session() as session:
+            row = await session.get(CouncilSession, session_id)
+            assert row is not None
+            row.status = CouncilStatus.CANCELLED
+
+    provider.before(Purpose.COUNCIL_TAKE.value, cancel)
+    provider.say(
+        Purpose.COUNCIL_TAKE.value,
+        *(answer(f"take {index}") for index in range(bounded.settings.council_panelist_count)),
+    )
+    provider.say(Purpose.COUNCIL_REVIEW.value, answer("a review"))
+    provider.say(Purpose.COUNCIL_SYNTHESIS.value, answer("The considered answer."))
+
+    assert await jobs.run_council(_ctx(runtime), str(session_id)) == "done"
+
+    async with runtime.database.session() as session:
+        found = await session.get(CouncilSession, session_id)
+        assert found is not None
+        assert found.status is CouncilStatus.CANCELLED
+        reservation_id = found.reservation_id
+    # The take stage ran; the review and synthesis stages did not.
+    assert provider.bodies(Purpose.COUNCIL_REVIEW.value) == []
+    assert provider.bodies(Purpose.COUNCIL_SYNTHESIS.value) == []
+    assert await _ledger_status(runtime, reservation_id) is LedgerStatus.SETTLED
+    async with runtime.database.session() as session:
+        notifications = (
+            (await session.execute(select(Notification).where(Notification.user_id == user_id)))
+            .scalars()
+            .all()
+        )
+    assert list(notifications) == [], "a cancelled session is not 'ready'"
+    events = await runtime.stream.replay(str(session_id), after=None)
+    assert [event.kind.value for event in events][-1] == "cancelled"

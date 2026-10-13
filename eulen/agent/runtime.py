@@ -15,7 +15,12 @@ from fastapi import Request
 
 from config.base import AppSettings
 from eulen.accounts.credits import CreditService
-from eulen.chat.streaming import GenerationStream, NotificationStream, ThreadActivity
+from eulen.chat.streaming import (
+    GenerationStream,
+    NotificationStream,
+    StreamHub,
+    ThreadActivity,
+)
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient
@@ -63,6 +68,12 @@ class AgentRuntime:
     """Each thread's running turn and queue (§7.9) — republished after a departure
     withdraws what the departing participants had waiting, so every watcher sees it go."""
 
+    hub: StreamHub
+    """The process's one stream reader (§7.5, §7.9), shared with `chat`: what lets
+    `GET /v1/deep-research/{id}/events` and its Council counterpart follow a run's or a
+    session's own stream (`stream` above) the moment it is written, rather than leaving the
+    progress a run publishes (`research_progress`) on a key nothing reads."""
+
     settings: AppSettings
     queue: ArqRedis | None = None
 
@@ -96,6 +107,7 @@ def build_agent_runtime(
     notifications: NotificationStream,
     notifier: Notifier,
     activity: ThreadActivity,
+    hub: StreamHub,
     queue: ArqRedis | None,
     agent_queue_name: str = "",
 ) -> AgentRuntime:
@@ -115,6 +127,7 @@ def build_agent_runtime(
         notifications=notifications,
         notifier=notifier,
         activity=activity,
+        hub=hub,
         settings=settings,
         queue=queue,
         agent_queue_name=agent_queue_name,

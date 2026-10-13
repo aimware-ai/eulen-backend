@@ -229,6 +229,16 @@ class EventKind(StrEnum):
     ERROR = "error"
     """The generation failed, with a typed code (§26.3) and never a provider's own text."""
 
+    CANCELLED = "cancelled"
+    """A Deep Research run or Council session was cancelled by its student, and nothing was
+    delivered (§12.3, §13.2, founder 2026-10-13). Terminal, like `DONE`.
+
+    **The terminal event a cancelled run used to go without.** Its stream previously said
+    `research_progress` and then stopped, so a follower could not tell a cancelled run from one
+    still working — the run's own row carried the fact, but nothing on the stream did. Carries the
+    stream's own target id and nothing else: there is no message, because a cancelled report is
+    never put in front of anyone."""
+
 
 @dataclass(frozen=True, slots=True)
 class Event:
@@ -257,7 +267,7 @@ class Event:
 
 
 TERMINAL: Final[frozenset[EventKind]] = frozenset(
-    {EventKind.DONE, EventKind.ERROR, EventKind.STOPPED, EventKind.WITHDRAWN}
+    {EventKind.DONE, EventKind.ERROR, EventKind.STOPPED, EventKind.WITHDRAWN, EventKind.CANCELLED}
 )
 """The events after which a generation's or a submission's stream says nothing more."""
 
@@ -656,6 +666,14 @@ def diagrams(entries: Sequence[InlineDiagram]) -> Event:
 
 def done(*, message_id: str) -> Event:
     return Event(kind=EventKind.DONE, data={"message_id": message_id})
+
+
+def cancelled(*, target_id: str) -> Event:
+    """A cancelled run's or session's terminal event. See `EventKind.CANCELLED`.
+
+    `target_id` is the run's or session's own id — the stream's key — so a client following
+    several knows which one ended."""
+    return Event(kind=EventKind.CANCELLED, data={"id": target_id})
 
 
 def error(code: str, details: Mapping[str, Any] | None = None) -> Event:

@@ -76,6 +76,7 @@ from eulen.chat.models import MessageCitation, Thread
 from eulen.chat.streaming import (
     GenerationStream,
     NotificationStream,
+    cancelled,
     done,
     error,
     research_progress,
@@ -421,7 +422,16 @@ async def execute(
             return
         if run.status is DeepResearchStatus.FAILED:
             if reservation is not None:
-                await _release(collaborators, subscription, reservation)
+                # A failure whose release a crash interrupted, finished from the checkpoint the
+                # run kept — the calls it made are still nowhere in the ledger, so without them
+                # the register would lose what the run cost.
+                checkpoint = ResearchCheckpoint.load(run.checkpoint)
+                await _release(
+                    collaborators,
+                    subscription,
+                    reservation,
+                    calls=checkpoint.calls if checkpoint is not None else (),
+                )
             return
         if reservation is None:
             # Closed already — settled or released by whoever closed it — so there is
@@ -477,12 +487,12 @@ async def execute(
 
     transcript: tuple[WireMessage, ...] = (region_a(language), *context, WireMessage.user(query))
     if checkpoint is not None:
-        # Re-seed the calls the earlier attempt already made, so the settlement that closes
-        # this run prices them exactly once (§18.6): they were never written to the ledger —
-        # model calls are priced only at settlement — so losing them would leave the student
-        # undercharged and Eulen absorbing work it was given.
-        for call in checkpoint.calls:
-            turn.record_call(call)
+        # Re-seat the calls the earlier attempt already made, so the settlement that closes
+        # this run prices them exactly once and to the payer each already had (§18.6, §18.9):
+        # they were never written to the ledger — model calls are priced only at settlement —
+        # so losing them would leave the student undercharged, and re-seating them as the
+        # `Turn`'s own would turn a citation regeneration into the student's cost.
+        turn.restore(checkpoint.calls)
         stats = checkpoint.restore_statistics(query, language=language.value)
         budget = checkpoint.restore_budget()
         plan = DeepResearchPlan(angles=list(checkpoint.angles) or [query])
@@ -590,7 +600,12 @@ async def execute(
                     stop_reason=stop_reason,
                     message_id=None,
                 )
-                await _clear_checkpoint(collaborators.database, run_id)
+                # The checkpoint is **not** cleared here: the settlement at the end of the run
+                # reads it if a crash interrupts this attempt between here and there, so a
+                # cancelled run's calls are still priced (the tail clears it once settled).
+                # A terminal event, so a follower learns the run ended rather than waiting for a
+                # report that is not coming (founder, 2026-10-13).
+                await collaborators.stream.publish(str(run_id), cancelled(target_id=str(run_id)))
             else:
                 turn.release_protection()
                 message_id = await _write_report(
@@ -614,7 +629,9 @@ async def execute(
                         stop_reason=DeepResearchStopReason.CANCELLED,
                         message_id=None,
                     )
-                    await _clear_checkpoint(collaborators.database, run_id)
+                    await collaborators.stream.publish(
+                        str(run_id), cancelled(target_id=str(run_id))
+                    )
                 else:
                     await _finish(
                         collaborators.database,
@@ -647,13 +664,16 @@ async def execute(
                 stop_reason=DeepResearchStopReason.FAILED,
                 message_id=None,
             )
-            await _clear_checkpoint(collaborators.database, run_id)
             await collaborators.stream.publish(
                 str(run_id), error(errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
             )
             # Failed on Eulen's or the provider's side: nothing is charged, and what the run
             # had cost is recorded as Eulen's (§20.5).
-            await _release(collaborators, subscription, turn.reservation)
+            await _release(collaborators, subscription, turn.reservation, calls=turn.recorded)
+            # **After the release, never before.** The checkpoint is where the run's calls are
+            # for the redelivery that finds a `failed` run with an open hold; clearing it first
+            # would leave that path nothing to price and drop the run's cost out of the register.
+            await _clear_checkpoint(collaborators.database, run_id)
             await collaborators.notifications.publish(str(user_id), done(message_id=str(run_id)))
         raise
 
@@ -682,7 +702,7 @@ def _checkpoint_of(
         transcript=transcript,
         budget=budget,
         stats=stats,
-        calls=turn.calls,
+        calls=turn.recorded,
     )
 
 
@@ -809,18 +829,25 @@ async def _settle(
 
 
 async def _release(
-    collaborators: RunCollaborators, subscription: Subscription, reservation: Reservation
+    collaborators: RunCollaborators,
+    subscription: Subscription,
+    reservation: Reservation,
+    *,
+    calls: tuple[Recorded, ...],
 ) -> None:
-    """Release a run's hold whole and record what it had cost as Eulen's (§18.5, §20.5).
+    """Release a run's hold whole and record what it had cost as Eulen's (§18.5, §20.5, §18.9).
 
-    A failed run takes no arguments for its calls: whatever it had already recorded is priced
-    from the ledger's own lines, so a release that lands after a crash still absorbs what the
-    run spent rather than nothing."""
+    `calls` is every call the run made. They must be handed over because the ledger does not
+    hold them yet — a model call is priced only at settlement — so a release that named none of
+    them would refund the hold and leave the run's real cost out of the register entirely. A
+    retrieval rung's own lines are re-attributed by `ledger.release` itself, which is the one
+    moment a line's payer changes (a failed action's student line becomes Eulen's)."""
     async with collaborators.database.session() as session:
         await collaborators.credits.release(
             session,
             subscription,
             reservation=reservation,
+            calls=calls,
             at=datetime.now(UTC),
         )
 
@@ -999,10 +1026,13 @@ async def _save_report(
 ) -> None:
     """Write the report stage's progress onto the run's checkpoint (founder, 2026-10-13).
 
-    The calls made so far travel with it, so a resumed attempt settles them exactly once (§18.6)
-    and never re-spends a call whose result is already here.
+    Every call made so far travels with it — the report's included, and each with the payer it
+    already had — so a resumed attempt settles them exactly once (§18.6) and never re-spends a
+    call whose result is already here.
     """
-    updated = checkpoint.with_report(report=current, attempts=attempts, done=done, calls=turn.calls)
+    updated = checkpoint.with_report(
+        report=current, attempts=attempts, done=done, calls=turn.recorded
+    )
     async with collaborators.database.session() as session:
         run = await session.get(DeepResearchRun, run_id)
         if run is not None:

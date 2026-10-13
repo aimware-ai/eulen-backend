@@ -42,7 +42,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -325,6 +325,17 @@ class Turn:
         student's query embedding, made before the turn's hold was open (§10.5) — like any
         other call."""
         self._recorded.append(Recorded(call=call))
+
+    def restore(self, recorded: Sequence[Recorded]) -> None:
+        """Re-seat calls a previous attempt of this same action already made (§18.6, §12.3).
+
+        A Deep Research run a crash interrupted keeps its calls in its checkpoint
+        (`agent/checkpoint.py`); this puts them back on the `Turn` the resumed attempt settles
+        with, so every call the run made is priced exactly once — and to the payer it already
+        had, since the records carry their own attribution and cause — rather than being lost
+        with the memory of the attempt that made them.
+        """
+        self._recorded.extend(recorded)
 
     def record_vendor(self, use: VendorUse) -> None:
         """Charge a vendor call this turn caused, at its catalogued price."""

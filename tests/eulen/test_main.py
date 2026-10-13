@@ -87,8 +87,13 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/threads/{thread_id}/deep-research",
         "/v1/deep-research/{run_id}",
         "/v1/deep-research/{run_id}/cancel",
+        # §12.3's progress the run's own stream carries, and §13.2's for a session: the follow
+        # route each of them never had (founder, 2026-10-13).
+        "/v1/deep-research/{run_id}/events",
         "/v1/council/sessions",
         "/v1/council/sessions/{session_id}",
+        "/v1/council/sessions/{session_id}/cancel",
+        "/v1/council/sessions/{session_id}/events",
         "/v1/tasks",
         "/v1/tasks/{task_id}",
         "/v1/tasks/{task_id}/runs",

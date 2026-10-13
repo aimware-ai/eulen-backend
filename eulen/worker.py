@@ -97,7 +97,12 @@ from eulen.chat.jobs import (
     sweep_stalled_turns,
 )
 from eulen.chat.runtime import ChatRuntime, build_chat_runtime
-from eulen.chat.streaming import GenerationStream, NotificationStream, ThreadActivity
+from eulen.chat.streaming import (
+    GenerationStream,
+    NotificationStream,
+    StreamHub,
+    ThreadActivity,
+)
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import KeyRole, RedisConnection, RedisNotConfiguredError, namespaced_key
@@ -809,6 +814,11 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         agent_notifications,
         notifier,
         ThreadActivity(redis),
+        # A hub of this process's own: the worker serves no SSE route, so nothing here follows a
+        # stream, but the runtime is built through the same factory the API uses and a `hub` it
+        # did not build would be the one field differing between the two. Lazy — a `StreamHub`
+        # opens no connection until something follows.
+        StreamHub(redis),
         # This process's own pool and the queue a reserved run belongs on: the recovery sweep
         # (`eulen/agent/recovery`) re-dispatches a run whose first hand-over was lost, and it
         # reads both from here rather than resolving them through `eulen.worker` (a cycle).

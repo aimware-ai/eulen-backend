@@ -13,11 +13,13 @@ deliberation itself is what takes minutes and belongs on a worker (§24.1).
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request, status
+from fastapi import APIRouter, Header, Query, Request, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -75,14 +77,52 @@ from eulen.billing.admin import SignedRequest
 from eulen.chat import conductor
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message
-from eulen.chat.router import MAX_PAGE_SIZE, THREAD_PAGE_SIZE
+from eulen.chat.router import MAX_PAGE_SIZE, SSE_HEADERS, SSE_MEDIA_TYPE, THREAD_PAGE_SIZE
 from eulen.chat.schemas import ThreadPage, ThreadResponse
+from eulen.chat.streaming import KEEP_ALIVE, TERMINAL, Event, cancelled, done, error
 from eulen.data.engine import Database
 from eulen.worker import queue_for
 from eulen.workspace.diagrams import inline_diagrams
 
 router = APIRouter(prefix="/v1", tags=["agent"])
 internal_router = APIRouter(prefix="/internal/v1/agent", tags=["internal"], include_in_schema=False)
+
+
+def _follow(
+    runtime: AgentRuntime, key: str, after: str | None, *, expired: Event | None = None
+) -> StreamingResponse:
+    """Follow one run's or session's own stream from `after` to its end (§7.5, §12.3).
+
+    The same mechanism `chat/router.py` gives a generation, over the stream a Deep Research run
+    or a Council session publishes its progress to. `after` is the client's `Last-Event-ID`, so a
+    reconnecting tab resumes exactly where it stopped; a `None` from the hub is a keep-alive,
+    which a run that goes minutes between batches needs; and the follow **ends on a terminal
+    event**, like a generation's, rather than tailing a stream that has said all it will.
+
+    `expired` is the terminal event to yield for a run that already ended whose buffer has since
+    expired (an hour after the last write, §7.5), so a late reattachment still ends rather than
+    waiting on a key that will never be written again.
+    """
+    hub = runtime.hub
+    stream = runtime.stream
+
+    async def frames() -> AsyncIterator[str]:
+        if expired is not None and not await stream.exists(key):
+            yield expired.sse()
+            return
+        events = hub.follow(key, after=after)
+        try:
+            async for event in events:
+                if event is None:
+                    yield KEEP_ALIVE
+                    continue
+                yield event.sse()
+                if event.kind in TERMINAL:
+                    return
+        finally:
+            await events.aclose()
+
+    return StreamingResponse(frames(), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS)
 
 
 # --------------------------------------------------------------------- Deep Research ---
@@ -137,6 +177,35 @@ async def get_deep_research(
     return await _deep_research_response(runtime.database, run_id, principal.user_id)
 
 
+@router.get("/deep-research/{run_id}/events", summary="Follow a Deep Research run (SSE)")
+async def deep_research_events(
+    request: Request,
+    principal: PrincipalDep,
+    run_id: uuid.UUID,
+    last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+) -> StreamingResponse:
+    """§12.3's live progress for one run, over that run's own stream.
+
+    **The reader the run's stream never had.** A run publishes `research_progress` after every
+    batch and a terminal event when it ends, all on a stream keyed by its own id — and nothing
+    followed it, so a client could watch progress only by polling `GET /v1/deep-research/{id}`.
+    This is that follow: owner-only, like the run itself (§16.5), and resuming from
+    `Last-Event-ID` for a tab that dropped."""
+    runtime = runtime_of(request)
+    expired: Event | None = None
+    async with runtime.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        if run is None or run.user_id != principal.user_id:
+            raise errors.not_found()
+        if run.status is DeepResearchStatus.COMPLETED and run.message_id is not None:
+            expired = done(message_id=str(run.message_id))
+        elif run.status is DeepResearchStatus.CANCELLED:
+            expired = cancelled(target_id=str(run_id))
+        elif run.status is DeepResearchStatus.FAILED:
+            expired = error(errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
+    return _follow(runtime, runtime.stream.key(str(run_id)), last_event_id, expired=expired)
+
+
 async def _deep_research_response(
     database: Database, run_id: uuid.UUID, user_id: uuid.UUID
 ) -> DeepResearchResponse:
@@ -177,6 +246,7 @@ async def cancel_deep_research(
     charged), with nothing performed. The row is locked for the decision, and the job
     takes the same lock to move `queued` to `running`, so exactly one side releases."""
     runtime = runtime_of(request)
+    released = False
     async with runtime.database.session() as session:
         run = await session.get(DeepResearchRun, run_id, with_for_update=True)
         if run is None or run.user_id != principal.user_id:
@@ -190,9 +260,17 @@ async def cancel_deep_research(
                 status=DeepResearchStatus.CANCELLED,
                 stop_reason=DeepResearchStopReason.CANCELLED,
             )
+            # A run still `queued` never reaches the worker, so the stream's terminal event is
+            # published here rather than by the job (founder, 2026-10-13) — otherwise a follower
+            # would wait on a stream that had already said everything it was going to.
+            released = True
         elif run.status is DeepResearchStatus.RUNNING:
+            # The running job observes this between batches and settles, and publishes the
+            # stream's terminal event itself.
             run.status = DeepResearchStatus.CANCELLED
         await session.flush()
+    if released:
+        await runtime.stream.publish(str(run_id), cancelled(target_id=str(run_id)))
     return await _deep_research_response(runtime.database, run_id, principal.user_id)
 
 
@@ -325,6 +403,76 @@ async def get_council(
     request: Request, principal: PrincipalDep, session_id: uuid.UUID
 ) -> CouncilResponse:
     runtime = runtime_of(request)
+    return await _council_response(
+        runtime.database,
+        session_id,
+        principal.user_id,
+        diagram_max_characters=runtime.settings.diagram_max_characters,
+    )
+
+
+@router.get("/council/sessions/{session_id}/events", summary="Follow a Council session (SSE)")
+async def council_events(
+    request: Request,
+    principal: PrincipalDep,
+    session_id: uuid.UUID,
+    last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+) -> StreamingResponse:
+    """§13.2's live progress for one session, over that session's own stream.
+
+    The Council counterpart of `deep_research_events`, for the same reason: a session's terminal
+    event (`done`, `cancelled` or `error`) is written to a stream keyed by its own id, and a
+    deliberation takes minutes, so a client needs a way to wait on it rather than poll.
+    Owner-only, like the session itself."""
+    runtime = runtime_of(request)
+    expired: Event | None = None
+    async with runtime.database.session() as session:
+        found = await session.get(CouncilSession, session_id)
+        if found is None or found.user_id != principal.user_id:
+            raise errors.not_found()
+        if found.status is CouncilStatus.COMPLETED:
+            expired = done(message_id=str(session_id))
+        elif found.status is CouncilStatus.CANCELLED:
+            expired = cancelled(target_id=str(session_id))
+        elif found.status is CouncilStatus.FAILED:
+            expired = error(errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
+    return _follow(runtime, runtime.stream.key(str(session_id)), last_event_id, expired=expired)
+
+
+@router.post("/council/sessions/{session_id}/cancel", summary="Cancel a Council session")
+async def cancel_council(
+    request: Request, principal: ConsumingPrincipalDep, session_id: uuid.UUID
+) -> CouncilResponse:
+    """§13.2, founder 2026-10-13: a session can be cancelled, and what it costs is what it did.
+
+    **Cancelled while still `queued`: released here and charged nothing** — no call was made
+    (§18.5) — and its terminal event is published from here, because the worker will never see a
+    session that is no longer `queued` or `running`. **Cancelled while `running`:** marked
+    `cancelled`, and the job observes that at its next stage boundary, stops there, and settles
+    against the calls it had already made — stopping was the student's choice, so the work
+    performed is theirs (§18.5), exactly as a cancelled Deep Research run's is (§12.3). The row is
+    locked for the decision, and the job takes the same lock to move `queued` to `running`, so
+    exactly one side releases."""
+    runtime = runtime_of(request)
+    released = False
+    async with runtime.database.session() as session:
+        found = await session.get(CouncilSession, session_id, with_for_update=True)
+        if found is None or found.user_id != principal.user_id:
+            raise errors.not_found()
+        if found.status is CouncilStatus.QUEUED:
+            found.status = CouncilStatus.CANCELLED
+            found.finished_at = datetime.now(UTC)
+            await _release_unstarted(
+                runtime, session, found.reservation_id, principal.entitlements.subscription
+            )
+            released = True
+        elif found.status is CouncilStatus.RUNNING:
+            # The running job observes this between stages and settles, publishing the stream's
+            # terminal event itself.
+            found.status = CouncilStatus.CANCELLED
+        await session.flush()
+    if released:
+        await runtime.stream.publish(str(session_id), cancelled(target_id=str(session_id)))
     return await _council_response(
         runtime.database,
         session_id,

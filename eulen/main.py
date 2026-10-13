@@ -236,6 +236,9 @@ def _build_lifespan(
                 NotificationStream(redis),
                 notifier,
                 chat.activity,
+                # The chat layer's own hub: one stream reader per process (§7.5), which the
+                # agent routes follow a run's or a session's stream through.
+                chat.hub,
                 queue,
                 queue_of(RUN_DEEP_RESEARCH),
             ),

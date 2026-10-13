@@ -15,11 +15,18 @@ the run had already made are re-seeded onto the resumed `Turn` (`Turn.record_cal
 settlement that eventually closes the run prices them exactly once (§18.6) rather than losing
 them and leaving Eulen to absorb work the student was given.
 
-**What is deliberately not here.** The report itself: its synthesis is the run's last step and
-is re-run whole if a crash lands inside it, because a half-delivered report is worse than a
-second call — and the delivery is what a checkpoint cannot make idempotent without duplicating a
-message. A run that reached a terminal state has no checkpoint to read (the column is cleared
-when it is written), so the ordinary redelivery of a finished run is a no-op, not a resume.
+**The report is checkpointed too** (founder, 2026-10-13). The synthesis and any citation
+regeneration are model calls the run pays for, so the text they produced is written here as it
+returns and a resume reuses it rather than spending the call again. Delivery is made idempotent a
+different way — by the run's own `message_id`, written in the same transaction as the message
+(`deep_research._deliver`) — because a checkpoint cannot commit a message. A run that reaches a
+terminal state has its checkpoint cleared once it has settled, so the ordinary redelivery of a
+finished run is a no-op rather than a resume; a run whose settlement a crash interrupted still
+reads it, to price the calls the report made.
+
+**The calls are `Recorded`, not bare `ModelCall`s.** Each carries its attribution and cause, so a
+resume re-seats a citation regeneration as Eulen's own cost rather than as the student's (§18.9),
+and `credits.price_calls` — the only reader — takes exactly this type.
 """
 
 from __future__ import annotations
@@ -30,7 +37,9 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from eulen.accounts.credits import Recorded
 from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.accounts.metering import AbsorbedCause, Attribution
 from eulen.agent.research_tools import ResearchBudget
 from eulen.agent.stopcondition import RunTermStatistics
 from eulen.inference.wire import Message as WireMessage
@@ -105,12 +114,16 @@ def _load_passage(payload: Mapping[str, Any]) -> Passage:
     )
 
 
-def _dump_call(call: ModelCall) -> dict[str, Any]:
-    """One recorded model call, so a resumed run's settlement prices it exactly (§18.6).
+def _dump_recorded(recorded: Recorded) -> dict[str, Any]:
+    """One recorded call, so a resumed run's settlement prices it exactly and to the right
+    payer (§18.6, §18.9).
 
     The `step_key` travels with it: `ledger.write_lines` is idempotent on it, so a call that
-    somehow reached the ledger before the crash is written once, not twice.
+    somehow reached the ledger before the crash is written once, not twice. The attribution
+    and cause travel too, so a citation regeneration the run made is re-seated as Eulen's own
+    cost on the resume rather than becoming the student's.
     """
+    call = recorded.call
     return {
         "purpose": call.purpose.value,
         "model_requested": call.model_requested,
@@ -122,21 +135,28 @@ def _dump_call(call: ModelCall) -> dict[str, Any]:
         "provider_request_id": call.provider_request_id,
         "estimated": call.estimated,
         "step_key": call.step_key,
+        "attribution": recorded.attribution.value,
+        "cause": recorded.cause.value if recorded.cause is not None else None,
     }
 
 
-def _load_call(payload: Mapping[str, Any]) -> ModelCall:
-    return ModelCall(
-        purpose=Purpose(str(payload["purpose"])),
-        model_requested=str(payload["model_requested"]),
-        occurred_at=datetime.fromisoformat(str(payload["occurred_at"])).astimezone(UTC),
-        input_tokens=int(payload.get("input_tokens", 0)),
-        cached_input_tokens=int(payload.get("cached_input_tokens", 0)),
-        output_tokens=int(payload.get("output_tokens", 0)),
-        model_served=payload.get("model_served"),
-        provider_request_id=payload.get("provider_request_id"),
-        estimated=bool(payload.get("estimated", False)),
-        step_key=str(payload["step_key"]),
+def _load_recorded(payload: Mapping[str, Any]) -> Recorded:
+    cause = payload.get("cause")
+    return Recorded(
+        call=ModelCall(
+            purpose=Purpose(str(payload["purpose"])),
+            model_requested=str(payload["model_requested"]),
+            occurred_at=datetime.fromisoformat(str(payload["occurred_at"])).astimezone(UTC),
+            input_tokens=int(payload.get("input_tokens", 0)),
+            cached_input_tokens=int(payload.get("cached_input_tokens", 0)),
+            output_tokens=int(payload.get("output_tokens", 0)),
+            model_served=payload.get("model_served"),
+            provider_request_id=payload.get("provider_request_id"),
+            estimated=bool(payload.get("estimated", False)),
+            step_key=str(payload["step_key"]),
+        ),
+        attribution=Attribution(str(payload.get("attribution", Attribution.STUDENT.value))),
+        cause=AbsorbedCause(str(cause)) if cause is not None else None,
     )
 
 
@@ -162,7 +182,9 @@ class ResearchCheckpoint:
     document_terms: tuple[frozenset[str], ...]
     initial_new_term_rate: int | None
     last_new_term_rate: int
-    calls: tuple[ModelCall, ...]
+    calls: tuple[Recorded, ...]
+    """Every call the run made, with who pays for it — what a resume re-seats onto its `Turn`
+    so the settlement prices the whole run exactly once and to the right payer (`Turn.restore`)."""
 
     report: str | None = None
     """The report text as far as it has been written, or null before the synthesis call.
@@ -198,7 +220,7 @@ class ResearchCheckpoint:
             "document_terms": [sorted(terms) for terms in self.document_terms],
             "initial_new_term_rate": self.initial_new_term_rate,
             "last_new_term_rate": self.last_new_term_rate,
-            "calls": [_dump_call(call) for call in self.calls],
+            "calls": [_dump_recorded(recorded) for recorded in self.calls],
             "report": self.report,
             "report_attempts": self.report_attempts,
             "report_done": self.report_done,
@@ -215,7 +237,7 @@ class ResearchCheckpoint:
         transcript: Sequence[WireMessage],
         budget: ResearchBudget,
         stats: RunTermStatistics,
-        calls: Sequence[ModelCall],
+        calls: Sequence[Recorded],
         report: str | None = None,
         report_attempts: int = 0,
         report_done: bool = False,
@@ -269,7 +291,7 @@ class ResearchCheckpoint:
         report: str,
         attempts: int,
         done: bool,
-        calls: Sequence[ModelCall],
+        calls: Sequence[Recorded],
     ) -> ResearchCheckpoint:
         """This checkpoint with the report stage advanced — the state a resume reads to pick the
         report up where it stopped, with the calls made so far so settlement prices them once
@@ -304,7 +326,7 @@ class ResearchCheckpoint:
             ),
             initial_new_term_rate=payload.get("initial_new_term_rate"),
             last_new_term_rate=int(payload.get("last_new_term_rate", 0)),
-            calls=tuple(_load_call(c) for c in payload.get("calls", ())),
+            calls=tuple(_load_recorded(c) for c in payload.get("calls", ())),
             report=payload.get("report"),
             report_attempts=int(payload.get("report_attempts", 0)),
             report_done=bool(payload.get("report_done", False)),

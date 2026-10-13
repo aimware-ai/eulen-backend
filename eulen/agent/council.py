@@ -52,6 +52,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Final, cast
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
@@ -66,7 +67,13 @@ from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import context as agent_context
 from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, CouncilTake
-from eulen.chat.streaming import GenerationStream, NotificationStream, done, error
+from eulen.chat.streaming import (
+    GenerationStream,
+    NotificationStream,
+    cancelled,
+    done,
+    error,
+)
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient, InferenceRequest
@@ -356,6 +363,7 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
     prefix: tuple[WireMessage, ...] = (region_a(language), *context, WireMessage.user(question))
     effort = effort_for(Purpose.COUNCIL_TAKE, dial)
 
+    stopped = False
     try:
         # No action may outlive its hold (`admitted_work_ceiling`): one still working when
         # `release_stranded` reached it would have its credits returned under it. Running
@@ -363,70 +371,82 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
         async with asyncio.timeout(
             collaborators.credits.seconds_left(reservation, datetime.now(UTC))
         ):
-            takes = _settled(
-                await asyncio.gather(
-                    *(
-                        _take(turn, prefix=prefix, effort=effort, role=_panelist_role(index))
-                        for index in range(panelist_count)
-                    ),
-                    return_exceptions=True,
+            # §13.2, founder 2026-10-13: a session the student cancels stops at the next stage
+            # boundary rather than being cut off mid-call, and the work it had already done is
+            # what it costs (§18.5). Checked before each stage, so a cancel landing while one
+            # stage's calls are in flight is honoured before the next stage's calls start.
+            stopped = await _cancelled(collaborators.database, session_id)
+
+            takes: tuple[tuple[str, str, uuid.UUID], ...] = ()
+            if not stopped:
+                takes = _settled(
+                    await asyncio.gather(
+                        *(
+                            _take(turn, prefix=prefix, effort=effort, role=_panelist_role(index))
+                            for index in range(panelist_count)
+                        ),
+                        return_exceptions=True,
+                    )
                 )
-            )
-            await _record(
-                collaborators.database,
-                session_id,
-                stage=CouncilStage.TAKE,
-                entries=tuple(
-                    (index, role, content, call_id)
-                    for index, (role, content, call_id) in enumerate(takes)
-                ),
-            )
-
-            reviews = _settled(
-                await asyncio.gather(
-                    *(
-                        _review(turn, prefix=prefix, effort=effort, index=index, takes=takes)
-                        for index in range(panelist_count)
+                await _record(
+                    collaborators.database,
+                    session_id,
+                    stage=CouncilStage.TAKE,
+                    entries=tuple(
+                        (index, role, content, call_id)
+                        for index, (role, content, call_id) in enumerate(takes)
                     ),
-                    return_exceptions=True,
                 )
-            )
-            await _record(
-                collaborators.database,
-                session_id,
-                stage=CouncilStage.REVIEW,
-                entries=tuple(
-                    (index, role, content, call_id)
-                    for index, (role, content, call_id) in enumerate(reviews)
-                ),
-            )
+                stopped = await _cancelled(collaborators.database, session_id)
 
-            synthesis_text, synthesis_id = await _synthesise(
-                turn, prefix=prefix, dial=dial, takes=takes, reviews=reviews
-            )
-            await _record(
-                collaborators.database,
-                session_id,
-                stage=CouncilStage.SYNTHESIS,
-                entries=((None, None, synthesis_text, synthesis_id),),
-            )
+            reviews: tuple[tuple[str, str, uuid.UUID], ...] = ()
+            if not stopped:
+                reviews = _settled(
+                    await asyncio.gather(
+                        *(
+                            _review(turn, prefix=prefix, effort=effort, index=index, takes=takes)
+                            for index in range(panelist_count)
+                        ),
+                        return_exceptions=True,
+                    )
+                )
+                await _record(
+                    collaborators.database,
+                    session_id,
+                    stage=CouncilStage.REVIEW,
+                    entries=tuple(
+                        (index, role, content, call_id)
+                        for index, (role, content, call_id) in enumerate(reviews)
+                    ),
+                )
+                stopped = await _cancelled(collaborators.database, session_id)
 
-            async with collaborators.database.session() as session:
-                finished = await session.get(CouncilSession, session_id)
-                if finished is not None:
-                    finished.status = CouncilStatus.COMPLETED
-                    finished.finished_at = datetime.now(UTC)
-                    await session.flush()
-            await collaborators.stream.publish(str(session_id), done(message_id=str(session_id)))
+            if not stopped:
+                synthesis_text, synthesis_id = await _synthesise(
+                    turn, prefix=prefix, dial=dial, takes=takes, reviews=reviews
+                )
+                await _record(
+                    collaborators.database,
+                    session_id,
+                    stage=CouncilStage.SYNTHESIS,
+                    entries=((None, None, synthesis_text, synthesis_id),),
+                )
+                stopped = await _cancelled(collaborators.database, session_id)
+
+            if stopped:
+                await _terminate(collaborators.database, session_id, status=CouncilStatus.CANCELLED)
+                await collaborators.stream.publish(
+                    str(session_id), cancelled(target_id=str(session_id))
+                )
+            else:
+                await _terminate(collaborators.database, session_id, status=CouncilStatus.COMPLETED)
+                await collaborators.stream.publish(
+                    str(session_id), done(message_id=str(session_id))
+                )
 
     except BaseException:
         logger.exception("Council session failed", extra={"council_session_id": str(session_id)})
-        async with collaborators.database.session() as session:
-            failed = await session.get(CouncilSession, session_id)
-            if failed is not None:
-                failed.status = CouncilStatus.FAILED
-                failed.finished_at = datetime.now(UTC)
-                await session.flush()
+        await _terminate(collaborators.database, session_id, status=CouncilStatus.FAILED)
         await collaborators.stream.publish(
             str(session_id), error(accounts_errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
         )
@@ -450,6 +470,10 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
                 calls=turn.recorded,
                 at=datetime.now(UTC),
             )
+        if stopped:
+            # A cancelled session delivered no answer, so the `council_ready` notification —
+            # which says a session is ready to read — has nothing to be about.
+            return
         # §17.4's `council_ready`: a **durable** notification, not only a stream event. A session
         # finishes minutes after it was started and the student may well have closed the tab,
         # which is exactly the case §17.4 requires a durable row for.
@@ -463,6 +487,39 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
             payload={"council_session_id": str(session_id)},
             at=datetime.now(UTC),
         )
+
+
+async def _cancelled(database: Database, session_id: uuid.UUID) -> bool:
+    """Whether the student has cancelled this session since the last stage boundary.
+
+    Read fresh every time rather than cached: the cancel route writes the status under the row's
+    lock while the worker is between calls, so a value read once could never see the change."""
+    async with database.session() as session:
+        status = await session.scalar(
+            select(CouncilSession.status).where(CouncilSession.id == session_id)
+        )
+    return status is CouncilStatus.CANCELLED
+
+
+async def _terminate(database: Database, session_id: uuid.UUID, *, status: CouncilStatus) -> None:
+    """Move a session to a terminal state, without overwriting one already set.
+
+    The cancel route takes the row under the same lock this does, so a session the student
+    cancelled is never rewritten to `completed` by the attempt that was still finishing — the two
+    transitions race for one row and the first wins (`deep_research._finish`, same reason)."""
+    async with database.session() as session:
+        found = await session.get(CouncilSession, session_id, with_for_update=True)
+        if found is None:
+            return
+        if found.status is not status and found.status in (
+            CouncilStatus.COMPLETED,
+            CouncilStatus.CANCELLED,
+            CouncilStatus.FAILED,
+        ):
+            return
+        found.status = status
+        found.finished_at = datetime.now(UTC)
+        await session.flush()
 
 
 async def _take(
