@@ -322,7 +322,11 @@ async def test_a_document_too_large_to_re_emit_is_refused_and_a_section_of_it_is
     whole = await _draft(api, document_id, key="edit-1")
 
     assert whole.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert "too large" in whole.json()["error"]["message"]
+    # `invalid_scope` puts the developer's reason in `details` and leaves `message` None
+    # (§26.3: a machine code and authored bilingual copy are different things from a reason
+    # about a request shape), so the reason is read where it is actually written.
+    assert whole.json()["error"]["code"] == "invalid_scope"
+    assert "too large" in whole.json()["error"]["details"]["reason"]
     assert answering.bodies(PURPOSE) == []
 
     targeted = await _draft(api, document_id, target={"type": "block", "index": 0}, key="edit-2")
