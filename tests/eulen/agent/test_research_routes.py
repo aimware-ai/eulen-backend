@@ -42,6 +42,7 @@ from tests.eulen.agent.conftest import (
     install,
     open_thread,
     signed_in,
+    signed_in_fresh,
 )
 
 Subscribe = Callable[..., Awaitable[Subscription]]
@@ -56,7 +57,7 @@ async def _escape(
     subscribe: Subscribe,
     token: str = TOKEN,
 ) -> uuid.UUID:
-    user_id = await signed_in(api, identity, token)
+    user_id = await signed_in_fresh(api, identity, token)
     await subscribe(user_id, Tier.ESCAPE)
     return user_id
 
