@@ -79,9 +79,7 @@ def install_provider(app: FastAPI, provider: Provider) -> WorkspaceRuntime:
 
 
 @pytest.fixture
-def answering(
-    api_app: FastAPI, workspace: WorkspaceRuntime, provider: Provider
-) -> Provider:
+def answering(api_app: FastAPI, workspace: WorkspaceRuntime, provider: Provider) -> Provider:
     """The workspace, with §16.2's drafting and §16.3's generation answering as `provider`."""
     install_provider(api_app, provider)
     return provider

@@ -311,8 +311,7 @@ async def _by_key(
 
 def _is_stale(row: DocumentEditRequest) -> bool:
     return (
-        row.status is EditRequestStatus.PENDING
-        and row.created_at < datetime.now(UTC) - STALE_AFTER
+        row.status is EditRequestStatus.PENDING and row.created_at < datetime.now(UTC) - STALE_AFTER
     )
 
 

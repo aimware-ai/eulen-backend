@@ -379,6 +379,7 @@ TARGET_MODEL: dict[EditorKind, type[BaseModel]] = {
 """Which target a document's editor kind accepts. A `block` target on a deck, or a `slide`
 target on a sheet, is a request the student could not have meant."""
 
+
 class TargetMismatchError(ValueError):
     """A target names a region the document does not have.
 
@@ -547,13 +548,13 @@ def outline(content: BaseModel, *, limit: int = OUTLINE_LIMIT) -> tuple[str, ...
     reason a target was named.
     """
     if isinstance(content, DocContent):
-        return tuple(
-            _block_line(index, block) for index, block in enumerate(content.blocks)
-        )[:limit]
+        return tuple(_block_line(index, block) for index, block in enumerate(content.blocks))[
+            :limit
+        ]
     if isinstance(content, SlidesContent):
-        return tuple(
-            f"{index}: {slide.title!r}" for index, slide in enumerate(content.slides)
-        )[:limit]
+        return tuple(f"{index}: {slide.title!r}" for index, slide in enumerate(content.slides))[
+            :limit
+        ]
     assert isinstance(content, SheetContent)
     return tuple(_tab_line(tab) for tab in content.sheets)[:limit]
 

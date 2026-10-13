@@ -204,9 +204,7 @@ async def delete_set(
             )
         )
     )
-    await session.execute(
-        delete(CardSetAttempt).where(CardSetAttempt.card_set_id == card_set_id)
-    )
+    await session.execute(delete(CardSetAttempt).where(CardSetAttempt.card_set_id == card_set_id))
     for card in await list_cards(session, owner_user_id, card_set_id):
         await session.delete(card)
     await session.delete(card_set)

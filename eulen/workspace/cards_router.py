@@ -154,9 +154,7 @@ async def generate_card_set(
     runtime = runtime_of(request)
     try:
         async with runtime.database.session() as session:
-            existing = await cards.by_idempotency_key(
-                session, principal.user_id, idempotency_key
-            )
+            existing = await cards.by_idempotency_key(session, principal.user_id, idempotency_key)
             if existing is not None:
                 session.expunge_all()
                 return _set_response(existing)
@@ -329,9 +327,7 @@ async def read_card_set_attempt(
     """What one past review said about each card — the detail behind a history line."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        attempt, results = await cards.attempt_results(
-            session, principal.user_id, attempt_id
-        )
+        attempt, results = await cards.attempt_results(session, principal.user_id, attempt_id)
         if attempt.card_set_id != card_set_id:
             raise errors.not_found()
         session.expunge_all()

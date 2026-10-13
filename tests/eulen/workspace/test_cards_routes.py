@@ -159,9 +159,7 @@ async def test_a_review_is_graded_per_card_and_kept(
     assert attempt["results"][0]["answer"] == "  mitochondrion. "
     assert attempt["results"][1]["answer"] is None
 
-    history = (
-        await api.get(f"/v1/card-sets/{card_set_id}/attempts", headers=bearer(TOKEN))
-    ).json()
+    history = (await api.get(f"/v1/card-sets/{card_set_id}/attempts", headers=bearer(TOKEN))).json()
     assert [(row["score"], row["total"]) for row in history] == [(1, 2)]
 
     detail = await api.get(

@@ -538,9 +538,7 @@ class CardSet(Base, UserScopedMixin):
         Index("ix_card_sets_user_id_created_at", "user_id", "created_at"),
         # Governing the idempotency key, and Postgres ignores nulls in a unique constraint, so
         # a set a student made by hand (no key) does not collide with another.
-        UniqueConstraint(
-            "user_id", "idempotency_key", name="uq_card_sets_user_id_idempotency_key"
-        ),
+        UniqueConstraint("user_id", "idempotency_key", name="uq_card_sets_user_id_idempotency_key"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

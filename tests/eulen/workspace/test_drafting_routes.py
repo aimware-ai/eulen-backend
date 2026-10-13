@@ -311,11 +311,7 @@ async def test_a_document_too_large_to_re_emit_is_refused_and_a_section_of_it_is
     """`drafting.WHOLE_DOCUMENT_CHARACTERS`: a whole-document draft asks the assistant to write
     the document back, and its answer is capped. Past the bound the honest response is a smaller
     ask, not a longer prompt."""
-    big = {
-        "blocks": [
-            {"type": "paragraph", "runs": [{"text": "x" * 500}]} for _ in range(100)
-        ]
-    }
+    big = {"blocks": [{"type": "paragraph", "runs": [{"text": "x" * 500}]} for _ in range(100)]}
     document_id = await _create(api, content=big)
     answering.say(PURPOSE, _drafted([{"type": "paragraph", "runs": [{"text": "Small."}]}]))
 
@@ -377,9 +373,11 @@ async def test_two_keys_are_two_edits(
 
     assert len(answering.bodies(PURPOSE)) == 2
     assert len(await _requests(workspace, student)) == 2
-    assert [
-        revision["origin"] for revision in await _revisions(api, document_id)
-    ] == ["user", "assistant", "assistant"]
+    assert [revision["origin"] for revision in await _revisions(api, document_id)] == [
+        "user",
+        "assistant",
+        "assistant",
+    ]
 
 
 async def test_another_students_document_is_not_draftable(
