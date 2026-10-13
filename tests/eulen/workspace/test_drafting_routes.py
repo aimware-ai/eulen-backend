@@ -110,7 +110,8 @@ async def _actions(runtime: WorkspaceRuntime, user_id: uuid.UUID) -> list[Credit
         found = await session.execute(
             select(CreditLedgerEntry)
             .where(
-                CreditLedgerEntry.user_id == user_id, CreditLedgerEntry.action == Action.AGENT_TASK
+                CreditLedgerEntry.user_id == user_id,
+                CreditLedgerEntry.action == Action.WRITER_DRAFT,
             )
             .order_by(CreditLedgerEntry.created_at)
         )
@@ -405,7 +406,7 @@ async def test_a_credit_refusal_does_not_burn_the_idempotency_key(
             held = await workspace.metered.credits.reserve(
                 session,
                 subscription,
-                action=Action.AGENT_TASK,
+                action=Action.WRITER_DRAFT,
                 now=datetime.now(UTC),
                 hold=hold,
             )

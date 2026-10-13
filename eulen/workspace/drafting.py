@@ -134,8 +134,10 @@ async def draft_document(
 ) -> Document:
     """Draft one revision of a document from `instruction`, as the assistant (§16.2).
 
-    Held before the call and charged exactly after it, through the same `Action.AGENT_TASK` and
-    the same admission every other model call uses (§18.5, §20.2). The revision is written with
+    Held before the call and charged exactly after it, through `Action.WRITER_DRAFT` and the same
+    admission every other model call uses (§18.5, §20.2). `WRITER_DRAFT` rather than
+    `AGENT_TASK` because the tier gate is the whole difference: `agent_tasks` is Escape's alone,
+    and the blueprint gives Idle prose drafting. The revision is written with
     `origin=assistant`; `generation_id` stays null because this is not a chat generation and a
     reference to one would make the column mean two different things — the *request* that caused
     this revision is `document_edit_requests`, which is where attribution belongs.
@@ -188,7 +190,7 @@ async def draft_document(
         admission = await metered.credits.reserve(
             hold_session,
             subscription,
-            action=Action.AGENT_TASK,
+            action=Action.WRITER_DRAFT,
             now=now,
             hold=hold_credits(usd_of(request_bound(metered.credits, metered.client, request, now))),
         )

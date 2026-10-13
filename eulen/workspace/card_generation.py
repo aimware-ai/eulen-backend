@@ -159,8 +159,10 @@ async def generate(
 ) -> CardSet:
     """One structured call, and the set it produced (§16.3, §18.5).
 
-    Held before the call and charged exactly after it, through `Action.AGENT_TASK` and the same
-    admission every other model call uses.
+    Held before the call and charged exactly after it, through `Action.WRITER_DRAFT` and the same
+    admission every other model call uses. `WRITER_DRAFT` rather than `AGENT_TASK` because
+    `agent_tasks` is Escape's alone (§14.1), and a set is a workspace artifact a student asks
+    for: §16.3 has sets produced by *skills*, which Idle has.
 
     **The write happens inside the hold**, so a set Eulen could not store is a set the student
     was not charged for: a refusal inside the block releases the reservation whole and records
@@ -181,7 +183,7 @@ async def generate(
         admission = await metered.credits.reserve(
             hold_session,
             subscription,
-            action=Action.AGENT_TASK,
+            action=Action.WRITER_DRAFT,
             now=now,
             hold=hold_credits(usd_of(request_bound(metered.credits, metered.client, request, now))),
         )

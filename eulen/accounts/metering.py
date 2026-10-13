@@ -144,6 +144,21 @@ class Action(StrEnum):
     """Embedding a fact the student wrote or corrected in the memory panel (§11.4, §18.9).
     A fact the memory judge remembered is embedded as its turn's post-turn work instead."""
 
+    WRITER_DRAFT = "writer_draft"
+    """One assistant edit in the workspace: §16.2's drafting into a document, and §16.3's card
+    generation (founder decision 2026-10-13).
+
+    **Its own action rather than `AGENT_TASK`, and the difference is the tier gate.** Drafting
+    and cards are *workspace* capabilities — `EULEN_UX_BLUEPRINT.md` §10.2 gives Idle prose
+    drafting and §16.2 gives Mach and Escape all three sub-editors — while `agent_tasks` is
+    Escape's alone (§14.1). Charging a draft as an agent-task run would have made the document
+    canvas a paid tier's feature under the name of one the blueprint grants at every tier.
+
+    No capability gate of its own, and it draws the general pool, exactly as a chat message
+    does: what gates it is the *editor's* entitlement (`entitlements.writer`, checked by the
+    route) and the student's own window. It is a one-shot structured call, so it is not in
+    `MESSAGE_DIAL` and carries no post-turn retention."""
+
 
 ACTION_POOL: Final[dict[Action, Pool]] = {
     Action.LOW_REASONING_MESSAGE: Pool.GENERAL,
@@ -156,6 +171,7 @@ ACTION_POOL: Final[dict[Action, Pool]] = {
     Action.AGENT_TASK: Pool.GENERAL,
     Action.LIBRARY_INDEXING: Pool.GENERAL,
     Action.MEMORY_EMBEDDING: Pool.GENERAL,
+    Action.WRITER_DRAFT: Pool.GENERAL,
 }
 """Which budget each action draws.
 
