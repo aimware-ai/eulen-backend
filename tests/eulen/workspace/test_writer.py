@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from sqlalchemy import select
@@ -199,7 +200,7 @@ async def test_deleting_a_document_hides_it_from_listing(session: AsyncSession) 
     await writer.delete_document(session, user.id, document.id)
 
     listed = await writer.list_documents(session, user.id)
-    assert document.id not in {item.id for item in listed}
+    assert document.id not in {item.id for item in listed.items}
 
 
 # ------------------------------------------------------------ citations: every block ---
@@ -231,12 +232,12 @@ async def _chunk(
     return row.id, chunk.id
 
 
-def _list_with(chunk_id: uuid.UUID, quote: str) -> dict[str, object]:
+def _list_with(chunk_id: uuid.UUID, quote: str) -> dict[str, Any]:
     cited = {"text": quote, "citation": {"chunk_id": str(chunk_id), "quote": quote}}
     return {"blocks": [{"type": "bullet_list", "items": [[cited]]}]}
 
 
-async def _create(session: AsyncSession, user: User, content: dict[str, object]) -> Document:
+async def _create(session: AsyncSession, user: User, content: dict[str, Any]) -> Document:
     return await writer.create_document(
         session,
         user.id,

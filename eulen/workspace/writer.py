@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts import errors
 from eulen.knowledge import corpus
 from eulen.knowledge import text as text_tools
-from eulen.workspace import writer_content
+from eulen.workspace import pagination, writer_content
 from eulen.workspace.models import (
     Document,
     DocumentCitation,
@@ -118,17 +118,30 @@ async def list_documents(
     session: AsyncSession,
     owner_user_id: uuid.UUID,
     *,
-    limit: int = 50,
-    before: datetime | None = None,
-) -> tuple[Document, ...]:
-    statement = select(Document).where(
-        Document.user_id == owner_user_id, Document.deleted_at.is_(None)
+    limit: int = pagination.DEFAULT_PAGE_SIZE,
+    cursor: pagination.Cursor | None = None,
+) -> pagination.Page[Document]:
+    """A page of this student's documents, most recently edited first, and where the next
+    starts.
+
+    Ordered by `(updated_at, id)`: a document edited while the student pages through moves to
+    the head of the list, which is where they would look for it, and no other row is skipped or
+    repeated by that."""
+    found = await session.execute(
+        select(Document)
+        .where(
+            Document.user_id == owner_user_id,
+            Document.deleted_at.is_(None),
+            *pagination.after(Document.updated_at, Document.id, cursor),
+        )
+        .order_by(Document.updated_at.desc(), Document.id.desc())
+        .limit(limit + 1)
     )
-    if before is not None:
-        statement = statement.where(Document.updated_at < before)
-    statement = statement.order_by(Document.updated_at.desc()).limit(limit)
-    found = await session.execute(statement)
-    return tuple(found.scalars().all())
+    return pagination.paged(
+        found.scalars().all(),
+        limit,
+        lambda document: pagination.Cursor(document.updated_at, document.id),
+    )
 
 
 async def get_document(

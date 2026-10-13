@@ -6,12 +6,12 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from fastapi import APIRouter, Request, status
+from fastapi import APIRouter, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep
-from eulen.workspace import cards
+from eulen.workspace import cards, pagination
 from eulen.workspace.models import Card, CardKind, CardSet, CardSetCreator, CardSetKind
 from eulen.workspace.runtime import runtime_of
 
@@ -95,12 +95,22 @@ async def create_card_set(
 
 
 @router.get("/card-sets", summary="List card sets")
-async def list_card_sets(request: Request, principal: PrincipalDep) -> list[CardSetResponse]:
+async def list_card_sets(
+    request: Request,
+    response: Response,
+    principal: PrincipalDep,
+    limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
+    cursor: pagination.CursorParameter = None,
+) -> list[CardSetResponse]:
+    """A page of card sets, newest first. The next page, if there is one, is announced on the
+    `Link` and `X-Next-Cursor` headers (`workspace/pagination.py`)."""
+    position = pagination.parse(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        sets = await cards.list_sets(session, principal.user_id)
+        page = await cards.list_sets(session, principal.user_id, limit=limit, cursor=position)
         session.expunge_all()
-    return [_set_response(card_set) for card_set in sets]
+    pagination.announce(request, response, page.next)
+    return [_set_response(card_set) for card_set in page.items]
 
 
 @router.get("/card-sets/{card_set_id}/cards", summary="Review one card set")

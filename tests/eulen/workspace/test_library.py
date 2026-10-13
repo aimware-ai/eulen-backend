@@ -179,9 +179,9 @@ async def test_list_items_filters_by_title_and_tag(session: AsyncSession) -> Non
     matched_by_tag = await library.list_items(session, user.id, tag="cs")
     unmatched = await library.list_items(session, user.id, tag="biology")
 
-    assert len(matched_by_title) == 1
-    assert len(matched_by_tag) == 1
-    assert len(unmatched) == 0
+    assert len(matched_by_title.items) == 1
+    assert len(matched_by_tag.items) == 1
+    assert len(unmatched.items) == 0
 
 
 async def test_deleting_a_bookmark_leaves_the_shared_document_untouched(

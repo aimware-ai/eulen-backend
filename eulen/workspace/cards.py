@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
+from eulen.workspace import pagination
 from eulen.workspace.models import Card, CardKind, CardSet, CardSetCreator, CardSetKind
 
 
@@ -84,15 +85,27 @@ async def get_set(
 
 
 async def list_sets(
-    session: AsyncSession, owner_user_id: uuid.UUID, *, limit: int = 50
-) -> tuple[CardSet, ...]:
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    *,
+    limit: int = pagination.DEFAULT_PAGE_SIZE,
+    cursor: pagination.Cursor | None = None,
+) -> pagination.Page[CardSet]:
+    """A newest-first page of this student's card sets, and where the next starts."""
     found = await session.execute(
         select(CardSet)
-        .where(CardSet.user_id == owner_user_id)
-        .order_by(CardSet.created_at.desc())
-        .limit(limit)
+        .where(
+            CardSet.user_id == owner_user_id,
+            *pagination.after(CardSet.created_at, CardSet.id, cursor),
+        )
+        .order_by(CardSet.created_at.desc(), CardSet.id.desc())
+        .limit(limit + 1)
     )
-    return tuple(found.scalars().all())
+    return pagination.paged(
+        found.scalars().all(),
+        limit,
+        lambda card_set: pagination.Cursor(card_set.created_at, card_set.id),
+    )
 
 
 async def list_cards(
