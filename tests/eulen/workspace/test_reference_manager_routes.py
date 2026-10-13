@@ -18,6 +18,7 @@ import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select
 
+from eulen.accounts.models import User
 from eulen.workspace import reference_manager_router as routes
 from eulen.workspace.models import (
     ReferenceManagerConnection,
@@ -213,8 +214,11 @@ async def test_the_sync_status_surface_reports_the_last_run(
 ) -> None:
     """§16.1: a sync runs on a worker, so its outcome — including one that stopped at the entry
     cap — is readable afterwards, and only for its own account."""
-    other = uuid.uuid4()
+    other = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
     async with configured.database.session() as session:
+        session.add(other)
+        await session.flush()
+        other_id = other.id
         session.add(
             ReferenceManagerConnection(
                 id=uuid.uuid4(),
@@ -232,7 +236,7 @@ async def test_the_sync_status_surface_reports_the_last_run(
         session.add(
             ReferenceManagerConnection(
                 id=uuid.uuid4(),
-                user_id=other,
+                user_id=other_id,
                 vendor=ReferenceManagerVendor.MENDELEY,
                 access_token="m-access",
                 last_status=ReferenceSyncStatus.FAILED,

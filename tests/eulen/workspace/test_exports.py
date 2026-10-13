@@ -263,7 +263,9 @@ async def _cited_document(
             source,
             body=PASSAGE,
             order_index=0,
+            # `page` and `bbox` travel together on a paginated chunk (§10.4, §32.38).
             page=41,
+            bbox={"top": 0.1, "left": 0.1, "width": 0.5, "height": 0.05},
             english_configuration="english",
             arabic_configuration="arabic",
         )
