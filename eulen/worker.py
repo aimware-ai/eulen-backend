@@ -815,6 +815,13 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         notifier=notifier,
         settings=settings,
         credits=metering,
+        # A parallel-research occurrence opens a Deep Research run and must hand it to the
+        # long-running agent queue itself, since the API route that normally dispatches runs
+        # is not in this process (§14.1 item 3, founder 2026-10-13). The queue name is named
+        # from this module's own registry, which is why it is passed in rather than derived in
+        # `tasks.py`.
+        queue=queue,
+        agent_queue_name=queue_of(run_deep_research),
     )
 
     # §16.1–§16.4, sharing the ingestion pipeline and Grobid client every ingestion job

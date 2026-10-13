@@ -144,15 +144,61 @@ def next_occurrence(
         raise InvalidRecurrenceError(f"'{rrule_text}' could not be parsed: {error}") from error
 
     for candidate in rule.xafter(local_after, inc=False):
-        if deadline is not None and _to_utc(candidate, zone) > deadline:
+        instant = _to_utc(candidate, zone)
+        if instant <= after:
+            # **Strictly after `after`, in the absolute instant the rule resolves to, not
+            # only in the local wall-clock time `xafter` walks.** On a fall-back day a
+            # rule's naive local candidate can resolve to an instant at or before `after`
+            # — the repeated hour, or a wall-clock time the offset shift has just re-placed
+            # — and a lookup that returned it would hand back an occurrence that has already
+            # happened. Rescheduling a run at such an instant re-opens an occurrence that
+            # already exists, which `task_runs`' unique `(task_id, scheduled_instant)` then
+            # rejects, and the task's `_conclude` fails with it: a schedule that stalls
+            # permanently on the one day of the year the offset moves (founder, 2026-10-13).
+            continue
+        if deadline is not None and instant > deadline:
             return None
         if not _exists(candidate, zone):
             # A DST gap: this exact wall-clock time never happens. Skipped rather
             # than nudged forward, since dateutil's own iterator already knows the
             # next real occurrence the rule intends.
             continue
-        return _to_utc(candidate, zone)
+        return instant
     return None
+
+
+def normalize_deadline(deadline_at: datetime, *, timezone_name: str) -> datetime:
+    """A one-shot deadline as the RFC-3339 UTC instant it names (§14.2).
+
+    **A naive deadline is read as wall-clock time in the task's own timezone**, which is
+    what a student typing a date means and what §14.2's explicit-timezone rule exists to
+    make unambiguous — never as UTC, which would silently misfire for anyone not on it.
+    An aware deadline is already an absolute instant and is converted as-is. Both are
+    returned in UTC, the only form this backend stores (§14.2).
+    """
+    zone = resolve_zone(timezone_name)
+    if deadline_at.tzinfo is None:
+        return deadline_at.replace(tzinfo=zone, fold=0).astimezone(UTC)
+    return deadline_at.astimezone(UTC)
+
+
+def is_finite(rrule_text: str | None) -> bool:
+    """Whether a task's schedule produces a bounded number of occurrences (§14.5).
+
+    A one-shot deadline (`rrule` absent) and a recurrence bounded by `COUNT` or `UNTIL`
+    end of their own accord; an unbounded recurrence does not. The distinction is what
+    dormancy turns on: an unbounded rule can be advanced past a dormant tick and lose
+    nothing, while a finite or one-shot one that is advanced loses an occurrence it will
+    never get back, and so is frozen instead (`eulen.agent.tasks`).
+
+    Parsed from the rule text rather than asking `dateutil` for the series, because the
+    answer is a property of the rule's own terms and a `COUNT=1` rule is finite however far
+    in the future its first occurrence sits.
+    """
+    if rrule_text is None:
+        return True
+    upper = rrule_text.upper()
+    return "COUNT=" in upper or "UNTIL=" in upper
 
 
 def validate_recurrence(rrule_text: str, *, timezone_name: str, now: datetime) -> None:
@@ -201,7 +247,9 @@ __all__ = [
     "IntervalTooShortError",
     "InvalidRecurrenceError",
     "InvalidTimezoneError",
+    "is_finite",
     "next_occurrence",
+    "normalize_deadline",
     "resolve_zone",
     "validate_recurrence",
 ]

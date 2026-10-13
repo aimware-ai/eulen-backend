@@ -73,7 +73,7 @@ from typing import Any, Final, cast
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.entitlements import entitlements_for
+from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TurnDimensions
 from eulen.accounts.metering import MESSAGE_ACTION, AbsorbedCause
@@ -318,6 +318,22 @@ def nudge_applies(decision: routing.RoutingDecision, profile: assembly.Profile) 
     if not decision.is_course_specific:
         return False
     return profile.university is None or profile.major is None
+
+
+def research_suggestion_applies(
+    decision: routing.RoutingDecision, access: DeepResearchAccess, threshold: float
+) -> bool:
+    """Whether §12.2's auto-suggested door is worth surfacing on this turn.
+
+    Two halves, both required, and each rules out a different wrong audience. **The tier has
+    to be able to act on it** — the second threshold is moot for an Idle student, and the
+    clause that produces the score is not even sent there (`routing.escalation_applies`), so a
+    score that crossed this threshold does not exist for them. **The score has to cross the
+    configured threshold**, which is what "this reads as a question that needs more than the
+    baseline pass" means (§6.3). Emitting it otherwise would spend the tier-gated quota
+    silently — the exact thing the auto-suggested door exists to prevent.
+    """
+    return routing.escalation_applies(access) and decision.deep_research_score >= threshold
 
 
 def wire_history(
@@ -963,6 +979,17 @@ class TurnRunner:
 
                     if nudge_applies(decision, prepared.profile):
                         yield await self._publish(generation_id, streaming.course_context_missing())
+                    if research_suggestion_applies(
+                        decision,
+                        entitlements_for(subscription).deep_research,
+                        self._metered.credits.settings.deep_research_suggest_threshold,
+                    ):
+                        # §12.2's auto-suggested door: the router's second threshold crossed and
+                        # this tier can act on it, so the choice is surfaced rather than the
+                        # tier-gated quota spent silently (`EventKind.DEEP_RESEARCH_SUGGESTED`).
+                        yield await self._publish(
+                            generation_id, streaming.deep_research_suggested()
+                        )
                     if grounding.is_grounded:
                         yield await self._publish(
                             generation_id,

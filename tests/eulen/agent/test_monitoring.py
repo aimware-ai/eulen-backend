@@ -217,6 +217,9 @@ def test_a_check_is_complete_exactly_when_it_could_state_its_targets_condition()
     assert outcomes == {
         monitoring.CheckOutcome.UNCHANGED: True,
         monitoring.CheckOutcome.CHANGED: True,
+        # A baseline is setup, not the watched service: it read its target but has nothing to
+        # report and nothing to charge (founder, 2026-10-13).
+        monitoring.CheckOutcome.BASELINE: False,
         monitoring.CheckOutcome.TARGET_LOST: False,
         monitoring.CheckOutcome.NOT_ATTEMPTED: False,
     }
@@ -225,16 +228,35 @@ def test_a_check_is_complete_exactly_when_it_could_state_its_targets_condition()
 # ------------------------------------------------------------------- what a check found ---
 
 
-async def test_identical_content_is_unchanged_and_a_new_fingerprint_is_changed() -> None:
+async def test_the_first_check_establishes_a_baseline_rather_than_reporting_a_change() -> None:
+    """The regression: the first successful check read as `CHANGED` was a false alert by
+    construction — nothing can have changed since a check that never ran — and it charged the
+    student a digest for a page they had only just started watching (founder, 2026-10-13)."""
     walk = ladder(_Cheap(body=PAGE))
 
     first = await check(walk)
-    assert first.outcome is monitoring.CheckOutcome.CHANGED
-    assert first.fingerprint is not None
-    assert first.excerpt
 
-    second = await check(walk, known=first.fingerprint)
-    assert second.outcome is monitoring.CheckOutcome.UNCHANGED
+    assert first.outcome is monitoring.CheckOutcome.BASELINE
+    assert not first.outcome.completed
+    assert first.fingerprint is not None
+    assert first.excerpt is None
+
+
+async def test_identical_content_is_unchanged_and_a_new_fingerprint_is_changed() -> None:
+    walk = ladder(_Cheap(body=PAGE))
+
+    baseline = await check(walk)
+    assert baseline.outcome is monitoring.CheckOutcome.BASELINE
+    assert baseline.fingerprint is not None
+
+    same = await check(walk, known=baseline.fingerprint)
+    assert same.outcome is monitoring.CheckOutcome.UNCHANGED
+
+    changed = await check(
+        ladder(_Cheap(body=PAGE + "<p>and a new paragraph</p>")), known=baseline.fingerprint
+    )
+    assert changed.outcome is monitoring.CheckOutcome.CHANGED
+    assert changed.excerpt
 
 
 async def test_a_page_the_cheap_rung_reads_costs_no_hosted_credits() -> None:
@@ -250,7 +272,7 @@ async def test_a_page_the_cheap_rung_reads_costs_no_hosted_credits() -> None:
 async def test_a_page_that_needs_the_hosted_rung_reports_what_it_billed() -> None:
     hosted = _Hosted(ScrapedPage(url=URL, html=PAGE, credits=1))
 
-    result = await check(ladder(_Cheap(status=503), hosted))
+    result = await check(ladder(_Cheap(status=503), hosted), known="a-previous-fingerprint")
 
     assert result.outcome is monitoring.CheckOutcome.CHANGED
     assert result.credits == 1

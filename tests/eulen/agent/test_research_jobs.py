@@ -40,7 +40,7 @@ from eulen.accounts.metering import (
     Window,
 )
 from eulen.accounts.subscriptions import Subscription, Tier
-from eulen.agent import council, jobs
+from eulen.agent import council, deep_research, jobs
 from eulen.agent.models import (
     CouncilSession,
     CouncilStage,
@@ -51,7 +51,8 @@ from eulen.agent.models import (
     DeepResearchStopReason,
 )
 from eulen.agent.runtime import AgentRuntime
-from eulen.chat.models import Message, MessageCitation, MessageRole
+from eulen.chat import service as chat_service
+from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.data.redis import RedisConnection
 from eulen.inference.client import InferenceError
 from eulen.knowledge import citations, corpus
@@ -666,3 +667,174 @@ async def test_a_council_session_whose_reservation_is_closed_is_not_run_unpaid(
         row = await session.get(CouncilSession, session_id)
         assert row is not None
         assert row.status is CouncilStatus.FAILED
+
+
+# ---------------------------------------------------------------------- resumption ---
+#
+# §12.3's "durable, resumable", and founder decision 2026-10-13: a run redelivered after a
+# crash continues from its checkpoint rather than starting over, making no call it had already
+# made and delivering, and charging for, nothing twice.
+
+
+@pytest.fixture
+def never_saturates(api_app: FastAPI, provider: Provider, queue: RecordingQueue) -> AgentRuntime:
+    """A runtime whose stop signal never crosses — so every batch ceiling binds, and a resume
+    is exercised rather than a run that stopped on its own at batch one."""
+    runtime = install(api_app, provider, queue=queue)
+    settings = runtime.settings.model_copy(
+        update={
+            "deep_research_batch_ceiling": 2,
+            "deep_research_stop_threshold": 1.0,
+            "deep_research_stop_threshold_ar": 1.0,
+        }
+    )
+    return install(api_app, provider, queue=queue, settings=settings)
+
+
+async def test_a_run_resumes_from_its_checkpoint_without_repeating_completed_work(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    never_saturates: AgentRuntime,
+    provider: Provider,
+) -> None:
+    runtime = never_saturates
+    await _student(api, identity, subscribe)
+    run_id, _ = await _started(api)
+    # Attempt one: the plan and the first batch succeed; the second batch's first round fails.
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), tool_call("q1"), answer("note1"))
+    provider.say(DEEP_RESEARCH_PLAN, unavailable())
+    resumable = {jobs.CONTEXT_AGENT: runtime, "job_try": 1}
+
+    with pytest.raises(InferenceError):
+        await jobs.run_deep_research(resumable, str(run_id))
+
+    run = await _run(runtime, run_id)
+    assert run.status is DeepResearchStatus.RUNNING
+    assert run.checkpoint is not None
+    assert run.batches_completed == 1
+    first_attempt_calls = len(provider.bodies(DEEP_RESEARCH_PLAN))
+    assert first_attempt_calls == 4
+
+    # Attempt two: resume. The plan is not re-asked and batch one is not re-run — only batch
+    # two, and the report.
+    provider.answers[DEEP_RESEARCH_PLAN] = [tool_call("q2"), answer("note2")]
+    provider.say(DEEP_RESEARCH_SYNTHESIS, answer("The report."))
+    assert await jobs.run_deep_research(resumable, str(run_id)) == "done"
+
+    run = await _run(runtime, run_id)
+    assert run.status is DeepResearchStatus.COMPLETED
+    assert run.checkpoint is None
+    assert run.batches_completed == 2
+    # The planning instruction was asked exactly once across both attempts, and the resumed
+    # attempt made only batch two's two calls.
+    plan_bodies = provider.bodies(DEEP_RESEARCH_PLAN)
+    # `ensure_ascii=False`: the instruction carries an em dash, which the default escaping would
+    # turn into `\u2014` and hide from a substring match.
+    assert (
+        sum(
+            deep_research.PLANNING_INSTRUCTION in json.dumps(b, ensure_ascii=False)
+            for b in plan_bodies
+        )
+        == 1
+    )
+    assert len(plan_bodies) == first_attempt_calls + 2
+    assert await _ledger_status(runtime, run.reservation_id) is LedgerStatus.SETTLED
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+async def test_an_allowance_is_consumed_only_by_a_run_the_student_received(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+    status: str,
+) -> None:
+    """**Mach's single slot survives an Eulen-side failure** (founder, 2026-10-13): a run the
+    student never received a report from does not spend it, while a run that did — or that the
+    student cancelled — does. Mach is the tier whose allowance is a number, so it is the one
+    this is about."""
+    user_id = await signed_in(api, identity, TOKEN)
+    await subscribe(user_id, Tier.MACH)
+    thread_id = await open_thread(api, TOKEN)
+
+    first = await api.post(
+        f"/v1/threads/{thread_id}/deep-research",
+        json={"query": "How does mitosis separate chromosomes?", "confirmed": True},
+        headers=bearer(TOKEN),
+    )
+    assert first.status_code == 200, first.text
+    run_id = uuid.UUID(first.json()["id"])
+    if status == "failed":
+        provider.fail(DEEP_RESEARCH_SYNTHESIS)
+        with pytest.raises(InferenceError):
+            await jobs.run_deep_research(_ctx(bounded), str(run_id))
+    else:
+        provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), answer("found nothing"))
+        provider.say(DEEP_RESEARCH_SYNTHESIS, answer("A report."))
+        assert await jobs.run_deep_research(_ctx(bounded), str(run_id)) == "done"
+
+    expected = DeepResearchStatus.FAILED if status == "failed" else DeepResearchStatus.COMPLETED
+    assert (await _run(bounded, run_id)).status is expected
+
+    second = await api.post(
+        f"/v1/threads/{thread_id}/deep-research",
+        json={"query": "And meiosis?", "confirmed": True},
+        headers=bearer(TOKEN),
+    )
+    # A failed run gave the slot back; a completed one used it.
+    assert (second.status_code == 200) is (status == "failed"), second.text
+
+
+# ------------------------------------------------------------ Council thread context ---
+
+
+async def test_a_council_session_grounds_its_question_in_the_threads_conversation(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§13.2 with founder decision 2026-10-13: a session may be asked in the context of a
+    conversation, and its recent messages travel with the question — region C and nothing else,
+    so no memory, no profile, no personal material a shared thread would not already have shown."""
+    user_id = await _student(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    async with bounded.database.session() as session:
+        thread = await session.get(Thread, thread_id)
+        assert thread is not None
+        await chat_service.append(
+            session,
+            thread,
+            role=MessageRole.USER,
+            content="Earlier: is dark energy the same as the cosmological constant?",
+            parent=None,
+            author=user_id,
+        )
+    started = await api.post(
+        "/v1/council/sessions",
+        json={
+            "question": "What follows for the expansion of the universe?",
+            "thread_id": str(thread_id),
+        },
+        headers=bearer(TOKEN),
+    )
+    assert started.status_code == 200, started.text
+    session_id = uuid.UUID(started.json()["id"])
+
+    count = bounded.settings.council_panelist_count
+    provider.say(Purpose.COUNCIL_TAKE.value, *(answer(f"take {i}") for i in range(count)))
+    provider.say(Purpose.COUNCIL_REVIEW.value, answer("a review"))
+    provider.say(Purpose.COUNCIL_SYNTHESIS.value, answer("The considered answer."))
+
+    assert await jobs.run_council(_ctx(bounded), str(session_id)) == "done"
+
+    takes = provider.bodies(Purpose.COUNCIL_TAKE.value)
+    assert takes
+    for take in takes:
+        rendered = json.dumps(take["messages"], ensure_ascii=False)
+        assert "cosmological constant" in rendered
+        # Nothing private: the context is the thread's words, not an internal identifier.
+        assert str(user_id) not in rendered

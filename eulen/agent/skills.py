@@ -118,6 +118,7 @@ async def catalog_for(
     *,
     subscription: Subscription,
     max_entries: int,
+    personal: bool = True,
 ) -> tuple[Skill, ...]:
     """§15.3's per-user catalog: platform skills plus this student's own, active and not
     dormant (§15.5), deterministically ordered and capped.
@@ -126,21 +127,30 @@ async def catalog_for(
     identical across turns until the set genuinely changes" — an order that depended
     on when a skill was created or last used would reorder itself for reasons that
     have nothing to do with the set changing.
+
+    **`personal=False` drops this student's own skills, keeping the platform library**
+    (founder, 2026-10-13). A shared thread's turn is read by the whole group, so a catalog
+    naming a student's private skills would tell the group what they built — the same leakage
+    the shared-thread rules already close for memory and uploads (§16.5.1). No explicit
+    "share this skill with the group" path exists, so personal skills are withheld rather
+    than offered under a disclosure that does not exist yet; the platform library is shared
+    by construction and stays.
     """
-    found = await session.execute(
-        select(Skill)
-        .where(
-            Skill.status == SkillStatus.ACTIVE,
+    filters = [Skill.status == SkillStatus.ACTIVE]
+    if personal:
+        filters.append(
             or_(
                 Skill.owner_user_id.is_(None),
                 and_(
                     Skill.owner_user_id == user_id,
                     Skill.provenance.in_(usable_provenances(subscription)),
                 ),
-            ),
+            )
         )
-        .order_by(Skill.name)
-        .limit(max_entries)
+    else:
+        filters.append(Skill.owner_user_id.is_(None))
+    found = await session.execute(
+        select(Skill).where(*filters).order_by(Skill.name).limit(max_entries)
     )
     return tuple(found.scalars().all())
 
@@ -165,12 +175,18 @@ async def resolve_invocation(
     user_id: uuid.UUID,
     skill_id: uuid.UUID,
     subscription: Subscription,
+    shared: bool = False,
 ) -> str:
     """The one skill body a student explicitly invoked, or an honest refusal (§15.2).
 
     Invocable means: active, not dormant on this account's current tier (§15.5), and
     either platform-provided or owned by this student. A skill another student owns is
     refused identically to one that does not exist (§21.2).
+
+    **A personal skill cannot be invoked in a shared thread** (founder, 2026-10-13): the body
+    is folded into the turn as ordinary content, and in a shared thread that content is read by
+    the whole group, so a student's own skill would be exercised in front of everyone without
+    their having shared it. Platform skills are unaffected — they are everyone's.
     """
     skill = await session.get(Skill, skill_id)
     if (
@@ -181,6 +197,7 @@ async def resolve_invocation(
             skill.owner_user_id is not None
             and skill.provenance not in usable_provenances(subscription)
         )
+        or (shared and skill.owner_user_id is not None)
     ):
         raise SkillNotInvocableError
     return skill.body

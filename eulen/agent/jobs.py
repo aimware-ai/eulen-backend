@@ -16,11 +16,17 @@ rather than a second run.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Any, Final
 
+from arq.connections import ArqRedis
+
 from eulen.agent import council, deep_research
 from eulen.agent.runtime import AgentRuntime
+from eulen.data.redis import BROKER_UNAVAILABLE
+
+logger = logging.getLogger(__name__)
 
 CONTEXT_AGENT: Final = "agent"
 """Key under which the worker parks this package's collaborators, following
@@ -39,7 +45,16 @@ def _runtime(ctx: dict[str, Any]) -> AgentRuntime:
 
 async def run_deep_research(ctx: dict[str, Any], run_id: str) -> str:
     """Enqueued by `eulen/agent/router.py` after `deep_research.start` reserves
-    (§12.2, §12.3)."""
+    (§12.2, §12.3).
+
+    The run is told whether ARQ still has an attempt left, so a mid-run failure with retries
+    remaining leaves it resumable from its checkpoint instead of failing it (§12.3, founder
+    2026-10-13). A call with no working context — a test driving the coroutine directly — has
+    no `job_try`, and is treated as the last attempt, which is what a single call is.
+    """
+    from eulen.worker import MAX_TRIES  # local: `eulen.worker` imports this module
+
+    attempt = int(ctx.get("job_try", MAX_TRIES))
     runtime = _runtime(ctx)
     collaborators = deep_research.RunCollaborators(
         database=runtime.database,
@@ -52,7 +67,7 @@ async def run_deep_research(ctx: dict[str, Any], run_id: str) -> str:
         notifications=runtime.notifications,
         settings=runtime.settings,
     )
-    await deep_research.execute(uuid.UUID(run_id), collaborators)
+    await deep_research.execute(uuid.UUID(run_id), collaborators, resumable=attempt < MAX_TRIES)
     return "done"
 
 
@@ -74,10 +89,44 @@ async def run_council(ctx: dict[str, Any], session_id: str) -> str:
     return "done"
 
 
+async def dispatch(
+    queue: ArqRedis | None, job: str, target_id: uuid.UUID, *, queue_name: str
+) -> bool:
+    """Hand one reserved run to the long-running agent queue, and say whether it arrived.
+
+    **A queued run is holding a reservation, and nothing sweeps a queued row back into the
+    queue.** A run no worker will ever pick up is therefore a student charged for work that
+    never happens, so a failed dispatch closes the run and releases the reservation rather
+    than being logged and left pending — which is the caller's decision, informed by this
+    return value.
+
+    Shared by the API route (§12.2, §13.2) and the scheduled-task job a parallel-research
+    occurrence runs (§14.1 item 3), so the two dispatch a run the same way and a change to
+    how a reserved run is handed over is one change. The queue name is passed in rather than
+    derived here: `eulen.worker` imports this module, so naming the queue from the worker's
+    own registry would be a cycle, and the caller already knows which queue its run belongs
+    on.
+    """
+    if queue is None:
+        logger.warning("No job queue is reachable; the run cannot be dispatched")
+        return False
+    try:
+        await queue.enqueue_job(job, str(target_id), _queue_name=queue_name)
+    except BROKER_UNAVAILABLE:
+        logger.warning(
+            "A reserved run could not be enqueued",
+            exc_info=True,
+            extra={"agent_job": job, "agent_run_id": str(target_id)},
+        )
+        return False
+    return True
+
+
 __all__ = [
     "CONTEXT_AGENT",
     "RUN_COUNCIL",
     "RUN_DEEP_RESEARCH",
+    "dispatch",
     "run_council",
     "run_deep_research",
 ]

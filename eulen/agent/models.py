@@ -135,6 +135,20 @@ class DeepResearchRun(Base, UserScopedMixin):
         Integer, server_default=text("0"), nullable=False
     )
 
+    checkpoint: Mapped[dict[str, object] | None] = mapped_column(JSONB, default=None)
+    """Everything a partially-run Deep Research run needs to continue where it stopped
+    (founder, 2026-10-13; §12.3's "durable, resumable").
+
+    Written after each batch, in the transaction that records the batch's progress, so a run
+    the worker picked up after a crash or a deploy resumes instead of starting over. It holds
+    the plan, the running transcript, the budget counters, the term statistics and the passage
+    ids gathered so far — the whole of what the model had been shown and had found — so
+    resuming makes **no** call the run had already made, delivers nothing twice and charges
+    for nothing twice (§18.5, §24.3). `jsonb` for the reason `plan` is: the shape is this
+    module's own and no other package queries into it. Null before the first checkpoint is
+    written and cleared once the run reaches a terminal state, since a finished run has
+    nothing to resume."""
+
     confidence: Mapped[Decimal | None] = mapped_column(Numeric(6, 5), default=None)
     """§12.3's stop-condition value at the last batch, or null before the first one."""
 
@@ -198,6 +212,19 @@ class CouncilSession(Base, UserScopedMixin):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
     question: Mapped[str] = mapped_column(nullable=False)
+
+    thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The conversation a session was asked to deliberate in the context of, or null for a
+    session posed as a bare question (founder, 2026-10-13).
+
+    Council remains "an independent, top-level surface... not a mode inside Chat" (§13.1):
+    a session is still its own thing, keyed by its own id, and carries no thread unless the
+    student chose to ground it in one. Where a thread is given, its recent messages are read
+    as region C ahead of the question — the same conversation context Deep Research carries —
+    under the boundaries `eulen/agent/context` enforces (no memory, no private profile, no
+    personal-material passage a shared thread would not already have shown). **Not a foreign
+    key**, for `scheduled_tasks.thread_id`'s reason: a session outlives the thread it drew on
+    being soft-deleted or unshared."""
 
     status: Mapped[CouncilStatus] = mapped_column(
         _enum(CouncilStatus, "council_status"), nullable=False

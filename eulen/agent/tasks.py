@@ -27,10 +27,11 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Final
 
+from arq.connections import ArqRedis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,8 +46,11 @@ from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.agent import deep_research, monitoring, scheduling, skills
+from eulen.agent import deep_research, jobs, monitoring, scheduling, skills
 from eulen.agent.models import (
+    DeepResearchRun,
+    DeepResearchStatus,
+    DeepResearchStopReason,
     ScheduledTask,
     ScheduleKind,
     TaskKind,
@@ -181,6 +185,14 @@ async def create(
 
     try:
         scheduling.resolve_zone(timezone_name)
+        if deadline_at is not None:
+            # A deadline is an instant in the task's own timezone — a naive one read as
+            # wall-clock time there, an aware one as itself (§14.2). Resolving it before it is
+            # stored means a one-shot task fires when the student meant and never misreads a
+            # local wall-clock time as UTC, which is the silent, once-a-year misfire §14.2's
+            # explicit-timezone rule exists to prevent, arriving through the deadline instead
+            # of the recurrence.
+            deadline_at = scheduling.normalize_deadline(deadline_at, timezone_name=timezone_name)
         if rrule:
             scheduling.validate_recurrence(rrule, timezone_name=timezone_name, now=moment)
             next_run = scheduling.next_occurrence(
@@ -360,6 +372,16 @@ class TaskCollaborators:
 
     settings: AppSettings
     credits: CreditService
+    queue: ArqRedis | None = None
+    """The worker's ARQ pool, so a parallel-research occurrence can hand the Deep Research
+    run it opened to the long-running queue (§14.1 item 3). `None` where the context carries
+    no pool — a unit test calling the job directly — and a run that cannot be dispatched is
+    closed and released rather than left holding credits for work nothing will do."""
+
+    agent_queue_name: str = ""
+    """Which queue that pool dispatches agent runs onto. Passed in rather than derived here:
+    `eulen.worker` imports this module, so resolving the queue from the worker's own registry
+    would be an import cycle, and the worker already knows the name."""
 
 
 CONTEXT_TASKS: Final = "agent_tasks"
@@ -429,6 +451,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
         thread_id = task.thread_id
         monitoring_url = task.monitoring_target_url
         known_fingerprint = task.monitoring_fingerprint
+        rrule = task.rrule
         language = user.preferred_language
         skill_body = (
             await _skill_body(session, task, task.skill_id, subscription)
@@ -449,6 +472,18 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
         )
     else:
         if not entitled:
+            if scheduling.is_finite(rrule):
+                # **A finite or one-shot schedule is frozen, not consumed** (founder,
+                # 2026-10-13; §14.5: "a dormant task's `next_run_at` is preserved"). The
+                # occurrence is neither run nor advanced: it is kept exactly where it is, so a
+                # re-upgrade picks it up rather than finding it skipped past — which for a
+                # one-shot deadline would mean the deadline simply never fired, and for a
+                # `COUNT`- or `UNTIL`-bounded rule would mean occurrences silently lost.
+                await _freeze(collaborators, run_id, task_id=task_id, now=datetime.now(UTC))
+                return "frozen_dormant"
+            # An unbounded recurrence loses nothing by being advanced past a dormant tick —
+            # the series continues — so the skip is recorded and the next occurrence booked
+            # exactly as it would have been (§14.5, computed rather than stored).
             await _conclude(
                 collaborators,
                 run_id,
@@ -710,6 +745,24 @@ async def _run_monitoring(
         if result.credits
         else ()
     )
+
+    if result.outcome is monitoring.CheckOutcome.BASELINE:
+        # The task's first successful check establishes what it is watching (§14.3, founder
+        # 2026-10-13). Nothing changed — nothing could have — so there is no digest, no
+        # notification and no charge; the fingerprint is remembered on the task row so the
+        # next check has something to compare against. The hold is released, and what a hosted
+        # read billed is recorded as Eulen's (§18.9), exactly as any other check that
+        # delivered nothing.
+        settlement = await _close(
+            collaborators,
+            subscription,
+            scrape,
+            turn=None,
+            vendor=use,
+            release=True,
+            record=_Record(run_id=run_id, task_id=task_id, fingerprint=result.fingerprint),
+        )
+        return _RunOutcome(surfaced=False, credits_settled=_charged(settlement))
 
     if result.outcome is not monitoring.CheckOutcome.CHANGED:
         # Settled where the check completed (`unchanged`), released where it did not
@@ -977,19 +1030,22 @@ async def _close(
     turn: MeteredTurn | None,
     vendor: tuple[VendorUse, ...],
     failed: bool = False,
+    release: bool = False,
     record: _Record | None = None,
 ) -> Settlement | None:
     """Charge an agent-task action exactly, or release it where it failed on Eulen's or
     the provider's side or did nothing (§18.5, §20.5).
 
     `record` is written to the occurrence's own row in the same transaction, so the row says
-    the charge was closed if and only if it was (`_Checkpoint`).
+    the charge was closed if and only if it was (`_Checkpoint`). `release` forces the release
+    path for an action that did something but delivered nothing to charge for — a monitoring
+    check's baseline, which read its page and is still setup rather than service (§14.3).
     """
     recorded = turn.recorded if turn is not None else ()
     performed = (turn is not None and turn.performed) or bool(vendor)
     settlement: Settlement | None = None
     async with collaborators.database.session() as session:
-        if performed and not failed:
+        if performed and not failed and not release:
             settlement = await collaborators.credits.settle(
                 session,
                 subscription,
@@ -1044,6 +1100,14 @@ async def _run_parallel_research(
     The launched run's id is written to the occurrence's row in the transaction that holds its
     credits, so a redelivered occurrence finds it (`_Checkpoint`) rather than launching, and
     holding for, a second run.
+
+    **And the run is actually dispatched** (founder, 2026-10-13). `deep_research.start` only
+    reserves and opens a `queued` run; the API route hands it to a worker immediately after
+    (`router._dispatch`), and nothing did the same for a run a task opened. The result was a
+    run no worker would ever pick up: a hold nobody closed for the lease's whole length,
+    counted against the student's concurrent actions, and a task result pointing at a report
+    that never came. Here the same hand-over runs, in this process, and a dispatch that did
+    not arrive closes the run and gives the reservation back rather than leaving a zombie.
     """
     if thread_id is None:
         return _RunOutcome(surfaced=False, failure_reason="No thread to research into.")
@@ -1061,7 +1125,103 @@ async def _run_parallel_research(
         )
         research_id = research.id
         await _checkpoint(session, _Record(run_id=run_id, result_ref=str(research_id)), None)
+    if not await jobs.dispatch(
+        collaborators.queue,
+        jobs.RUN_DEEP_RESEARCH,
+        research_id,
+        queue_name=collaborators.agent_queue_name,
+    ):
+        await _abandon_research(collaborators, research_id, subscription)
+        return _RunOutcome(
+            surfaced=False,
+            credits_settled=Decimal(0),
+            failure_reason="The research this task started could not be handed over just now.",
+        )
     return _RunOutcome(surfaced=True, result_ref=str(research_id))
+
+
+async def _abandon_research(
+    collaborators: TaskCollaborators, run_id: uuid.UUID, subscription: Subscription
+) -> None:
+    """Close a Deep Research run the broker never received, and give its reservation back —
+    the same close `router._abandon_deep_research` performs, by the same lock and for the same
+    reason: only while the run is still `queued`, since a dispatch that timed out may
+    nonetheless have arrived and a worker that already moved the run to `running` owns its
+    settlement."""
+    async with collaborators.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id, with_for_update=True)
+        if run is not None and run.status is DeepResearchStatus.QUEUED:
+            run.status = DeepResearchStatus.FAILED
+            run.stop_reason = DeepResearchStopReason.FAILED
+            run.finished_at = datetime.now(UTC)
+            if run.reservation_id is not None:
+                await collaborators.credits.release_by_id(
+                    session,
+                    subscription,
+                    reservation_id=run.reservation_id,
+                    at=datetime.now(UTC),
+                )
+            await session.flush()
+
+
+async def _freeze(
+    collaborators: TaskCollaborators,
+    run_id: uuid.UUID,
+    *,
+    task_id: uuid.UUID,
+    now: datetime,
+) -> None:
+    """Keep a dormant finite occurrence instead of consuming it (§14.5, founder 2026-10-13).
+
+    The occurrence is left **exactly** where it was: the run stays open rather than being
+    recorded as skipped, and the task's `next_run_at` is untouched, so a re-upgrade runs the
+    occurrence at the instant it was always going to and then continues its rule from there.
+    That is what "resume exactly where they were" means for a finite schedule (§14.5, §19.5):
+
+    - a one-shot deadline the student set before downgrading still fires on its date,
+    - a `COUNT`- or `UNTIL`-bounded rule keeps every occurrence it had left, and
+    - nothing about the schedule is rewritten on either the downgrade or the freeze —
+      dormancy stays computed (§32.58), and this is a re-arm, not a materialisation.
+
+    **Why a re-arm rather than leaving the dispatcher's row alone.** The dispatcher deletes a
+    due row the instant it hands the job to a worker, so by the time this runs there is no row
+    left to preserve. A fresh row is written pointing at the same run, with its own instant set
+    to a re-check time rather than the occurrence's: the row exists to wake the task up to
+    notice a re-upgrade, while the instant the occurrence fires at is the task's own
+    `next_run_at`, which this never moves. The reference carries a fresh token so the ARQ job
+    id is new each time and a re-check is never deduplicated against a run that already
+    finished — the token is per-re-arm and stable for a single row's own retries.
+    """
+    async with collaborators.database.session() as session:
+        run = await session.get(TaskRun, run_id, with_for_update=True)
+        if run is None or run.status is not TaskRunStatus.RUNNING:
+            # Somebody else closed it (a pause or a cancel won the lock); leave it.
+            return
+        task = await session.get(ScheduledTask, task_id)
+        if task is None or task.status is not TaskStatus.ACTIVE:
+            return
+        # The occurrence was never started: clear the start this attempt stamped on it, so a
+        # redelivery or a later re-check finds it as pending as it was.
+        run.started_at = None
+        # A row may still stand for this occurrence — the dispatcher deletes it the instant it
+        # enqueues, so in production it is already gone, but a job driven without that step (a
+        # redelivery of a claim whose row was not yet cleared, a directly-invoked run) leaves
+        # one. Replace it rather than colliding with it.
+        standing = await session.get(DueWork, run.id)
+        if standing is not None:
+            await session.delete(standing)
+        await session.flush()
+        session.add(
+            DueWork(
+                id=run.id,
+                kind=RUN_SCHEDULED_TASK,
+                reference=(f"{task.id}:{run.scheduled_instant.isoformat()}:{uuid.uuid4().hex}"),
+                owner_user_id=task.user_id,
+                next_run_at=now
+                + timedelta(minutes=collaborators.settings.scheduled_task_dormant_recheck_minutes),
+            )
+        )
+        await session.flush()
 
 
 async def _conclude(

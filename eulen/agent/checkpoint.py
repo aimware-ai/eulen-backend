@@ -1,0 +1,265 @@
+"""A Deep Research run's resumable state, serialised (§12.3, founder 2026-10-13).
+
+**"Durable, resumable" has to survive the worker, not only the client.** The run's own row
+already outlives an HTTP request; what did not outlive a crashed or redeployed worker was the
+*work* the run had done — the plan, the batches, the passages gathered, the calls made — all of
+which lived in local variables. A run redelivered after a crash therefore started again from
+its first call, re-spending the provider and the student's budget on work already done, and a
+run whose `settle` failed was never charged for what it did deliver.
+
+This module is what makes the state cross that boundary: `ResearchCheckpoint` is everything a
+run needs to continue from `batches_completed`, dumped to `deep_research_runs.checkpoint` after
+each batch and read back when the run is picked up again. Resuming from it makes **no** call the
+run had already made: completed batches are not re-run, the plan is not re-asked, and the calls
+the run had already made are re-seeded onto the resumed `Turn` (`Turn.record_call`) so the
+settlement that eventually closes the run prices them exactly once (§18.6) rather than losing
+them and leaving Eulen to absorb work the student was given.
+
+**What is deliberately not here.** The report itself: its synthesis is the run's last step and
+is re-run whole if a crash lands inside it, because a half-delivered report is worse than a
+second call — and the delivery is what a checkpoint cannot make idempotent without duplicating a
+message. A run that reached a terminal state has no checkpoint to read (the column is cleared
+when it is written), so the ordinary redelivery of a finished run is a no-op, not a resume.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.agent.research_tools import ResearchBudget
+from eulen.agent.stopcondition import RunTermStatistics
+from eulen.inference.wire import Message as WireMessage
+from eulen.inference.wire import ToolCall, WireRole
+from eulen.knowledge.passages import Passage
+
+
+def _dump_message(message: WireMessage) -> dict[str, Any]:
+    """One wire message as JSON, preserving everything a replay needs (§9.3).
+
+    A Deep Research transcript carries no attachments — its messages are the region-A prefix,
+    the query, batch instructions, the assistant's tool-call turns, tool results and the
+    assistant's own notes — so those are not represented here.
+    """
+    payload: dict[str, Any] = {"role": message.role.value, "content": message.content}
+    if message.reasoning_content is not None:
+        payload["reasoning_content"] = message.reasoning_content
+    if message.tool_calls:
+        payload["tool_calls"] = [
+            {"id": call.id, "name": call.name, "arguments": call.arguments}
+            for call in message.tool_calls
+        ]
+    if message.tool_call_id is not None:
+        payload["tool_call_id"] = message.tool_call_id
+    return payload
+
+
+def _load_message(payload: Mapping[str, Any]) -> WireMessage:
+    role = WireRole(payload["role"])
+    if role is WireRole.SYSTEM:
+        return WireMessage.system(str(payload["content"]))
+    if role is WireRole.USER:
+        return WireMessage.user(str(payload["content"]))
+    if role is WireRole.TOOL:
+        return WireMessage.tool_result(
+            tool_call_id=str(payload["tool_call_id"]), content=str(payload["content"])
+        )
+    return WireMessage.assistant(
+        str(payload["content"]),
+        reasoning_content=payload.get("reasoning_content"),
+        tool_calls=tuple(
+            ToolCall(id=str(call["id"]), name=str(call["name"]), arguments=str(call["arguments"]))
+            for call in payload.get("tool_calls", ())
+        ),
+    )
+
+
+def _dump_passage(passage: Passage) -> dict[str, Any]:
+    return {
+        "chunk_id": str(passage.chunk_id),
+        "document_id": str(passage.document_id),
+        "document_title": passage.document_title,
+        "text": passage.text,
+        "disclosure": passage.disclosure,
+        "score": passage.score,
+        "page": passage.page,
+        "bbox": dict(passage.bbox) if passage.bbox is not None else None,
+    }
+
+
+def _load_passage(payload: Mapping[str, Any]) -> Passage:
+    bbox = payload.get("bbox")
+    return Passage(
+        chunk_id=uuid.UUID(str(payload["chunk_id"])),
+        document_id=uuid.UUID(str(payload["document_id"])),
+        document_title=str(payload["document_title"]),
+        text=str(payload["text"]),
+        disclosure=str(payload["disclosure"]),
+        score=float(payload["score"]),
+        page=payload.get("page"),
+        bbox=dict(bbox) if bbox is not None else None,
+    )
+
+
+def _dump_call(call: ModelCall) -> dict[str, Any]:
+    """One recorded model call, so a resumed run's settlement prices it exactly (§18.6).
+
+    The `step_key` travels with it: `ledger.write_lines` is idempotent on it, so a call that
+    somehow reached the ledger before the crash is written once, not twice.
+    """
+    return {
+        "purpose": call.purpose.value,
+        "model_requested": call.model_requested,
+        "occurred_at": call.occurred_at.isoformat(),
+        "input_tokens": call.input_tokens,
+        "cached_input_tokens": call.cached_input_tokens,
+        "output_tokens": call.output_tokens,
+        "model_served": call.model_served,
+        "provider_request_id": call.provider_request_id,
+        "estimated": call.estimated,
+        "step_key": call.step_key,
+    }
+
+
+def _load_call(payload: Mapping[str, Any]) -> ModelCall:
+    return ModelCall(
+        purpose=Purpose(str(payload["purpose"])),
+        model_requested=str(payload["model_requested"]),
+        occurred_at=datetime.fromisoformat(str(payload["occurred_at"])).astimezone(UTC),
+        input_tokens=int(payload.get("input_tokens", 0)),
+        cached_input_tokens=int(payload.get("cached_input_tokens", 0)),
+        output_tokens=int(payload.get("output_tokens", 0)),
+        model_served=payload.get("model_served"),
+        provider_request_id=payload.get("provider_request_id"),
+        estimated=bool(payload.get("estimated", False)),
+        step_key=str(payload["step_key"]),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ResearchCheckpoint:
+    """Everything a partially-run Deep Research run needs to continue (§12.3)."""
+
+    batches_completed: int
+    planned: bool
+    angles: tuple[str, ...]
+    stop_reason: str | None
+    """The reason the research loop ended, once it has: `saturated`, `credit_ceiling`,
+    `batch_ceiling` or `cancelled`, or null while batches are still to run. It is what keeps
+    a resume from re-running the batch after the one that stopped the loop — a run that broke
+    on saturation would otherwise re-enter the loop and spend one more call."""
+
+    transcript: tuple[WireMessage, ...]
+    gathered: tuple[Passage, ...]
+    queries_remaining: int
+    results_remaining: int
+    characters_remaining: int
+    seen_terms: frozenset[str]
+    document_terms: tuple[frozenset[str], ...]
+    initial_new_term_rate: int | None
+    last_new_term_rate: int
+    calls: tuple[ModelCall, ...]
+
+    def dump(self) -> dict[str, Any]:
+        return {
+            "batches_completed": self.batches_completed,
+            "planned": self.planned,
+            "angles": list(self.angles),
+            "stop_reason": self.stop_reason,
+            "transcript": [_dump_message(message) for message in self.transcript],
+            "gathered": [_dump_passage(passage) for passage in self.gathered],
+            "queries_remaining": self.queries_remaining,
+            "results_remaining": self.results_remaining,
+            "characters_remaining": self.characters_remaining,
+            "seen_terms": sorted(self.seen_terms),
+            "document_terms": [sorted(terms) for terms in self.document_terms],
+            "initial_new_term_rate": self.initial_new_term_rate,
+            "last_new_term_rate": self.last_new_term_rate,
+            "calls": [_dump_call(call) for call in self.calls],
+        }
+
+    @classmethod
+    def of(
+        cls,
+        *,
+        batches_completed: int,
+        planned: bool,
+        angles: Sequence[str],
+        stop_reason: str | None,
+        transcript: Sequence[WireMessage],
+        budget: ResearchBudget,
+        stats: RunTermStatistics,
+        calls: Sequence[ModelCall],
+    ) -> ResearchCheckpoint:
+        """A checkpoint of a run's live state — what `execute` writes after each batch."""
+        return cls(
+            batches_completed=batches_completed,
+            planned=planned,
+            angles=tuple(angles),
+            stop_reason=stop_reason,
+            transcript=tuple(transcript),
+            gathered=tuple(budget.gathered.values()),
+            queries_remaining=budget.queries_remaining,
+            results_remaining=budget.results_remaining,
+            characters_remaining=budget.characters_remaining,
+            seen_terms=frozenset(stats.seen_terms),
+            document_terms=tuple(frozenset(terms) for terms in stats.document_terms),
+            initial_new_term_rate=stats.initial_new_term_rate,
+            last_new_term_rate=stats.last_new_term_rate,
+            calls=tuple(calls),
+        )
+
+    @classmethod
+    def load(cls, payload: Mapping[str, Any] | None) -> ResearchCheckpoint | None:
+        """Read a run's checkpoint, or `None` for a run that has none to resume from."""
+        if not payload:
+            return None
+        return cls(
+            batches_completed=int(payload["batches_completed"]),
+            planned=bool(payload["planned"]),
+            angles=tuple(str(angle) for angle in payload.get("angles", ())),
+            stop_reason=payload.get("stop_reason"),
+            transcript=tuple(_load_message(m) for m in payload.get("transcript", ())),
+            gathered=tuple(_load_passage(p) for p in payload.get("gathered", ())),
+            queries_remaining=int(payload["queries_remaining"]),
+            results_remaining=int(payload["results_remaining"]),
+            characters_remaining=int(payload["characters_remaining"]),
+            seen_terms=frozenset(str(term) for term in payload.get("seen_terms", ())),
+            document_terms=tuple(
+                frozenset(str(term) for term in terms)
+                for terms in payload.get("document_terms", ())
+            ),
+            initial_new_term_rate=payload.get("initial_new_term_rate"),
+            last_new_term_rate=int(payload.get("last_new_term_rate", 0)),
+            calls=tuple(_load_call(c) for c in payload.get("calls", ())),
+        )
+
+    def restore_budget(self) -> ResearchBudget:
+        """The run's hidden budgets as they were when this checkpoint was taken (§14.4)."""
+        budget = ResearchBudget(
+            queries_remaining=self.queries_remaining,
+            results_remaining=self.results_remaining,
+            characters_remaining=self.characters_remaining,
+        )
+        for passage in self.gathered:
+            budget.gathered[passage.chunk_id] = passage
+        return budget
+
+    def restore_statistics(self, query: str, *, language: str | None) -> RunTermStatistics:
+        """The run's accumulated term statistics, so its stop signal continues from where it
+        was rather than restarting from the first batch (§12.3)."""
+        from eulen.agent.stopcondition import new_statistics
+
+        stats = new_statistics(query, language=language)
+        stats.seen_terms = set(self.seen_terms)
+        stats.document_terms = [set(terms) for terms in self.document_terms]
+        stats.initial_new_term_rate = self.initial_new_term_rate
+        stats.last_new_term_rate = self.last_new_term_rate
+        return stats
+
+
+__all__ = ["ResearchCheckpoint"]

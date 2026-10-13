@@ -12,7 +12,6 @@ deliberation itself is what takes minutes and belongs on a worker (§24.1).
 
 from __future__ import annotations
 
-import logging
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -27,7 +26,7 @@ from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, Princi
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.subscriptions import Subscription
 from eulen.agent import council, deep_research, skills, study_groups, tasks
-from eulen.agent.jobs import RUN_COUNCIL, RUN_DEEP_RESEARCH
+from eulen.agent.jobs import RUN_COUNCIL, RUN_DEEP_RESEARCH, dispatch
 from eulen.agent.models import (
     CouncilSession,
     CouncilStatus,
@@ -79,11 +78,8 @@ from eulen.chat.models import Message
 from eulen.chat.router import MAX_PAGE_SIZE, THREAD_PAGE_SIZE
 from eulen.chat.schemas import ThreadPage, ThreadResponse
 from eulen.data.engine import Database
-from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.worker import queue_for
 from eulen.workspace.diagrams import inline_diagrams
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["agent"])
 internal_router = APIRouter(prefix="/internal/v1/agent", tags=["internal"], include_in_schema=False)
@@ -207,21 +203,11 @@ async def _dispatch(runtime: AgentRuntime, job: str, target_id: uuid.UUID) -> bo
     reservation**, and nothing sweeps a queued row back into the queue. A run no worker
     will ever pick up is therefore a student charged for work that never happens, so a
     failed dispatch is not logged and left pending the way an upload is — the caller
-    closes the run and releases the reservation.
+    closes the run and releases the reservation. The mechanism itself is
+    `eulen.agent.jobs.dispatch`, shared with the scheduled-task job a parallel-research
+    occurrence runs (§14.1 item 3).
     """
-    if runtime.queue is None:
-        logger.warning("No job queue is reachable; the run cannot be dispatched")
-        return False
-    try:
-        await runtime.queue.enqueue_job(job, str(target_id), _queue_name=queue_for(job).value)
-    except BROKER_UNAVAILABLE:
-        logger.warning(
-            "A reserved run could not be enqueued",
-            exc_info=True,
-            extra={"agent_job": job, "agent_run_id": str(target_id)},
-        )
-        return False
-    return True
+    return await dispatch(runtime.queue, job, target_id, queue_name=queue_for(job).value)
 
 
 async def _release_unstarted(
@@ -289,6 +275,16 @@ async def start_council(
         raise errors.not_entitled()
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
+        if body.thread_id is not None:
+            # Ground a session in a conversation only where the caller may read it — the same
+            # participant check a thread read passes, never a second, weaker path to a thread
+            # (§32.21, §16.5). `readable` raises the typed refusal itself.
+            await chat_service.readable(
+                session,
+                body.thread_id,
+                principal.user_id,
+                entitled=principal.entitlements.capabilities.study_group_membership,
+            )
         session_row = await council.start(
             session,
             user=principal.user,
@@ -296,6 +292,8 @@ async def start_council(
             question=body.question,
             credit_service=runtime.credits,
             client=runtime.client,
+            settings=runtime.settings,
+            thread_id=body.thread_id,
         )
         session_id = session_row.id
     if not await _dispatch(runtime, RUN_COUNCIL, session_id):

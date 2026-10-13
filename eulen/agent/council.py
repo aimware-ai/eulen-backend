@@ -63,6 +63,7 @@ from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
+from eulen.agent import context as agent_context
 from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, CouncilTake
 from eulen.chat.streaming import GenerationStream, NotificationStream, done, error
 from eulen.data.engine import Database
@@ -145,15 +146,17 @@ def opening_hold(
     question: str,
     dial: ReasoningTemperature,
     at: datetime,
+    context: tuple[WireMessage, ...] = (),
 ) -> Decimal:
     """What one Council session holds before its first call: all of it, at its bound.
 
     Takes read the shared prefix and one role; each review reads the prefix and every other
     take, each at most the take's output cap; the synthesis reads the prefix and every take
-    and review. Refunded down to what the session cost.
+    and review. Refunded down to what the session cost. Where the session was grounded in a
+    conversation, its recent messages are part of the shared prefix and so part of the bound.
     """
     panelists = metering.settings.council_panelist_count
-    prefix: tuple[WireMessage, ...] = (region_a(language), WireMessage.user(question))
+    prefix: tuple[WireMessage, ...] = (region_a(language), *context, WireMessage.user(question))
     take_effort = effort_for(Purpose.COUNCIL_TAKE, dial)
     synthesis_effort = effort_for(Purpose.COUNCIL_SYNTHESIS, dial)
     cap = client.max_output_tokens(take_effort)
@@ -197,6 +200,8 @@ async def start(
     question: str,
     credit_service: CreditService,
     client: InferenceClient,
+    settings: AppSettings,
+    thread_id: uuid.UUID | None = None,
     now: datetime | None = None,
 ) -> CouncilSession:
     """Reserve and open one Council session (§13.2, §18.5).
@@ -206,10 +211,23 @@ async def start(
     "refuses before the block is entered" property `MeteredInference.turn` documents,
     reused manually here for the reason `deep_research.py`'s own docstring gives:
     settlement, not release, is what a run's real cost needs.
+
+    Where `thread_id` is given, the thread's recent messages are read as context and are part
+    of the session's hold — the same conversation context Deep Research carries (§13.2,
+    founder 2026-10-13). The route has already proved the caller may read that thread.
     """
     moment = now if now is not None else datetime.now(UTC)
     dial = user.council_reasoning_default
     effort = effort_for(Purpose.COUNCIL_TAKE, dial)
+
+    context: tuple[WireMessage, ...] = ()
+    if thread_id is not None:
+        context = await agent_context.conversation(
+            session,
+            thread_id,
+            author_id=user.id,
+            limit=settings.agent_context_max_messages,
+        )
 
     admission = await credit_service.reserve(
         session,
@@ -223,6 +241,7 @@ async def start(
             question=question,
             dial=dial,
             at=moment,
+            context=context,
         ),
     )
     if admission.reservation is None:
@@ -231,6 +250,7 @@ async def start(
     council_session = CouncilSession(
         user_id=user.id,
         question=question,
+        thread_id=thread_id,
         status=CouncilStatus.QUEUED,
         reasoning_effort=effort.value,
         reservation_id=admission.reservation.id,
@@ -295,8 +315,19 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
         await session.flush()
         user_id = council_session.user_id
         question = council_session.question
+        thread_id = council_session.thread_id
         dial = user.council_reasoning_default
         language = user.preferred_language
+        # The conversation the session was grounded in, if any, read at execution time under
+        # the same boundaries Deep Research's context has (`eulen/agent/context`).
+        context: tuple[WireMessage, ...] = ()
+        if thread_id is not None:
+            context = await agent_context.conversation(
+                session,
+                thread_id,
+                author_id=user_id,
+                limit=collaborators.settings.agent_context_max_messages,
+            )
 
     turn = MeteredTurn(
         client=collaborators.client,
@@ -309,7 +340,7 @@ async def execute(session_id: uuid.UUID, collaborators: RunCollaborators) -> Non
     )
     settings = collaborators.settings
     panelist_count = settings.council_panelist_count
-    prefix: tuple[WireMessage, ...] = (region_a(language), WireMessage.user(question))
+    prefix: tuple[WireMessage, ...] = (region_a(language), *context, WireMessage.user(question))
     effort = effort_for(Purpose.COUNCIL_TAKE, dial)
 
     try:
