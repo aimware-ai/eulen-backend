@@ -36,6 +36,7 @@ from eulen.data.objects import (
     ObjectStorageNotConfiguredError,
     StoragePrefix,
     content_addressed_key,
+    named_key,
     sha256_digest,
 )
 
@@ -121,6 +122,25 @@ def test_a_key_refuses_anything_that_is_not_a_digest(invalid: str) -> None:
     a name that does not describe its contents."""
     with pytest.raises(ValueError, match="SHA-256"):
         content_addressed_key(StoragePrefix.ATTACHMENT, invalid)
+
+
+def test_a_named_key_is_the_prefix_and_the_name() -> None:
+    """The export exception to content addressing (§16.4, `named_key`): the row owns its
+    object, because the bucket's lifecycle expires an object a fixed time after it was written
+    and a shared address cannot carry a per-row expiry."""
+    assert named_key(StoragePrefix.EXPORT, "0f8f-ad21") == "exp/0f8f-ad21"
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["", ".hidden", "-lead", "a/b", "../escape", "a b", "a" * 201, "quote'"],
+    ids=["empty", "dot-lead", "dash-lead", "separator", "traversal", "space", "too-long", "quote"],
+)
+def test_a_named_key_refuses_a_name_that_could_escape_its_prefix(invalid: str) -> None:
+    """The name becomes part of a key, so a separator or a traversal segment would let a
+    caller address outside the prefix it was given."""
+    with pytest.raises(ValueError, match="usable object name"):
+        named_key(StoragePrefix.EXPORT, invalid)
 
 
 def test_an_unconfigured_storage_refuses_to_be_used() -> None:

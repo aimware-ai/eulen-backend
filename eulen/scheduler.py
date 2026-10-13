@@ -54,6 +54,7 @@ from eulen.observability import configure_observability
 from eulen.retention.jobs import ensure_retention_schedules
 from eulen.security.jobs import ensure_system_schedules
 from eulen.worker import JobQueue, redis_settings
+from eulen.workspace.export_sweep import ensure_export_schedule
 
 logger = logging.getLogger(__name__)
 
@@ -241,6 +242,11 @@ async def serve(settings: AppSettings) -> None:
     # §7.9's stalled-turn sweep, due immediately: a restart after an incident repairs the
     # threads the incident left stuck before anyone has to notice them.
     await ensure_chat_schedules(database, seeded_at)
+    # §16.4's export sweep, due in an interval rather than immediately: a fresh deployment has
+    # no exports, and an export that lingers past its retention for one interval is a URL
+    # refused a little late rather than one wrongly served — the route checks the row's own
+    # expiry rather than waiting for the sweep to catch up.
+    await ensure_export_schedule(database, seeded_at)
     # §18.5's hold sweep, due immediately: returns expired turn retentions and releases the
     # holds a dead process stranded, so a restart after an incident gives students back the
     # credits the incident locked.

@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from eulen.accounts import errors
-from eulen.accounts.dependencies import PrincipalDep
-from eulen.workspace import cards
+from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
+from eulen.workspace import card_generation, cards, library, writer
 from eulen.workspace.models import Card, CardKind, CardSet, CardSetCreator, CardSetKind
 from eulen.workspace.runtime import runtime_of
 
@@ -91,6 +92,75 @@ async def create_card_set(
             session.expunge_all()
     except cards.CardShapeError as error:
         raise errors.invalid_scope(str(error)) from error
+    return _set_response(card_set)
+
+
+class GenerateCardsRequest(BaseModel):
+    """What to generate cards from, and what sort of set to make (§16.3)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["document", "library_item"]
+    """Where the material comes from.
+
+    A Writer document or a Library item — the two things in the workspace that hold the
+    student's own text. A bookmarked item's source text is resolved to the document it points
+    at and read through §10.3.1's licence gate and §32.21's tenant filter
+    (`card_generation.library_item_text`), so a generation cannot quote what a turn could not
+    ground on."""
+
+    source_id: uuid.UUID
+    kind: CardSetKind
+    count: int = Field(default=10, ge=1, le=card_generation.MAX_CARDS)
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+
+
+@router.post(
+    "/card-sets/generate", status_code=status.HTTP_201_CREATED, summary="Generate a card set"
+)
+async def generate_card_set(
+    request: Request, principal: ConsumingPrincipalDep, body: GenerateCardsRequest
+) -> CardSetResponse:
+    """Generate flashcards or a quiz from the student's own material (§16.3).
+
+    One model call, held and charged like every other (§18.5), and a set tagged
+    `created_by=skill` because a platform capability produced it rather than the student
+    typing it or an agent task running. The set is written only once the answer has passed
+    both the response schema and `cards.create_set`'s own shape rules.
+    """
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            title = body.title
+            if body.source == "document":
+                document = await writer.get_document(session, principal.user_id, body.source_id)
+                text = card_generation.document_text(
+                    document, diagram_max_characters=runtime.diagram_max_characters
+                )
+                title = title or document.title
+            else:
+                item = await library.get_item(session, principal.user_id, body.source_id)
+                # A bookmark names the document it points at; every other kind owns its own
+                # (§16.1). The same resolution §10.6's scope makes.
+                text = await card_generation.library_item_text(
+                    session, principal.user_id, item.bookmarked_document_id or item.id
+                )
+                title = title or item.title
+            card_set = await card_generation.generate(
+                runtime.database,
+                session,
+                metered=runtime.metered,
+                subscription=principal.entitlements.subscription,
+                owner_user_id=principal.user_id,
+                source_text=text,
+                title=title or "Study set",
+                kind=body.kind,
+                count=body.count,
+                language=principal.user.preferred_language,
+            )
+            session.expunge_all()
+    except card_generation.GenerationRefusedError as error:
+        raise errors.invalid_scope(error.reason) from error
     return _set_response(card_set)
 
 

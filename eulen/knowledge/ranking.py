@@ -54,7 +54,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, Select, and_, func, literal, or_, select
+from sqlalchemy import ColumnElement, Select, and_, false, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge import text as text_tools
@@ -69,6 +69,7 @@ from eulen.knowledge.models import (
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
 from eulen.knowledge.silos import Silo
+from eulen.knowledge.sources import disclosure_for
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +133,10 @@ class Candidate:
     university_id: uuid.UUID | None
     major_id: uuid.UUID | None
     parse_confidence: float | None
+    document_kind: DocumentKind
+    """What the document is, so its §22.4 disclosure follows the document rather than the
+    rung that happened to find it. A bookmarked web page served by the personal-material
+    rung must still be described as a web page."""
     lexical_score: float = 0.0
     vector_score: float = 0.0
 
@@ -155,6 +160,7 @@ def _columns() -> tuple[Any, ...]:
         CorpusDocument.university_id,
         CorpusDocument.major_id,
         CorpusDocument.parse_confidence,
+        CorpusDocument.kind,
     )
 
 
@@ -164,6 +170,7 @@ def eligible(
     kinds: Sequence[DocumentKind],
     user_id: uuid.UUID | None,
     document_ids: Sequence[uuid.UUID] | None,
+    owned_only: bool = False,
 ) -> Select[Any]:
     """Every predicate that decides whether a chunk may be returned at all.
 
@@ -190,18 +197,33 @@ def eligible(
     `user_id=None` therefore restricts to ownerless documents rather than widening to all
     of them — the safe direction, and the one a missing principal should produce.
 
+    **`owned_only` narrows that to the student's own material and nothing else.** It is a
+    *tenancy* control, deliberately unlike the licence and supersession gates above: those
+    are parameterless because there is no caller for whom uncleared or retired text is the
+    right answer, while "whose material is this rung" is exactly what a caller knows and
+    this function cannot. The personal-material rung passes it for automatic retrieval, so
+    the shared external corpus — unowned `paper` and `web` documents — is never returned as
+    though it were the student's own; the rung drops it when §10.6's explicit scope names
+    documents, because a named document the student saved to their own Library is theirs to
+    retrieve whatever its kind.
+
     `document_ids` is §10.6's explicit scope, already resolved from visible identifiers to
     the documents they name.
     """
-    owned: ColumnElement[bool] = CorpusDocument.owner_user_id.is_(None)
-    if user_id is not None:
-        owned = or_(owned, CorpusDocument.owner_user_id == user_id)
+    if owned_only:
+        owner: ColumnElement[bool] = (
+            CorpusDocument.owner_user_id == user_id if user_id is not None else false()
+        )
+    else:
+        owner = CorpusDocument.owner_user_id.is_(None)
+        if user_id is not None:
+            owner = or_(owner, CorpusDocument.owner_user_id == user_id)
 
     narrowed = statement.join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id).where(
         CorpusDocument.licence_cleared_at.is_not(None),
         CorpusChunk.superseded_at.is_(None),
         CorpusDocument.kind.in_(tuple(kinds)),
-        owned,
+        owner,
     )
     if document_ids is not None:
         narrowed = narrowed.where(CorpusDocument.id.in_(tuple(document_ids)))
@@ -217,6 +239,7 @@ async def lexical_arm(
     user_id: uuid.UUID | None,
     document_ids: Sequence[uuid.UUID] | None,
     limit: int,
+    owned_only: bool = False,
 ) -> list[Candidate]:
     """Postgres full-text ranking over `corpus_chunks.search_vector` (§10.5).
 
@@ -237,6 +260,7 @@ async def lexical_arm(
         kinds=kinds,
         user_id=user_id,
         document_ids=document_ids,
+        owned_only=owned_only,
     ).where(CorpusChunk.search_vector.op("@@")(tsquery))
     rows = await session.execute(statement.order_by(score.desc()).limit(limit))
     return [_candidate(row, lexical=float(row.score)) for row in rows]
@@ -251,6 +275,7 @@ async def vector_arm(
     user_id: uuid.UUID | None,
     document_ids: Sequence[uuid.UUID] | None,
     limit: int,
+    owned_only: bool = False,
 ) -> list[Candidate]:
     """pgvector approximate nearest neighbours over `corpus_chunk_embeddings` (§10.5).
 
@@ -269,6 +294,7 @@ async def vector_arm(
         kinds=kinds,
         user_id=user_id,
         document_ids=document_ids,
+        owned_only=owned_only,
     ).join(
         CorpusChunkEmbedding,
         and_(
@@ -293,6 +319,7 @@ def _candidate(row: Any, *, lexical: float = 0.0, vector: float = 0.0) -> Candid
         university_id=row.university_id,
         major_id=row.major_id,
         parse_confidence=row.parse_confidence,
+        document_kind=DocumentKind(row.kind),
         lexical_score=lexical,
         vector_score=vector,
     )
@@ -368,13 +395,19 @@ def blend(candidates: Sequence[Candidate], *, silo: Silo) -> list[tuple[Candidat
 
 
 def as_passage(candidate: Candidate, score: float, *, disclosure: str) -> Passage:
-    """One ranked candidate, as everything downstream of ranking sees it."""
+    """One ranked candidate, as everything downstream of ranking sees it.
+
+    `disclosure` is the rung's own, and is overridden by the document's kind where §22.4 has
+    words for it (`sources.disclosure_for`). The override is what keeps §10.6's explicit
+    scope honest: a bookmarked web page answered by the personal-material rung is described
+    as a web page, never as the student's own material.
+    """
     return Passage(
         chunk_id=candidate.chunk_id,
         document_id=candidate.document_id,
         document_title=candidate.document_title,
         text=candidate.text,
-        disclosure=disclosure,
+        disclosure=disclosure_for(candidate.document_kind, default=disclosure),
         score=score,
         page=candidate.page,
         bbox=dict(candidate.bbox) if candidate.bbox is not None else None,

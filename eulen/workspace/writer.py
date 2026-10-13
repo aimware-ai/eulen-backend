@@ -46,18 +46,73 @@ class CitationVerificationError(ValueError):
     corpus (§10.12)."""
 
 
-async def _verify_citations(session: AsyncSession, citations: tuple[Citation, ...]) -> None:
-    """§10.12's two checks, run against every citation a `doc`'s content carries.
+CitationKey = tuple[uuid.UUID, str, int | None]
+"""What identifies one citation for "has this already been verified": the chunk it names,
+the words quoted from it, and the page it claims. Equal keys are the same claim."""
+
+
+def _key(citation: Citation) -> CitationKey:
+    return (citation.chunk_id, citation.quote, citation.page)
+
+
+async def _recorded(session: AsyncSession, *, revision_id: uuid.UUID) -> frozenset[CitationKey]:
+    """The citations one revision recorded as verified when they entered the document."""
+    found = await session.execute(
+        select(DocumentCitation.chunk_id, DocumentCitation.quote, DocumentCitation.page).where(
+            DocumentCitation.revision_id == revision_id, DocumentCitation.verified.is_(True)
+        )
+    )
+    return frozenset((chunk_id, quote, page) for chunk_id, quote, page in found.all())
+
+
+async def _previous_revision_id(session: AsyncSession, document_id: uuid.UUID) -> uuid.UUID | None:
+    """The newest revision of a document, read *before* the one being written exists.
+
+    `created_at` ties between revisions written in one transaction, so `id` breaks it — the
+    same total ordering `list_revisions` orders by.
+    """
+    found = await session.execute(
+        select(DocumentRevision.id)
+        .where(DocumentRevision.document_id == document_id)
+        .order_by(DocumentRevision.created_at.desc(), DocumentRevision.id.desc())
+        .limit(1)
+    )
+    return found.scalars().first()
+
+
+async def _verify_citations(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    citations: tuple[Citation, ...],
+    *,
+    trusted: frozenset[CitationKey] = frozenset(),
+) -> None:
+    """§10.12's two checks, run against every citation a `doc`'s content carries — in
+    paragraphs and in list items alike (`writer_content.citations_in`).
 
     Unlike Chat, a failed citation here is refused outright rather than stripped and
     retried: a document is edited deliberately rather than streamed, so there is no
     student-facing answer already in flight to salvage — the honest response to a
     fabricated citation in a draft is to refuse the write and say which one.
+
+    **A citation is checked once, when it enters the document, and then stays trusted.**
+    `trusted` is what the revision being edited or restored already recorded: those carry
+    over unchecked. Re-checking them would make a document unsaveable — and unrevertable —
+    the day a source it quotes was removed from the Library, which is the opposite of what
+    the student asked for when they removed it. Only a citation *new* to the document is
+    checked.
+
+    **Against what this student may cite** (`corpus.citable_chunk_texts`, §32.21): a chunk
+    that does not exist and a chunk of another student's private upload are refused with the
+    same words, so this cannot be used to learn whether a private document holds a phrase.
     """
-    if not citations:
+    pending = tuple(citation for citation in citations if _key(citation) not in trusted)
+    if not pending:
         return
-    chunks = await corpus.chunk_texts(session, tuple(citation.chunk_id for citation in citations))
-    for citation in citations:
+    chunks = await corpus.citable_chunk_texts(
+        session, tuple({citation.chunk_id for citation in pending}), user_id=owner_user_id
+    )
+    for citation in pending:
         body, page = chunks.get(citation.chunk_id, (None, None))
         if body is None:
             raise CitationVerificationError(f"chunk {citation.chunk_id} does not exist")
@@ -113,7 +168,12 @@ async def create_document(
     session.add(document)
     await session.flush()
     await _write_revision(
-        session, document, content=content, parsed=parsed, origin=RevisionOrigin.USER
+        session,
+        document,
+        content=content,
+        parsed=parsed,
+        origin=RevisionOrigin.USER,
+        trusted_from=None,
     )
     return document
 
@@ -145,6 +205,7 @@ async def update_document(
             content=content,
             parsed=parsed,
             origin=origin,
+            trusted_from=await _previous_revision_id(session, document.id),
             generation_id=generation_id,
         )
     await session.flush()
@@ -171,8 +232,20 @@ async def _write_revision(
     content: dict[str, Any],
     parsed: object,
     origin: RevisionOrigin,
+    trusted_from: uuid.UUID | None,
     generation_id: uuid.UUID | None = None,
 ) -> DocumentRevision:
+    """Append one revision, verifying the citations it *introduces*.
+
+    `trusted_from` is the revision whose recorded citations carry over unchecked — the one
+    being edited, or the one being restored (`_verify_citations`). Read *before* the new
+    revision is created, so no revision can ever vouch for itself.
+    """
+    trusted = (
+        await _recorded(session, revision_id=trusted_from)
+        if trusted_from is not None
+        else frozenset()
+    )
     revision = DocumentRevision(
         id=uuid.uuid4(),
         document_id=document.id,
@@ -185,7 +258,7 @@ async def _write_revision(
 
     if isinstance(parsed, DocContent):
         citations = writer_content.citations_in(parsed)
-        await _verify_citations(session, citations)
+        await _verify_citations(session, document.user_id, citations, trusted=trusted)
         for citation in citations:
             session.add(
                 DocumentCitation(
@@ -236,11 +309,44 @@ async def revert_to(
     )
     document.content = target.content
     await _write_revision(
-        session, document, content=target.content, parsed=parsed, origin=RevisionOrigin.USER
+        session,
+        document,
+        content=target.content,
+        parsed=parsed,
+        origin=RevisionOrigin.USER,
+        trusted_from=target.id,
     )
     await session.flush()
     await _read_back_updated_at(session, document)
     return document
+
+
+async def verify_exportable(
+    session: AsyncSession, owner_user_id: uuid.UUID, document_id: uuid.UUID, content: DocContent
+) -> None:
+    """Refuse to render a document whose citations were never verified.
+
+    Every write checks what it introduces, so for a document written since that became true
+    this finds nothing to do: each of its citations is recorded in `document_citations`. What
+    it catches is a citation stored before list items were checked, which the export would
+    otherwise print as a numbered source. Such a citation is checked now, against what the
+    student may cite; one that fails is a fabricated or unauthorized source, and the export
+    is refused rather than a hand-in carrying it.
+
+    A citation that *was* verified and whose source has since been removed is not this: it is
+    recorded, so it passes, and the export prints the words that were quoted
+    (`export/references.py`).
+    """
+    citations = writer_content.citations_in(content)
+    if not citations:
+        return
+    found = await session.execute(
+        select(DocumentCitation.chunk_id, DocumentCitation.quote, DocumentCitation.page).where(
+            DocumentCitation.document_id == document_id, DocumentCitation.verified.is_(True)
+        )
+    )
+    recorded = frozenset((chunk_id, quote, page) for chunk_id, quote, page in found.all())
+    await _verify_citations(session, owner_user_id, citations, trusted=recorded)
 
 
 async def delete_document(
@@ -260,4 +366,5 @@ __all__ = [
     "list_revisions",
     "revert_to",
     "update_document",
+    "verify_exportable",
 ]

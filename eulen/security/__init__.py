@@ -68,16 +68,25 @@ from eulen.security.headers import (
     cors_middleware,
 )
 from eulen.security.ratelimit import RateLimitDecision, RateLimiter
+from eulen.security.secrets import (
+    KEY_BYTES,
+    CredentialCipherError,
+    CredentialKeyMissingError,
+    SecretBox,
+)
 from eulen.security.turnstile import TOKEN_HEADER, TurnstileVerifier
 
 __all__ = [
     "ASN_HEADER",
     "DEVICE_SIGNAL_HEADER",
+    "KEY_BYTES",
     "SECURITY_HEADERS",
     "TOKEN_HEADER",
     "AbuseSignal",
     "Correlation",
     "CorrelationThresholds",
+    "CredentialCipherError",
+    "CredentialKeyMissingError",
     "DeviceSignal",
     "DeviceSignalRepository",
     "DisposableDomain",
@@ -88,6 +97,7 @@ __all__ = [
     "RateLimitDecision",
     "RateLimiter",
     "RequestFingerprint",
+    "SecretBox",
     "SecurityHeadersMiddleware",
     "TurnstileVerifier",
     "client_address",

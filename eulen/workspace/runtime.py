@@ -19,11 +19,13 @@ from eulen.accounts.credits import CreditService
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import Cache, RedisConnection
+from eulen.inference.metered import MeteredInference
 from eulen.inference.runtime import InferenceRuntime
 from eulen.knowledge import ingest as batch_embed
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
+from eulen.security.secrets import SecretBox
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor
 
@@ -42,6 +44,15 @@ class WorkspaceRuntime:
     indexer: LibraryIndexer
     """Embeds a pinned passage and charges the student for it (`eulen.workspace.indexing`)."""
 
+    metered: MeteredInference
+    """§18's metering and §20's admission, over the process's one provider client.
+
+    What §16.2's assistant drafting and §16.3's card generation need: both make exactly one
+    model call on a student's behalf, and both go through the same credit service and the same
+    admission semaphore every other provider call does (§0.3 — nothing reaches a provider
+    except through it). Shared rather than built here, so a draft contends for provider
+    capacity with the chat turns and Deep Research runs it is competing against."""
+
     oauth_state: Cache
     """Short-lived storage for a pending OAuth1 request token between Zotero's
     authorize redirect and its callback (§16.1) — the one piece of state a stateless
@@ -52,12 +63,23 @@ class WorkspaceRuntime:
     """Where Library ingestion, reference-manager import and export-render jobs are
     dispatched, or `None` where no broker is reachable (§24.2)."""
 
+    secrets: SecretBox | None = None
+    """The box that encrypts a stored vendor credential at rest (§21.6), or `None` where
+    `CREDENTIAL_ENCRYPTION_KEY` is unset.
+
+    `None` makes the reference-manager connection unavailable rather than storing a token in
+    the clear (§32.44): the two connect routes answer an unconfigured deployment exactly as
+    they answer an unset client id. A *malformed* key is refused where this is built, so a
+    deployment that meant to configure one hears about it at boot rather than by a student's
+    connection failing later."""
+
     zotero_client_id: str | None = None
     zotero_client_secret: str | None = None
     zotero_redirect_uri: str | None = None
     mendeley_client_id: str | None = None
     mendeley_client_secret: str | None = None
     mendeley_redirect_uri: str | None = None
+    reference_manager_token_refresh_margin_seconds: int = 300
     reference_manager_import_max_entries: int = 2_000
     diagram_max_characters: int = 20_000
     document_content_max_bytes: int = 2_000_000
@@ -109,10 +131,19 @@ def build_workspace_runtime(
         embedding_model=settings.embedding_model,
         embed=embed,
     )
+    # A malformed key raises here, at boot, rather than at a student's first connection
+    # (`SecretBox.from_base64`). Absent leaves the box `None`, which the connect routes read
+    # as "this capability is not offered".
+    secrets = (
+        SecretBox.from_base64(settings.credential_encryption_key)
+        if settings.credential_encryption_key is not None
+        else None
+    )
     return WorkspaceRuntime(
         database=database,
         storage=storage,
         ingestor=ingestor,
+        metered=inference.metered,
         indexer=LibraryIndexer(
             credits=metering,
             database=database,
@@ -121,12 +152,16 @@ def build_workspace_runtime(
         ),
         oauth_state=Cache(redis),
         queue=queue,
+        secrets=secrets,
         zotero_client_id=settings.zotero_client_id,
         zotero_client_secret=settings.zotero_client_secret,
         zotero_redirect_uri=settings.zotero_redirect_uri,
         mendeley_client_id=settings.mendeley_client_id,
         mendeley_client_secret=settings.mendeley_client_secret,
         mendeley_redirect_uri=settings.mendeley_redirect_uri,
+        reference_manager_token_refresh_margin_seconds=(
+            settings.reference_manager_token_refresh_margin_seconds
+        ),
         reference_manager_import_max_entries=settings.reference_manager_import_max_entries,
         diagram_max_characters=settings.diagram_max_characters,
         document_content_max_bytes=settings.document_content_max_bytes,

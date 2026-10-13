@@ -24,10 +24,11 @@ from eulen.accounts.models import DEFAULT_LANGUAGE, Language, User
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat.models import MessageCitation
 from eulen.data.engine import Database
-from eulen.data.objects import ObjectStorage, StoragePrefix
+from eulen.data.objects import RETENTION, ObjectStorage, StoragePrefix
 from eulen.knowledge.ingestion.upload import UploadJob
 from eulen.knowledge.models import CorpusChunk, CorpusDocument
-from eulen.workspace import bibliography, cards, diagrams, exports
+from eulen.security.secrets import SecretBox
+from eulen.workspace import bibliography, cards, diagrams, exports, writer
 from eulen.workspace.export import (
     rasterise,
     references,
@@ -50,10 +51,9 @@ from eulen.workspace.models import (
     ExportSubjectKind,
     LibraryItem,
     ReferenceImportRecord,
-    ReferenceManagerConnection,
     ReferenceManagerVendor,
 )
-from eulen.workspace.reference_manager import file_import, mendeley, zotero
+from eulen.workspace.reference_manager import connection, file_import, mendeley, zotero
 from eulen.workspace.reference_manager import service as reference_service
 from eulen.workspace.reference_manager.entries import ImportedEntry
 from eulen.workspace.writer_content import (
@@ -84,10 +84,20 @@ class WorkspaceJobs:
     english_configuration: str
     arabic_configuration: str
     reference_manager_import_max_entries: int
+    secrets: SecretBox | None = None
+    """The box that decrypts a stored vendor credential (§21.6), or `None` where no key is
+    configured. A job with no box cannot reach a connection's token, so an import reports
+    `not_configured` rather than reading a token it cannot decrypt."""
+    token_refresh_margin_seconds: int = 300
+    """How long before expiry a sync refreshes a Mendeley token (`config.base`)."""
     zotero_client_id: str | None = None
     zotero_client_secret: str | None = None
     mendeley_client_id: str | None = None
     mendeley_client_secret: str | None = None
+    mendeley_redirect_uri: str | None = None
+    """Mendeley's OAuth2 application credentials, needed by a sync that has to *refresh* a
+    lapsed token rather than only read with one (§32.53). Zotero's pair renews nothing — an
+    OAuth1 token does not expire — so it needs no third member."""
     indexer: LibraryIndexer | None = None
     """Embeds and charges a reference-manager import's entries (`eulen.workspace.indexing`),
     or `None` where nothing may embed them — they are then lexically rankable only."""
@@ -158,21 +168,23 @@ async def ingest_library_item(
 async def import_zotero(ctx: dict[str, Any], user_id: str) -> str:
     """§16.1's Zotero sync, for a student who has already connected an account."""
     jobs = _jobs(ctx)
-    if jobs.zotero_client_id is None or jobs.zotero_client_secret is None:
+    if jobs.secrets is None or jobs.zotero_client_id is None or jobs.zotero_client_secret is None:
         logger.warning("Zotero import requested with no application credentials configured")
         return "not_configured"
     owner_id = uuid.UUID(user_id)
 
     async with jobs.database.session() as session:
-        connection = await _connection(session, owner_id, ReferenceManagerVendor.ZOTERO)
-        if connection is None:
-            return "not_connected"
-        credentials = zotero.ZoteroCredentials(
-            access_token=connection.access_token,
-            access_token_secret=connection.access_token_secret or "",
-            user_id=connection.external_account_id or "",
-            username="",
+        stored = await connection.load(
+            session, jobs.secrets, user_id=owner_id, vendor=ReferenceManagerVendor.ZOTERO
         )
+    if stored is None:
+        return "not_connected"
+    credentials = zotero.ZoteroCredentials(
+        access_token=stored.access_token,
+        access_token_secret=stored.access_token_secret or "",
+        user_id=stored.external_account_id or "",
+        username="",
+    )
 
     try:
         entries = await zotero.fetch_items(
@@ -196,22 +208,83 @@ async def import_zotero(ctx: dict[str, Any], user_id: str) -> str:
 
 
 async def import_mendeley(ctx: dict[str, Any], user_id: str) -> str:
-    """§16.1's Mendeley sync, for a student who has already connected an account."""
+    """§16.1's Mendeley sync, rotating a lapsed access token before it is used (§32.53).
+
+    **The refresh is why a Mendeley connection survives past its first hour.** Its access
+    token is short-lived and a sync that sent a lapsed one would get a `401` and, before
+    this, fail every time until the student reconnected. So a token within the configured
+    margin of expiry is exchanged for a new one first, and the new grant is written back —
+    including a rotated refresh token, where the vendor issues one — so the *next* sync
+    starts from a live credential.
+    """
     jobs = _jobs(ctx)
+    if (
+        jobs.secrets is None
+        or jobs.mendeley_client_id is None
+        or jobs.mendeley_client_secret is None
+    ):
+        logger.warning("Mendeley import requested with no application credentials configured")
+        return "not_configured"
     owner_id = uuid.UUID(user_id)
 
-    async with jobs.database.session() as session:
-        connection = await _connection(session, owner_id, ReferenceManagerVendor.MENDELEY)
-        if connection is None:
-            return "not_connected"
-        credentials = mendeley.MendeleyCredentials(
-            access_token=connection.access_token, refresh_token=connection.refresh_token or ""
-        )
+    stored = await _load_connection(jobs, owner_id, ReferenceManagerVendor.MENDELEY)
+    if stored is None:
+        return "not_connected"
+    credentials = mendeley.MendeleyCredentials(
+        access_token=stored.access_token, refresh_token=stored.refresh_token or ""
+    )
+    if stored.refresh_token is not None and stored.expires_within(
+        timedelta(seconds=jobs.token_refresh_margin_seconds), now=datetime.now(UTC)
+    ):
+        try:
+            credentials = await _rotate_mendeley(jobs, owner_id, stored.refresh_token)
+        except mendeley.MendeleyAuthorizationExpiredError:
+            logger.warning(
+                "The Mendeley grant was refused; the student must reconnect",
+                extra={"reference_vendor": ReferenceManagerVendor.MENDELEY.value},
+            )
+            return "reconnect_required"
 
     entries = await mendeley.fetch_documents(
         jobs.http, credentials=credentials, max_entries=jobs.reference_manager_import_max_entries
     )
     return await _import(jobs, owner_id, ReferenceManagerVendor.MENDELEY, entries)
+
+
+async def _rotate_mendeley(
+    jobs: WorkspaceJobs, owner_id: uuid.UUID, refresh_token: str
+) -> mendeley.MendeleyCredentials:
+    """Exchange a lapsed access token for a fresh one and store the new grant (§32.53)."""
+    secrets = jobs.secrets
+    assert secrets is not None  # guarded by `import_mendeley`'s `not_configured` check
+    rotated = await mendeley.refresh_access_token(
+        jobs.http,
+        client_id=jobs.mendeley_client_id or "",
+        client_secret=jobs.mendeley_client_secret or "",
+        refresh_token=refresh_token,
+    )
+    expires_at = (
+        datetime.now(UTC) + timedelta(seconds=rotated.expires_in)
+        if rotated.expires_in is not None
+        else None
+    )
+    async with jobs.database.session() as session:
+        existing = await connection.load(
+            session, secrets, user_id=owner_id, vendor=ReferenceManagerVendor.MENDELEY
+        )
+        await connection.store(
+            session,
+            secrets,
+            user_id=owner_id,
+            vendor=ReferenceManagerVendor.MENDELEY,
+            credentials=connection.Credentials(
+                access_token=rotated.access_token,
+                refresh_token=rotated.refresh_token,
+                expires_at=expires_at,
+                external_account_id=existing.external_account_id if existing is not None else None,
+            ),
+        )
+    return rotated
 
 
 class ReferenceFileNotUploadedError(RuntimeError):
@@ -248,16 +321,15 @@ async def import_reference_file(
     return result
 
 
-async def _connection(
-    session: AsyncSession, owner_id: uuid.UUID, vendor: ReferenceManagerVendor
-) -> ReferenceManagerConnection | None:
-    found = await session.execute(
-        select(ReferenceManagerConnection).where(
-            ReferenceManagerConnection.user_id == owner_id,
-            ReferenceManagerConnection.vendor == vendor,
-        )
-    )
-    return found.scalars().first()
+async def _load_connection(
+    jobs: WorkspaceJobs, owner_id: uuid.UUID, vendor: ReferenceManagerVendor
+) -> connection.Credentials | None:
+    """A student's decrypted credentials for one vendor, or `None` where they never
+    connected. `jobs.secrets` is not `None` at every call site — each job refuses earlier
+    without a box — so a connection that exists is always readable here."""
+    assert jobs.secrets is not None  # guarded by each job's `not_configured` check
+    async with jobs.database.session() as session:
+        return await connection.load(session, jobs.secrets, user_id=owner_id, vendor=vendor)
 
 
 async def _import(
@@ -318,6 +390,35 @@ RENDER_FAILED: Final = "The export could not be rendered."
 Deliberately general: what reaches a student is that this export did not work and can be
 asked for again, never the library or the storage layer that failed (§26.3)."""
 
+_EXPORT_RETENTION: Final = RETENTION[StoragePrefix.EXPORT]
+assert _EXPORT_RETENTION is not None, "the exp/ prefix must have a retention rule"
+
+EXPORT_RETENTION: Final[timedelta] = _EXPORT_RETENTION
+"""How long a rendered export stays downloadable (§4.3, §16.4).
+
+**Read from the storage layer's own table rather than restated here.** The bucket's
+lifecycle rule is what actually deletes the object, so a second number in this module would
+eventually disagree with it — and the disagreement would show as a URL that outlives its
+object. `RETENTION[StoragePrefix.EXPORT]` is the one place the seven days are stated."""
+
+EXPORT_NOT_DISPATCHED: Final = (
+    "This export was not accepted because the render service was unreachable."
+)
+"""The reason an export no worker received records (§24.3).
+
+The same fact `IngestErrorReason.NOT_DISPATCHED` records for an upload, in this table's own
+words: the request produced a row and no render will follow it, and saying so is what keeps
+a client from waiting on a status that will never move."""
+
+UNVERIFIED_CITATION: Final = (
+    "This document cites a source that could not be verified, so it was not exported."
+)
+"""The reason a document whose citations do not all check out records (§10.12, §16.4).
+
+Specific rather than generic because the student caused it and can fix it, and because
+the alternative — printing the source as if it were verified — is a handed-in document
+carrying a citation nobody checked."""
+
 
 async def render_export(ctx: dict[str, Any], export_id: str) -> str:
     """Render one export artifact, whatever its subject and format (§16.4).
@@ -339,7 +440,13 @@ async def render_export(ctx: dict[str, Any], export_id: str) -> str:
             return "missing"
         if export.status is ExportStatus.READY:
             return "ready"
+        if export.status is ExportStatus.EXPIRED:
+            # An expired row is only rendered again once a client asks for it, which
+            # re-queues it (`POST /v1/exports/{id}/regenerate`). A job still sitting in the
+            # queue from before it expired must not silently bring it back.
+            return "expired"
         export.status = ExportStatus.PROCESSING
+        export.status_changed_at = datetime.now(UTC)
         subject_kind = export.subject_kind
         subject_id = export.subject_id
         export_format = export.format
@@ -347,22 +454,41 @@ async def render_export(ctx: dict[str, Any], export_id: str) -> str:
 
     try:
         data, content_type = await _render(jobs, subject_kind, subject_id, export_format, owner_id)
-        key = await jobs.storage.put(StoragePrefix.EXPORT, data, content_type=content_type)
+        # Named by the export's own id and written unconditionally, so every render lands in
+        # a fresh object with a fresh lifecycle clock (`eulen/data/objects.py`'s `named_key`).
+        # A content address would be shared with any render of identical bytes and would
+        # already be part-way through its life, which is what makes `expires_at` a fact.
+        key = await jobs.storage.put(
+            StoragePrefix.EXPORT,
+            data,
+            content_type=content_type,
+            name=str(identifier),
+            replace=True,
+        )
     except exports.SubjectNotFoundError:
         return await _fail(jobs, identifier, "The item this export was of no longer exists.")
     except exports.NotExportableError as error:
         return await _fail(jobs, identifier, error.reason)
+    except writer.CitationVerificationError:
+        logger.info("Export refused; a citation did not verify", extra={"export_id": export_id})
+        return await _fail(jobs, identifier, UNVERIFIED_CITATION)
     except Exception:
         logger.exception("Export render failed", extra={"export_id": export_id})
         return await _fail(jobs, identifier, RENDER_FAILED)
 
+    completed_at = datetime.now(UTC)
     async with jobs.database.session() as session:
         export = await session.get(Export, identifier)
         if export is not None:
             export.status = ExportStatus.READY
             export.storage_key = key
             export.error_reason = None
-            export.completed_at = datetime.now(UTC)
+            export.completed_at = completed_at
+            export.status_changed_at = completed_at
+            # The row's own retention, taken from the bucket's (`data.objects.RETENTION`) so
+            # the two cannot state different numbers. A client is handed a URL only while
+            # this is in the future, and the sweep moves the row on when it is not.
+            export.expires_at = completed_at + EXPORT_RETENTION
     return "ready"
 
 
@@ -371,6 +497,7 @@ async def _fail(jobs: WorkspaceJobs, identifier: uuid.UUID, reason: str) -> str:
         export = await session.get(Export, identifier)
         if export is not None:
             export.status = ExportStatus.FAILED
+            export.status_changed_at = datetime.now(UTC)
             export.error_reason = reason
     return "failed"
 
@@ -528,9 +655,15 @@ async def _render_document(
         content = document.content
 
     if kind is EditorKind.DOC:
+        parsed = DocContent.model_validate(content)
+        # A citation may only reach a handed-in document if it verified (§10.12). Every write
+        # checks what it introduces, so for a document written since that became true this
+        # finds nothing to do; it catches a citation stored before list items were checked.
+        async with jobs.database.session() as session:
+            await writer.verify_exportable(session, owner_id, document_id, parsed)
         return await _render_doc(
             jobs,
-            DocContent.model_validate(content),
+            parsed,
             title=title,
             owner_id=owner_id,
             export_format=export_format,
@@ -610,7 +743,10 @@ async def _render_card_set(
 
 
 __all__ = [
+    "EXPORT_NOT_DISPATCHED",
+    "EXPORT_RETENTION",
     "STATE_KEY",
+    "UNVERIFIED_CITATION",
     "WorkspaceJobs",
     "import_mendeley",
     "import_reference_file",

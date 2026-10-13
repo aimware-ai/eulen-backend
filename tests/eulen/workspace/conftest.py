@@ -75,6 +75,11 @@ def jobs_for(app: FastAPI, runtime: WorkspaceRuntime) -> WorkspaceJobs:
         english_configuration=runtime.ingestor.english_configuration,
         arabic_configuration=runtime.ingestor.arabic_configuration,
         reference_manager_import_max_entries=runtime.reference_manager_import_max_entries,
+        # The same box the process holds (§21.6). A job given no box cannot read a connection
+        # the request path wrote, so the worker's own field is copied here rather than left at
+        # its default — that is what the real worker does (`eulen/worker.py`).
+        secrets=runtime.secrets,
+        token_refresh_margin_seconds=runtime.reference_manager_token_refresh_margin_seconds,
         indexer=runtime.indexer,
         max_tries=MAX_TRIES,
         diagram_max_characters=runtime.diagram_max_characters,

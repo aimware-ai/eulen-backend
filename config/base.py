@@ -1706,6 +1706,25 @@ class AppSettings(BaseSettings):
     """Where Mendeley redirects after authorization — this backend's own callback
     route, registered with the Mendeley application (§16.1)."""
 
+    credential_encryption_key: str | None = None
+    """Base64 of the 32-byte key that encrypts a stored vendor credential at rest
+    (`eulen/security/secrets.py`, §21.6).
+
+    **Absent means the reference-manager connection is unavailable, never that it fails**
+    (§32.44), exactly as an unset Zotero client id is. There is deliberately no fallback to
+    storing a token in the clear: a deployment with no key does not offer the capability
+    rather than offering a weaker version of it. Generate one with
+    `python -c "import base64,os;print(base64.b64encode(os.urandom(32)).decode())"`, and see
+    `OPERATIONS.md` for rotation."""
+
+    reference_manager_token_refresh_margin_seconds: int = Field(default=300, gt=0)
+    """How long before a vendor token expires a sync refreshes it (§16.1, §32.53).
+
+    A minute-scale margin rather than an exact expiry check, so a token that lapses while a
+    job is in flight — a slow sync, a clock a few seconds out — is refreshed rather than
+    sent and refused. Only Mendeley has a token that expires; a Zotero OAuth1 token does
+    not, and is stored without an expiry."""
+
     reference_manager_import_max_entries: int = Field(default=2_000, gt=0)
     """Ceiling on entries imported in one sync job (§16.1).
 

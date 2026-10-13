@@ -56,7 +56,7 @@ from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.errors import ApiError, handle_api_error
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
 from eulen.accounts.institution_admin import router as institution_router
-from eulen.accounts.service import register_departure
+from eulen.accounts.service import compose_departures, register_departure
 from eulen.agent import study_groups
 from eulen.agent.router import internal_router as agent_internal_router
 from eulen.agent.router import router as agent_router
@@ -104,6 +104,7 @@ from eulen.workspace.cards_router import router as cards_router
 from eulen.workspace.diagrams_router import router as diagrams_router
 from eulen.workspace.export_router import router as export_router
 from eulen.workspace.library_router import router as library_router
+from eulen.workspace.reference_manager import connection as reference_connection
 from eulen.workspace.reference_manager_router import router as reference_manager_router
 from eulen.workspace.runtime import STATE_ATTRIBUTE as WORKSPACE_STATE_ATTRIBUTE
 from eulen.workspace.runtime import build_workspace_runtime
@@ -219,7 +220,17 @@ def _build_lifespan(
         # cannot import the package that owns them, so the departure is registered here,
         # where both exist. Registered with the process's own database and the chat layer's
         # activity stream, which is what tells a thread's watchers its queue changed.
-        register_departure(study_groups.departure(database, chat.activity))
+        #
+        # §21.6's deletion of the account's vendor credentials is the same shape and joins it
+        # (`compose_departures`): `accounts` owns the deletion and cannot import the package
+        # that owns the connection rows either. Leaving one behind would keep a live
+        # authorization to read a reference library for an account that has left.
+        register_departure(
+            compose_departures(
+                study_groups.departure(database, chat.activity),
+                reference_connection.departure(),
+            )
+        )
 
         # §12–§16.5, built after chat because Deep Research writes into a thread the
         # same way an ordinary turn does, and shares its reattachment mechanism (§7.5).

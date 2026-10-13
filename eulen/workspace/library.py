@@ -34,7 +34,7 @@ from eulen.knowledge.models import (
     DocumentKind,
 )
 from eulen.workspace.indexing import Indexing
-from eulen.workspace.models import LibraryItem, LibraryItemKind
+from eulen.workspace.models import LibraryItem, LibraryItemKind, ReferenceImportRecord
 
 
 async def list_items(
@@ -101,6 +101,13 @@ async def delete_item(
     embeddings and the document itself, so no orphaned personal content lingers in the
     corpus after its Library entry is gone.
 
+    **An imported reference takes its bibliographic record with it.** The record exists only
+    to back this one Library item (`uq_library_items_source_record_id`), and "deduplicated by
+    DOI, then by title+year" is a query *against that table* — so leaving it behind would
+    make the entry un-reimportable, and would keep the student's imported metadata on file
+    after they removed the entry that held it. Removing the item is the student saying they
+    no longer have it.
+
     **Returns the page renders nothing else names any more**, for the caller to delete from
     storage once this transaction has committed. They are derived data, made by OCR from the
     student's file and addressed by nothing but this document, so they go with it; content
@@ -123,8 +130,16 @@ async def delete_item(
         # violation and the removal failed outright (`eval/thinking/REPORT.md` §3.6).
         await lifecycle.purge(session, item.id)
         await session.execute(delete(CorpusDocument).where(CorpusDocument.id == item.id))
+    record_id = item.source_record_id
     await session.delete(item)
+    # The item row goes first: `library_items.source_record_id` is the foreign key onto the
+    # record, so deleting the record first would violate it.
     await session.flush()
+    if record_id is not None:
+        await session.execute(
+            delete(ReferenceImportRecord).where(ReferenceImportRecord.id == record_id)
+        )
+        await session.flush()
     return tuple(orphaned)
 
 

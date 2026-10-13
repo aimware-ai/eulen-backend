@@ -30,7 +30,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import literal, select, update
+from sqlalchemy import literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import ModelCall
@@ -327,6 +327,42 @@ async def chunk_texts(
     return {row.id: (row.text, row.page) for row in rows}
 
 
+async def citable_chunk_texts(
+    session: AsyncSession, chunk_ids: Sequence[uuid.UUID], *, user_id: uuid.UUID
+) -> dict[uuid.UUID, tuple[str, int | None]]:
+    """`chunk_texts`, restricted to the chunks `user_id` is allowed to cite.
+
+    **This is the read for a citation being *introduced*, not one being resolved.**
+    `chunk_texts` answers "what did this citation already point at" and applies no filter,
+    because a released answer's citation must keep resolving. A student writing a *new*
+    citation into a document is making a claim about a source, and they may only make it
+    about a source they may read: the document is licence-cleared (`eligible()`'s
+    unconditional gate, §10.3.1) and belongs either to the corpus or to them (§32.21).
+
+    Two things this closes. Another student's private upload is absent from the result
+    exactly as a chunk that does not exist is — so verification cannot be turned into an
+    oracle for whether a private document contains a phrase. And a citation may not name
+    text the student was never entitled to quote.
+
+    Superseded chunks stay citable: they are text a source once contained, and a document
+    quoting an earlier edition is quoting something real. The caller supplies the page it
+    claims separately; a claim about a page outside the chunk's own span is caught by the
+    caller's page check, exactly as it is for Chat (§10.12).
+    """
+    if not chunk_ids:
+        return {}
+    rows = await session.execute(
+        select(CorpusChunk.id, CorpusChunk.text, CorpusChunk.page)
+        .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
+        .where(
+            CorpusChunk.id.in_(tuple(chunk_ids)),
+            CorpusDocument.licence_cleared_at.is_not(None),
+            or_(CorpusDocument.owner_user_id.is_(None), CorpusDocument.owner_user_id == user_id),
+        )
+    )
+    return {row.id: (row.text, row.page) for row in rows}
+
+
 __all__ = [
     "EmbedManyFn",
     "Embedded",
@@ -337,5 +373,6 @@ __all__ = [
     "add_embedding",
     "add_page_embedding",
     "chunk_texts",
+    "citable_chunk_texts",
     "coverage",
 ]

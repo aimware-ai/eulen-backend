@@ -134,7 +134,13 @@ from eulen.security.jobs import (
     CONTEXT_SETTINGS,
     refresh_disposable_domains,
 )
+from eulen.security.secrets import SecretBox
 from eulen.workspace.diagrams import MermaidRenderer
+from eulen.workspace.export_sweep import (
+    CONTEXT_EXPORT_SWEEP,
+    ExportSweep,
+    sweep_exports,
+)
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor
 from eulen.workspace.jobs import STATE_KEY as CONTEXT_WORKSPACE_JOBS
@@ -433,6 +439,7 @@ APPLICATION_CONTEXT_KEYS: Final = frozenset(
         CONTEXT_RETENTION,
         CONTEXT_CORPUS_RETENTION,
         CONTEXT_INGESTION_SWEEP,
+        CONTEXT_EXPORT_SWEEP,
         CONTEXT_ANALYTICS,
     }
 )
@@ -532,6 +539,7 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         deliver_outbound_events,
         snapshot_health,
         roll_usage_windows,
+        sweep_exports,
         sweep_superseded_chunks,
         sweep_stalled_ingestions,
         sweep_stalled_turns,
@@ -740,6 +748,14 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     # building either per job would reload the weights per job.
     ingestion = build_ingestion_runtime(settings, ctx[CONTEXT_HTTP])
     storage = ObjectStorage(settings)
+    # §16.4's export sweep: it expires a rendered export past its retention and ends a render
+    # no worker finished, over the same database and the same bucket the render job writes to.
+    # It holds no queue and makes no model call — everything it decides is already written.
+    ctx[CONTEXT_EXPORT_SWEEP] = ExportSweep(
+        database=ctx[CONTEXT_DATABASE],
+        storage=storage,
+        horizon=timedelta(seconds=settings.metering_concurrency_lease_seconds),
+    )
     ctx[CONTEXT_CHAT] = build_chat_runtime(
         settings,
         ctx[CONTEXT_DATABASE],
@@ -838,10 +854,20 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         english_configuration=settings.retrieval_text_search_config_en,
         arabic_configuration=settings.retrieval_text_search_config_ar,
         reference_manager_import_max_entries=settings.reference_manager_import_max_entries,
+        # The same box the API process holds, from the same setting (§21.6): a token the
+        # request path encrypted must be one the worker can decrypt, or a sync cannot read
+        # the connection the callback just stored.
+        secrets=(
+            SecretBox.from_base64(settings.credential_encryption_key)
+            if settings.credential_encryption_key is not None
+            else None
+        ),
+        token_refresh_margin_seconds=settings.reference_manager_token_refresh_margin_seconds,
         zotero_client_id=settings.zotero_client_id,
         zotero_client_secret=settings.zotero_client_secret,
         mendeley_client_id=settings.mendeley_client_id,
         mendeley_client_secret=settings.mendeley_client_secret,
+        mendeley_redirect_uri=settings.mendeley_redirect_uri,
         # A reference-manager import's entries are the student's material, so their
         # embeddings are the student's cost (`eulen.workspace.indexing`).
         indexer=LibraryIndexer(

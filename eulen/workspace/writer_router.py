@@ -11,9 +11,9 @@ from fastapi import APIRouter, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from eulen.accounts import errors
-from eulen.accounts.dependencies import PrincipalDep
+from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.accounts.entitlements import WriterAccess
-from eulen.workspace import writer
+from eulen.workspace import drafting, writer
 from eulen.workspace.models import Document, EditorKind, RevisionOrigin
 from eulen.workspace.runtime import runtime_of
 from eulen.workspace.writer_content import ContentValidationError
@@ -161,6 +161,61 @@ async def delete_document(
         await writer.delete_document(session, principal.user_id, document_id)
 
 
+class DraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    instruction: str = Field(min_length=1, max_length=drafting.MAX_INSTRUCTION_CHARACTERS)
+
+
+@router.post(
+    "/documents/{document_id}/drafts",
+    summary="Ask Eulen to draft a change into a document",
+)
+async def draft_into_document(
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    document_id: uuid.UUID,
+    body: DraftRequest,
+) -> DocumentResponse:
+    """§16.2's drafting: the assistant rewrites the document, as one more revision.
+
+    **Gated exactly as editing is.** The editor's tier is checked first, so a spreadsheet or
+    deck on an account that has dropped to Idle is refused here for the same reason `PATCH`
+    refuses it — a draft is an edit (§10.8). And the principal must be able to consume
+    credits, because this is a model call: an account that may not spend does not get one.
+
+    **The result is a revision, not a message.** It carries `origin=assistant`, so it appears
+    in the same history a student's own edits do, and reverting is the same revert — which is
+    what makes §16.2's "attributable and reversible" true of an assistant's draft and a
+    student's edit alike.
+    """
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            existing = await writer.get_document(session, principal.user_id, document_id)
+            _require_editor_entitlement(principal.entitlements.capabilities.writer, existing.kind)
+            document = await drafting.draft_document(
+                runtime.database,
+                session,
+                metered=runtime.metered,
+                subscription=principal.entitlements.subscription,
+                owner_user_id=principal.user_id,
+                document_id=document_id,
+                instruction=body.instruction,
+                language=principal.user.preferred_language,
+                diagram_max_characters=runtime.diagram_max_characters,
+            )
+            session.expunge_all()
+    except (ContentValidationError, writer.CitationVerificationError) as error:
+        raise errors.invalid_scope(str(error)) from error
+    except drafting.DraftRefusedError as error:
+        # The assistant's answer could not be used — it did not parse, or it failed the same
+        # validation a student's own edit would. The document is untouched, and the refusal
+        # names the reason because the student can act on it.
+        raise errors.invalid_scope(error.reason) from error
+    return _response(document)
+
+
 class RevisionResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -206,9 +261,12 @@ async def revert_document(
                 diagram_max_characters=runtime.diagram_max_characters,
             )
             session.expunge_all()
-    except ContentValidationError as error:
-        # A revision stored before a rule it now fails — a diagram written before diagrams
-        # were validated — is refused as the edit it would be, never served back unchecked.
+    except (ContentValidationError, writer.CitationVerificationError) as error:
+        # A revision stored before a rule it now fails is refused as the edit it would be,
+        # never served back unchecked — a diagram written before diagrams were validated, or
+        # a citation written before every citation was verified. Both are the honest answer
+        # to a revert that would put unverified content into a handed-in document, and both
+        # are a request the student can act on rather than a 500.
         raise errors.invalid_scope(str(error)) from error
     return _response(document)
 

@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import parse_qsl
 
 import httpx2
 import pytest
@@ -126,7 +128,9 @@ async def test_zotero_without_application_credentials_is_not_configured(
 async def test_a_connected_mendeley_account_imports(
     api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID
 ) -> None:
-    jobs = _jobs(api_app, workspace)
+    # A sync refreshes a lapsed Mendeley token, so it needs the application's own OAuth2
+    # credentials as well as the connection's (§32.53).
+    jobs = _jobs(api_app, workspace, mendeley_client_id="m-id", mendeley_client_secret="m-s")
     assert await workspace_jobs.import_mendeley(ctx(jobs), str(owner)) == "not_connected"
     await _connect(workspace, owner, "mendeley")
 
@@ -175,11 +179,113 @@ class TestAnEndNoteFile:
         assert last == "upload_not_received"
 
 
+ROTATED = "m-access-rotated"
+ROTATED_REFRESH = "m-refresh-rotated"
+
+
+def _rotating_vendors(request: httpx2.Request) -> httpx2.Response:
+    """Mendeley, with the token endpoint that renews a lapsed access token (§32.53)."""
+    if request.url.host == "api.mendeley.com" and request.url.path == "/oauth/token":
+        body = dict(parse_qsl(request.content.decode()))
+        assert body["grant_type"] == "refresh_token"
+        assert body["refresh_token"] == "m-refresh"
+        return httpx2.Response(
+            200,
+            json={"access_token": ROTATED, "refresh_token": ROTATED_REFRESH, "expires_in": 3600},
+        )
+    if request.url.host == "api.mendeley.com":
+        # The documents call must carry the *rotated* token, not the lapsed one.
+        assert request.headers["authorization"] == f"Bearer {ROTATED}"
+        return httpx2.Response(200, json=MENDELEY_PAGE)
+    return httpx2.Response(404)
+
+
+async def test_a_lapsed_mendeley_token_is_rotated_before_the_sync(
+    api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID
+) -> None:
+    """The regression: a Mendeley access token is short-lived, and without a refresh every
+    sync after the first `401`s until the student reconnects. The new grant is written back —
+    including a rotated refresh token — so the *next* sync starts from a live credential."""
+    async with workspace.database.session() as session:
+        session.add(
+            ReferenceManagerConnection(
+                id=uuid.uuid4(),
+                user_id=owner,
+                vendor=ReferenceManagerVendor.MENDELEY,
+                # A row written before encryption existed: read as it stands (`SecretBox`).
+                access_token="m-access-lapsed",
+                refresh_token="m-refresh",
+                token_expires_at=datetime.now(UTC) - timedelta(seconds=1),
+            )
+        )
+    jobs = _jobs(
+        api_app,
+        workspace,
+        mendeley_client_id="m-id",
+        mendeley_client_secret="m-s",
+        http=httpx2.AsyncClient(transport=httpx2.MockTransport(_rotating_vendors)),
+    )
+
+    assert await workspace_jobs.import_mendeley(ctx(jobs), str(owner)) == "imported=1 skipped=0"
+
+    assert workspace.secrets is not None
+    async with workspace.database.session() as session:
+        row = (
+            (
+                await session.execute(
+                    select(ReferenceManagerConnection).where(
+                        ReferenceManagerConnection.user_id == owner
+                    )
+                )
+            )
+            .scalars()
+            .one()
+        )
+    assert row.access_token.startswith("v1:") and row.refresh_token is not None
+    assert workspace.secrets.decrypt(row.access_token) == ROTATED
+    assert workspace.secrets.decrypt(row.refresh_token) == ROTATED_REFRESH
+    assert row.token_expires_at is not None and row.token_expires_at > datetime.now(UTC)
+
+
+async def test_a_mendeley_grant_the_vendor_refuses_asks_the_student_to_reconnect(
+    api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID
+) -> None:
+    """A refused refresh token is not worth four more attempts: the remedy is a reconnect, and
+    the run says so instead of failing like a transient provider blip."""
+
+    def refused(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "api.mendeley.com" and request.url.path == "/oauth/token":
+            return httpx2.Response(400, json={"error": "invalid_grant"})
+        return httpx2.Response(200, json=MENDELEY_PAGE)
+
+    async with workspace.database.session() as session:
+        session.add(
+            ReferenceManagerConnection(
+                id=uuid.uuid4(),
+                user_id=owner,
+                vendor=ReferenceManagerVendor.MENDELEY,
+                access_token="m-access-lapsed",
+                refresh_token="m-refresh",
+                token_expires_at=datetime.now(UTC) - timedelta(seconds=1),
+            )
+        )
+    jobs = _jobs(
+        api_app,
+        workspace,
+        mendeley_client_id="m-id",
+        mendeley_client_secret="m-s",
+        http=httpx2.AsyncClient(transport=httpx2.MockTransport(refused)),
+    )
+
+    assert await workspace_jobs.import_mendeley(ctx(jobs), str(owner)) == "reconnect_required"
+
+
 async def test_imported_entries_belong_to_their_owner(
     api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID
 ) -> None:
     await _connect(workspace, owner, "mendeley")
-    await workspace_jobs.import_mendeley(ctx(_jobs(api_app, workspace)), str(owner))
+    jobs = _jobs(api_app, workspace, mendeley_client_id="m-id", mendeley_client_secret="m-s")
+    await workspace_jobs.import_mendeley(ctx(jobs), str(owner))
 
     async with workspace.database.session() as session:
         rows = list((await session.execute(select(ReferenceImportRecord))).scalars())

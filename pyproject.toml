@@ -227,6 +227,14 @@ dependencies = [
     # hidden-content sanitiser already applies to fetched HTML. Licence: PSF-2.0 (§28's
     # standing check).
     "defusedxml>=0.7",
+    # AES-256-GCM for a stored vendor credential (§16.1, §21.6). Adopted rather than
+    # hand-rolled for the reason §21's core-component discipline gives for every primitive
+    # here — a correct AEAD implementation is not something to write — and declared
+    # directly rather than relied on through `pyjwt[crypto]`, which happens to pull it:
+    # `eulen/security/secrets.py` imports it, so it is a direct dependency of this code and
+    # must not be able to leave with an unrelated extra. Licence: Apache-2.0 OR
+    # BSD-3-Clause (§28's standing check).
+    "cryptography>=45.0",
 ]
 
 [dependency-groups]

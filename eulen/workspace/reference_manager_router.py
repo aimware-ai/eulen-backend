@@ -21,14 +21,12 @@ from __future__ import annotations
 import logging
 import secrets
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import NoReturn
 
 import httpx2
 from fastapi import APIRouter, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep
@@ -36,8 +34,8 @@ from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.worker import queue_for
 from eulen.workspace.jobs import import_mendeley, import_reference_file, import_zotero
-from eulen.workspace.models import ReferenceManagerConnection, ReferenceManagerVendor
-from eulen.workspace.reference_manager import mendeley, zotero
+from eulen.workspace.models import ReferenceManagerVendor
+from eulen.workspace.reference_manager import connection, mendeley, zotero
 from eulen.workspace.runtime import runtime_of
 
 logger = logging.getLogger(__name__)
@@ -91,7 +89,8 @@ async def connect_zotero(
 ) -> ConnectionResponse:
     runtime = runtime_of(request)
     if (
-        runtime.zotero_client_id is None
+        runtime.secrets is None
+        or runtime.zotero_client_id is None
         or runtime.zotero_client_secret is None
         or runtime.zotero_redirect_uri is None
     ):
@@ -123,7 +122,11 @@ async def zotero_callback(
     state: str = Query(...),
 ) -> dict[str, str]:
     runtime = runtime_of(request)
-    if runtime.zotero_client_id is None or runtime.zotero_client_secret is None:
+    if (
+        runtime.secrets is None
+        or runtime.zotero_client_id is None
+        or runtime.zotero_client_secret is None
+    ):
         _unconfigured()
 
     try:
@@ -147,13 +150,18 @@ async def zotero_callback(
         )
 
     async with runtime.database.session() as session:
-        await _upsert_connection(
+        await connection.store(
             session,
-            uuid.UUID(owner),
-            ReferenceManagerVendor.ZOTERO,
-            access_token=credentials.access_token,
-            access_token_secret=credentials.access_token_secret,
-            external_account_id=credentials.user_id,
+            runtime.secrets,
+            user_id=uuid.UUID(owner),
+            vendor=ReferenceManagerVendor.ZOTERO,
+            # A Zotero OAuth1 token is issued in a pair and does not expire, so there is no
+            # expiry to record and nothing to refresh (§32.53).
+            credentials=connection.Credentials(
+                access_token=credentials.access_token,
+                access_token_secret=credentials.access_token_secret,
+                external_account_id=credentials.user_id,
+            ),
         )
 
     await runtime.oauth_state.delete("zotero-request-token", state)
@@ -169,7 +177,11 @@ async def connect_mendeley(
     request: Request, response: Response, principal: PrincipalDep
 ) -> ConnectionResponse:
     runtime = runtime_of(request)
-    if runtime.mendeley_client_id is None or runtime.mendeley_redirect_uri is None:
+    if (
+        runtime.secrets is None
+        or runtime.mendeley_client_id is None
+        or runtime.mendeley_redirect_uri is None
+    ):
         _unconfigured()
 
     state = secrets.token_urlsafe(16)
@@ -191,7 +203,8 @@ async def mendeley_callback(
 ) -> dict[str, str]:
     runtime = runtime_of(request)
     if (
-        runtime.mendeley_client_id is None
+        runtime.secrets is None
+        or runtime.mendeley_client_id is None
         or runtime.mendeley_client_secret is None
         or runtime.mendeley_redirect_uri is None
     ):
@@ -216,12 +229,18 @@ async def mendeley_callback(
         )
 
     async with runtime.database.session() as session:
-        await _upsert_connection(
+        await connection.store(
             session,
-            uuid.UUID(owner),
-            ReferenceManagerVendor.MENDELEY,
-            access_token=credentials.access_token,
-            refresh_token=credentials.refresh_token,
+            runtime.secrets,
+            user_id=uuid.UUID(owner),
+            vendor=ReferenceManagerVendor.MENDELEY,
+            # Mendeley's access token is short-lived, so its expiry is recorded here and a
+            # later sync refreshes it (`reference_manager.connection.Credentials`).
+            credentials=connection.Credentials(
+                access_token=credentials.access_token,
+                refresh_token=credentials.refresh_token,
+                expires_at=_expiry_of(credentials.expires_in),
+            ),
         )
 
     await runtime.oauth_state.delete("mendeley-user", state)
@@ -252,41 +271,44 @@ async def _dispatch_import(request: Request, job: str, owner: str) -> bool:
     return True
 
 
-async def _upsert_connection(
-    session: AsyncSession,
-    user_id: uuid.UUID,
-    vendor: ReferenceManagerVendor,
-    *,
-    access_token: str,
-    access_token_secret: str | None = None,
-    refresh_token: str | None = None,
-    external_account_id: str | None = None,
+def _expiry_of(expires_in: int | None) -> datetime | None:
+    """When a token issued with this lifetime lapses, or `None` where none was stated.
+
+    Recorded at the moment of issue, so the sync that later reads it can tell a live token
+    from a lapsed one without asking the vendor.
+    """
+    if expires_in is None:
+        return None
+    return datetime.now(UTC) + timedelta(seconds=expires_in)
+
+
+@router.delete(
+    "/reference-managers/{vendor}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Disconnect a reference manager",
+)
+async def disconnect_reference_manager(
+    request: Request, principal: PrincipalDep, vendor: ReferenceManagerVendor
 ) -> None:
-    found = await session.execute(
-        select(ReferenceManagerConnection).where(
-            ReferenceManagerConnection.user_id == user_id,
-            ReferenceManagerConnection.vendor == vendor,
-        )
+    """Remove a student's connection to a vendor, destroying the stored credential (§21.6).
+
+    Idempotent: disconnecting a vendor that was never connected, or twice, is the state the
+    caller asked for and answers `204`. EndNote has no connection to remove — its import is
+    a file — so it is `not_found`, exactly as its sync is.
+
+    **The imported entries stay.** They are the student's Library content now (§16.1), and
+    disconnecting ends Eulen's ability to read *more* of the vendor's library, not the
+    student's ownership of what was already imported.
+    """
+    if vendor is ReferenceManagerVendor.ENDNOTE:
+        raise errors.not_found()
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        removed = await connection.forget(session, user_id=principal.user_id, vendor=vendor)
+    logger.info(
+        "Reference-manager connection removed",
+        extra={"vendor": vendor.value, "had_connection": removed},
     )
-    existing = found.scalars().first()
-    if existing is not None:
-        existing.access_token = access_token
-        existing.access_token_secret = access_token_secret
-        existing.refresh_token = refresh_token
-        existing.external_account_id = external_account_id
-        return
-    session.add(
-        ReferenceManagerConnection(
-            id=uuid.uuid4(),
-            user_id=user_id,
-            vendor=vendor,
-            access_token=access_token,
-            access_token_secret=access_token_secret,
-            refresh_token=refresh_token,
-            external_account_id=external_account_id,
-        )
-    )
-    await session.flush()
 
 
 @router.post(

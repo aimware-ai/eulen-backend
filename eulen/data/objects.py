@@ -21,6 +21,13 @@ so copy-on-fork would multiply a 200 MB lecture recording by the number of times
 student edited a question. The objects are immutable, which is what makes sharing safe
 by construction rather than by policy.
 
+**One class of object is named rather than content-addressed, and the reason is expiry.**
+A rendered export is per-student, short-lived and regenerated on demand, and the bucket's
+lifecycle expires an object a fixed time after it was written — so a key shared between two
+rows is one object with one clock, and a re-render under a content address would reuse an
+object already part-way through its life. `named_key` is that exception, and it is confined
+to `exp/`.
+
 *Lifecycle belongs to the bucket, not to this code.* §4.3 gives `exp/` seven days and
 `tmp/` twenty-four hours, and those rules are configured on the bucket itself. That is
 not an omission here: applying them over the S3 API needs bucket-configuration rights,
@@ -40,6 +47,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 from datetime import timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
@@ -121,6 +129,28 @@ time-bounded.
 def sha256_digest(data: bytes) -> str:
     """The lowercase hex SHA-256 of `data` — an object's content address (§32.22)."""
     return hashlib.sha256(data).hexdigest()
+
+
+_NAME_PATTERN: Final = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,199}\Z")
+
+
+def named_key(prefix: StoragePrefix, name: str) -> str:
+    """The storage key for an object addressed by `name` rather than by its content.
+
+    **For a short-lived artifact a caller re-creates, where content addressing is actively
+    wrong.** A bucket lifecycle expires an object a fixed time after it was *written*, so an
+    object shared by content address cannot have a per-row expiry: two rows naming the same
+    key are one object with one clock, and re-rendering identical bytes under a content
+    address silently reuses an object that is already part-way through its life. An export
+    is per-student, short-lived and regenerated on demand, so it is addressed by its own id
+    and rewritten on each render — see `Export.expires_at`.
+
+    The name is validated rather than trusted: it becomes part of a key, and a name carrying
+    a separator or a traversal segment would let a caller address outside its prefix.
+    """
+    if _NAME_PATTERN.match(name) is None:
+        raise ValueError(f"{name!r} is not a usable object name.")
+    return f"{prefix.value}{name}"
 
 
 def content_addressed_key(prefix: StoragePrefix, digest: str) -> str:
@@ -238,8 +268,10 @@ class ObjectStorage:
         data: bytes,
         *,
         content_type: str,
+        name: str | None = None,
+        replace: bool = False,
     ) -> str:
-        """Store `data` under its content address, and return the key (§32.22).
+        """Store `data` and return the key — its content address by default (§32.22).
 
         Uploading bytes that are already stored is a no-op that returns the same key.
         The check costs one `HeadObject` and saves the transfer, which is the whole
@@ -250,10 +282,20 @@ class ObjectStorage:
         identical content to the same key. That is benign by construction — the key is
         derived from the content, so there is no interleaving in which the object ends
         up holding something other than `data`.
+
+        **`name` addresses the object by a caller-supplied id instead, and `replace` makes
+        the write unconditional.** Both exist for one caller — a rendered export — and both
+        are needed for the same reason: the bucket lifecycle expires an object a fixed time
+        after it was written, so a *per-row* expiry is only truthful if the row owns its
+        object and re-rendering rewrites it. See `named_key`. `replace=True` is what
+        guarantees the rewrite rather than skipping it because the key is already there.
         """
-        digest = sha256_digest(data)
-        key = content_addressed_key(prefix, digest)
-        if await self.exists(key):
+        key = (
+            content_addressed_key(prefix, sha256_digest(data))
+            if name is None
+            else named_key(prefix, name)
+        )
+        if not replace and await self.exists(key):
             return key
 
         await asyncio.to_thread(

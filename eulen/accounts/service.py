@@ -346,7 +346,30 @@ Aftermath = Callable[[], Awaitable[None]]
 
 AccountDeparture = Callable[[AsyncSession, uuid.UUID, datetime], Awaitable[Aftermath]]
 """What a package that depends on `accounts` does when an account is deleted: work done in
-the deletion's own transaction, and the `Aftermath` to run after it commits."""
+    the deletion's own transaction, and the `Aftermath` to run after it commits."""
+
+
+def compose_departures(*departures: AccountDeparture) -> AccountDeparture:
+    """Several packages' deletion work as the one hook `register_departure` accepts.
+
+    `accounts` holds a single departure because one package owns the study-group half; more
+    than one package now needs to do something when an account goes, and a second
+    registration would silently replace the first. This runs every in-transaction half in
+    order, then every `Aftermath` in the same order once the deletion has committed — so an
+    aftermath never observes a transaction that has not landed.
+    """
+
+    async def run(session: AsyncSession, user_id: uuid.UUID, now: datetime) -> Aftermath:
+        aftermaths = [await departure(session, user_id, now) for departure in departures]
+
+        async def after() -> None:
+            for aftermath in aftermaths:
+                await aftermath()
+
+        return after
+
+    return run
+
 
 _departure: AccountDeparture | None = None
 

@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final, Protocol, runtime_checkable
 
-from eulen.knowledge.models import CapabilityState, NotCheckedReason
+from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
 
 
@@ -109,6 +109,34 @@ The last entry is the one the rule exists for, and it says what it says on purpo
 result labelled neutrally would let a model reach for it as evidence in a sentence that
 implies peer review.
 """
+
+_KIND_DISCLOSURE: Final[dict[DocumentKind, str]] = {
+    DocumentKind.BOOK: SourceKind.BOOK_LIBRARY.disclosure,
+    DocumentKind.USER_UPLOAD: SourceKind.PERSONAL_MATERIAL.disclosure,
+    DocumentKind.PAPER: SourceKind.ACADEMIC.disclosure,
+    DocumentKind.WEB: SourceKind.WEB_SEARCH.disclosure,
+}
+"""What each kind of *document* is, in the same §22.4 words.
+
+**Disclosure follows the document, not the rung that found it.** The two internal rungs
+return documents by kind, so for a long time a rung's own disclosure was always the true
+one. §10.6's explicit scope ends that: a turn scoped to a bookmarked source is answered by
+whichever rung holds it, and a web page a student saved and scoped to is still a web page.
+Deriving the label from the kind is what keeps a retrieved passage's description a fact
+about the passage rather than about the plumbing that surfaced it.
+
+Every entry reuses the rung string it replaced, so nothing already shipped is described
+differently by this.
+"""
+
+
+def disclosure_for(kind: DocumentKind, *, default: str) -> str:
+    """The §22.4 description for a document of `kind`, or `default` where the kind has none.
+
+    `default` is the rung's own disclosure, so a kind this table does not name is described
+    exactly as it was before the table existed.
+    """
+    return _KIND_DISCLOSURE.get(kind, default)
 
 
 DEFAULT_HIERARCHY: Final[tuple[tuple[SourceKind, int], ...]] = (
@@ -578,6 +606,7 @@ __all__ = [
     "UnavailableSource",
     "UnknownSourceError",
     "default_rung",
+    "disclosure_for",
     "principal",
     "selected",
 ]

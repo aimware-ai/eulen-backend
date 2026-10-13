@@ -543,33 +543,53 @@ class ExportFormat(StrEnum):
 
 
 class ExportStatus(StrEnum):
-    """Where one export is in its asynchronous render (§16.4).
+    """Where one export is in its lifecycle (§16.4).
 
-    The same four-state shape ingestion and Deep Research already use: `ready` is the
-    only state that may be downloaded, and `failed` carries a reason rather than a
-    generic error — a render that could not complete is not the same fact as one still
-    in flight.
+    The same four-state shape ingestion and Deep Research already use — `ready` is the only
+    state that may be downloaded, and `failed` carries a reason rather than a generic error —
+    plus `expired`, which is a fifth state for a reason the others cannot express.
     """
 
     PENDING = "pending"
     PROCESSING = "processing"
     READY = "ready"
     FAILED = "failed"
+    EXPIRED = "expired"
+    """Rendered once, and its seven days are up (§4.3).
+
+    **Not `failed`, and not silently deleted.** "This export did not work" and "this export
+    worked and has aged out" are different facts with different remedies — the first is
+    retried after a fix, the second is regenerated — and §10.11's rule that one state is
+    never reported as another applies here unchanged. A row is expired, never removed, so
+    the student's list still shows what they exported and the client knows to ask for it
+    again rather than to wonder where it went.
+
+    Written by `eulen/workspace/export_sweep.py`, and read by the route as a state a client
+    acts on: an expired export is never handed a URL.
+    """
 
 
 class Export(Base, UserScopedMixin):
     """§4.2's `exports`: one rendered artifact, regenerable and short-lived (§16.4,
     §4.3).
 
-    `storage_key` points into `exp/`, which the bucket's own lifecycle rule expires
-    after seven days (`eulen/data/objects.py`) — this row is not what deletes the
-    object, it is what a client re-requests a render from once it has.
+    `storage_key` points into `exp/`, which the bucket's own lifecycle rule expires after
+    seven days (`eulen/data/objects.py`) — the object goes on the bucket's schedule, and this
+    row is what tells a client when, and how to ask for another.
+
+    **`storage_key` is this row's own object, not a content address.** See
+    `eulen/data/objects.py`'s `named_key`: an expired object's clock is per-row, which a
+    shared content address cannot express. That is what makes `expires_at` below a fact
+    rather than an estimate.
     """
 
     __tablename__ = "exports"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_exports_user_id_users"),
         Index("ix_exports_user_id_created_at", "user_id", "created_at"),
+        # The export sweep's two reads: rows that are ready and past their expiry, and rows
+        # that never reached a terminal state (§24.3).
+        Index("ix_exports_status_expires_at", "status", "expires_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -586,6 +606,22 @@ class Export(Base, UserScopedMixin):
     storage_key: Mapped[str | None] = mapped_column(default=None)
     error_reason: Mapped[str | None] = mapped_column(default=None)
     completed_at: Mapped[datetime | None] = mapped_column(default=None)
+    expires_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the rendered object stops being downloadable, or null while none exists.
+
+    Written when a render succeeds, as `completed_at` plus the bucket's own `exp/` retention
+    (`eulen/data/objects.py`'s `RETENTION`), so the row and the lifecycle rule cannot state
+    two different numbers. **It is not the authority — the object is**: a client is handed a
+    URL only when this is in the future, and the sweep moves a row past it to `expired` so
+    the list a student sees agrees with what the bucket did."""
+
+    status_changed_at: Mapped[datetime] = mapped_column(server_default=func.now(), nullable=False)
+    """When `status` last changed.
+
+    What the export sweep reads to tell a render that is still running from one whose worker
+    died, exactly as `library_items.ingest_status_changed_at` does for an upload (§24.3).
+    `created_at` cannot serve: a regenerated export keeps it, so a freshly re-queued row
+    would look as old as the export it replaces and be swept as stalled on sight."""
 
 
 __all__ = [

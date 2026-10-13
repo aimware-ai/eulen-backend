@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import types
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
@@ -76,6 +76,50 @@ async def _connections(runtime: WorkspaceRuntime) -> list[ReferenceManagerConnec
         return list((await session.execute(select(ReferenceManagerConnection))).scalars())
 
 
+@dataclass(frozen=True, slots=True)
+class StoredCredentials:
+    """One stored connection: the row as the database holds it, and as the key reads it back.
+
+    Both halves matter. The stored value is what an attacker with a dump would see and must be
+    ciphertext; the plaintext is what the row *means* and must be the grant the vendor issued.
+    """
+
+    vendor: ReferenceManagerVendor
+    access_token: str
+    refresh_token: str | None
+    external_account_id: str | None
+    plaintext_access_token: str
+    plaintext_refresh_token: str | None
+
+
+async def _stored_credentials(
+    runtime: WorkspaceRuntime, vendor: ReferenceManagerVendor
+) -> StoredCredentials:
+    async with runtime.database.session() as session:
+        row = (
+            (
+                await session.execute(
+                    select(ReferenceManagerConnection).where(
+                        ReferenceManagerConnection.vendor == vendor
+                    )
+                )
+            )
+            .scalars()
+            .one()
+        )
+    assert runtime.secrets is not None
+    return StoredCredentials(
+        vendor=row.vendor,
+        access_token=row.access_token,
+        refresh_token=row.refresh_token,
+        external_account_id=row.external_account_id,
+        plaintext_access_token=runtime.secrets.decrypt(row.access_token),
+        plaintext_refresh_token=(
+            runtime.secrets.decrypt(row.refresh_token) if row.refresh_token is not None else None
+        ),
+    )
+
+
 def _state(response: httpx2.Response, cookie: str) -> str:
     """The state the route set, read from its `Set-Cookie` (the cookie is `Secure`, so the
     test client over plain HTTP does not replay it by itself)."""
@@ -105,9 +149,13 @@ async def test_zotero_connects_and_its_first_import_is_dispatched(
     )
 
     assert callback.json() == {"status": "connected"}
-    [connection] = await _connections(configured)
-    assert connection.vendor is ReferenceManagerVendor.ZOTERO
-    assert (connection.access_token, connection.external_account_id) == ("acc-token", "4242")
+    row = await _stored_credentials(configured, ReferenceManagerVendor.ZOTERO)
+    assert row.vendor is ReferenceManagerVendor.ZOTERO
+    # §21.6: what is stored is ciphertext, and the only thing that reads a usable token back
+    # out of it is the key the callback wrote it with.
+    assert row.access_token.startswith("v1:")
+    assert "acc-token" not in row.access_token
+    assert (row.plaintext_access_token, row.external_account_id) == ("acc-token", "4242")
     assert queue.jobs == [("import_zotero", (str(student),))]
 
     # The state is single-use: replaying the callback finds nothing.
@@ -136,8 +184,10 @@ async def test_mendeley_connects_twice_into_one_connection(
         )
         assert callback.json() == {"status": "connected"}
 
-    [connection] = await _connections(configured)
-    assert (connection.access_token, connection.refresh_token) == ("m-access", "m-refresh")
+    row = await _stored_credentials(configured, ReferenceManagerVendor.MENDELEY)
+    assert row.access_token.startswith("v1:") and row.refresh_token is not None
+    assert row.refresh_token.startswith("v1:")
+    assert (row.plaintext_access_token, row.plaintext_refresh_token) == ("m-access", "m-refresh")
     assert [name for name, _ in queue.jobs] == ["import_mendeley", "import_mendeley"]
 
 
@@ -201,6 +251,70 @@ async def test_sync_dispatches_or_says_the_queue_is_unavailable(
         setattr(api_app.state, STATE_ATTRIBUTE, replace(workspace, queue=broken))
         down = await api.post("/v1/reference-managers/mendeley/sync", headers=bearer(TOKEN))
         assert down.json() == {"status": "queue_unavailable"}
+
+
+class TestDisconnecting:
+    """§21.6: removing a connection destroys the only copy of the credential it holds.
+
+    The imported entries stay — they are the student's Library content now (§16.1), and
+    disconnecting ends Eulen's ability to read *more* of the vendor's library rather than the
+    student's ownership of what was already imported.
+    """
+
+    async def test_removes_the_stored_grant_and_is_idempotent(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        configured: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        started = await api.post("/v1/reference-managers/zotero/connect", headers=bearer(TOKEN))
+        state = _state(started, routes._ZOTERO_STATE_COOKIE)
+        await api.get(
+            "/v1/reference-managers/zotero/callback",
+            params={"oauth_verifier": "verifier-1", "state": state},
+            headers={"Cookie": f"{routes._ZOTERO_STATE_COOKIE}={state}"},
+        )
+        assert await _connections(configured) != []
+
+        first = await api.delete("/v1/reference-managers/zotero", headers=bearer(TOKEN))
+        second = await api.delete("/v1/reference-managers/zotero", headers=bearer(TOKEN))
+
+        assert first.status_code == status.HTTP_204_NO_CONTENT
+        assert second.status_code == status.HTTP_204_NO_CONTENT
+        assert await _connections(configured) == []
+
+    async def test_endnote_has_no_connection_to_remove(
+        self, api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+    ) -> None:
+        """Its import is a file, so there is nothing to disconnect — the same answer its sync
+        gives."""
+        response = await api.delete("/v1/reference-managers/endnote", headers=bearer(TOKEN))
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    async def test_one_students_disconnect_leaves_another_students_grant_alone(
+        self,
+        api: httpx2.AsyncClient,
+        identity: StubIdentityProvider,
+        student: uuid.UUID,
+        configured: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        for token in (TOKEN, "someone-else"):
+            await signed_in(api, identity, token)
+            started = await api.post("/v1/reference-managers/zotero/connect", headers=bearer(token))
+            state = _state(started, routes._ZOTERO_STATE_COOKIE)
+            await api.get(
+                "/v1/reference-managers/zotero/callback",
+                params={"oauth_verifier": "verifier-1", "state": state},
+                headers={"Cookie": f"{routes._ZOTERO_STATE_COOKIE}={state}"},
+            )
+
+        await signed_in(api, identity, TOKEN)
+        await api.delete("/v1/reference-managers/zotero", headers=bearer(TOKEN))
+
+        assert len(await _connections(configured)) == 1
 
 
 class TestAFileImport:
