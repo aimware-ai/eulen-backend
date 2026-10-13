@@ -136,10 +136,21 @@ async def create_upload(
     retrying: uuid.UUID | None = None
     async with runtime.database.session() as session:
         existing = await _existing_upload(session, principal.user_id, digest)
-        if existing is not None and existing.ingest_status is LibraryIngestStatus.FAILED:
-            # A failed upload is retried by uploading it again (see `POST /v1/attachments`).
-            retrying = existing.id
-        elif existing is not None:
+        retry_it = False
+        if existing is not None:
+            if existing.deleted_at is not None:
+                # **Identical bytes restore the removed item** (§16.1). Same rows, same ids and
+                # nothing charged: the chunks, vectors and page renders are all still there and
+                # the item never left `ready`, so no job is enqueued, no OCR runs and no
+                # reservation is taken — the branch returns before either is reached. The row
+                # lock `_existing_upload` takes is what makes two simultaneous re-uploads settle
+                # to one restoration and one ordinary "already stored" answer.
+                existing = await library.restore_item(session, principal.user_id, existing.id)
+            elif existing.ingest_status is LibraryIngestStatus.FAILED:
+                # A failed upload is retried by uploading it again (see `POST /v1/attachments`).
+                retrying = existing.id
+                retry_it = True
+        if existing is not None and not retry_it:
             session.expunge_all()
             stored = (
                 await runtime.storage.exists(existing.storage_key)
@@ -222,6 +233,16 @@ async def create_upload(
 async def _existing_upload(
     session: AsyncSession, user_id: uuid.UUID, digest: str
 ) -> LibraryItem | None:
+    """This student's item for these exact bytes, live or removed, **taken with a write lock**.
+
+    The lock is what makes the upload path concurrency-safe against itself: two requests for the
+    same file serialise here, so the second observes the first's outcome — a restored item reads
+    as a live one and is answered as "already stored" — rather than both deciding to restore, or
+    one restoring while the other starts a second ingestion of the same bytes.
+
+    Removed items are *included* deliberately: skipping them was what made a re-upload create a
+    second, freshly-billed ingestion of a file the corpus already held.
+    """
     found = await session.execute(
         select(LibraryItem)
         .where(
@@ -231,6 +252,7 @@ async def _existing_upload(
         )
         .order_by(LibraryItem.created_at.desc())
         .limit(1)
+        .with_for_update()
     )
     return found.scalars().first()
 
@@ -323,19 +345,49 @@ async def update_library_item(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Remove a Library item",
 )
-async def delete_library_item(
+async def remove_library_item(
     request: Request, principal: PrincipalDep, item_id: uuid.UUID
 ) -> None:
+    """Take an item out of the Library, reversibly (§16.1).
+
+    Nothing is destroyed and nothing is deleted from storage, so there is nothing to clean up
+    after the commit — the item's own row, its document's chunks and vectors and the citations
+    pointing at them all stay where they are, and stop being used. An identical re-upload
+    (`POST /v1/library/items/upload`, same `sha256`) restores it with the same ids; a student who
+    wants it gone for good asks for that explicitly, at `DELETE .../permanent`."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        orphaned = await library.delete_item(session, principal.user_id, item_id)
-    # After the commit, so a rolled-back removal never loses a render it kept. A failure here is
-    # logged and the removal still stands: the rows are gone and nothing names the object.
+        await library.remove_item(session, principal.user_id, item_id)
+
+
+@router.delete(
+    "/library/items/{item_id}/permanent",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Erase a Library item permanently",
+)
+async def erase_library_item(request: Request, principal: PrincipalDep, item_id: uuid.UUID) -> None:
+    """Remove a Library item and its data for good — the explicit, irreversible act (§16.1).
+
+    A separate route rather than a parameter, so a client that meant the reversible removal
+    cannot reach this one by sending the wrong flag: `DELETE /library/items/{id}` never destroys
+    anything, and this never has a partial mode.
+
+    What it deletes is what the item owns — its document, chunks, vectors, page addresses, OCR
+    checkpoint, bibliographic record and the item row — plus the stored bytes **only where no
+    other row names them**, because user uploads are content-addressed and two students who
+    uploaded the same file share one object (`library.erase_item`). Citation rows survive with
+    their pointers nulled: a quotation in a student's own document is their content, not the
+    removed source's."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        orphaned = await library.erase_item(session, principal.user_id, item_id)
+    # After the commit, so a rolled-back erasure never destroys an object the database still
+    # names. A failure here is logged and the erasure still stands: the rows are gone.
     for key in orphaned:
         try:
             await runtime.storage.delete(key)
         except Exception:
-            logger.warning("A removed item's page render could not be deleted", exc_info=True)
+            logger.warning("An erased item's stored object could not be deleted", exc_info=True)
 
 
 @router.get(

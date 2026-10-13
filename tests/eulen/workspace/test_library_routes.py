@@ -415,6 +415,98 @@ async def _item(runtime: WorkspaceRuntime, item_id: str) -> LibraryItem:
         return item
 
 
+class TestRemovalRestorationAndErasure:
+    """§16.1's two-step lifecycle over the wire: removal is reversible, erasure is not."""
+
+    async def _ingested(
+        self,
+        api: httpx2.AsyncClient,
+        api_app: FastAPI,
+        stored: WorkspaceRuntime,
+        queue: RecordingQueue,
+        data: bytes,
+    ) -> str:
+        """A Library upload that has been ingested and is `ready`, and its item id."""
+        await api.post("/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN))
+        [(_, (item_id, reservation_id))] = queue.jobs
+        await stored.storage.put(StoragePrefix.ATTACHMENT, data, content_type=MARKDOWN)
+        assert (
+            await workspace_jobs.ingest_library_item(
+                ctx(jobs_for(api_app, stored)), item_id, reservation_id
+            )
+            == "ready"
+        )
+        return item_id
+
+    async def test_removing_hides_the_item_and_the_identical_bytes_restore_it_for_free(
+        self,
+        api_app: FastAPI,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        stored: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        """The whole point of soft deletion, end to end: the item comes back as *itself* — the
+        same id, still `ready` — with no second ingestion and nothing charged (§16.1, §18.5)."""
+        data = NOTES + f"\n<!-- {uuid.uuid4()} -->\n".encode()
+        item_id = await self._ingested(api, api_app, stored, queue, data)
+        charged = await _charged(stored)
+        dispatched = list(queue.jobs)
+
+        removed = await api.delete(f"/v1/library/items/{item_id}", headers=bearer(TOKEN))
+        assert removed.status_code == status.HTTP_204_NO_CONTENT
+        assert (await api.get("/v1/library/items", headers=bearer(TOKEN))).json() == []
+
+        again = await api.post(
+            "/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN)
+        )
+
+        assert again.status_code == status.HTTP_201_CREATED, again.text
+        body = again.json()
+        assert body["id"] == item_id  # the same item, not a second one for the same file
+        assert body["ingest_status"] == "ready"  # it never left `ready`: nothing to redo
+        assert body["upload"] is None  # the bytes are still stored, so no URL is handed out
+        assert queue.jobs == dispatched  # no job: nothing was re-ingested
+        assert await _charged(stored) == charged  # and nothing was charged again
+        listed = (await api.get("/v1/library/items", headers=bearer(TOKEN))).json()
+        assert [item["id"] for item in listed] == [item_id]
+
+    async def test_removal_alone_destroys_nothing_and_erasure_drops_the_rows(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        stored: WorkspaceRuntime,
+    ) -> None:
+        """The two routes are different acts: the plain `DELETE` keeps every row, and only the
+        explicitly named erasure removes them (§16.1)."""
+        data = NOTES + f"\n<!-- {uuid.uuid4()} -->\n".encode()
+        item_id = uuid.UUID(
+            (
+                await api.post(
+                    "/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN)
+                )
+            ).json()["id"]
+        )
+
+        removed = await api.delete(f"/v1/library/items/{item_id}", headers=bearer(TOKEN))
+        assert removed.status_code == status.HTTP_204_NO_CONTENT
+        async with stored.database.session() as session:
+            kept = await session.get(LibraryItem, item_id)
+            assert kept is not None
+            assert kept.deleted_at is not None
+            assert (await session.get(CorpusDocument, item_id)) is not None
+
+        erased = await api.delete(f"/v1/library/items/{item_id}/permanent", headers=bearer(TOKEN))
+
+        assert erased.status_code == status.HTTP_204_NO_CONTENT
+        async with stored.database.session() as session:
+            assert await session.get(LibraryItem, item_id) is None
+            assert await session.get(CorpusDocument, item_id) is None
+        # Gone is gone: the resource no longer exists, so a second call is a `not_found`.
+        again = await api.delete(f"/v1/library/items/{item_id}/permanent", headers=bearer(TOKEN))
+        assert again.status_code == status.HTTP_404_NOT_FOUND
+
+
 class TestTheLibrary:
     async def test_items_are_listed_searched_edited_and_removed(
         self,

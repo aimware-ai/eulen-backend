@@ -283,6 +283,11 @@ async def coverage(
         .select_from(CorpusDocument)
         .where(
             CorpusDocument.licence_cleared_at.is_not(None),
+            # A removed document is not material this rung holds (§16.1). Without this, a
+            # student whose only upload they had just removed would be told their personal
+            # material exists and matched nothing — `empty` — when the honest answer is
+            # `absent`: there is nothing there.
+            CorpusDocument.deleted_at.is_(None),
             CorpusDocument.kind.in_(tuple(kinds)),
         )
     )
@@ -351,10 +356,11 @@ async def chunk_texts_readable(
     `chunk_texts` resolves a citation already written — a released answer whose footnote must
     keep pointing at what it pointed at, so it applies no filter at all. A *new* citation is
     a different question: it asserts a source the student can stand behind, and §32.21 puts
-    the tenant filter in application code, so the two predicates retrieval already applies are
-    applied here too — the document is ownerless or the student's own, and it is
-    licence-cleared (§10.3.1). A chunk that fails either is absent from the result, which the
-    caller reads as "no such source" exactly as it reads a chunk that never existed.
+    the tenant filter in application code, so the predicates retrieval already applies are
+    applied here too — the document is ownerless or the student's own, it is licence-cleared
+    (§10.3.1), and it has not been removed from the student's Library (§16.1). A chunk that
+    fails any of them is absent from the result, which the caller reads as "no such source"
+    exactly as it reads a chunk that never existed.
 
     Supersession is deliberately not filtered: a passage the corpus has since re-ingested is
     still what the answer quoted, and refusing it would make an old document uneditable for a
@@ -379,6 +385,11 @@ async def chunk_texts_readable(
             CorpusChunk.id.in_(tuple(chunk_ids)),
             owned,
             CorpusDocument.licence_cleared_at.is_not(None),
+            # A third predicate, on the same terms as the other two: a source the student has
+            # removed from their Library is not one a *new* citation may point at (§16.1). Its
+            # row is still here — that is what lets the removal be undone — so nothing but this
+            # filter stands between a removed document and a fresh claim about it.
+            CorpusDocument.deleted_at.is_(None),
         )
     )
     return {

@@ -19,13 +19,15 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, literal, select
+from sqlalchemy import update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import service as chat_service
+from eulen.chat.attachments import Attachment
 from eulen.chat.models import Message, MessageCitation
 from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.models import (
@@ -34,7 +36,12 @@ from eulen.knowledge.models import (
     DocumentKind,
 )
 from eulen.workspace.indexing import Indexing
-from eulen.workspace.models import LibraryItem, LibraryItemKind, ReferenceImportRecord
+from eulen.workspace.models import (
+    DocumentCitation,
+    LibraryItem,
+    LibraryItemKind,
+    ReferenceImportRecord,
+)
 
 
 def _like_pattern(query: str) -> str:
@@ -64,7 +71,13 @@ async def list_items(
     student searches by, and the corpus text behind it is retrieval's own concern, not
     a second search surface duplicating it — and its `%`/`_` are literal, not wildcards.
     """
-    statement = select(LibraryItem).where(LibraryItem.user_id == owner_user_id)
+    statement = select(LibraryItem).where(
+        LibraryItem.user_id == owner_user_id,
+        # **A removed item is not in the Library** (§16.1). Its row is kept — that is what
+        # lets an identical re-upload restore it with its own ids — which is exactly why this
+        # filter has to exist rather than being implied by the row's absence.
+        LibraryItem.deleted_at.is_(None),
+    )
     if query:
         statement = statement.where(LibraryItem.title.ilike(_like_pattern(query), escape="\\"))
     if tag:
@@ -79,8 +92,23 @@ async def list_items(
 async def get_item(
     session: AsyncSession, owner_user_id: uuid.UUID, item_id: uuid.UUID
 ) -> LibraryItem:
-    item = await session.get(LibraryItem, item_id)
-    if item is None or item.user_id != owner_user_id:
+    """One *live* item of this student's (§16.1).
+
+    A removed item reads here exactly as an item that never existed, which is the same
+    direction `corpus.chunk_texts_readable` takes and for the same reason: the removal is the
+    student's own statement that this is no longer in their Library. `_locked_item` is the
+    writer's counterpart and deliberately does *not* filter, because restoring one has to find
+    it and removing one has to be idempotent.
+    """
+    found = await session.execute(
+        select(LibraryItem).where(
+            LibraryItem.id == item_id,
+            LibraryItem.user_id == owner_user_id,
+            LibraryItem.deleted_at.is_(None),
+        )
+    )
+    item = found.scalars().first()
+    if item is None:
         raise errors.not_found()
     return item
 
@@ -103,52 +131,184 @@ async def update(
     return item
 
 
-async def delete_item(
+async def _locked_item(
+    session: AsyncSession, owner_user_id: uuid.UUID, item_id: uuid.UUID
+) -> LibraryItem:
+    """One of this student's items, taken with a write lock — live or removed.
+
+    The lock is what serialises removal, restoration and erasure against each other and against
+    the identical-re-upload path that takes the same row (`library.router.create_upload`): two
+    requests that both observed "not removed" and then both wrote would otherwise let a
+    re-upload resurrect an item a removal is clearing, or a removal outlive a restoration.
+    """
+    found = await session.execute(
+        select(LibraryItem)
+        .where(LibraryItem.id == item_id, LibraryItem.user_id == owner_user_id)
+        .with_for_update()
+    )
+    item = found.scalars().first()
+    if item is None:
+        raise errors.not_found()
+    return item
+
+
+async def _owned_document(session: AsyncSession, document_id: uuid.UUID) -> CorpusDocument | None:
+    """The corpus document a Library item owns, locked, or `None`.
+
+    `None` is ordinary for a bookmark, which owns nothing, and for a `pinned_passage` or
+    `reference_import` whose document write has not happened yet.
+    """
+    found = await session.execute(
+        select(CorpusDocument).where(CorpusDocument.id == document_id).with_for_update()
+    )
+    return found.scalars().first()
+
+
+async def remove_item(
+    session: AsyncSession, owner_user_id: uuid.UUID, item_id: uuid.UUID
+) -> LibraryItem:
+    """Take a Library item — and the corpus document it owns — out of the Library (§16.1).
+
+    **Removal hides; it does not destroy.** The item, its document, its chunks, its vectors, its
+    page renders, its OCR checkpoint and every citation pointing at it all stay exactly where
+    they are; one instant on each of the two rows is what takes them out of retrieval
+    (`ranking.eligible`), out of the Library listing, and out of what a new citation may name
+    (`corpus.chunk_texts_readable`).
+
+    **Why not the destructive path this replaces.** It answered a request to stop *using* a
+    source by deleting a hosted-OCR bill and a paid embedding run — so re-adding the same file
+    paid for both again — and it cascaded into `document_citations`, leaving a Writer document's
+    citations pointing at chunks that no longer existed. Keeping the rows keeps the *identity*,
+    which is what makes an identical re-upload a restoration of the same records and ids rather
+    than a second ingestion.
+
+    **Idempotent**: an item already removed keeps the instant it was removed at, so a retried
+    `DELETE` changes nothing. **Ownership is the lock's own predicate** — `_locked_item` raises
+    `not_found` for another student's item, so no state is disclosed by a refusal.
+    """
+    item = await _locked_item(session, owner_user_id, item_id)
+    if item.deleted_at is not None:
+        return item
+    at = datetime.now(UTC)
+    item.deleted_at = at
+    if item.kind is not LibraryItemKind.BOOKMARK:
+        document = await _owned_document(session, item.id)
+        if document is not None:
+            document.deleted_at = at
+    await session.flush()
+    return item
+
+
+async def restore_item(
+    session: AsyncSession, owner_user_id: uuid.UUID, item_id: uuid.UUID
+) -> LibraryItem:
+    """Put a removed item back: **the same rows, the same ids, the same citations** (§16.1).
+
+    Nothing is rebuilt, so nothing is re-ingested, re-OCR'd, re-embedded or re-charged — there
+    is no second copy of the file to read and no second vector to write. The item and its
+    document simply become live again.
+
+    **Idempotent**, and safe to call on an item that was never removed: it returns the item
+    unchanged. That is what lets the upload path call it unconditionally on a hit.
+
+    Citations are reconnected by `_reconnect_citations` — normally a no-op, because soft
+    deletion never nulled a pointer, and run anyway so the guarantee does not depend on which
+    path a row came through.
+    """
+    item = await _locked_item(session, owner_user_id, item_id)
+    if item.deleted_at is None:
+        return item
+    item.deleted_at = None
+    if item.kind is not LibraryItemKind.BOOKMARK:
+        document = await _owned_document(session, item.id)
+        if document is not None:
+            document.deleted_at = None
+    await _reconnect_citations(session, item)
+    await session.flush()
+    return item
+
+
+async def _reconnect_citations(session: AsyncSession, item: LibraryItem) -> int:
+    """Re-point `chunk_id` at the chunk each citation snapped as its source (§16.2).
+
+    A citation whose chunk a *destructive* removal once deleted had its `chunk_id` nulled by
+    migration 0024's foreign key while `source_chunk_id` kept the provenance. Soft deletion
+    nulls nothing, so this updates no rows in the ordinary case — and it runs regardless, so
+    the reconnection is a property of restoration rather than of which path wrote the row. Rows
+    already pointing somewhere are not matched, which is what makes it idempotent.
+    """
+    reconnected = await session.execute(
+        sql_update(DocumentCitation)
+        .where(
+            DocumentCitation.chunk_id.is_(None),
+            DocumentCitation.source_chunk_id.in_(
+                select(CorpusChunk.id).where(CorpusChunk.document_id == item.id)
+            ),
+        )
+        .values(chunk_id=DocumentCitation.source_chunk_id)
+    )
+    return int(getattr(reconnected, "rowcount", 0) or 0)
+
+
+async def erase_item(
     session: AsyncSession, owner_user_id: uuid.UUID, item_id: uuid.UUID
 ) -> tuple[str, ...]:
-    """Remove a Library item, and the corpus document it owns, if any.
+    """Delete a Library item **permanently** — its data, and the bytes nothing else names.
 
-    A bookmark owns nothing — removing it only removes the pointer. Every other kind
-    owns a `corpus_documents` row, and removing the item removes that document's chunks,
-    embeddings and the document itself, so no orphaned personal content lingers in the
-    corpus after its Library entry is gone.
+    **The only path that destroys anything, and deliberately not what removal does.** A student
+    asking for a source out of their Library gets `remove_item`; a student asking for it to stop
+    existing gets this. The two are separate routes so the destructive one can never be reached
+    by a client that meant the reversible one.
 
-    **Returns the page renders nothing else names any more**, for the caller to delete from
-    storage once this transaction has committed. They are derived data, made by OCR from the
-    student's file and addressed by nothing but this document, so they go with it; content
-    addressing shares an object between documents scanned from the same pages, so a render is
-    returned only when no other page address still points at it. **The student's own upload is
-    not among them**: §4.6 decides that user content is retained indefinitely and that no
-    request path deletes it (confirmed by the founders, 2026-10-12), and `purge` already goes as
-    far as a data-ownership request can without reopening that — the text, vectors, citations
-    and OCR checkpoint stop existing.
+    Everything the destructive path always did, and nothing less: `document_citations` pointers
+    are nulled by the foreign key (the citation row and the student's own quotation survive —
+    they are their content, not the source's), `message_citations` to the purged chunks go,
+    chunks, chunk vectors, page vectors, page-address rows and the OCR checkpoint go, the
+    document row goes, the bibliographic record backing a `reference_import` goes (so the entry
+    can be imported again, §16.1), and the item row goes.
+
+    **The stored bytes go only when nothing else names them.** User uploads are content-addressed
+    (`att/<sha256>`), so two students who uploaded the same file share one object, and a stored
+    page render can be shared the same way; deleting one account's item must never delete
+    another's file. The check runs **after** this item's own rows are gone, so what it finds is
+    another row's claim, and the keys it returns are deleted by the caller once this transaction
+    has committed — a bucket delete cannot be rolled back with a database that then fails.
+
+    **Ownership is the lock's predicate**, unchanged from every other path here. Irreversible by
+    construction, so a second call finds no row and is `not_found`: the resource is gone, and
+    there is nothing left to be idempotent about.
     """
-    item = await get_item(session, owner_user_id, item_id)
+    item = await _locked_item(session, owner_user_id, item_id)
     orphaned: list[str] = []
     if item.kind is not LibraryItemKind.BOOKMARK:
         orphaned.extend(await lifecycle.forget_pages(session, item.id))
-        # Purged, not superseded (`knowledge/lifecycle.py`). The student asked for their own
-        # content to stop existing, so retaining the chunks to keep an old citation
-        # resolvable would answer a data-ownership request with a retention guarantee.
-        # `purge` takes the citations with the chunks, which is what this path could not do
-        # before: deleting a chunk a released answer had cited raised a foreign-key
-        # violation and the removal failed outright (`eval/thinking/REPORT.md` §3.6). A Writer
-        # document that cited one of these chunks keeps its citation row, whose `chunk_id` the
-        # schema now nulls rather than the row being lost (migration 0024).
         await lifecycle.purge(session, item.id)
         await session.execute(delete(CorpusDocument).where(CorpusDocument.id == item.id))
-    await session.delete(item)
-    # A `reference_import` item owns its bibliographic record, and the record goes with it.
-    # Kept, it counted the entry as a duplicate on the next sync (`reference_manager/service.
-    # _existing` reads records, not items) and held the row's full `raw_metadata` the student
-    # had asked to be rid of — so a deleted entry could never be imported again. Deleted
-    # through the ORM so the unit of work orders it after the item that references it.
     if item.source_record_id is not None:
         record = await session.get(ReferenceImportRecord, item.source_record_id)
         if record is not None:
             await session.delete(record)
+    upload_key = item.storage_key
+    await session.delete(item)
     await session.flush()
+    if upload_key is not None and not await _still_named(session, upload_key):
+        orphaned.append(upload_key)
     return tuple(orphaned)
+
+
+async def _still_named(session: AsyncSession, key: str) -> bool:
+    """Whether any remaining row still names this object.
+
+    `.objects.delete`'s precondition, asked of the content-addressed `att/` keys: the only two
+    tables that ever name one are `library_items` (another item for the same bytes) and
+    `attachments` (the same file sent in a chat). Nothing else in the schema holds an `att/`
+    key, so two `EXISTS` probes are the whole question.
+    """
+    for column in (LibraryItem.storage_key, Attachment.storage_key):
+        found = await session.scalar(select(literal(True)).where(column == key).limit(1))
+        if found:
+            return True
+    return False
 
 
 class NotBookmarkableError(ValueError):
@@ -306,9 +466,11 @@ __all__ = [
     "CitationNotOwnedError",
     "NotBookmarkableError",
     "create_bookmark",
-    "delete_item",
+    "erase_item",
     "get_item",
     "list_items",
     "pin_passage",
+    "remove_item",
+    "restore_item",
     "update",
 ]

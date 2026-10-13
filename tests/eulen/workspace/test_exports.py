@@ -21,7 +21,6 @@ import httpx2
 import pytest
 from docx import Document as DocxDocument
 from fastapi import FastAPI, status
-from sqlalchemy import delete
 
 from eulen.accounts.dependencies import STATE_ATTRIBUTE as ACCOUNTS_STATE_ATTRIBUTE
 from eulen.accounts.dependencies import AccountsRuntime
@@ -37,12 +36,19 @@ from eulen.agent.models import (
 )
 from eulen.chat.models import MessageCitation, MessageRole, Thread
 from eulen.data.objects import ObjectStorage
-from eulen.knowledge import corpus, lifecycle
-from eulen.knowledge.models import CorpusDocument, DocumentKind
+from eulen.knowledge import corpus
+from eulen.knowledge.models import DocumentKind
 from eulen.worker import JobQueue
 from eulen.workspace import jobs as workspace_jobs
+from eulen.workspace import library
 from eulen.workspace.export_router import RENDER_EXPORT_JOB
-from eulen.workspace.models import Export, ExportStatus
+from eulen.workspace.models import (
+    Export,
+    ExportStatus,
+    LibraryIngestStatus,
+    LibraryItem,
+    LibraryItemKind,
+)
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import RecordingQueue, signed_in
@@ -270,6 +276,21 @@ async def _cited_document(
             arabic_configuration="arabic",
         )
         source_id, chunk_id = source.id, chunk.id
+        # The Library entry that owns it, so the export test can drive the real removal path
+        # (`library.remove_item`) rather than reaching past it into the corpus tables.
+        session.add(
+            LibraryItem(
+                id=source_id,
+                user_id=owner,
+                kind=LibraryItemKind.UPLOAD,
+                title="Cell Biology",
+                mime="application/pdf",
+                bytes=1024,
+                sha256="a" * 64,
+                ingest_status=LibraryIngestStatus.READY,
+            )
+        )
+        await session.flush()
     document_id = await _document(
         api,
         "doc",
@@ -294,11 +315,15 @@ async def _cited_document(
     return document_id, source_id, chunk_id
 
 
-async def _delete_source(runtime: WorkspaceRuntime, source_id: uuid.UUID) -> None:
-    """Delete a personal source exactly as `library.delete_item` does: purge, then the row."""
+async def _remove_source(
+    runtime: WorkspaceRuntime, source_id: uuid.UUID, *, owner: uuid.UUID
+) -> None:
+    """Remove a personal source through the real path (`library.remove_item`, §16.1).
+
+    Which is the whole point of this test: removal hides the document and destroys nothing, so
+    the citation below still exists and the bibliography has to decide what to print."""
     async with runtime.database.session() as session:
-        await lifecycle.purge(session, source_id)
-        await session.execute(delete(CorpusDocument).where(CorpusDocument.id == source_id))
+        await library.remove_item(session, owner, source_id)
 
 
 @renders
@@ -309,12 +334,12 @@ async def test_a_deleted_source_is_named_and_marked_removed_never_leaked(
     stored: WorkspaceRuntime,
     bucket: ObjectStorage,
 ) -> None:
-    """§16.2/§16.4: a citation whose source the student deleted keeps its snapshot, so the
+    """§16.2/§16.4: a citation whose source the student removed keeps its snapshot, so the
     bibliography still names the source — marked as removed, never a bare quotation, and never
     an internal id."""
     student = await signed_in(api, identity, TOKEN)
     document_id, source_id, chunk_id = await _cited_document(api, stored, owner=student)
-    await _delete_source(stored, source_id)
+    await _remove_source(stored, source_id, owner=student)
 
     export_id = (await _export(api, "document", document_id, "docx")).json()["id"]
     assert await _render(api_app, stored, export_id) == "ready"

@@ -544,11 +544,15 @@ async def _sources(
 ) -> dict[uuid.UUID, references.Source]:
     """The document and page each cited passage came from, for its reference line.
 
-    **A source that is gone is still named.** Where a cited chunk no longer exists — the student
-    deleted the Library item it came from — the citation's own snapshot supplies the title it had
-    when the citation was verified (`document_citations`, §16.2), and the line is marked as
-    removed. A citation with no snapshot title is left out of the map on purpose, so its line
-    falls back to the quoted words plus the same mark rather than to an empty title.
+    **A source that is gone is still named.** Where a cited chunk no longer exists, or its
+    document has been removed from the student's Library, the citation's own snapshot supplies
+    the title it had when the citation was verified (`document_citations`, §16.2), and the line
+    is marked as removed. A citation with no snapshot title is left out of the map on purpose, so
+    its line falls back to the quoted words plus the same mark rather than to an empty title.
+
+    **The `deleted_at` filter is what makes reconnection automatic.** A removed document is
+    excluded here, so its citations render as removed; a restored one is included again, so the
+    very same citations render normally without anything being rewired (§16.1).
     """
     chunk_ids = _cited_chunks(content)
     if not chunk_ids:
@@ -556,7 +560,10 @@ async def _sources(
     found = await session.execute(
         select(CorpusChunk.id, CorpusChunk.page, CorpusDocument.title)
         .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
-        .where(CorpusChunk.id.in_(chunk_ids))
+        .where(
+            CorpusChunk.id.in_(chunk_ids),
+            CorpusDocument.deleted_at.is_(None),
+        )
     )
     sources = {
         chunk_id: references.Source(title=title, page=page) for chunk_id, page, title in found.all()

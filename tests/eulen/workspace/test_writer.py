@@ -314,7 +314,8 @@ async def test_reverting_after_the_cited_source_is_purged_restores_the_document(
         max_content_bytes=CONTENT_BOUND,
     )
 
-    # The student deletes the source, purging its chunks exactly as `library.delete_item` does.
+    # The student removes the source. Erasure is the destructive act, and it is what this
+    # test needs: the question is whether a revert survives the source's chunks going away.
     await lifecycle.purge(session, document_row_id)
     await session.execute(delete(CorpusDocument).where(CorpusDocument.id == document_row_id))
     await session.flush()

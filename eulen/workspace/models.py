@@ -188,6 +188,16 @@ class LibraryItem(Base, UserScopedMixin):
         UniqueConstraint("source_record_id", name="uq_library_items_source_record_id"),
         Index("ix_library_items_user_id_created_at", "user_id", "created_at"),
         Index("ix_library_items_tags", "tags", postgresql_using="gin"),
+        # The identical-re-upload lookup: one student's item for these exact bytes. Indexed
+        # because it is read on every upload *and* it is what decides whether the upload
+        # restores a removed item rather than starting a second ingestion of the same file.
+        Index("ix_library_items_user_id_sha256", "user_id", "sha256"),
+        # Soft deletion's small side, on `corpus_documents.deleted_at`'s reasoning.
+        Index(
+            "ix_library_items_deleted_at",
+            "deleted_at",
+            postgresql_where=sql_text("deleted_at IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -224,6 +234,21 @@ class LibraryItem(Base, UserScopedMixin):
     source_record_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The bibliographic record backing a `reference_import`. Unique where set, because
     one imported record is one Library entry (§16.1's dedup)."""
+
+    deleted_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the student removed this item from their Library, or null while it is there (§16.1).
+
+    **Removal is not destruction** (`corpus_documents.deleted_at` carries the argument in full).
+    What this column is, specifically, is the *visibility* bit: a non-null value keeps the item
+    out of `list_items`, out of `get_item`, and — through `corpus_documents.deleted_at` — out of
+    retrieval and out of anything a new citation may point at. Nothing is dropped, so a re-upload
+    of the identical bytes restores this row and its ids rather than replacing them.
+
+    **Paired with the document's own column rather than a join.** A bookmark owns no document
+    and is still an item a student may remove, so the item needs the bit regardless; and the
+    corpus layer must never read `library_items` to decide what retrieval may return (§1's
+    dependency direction), so the document carries its own copy of the same fact.
+    """
 
     # ------------------------------------------------------------- upload ingestion ---
     # Mirrors `chat/attachments.py`'s `Attachment` columns, for the `upload` kind only.
