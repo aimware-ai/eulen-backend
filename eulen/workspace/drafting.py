@@ -193,7 +193,13 @@ async def draft_document(
             hold=hold_credits(usd_of(request_bound(metered.credits, metered.client, request, now))),
         )
     if admission.reservation is None:
-        await _refuse_request(database, request_row.id, "the credit check refused this edit.")
+        # Discarded rather than refused, because a credit refusal is not a fact about the
+        # *request* — it is a fact about the student's window at that moment. Recording it
+        # against the key would make an edit whose window had since refilled hear the same
+        # exhaustion refusal for good; the key names the ask, not the account's state. Nothing
+        # was asked of the provider and nothing was charged, so there is nothing here for a
+        # retry to be idempotent *about*.
+        await _discard_request(database, request_row.id)
         raise refusal_error(admission)
 
     parser = (
@@ -347,6 +353,24 @@ async def _mark_applied(
             error_reason=None,
         )
     )
+
+
+async def _discard_request(database: Database, request_id: uuid.UUID) -> None:
+    """Remove a request that never reached the provider, freeing its key.
+
+    In its own transaction for the same reason the refusal is: the caller's session is about to
+    be rolled back by the exception this runs beside, so a delete there would be undone with it.
+
+    Deleting rather than marking is only ever right where *nothing happened* — no call, no
+    charge, no content. `document_edit_requests` is the record of what was asked and answered,
+    and an attempt that was never answered has no place in it.
+    """
+    async with database.session() as session:
+        row = await session.get(DocumentEditRequest, request_id)
+        if row is None:  # pragma: no cover — the row was just written
+            return
+        await session.delete(row)
+        await session.flush()
 
 
 async def _refuse_request(database: Database, request_id: uuid.UUID, reason: str) -> None:

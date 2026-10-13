@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 import httpx2
@@ -31,6 +33,7 @@ from eulen.accounts.metering import (
     LedgerStatus,
 )
 from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.workspace.models import DocumentEditRequest, EditRequestStatus
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
@@ -378,6 +381,56 @@ async def test_two_keys_are_two_edits(
         "assistant",
         "assistant",
     ]
+
+
+async def test_a_credit_refusal_does_not_burn_the_idempotency_key(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """A refusal about the *account's* window is not an outcome of the request, so it is not
+    recorded against the key. Recording it would mean an edit whose window had since refilled
+    heard the same exhaustion refusal for ever — and nothing was asked of the provider, so there
+    is nothing for the retry to be idempotent about either."""
+    document_id = await _create(api)
+    answering.say(PURPOSE, _drafted([{"type": "paragraph", "runs": [{"text": "Rewritten."}]}]))
+
+    # Mach's 5-hour window is 203 credits, so two holds a credit apart leave nothing a draft
+    # can hold — the same real exhaustion `test_shared_threads` induces.
+    holds = []
+    async with workspace.database.session() as session:
+        subscription = await resolve_subscription(session, student)
+        for hold in (Decimal(100), Decimal(103)):
+            held = await workspace.metered.credits.reserve(
+                session,
+                subscription,
+                action=Action.AGENT_TASK,
+                now=datetime.now(UTC),
+                hold=hold,
+            )
+            assert held.reservation is not None
+            holds.append(held.reservation)
+
+    refused = await _draft(api, document_id, key="edit-1")
+
+    assert refused.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+    assert refused.json()["error"]["code"] == "window_exhausted"
+    # No request row and no call: the key is free, and nothing was charged.
+    assert await _requests(workspace, student) == []
+    assert answering.bodies(PURPOSE) == []
+
+    async with workspace.database.session() as session:
+        subscription = await resolve_subscription(session, student)
+        for reservation in holds:
+            await workspace.metered.credits.release(
+                session, subscription, reservation=reservation, at=datetime.now(UTC)
+            )
+
+    retried = await _draft(api, document_id, key="edit-1")
+
+    assert retried.status_code == status.HTTP_200_OK, retried.text
+    assert len(answering.bodies(PURPOSE)) == 1
 
 
 async def test_another_students_document_is_not_draftable(
