@@ -749,6 +749,11 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
                         licence_cleared_at=older,
                     )
                 )
+            # Written in dependency order rather than left to the unit of work. `corpus_chunks`'
+            # foreign key is a table constraint that the flush does not order on, so without this
+            # the chunk is inserted before the document it names and the whole test fails on a
+            # foreign key rather than on anything the migration does.
+            await session.flush()
             session.add(
                 CorpusChunk(
                     id=orphan_chunk_id,
@@ -759,6 +764,7 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
                     quality_flags=[],
                 )
             )
+            await session.flush()
 
             thread = Thread(id=uuid.uuid4(), user_id=user_id, title=None)
             session.add(thread)
