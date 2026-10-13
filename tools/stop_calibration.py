@@ -106,6 +106,8 @@ STOP_DIRECTORY: Final = REPOSITORY_ROOT / "eval" / "stop" / "v1"
 STOP_CASES_FILE: Final = "cases.jsonl"
 STOP_VECTORS_FILE: Final = "vectors.json"
 STOP_LABELS_FILE: Final = "labels.json"
+ECONOMICS_ENV: Final = REPOSITORY_ROOT / "eval" / "economics" / "calibration.env"
+"""The committed serving configuration the token cost is priced from."""
 
 EXIT_OK: Final = 0
 EXIT_DRIFT: Final = 1
@@ -656,7 +658,7 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
     _, curated = load_cases(stop_directory)
     settings = load_settings(Environment.LOCAL)
     ceiling = settings.deep_research_batch_ceiling
-    rate = _input_rate(settings)
+    rate = _input_rate(_serving_configuration())
     stored = stop_embeddings.load(stop_directory / STOP_VECTORS_FILE)
     annotation = load_labels(stop_directory)
     labels = relevant_of(annotation)
@@ -747,8 +749,9 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
                 "no_stop_ceiling": efficiency(single["runs"], None, base.min_sources, ceiling),
                 "cost_per_million_input_tokens_usd": None if rate is None else str(rate),
                 "cost_model": (
-                    "context tokens × the catalogued input rate; the fixed prompt every round "
-                    "also carries is excluded, so a saving shown here is a floor"
+                    "context tokens × the catalogued input rate of the committed serving model "
+                    "(eval/economics/calibration.env); the fixed prompt every round also carries "
+                    "is excluded, so a saving shown here is a floor"
                 ),
                 "latency_model": (
                     "a round is one provider call: latency changes with the round count, which "
@@ -954,16 +957,36 @@ def premature_count_rows(
     return 0, 0
 
 
-def _input_rate(settings: Any) -> Decimal | None:
-    """The catalogued input rate for the configured model, or `None` when it has none."""
-    if not settings.inference_model:
+def _serving_configuration(path: Path = ECONOMICS_ENV) -> dict[str, str]:
+    """The committed statement of how the deployment is served (`INFERENCE_MODEL` and friends).
+
+    Read from the file rather than from settings, because a record that priced its tokens with
+    whatever model the local environment happened to name would derive differently on a
+    developer's machine and in the gate — which is the one thing `--check` must not permit.
+    """
+    values: dict[str, str] = {}
+    if not path.exists():
+        return values
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.partition("=")
+        values[name.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def _input_rate(serving: Mapping[str, str]) -> Decimal | None:
+    """The catalogued input rate for the committed serving model, or `None` when it has none."""
+    model = serving.get("INFERENCE_MODEL")
+    if not model:
         return None
     try:
         price = pricing.default_catalog().model_price(
             pricing.ModelKey(
-                provider=settings.inference_provider,
-                model=settings.inference_model,
-                service_tier=settings.inference_service_tier,
+                provider=serving.get("INFERENCE_PROVIDER", "deepinfra"),
+                model=model,
+                service_tier=serving.get("INFERENCE_SERVICE_TIER", "standard"),
             ),
             _PRICE_INSTANT,
         )

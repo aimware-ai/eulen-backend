@@ -339,3 +339,18 @@ def test_the_committed_vectors_cover_every_document_and_query() -> None:
         assert f"query:{case.id}" in keys
     for pair in gold.pairs:
         assert f"query:{pair.id}" in keys
+
+
+def test_the_record_prices_its_tokens_from_the_committed_serving_model(
+    derived: dict[str, Any],
+) -> None:
+    """A rate read from the ambient environment would derive differently in the gate than on a
+    developer's machine, which is the one thing `--check` must not permit."""
+    serving = calibration._serving_configuration()
+
+    assert serving["INFERENCE_MODEL"]
+    rate = calibration._input_rate(serving)
+    assert rate is not None
+    assert (
+        derived["languages"]["en"]["efficiency"]["cost_per_million_input_tokens_usd"] == str(rate)
+    )

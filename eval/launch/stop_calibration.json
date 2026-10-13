@@ -81,7 +81,7 @@
           "rounds_saved_mean": 0.181,
           "runs": 94
         },
-        "cost_model": "context tokens × the catalogued input rate; the fixed prompt every round also carries is excluded, so a saving shown here is a floor",
+        "cost_model": "context tokens × the catalogued input rate of the committed serving model (eval/economics/calibration.env); the fixed prompt every round also carries is excluded, so a saving shown here is a floor",
         "cost_per_million_input_tokens_usd": "0.06",
         "latency_model": "a round is one provider call: latency changes with the round count, which is measured, and the arm that embeds adds one call per round",
         "no_stop_ceiling": {
@@ -561,7 +561,7 @@
           "rounds_saved_mean": 0.262,
           "runs": 126
         },
-        "cost_model": "context tokens × the catalogued input rate; the fixed prompt every round also carries is excluded, so a saving shown here is a floor",
+        "cost_model": "context tokens × the catalogued input rate of the committed serving model (eval/economics/calibration.env); the fixed prompt every round also carries is excluded, so a saving shown here is a floor",
         "cost_per_million_input_tokens_usd": "0.06",
         "latency_model": "a round is one provider call: latency changes with the round count, which is measured, and the arm that embeds adds one call per round",
         "no_stop_ceiling": {
