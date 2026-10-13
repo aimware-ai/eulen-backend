@@ -1,5 +1,15 @@
 """Flashcards and quizzes: a typed shape per card kind, on a purpose-built review
 surface rather than rendered as chat text (§16.3).
+
+**Two surfaces, two verdicts, and the difference is the card's kind.** A flashcard is
+flip/reveal: the answer is on the back, so the student is the one who says whether they knew
+it, and the server records that self-report and nothing else. A quiz card is checkable: the
+answer is a string the server already holds, so it grades the submission itself. §16.3 asks for
+exactly those two surfaces, and inventing a third — a semantic grader, a fuzzy match — would be
+this module deciding what "correct" means for a student's own question.
+
+**A verdict is computed once, at the attempt, and stored.** A card the student edits later must
+not retroactively change a score they have already been shown.
 """
 
 from __future__ import annotations
@@ -7,17 +17,43 @@ from __future__ import annotations
 import csv
 import io
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
-from eulen.workspace.models import Card, CardKind, CardSet, CardSetCreator, CardSetKind
+from eulen.workspace.models import (
+    Card,
+    CardAttempt,
+    CardKind,
+    CardSet,
+    CardSetAttempt,
+    CardSetCreator,
+    CardSetKind,
+)
 
 
 class CardShapeError(ValueError):
     """A card's fields do not match what its `kind` requires."""
+
+
+class AttemptError(ValueError):
+    """A submitted review does not answer the set it was made against.
+
+    A verdict for a card the set does not hold, a missing verdict for one it does, or a quiz
+    card answered with nothing is a request the student can fix — and a *partial* attempt is
+    refused rather than scored, because `score` out of `total` is only a fact when the whole
+    set was answered.
+    """
+
+
+MAX_ATTEMPT_HISTORY: Final = 100
+"""The most attempts one request reads back. A student's history with one set is small, and a
+bound keeps the read from growing without one."""
 
 
 def _validate_card(kind: CardKind, prompt: str, answer: str, choices: list[str] | None) -> None:
@@ -42,7 +78,20 @@ async def create_set(
     source_task_id: uuid.UUID | None = None,
     source_skill_id: uuid.UUID | None = None,
     cards: Sequence[tuple[CardKind, str, str, list[str] | None]] = (),
+    idempotency_key: str | None = None,
 ) -> CardSet:
+    """Write one set and its cards, in one transaction (§16.3).
+
+    **`idempotency_key` makes a retry return what the first attempt wrote.** Generation costs a
+    model call, so a client that retried after a dropped connection and got a second set would
+    have paid twice for one answer — and a redelivered agent task would have produced the same
+    set twice. The write is attempted inside a savepoint so a duplicate key is a select rather
+    than a poisoned transaction, which is also what makes two genuinely concurrent retries
+    resolve to one set: the second finds the first's row.
+
+    The set and its cards are written together and flushed together, so a card that fails its
+    shape rules leaves no set behind — the caller's transaction either holds both or neither.
+    """
     for card_kind, prompt, answer, choices in cards:
         _validate_card(card_kind, prompt, answer, choices)
 
@@ -54,9 +103,17 @@ async def create_set(
         created_by=created_by,
         source_task_id=source_task_id,
         source_skill_id=source_skill_id,
+        idempotency_key=idempotency_key,
     )
-    session.add(card_set)
-    await session.flush()
+    try:
+        async with session.begin_nested():
+            session.add(card_set)
+            await session.flush()
+    except IntegrityError:
+        existing = await by_idempotency_key(session, owner_user_id, idempotency_key)
+        if existing is None:  # pragma: no cover — the constraint that fired was that one
+            raise
+        return existing
 
     for index, (card_kind, prompt, answer, choices) in enumerate(cards):
         session.add(
@@ -72,6 +129,29 @@ async def create_set(
         )
     await session.flush()
     return card_set
+
+
+async def by_idempotency_key(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    idempotency_key: str | None,
+) -> CardSet | None:
+    """The set a key already produced, or `None` where it produced none.
+
+    **Whatever kind it holds, because the key names an *attempt*, not a shape.** A generated
+    set's kind is read off the cards the model answered with, so refusing a retry whose request
+    asked for a different kind would punish the client for the model's choice and lose the very
+    answer the first attempt paid for. A client that genuinely means a different set sends a
+    different key, which is what a key is for.
+    """
+    if idempotency_key is None:
+        return None
+    found = await session.execute(
+        select(CardSet).where(
+            CardSet.user_id == owner_user_id, CardSet.idempotency_key == idempotency_key
+        )
+    )
+    return found.scalars().first()
 
 
 async def get_set(
@@ -108,11 +188,176 @@ async def list_cards(
 async def delete_set(
     session: AsyncSession, owner_user_id: uuid.UUID, card_set_id: uuid.UUID
 ) -> None:
+    """Remove a set, its cards, and the attempts made against it.
+
+    **The attempts go with it, and that is the deliberate part.** An attempt is the student's
+    own act, but it is a verdict *about these cards* and means nothing without them — a score
+    out of a total held by a set that no longer exists is a row nobody can read. Removing the
+    set is the student saying they no longer have it, exactly as removing a Library item takes
+    its chunks.
+    """
     card_set = await get_set(session, owner_user_id, card_set_id)
+    await session.execute(
+        delete(CardAttempt).where(
+            CardAttempt.attempt_id.in_(
+                select(CardSetAttempt.id).where(CardSetAttempt.card_set_id == card_set_id)
+            )
+        )
+    )
+    await session.execute(
+        delete(CardSetAttempt).where(CardSetAttempt.card_set_id == card_set_id)
+    )
     for card in await list_cards(session, owner_user_id, card_set_id):
         await session.delete(card)
     await session.delete(card_set)
     await session.flush()
+
+
+# ---------------------------------------------------------------- the review surface ---
+
+
+@dataclass(frozen=True, slots=True)
+class Submitted:
+    """One card's verdict as the client sent it.
+
+    `correct` is the student's own report and is used only for a flashcard; `answer` is the
+    text a quiz card is graded from. Which of the two applies is the *card's* kind, not the
+    client's choice — a client cannot self-report a quiz card correct.
+    """
+
+    answer: str | None = None
+    correct: bool | None = None
+
+
+def _normalise(text: str) -> str:
+    """A quiz answer as it is compared: casefolded, whitespace-collapsed, punctuation-trimmed.
+
+    Deliberately a lenient *exact* match rather than a semantic one. A student answering
+    "The cell." for "the cell" is right, and a student answering "the cell divides" is not
+    something this module can call wrong without inventing a grader — so it does not try, and
+    the endpoint's own words say so.
+    """
+    return " ".join(text.split()).casefold().strip(" .,;:!?،؛؟")
+
+
+def verdict(card: Card, submitted: Submitted) -> tuple[str | None, bool]:
+    """One card's recorded answer and correctness, or a refusal naming what is missing."""
+    if card.kind is CardKind.FLASHCARD:
+        if submitted.correct is None:
+            raise AttemptError(
+                f"card {card.id} is a flashcard: send `correct` for what you knew, not an answer."
+            )
+        return None, submitted.correct
+    if submitted.answer is None:
+        raise AttemptError(f"card {card.id} is a {card.kind.value} card and needs an `answer`.")
+    return submitted.answer, _normalise(submitted.answer) == _normalise(card.answer)
+
+
+async def record_attempt(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    card_set_id: uuid.UUID,
+    submitted: Mapping[uuid.UUID, Submitted],
+) -> tuple[CardSetAttempt, tuple[CardAttempt, ...]]:
+    """Grade one full pass through a set, store it, and return it (§16.3).
+
+    **Every card, or none.** A partial attempt is refused: `score` out of `total` is only a
+    fact about the set when the whole set was answered, and a stored 3/10 that meant "answered
+    three" would be a worse record than no record.
+
+    The attempt and its per-card verdicts are written in the caller's transaction, so a failure
+    anywhere leaves neither.
+    """
+    cards = await list_cards(session, owner_user_id, card_set_id)
+    by_id = {card.id: card for card in cards}
+    unknown = set(submitted) - set(by_id)
+    if unknown:
+        raise AttemptError("the review names a card this set does not hold.")
+    missing = set(by_id) - set(submitted)
+    if missing:
+        raise AttemptError("the review must answer every card in the set.")
+
+    attempt = CardSetAttempt(
+        id=uuid.uuid4(),
+        user_id=owner_user_id,
+        card_set_id=card_set_id,
+        score=0,
+        total=len(cards),
+    )
+    session.add(attempt)
+    await session.flush()
+
+    results: list[CardAttempt] = []
+    for card in cards:
+        answer, correct = verdict(card, submitted[card.id])
+        results.append(
+            CardAttempt(
+                id=uuid.uuid4(),
+                attempt_id=attempt.id,
+                card_id=card.id,
+                answer=answer,
+                correct=correct,
+            )
+        )
+    attempt.score = sum(1 for row in results if row.correct)
+    session.add_all(results)
+    await session.flush()
+    return attempt, tuple(results)
+
+
+async def list_attempts(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    card_set_id: uuid.UUID,
+    *,
+    limit: int = MAX_ATTEMPT_HISTORY,
+) -> tuple[CardSetAttempt, ...]:
+    """One student's passes through one set, newest first (§16.3).
+
+    `id` breaks the `created_at` tie between two attempts written in one transaction, the same
+    total ordering `writer.list_revisions` uses.
+    """
+    await get_set(session, owner_user_id, card_set_id)
+    found = await session.execute(
+        select(CardSetAttempt)
+        .where(
+            CardSetAttempt.user_id == owner_user_id,
+            CardSetAttempt.card_set_id == card_set_id,
+        )
+        .order_by(CardSetAttempt.created_at.desc(), CardSetAttempt.id.desc())
+        .limit(limit)
+    )
+    return tuple(found.scalars().all())
+
+
+async def attempt_results(
+    session: AsyncSession, owner_user_id: uuid.UUID, attempt_id: uuid.UUID
+) -> tuple[CardSetAttempt, tuple[CardAttempt, ...]]:
+    """One attempt and what it said about each card.
+
+    Read through the attempt's owner, so another student's attempt does not exist rather than
+    being refused — the same refusal `get_set` gives.
+
+    **Ordered by the card's place in the set**, which is the order the student reviewed them in.
+    The per-card rows are written in one statement and so share a `created_at` to the microsecond,
+    which makes a timestamp order arbitrary — and an arbitrary order would make a result screen
+    that does not match the review it reports.
+    """
+    found = await session.execute(
+        select(CardSetAttempt).where(
+            CardSetAttempt.id == attempt_id, CardSetAttempt.user_id == owner_user_id
+        )
+    )
+    attempt = found.scalars().first()
+    if attempt is None:
+        raise errors.not_found()
+    rows = await session.execute(
+        select(CardAttempt)
+        .join(Card, Card.id == CardAttempt.card_id)
+        .where(CardAttempt.attempt_id == attempt.id)
+        .order_by(Card.order_index)
+    )
+    return attempt, tuple(rows.scalars().all())
 
 
 _FORMULA_LEADS: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
@@ -142,11 +387,19 @@ def to_csv(cards: tuple[Card, ...]) -> str:
 
 
 __all__ = [
+    "MAX_ATTEMPT_HISTORY",
+    "AttemptError",
     "CardShapeError",
+    "Submitted",
+    "attempt_results",
+    "by_idempotency_key",
     "create_set",
     "delete_set",
     "get_set",
+    "list_attempts",
     "list_cards",
     "list_sets",
+    "record_attempt",
     "to_csv",
+    "verdict",
 ]

@@ -65,11 +65,15 @@ async def _recorded(session: AsyncSession, *, revision_id: uuid.UUID) -> frozens
     return frozenset((chunk_id, quote, page) for chunk_id, quote, page in found.all())
 
 
-async def _previous_revision_id(session: AsyncSession, document_id: uuid.UUID) -> uuid.UUID | None:
-    """The newest revision of a document, read *before* the one being written exists.
+async def latest_revision_id(session: AsyncSession, document_id: uuid.UUID) -> uuid.UUID | None:
+    """The newest revision of a document, or `None` where it has none.
 
-    `created_at` ties between revisions written in one transaction, so `id` breaks it — the
-    same total ordering `list_revisions` orders by.
+    Read *before* a write to find the citations an edit inherits (`trusted_from`), and after one
+    to name the revision that was just written (`drafting.draft_document` records it as the
+    outcome of the request that caused it).
+
+    `created_at` ties between revisions written in one transaction, so `id` breaks it — the same
+    total ordering `list_revisions` orders by.
     """
     found = await session.execute(
         select(DocumentRevision.id)
@@ -205,7 +209,7 @@ async def update_document(
             content=content,
             parsed=parsed,
             origin=origin,
-            trusted_from=await _previous_revision_id(session, document.id),
+            trusted_from=await latest_revision_id(session, document.id),
             generation_id=generation_id,
         )
     await session.flush()
@@ -362,6 +366,7 @@ __all__ = [
     "create_document",
     "delete_document",
     "get_document",
+    "latest_revision_id",
     "list_documents",
     "list_revisions",
     "revert_to",

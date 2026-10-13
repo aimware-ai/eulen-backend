@@ -2,23 +2,41 @@
 
 from __future__ import annotations
 
+import json
 import uuid
+from collections.abc import Awaitable, Callable
 
 import httpx2
 import pytest
 from fastapi import status
+from sqlalchemy import select
 
+from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.workspace.models import CardAttempt, CardSetAttempt
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
-from tests.eulen.agent.conftest import signed_in
+from tests.eulen.agent.conftest import Provider, answer, signed_in, signed_in_fresh
+
+Subscribe = Callable[..., Awaitable[Subscription]]
 
 TOKEN = "cards-student"
 OTHER = "cards-other"
+GENERATOR = "cards-generator"
 
 
 @pytest.fixture
 async def student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uuid.UUID:
     return await signed_in(api, identity, TOKEN)
+
+
+@pytest.fixture
+async def generator(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
+) -> str:
+    """A student on a plan: generation is a model call, and its hold is a real one."""
+    user_id = await signed_in_fresh(api, identity, GENERATOR)
+    await subscribe(user_id, Tier.MACH)
+    return GENERATOR
 
 
 async def test_a_set_is_created_listed_reviewed_and_deleted(
@@ -87,3 +105,298 @@ async def test_a_multiple_choice_card_whose_answer_is_not_a_choice_is_refused(
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert response.json()["error"]["code"] == "invalid_scope"
     assert (await api.get("/v1/card-sets", headers=bearer(TOKEN))).json() == []
+
+
+# --------------------------------------------------------- §16.3's review surface over the wire ---
+
+
+async def _quiz(api: httpx2.AsyncClient) -> tuple[str, list[dict[str, object]]]:
+    """A two-card quiz: one checkable question and one flip/reveal card, and its cards."""
+    created = await api.post(
+        "/v1/card-sets",
+        json={
+            "title": "Cell biology",
+            "kind": "quiz",
+            "cards": [
+                {
+                    "kind": "multiple_choice",
+                    "prompt": "Where is ATP made?",
+                    "answer": "Mitochondrion",
+                    "choices": ["Nucleus", "Mitochondrion"],
+                },
+                {"kind": "flashcard", "prompt": "Mitosis?", "answer": "Two identical nuclei."},
+            ],
+        },
+        headers=bearer(TOKEN),
+    )
+    assert created.status_code == status.HTTP_201_CREATED, created.text
+    card_set_id = created.json()["id"]
+    cards = (await api.get(f"/v1/card-sets/{card_set_id}/cards", headers=bearer(TOKEN))).json()
+    return card_set_id, cards
+
+
+async def test_a_review_is_graded_per_card_and_kept(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    card_set_id, cards = await _quiz(api)
+
+    reviewed = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "results": [
+                {"card_id": cards[0]["id"], "answer": "  mitochondrion. "},
+                {"card_id": cards[1]["id"], "correct": False},
+            ]
+        },
+        headers=bearer(TOKEN),
+    )
+
+    assert reviewed.status_code == status.HTTP_201_CREATED, reviewed.text
+    attempt = reviewed.json()
+    assert (attempt["score"], attempt["total"]) == (1, 2)
+    assert [row["correct"] for row in attempt["results"]] == [True, False]
+    # A quiz card's recorded answer is what the student wrote, not the set's own answer.
+    assert attempt["results"][0]["answer"] == "  mitochondrion. "
+    assert attempt["results"][1]["answer"] is None
+
+    history = (
+        await api.get(f"/v1/card-sets/{card_set_id}/attempts", headers=bearer(TOKEN))
+    ).json()
+    assert [(row["score"], row["total"]) for row in history] == [(1, 2)]
+
+    detail = await api.get(
+        f"/v1/card-sets/{card_set_id}/attempts/{attempt['id']}", headers=bearer(TOKEN)
+    )
+    assert [row["card_id"] for row in detail.json()["results"]] == [c["id"] for c in cards]
+
+
+async def test_a_review_that_answers_only_part_of_the_set_is_refused(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    """`score` out of `total` is only a fact about the set when the whole set was answered, so a
+    partial pass is refused rather than stored as a score that means something else."""
+    card_set_id, cards = await _quiz(api)
+
+    refused = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={"results": [{"card_id": cards[0]["id"], "answer": "Mitochondrion"}]},
+        headers=bearer(TOKEN),
+    )
+
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    history = await api.get(f"/v1/card-sets/{card_set_id}/attempts", headers=bearer(TOKEN))
+    assert history.json() == []
+
+
+async def test_a_review_of_another_students_set_does_not_exist(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    identity: StubIdentityProvider,
+) -> None:
+    card_set_id, cards = await _quiz(api)
+    await signed_in(api, identity, OTHER)
+
+    refused = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={"results": [{"card_id": cards[0]["id"], "answer": "Mitochondrion"}]},
+        headers=bearer(OTHER),
+    )
+
+    assert refused.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_deleting_a_set_takes_its_reviews_with_it(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    """A score out of a total held by a set that no longer exists is a row nobody can read."""
+    card_set_id, cards = await _quiz(api)
+    reviewed = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "results": [
+                {"card_id": cards[0]["id"], "answer": "Mitochondrion"},
+                {"card_id": cards[1]["id"], "correct": True},
+            ]
+        },
+        headers=bearer(TOKEN),
+    )
+    attempt_id = reviewed.json()["id"]
+
+    assert (
+        await api.delete(f"/v1/card-sets/{card_set_id}", headers=bearer(TOKEN))
+    ).status_code == status.HTTP_204_NO_CONTENT
+
+    async with workspace.database.session() as session:
+        remaining = await session.execute(
+            select(CardSetAttempt).where(CardSetAttempt.id == uuid.UUID(attempt_id))
+        )
+        assert remaining.scalars().all() == []
+        rows = await session.execute(
+            select(CardAttempt).where(CardAttempt.attempt_id == uuid.UUID(attempt_id))
+        )
+        assert rows.scalars().all() == []
+
+
+# ------------------------------------------------------------------ §16.3's generation route ---
+
+
+async def test_generating_a_set_twice_under_one_key_produces_one_set(
+    api: httpx2.AsyncClient,
+    generator: str,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """Generation costs a model call, so a client that retried after a dropped connection must
+    be handed the set the first attempt wrote rather than buying a second answer."""
+    document = await api.post(
+        "/v1/documents",
+        json={
+            "kind": "doc",
+            "title": "Cells",
+            "content": {"blocks": [{"type": "paragraph", "runs": [{"text": "Cells divide."}]}]},
+        },
+        headers=bearer(generator),
+    )
+    source_id = document.json()["id"]
+    set_body = json.dumps(
+        {
+            "title": "Cells",
+            "cards": [
+                {"kind": "flashcard", "prompt": "What divides?", "answer": "The cell"},
+                {"kind": "flashcard", "prompt": "What is a nucleus?", "answer": "The core."},
+            ],
+        }
+    )
+    answering.say("agent_task", answer(set_body))
+    request = {"source": "document", "source_id": source_id, "kind": "flashcards", "count": 2}
+
+    first = await api.post(
+        "/v1/card-sets/generate",
+        json=request,
+        headers={**bearer(generator), "Idempotency-Key": "gen-1"},
+    )
+    second = await api.post(
+        "/v1/card-sets/generate",
+        json=request,
+        headers={**bearer(generator), "Idempotency-Key": "gen-1"},
+    )
+
+    assert first.status_code == status.HTTP_201_CREATED, first.text
+    assert second.status_code == status.HTTP_201_CREATED, second.text
+    assert first.json()["id"] == second.json()["id"]
+    assert (first.json()["kind"], first.json()["created_by"]) == ("flashcards", "skill")
+    assert len(answering.bodies("agent_task")) == 1
+    listed = await api.get("/v1/card-sets", headers=bearer(generator))
+    assert [item["id"] for item in listed.json()] == [first.json()["id"]]
+
+
+async def test_a_generated_quiz_takes_its_kind_from_its_cards(
+    api: httpx2.AsyncClient,
+    generator: str,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """The student asked for a quiz and the assistant answered with checkable questions: the set
+    is a quiz because its cards are, and a set can never disagree with what it holds."""
+    document = await api.post(
+        "/v1/documents",
+        json={
+            "kind": "doc",
+            "title": "Cells",
+            "content": {"blocks": [{"type": "paragraph", "runs": [{"text": "Cells divide."}]}]},
+        },
+        headers=bearer(generator),
+    )
+    answering.say(
+        "agent_task",
+        answer(
+            json.dumps(
+                {
+                    "title": "Cells",
+                    "cards": [
+                        {
+                            "kind": "multiple_choice",
+                            "prompt": "Where is ATP made?",
+                            "answer": "Mitochondrion",
+                            "choices": ["Nucleus", "Mitochondrion"],
+                        }
+                    ],
+                }
+            )
+        ),
+    )
+
+    generated = await api.post(
+        "/v1/card-sets/generate",
+        json={
+            "source": "document",
+            "source_id": document.json()["id"],
+            "kind": "quiz",
+            "count": 1,
+        },
+        headers=bearer(generator),
+    )
+
+    assert generated.status_code == status.HTTP_201_CREATED, generated.text
+    assert generated.json()["kind"] == "quiz"
+
+
+async def test_a_retry_returns_the_set_even_where_the_kind_was_derived_differently(
+    api: httpx2.AsyncClient,
+    generator: str,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """The requested kind is a hint to the prompt; the set's kind is what its cards are. A retry
+    must be handed the answer the first attempt paid for rather than refused for the model's
+    choice of card — the key names an attempt, not a shape."""
+    document = await api.post(
+        "/v1/documents",
+        json={
+            "kind": "doc",
+            "title": "Cells",
+            "content": {"blocks": [{"type": "paragraph", "runs": [{"text": "Cells divide."}]}]},
+        },
+        headers=bearer(generator),
+    )
+    answering.say(
+        "agent_task",
+        answer(
+            json.dumps(
+                {
+                    "title": "Cells",
+                    "cards": [
+                        {
+                            "kind": "short_answer",
+                            "prompt": "What divides?",
+                            "answer": "The cell",
+                        }
+                    ],
+                }
+            )
+        ),
+    )
+    request = {
+        "source": "document",
+        "source_id": document.json()["id"],
+        "kind": "flashcards",
+        "count": 1,
+    }
+
+    first = await api.post(
+        "/v1/card-sets/generate",
+        json=request,
+        headers={**bearer(generator), "Idempotency-Key": "gen-derived"},
+    )
+    second = await api.post(
+        "/v1/card-sets/generate",
+        json=request,
+        headers={**bearer(generator), "Idempotency-Key": "gen-derived"},
+    )
+
+    assert first.status_code == status.HTTP_201_CREATED, first.text
+    assert first.json()["kind"] == "quiz"
+    assert second.status_code == status.HTTP_201_CREATED, second.text
+    assert second.json()["id"] == first.json()["id"]
+    assert len(answering.bodies("agent_task")) == 1

@@ -155,13 +155,21 @@ async def generate(
     kind: CardSetKind,
     count: int,
     language: Language,
+    idempotency_key: str | None = None,
 ) -> CardSet:
     """One structured call, and the set it produced (§16.3, §18.5).
 
     Held before the call and charged exactly after it, through `Action.AGENT_TASK` and the same
-    admission every other model call uses. The set is written only once its cards have passed
-    both the model's schema and `cards.create_set`'s own rules, so a malformed answer leaves
-    nothing behind but the charge for a call that was actually made.
+    admission every other model call uses.
+
+    **The write happens inside the hold**, so a set Eulen could not store is a set the student
+    was not charged for: a refusal inside the block releases the reservation whole and records
+    what the provider billed as Eulen's (`AbsorbedCause.FAILED_ACTION`). Writing after the block
+    would charge for an answer nothing came of — the failure mode this module's first version
+    had.
+
+    `idempotency_key` makes a retry return the set the first attempt wrote rather than buying a
+    second answer (`cards.create_set`).
     """
     source = source_text[:MAX_SOURCE_CHARACTERS]
     if not source.strip():
@@ -180,21 +188,21 @@ async def generate(
     if admission.reservation is None:
         raise refusal_error(admission)
 
-    async with metered.adopt(subscription, admission.reservation) as turn:
-        result = await turn.parse(request, GeneratedSet)
-    generated = result.value
-    rows = _rows_for(kind, generated)
-
     try:
-        return await cards.create_set(
-            session,
-            owner_user_id,
-            title=generated.title.strip()[:300] or title[:300],
-            kind=kind,
-            created_by=CardSetCreator.SKILL,
-            cards=rows,
-        )
-    except cards.CardShapeError as error:
+        async with metered.adopt(subscription, admission.reservation) as turn:
+            result = await turn.parse(request, GeneratedSet)
+            generated = result.value
+            rows, set_kind = rows_for(generated)
+            return await cards.create_set(
+                session,
+                owner_user_id,
+                title=generated.title.strip()[:300] or title[:300],
+                kind=set_kind,
+                created_by=CardSetCreator.SKILL,
+                cards=rows,
+                idempotency_key=idempotency_key,
+            )
+    except (cards.CardShapeError, GenerationRefusedError) as error:
         raise GenerationRefusedError(str(error)) from error
 
 
@@ -225,61 +233,71 @@ async def store_task_set(
     *,
     owner_user_id: uuid.UUID,
     task_id: uuid.UUID,
+    run_id: uuid.UUID,
     title: str,
-    kind: CardSetKind,
     generated: GeneratedSet,
 ) -> CardSet | None:
-    """Write a set an agent task produced, tagged with the task it came from (§16.3, §14).
+    """Write the set an agent task produced, tagged with the task it came from (§16.3, §14).
 
-    Separate from `generate` because the call has already happened: `_run_deadline_prep` makes
-    one model call that is both the study material it posts and — when it answers in this shape
-    — the cards it stores, so the set is written from what was already parsed rather than by a
-    second call. Returns `None` where the cards do not satisfy the shape rules, because a task
-    whose prose was fine must not fail for a malformed card: the message it posted is the
-    result, and the set is a bonus.
+    **Keyed on the run, so a redelivered run cannot produce it twice.** At-least-once delivery
+    (§24.3) means the same run can execute again — a worker that died between the model call and
+    the checkpoint — and without a key the second attempt would store a second, identical set
+    the student never asked for and cannot tell apart from the first.
+
+    Returns `None` when the cards do not satisfy the shape rules: the task's message was already
+    posted, and a card set is an extra, so a malformed one is dropped rather than failing a run
+    that delivered. The run's own billing is unaffected — see `tasks._store_cards`.
     """
     try:
+        rows, set_kind = rows_for(generated)
         return await cards.create_set(
             session,
             owner_user_id,
             title=title[:300],
-            kind=kind,
+            kind=set_kind,
             created_by=CardSetCreator.AGENT_TASK,
             source_task_id=task_id,
-            cards=_rows_for(kind, generated),
+            cards=rows,
+            idempotency_key=f"agent_task:{task_id}:{run_id}",
         )
     except (cards.CardShapeError, GenerationRefusedError):
-        # Both halves of the shape rule: the set/card mismatch is refused before the write
-        # (`_rows_for`) and the per-card rules are refused by `create_set` itself.
         logger.warning(
             "An agent task produced a card set that failed the shape rules; it was not stored",
-            extra={"task_id": str(task_id)},
+            extra={"task_id": str(task_id), "task_run_id": str(run_id)},
         )
         return None
 
 
-def _rows_for(
-    kind: CardSetKind, generated: GeneratedSet
-) -> list[tuple[CardKind, str, str, list[str] | None]]:
-    """A generated set as `create_set`'s rows, refused where the shapes disagree.
+def set_kind_of(generated: GeneratedSet) -> CardSetKind:
+    """Which kind of set these cards are, from the cards themselves (§16.3).
 
-    A quiz of flashcards and a flashcard set of multiple choice are both answers to a question
-    the student did not ask, and silently accepting one would make the set's own `kind` a lie.
+    **Derived rather than dictated, which removes a whole class of refusal.** A set's `kind` is
+    what a client renders the review surface from — a quiz is answerable, a flashcard set is
+    flipped — so it has to be true of the cards it holds. Asking the model for a kind and then
+    rejecting its answer when the two disagreed made an unusable set out of an otherwise good
+    answer, and charged for it. Reading the kind off the cards cannot disagree with them.
     """
-    allowed = (
-        {CardKind.FLASHCARD}
-        if kind is CardSetKind.FLASHCARDS
-        else {CardKind.MULTIPLE_CHOICE, CardKind.SHORT_ANSWER}
-    )
-    rows: list[tuple[CardKind, str, str, list[str] | None]] = []
-    for card in generated.cards:
-        card_kind = CardKind(card.kind)
-        if card_kind not in allowed:
-            raise GenerationRefusedError(f"a {kind.value} set cannot contain a {card.kind} card.")
-        rows.append((card_kind, card.prompt, card.answer, card.choices))
+    if all(CardKind(card.kind) is CardKind.FLASHCARD for card in generated.cards):
+        return CardSetKind.FLASHCARDS
+    if all(CardKind(card.kind) is not CardKind.FLASHCARD for card in generated.cards):
+        return CardSetKind.QUIZ
+    # A mixed answer is neither: a flashcard set with a checkable question in it would render a
+    # surface that cannot present it, and a quiz whose cards have no answers to check is not a
+    # quiz. Refused rather than coerced, and the prompt asks for one or the other.
+    raise GenerationRefusedError("the assistant mixed flashcard and quiz cards in one set.")
+
+
+def rows_for(
+    generated: GeneratedSet,
+) -> tuple[list[tuple[CardKind, str, str, list[str] | None]], CardSetKind]:
+    """A generated set as `create_set`'s rows and the kind those rows make it."""
+    kind = set_kind_of(generated)
+    rows: list[tuple[CardKind, str, str, list[str] | None]] = [
+        (CardKind(card.kind), card.prompt, card.answer, card.choices) for card in generated.cards
+    ]
     if not rows:  # pragma: no cover — `GeneratedSet` requires at least one card
         raise GenerationRefusedError("the assistant produced no cards.")
-    return rows
+    return rows, kind
 
 
 def _request(*, source: str, kind: CardSetKind, count: int, language: Language) -> InferenceRequest:
@@ -322,5 +340,7 @@ __all__ = [
     "generate",
     "generate_on_turn",
     "library_item_text",
+    "rows_for",
+    "set_kind_of",
     "store_task_set",
 ]

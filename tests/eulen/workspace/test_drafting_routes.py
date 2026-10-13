@@ -1,0 +1,398 @@
+"""§16.2's assistant drafting over the wire: what an edit changes, what it costs, and what a
+retry does.
+
+Everything here is about a *decision* the route makes rather than about the model: an edit is
+scoped to the region it names and leaves the rest of the document alone; a draft Eulen cannot
+store leaves the document untouched and the student uncharged; a retried request under one key
+buys one answer; and a document too large to re-emit in one answer is refused rather than
+truncated, with the targeted ask succeeding where the whole-document one does not.
+
+Against the real application on real Postgres and Redis, with one provider answered in-process.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import httpx2
+import pytest
+from fastapi import status
+from sqlalchemy import select
+
+from eulen.accounts.metering import (
+    AbsorbedCause,
+    Action,
+    Attribution,
+    CreditLedgerEntry,
+    LedgerLine,
+    LedgerStatus,
+)
+from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.workspace.models import DocumentEditRequest, EditRequestStatus
+from eulen.workspace.runtime import WorkspaceRuntime
+from tests.conftest import StubIdentityProvider, bearer
+from tests.eulen.agent.conftest import Provider, answer, signed_in_fresh
+
+Subscribe = Callable[..., Awaitable[Subscription]]
+
+PURPOSE = "agent_task"
+TOKEN = "drafter"
+
+THREE_BLOCKS: dict[str, Any] = {
+    "blocks": [
+        {"type": "heading", "level": 1, "text": "Cells"},
+        {"type": "paragraph", "runs": [{"text": "Cells divide."}]},
+        {"type": "paragraph", "runs": [{"text": "Mitosis has phases."}]},
+    ]
+}
+
+
+def _drafted(blocks: list[dict[str, Any]]) -> dict[str, Any]:
+    """One assistant answer in the document's own shape, as the provider would carry it."""
+    return answer(json.dumps({"blocks": blocks}))
+
+
+@pytest.fixture
+async def student(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
+) -> uuid.UUID:
+    """A student on a plan, because a draft is a model call and its hold is a real one: the
+    request's bound includes the effort's whole output cap, which a free window does not cover."""
+    user_id = await signed_in_fresh(api, identity, TOKEN)
+    await subscribe(user_id, Tier.MACH)
+    return user_id
+
+
+async def _create(
+    api: httpx2.AsyncClient, *, content: dict[str, Any] = THREE_BLOCKS, token: str = TOKEN
+) -> str:
+    created = await api.post(
+        "/v1/documents",
+        json={"kind": "doc", "title": "Essay", "content": content},
+        headers=bearer(token),
+    )
+    assert created.status_code == status.HTTP_201_CREATED, created.text
+    return str(created.json()["id"])
+
+
+async def _draft(
+    api: httpx2.AsyncClient,
+    document_id: str,
+    *,
+    instruction: str = "Say it in one sentence.",
+    target: dict[str, Any] | None = None,
+    key: str | None = None,
+    token: str = TOKEN,
+) -> httpx2.Response:
+    body: dict[str, Any] = {"instruction": instruction}
+    if target is not None:
+        body["target"] = target
+    headers = bearer(token)
+    if key is not None:
+        headers["Idempotency-Key"] = key
+    return await api.post(f"/v1/documents/{document_id}/drafts", json=body, headers=headers)
+
+
+async def _revisions(api: httpx2.AsyncClient, document_id: str) -> list[dict[str, Any]]:
+    listed = await api.get(f"/v1/documents/{document_id}/revisions", headers=bearer(TOKEN))
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    return sorted(listed.json(), key=lambda revision: revision["created_at"])
+
+
+async def _actions(runtime: WorkspaceRuntime, user_id: uuid.UUID) -> list[CreditLedgerEntry]:
+    async with runtime.database.session() as session:
+        found = await session.execute(
+            select(CreditLedgerEntry)
+            .where(
+                CreditLedgerEntry.user_id == user_id, CreditLedgerEntry.action == Action.AGENT_TASK
+            )
+            .order_by(CreditLedgerEntry.created_at)
+        )
+        rows = list(found.scalars().all())
+        session.expunge_all()
+        return rows
+
+
+async def _lines(runtime: WorkspaceRuntime, reservation_id: uuid.UUID) -> list[LedgerLine]:
+    async with runtime.database.session() as session:
+        found = await session.execute(
+            select(LedgerLine).where(LedgerLine.reservation_id == reservation_id)
+        )
+        rows = list(found.scalars().all())
+        session.expunge_all()
+        return rows
+
+
+async def _requests(runtime: WorkspaceRuntime, user_id: uuid.UUID) -> list[DocumentEditRequest]:
+    async with runtime.database.session() as session:
+        found = await session.execute(
+            select(DocumentEditRequest)
+            .where(DocumentEditRequest.user_id == user_id)
+            .order_by(DocumentEditRequest.created_at)
+        )
+        rows = list(found.scalars().all())
+        session.expunge_all()
+        return rows
+
+
+# ------------------------------------------------------------------------ a whole-document edit ---
+
+
+async def test_a_draft_becomes_an_assistant_revision_and_is_charged_once(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    document_id = await _create(api)
+    answering.say(PURPOSE, _drafted([{"type": "paragraph", "runs": [{"text": "Rewritten."}]}]))
+
+    drafted = await _draft(api, document_id)
+
+    assert drafted.status_code == status.HTTP_200_OK, drafted.text
+    [block] = drafted.json()["content"]["blocks"]
+    assert block["type"] == "paragraph"
+    assert [run["text"] for run in block["runs"]] == ["Rewritten."]
+    # The revision is the history a student's own edit makes, with the assistant named as its
+    # author — which is what makes it revertible by the same route.
+    revisions = await _revisions(api, document_id)
+    assert [revision["origin"] for revision in revisions] == ["user", "assistant"]
+
+    # The request that caused it, recorded: what was asked, and which revision carried it out.
+    [recorded] = await _requests(workspace, student)
+    assert recorded.status is EditRequestStatus.APPLIED
+    assert recorded.instruction == "Say it in one sentence."
+    assert recorded.target is None
+    assert str(recorded.revision_id) == revisions[-1]["id"]
+
+    [entry] = await _actions(workspace, student)
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits is not None and entry.charged_credits > 0
+    lines = await _lines(workspace, entry.reservation_id)
+    assert lines and all(line.attribution is Attribution.STUDENT for line in lines)
+
+
+# ---------------------------------------------------------------------------- a targeted edit ---
+
+
+async def test_a_targeted_edit_changes_its_block_and_leaves_the_rest(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    document_id = await _create(api)
+    answering.say(PURPOSE, _drafted([{"type": "paragraph", "runs": [{"text": "Divided."}]}]))
+
+    drafted = await _draft(api, document_id, target={"type": "block", "index": 1}, key="edit-1")
+
+    assert drafted.status_code == status.HTTP_200_OK, drafted.text
+    blocks = drafted.json()["content"]["blocks"]
+    assert [block["type"] for block in blocks] == ["heading", "paragraph", "paragraph"]
+    assert blocks[0]["text"] == "Cells"
+    assert blocks[1]["runs"][0]["text"] == "Divided."
+    assert blocks[2]["runs"][0]["text"] == "Mitosis has phases."
+    # The one block became one block: a region answer replaces its address, and nothing grew.
+    assert len(blocks) == 3
+
+    [recorded] = await _requests(workspace, student)
+    assert recorded.target == {"type": "block", "index": 1}
+
+
+async def test_a_targeted_prompt_carries_the_outline_and_the_region_not_the_document(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """The reason a target exists at all: the prompt is what the student pays to send, and the
+    assistant is shown where the region sits rather than the rest of the document."""
+    document_id = await _create(api)
+    answering.say(PURPOSE, _drafted([{"type": "paragraph", "runs": [{"text": "Divided."}]}]))
+
+    await _draft(api, document_id, target={"type": "block", "index": 1}, key="edit-1")
+
+    [body] = answering.bodies(PURPOSE)
+    prompt = json.dumps(body["messages"])
+    assert "0: heading(1) 'Cells'" in prompt
+    assert "1: paragraph, 1 runs" in prompt
+    # The addressed region's own content is there …
+    assert "Cells divide." in prompt
+    # … and the *other* block's is not.
+    assert "Mitosis has phases." not in prompt
+
+
+async def test_a_target_the_document_does_not_have_is_refused_before_anything_is_asked(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    document_id = await _create(api)
+
+    refused = await _draft(api, document_id, target={"type": "block", "index": 9}, key="edit-1")
+
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert refused.json()["error"]["code"] == "invalid_scope"
+    # Nothing was asked for, so nothing was held, charged or recorded.
+    assert answering.bodies(PURPOSE) == []
+    assert await _actions(workspace, student) == []
+    assert await _requests(workspace, student) == []
+
+
+# ------------------------------------------------------------------------------ the refusals ---
+
+
+async def test_a_draft_that_cannot_be_stored_writes_nothing_and_is_not_charged(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """The answer is well-formed JSON and passes the response schema, and it still cannot be
+    stored: it cites a passage that is not a passage the student may cite. The revision must not
+    exist, and — because the write happens inside the hold — the student must not pay for an
+    answer nothing came of."""
+    document_id = await _create(api)
+    answering.say(
+        PURPOSE,
+        _drafted(
+            [
+                {
+                    "type": "paragraph",
+                    "runs": [
+                        {
+                            "text": "Cells divide.",
+                            "citation": {
+                                "chunk_id": str(uuid.uuid4()),
+                                "quote": "cited from nowhere",
+                            },
+                        }
+                    ],
+                }
+            ]
+        ),
+    )
+
+    refused = await _draft(api, document_id, key="edit-1")
+
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, refused.text
+    assert refused.json()["error"]["code"] == "invalid_scope"
+    assert len(await _revisions(api, document_id)) == 1  # the creation, and only that
+
+    [entry] = await _actions(workspace, student)
+    assert entry.status is LedgerStatus.RELEASED
+    assert entry.charged_credits == 0
+    assert all(
+        line.attribution is Attribution.PLATFORM and line.cause is AbsorbedCause.FAILED_ACTION
+        for line in await _lines(workspace, entry.reservation_id)
+    )
+
+    # The refusal is on the record, in the words the student can act on, so a retry hears it
+    # rather than buying a second answer.
+    [recorded] = await _requests(workspace, student)
+    assert recorded.status is EditRequestStatus.REFUSED
+    assert recorded.error_reason
+
+    retry = await _draft(api, document_id, key="edit-1")
+    assert retry.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert len(answering.bodies(PURPOSE)) == 1
+
+
+async def test_a_document_too_large_to_re_emit_is_refused_and_a_section_of_it_is_not(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """`drafting.WHOLE_DOCUMENT_CHARACTERS`: a whole-document draft asks the assistant to write
+    the document back, and its answer is capped. Past the bound the honest response is a smaller
+    ask, not a longer prompt."""
+    big = {
+        "blocks": [
+            {"type": "paragraph", "runs": [{"text": "x" * 500}]} for _ in range(100)
+        ]
+    }
+    document_id = await _create(api, content=big)
+    answering.say(PURPOSE, _drafted([{"type": "paragraph", "runs": [{"text": "Small."}]}]))
+
+    whole = await _draft(api, document_id, key="edit-1")
+
+    assert whole.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert "too large" in whole.json()["error"]["message"]
+    assert answering.bodies(PURPOSE) == []
+
+    targeted = await _draft(api, document_id, target={"type": "block", "index": 0}, key="edit-2")
+
+    assert targeted.status_code == status.HTTP_200_OK, targeted.text
+    assert targeted.json()["content"]["blocks"][0]["runs"][0]["text"] == "Small."
+    assert len(targeted.json()["content"]["blocks"]) == 100
+
+
+# ----------------------------------------------------------------------------- the retries ---
+
+
+async def test_a_retry_under_one_key_buys_one_answer(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    document_id = await _create(api)
+    answering.say(PURPOSE, _drafted([{"type": "paragraph", "runs": [{"text": "Rewritten."}]}]))
+
+    first = await _draft(api, document_id, key="edit-1")
+    second = await _draft(api, document_id, key="edit-1")
+
+    assert first.status_code == status.HTTP_200_OK and second.status_code == status.HTTP_200_OK
+    assert first.json()["content"] == second.json()["content"]
+    # One model call, one revision, one ledger entry, one request — a dropped connection and a
+    # retry is one edit, not two.
+    assert len(answering.bodies(PURPOSE)) == 1
+    assert len(await _revisions(api, document_id)) == 2
+    assert len(await _requests(workspace, student)) == 1
+    assert len(await _actions(workspace, student)) == 1
+
+
+async def test_two_keys_are_two_edits(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """The key is the client's, so a student who asks twice means twice. Nothing is deduplicated
+    that was not claimed to be a retry."""
+    document_id = await _create(api)
+    answering.say(
+        PURPOSE,
+        _drafted([{"type": "paragraph", "runs": [{"text": "First."}]}]),
+        _drafted([{"type": "paragraph", "runs": [{"text": "Second."}]}]),
+    )
+
+    await _draft(api, document_id, key="edit-1")
+    await _draft(api, document_id, key="edit-2")
+
+    assert len(answering.bodies(PURPOSE)) == 2
+    assert len(await _requests(workspace, student)) == 2
+    assert [
+        revision["origin"] for revision in await _revisions(api, document_id)
+    ] == ["user", "assistant", "assistant"]
+
+
+async def test_another_students_document_is_not_draftable(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+    identity: StubIdentityProvider,
+) -> None:
+    document_id = await _create(api)
+    await signed_in_fresh(api, identity, "intruder")
+
+    refused = await _draft(api, document_id, key="edit-1", token="intruder")
+
+    assert refused.status_code == status.HTTP_404_NOT_FOUND
+    assert answering.bodies(PURPOSE) == []

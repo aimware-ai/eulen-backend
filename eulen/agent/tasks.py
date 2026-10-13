@@ -921,6 +921,7 @@ async def _run_deadline_prep(
                 collaborators,
                 turn=turn,
                 task_id=task_id,
+                run_id=run_id,
                 author=author,
                 source=body,
                 language=language,
@@ -956,6 +957,7 @@ async def _store_cards(
     *,
     turn: MeteredTurn,
     task_id: uuid.UUID,
+    run_id: uuid.UUID,
     author: uuid.UUID,
     source: str,
     language: Language,
@@ -967,10 +969,15 @@ async def _store_cards(
     the set's cost is topped up and settled with the rest of the run rather than by a second
     action, and a run that fails part-way releases one hold rather than stranding two.
 
-    **Never fails the run.** A task whose increment was written has succeeded, and a set it
-    could not make is a missing extra rather than a failed result — the same posture §10.1.1
-    takes toward an unavailable source. The set is tagged `created_by=agent_task` with this
-    task's id, which is what `CardSetCreator` and `CardSet.source_task_id` exist for.
+    **Never fails the run, and that is a billing decision as much as a product one.** A task
+    whose increment was written has succeeded and the student has been given what they were
+    charged for; a set it could not make is a missing extra, so the run settles normally rather
+    than releasing the hold and giving the delivered increment away. The route makes the
+    opposite trade for the same reason — there the set *is* what was asked for, so a refusal
+    there releases it (`card_generation.generate`).
+
+    The set is tagged `created_by=agent_task` with this task's id and keyed on the run, so a
+    redelivery stores one set rather than two.
     """
     try:
         generated = await card_generation.generate_on_turn(
@@ -988,8 +995,8 @@ async def _store_cards(
             session,
             owner_user_id=author,
             task_id=task_id,
+            run_id=run_id,
             title=generated.title,
-            kind=CardSetKind.FLASHCARDS,
             generated=generated,
         )
 

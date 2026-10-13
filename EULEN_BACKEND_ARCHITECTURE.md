@@ -1486,20 +1486,35 @@ Library items are `corpus_documents` of kind `user_upload` or `paper`, so a Libr
 Backend model:
 
 ```
-documents           id, user_id, kind enum('doc','sheet','slides'), title, content jsonb,
-                    updated_at, deleted_at null
-document_revisions  id, document_id, content jsonb, created_at, origin enum('user','assistant')
+documents              id, user_id, kind enum('doc','sheet','slides'), title, content jsonb,
+                       updated_at, deleted_at null
+document_revisions     id, document_id, content jsonb, created_at, origin enum('user','assistant')
+document_edit_requests id, user_id, document_id, instruction, target jsonb,
+                       status enum('pending','applied','refused'), revision_id, error_reason,
+                       idempotency_key, created_at
 ```
 
 `content` is a structured JSON document model, never HTML and never a rendered blob — the same reasoning Track A applies to StreamField (`AIMWARE_BACKEND_ARCHITECTURE.md` §4.2): typed, structured content is what makes export, citation anchoring and diffing tractable. Revisions are append-only and every assistant-authored change is attributable and reversible, because Eulen **drafts with the student inline — suggestions and edits appear in the document, never a silent full replacement.** **[DECIDED — `EULEN_UX_BLUEPRINT.md` §4.3; ARCHITECTURE — §32.54 for the storage model]**
 
 Inline citations in a document use the **same grounding mechanism as Chat** and the same `message_citations`-equivalent verification (§10.12), surfaced as an inline citation rather than a chat citation card. **[DECIDED]**
 
+**As built, beyond the decided model above.** Two implementation facts follow from the decided constraint rather than adding to it, and are recorded here so the routes and the schema are legible:
+
+- **An assistant edit may be scoped to one region** — a `doc`'s block, a deck's slide, or an `A1:C10` rectangle of a tab — in which case the assistant answers with only that region and the region is merged into the document. The alternative, re-emitting the whole document to change one paragraph, is bounded by the model's output cap (a document over `drafting.WHOLE_DOCUMENT_CHARACTERS` cannot be rewritten in one answer at all) and produces a revision nobody can review as a change, which is what "attributable" is for. A region that answers outside the address it was given is refused: the address is the authorization for the edit.
+- **Every assistant edit is a request row before it is a call** (`document_edit_requests`): the instruction in the student's own words, the region it was scoped to, the revision it produced or the reason it was refused, and the client's `Idempotency-Key`. `document_revisions.origin` says *that* the assistant wrote a change; this says *what was asked for*. It is also what makes a retried request one request rather than a second model call, which is a billing property as much as an idempotency one.
+
 ### 16.3 Flashcards and quizzes
 
 Flashcard and practice-question sets get a **lightweight, purpose-built review surface** — flip/reveal for cards, multiple-choice or short-answer for quizzes — living inside Library or Writer, never rendered as plain chat text. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §13.2]**
 
-Backend: `card_sets` + `cards` with a typed shape per card kind, produced by skills (§15) or agent tasks (§14), exported as CSV question/answer pairs. No spaced-repetition scheduling is specified upstream and none is invented here.
+Backend: `card_sets` + `cards` with a typed shape per card kind, produced by skills (§15) or agent tasks (§14), exported as CSV question/answer pairs. A review is `card_set_attempts` (score, total and when) with `card_attempts` per card in it. No spaced-repetition scheduling is specified upstream and none is invented here.
+
+**As built, the review surface's own record (§16.3, founder decision 2026-10-13).** A pass through a set is stored — `card_set_attempts` (score, total, when) and `card_attempts` (per card: what the student answered, and whether it was right) — so "which ones did I get right" is a query rather than a re-derivation, and a set can show its own history. Two consequences worth stating:
+
+- **The verdict is computed once, at the attempt, and stored.** A card the student edits later must not retroactively change a score they have already been shown, which is why `card_attempts.correct` is a stored fact and not a comparison performed at read time.
+- **A flashcard's verdict is the student's own report; a quiz card's is the server's.** That is what the two surfaces *are* — flip/reveal puts the answer on the back, so the student is the one who says whether they knew it; a checkable question is graded against the answer the set holds, leniently (casefolded, whitespace-collapsed, punctuation-trimmed) but exactly. A client cannot self-report a quiz card correct.
+
+**Generation is keyed, and charged once.** A set carries an `idempotency_key`, unique per student: the client's `Idempotency-Key` on the route, and a run-derived key for an agent task's own set. Generation costs a model call, so a retry of a dropped request — or a redelivered run under §24.3's at-least-once delivery — is answered with the set the first attempt wrote rather than buying a second answer or storing a second, identical set. A set's `kind` is read off its cards rather than dictated and then checked: a set that disagreed with what it holds would be a lie the review surface is rendered from. **[ARCHITECTURE — §18.5 for the hold-and-charge it shares with every other call]**
 
 ### 16.4 Artifacts and export
 

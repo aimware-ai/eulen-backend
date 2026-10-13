@@ -68,8 +68,18 @@ class StateMismatchError(ValueError):
 
 
 def _verify_state_cookie(request: Request, cookie_name: str, state: str) -> None:
+    """Whether the callback's `state` is the one this browser was given.
+
+    **Compared as bytes, because `compare_digest` refuses `str` that is not ASCII** — it raises
+    `TypeError`, and this runs on a value that arrives in a query string, so a callback carrying
+    `?state=é` was a 500 rather than the refusal it is. Encoding first makes every input
+    comparable and keeps the comparison constant-time, which is the reason it is
+    `compare_digest` at all.
+    """
     cookie_value = request.cookies.get(cookie_name)
-    if cookie_value is None or not secrets.compare_digest(cookie_value, state):
+    if cookie_value is None or not secrets.compare_digest(
+        cookie_value.encode("utf-8"), state.encode("utf-8")
+    ):
         raise StateMismatchError(cookie_name)
 
 

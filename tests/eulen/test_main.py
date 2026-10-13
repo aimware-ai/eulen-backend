@@ -127,6 +127,9 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/card-sets/generate",
         "/v1/card-sets/{card_set_id}",
         "/v1/card-sets/{card_set_id}/cards",
+        # §16.3's review surface: one pass through a set, and the history of passes.
+        "/v1/card-sets/{card_set_id}/attempts",
+        "/v1/card-sets/{card_set_id}/attempts/{attempt_id}",
         "/v1/exports",
         "/v1/exports/{export_id}",
         "/v1/exports/{export_id}/regenerate",

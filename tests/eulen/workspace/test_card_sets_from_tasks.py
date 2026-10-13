@@ -2,8 +2,9 @@
 
 `CardSetCreator` and `CardSet.source_task_id` existed from Phase 11 and nothing ever set them:
 a set could only be one a student typed. A deadline-prep run now stores one from the material
-it retrieved, tagged with the task it came from — this is that write path, and the shape rules
-it shares with a hand-written set.
+it retrieved, tagged with the task it came from — this is that write path, the shape rules it
+shares with a hand-written set, and the run key that makes a redelivered run store one set
+rather than two (§24.3).
 """
 
 from __future__ import annotations
@@ -48,8 +49,8 @@ async def test_a_task_produced_set_is_stored_and_tagged_with_its_task(
         session,
         owner_user_id=user.id,
         task_id=task_id,
+        run_id=uuid.uuid4(),
         title="Hypothesis tests",
-        kind=CardSetKind.FLASHCARDS,
         generated=_flashcards(),
     )
 
@@ -62,23 +63,54 @@ async def test_a_task_produced_set_is_stored_and_tagged_with_its_task(
     assert [row.kind for row in rows] == [CardKind.FLASHCARD, CardKind.FLASHCARD]
 
 
-async def test_a_set_that_fails_the_shape_rules_is_not_stored(session: AsyncSession) -> None:
-    """A task whose prose was fine must not fail for a malformed card: the increment is the
-    result, and the set is an extra. The run says so by storing nothing."""
+async def test_a_redelivered_run_stores_one_set(session: AsyncSession) -> None:
+    """At-least-once delivery means the same run can execute twice — a worker that died between
+    the model call and the checkpoint. Without the run key the student would be handed two
+    identical sets they cannot tell apart, and a second model call would have been paid for."""
+    user = await _user(session)
+    task_id = uuid.uuid4()
+    run_id = uuid.uuid4()
+
+    first = await card_generation.store_task_set(
+        session,
+        owner_user_id=user.id,
+        task_id=task_id,
+        run_id=run_id,
+        title="Hypothesis tests",
+        generated=_flashcards(),
+    )
+    second = await card_generation.store_task_set(
+        session,
+        owner_user_id=user.id,
+        task_id=task_id,
+        run_id=run_id,
+        title="Hypothesis tests",
+        generated=_flashcards(),
+    )
+
+    assert first is not None and second is not None
+    assert first.id == second.id
+    assert [card_set.id for card_set in await cards.list_sets(session, user.id)] == [first.id]
+
+
+async def test_a_mixed_answer_is_not_stored(session: AsyncSession) -> None:
+    """A task whose prose was fine must not fail for a set it could not make: the increment is
+    the result, and the set is an extra. The run says so by storing nothing."""
     user = await _user(session)
 
     stored = await card_generation.store_task_set(
         session,
         owner_user_id=user.id,
         task_id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
         title="Mismatched",
-        kind=CardSetKind.FLASHCARDS,
         generated=GeneratedSet(
             title="Mismatched",
             cards=[
+                GeneratedCard(kind="flashcard", prompt="Which?", answer="a"),
                 GeneratedCard(
                     kind="multiple_choice", prompt="Which?", answer="a", choices=["a", "b"]
-                )
+                ),
             ],
         ),
     )
@@ -94,9 +126,37 @@ async def test_one_students_task_set_is_not_another_students(session: AsyncSessi
         session,
         owner_user_id=mine.id,
         task_id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
         title="Mine",
-        kind=CardSetKind.FLASHCARDS,
         generated=_flashcards(),
     )
 
     assert await cards.list_sets(session, theirs.id) == ()
+
+
+async def test_two_different_runs_under_one_task_are_two_sets(session: AsyncSession) -> None:
+    """The key is the *run*, not the task: a daily task is supposed to produce a new set each
+    time it runs, and keying it on the task would make every run after the first a no-op."""
+    user = await _user(session)
+    task_id = uuid.uuid4()
+
+    first = await card_generation.store_task_set(
+        session,
+        owner_user_id=user.id,
+        task_id=task_id,
+        run_id=uuid.uuid4(),
+        title="Day one",
+        generated=_flashcards(),
+    )
+    second = await card_generation.store_task_set(
+        session,
+        owner_user_id=user.id,
+        task_id=task_id,
+        run_id=uuid.uuid4(),
+        title="Day two",
+        generated=_flashcards(),
+    )
+
+    assert first is not None and second is not None
+    assert first.id != second.id
+    assert CardSetKind.FLASHCARDS is first.kind

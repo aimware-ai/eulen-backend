@@ -64,7 +64,7 @@ from eulen.knowledge.external.guard import PinnedUrl
 from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal
 from eulen.knowledge.external.throttle import ThrottleDecision
 from eulen.retention.models import Notification, NotificationCategory
-from eulen.workspace.models import CardSet
+from eulen.workspace.models import CardSet, CardSetCreator, CardSetKind
 from tests.conftest import StubIdentityProvider, bearer, catalog_pricing
 from tests.eulen.agent.conftest import (
     Provider,
@@ -1357,3 +1357,107 @@ async def test_a_redelivered_parallel_research_occurrence_launches_one_run(
             .all()
         )
     assert [str(research.id) for research in launched] == [run.result_ref]
+
+
+async def test_a_deadline_prep_run_stores_the_card_set_its_second_call_answered(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§16.3's task-produced set, end to end: the run's second `agent_task` call answers the set,
+    and it is stored against the task that produced it.
+
+    The first answer is the increment the run posts; the second is the set `_store_cards` asks
+    for. Both go on one hold, so the run is charged once for what it delivered — which is the
+    reason the set is written on the turn the run already holds rather than on a second action.
+    """
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+    )
+    provider.say(
+        AGENT_TASK,
+        answer("Tonight: five practice questions on hypothesis tests."),
+        answer(
+            json.dumps(
+                {
+                    "title": "Hypothesis tests",
+                    "cards": [
+                        {
+                            "kind": "flashcard",
+                            "prompt": "What is a p-value?",
+                            "answer": "A tail area.",
+                        }
+                    ],
+                }
+            )
+        ),
+    )
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    async with agent.database.session() as session:
+        found = await session.execute(select(CardSet).where(CardSet.user_id == user_id))
+        [card_set] = found.scalars().all()
+    assert card_set.created_by is CardSetCreator.AGENT_TASK
+    assert card_set.source_task_id == task_id
+    assert card_set.kind is CardSetKind.FLASHCARDS
+
+
+async def test_a_redelivered_deadline_prep_run_does_not_store_a_second_set(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At-least-once delivery (§24.3): the same run executes twice, and the set it produced is
+    keyed on the run — so the student gets one set, not two identical ones they cannot tell
+    apart."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+    )
+    provider.say(
+        AGENT_TASK,
+        answer("Tonight: five practice questions on hypothesis tests."),
+        answer(
+            json.dumps(
+                {
+                    "title": "Hypothesis tests",
+                    "cards": [
+                        {
+                            "kind": "flashcard",
+                            "prompt": "What is a p-value?",
+                            "answer": "A tail area.",
+                        }
+                    ],
+                }
+            )
+        ),
+    )
+    collaborators = _collaborators(agent)
+    _fail_once(monkeypatch, "_conclude")
+    run_id = await _pending_run(agent, task_id)
+
+    with pytest.raises(ConnectionError):
+        await tasks.run_scheduled_task(_ctx(collaborators), str(run_id))
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "ok"
+
+    async with agent.database.session() as session:
+        found = await session.execute(select(CardSet).where(CardSet.user_id == user_id))
+        stored = list(found.scalars().all())
+    assert len(stored) == 1

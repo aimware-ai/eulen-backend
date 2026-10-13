@@ -3,33 +3,47 @@
 
 **What this is, and what it deliberately is not.** The student asks for a change in their own
 words — "add a paragraph on the Krebs cycle", "turn these notes into bullet points" — and the
-assistant writes the whole revised document back, which becomes one more revision with
-`origin=assistant`. It is not a chat turn and produces no message: §16.2's interaction model
-is that suggestions and edits *appear in the document*, so the document is where the result
-lives and the revision history is what makes it attributable and reversible.
+assistant writes it back, which becomes one more revision with `origin=assistant`. It is not a
+chat turn and produces no message: §16.2's interaction model is that suggestions and edits
+*appear in the document*, so the document is where the result lives and the revision history is
+what makes it attributable and reversible.
 
-**The model is asked for the whole document, not a patch.** §32.54 requires structured content
-"never a rendered blob", and the three editors' schemas (`writer_content.py`) are what makes
-export, citation anchoring and diffing tractable. Re-emitting the whole document means every
-draft passes `writer_content.validate` and `writer._verify_citations` unchanged — the same two
-gates a student's own edit passes — so an assistant edit cannot reach a revision by a path a
-student's edit could not.
+**An edit is a change, and it may be scoped to one.** A `doc`'s block, a deck's slide or a
+rectangle of a spreadsheet tab can be named as the target (`writer_content.EditTarget`), and the
+assistant then answers with only that region, which is merged into the document. Two reasons,
+and both are correctness rather than tidiness. The answer has to fit the model's output cap, so
+a document too large to re-emit must be edited in pieces or not at all
+(`WHOLE_DOCUMENT_CHARACTERS`); and a revision whose content is a whole document rewritten to
+change one bullet is not a change anyone can review, which is what §32.54 asks the history to be.
 
-**A draft that does not validate is refused, and nothing is written.** The model's answer is
-parsed into the document's own content model before a revision exists; a malformed diagram, an
-over-long run or a fabricated citation fails the write exactly as it would for a student. The
-call was made and is charged (§18.5) — a generation that produced unusable output is Eulen's
-failure to produce — but the document is untouched.
+**Every draft passes the gates a student's own edit passes.** The answer — whole document or one
+region — is parsed into the content model, merged, and then written through
+`writer.update_document`, so `writer_content.validate` and `writer._verify_citations` run
+unchanged. An assistant edit cannot reach a revision by a path a student's edit could not.
+
+**Every edit is a row before it is a call.** `document_edit_requests` records what was asked, by
+whom, scoped to what, and which revision came of it, so an assistant-authored revision is
+attributable to a *request* and not only to the fact that the assistant made it. The row is also
+the idempotency key: it is written and committed before the model call, so a retry finds it
+instead of buying a second answer.
+
+**The write happens inside the hold.** A draft Eulen could not store is a draft the student was
+not charged for: a refusal inside the block releases the reservation whole and records what the
+provider billed as Eulen's (`AbsorbedCause.FAILED_ACTION`). Writing after the block would charge
+for an answer nothing came of.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 from pydantic import BaseModel
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.credits import refusal_error
@@ -45,7 +59,12 @@ from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import effort_for
 from eulen.inference.wire import Message as WireMessage
 from eulen.workspace import writer, writer_content
-from eulen.workspace.models import Document, RevisionOrigin
+from eulen.workspace.models import (
+    Document,
+    DocumentEditRequest,
+    EditRequestStatus,
+    RevisionOrigin,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,8 +76,29 @@ temperature is required rather than optional (`eulen/inference/reasoning.py`).""
 MAX_INSTRUCTION_CHARACTERS: Final = 2_000
 """The longest instruction one draft accepts.
 
-Not a style rule: the instruction becomes part of a prompt whose cost is held *before* the
-call is made, so an unbounded one is an unbounded hold on the student's own window."""
+Not a style rule: the instruction becomes part of a prompt whose cost is held *before* the call
+is made, so an unbounded one is an unbounded hold on the student's own window."""
+
+WHOLE_DOCUMENT_CHARACTERS: Final = 40_000
+"""The most a document may hold for a *whole-document* draft to be attempted.
+
+**Derived from what the assistant has to write, not from what it has to read.** A whole-document
+draft asks the model to re-emit every block, and its answer is capped by the effort it runs at:
+`effort_for(Purpose.AGENT_TASK, LOW)` is `inference_max_output_tokens_low`, 16,000 tokens by
+default. English prose is roughly four characters a token, and a content model's JSON adds keys
+and braces on top of the text, so 40,000 characters of document is already close to the whole
+answer. Past it the honest response is not a longer prompt but a smaller ask — the student names
+the section, and the edit succeeds.
+"""
+
+STALE_AFTER: Final = timedelta(hours=1)
+"""How long a `pending` edit request may sit before a retry may take it over.
+
+A request row is written before the model call, so a process that died between the two leaves one
+`pending` and its key unusable. An hour is far longer than any call this backend makes
+(`inference_request_timeout_seconds` is ten minutes) and far shorter than a student's patience, so
+a retry of a genuinely abandoned request runs rather than failing for ever.
+"""
 
 
 class DraftRefusedError(ValueError):
@@ -68,6 +108,14 @@ class DraftRefusedError(ValueError):
     def __init__(self, reason: str) -> None:
         self.reason = reason
         super().__init__(reason)
+
+
+class DraftInFlightError(ValueError):
+    """Another request with this idempotency key is still being answered.
+
+    Two requests under one key are one request, and the second is not a reason to run the model
+    again — the answer to it is that the first has not finished.
+    """
 
 
 async def draft_document(
@@ -81,20 +129,25 @@ async def draft_document(
     instruction: str,
     language: Language,
     diagram_max_characters: int,
+    target: writer_content.EditTarget | None = None,
+    idempotency_key: str | None = None,
 ) -> Document:
     """Draft one revision of a document from `instruction`, as the assistant (§16.2).
 
-    Held before the call and charged exactly after it, through the same `Action.AGENT_TASK`
-    and the same admission every other model call uses (§18.5, §20.2). The revision is written
-    with `origin=assistant`; `generation_id` stays null because this is not a chat generation
-    and a reference to one would make the column mean two different things.
+    Held before the call and charged exactly after it, through the same `Action.AGENT_TASK` and
+    the same admission every other model call uses (§18.5, §20.2). The revision is written with
+    `origin=assistant`; `generation_id` stays null because this is not a chat generation and a
+    reference to one would make the column mean two different things — the *request* that caused
+    this revision is `document_edit_requests`, which is where attribution belongs.
 
-    `database` is where the *hold* is taken, and `session` is the caller's transaction, which
-    is what commits the revision. They are separate for the reason `LibraryIndexer` separates
-    them: the hold must commit on its own, or a charge could be rolled back with a failed
-    write and the student would have had the model call for free.
+    `database` is where the hold and the request row are taken, and `session` is the caller's
+    transaction, which commits the revision and the request's outcome together. They are separate
+    for the reason `LibraryIndexer` separates them: the hold must commit on its own, or a charge
+    could be rolled back with a failed write.
 
-    Raises `DraftRefusedError` where the answer cannot be used; the document is untouched.
+    Raises `DraftRefusedError` where the answer cannot be used (the document untouched, the
+    charge released), `DraftInFlightError` where the key is already being answered, and
+    `writer_content.TargetMismatchError` where the target does not address the document.
     """
     document = await writer.get_document(session, owner_user_id, document_id)
     if len(instruction) > MAX_INSTRUCTION_CHARACTERS:
@@ -102,10 +155,34 @@ async def draft_document(
     current = writer_content.validate(
         document.kind, document.content, diagram_max_characters=diagram_max_characters
     )
-    request = _request(
-        document=document, current=current, instruction=instruction, language=language
-    )
+    if target is not None:
+        writer_content.check_target(current, target)
+    elif len(current.model_dump_json()) > WHOLE_DOCUMENT_CHARACTERS:
+        raise DraftRefusedError(
+            "this document is too large for the assistant to rewrite in one answer — name the "
+            "section, slide or range you want changed."
+        )
 
+    request_row = await _reserve_request(
+        database,
+        owner_user_id=owner_user_id,
+        document_id=document_id,
+        instruction=instruction,
+        target=target,
+        idempotency_key=idempotency_key,
+    )
+    if request_row.status is EditRequestStatus.APPLIED:
+        # A retry of an edit that already succeeded: the document it produced, no second call
+        # and no second charge.
+        return await writer.get_document(session, owner_user_id, document_id)
+
+    request = _request(
+        document=document,
+        current=current,
+        target=target,
+        instruction=instruction,
+        language=language,
+    )
     now = datetime.now(UTC)
     async with database.session() as hold_session:
         admission = await metered.credits.reserve(
@@ -116,76 +193,246 @@ async def draft_document(
             hold=hold_credits(usd_of(request_bound(metered.credits, metered.client, request, now))),
         )
     if admission.reservation is None:
+        await _refuse_request(database, request_row.id, "the credit check refused this edit.")
         raise refusal_error(admission)
 
-    parser = writer_content.CONTENT_MODEL[document.kind]
-    async with metered.adopt(subscription, admission.reservation) as turn:
-        result = await turn.parse(request, parser)
-
+    parser = (
+        writer_content.CONTENT_MODEL[document.kind]
+        if target is None
+        else writer_content.region_schema(target)
+    )
     try:
-        return await writer.update_document(
-            session,
-            owner_user_id,
-            document_id,
-            content=_as_content(result.value),
-            origin=RevisionOrigin.ASSISTANT,
-            diagram_max_characters=diagram_max_characters,
-        )
-    except (writer_content.ContentValidationError, writer.CitationVerificationError) as error:
+        async with metered.adopt(subscription, admission.reservation) as turn:
+            result = await turn.parse(request, parser)
+            proposed = _proposed(current, target, result.value)
+            updated = await writer.update_document(
+                session,
+                owner_user_id,
+                document_id,
+                content=proposed,
+                origin=RevisionOrigin.ASSISTANT,
+                diagram_max_characters=diagram_max_characters,
+            )
+            await _mark_applied(
+                session,
+                request_row.id,
+                await writer.latest_revision_id(session, document_id),
+            )
+            return updated
+    except (
+        writer_content.ContentValidationError,
+        writer_content.TargetMismatchError,
+        writer.CitationVerificationError,
+        DraftRefusedError,
+    ) as error:
+        # Recorded where the caller's own transaction cannot roll it back: the route raises out
+        # of its session, so a row written there would disappear with it.
+        await _refuse_request(database, request_row.id, str(error))
         raise DraftRefusedError(str(error)) from error
 
 
-def _as_content(model: BaseModel) -> dict[str, Any]:
-    """A parsed model as the JSON the row stores."""
-    dumped = model.model_dump(mode="json")
-    if not isinstance(dumped, dict):  # pragma: no cover — every CONTENT_MODEL value is one
-        raise DraftRefusedError("the assistant produced content that is not an object.")
-    return dumped
+def _proposed(
+    current: BaseModel, target: writer_content.EditTarget | None, answer: BaseModel
+) -> dict[str, Any]:
+    """The content to store: the whole answer, or the answer merged into the region it named."""
+    if target is None:
+        dumped = answer.model_dump(mode="json")
+        if not isinstance(dumped, dict):  # pragma: no cover — CONTENT_MODEL values are objects
+            raise DraftRefusedError("the assistant produced content that is not an object.")
+        return dumped
+    return writer_content.merge_region(current, target, answer)
+
+
+async def _reserve_request(
+    database: Database,
+    *,
+    owner_user_id: uuid.UUID,
+    document_id: uuid.UUID,
+    instruction: str,
+    target: writer_content.EditTarget | None,
+    idempotency_key: str | None,
+) -> DocumentEditRequest:
+    """Write the request row, or return the one the key already names.
+
+    Committed on its own, so a concurrent request under the same key *sees* it and is told the
+    first is in flight rather than starting a second model call. A row that has sat `pending`
+    past `STALE_AFTER` is taken over, because the process that wrote it is not coming back.
+    """
+    async with database.session() as session:
+        existing = await _by_key(session, owner_user_id, idempotency_key)
+        if existing is not None:
+            if existing.status is EditRequestStatus.APPLIED:
+                # The retry of an edit that already succeeded — the caller hands back the
+                # document this produced, with no second call and no second charge.
+                return existing
+            if _is_stale(existing):
+                existing.status = EditRequestStatus.PENDING
+                existing.error_reason = None
+                return existing
+            await _raise_for(existing)
+            return existing
+        row = DocumentEditRequest(
+            id=uuid.uuid4(),
+            user_id=owner_user_id,
+            document_id=document_id,
+            instruction=instruction,
+            target=target.model_dump(mode="json") if target is not None else None,
+            status=EditRequestStatus.PENDING,
+            idempotency_key=idempotency_key,
+        )
+        session.add(row)
+        try:
+            await session.flush()
+        except IntegrityError:
+            # Another request took the key between the read and the write. Re-read it and behave
+            # as if it had been there all along.
+            await session.rollback()
+            raced = await _by_key(session, owner_user_id, idempotency_key)
+            if raced is None:  # pragma: no cover — the constraint that fired was that one
+                raise
+            await _raise_for(raced)
+            return raced
+        return row
+
+
+async def _by_key(
+    session: AsyncSession, owner_user_id: uuid.UUID, idempotency_key: str | None
+) -> DocumentEditRequest | None:
+    if idempotency_key is None:
+        return None
+    found = await session.execute(
+        select(DocumentEditRequest).where(
+            DocumentEditRequest.user_id == owner_user_id,
+            DocumentEditRequest.idempotency_key == idempotency_key,
+        )
+    )
+    return found.scalars().first()
+
+
+def _is_stale(row: DocumentEditRequest) -> bool:
+    return (
+        row.status is EditRequestStatus.PENDING
+        and row.created_at < datetime.now(UTC) - STALE_AFTER
+    )
+
+
+async def _raise_for(row: DocumentEditRequest) -> None:
+    """Refuse in the words the first attempt used, so a retry hears the same thing.
+
+    Only the two *unfinished* states reach here: `applied` is handled by the caller, which has a
+    document to return.
+    """
+    if row.status is EditRequestStatus.REFUSED:
+        raise DraftRefusedError(row.error_reason or "this edit was refused.")
+    raise DraftInFlightError("another request with this idempotency key is still being answered.")
+
+
+async def _mark_applied(
+    session: AsyncSession, request_id: uuid.UUID, revision_id: uuid.UUID | None
+) -> None:
+    """Record the outcome **in the caller's transaction**, beside the revision it names.
+
+    An explicit `UPDATE` rather than an assignment on the object `_reserve_request` returned:
+    that object was loaded in the session that reserved the key, which is closed by the time the
+    answer arrives, and mutating a detached instance flushes nothing.
+
+    Sharing the caller's transaction is the point as much as the write is — the revision and the
+    record of what asked for it commit together or not at all.
+    """
+    await session.execute(
+        update(DocumentEditRequest)
+        .where(DocumentEditRequest.id == request_id)
+        .values(
+            status=EditRequestStatus.APPLIED,
+            revision_id=revision_id,
+            error_reason=None,
+        )
+    )
+
+
+async def _refuse_request(database: Database, request_id: uuid.UUID, reason: str) -> None:
+    async with database.session() as session:
+        row = await session.get(DocumentEditRequest, request_id)
+        if row is None:  # pragma: no cover — the row was just written
+            return
+        row.status = EditRequestStatus.REFUSED
+        row.error_reason = reason[:500]
+        await session.flush()
 
 
 def _request(
-    *, document: Document, current: BaseModel, instruction: str, language: Language
+    *,
+    document: Document,
+    current: BaseModel,
+    target: writer_content.EditTarget | None,
+    instruction: str,
+    language: Language,
 ) -> InferenceRequest:
-    """One structured call asking for the revised document in its own schema (§16.2).
+    """One structured call asking for the revised document — or for the named region (§16.2).
 
     `region_a` is the stable prefix every prose surface carries, so the assistant's identity,
-    safety and diagram rules are the ones already written for it rather than a second copy
-    that could drift. The schema is not restated here: `Turn.parse` appends the response
-    model's own JSON schema as a trailing user message, so the shape the model is asked for
-    and the shape this code validates against are the same object.
+    safety and diagram rules are the ones already written for it rather than a second copy that
+    could drift. The schema is not restated here: `Turn.parse` appends the response model's own
+    JSON schema as a trailing user message, so the shape the model is asked for and the shape this
+    code validates against are the same object.
     """
     return InferenceRequest(
         messages=(
             region_a(language),
-            WireMessage.user(_instruction_message(document, current, instruction)),
+            WireMessage.user(_instruction_message(document, current, target, instruction)),
         ),
         purpose=Purpose.AGENT_TASK,
         effort=effort_for(Purpose.AGENT_TASK, DRAFT_TEMPERATURE),
     )
 
 
-def _instruction_message(document: Document, current: BaseModel, instruction: str) -> str:
-    """The student's request, with the document it applies to in front of it.
+def _instruction_message(
+    document: Document,
+    current: BaseModel,
+    target: writer_content.EditTarget | None,
+    instruction: str,
+) -> str:
+    """The student's request, with as much of the document as the edit actually needs.
 
-    The document goes in as the JSON it is stored as, so the assistant edits the same
-    structure the row holds rather than a rendering of it. The kind is named so the model
-    knows which of the three schemas it is answering in.
+    **A whole-document draft gets the document; a targeted one gets the region and the outline.**
+    Sending the whole document for a targeted edit would make the target pointless — the output
+    cap turns on what the assistant has to *write*, but the prompt is what the student pays to
+    send, and the outline is what tells the model where this region sits without quoting the rest
+    of the document back at it.
     """
+    if target is None:
+        return (
+            f"The student is editing a Writer {document.kind.value} document titled "
+            f"{document.title!r}. Its current content is below, as JSON.\n\n"
+            f"```json\n{current.model_dump_json(indent=2)}\n```\n\n"
+            f"Rewrite the document with this change made: {instruction}\n\n"
+            "Return the complete revised document in the same JSON shape — every block, not only "
+            "the ones you changed. Keep the text and citations the change does not concern, and "
+            "do not invent a citation: only cite a passage that is already cited here, quoting it "
+            "exactly."
+        )
+    lines = "\n".join(writer_content.outline(current))
+    region = writer_content.region_source(current, target)
     return (
         f"The student is editing a Writer {document.kind.value} document titled "
-        f"{document.title!r}. Its current content is below, as JSON.\n\n"
-        f"```json\n{current.model_dump_json(indent=2)}\n```\n\n"
-        f"Rewrite the document with this change made: {instruction}\n\n"
-        "Return the complete revised document in the same JSON shape — every block, not only "
-        "the ones you changed. Keep the text and citations the change does not concern, and do "
-        "not invent a citation: only cite a passage that is already cited here, quoting it "
-        "exactly."
+        f"{document.title!r}, and has asked for a change to one part of it.\n\n"
+        f"The document's structure, one addressed unit per line:\n\n{lines}\n\n"
+        f"The part they are changing is addressed as {target.model_dump_json()} and its current "
+        f"content is:\n\n```json\n{json.dumps(region, ensure_ascii=False, indent=2)}\n```\n\n"
+        f"Rewrite that part with this change made: {instruction}\n\n"
+        "Return only the addressed part, in the same JSON shape — the replacement, not the whole "
+        "document, and nothing outside the address. Keep the text and citations the change does "
+        "not concern, and do not invent a citation: only cite a passage that is already cited "
+        "here, quoting it exactly."
     )
 
 
 __all__ = [
     "DRAFT_TEMPERATURE",
     "MAX_INSTRUCTION_CHARACTERS",
+    "STALE_AFTER",
+    "WHOLE_DOCUMENT_CHARACTERS",
+    "DraftInFlightError",
     "DraftRefusedError",
     "draft_document",
 ]
