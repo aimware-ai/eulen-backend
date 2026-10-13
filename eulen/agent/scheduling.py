@@ -28,6 +28,7 @@ PEP 495's "the first, earlier occurrence" by definition.
 from __future__ import annotations
 
 import itertools
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Final
@@ -119,6 +120,46 @@ def _anchor(anchor: datetime, zone: ZoneInfo) -> datetime:
     return anchor.astimezone(zone).replace(tzinfo=None, second=0, microsecond=0)
 
 
+_FREQ: Final = re.compile(r"(?:^|;)FREQ=(MINUTELY|HOURLY)(?:;|$)", re.IGNORECASE)
+_INTERVAL: Final = re.compile(r"(?:^|;)INTERVAL=(\d+)(?:;|$)", re.IGNORECASE)
+_COUNT: Final = re.compile(r"(?:^|;)COUNT=", re.IGNORECASE)
+_STEPS: Final = {"MINUTELY": timedelta(minutes=1), "HOURLY": timedelta(hours=1)}
+
+
+def _walk_start(rrule_text: str, anchor: datetime, local_after: datetime) -> datetime:
+    """Where to start walking a rule so a lookup costs the occurrences near `local_after`,
+    not every one since the task was made.
+
+    `dateutil` generates a rule from its `DTSTART` forward and has no way to jump, so a
+    five-minute task a year old walked ~105,000 occurrences to find the next, on every advance
+    -- a cost that grows without bound for exactly the long-lived, dense tasks that advance most
+    often. A minutely or hourly rule's occurrences are the lattice `DTSTART + k * INTERVAL` (its
+    `BY*` parts only filter that lattice, and the defaults it takes from `DTSTART` -- the minute
+    and second -- are unchanged by a shift of whole intervals), so the same series is produced by
+    starting at the last lattice point before `local_after`.
+
+    Only those two frequencies, and only a rule without `COUNT` (which counts from `DTSTART`, so
+    moving it changes the answer): a daily, weekly, monthly or yearly rule walks a few hundred
+    steps a year at most, and its `BY*` defaults come from `DTSTART`'s weekday and day of
+    month, which a shift would have to preserve. Anything the pattern does not plainly
+    recognise (a multi-line rule, a `DTSTART` line of its own) walks from the anchor, as before.
+    """
+    text = rrule_text.strip()
+    frequency = _FREQ.search(text)
+    if frequency is None or len(text.splitlines()) > 1 or "DTSTART" in text.upper():
+        return anchor
+    if _COUNT.search(text):
+        return anchor
+    interval = _INTERVAL.search(text)
+    step = _STEPS[frequency.group(1).upper()] * (int(interval.group(1)) if interval else 1)
+    if step <= timedelta(0) or local_after <= anchor + step:
+        return anchor
+    # One lattice point back from the nearest, so the walk's first candidate is never skipped by
+    # an off-by-one at the boundary.
+    lattice = (local_after - anchor) // step - 1
+    return anchor + step * max(0, lattice)
+
+
 def next_occurrence(
     rrule_text: str,
     *,
@@ -149,8 +190,9 @@ def next_occurrence(
     zone = resolve_zone(timezone_name)
     after_utc = after.astimezone(UTC)
     local_after = after_utc.astimezone(zone).replace(tzinfo=None)
+    fixed = _anchor(anchor, zone)
     try:
-        rule = rrulestr(rrule_text, dtstart=_anchor(anchor, zone))
+        rule = rrulestr(rrule_text, dtstart=_walk_start(rrule_text, fixed, local_after))
     except (ValueError, TypeError) as error:
         raise InvalidRecurrenceError(f"'{rrule_text}' could not be parsed: {error}") from error
 

@@ -59,7 +59,7 @@ from eulen.analytics.vendors import Vendor
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole
 from eulen.data.redis import RedisConnection
-from eulen.knowledge import passages
+from eulen.knowledge import passages, retrieval
 from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, FetchPolicy
 from eulen.knowledge.external.firecrawl import FirecrawlClient, ScrapedPage
@@ -77,6 +77,7 @@ from tests.eulen.agent.conftest import (
     open_thread,
     signed_in_fresh,
 )
+from tests.eulen.agent.harness import Embedder
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -911,7 +912,95 @@ async def test_a_tasks_skill_prefaces_its_instruction_exactly_as_a_turn_invokes_
     assert "tools" not in request
 
 
-async def test_a_monitoring_digest_and_a_research_query_carry_the_skill_too(
+async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_it_to_the_task(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deadline-prep search was lexical-only: nothing gave the task an embedder. Now its
+    query is embedded as a turn's is, the vector ranks the search, and the embedding call is one
+    of the task's own ledger lines (§10.5, §18.9)."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+    )
+    provider.say(AGENT_TASK, answer("A revision sheet."))
+    ranked_with: list[tuple[float, ...] | None] = []
+
+    async def descend(registry: object, *, request: Any, **_: object) -> retrieval.Grounding:
+        ranked_with.append(request.embedding)
+        return retrieval.Grounding(passages=())
+
+    monkeypatch.setattr(retrieval, "descend", descend)
+    embedder = Embedder()
+
+    await _run_next(agent, task_id, replace(_collaborators(agent), embed=embedder))
+
+    assert embedder.queries == ["my statistics final"]
+    assert ranked_with == [(0.25,) * 8]
+    [action] = await _actions(agent, user_id)
+    assert action.status is LedgerStatus.SETTLED
+    async with agent.database.session() as session:
+        lines = (
+            (
+                await session.execute(
+                    select(LedgerLine).where(LedgerLine.reservation_id == action.reservation_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert sorted(line.purpose for line in lines) == [AGENT_TASK, Purpose.EMBEDDING.value]
+    assert action.charged_credits == sum(line.credits for line in lines)
+
+
+async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style_instruction(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A skill is an instruction about how to write, and a retrieval query is search text: put
+    in front of the subject it matched passages about revision sheets, not about statistics.
+    The model still reads the skill; the search does not."""
+    user_id = await _student(api, identity, subscribe)
+    skill_id = await _skill(agent, user_id, status=SkillStatus.ACTIVE)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+        skill_id=str(skill_id),
+    )
+    provider.say(AGENT_TASK, answer("A revision sheet."))
+    asked: list[str] = []
+
+    async def descend(registry: object, *, request: Any, **_: object) -> retrieval.Grounding:
+        asked.append(request.query)
+        return retrieval.Grounding(passages=())
+
+    monkeypatch.setattr(retrieval, "descend", descend)
+
+    await _run_next(agent, task_id, _collaborators(agent))
+
+    assert asked == ["my statistics final"]
+    [request] = provider.bodies(AGENT_TASK)
+    assert "Write it as a one-page revision sheet." in request["messages"][-1]["content"]
+
+
+async def test_a_monitoring_digest_carries_the_skill_and_a_research_run_keeps_it_out_of_its_query(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -944,9 +1033,10 @@ async def test_a_monitoring_digest_and_a_research_query_carry_the_skill_too(
     async with agent.database.session() as session:
         research = await session.get(DeepResearchRun, uuid.UUID(str(run.result_ref)))
         assert research is not None
-        assert research.query == (
-            "Write it as a one-page revision sheet.\n\nCompare three theories of motivation"
-        )
+        # What the run searches for is the question alone; the skill is kept for the report.
+        assert research.query == "Compare three theories of motivation"
+        carried = RunCheckpoint.from_json(research.checkpoint).skill
+        assert carried == "Write it as a one-page revision sheet."
 
 
 async def test_a_skill_switched_off_after_the_task_was_made_is_simply_not_applied(

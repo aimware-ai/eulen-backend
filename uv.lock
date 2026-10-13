@@ -1079,6 +1079,7 @@ dependencies = [
     { name = "tiktoken" },
     { name = "tinycss2" },
     { name = "trafilatura" },
+    { name = "tzdata" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "weasyprint" },
 ]
@@ -1160,6 +1161,7 @@ requires-dist = [
     { name = "tiktoken", specifier = ">=0.14.0" },
     { name = "tinycss2", specifier = ">=1.4" },
     { name = "trafilatura", specifier = ">=2.2" },
+    { name = "tzdata", specifier = ">=2025.2" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.34" },
     { name = "weasyprint", specifier = ">=63.0" },
 ]

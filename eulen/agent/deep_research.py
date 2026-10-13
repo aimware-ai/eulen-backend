@@ -89,7 +89,7 @@ from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import research_tools, runs
-from eulen.agent.checkpoint import RoundRecord, RunCheckpoint
+from eulen.agent.checkpoint import RoundRecord, RunCheckpoint, UnsupportedCheckpointError
 from eulen.agent.models import (
     DeepResearchRun,
     DeepResearchStatus,
@@ -281,6 +281,7 @@ async def start(
     settings: AppSettings,
     now: datetime | None = None,
     origin: dict[str, str] | None = None,
+    skill_body: str | None = None,
 ) -> DeepResearchRun:
     """§12.2's one entry point for both doors: refuse, hold, then open the run.
 
@@ -292,7 +293,8 @@ async def start(
     The reasoning dial and language the hold was sized for are recorded on the run's
     checkpoint, so the run executes at the setting its hold covers whatever the student
     changes while it waits. `origin` names the scheduled-task occurrence that launched the run,
-    if one did, so the run can report back to it when it ends.
+    if one did, so the run can report back to it when it ends. `skill_body` is that task's skill,
+    if it has one: it shapes the report the run writes and nothing the run searches for.
     """
     if not confirmed:
         raise errors.confirmation_required()
@@ -338,6 +340,7 @@ async def start(
             dial=user.reasoning_default.value,
             language=user.preferred_language.value,
             origin=origin,
+            skill=skill_body,
         ).to_json(),
     )
     session.add(run)
@@ -484,16 +487,36 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
             return Outcome("terminal")
         subscription = await resolve_subscription(session, run.user_id)
         reservation = await reservation_for(session, run.reservation_id)
-        if reservation is None:
+        checkpoint: RunCheckpoint | None
+        try:
+            checkpoint = RunCheckpoint.from_json(run.checkpoint)
+        except UnsupportedCheckpointError:
+            checkpoint = None
+        if checkpoint is None:
+            # Written by a version of the code this worker is not: it cannot be resumed from, and
+            # retrying would only meet it again. Fail the run and give the hold back rather than
+            # leaving it to be dispatched, and to fail, for as long as the hold lasts.
+            logger.error(
+                "A run's checkpoint is of a version this worker cannot read; failing the run",
+                extra={"deep_research_run_id": str(run.id)},
+            )
+            run.status = DeepResearchStatus.FAILED
+            run.stop_reason = DeepResearchStopReason.FAILED
+            run.finished_at = now
+            runs.surrender(run)
+            if reservation is not None:
+                await collaborators.credits.release(
+                    session, subscription, reservation=reservation, at=now
+                )
+            ended = ("failed", run.thread_id, run.user_id, None)
+        elif reservation is None:
             # Closed already — settled or released by whoever closed it — so there is
             # nothing left to charge this run against, and running it would be unpaid work.
             run.status = DeepResearchStatus.FAILED
             run.stop_reason = DeepResearchStopReason.FAILED
             run.finished_at = now
             runs.surrender(run)
-            report = await _report_origin(
-                session, RunCheckpoint.from_json(run.checkpoint).origin, "failed", None
-            )
+            report = await _report_origin(session, checkpoint.origin, "failed", None)
             ended = ("failed", run.thread_id, run.user_id, report)
         elif run.cancel_requested_at is not None:
             await _close_cancelled(
@@ -504,7 +527,6 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
             token = runs.grant(run, now, settings.agent_run_lease_seconds)
             run.status = DeepResearchStatus.RUNNING
             run.started_at = run.started_at or now
-            checkpoint = RunCheckpoint.from_json(run.checkpoint)
             if checkpoint.dial is None:
                 checkpoint.dial = user.reasoning_default.value
                 checkpoint.language = user.preferred_language.value
@@ -793,7 +815,13 @@ class _Execution:
     # ----------------------------------------------------------------------- research ---
 
     async def _save(self, **fields: object) -> None:
-        """Write the checkpoint and the given columns, fenced by the lease."""
+        """Write the checkpoint and the given columns, fenced by the lease.
+
+        The calls made since the last write go to the ledger first, so a round that is
+        checkpointed has every call it made on the ledger -- a search's query embedding is made
+        between provider calls and would otherwise wait for the next one to be written.
+        """
+        await self.turn.persist()
         async with self.c.database.session() as session:
             run = await self._lock(session)
             run.checkpoint = self.checkpoint.to_json()
@@ -907,7 +935,12 @@ class _Execution:
         gathered: tuple[Passage, ...] = tuple(self.budget.gathered.values())
         rendered = passages.block(list(gathered))
         body = rendered if rendered is not None else "No passages were retrieved."
-        base = (*self.prefix, WireMessage.user(f"{body}\n\n{SYNTHESIS_INSTRUCTION}"))
+        instruction = (
+            f"{checkpoint.skill}\n\n{SYNTHESIS_INSTRUCTION}"
+            if checkpoint.skill
+            else SYNTHESIS_INSTRUCTION
+        )
+        base = (*self.prefix, WireMessage.user(f"{body}\n\n{instruction}"))
         effort = effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, self.dial)
 
         if checkpoint.draft is None:

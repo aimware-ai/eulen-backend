@@ -17,6 +17,7 @@ Three properties carry the module:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import Awaitable, Callable
@@ -52,6 +53,7 @@ from eulen.agent.models import (
 )
 from eulen.agent.runtime import AgentRuntime
 from eulen.chat.models import Message, MessageCitation, MessageRole
+from eulen.chat.streaming import TERMINAL, Event, EventKind, GenerationStream, ThreadActivity
 from eulen.data.redis import RedisConnection
 from eulen.inference.client import InferenceError
 from eulen.knowledge import citations, corpus
@@ -230,6 +232,77 @@ async def test_a_run_plans_searches_and_publishes_a_verified_report(
         (chunk_id, "separates the chromosomes", True)
     ]
     assert await _ledger_status(bounded, run.reservation_id) is LedgerStatus.SETTLED
+
+
+async def _first_events(
+    runtime: AgentRuntime, key: str, stop: Callable[[Event], bool]
+) -> list[Event]:
+    """What a client following `key` from the start is sent, up to and including the first
+    event `stop` accepts -- read through the same `StreamHub` the SSE routes follow with."""
+    assert runtime.hub is not None
+    seen: list[Event] = []
+    events = runtime.hub.follow(key, after=None)
+    try:
+        async with asyncio.timeout(10):
+            async for event in events:
+                if event is None:
+                    continue
+                seen.append(event)
+                if stop(event):
+                    break
+    finally:
+        await events.aclose()
+    return seen
+
+
+async def test_a_runs_progress_reaches_its_own_stream_and_the_threads_activity_channel(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """The audit's finding: `research_progress` was defined and never published to anything a
+    client follows. Over the real Redis streams: each finished round is on the run's own stream,
+    resumable, and on the thread's activity channel -- where everyone who shares the thread is
+    already listening -- and the run's ending closes the first."""
+    await _student(api, identity, subscribe)
+    await _corpus(bounded)
+    run_id, thread_id = await _started(api)
+    provider.say(
+        DEEP_RESEARCH_PLAN,
+        answer(PLAN),
+        tool_call("mitosis chromosomes nuclei"),
+        answer("Found a textbook passage on mitosis; the nuclei part is thin."),
+    )
+    provider.say(DEEP_RESEARCH_SYNTHESIS, answer('Mitosis "separates the chromosomes" [1].'))
+
+    assert await jobs.run_deep_research(_ctx(bounded), str(run_id)) == "completed"
+
+    own = await _first_events(
+        bounded, GenerationStream.key(str(run_id)), lambda event: event.kind in TERMINAL
+    )
+    assert [event.kind for event in own][-1] is EventKind.DONE
+    progress = [event for event in own if event.kind is EventKind.RESEARCH_PROGRESS]
+    assert progress and all(event.data["run_id"] == str(run_id) for event in progress)
+    assert [event.data["batches_completed"] for event in progress] == sorted(
+        event.data["batches_completed"] for event in progress
+    )
+    # Resumable: a client that saw the first event is sent the rest and not the first again.
+    assert own[0].id is not None
+    assert (await bounded.stream.replay(str(run_id), after=own[0].id)) == own[1:]
+
+    activity = await _first_events(
+        bounded,
+        ThreadActivity.key(str(thread_id)),
+        lambda event: event.data.get("status") == "completed",
+    )
+    # The channel is the thread's, so it also carries whatever else the thread does; the run's
+    # own events are the progress ones, and the last says how it ended.
+    mine = [event for event in activity if event.kind is EventKind.RESEARCH_PROGRESS]
+    assert mine and all(event.data["run_id"] == str(run_id) for event in mine)
+    assert [event.data["status"] for event in mine][-1] == "completed"
+    assert mine[-1].data["message_id"] is not None
 
 
 async def test_a_fabricated_quote_in_a_report_never_reaches_the_student(

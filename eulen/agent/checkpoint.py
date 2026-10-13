@@ -59,6 +59,11 @@ class RunCheckpoint:
     `label`), or none for a run a student started. The run reports back to it when it ends
     (`deep_research._report_origin`)."""
 
+    skill: str | None = None
+    """The body of the skill a scheduled task was created with, if the task is a research
+    task. It shapes the report only: the searches run on the question alone, because a style
+    instruction in a search query is search text (`deep_research._report`)."""
+
     planned: bool = False
     rounds: list[RoundRecord] = field(default_factory=list)
     transcript: list[Message] = field(default_factory=list)
@@ -112,6 +117,7 @@ class RunCheckpoint:
             "dial": self.dial,
             "language": self.language,
             "origin": self.origin,
+            "skill": self.skill,
             "planned": self.planned,
             "rounds": [
                 {
@@ -143,6 +149,7 @@ class RunCheckpoint:
             dial=data.get("dial"),
             language=data.get("language"),
             origin=data.get("origin"),
+            skill=data.get("skill"),
             planned=bool(data.get("planned", False)),
             rounds=[
                 RoundRecord(

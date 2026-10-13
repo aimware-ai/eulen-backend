@@ -3,11 +3,15 @@ resolving to the earlier instant (§29.2's non-optional scheduler-semantics test
 
 from __future__ import annotations
 
+import random
+import zoneinfo
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from dateutil.rrule import rrulestr
 
+from eulen.agent import scheduling
 from eulen.agent.scheduling import (
     IntervalTooShortError,
     InvalidRecurrenceError,
@@ -274,3 +278,154 @@ def test_the_lord_howe_half_hour_gap_is_skipped_and_its_overlap_takes_the_earlie
     local = overlap.astimezone(zone)
     assert local.date().isoformat() == "2026-04-05"
     assert local.utcoffset() == timedelta(hours=11)  # LHDT, the first pass
+
+
+# ----------------------------------------------------------- the cost of a lookup ---
+
+LATTICE_RULES = (
+    "FREQ=MINUTELY;INTERVAL=5",
+    "FREQ=MINUTELY;INTERVAL=7;BYHOUR=9,10,11",
+    "FREQ=MINUTELY;INTERVAL=15;BYMINUTE=0,15,30,45;BYHOUR=8,20",
+    "FREQ=MINUTELY;INTERVAL=20;BYDAY=MO,TU,WE,TH,FR",
+    "FREQ=HOURLY",
+    "FREQ=HOURLY;INTERVAL=3",
+    "FREQ=HOURLY;INTERVAL=2;BYDAY=MO,WE",
+    "FREQ=HOURLY;INTERVAL=5;BYMINUTE=10,40",
+    "FREQ=MINUTELY;INTERVAL=5;UNTIL=20271231T000000",
+)
+LATTICE_ZONES = (NEW_YORK, "Europe/Amsterdam", "Australia/Lord_Howe", "Asia/Amman", "UTC")
+
+
+def _from_the_anchor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lookup as it was: the walk starts at the task's anchor, wherever `after` is."""
+    monkeypatch.setattr(scheduling, "_walk_start", lambda text, anchor, local_after: anchor)
+
+
+def _outcome(rule: str, zone: str, anchor: datetime, after: datetime) -> datetime | str | None:
+    try:
+        return next_occurrence(rule, timezone_name=zone, after=after, anchor=anchor)
+    except InvalidRecurrenceError:
+        return "refused"
+
+
+def _watch_walks(monkeypatch: pytest.MonkeyPatch) -> list[datetime]:
+    """Record the `DTSTART` every rule is built with, and build it as usual."""
+    started: list[datetime] = []
+    real = rrulestr
+
+    def watching(text: str, *, dtstart: datetime) -> object:
+        started.append(dtstart)
+        return real(text, dtstart=dtstart)
+
+    monkeypatch.setattr(scheduling, "rrulestr", watching)
+    return started
+
+
+def test_starting_the_walk_near_the_lookup_gives_the_series_walking_from_the_anchor_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The optimisation's whole claim, checked: for minutely and hourly rules -- with their
+    BY* filters, in zones with DST gaps and overlaps -- the occurrence found by starting the
+    walk at the last lattice point is the one found by walking every occurrence since the
+    anchor. Seeded, so a failure names the case that reproduces it."""
+    generator = random.Random(14_002)
+    cases: list[tuple[str, str, datetime, datetime]] = []
+    for _ in range(90):
+        rule = generator.choice(LATTICE_RULES)
+        zone = generator.choice(LATTICE_ZONES)
+        anchor = datetime(2025, 1, 1, tzinfo=UTC) + timedelta(
+            minutes=generator.randrange(0, 60 * 24 * 400)
+        )
+        after = anchor + timedelta(minutes=generator.randrange(0, 60 * 24 * 120))
+        cases.append((rule, zone, anchor, after))
+    # And the instants the lattice meets a transition head on.
+    for zone, day in (
+        (NEW_YORK, (2026, 3, 8)),
+        (NEW_YORK, (2026, 11, 1)),
+        (LORD_HOWE, (2026, 4, 5)),
+    ):
+        for rule in LATTICE_RULES[:3] + LATTICE_RULES[4:7]:
+            base = datetime(*day, 3, 0, tzinfo=UTC)
+            for offset in range(-180, 181, 37):
+                anchor = datetime(2026, 1, 5, 9, 45, tzinfo=UTC)
+                cases.append((rule, zone, anchor, base + timedelta(minutes=offset)))
+
+    fast = [_outcome(*case) for case in cases]
+    _from_the_anchor(monkeypatch)
+    reference = [_outcome(*case) for case in cases]
+
+    mismatches = [
+        (case, got, want)
+        for case, got, want in zip(cases, fast, reference, strict=True)
+        if got != want
+    ]
+    assert mismatches == []
+    # Not vacuous: most cases are rules that have occurrences to find. (A BY* filter that no
+    # lattice point can meet is refused by `dateutil` from the anchor and from a shifted start
+    # alike; the two agree on that too, and the mismatch check above covers it.)
+    assert sum(1 for outcome in fast if outcome != "refused") > len(cases) * 0.6
+
+
+def test_a_dense_rule_a_year_old_walks_the_occurrences_near_now_not_every_one_since(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cost the audit named: a five-minute task a year old walked ~105,000 occurrences to
+    find the next one, on every advance. The walk now starts within two intervals of the
+    lookup, whatever the task's age."""
+    started = _watch_walks(monkeypatch)
+    anchor = datetime(2024, 1, 1, 9, 0, tzinfo=UTC)
+    after = datetime(2026, 10, 13, 15, 3, tzinfo=UTC)
+
+    found = next_occurrence(
+        "FREQ=MINUTELY;INTERVAL=5", timezone_name="UTC", after=after, anchor=anchor
+    )
+
+    assert found == datetime(2026, 10, 13, 15, 5, tzinfo=UTC)
+    [walk_from] = started
+    assert timedelta(0) <= after.replace(tzinfo=None) - walk_from <= timedelta(minutes=10)
+
+
+@pytest.mark.parametrize(
+    "rule",
+    (
+        "FREQ=MINUTELY;INTERVAL=5;COUNT=40",
+        "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+        "FREQ=WEEKLY;BYDAY=TU",
+        "FREQ=MONTHLY;BYMONTHDAY=31",
+    ),
+)
+def test_a_rule_whose_series_depends_on_where_it_starts_is_still_walked_from_its_anchor(
+    rule: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """COUNT counts from the anchor, and a daily, weekly or monthly rule takes its defaults from
+    the anchor's weekday or day of month, so none of them may be started elsewhere."""
+    started = _watch_walks(monkeypatch)
+    anchor = datetime(2025, 1, 6, 9, 0, tzinfo=UTC)
+    after = datetime(2025, 1, 7, 10, 0, tzinfo=UTC)
+
+    next_occurrence(rule, timezone_name="UTC", after=after, anchor=anchor)
+
+    assert started == [anchor.replace(tzinfo=None)]
+
+
+# ------------------------------------------------------------------ the zone database ---
+
+
+def test_every_zone_resolves_from_the_declared_tz_database_when_the_host_has_none() -> None:
+    """The audit's finding: scheduling depended on the operating system's zone files, so an
+    image without them could resolve no zone. `tzdata` is a declared dependency; with the
+    host's search path emptied, the zones a task can name still resolve and keep their DST
+    rules."""
+    zoneinfo.reset_tzpath(to=[])
+    ZoneInfo.clear_cache()
+    try:
+        zone = resolve_zone(NEW_YORK)
+        assert zone.key == NEW_YORK
+        assert datetime(2026, 7, 1, 12, tzinfo=zone).utcoffset() == timedelta(hours=-4)
+        assert datetime(2026, 1, 1, 12, tzinfo=zone).utcoffset() == timedelta(hours=-5)
+        assert resolve_zone("Asia/Amman").key == "Asia/Amman"
+        with pytest.raises(InvalidTimezoneError):
+            resolve_zone("Not/ARealZone")
+    finally:
+        zoneinfo.reset_tzpath()
+        ZoneInfo.clear_cache()

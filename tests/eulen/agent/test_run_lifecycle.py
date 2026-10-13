@@ -25,6 +25,7 @@ import pytest
 from sqlalchemy import select
 
 from config.base import AppSettings
+from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Attribution, CreditLedgerEntry, LedgerLine, LedgerStatus
 from eulen.accounts.models import User
 from eulen.agent import deep_research, runs
@@ -51,6 +52,7 @@ from eulen.retention.models import NotificationCategory
 from tests.conftest import until_waiting_on_a_lock
 from tests.eulen.agent.harness import (
     Call,
+    Embedder,
     Fail,
     Interrupt,
     Retrieval,
@@ -83,8 +85,9 @@ def _index(world: World) -> Retrieval:
     return world.retrieval
 
 
-def _collaborators(world: World) -> deep_research.RunCollaborators:
+def _collaborators(world: World, embed: Embedder | None = None) -> deep_research.RunCollaborators:
     return deep_research.RunCollaborators(
+        embed=embed,
         database=world.database,
         client=world.client,  # type: ignore[arg-type]
         structured=world.structured,  # type: ignore[arg-type]
@@ -100,7 +103,11 @@ def _collaborators(world: World) -> deep_research.RunCollaborators:
 
 
 async def _start(
-    world: World, *, query: str = QUERY, origin: dict[str, str] | None = None
+    world: World,
+    *,
+    query: str = QUERY,
+    origin: dict[str, str] | None = None,
+    skill_body: str | None = None,
 ) -> uuid.UUID:
     async with world.database.session() as session:
         user = await session.get(User, world.user.id)
@@ -116,6 +123,7 @@ async def _start(
             client=world.client,  # type: ignore[arg-type]
             settings=world.settings,
             origin=origin,
+            skill_body=skill_body,
         )
         return run.id
 
@@ -868,6 +876,125 @@ async def test_a_run_a_task_launched_that_fails_gives_its_occurrence_the_honest_
     assert reported.surfaced is False
     [notice] = world.notifier.raised
     assert notice["payload"]["degraded"] is True
+
+
+async def test_a_skill_shapes_the_report_and_never_what_the_run_searches_for(
+    world: World,
+) -> None:
+    skill = "Write it as a one-page revision sheet."
+    _script_two_rounds(world)
+    run_id = await _start(world, skill_body=skill)
+
+    await deep_research.execute(run_id, _collaborators(world))
+
+    report = world.client.calls(SYNTHESIS_PURPOSE)[0]
+    assert (
+        report.messages[-1].content.rstrip().endswith(deep_research.SYNTHESIS_INSTRUCTION.rstrip())
+    )
+    assert skill + "\n\n" + deep_research.SYNTHESIS_INSTRUCTION in report.messages[-1].content
+    # Nothing else the run said to the model, or asked of retrieval, carries the skill.
+    others = [
+        request for purpose in (PLAN_PURPOSE, "plan") for request in world.client.calls(purpose)
+    ]
+    assert others
+    for request in others:
+        assert all(skill not in message.content for message in request.messages)
+    assert _index(world).asked == ["mitosis", "nuclei"]
+    assert (await _run(world, run_id)).query == QUERY
+
+
+async def test_a_search_ranks_with_its_query_vector_and_the_embedding_is_charged_to_the_run(
+    world: World,
+) -> None:
+    """The audit's finding: a run's searches were lexical-only because nothing handed the
+    executor an embedder. Each search now embeds its query, ranks with the vector, and the call
+    that made it is a ledger line of the run's own."""
+    _script_two_rounds(world)
+    embedder = Embedder()
+    run_id = await _start(world)
+
+    await deep_research.execute(run_id, _collaborators(world, embedder))
+
+    assert embedder.queries == ["mitosis", "nuclei"]
+    assert _index(world).vectors == [(0.25,) * 8, (0.25,) * 8]
+    run = await _run(world, run_id)
+    lines = await _lines(world, run)
+    embeddings = [line for line in lines if line.purpose == Purpose.EMBEDDING.value]
+    assert len(embeddings) == 2
+    assert all(line.attribution is Attribution.STUDENT and line.credits > 0 for line in embeddings)
+    entry = await _entry(world, run)
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits == _student_credits(lines)
+    assert entry.charged_credits <= entry.held_credits
+
+
+async def test_a_search_whose_query_cannot_be_embedded_ranks_lexically_and_costs_nothing_more(
+    world: World,
+) -> None:
+    """§11.6's degradation: no vector is not a failed search."""
+    _script_two_rounds(world)
+    embedder = Embedder(fails=True)
+    run_id = await _start(world)
+
+    outcome = await deep_research.execute(run_id, _collaborators(world, embedder))
+
+    assert outcome.status == "completed"
+    assert _index(world).vectors == [None, None]
+    lines = await _lines(world, await _run(world, run_id))
+    assert [line for line in lines if line.purpose == Purpose.EMBEDDING.value] == []
+
+
+async def test_a_deployment_with_no_embedder_searches_lexically_as_before(world: World) -> None:
+    _script_two_rounds(world)
+    run_id = await _start(world)
+
+    await deep_research.execute(run_id, _collaborators(world))
+
+    assert _index(world).vectors == [None, None]
+
+
+async def test_the_embeddings_of_a_round_are_on_the_ledger_before_its_checkpoint_is_written(
+    world: World,
+) -> None:
+    """A query is embedded between two provider calls, so nothing else would write it until the
+    next one finished: a run interrupted after its first round must already have that round's
+    embedding on the ledger."""
+    world.client.say("plan", Say(PLAN))
+    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
+    _index(world).table = {"mitosis": [passage("m1")]}
+    run_id = await _start(world)
+
+    with pytest.raises(ProviderError):
+        await deep_research.execute(run_id, _collaborators(world, Embedder()), final_attempt=False)
+
+    run = await _run(world, run_id)
+    assert run.batches_completed == 1
+    lines = await _lines(world, run)
+    assert len([line for line in lines if line.purpose == Purpose.EMBEDDING.value]) == 1
+
+
+async def test_a_run_whose_checkpoint_this_worker_cannot_read_is_failed_and_its_hold_returned(
+    world: World,
+) -> None:
+    """A checkpoint from a version of the code this one is not cannot be resumed from, and
+    retrying meets it again: the run ends, the hold goes back, and nothing is left to be
+    dispatched and to fail for as long as the hold lasts."""
+    run_id = await _start(world)
+    before = world.buckets.credits_of(world.user.id)
+    held = (await _entry(world, await _run(world, run_id))).held_credits
+    async with world.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        assert run is not None
+        run.checkpoint = {"version": 999, "planned": True}
+
+    outcome = await deep_research.execute(run_id, _collaborators(world))
+
+    assert outcome.status == "failed"
+    run = await _run(world, run_id)
+    assert run.status is DeepResearchStatus.FAILED and run.lease_token is None
+    assert (await _entry(world, run)).status is LedgerStatus.RELEASED
+    assert world.buckets.credits_of(world.user.id) == before + held
+    assert world.client.requests == []
 
 
 # -------------------------------------------------------------------- the hold ---

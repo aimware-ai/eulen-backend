@@ -810,6 +810,9 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         queue,
         queue_of=queue_of,
         max_tries=MAX_TRIES,
+        # The embedder a chat turn ranks its retrieval with, so a run's searches have the
+        # vector arm too; what each embedding cost is charged to the run (§18.9).
+        embed=ctx[CONTEXT_CHAT].embed,
     )
     ctx[CONTEXT_TASKS] = TaskCollaborators(
         database=ctx[CONTEXT_DATABASE],
@@ -824,6 +827,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         credits=metering,
         queue=queue,
         queue_of=queue_of,
+        embed=ctx[CONTEXT_CHAT].embed,
     )
 
     # §16.1–§16.4, sharing the ingestion pipeline and Grobid client every ingestion job

@@ -57,6 +57,7 @@ from eulen.agent.models import (
     TaskRunStatus,
     TaskStatus,
 )
+from eulen.agent.research_tools import EmbedFn
 from eulen.analytics.vendors import Vendor
 from eulen.chat import service as chat_service
 from eulen.chat.models import MessageRole, Thread
@@ -368,6 +369,10 @@ class TaskCollaborators:
     """Where a task that launches a Deep Research run hands it to the queue
     (`_run_parallel_research`). Absent, the run is left for the recovery sweep to dispatch."""
 
+    embed: EmbedFn | None = None
+    """How a deadline-prep task's search query becomes a vector (`chat.runtime.build_embedder`),
+    so its retrieval ranks as a turn's does. Absent where no embedding model is configured."""
+
 
 CONTEXT_TASKS: Final = "agent_tasks"
 """Key under which the worker parks this module's collaborators (§24.2's convention,
@@ -499,7 +504,8 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
                     run_id=run_id,
                     task_id=task_id,
                     thread_id=thread_id,
-                    instruction=_with_skill(skill_body, instruction),
+                    instruction=instruction,
+                    skill_body=skill_body,
                     label=recap.label(instruction),
                     user=user,
                     subscription=subscription,
@@ -875,7 +881,7 @@ async def _run_deadline_prep(
     if admission.reservation is None:
         raise refusal_error(admission)
     reservation = admission.reservation
-    turn: MeteredTurn | None = None
+    turn = _turn(collaborators, subscription, reservation)
     text = ""
     failed = False
     result_ref: str | None = None
@@ -883,10 +889,18 @@ async def _run_deadline_prep(
     # before that releases the hold rather than stranding it: a student is charged for an
     # increment they were given, never for one that was lost between the model and the thread.
     try:
+        vector: tuple[float, ...] | None = None
+        if collaborators.embed is not None:
+            # The vector arm a chat turn's retrieval ranks with (§10.5); what it cost is this
+            # action's, and no vector is a lexical search, not a failed one (§11.6).
+            embedded = await collaborators.embed(instruction)
+            for call in embedded.calls:
+                turn.record_call(call)
+            vector = tuple(embedded.vectors[0]) if embedded.vectors else None
         request = SourceRequest(
-            query=_with_skill(skill_body, instruction),
+            query=instruction,
             language=language.value,
-            embedding=None,
+            embedding=vector,
             wanted=knowledge.top_k,
             deadline_seconds=knowledge.descent_seconds,
             reservation_id=reservation.id,
@@ -901,7 +915,6 @@ async def _run_deadline_prep(
         )
         body = passages.block(grounding.passages, grounding.states()) or ""
 
-        turn = _turn(collaborators, subscription, reservation)
         request_msg = InferenceRequest(
             messages=(region_a(language), WireMessage.user(f"{body}\n\n{prompt}")),
             purpose=Purpose.AGENT_TASK,
@@ -1045,6 +1058,7 @@ async def _run_parallel_research(
     task_id: uuid.UUID,
     thread_id: uuid.UUID | None,
     instruction: str,
+    skill_body: str | None,
     label: str,
     user: User,
     subscription: Subscription,
@@ -1083,6 +1097,7 @@ async def _run_parallel_research(
                 client=collaborators.client,
                 settings=collaborators.settings,
                 origin={"task_id": str(task_id), "task_run_id": str(run_id), "label": label},
+                skill_body=skill_body,
             )
             research_id = research.id
             await _checkpoint(session, _Record(run_id=run_id, result_ref=str(research_id)), None)

@@ -13,9 +13,10 @@ confidence = 0.4*coverage + 0.3*consistency + 0.3*saturation
 saturation = 1 - (recent_new_term_rate / initial_new_term_rate)
 ```
 
-The weights and the 0.7 default threshold are unvalidated defaults, held in
-configuration rather than as constants here precisely so they can move without a
-release once measured against Eulen's own corpora (§12.3).
+The weights and the per-language thresholds are held in configuration rather than as
+constants here precisely so they can move without a release. The thresholds are calibrated on
+the gold set (`tools/stop_calibration.py`, record at `eval/launch/stop_calibration.json`); the
+weights are the formula's own, not tuned (§12.3).
 
 ## What is measured: the evidence, and only the evidence
 
@@ -65,8 +66,16 @@ a letter) gives every Arabic text trigrams in common with every other, which mad
 unrelated passages score 0.14 coverage by chance. And the calibration is held to the same
 scenarios as English: `tests/eulen/agent/test_stopcondition.py` runs one question and the
 same eleven passages in each language — unrelated evidence never satisfies the run, a topic
-read repeatedly does, a new sub-topic does not — and the defaults in `config/base.py` were
-chosen against that suite. They remain defaults to be re-measured on Eulen's own corpora.
+read repeatedly does, a new sub-topic does not — which pins the mechanics.
+
+**The thresholds themselves are measured, not authored.** `tools/stop_calibration.py` replays
+simulated runs over the gold set's real documents through this module and chooses, per language,
+the smallest threshold at which at most 1 run in 400 stops before reading the source that
+answers the question. The measurement is why Arabic's is 0.9 and English's 0.7: at 0.7 Arabic
+stopped prematurely in 11.7% of runs against English's 0.24%, the likely cause being that a
+trigram unit credits unrelated Arabic text with covering a query's terms far more readily than
+a word unit does.
+`--check` keeps the record, the code and the defaults from drifting apart.
 """
 
 from __future__ import annotations

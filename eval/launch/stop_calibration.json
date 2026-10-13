@@ -1,0 +1,242 @@
+{
+  "criterion": {
+    "premature_stop_tolerance": "1 in 400",
+    "rule": "the smallest grid threshold meeting the tolerance",
+    "set_by": "founder decision, 2026-10-13"
+  },
+  "gold": {
+    "corpus_sha256": "5440adaf561d5e27cb43501e7fdb16ff4aaa7fcf2b3090bd175c529efc3a5d37",
+    "documents": {
+      "ar": 107,
+      "en": 108
+    },
+    "pairs_sha256": "cca6acc3e1f76465bd2bcdc39882a25318f0407d8e2b33b65bf6a29735bead36",
+    "version": "v2"
+  },
+  "languages": {
+    "ar": {
+      "chosen_threshold": 0.9,
+      "configured_threshold": 0.9,
+      "min_sources": 3,
+      "pairs": 105,
+      "premature_at_chosen_by_min_sources": {
+        "2": 0,
+        "3": 0,
+        "4": 0,
+        "5": 0
+      },
+      "runs": 1260,
+      "sweep": [
+        {
+          "premature": 487,
+          "premature_rate": 0.3865,
+          "runs": 1260,
+          "stop_rate": 1.0,
+          "stopped": 1260,
+          "threshold": 0.5
+        },
+        {
+          "premature": 403,
+          "premature_rate": 0.3198,
+          "runs": 1260,
+          "stop_rate": 0.9968,
+          "stopped": 1256,
+          "threshold": 0.55
+        },
+        {
+          "premature": 323,
+          "premature_rate": 0.2563,
+          "runs": 1260,
+          "stop_rate": 0.9881,
+          "stopped": 1245,
+          "threshold": 0.6
+        },
+        {
+          "premature": 233,
+          "premature_rate": 0.1849,
+          "runs": 1260,
+          "stop_rate": 0.9659,
+          "stopped": 1217,
+          "threshold": 0.65
+        },
+        {
+          "premature": 147,
+          "premature_rate": 0.1167,
+          "runs": 1260,
+          "stop_rate": 0.9325,
+          "stopped": 1175,
+          "threshold": 0.7
+        },
+        {
+          "premature": 73,
+          "premature_rate": 0.0579,
+          "runs": 1260,
+          "stop_rate": 0.8302,
+          "stopped": 1046,
+          "threshold": 0.75
+        },
+        {
+          "premature": 29,
+          "premature_rate": 0.023,
+          "runs": 1260,
+          "stop_rate": 0.677,
+          "stopped": 853,
+          "threshold": 0.8
+        },
+        {
+          "premature": 8,
+          "premature_rate": 0.0063,
+          "runs": 1260,
+          "stop_rate": 0.3675,
+          "stopped": 463,
+          "threshold": 0.85
+        },
+        {
+          "premature": 0,
+          "premature_rate": 0.0,
+          "runs": 1260,
+          "stop_rate": 0.0921,
+          "stopped": 116,
+          "threshold": 0.9
+        },
+        {
+          "premature": 0,
+          "premature_rate": 0.0,
+          "runs": 1260,
+          "stop_rate": 0.0008,
+          "stopped": 1,
+          "threshold": 0.95
+        }
+      ]
+    },
+    "en": {
+      "chosen_threshold": 0.7,
+      "configured_threshold": 0.7,
+      "min_sources": 3,
+      "pairs": 106,
+      "premature_at_chosen_by_min_sources": {
+        "2": 3,
+        "3": 3,
+        "4": 3,
+        "5": 3
+      },
+      "runs": 1272,
+      "sweep": [
+        {
+          "premature": 64,
+          "premature_rate": 0.0503,
+          "runs": 1272,
+          "stop_rate": 0.9701,
+          "stopped": 1234,
+          "threshold": 0.5
+        },
+        {
+          "premature": 27,
+          "premature_rate": 0.0212,
+          "runs": 1272,
+          "stop_rate": 0.9033,
+          "stopped": 1149,
+          "threshold": 0.55
+        },
+        {
+          "premature": 13,
+          "premature_rate": 0.0102,
+          "runs": 1272,
+          "stop_rate": 0.7807,
+          "stopped": 993,
+          "threshold": 0.6
+        },
+        {
+          "premature": 7,
+          "premature_rate": 0.0055,
+          "runs": 1272,
+          "stop_rate": 0.5267,
+          "stopped": 670,
+          "threshold": 0.65
+        },
+        {
+          "premature": 3,
+          "premature_rate": 0.0024,
+          "runs": 1272,
+          "stop_rate": 0.2115,
+          "stopped": 269,
+          "threshold": 0.7
+        },
+        {
+          "premature": 0,
+          "premature_rate": 0.0,
+          "runs": 1272,
+          "stop_rate": 0.07,
+          "stopped": 89,
+          "threshold": 0.75
+        },
+        {
+          "premature": 0,
+          "premature_rate": 0.0,
+          "runs": 1272,
+          "stop_rate": 0.0165,
+          "stopped": 21,
+          "threshold": 0.8
+        },
+        {
+          "premature": 0,
+          "premature_rate": 0.0,
+          "runs": 1272,
+          "stop_rate": 0.0,
+          "stopped": 0,
+          "threshold": 0.85
+        },
+        {
+          "premature": 0,
+          "premature_rate": 0.0,
+          "runs": 1272,
+          "stop_rate": 0.0,
+          "stopped": 0,
+          "threshold": 0.9
+        },
+        {
+          "premature": 0,
+          "premature_rate": 0.0,
+          "runs": 1272,
+          "stop_rate": 0.0,
+          "stopped": 0,
+          "threshold": 0.95
+        }
+      ]
+    }
+  },
+  "limits": [
+    "A pair has one relevant document, so no run has several sources that agree: stop rates are a floor on how often a real run stops, and the choice rests on the premature rate alone.",
+    "Queries are titles, wholly covered once their document is read; nothing is tuned on what happens after the relevant document arrives.",
+    "Neighbours are read best-match first, the hardest order for a signal to survive."
+  ],
+  "method": {
+    "batch_ceiling": 6,
+    "batch_sizes": [
+      1,
+      2
+    ],
+    "grid": [
+      0.5,
+      0.55,
+      0.6,
+      0.65,
+      0.7,
+      0.75,
+      0.8,
+      0.85,
+      0.9,
+      0.95
+    ],
+    "min_batches": 2,
+    "other_documents": "the query's 11 nearest neighbours, best match first",
+    "relevant_document": "read first in every batch position from 1 to the ceiling",
+    "stand_in_retriever": "idf-weighted term overlap, integer-valued, ties by id",
+    "weights": {
+      "consistency": 0.3,
+      "coverage": 0.4,
+      "saturation": 0.3
+    }
+  },
+  "what": "Deep Research's stop threshold, per language, chosen against the premature-stop rate on simulated runs over the gold set (§12.3, §32.47). Derived by `tools/stop_calibration.py`; `--check` re-derives it."
+}

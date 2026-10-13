@@ -689,16 +689,6 @@ class AppSettings(BaseSettings):
     general-photo CLIP encoder, or a reranker rather than an embedder. §28's licensing
     register carries this model's terms."""
 
-    visual_embedding_dimensions: int = Field(default=2048, gt=0, le=4000)
-    """The configured model's native output width — `halfvec`-indexable to 4000
-    dimensions rather than `vector`'s 2000 (§32.14 governs `EMBEDDING_DIMENSIONS`, not
-    this column). 2048 for the confirmed model, verified against real API responses from
-    two independent runs rather than the vendor's claim alone
-    (`eulen/knowledge/models.py`'s `VISUAL_EMBEDDING_DIMENSIONS`). Configuration rather
-    than a bare constant because a future model change moves this and the migration's own
-    `halfvec(N)` together, deliberately — changing it without a new migration would be
-    exactly the drift `tests/eulen/data/test_migrations.py` exists to catch."""
-
     visual_embedding_image_long_side: int = Field(default=1536, gt=0)
     """The largest side a rendered page is sent at, in pixels — unchanged from the
     confirmed experimental configuration (`tools/pixel_retrieval.py:IMAGE_LONG_SIDE`).
@@ -1536,27 +1526,36 @@ class AppSettings(BaseSettings):
     deep_research_stop_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
     """The confidence threshold a Deep Research run stops at (§12.3, §32.47).
 
-    "Unvalidated defaults, not laws" — calibrated against Eulen's own corpora before
-    being trusted, separately per language (§12.3). This is the English default; see
-    `deep_research_stop_threshold_ar` for Arabic's."""
+    Calibrated per language on the gold set (`tools/stop_calibration.py`, record at
+    `eval/launch/stop_calibration.json`, kept true by `--check`): the smallest threshold at
+    which at most 1 simulated run in 400 stops before reading the source that answers the
+    question. This is English's; see `deep_research_stop_threshold_ar` for Arabic's."""
 
-    deep_research_stop_threshold_ar: float = Field(default=0.7, ge=0.0, le=1.0)
+    deep_research_stop_threshold_ar: float = Field(default=0.9, ge=0.0, le=1.0)
     """Arabic's stop threshold, held separately from English's (§12.3).
 
     §12.3 requires calibration "separately per language, because the coverage term is
     purely lexical and surface term-frequency is a poor coverage proxy under Arabic
-    morphology" — a single shared threshold would silently assume the two calibrate
-    alike."""
+    morphology" -- and the measurement found exactly that: at English's 0.7, 11.7% of the
+    simulated Arabic runs stopped before the source that answers the question, against 0.24%
+    in English (the trigram unit is the likely cause: it credits unrelated Arabic text with
+    covering a query's terms far more readily than a word unit does). 0.9 is the first value
+    that meets the same tolerance, and the price is that an Arabic run rarely stops early --
+    9% of the simulated runs stopped at all -- and mostly runs to its batch ceiling, which
+    the batch, tool-call and credit ceilings bound (`eval/launch/stop_calibration.json`)."""
 
     deep_research_stop_min_sources: int = Field(default=3, gt=0)
     """The fewest distinct sources an English run reads before it may be judged saturated
     (§12.3, `eulen.agent.stopcondition`): a signal computed from fewer is an artefact of how
-    little was read, not of the question."""
+    little was read, not of the question. At the calibrated threshold the number of simulated
+    runs that stop prematurely is the same at every minimum from 2 to 5
+    (`eval/launch/stop_calibration.json`), so the minimum is not what makes a run safe; it is
+    kept at 3 so that agreement is never judged on a single pair of sources."""
 
     deep_research_stop_min_sources_ar: int = Field(default=3, gt=0)
     """Arabic's minimum sources, held apart from English's for the reason the threshold is —
-    the two term units are not comparable. Chosen against the same scenario suite
-    (`tests/eulen/agent/stop_corpus.py`); to be re-measured on Eulen's own corpora."""
+    the two term units are not comparable. Held at 3 for the same reason, with the
+    same check recorded for Arabic (`eval/launch/stop_calibration.json`)."""
 
     deep_research_stop_min_batches: int = Field(default=2, gt=0)
     """The fewest searched batches before a run may be judged saturated: saturation is a
@@ -1590,11 +1589,6 @@ class AppSettings(BaseSettings):
     at four panelists — and its hold is the sum of those calls' hard bounds
     (`eulen.agent.council`), so changing this changes the hold with it rather than drifting
     from a weight."""
-
-    scheduled_task_min_interval_minutes: int = Field(default=5, gt=0)
-    """The floor on a recurring task's interval, in minutes (§14.2). [DECIDED]
-
-    Prevents a runaway schedule from becoming a self-inflicted denial of service."""
 
     agent_run_lease_seconds: int = Field(default=60, gt=0)
     """How long a Deep Research or Council executor's claim on a run lasts without being

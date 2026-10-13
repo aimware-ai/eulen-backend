@@ -156,6 +156,13 @@ dependencies = [
     # §21's core-component discipline says to adopt rather than hand-roll. Licence:
     # BSD-3-Clause (§28's standing check) — permissive, no obligations.
     "python-dateutil>=2.9",
+    # The IANA time-zone database `zoneinfo` resolves a task's timezone against. Without it
+    # `zoneinfo` reads the operating system's copy, and an image that ships none (a slim
+    # container, Windows) resolves no zone at all -- every new task would be refused as an
+    # "unrecognised timezone" and every existing one would fail to schedule. Declaring it makes
+    # the database part of the lockfile rather than an assumption about the host. Licence:
+    # Apache-2.0 (§28's standing check).
+    "tzdata>=2025.2",
     # Workspace export (§16.4, §32.18, Phase 11): `python-docx`, `openpyxl`, `python-pptx`
     # and WeasyPrint for PDF via an HTML/CSS intermediate — the architecture's own decided
     # stack, chosen specifically because WeasyPrint shapes text through Pango/HarfBuzz,

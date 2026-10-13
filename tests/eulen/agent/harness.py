@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.base import AppSettings
 from eulen.accounts.buckets import Capacities, Outcome, PoolState, SpendResult, SpendSource
 from eulen.accounts.credits import CreditService
+from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Pool, Window
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
@@ -42,6 +43,7 @@ from eulen.inference.client import Completion, InferenceRequest, ProviderError, 
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.structured import StructuredResult
 from eulen.inference.wire import Message, ToolCall
+from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.retrieval import Grounding
 from tests.conftest import CATALOGUED_CHAT_MODEL
@@ -339,6 +341,29 @@ def passage(label: str, *, document: uuid.UUID | None = None, size: int = 300) -
     )
 
 
+EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-0.6B"
+
+
+class Embedder:
+    """`chat.runtime.build_embedder`'s function: a vector per string and the call it cost, or no
+    vector (and no call, as the real one reports a provider that could not answer) when told to
+    fail."""
+
+    def __init__(self, *, fails: bool = False) -> None:
+        self.fails = fails
+        self.queries: list[str] = []
+
+    async def __call__(self, text: str) -> Embedded:
+        self.queries.append(text)
+        if self.fails:
+            return Embedded(vectors=None, calls=())
+        usage = Usage(input_tokens=24, cached_input_tokens=0, output_tokens=0)
+        call = usage.as_model_call(
+            Purpose.EMBEDDING, model_requested=EMBEDDING_MODEL, occurred_at=datetime.now(UTC)
+        )
+        return Embedded(vectors=([0.25] * 8,), calls=(call,))
+
+
 class Retrieval:
     """The retrieval hierarchy as a table from query to ranked passages, patched in over
     `retrieval.descend`. Records what was asked."""
@@ -346,9 +371,12 @@ class Retrieval:
     def __init__(self) -> None:
         self.table: dict[str, list[Passage]] = {}
         self.asked: list[str] = []
+        self.vectors: list[tuple[float, ...] | None] = []
+        """The query vector each search ranked with, or `None` for a lexical-only search."""
 
     async def descend(self, registry: Any, *, request: Any, **_: Any) -> Grounding:
         self.asked.append(request.query)
+        self.vectors.append(request.embedding)
         return Grounding(passages=tuple(self.table.get(request.query, [])))
 
 
