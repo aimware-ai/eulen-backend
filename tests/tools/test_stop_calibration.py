@@ -19,6 +19,7 @@ from config import Environment, load_settings
 from eulen.agent.stopcondition import StopWeights, new_statistics
 from eulen.knowledge.evaluation import gold as gold_set
 from tools import stop_calibration as calibration
+from tools import stop_embeddings
 
 WEIGHTS = StopWeights(coverage=0.4, consistency=0.3, saturation=0.3, threshold=0.7, min_sources=3)
 
@@ -63,7 +64,7 @@ def test_each_languages_configured_threshold_is_its_calibrated_one(
     block = derived["languages"][language]
 
     assert block["chosen_threshold"] == configured
-    [row] = [row for row in block["sweep"] if row["threshold"] == configured]
+    [row] = [row for row in block["single_answer"]["sweep"] if row["threshold"] == configured]
     assert row["premature"] * calibration.PREMATURE_TOLERANCE_DENOMINATOR <= row["runs"]
 
 
@@ -71,33 +72,43 @@ def test_each_languages_configured_threshold_is_its_calibrated_one(
 def test_the_chosen_threshold_is_the_smallest_that_meets_the_tolerance(
     derived: dict[str, Any], language: str
 ) -> None:
-    rows = derived["languages"][language]["sweep"]
-    chosen = derived["languages"][language]["chosen_threshold"]
+    """The tolerance is enforced on the scenario that can resolve it — the single-answer set,
+    which has more runs than 1-in-400 needs — and the smaller one is reported instead."""
+    block = derived["languages"][language]
+    rows = block["single_answer"]["sweep"]
+    chosen = block["chosen_threshold"]
 
+    assert block["single_answer"]["resolvable"]
+    assert not block["multi_source"]["resolvable"]
     for row in rows:
         meets = row["premature"] * calibration.PREMATURE_TOLERANCE_DENOMINATOR <= row["runs"]
         assert meets == (row["threshold"] >= chosen)
 
 
-def test_arabic_needs_a_higher_threshold_than_english_and_the_record_shows_why(
-    derived: dict[str, Any],
-) -> None:
-    """The finding the calibration exists for: English's threshold applied to Arabic stops
-    prematurely often, so the two are not interchangeable (§12.3)."""
+def test_englishs_threshold_does_not_transfer_to_arabic(derived: dict[str, Any]) -> None:
+    """§12.3's reason for calibrating separately: the two term units are not comparable, so
+    English's threshold applied to Arabic stops prematurely above the tolerance."""
     english, arabic = derived["languages"]["en"], derived["languages"]["ar"]
-    at_english = [row for row in arabic["sweep"] if row["threshold"] == english["chosen_threshold"]]
+    [row] = [
+        row
+        for row in arabic["single_answer"]["sweep"]
+        if row["threshold"] == english["chosen_threshold"]
+    ]
 
     assert arabic["chosen_threshold"] > english["chosen_threshold"]
-    [row] = at_english
-    assert row["premature_rate"] > 10 * (1 / calibration.PREMATURE_TOLERANCE_DENOMINATOR)
+    assert row["premature_rate"] > 1 / calibration.PREMATURE_TOLERANCE_DENOMINATOR
 
 
-def test_the_minimum_sources_do_not_change_what_the_chosen_threshold_lets_through(
+def test_the_record_shows_the_premature_count_for_every_minimum_sources_checked(
     derived: dict[str, Any],
 ) -> None:
+    """The minimum is a knob a reader can see the effect of, on both scenarios: the record
+    carries a count for every value the tool checks, at the threshold it chose."""
     for block in derived["languages"].values():
-        counts = set(block["premature_at_chosen_by_min_sources"].values())
-        assert len(counts) == 1
+        for scenario in ("single_answer", "multi_source"):
+            counts = block[scenario]["premature_at_chosen_by_min_sources"]
+            assert set(counts) == {str(minimum) for minimum in calibration.MIN_SOURCES_CHECKED}
+            assert all(count is not None for count in counts.values())
 
 
 def test_the_record_names_the_gold_set_it_was_derived_from(derived: dict[str, Any]) -> None:
@@ -190,10 +201,10 @@ def test_the_neighbours_are_the_most_alike_documents_best_first_with_ties_broken
         )
     }
 
-    found = calibration.neighbours("mitosis cell division", documents, exclude="a")
+    found = calibration.neighbours("mitosis cell division", documents, exclude={"a"})
 
     assert [document.id for document in found] == ["b", "d", "c"]
-    assert found == calibration.neighbours("mitosis cell division", documents, exclude="a")
+    assert found == calibration.neighbours("mitosis cell division", documents, exclude={"a"})
 
 
 def test_a_corpus_the_tolerance_cannot_be_met_on_has_no_chosen_threshold() -> None:
@@ -209,3 +220,122 @@ def test_a_corpus_the_tolerance_cannot_be_met_on_has_no_chosen_threshold() -> No
 def test_the_tool_refuses_a_missing_gold_set(tmp_path: Path) -> None:
     with pytest.raises((gold_set.GoldSetError, FileNotFoundError)):
         calibration.build_evidence(tmp_path)
+
+
+# ------------------------------------------------- the curated multi-source set ---
+
+
+def test_the_curated_cases_name_documents_the_corpus_holds() -> None:
+    gold, curated = calibration.load_cases(calibration.STOP_DIRECTORY)
+    known = {document.id: document for document in gold.documents}
+
+    assert curated
+    for case in curated:
+        assert len(case.sources) >= 2
+        for source in case.sources:
+            assert source.document in known
+            assert known[source.document].language == case.language
+            assert source.answers.strip()
+
+
+def test_every_curated_source_survives_the_judge() -> None:
+    """A curated source is the reference: it was read and verified, so a judge that misses one
+    is recorded as a disagreement rather than obeyed."""
+    annotation = calibration.load_labels(calibration.STOP_DIRECTORY)
+
+    assert annotation["cases"]
+    for block in annotation["cases"].values():
+        assert set(block["curated"]) <= set(block["relevant"])
+
+
+def test_the_judge_answered_for_every_document_and_recorded_its_disagreements() -> None:
+    gold, curated = calibration.load_cases(calibration.STOP_DIRECTORY)
+    annotation = calibration.load_labels(calibration.STOP_DIRECTORY)
+    per_language = {
+        language: len(calibration.documents_of(gold, language)) for language in gold_set.LANGUAGES
+    }
+
+    assert annotation["agreement"]["unanswered"] == []
+    assert annotation["agreement"]["documents_judged"] == sum(
+        per_language[case.language] for case in curated
+    )
+    judged = annotation["agreement"]["judge_relevant_not_curated"]
+    assert isinstance(judged, list)
+
+
+def test_a_case_demands_no_more_sources_than_its_labels_offer() -> None:
+    """A case the corpus answers with fewer than `min_sources` documents cannot ask a run to
+    read more than exist."""
+    gold, curated = calibration.load_cases(calibration.STOP_DIRECTORY)
+    case = curated[0]
+    only = sorted(calibration.documents_of(gold, case.language))[0]
+    labels = {case.id: [only]}
+
+    cases = [
+        one
+        for one in calibration.multi_source_cases_for(gold, curated, labels, case.language, 6, 3)
+        if one.query == case.query
+    ]
+
+    assert cases
+    for one in cases:
+        present = {
+            document.id for batch in one.batches for document in batch if document.id == only
+        }
+        assert present == {only}
+        assert any(document.id == only for batch in one.batches for document in batch)
+
+
+def test_the_tolerance_is_enforced_only_on_a_scenario_that_can_resolve_it() -> None:
+    big = [
+        {"threshold": 0.5, "premature": 4, "runs": 1000},
+        {"threshold": 0.6, "premature": 0, "runs": 1000},
+    ]
+    small = [
+        {"threshold": 0.5, "premature": 3, "runs": 50},
+        {"threshold": 0.6, "premature": 3, "runs": 50},
+    ]
+
+    # The 50-run scenario is reported, not enforced: 0.5 fails only the larger one.
+    assert calibration.choose_combined(big, small) == 0.6
+    # Nothing resolvable: every scenario is enforced, because a threshold has to come from one.
+    assert calibration.choose_combined(small) is None
+    never = [{"threshold": 0.5, "premature": 100, "runs": 1000}]
+    assert calibration.choose_combined(never) is None
+
+
+def test_the_semantic_arm_is_reported_for_both_scenarios(derived: dict[str, Any]) -> None:
+    for block in derived["languages"].values():
+        for scenario in ("single_answer", "multi_source"):
+            arm = block["semantic_arm"][scenario]
+            assert arm["available"]
+            assert arm["model"] == derived["vectors"]["model"]
+            assert arm["sweep"]
+
+
+def test_the_embedding_evidence_round_trips_through_its_quantisation() -> None:
+    """The comparison reads committed int8 vectors: the error the quantisation adds has to stay
+    far below the differences it reads, or the arm would be measuring its own rounding."""
+    vector = [0.11, -0.72, 0.35, 0.002, 0.62, -0.18]
+    scale, encoded = stop_embeddings._quantise(vector)
+
+    restored = stop_embeddings.dequantise(scale, encoded)
+
+    assert len(restored) == len(vector)
+    norm = sum(value * value for value in vector) ** 0.5
+    cosine = sum(a * b for a, b in zip(vector, restored, strict=True)) / norm
+    assert cosine > 0.999
+
+
+def test_the_committed_vectors_cover_every_document_and_query() -> None:
+    gold, curated = calibration.load_cases(calibration.STOP_DIRECTORY)
+    stored = stop_embeddings.load(calibration.STOP_DIRECTORY / calibration.STOP_VECTORS_FILE)
+    keys = stored["vectors"]
+
+    for document in gold.documents:
+        for chunk in document.chunks:
+            assert f"doc:{document.id}:{chunk.id}" in keys
+    for case in curated:
+        assert f"query:{case.id}" in keys
+    for pair in gold.pairs:
+        assert f"query:{pair.id}" in keys

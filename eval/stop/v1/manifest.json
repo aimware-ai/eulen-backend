@@ -1,0 +1,29 @@
+{
+  "version": "v1",
+  "description": "Eulen's multi-source stop-evaluation set: 22 queries — 12 English, 10 Arabic — each answered by two or three of the gold corpus's real documents, so a Deep Research run has to read several sources that each carry part of the answer before it has read enough (§12.3, §32.47). Built because the single-answer scenario cannot exercise the consistency term at all: with one relevant document per query, no run ever reads two sources that agree, and the stop rate it reports is a floor rather than a measurement.",
+  "why_hand_curated": "The relevance labels are read out of the documents themselves, not inferred from similarity. A synthetic construction — calling a query's nearest neighbours 'relevant' — would measure the stop condition against the same notion of similarity the signal already uses, and would score a pass for agreeing with itself. Every judgement here cites, per document, the finding that answers the query, and a reader can check it against the document.",
+  "criteria": [
+    "A document is relevant to a query when it states at least one finding the query asks for. It is not enough to share vocabulary with the query, mention the topic in passing, or be about the same broad field.",
+    "The finding must be substantive: a result, a method, a definition, or a measured outcome, drawn from the document's own abstract. A document that only announces a topic without reporting anything is not relevant.",
+    "Sources are independent: each relevant document is a different paper. Two passages of one paper are one source (§12.3).",
+    "The documents in a case are complementary rather than overlapping: each answers a part of the query the others do not, so reading only some of them leaves part of the query unanswered.",
+    "A case's source list is complete: reading every listed document answers the whole query, and no listed document is redundant against the others."
+  ],
+  "construction": "A cohort of real documents on one subject was first read (title and abstract) and then a query was written that the cohort jointly answers, so the query follows the documents rather than the documents being searched for to fit a query. Cohorts were chosen from the gold corpus only, so every document already carries its provenance and licence in `eval/gold/v2/corpus.jsonl`, and no new text enters the repository.",
+  "annotation": {
+    "evidence_used": "Each document's title and first chunk (its abstract), read directly from the gold corpus. The stop condition reads a document's title and chunks, so the annotation is made on the same text the signal sees.",
+    "passes": [
+      "Inclusion — for each candidate document, judge criteria 1 and 2 against the abstract: does it state a finding the query asks for, and is the finding substantive. Documents that fail are dropped from the cohort.",
+      "Completeness — for each surviving cohort, judge criteria 3 to 5 against every other document in the corpus's language, because the corpus is dense and the cohort's nearest neighbours are often relevant too. `tools/stop_annotation.py` asks a judge model that question for every document, in batches, and records its verdicts in `labels.json`.",
+      "Disagreement resolution — a document is labelled relevant when the judge says so OR when it is one of the curated sources, since the curated ones were read and verified. Every disagreement in either direction is recorded in `labels.json` under `agreement` rather than resolved silently."
+    ],
+    "reference": "The curated cohorts are the reference reading: a judge that calls a curated source irrelevant is recorded as a disagreement and overruled, and a document it adds is taken as evidence that the cohort was incomplete, which is what a dense corpus produces.",
+    "independent_rater": "The judge model is a second rater, not a second human annotator: it cannot overrule a curated label, and where it differs the difference is committed beside the labels. The repo's own judge-validation pattern is the same shape."
+  },
+  "limits": [
+    "The relevance labels are one curator's reading of the abstracts, completed and challenged by a judge model over the whole corpus. They are not two independent trained annotators.",
+    "Only the abstract is read, so a document whose abstract is silent on a part of the query that its body answers would be labelled not relevant by both the curator and the judge. It makes the labels conservative — the set is no easier to stop on than reality.",
+    "The reading order is still simulated: a case's distractors are the query's nearest neighbours by the calibration's stand-in retriever, and the answering documents are placed to arrive last. A real run's order is the model's own.",
+    "Cohorts are drawn from a corpus that is genuinely topically scattered, so the queries are the ones the corpus can support rather than a random sample of what students ask."
+  ]
+}

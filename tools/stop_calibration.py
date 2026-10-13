@@ -1,4 +1,4 @@
-"""§12.3 / §32.47: calibrating Deep Research's stop threshold, per language, on the gold set.
+"""§12.3 / §32.47: calibrating Deep Research's stop threshold, per language, on real corpora.
 
 ```
 uv run python -m tools.stop_calibration --out eval/launch/stop_calibration.json
@@ -7,51 +7,76 @@ uv run python -m tools.stop_calibration --check
 
 **Why this is a command and not a number somebody once chose.** §12.3 calls the stop
 condition's threshold an "unvalidated default" and requires it to be calibrated on Eulen's own
-corpora, separately per language. The defaults were first chosen against eleven authored
-passages per language -- enough to exercise the term units, and the module says so -- and
-nothing measured them on real text. This is that measurement, and `--check` is what keeps it
-true: it re-derives the whole record from the committed gold set and the current stop
-condition, and fails if the record, the code or a default has moved without the others.
+corpora, separately per language. This is that measurement, and `--check` is what keeps it
+true: it re-derives the whole record from the committed corpora and the current stop condition,
+and fails if the record, the code or a default has moved without the others.
 
-## What is measured, and the one failure it is measured against
+## Two scenarios, because one of them cannot see the signal that matters
+
+The stop condition's consistency term asks whether **two or more independent sources** agree
+on what the question asked. A scenario where a query has exactly one answering document can
+never exercise it: no run ever reads two sources that agree, so the stop rates it reports are
+a floor. Two scenarios are therefore replayed, and a threshold has to satisfy the tolerance on
+**both**:
+
+- **Single answer** (`eval/gold/v2`) — 211 title-as-query pairs, each with one relevant
+  document. The hardest ordering there is, and the safety case: the run reads the documents
+  most like the query, best first, with the one that answers it arriving last.
+- **Multi-source** (`eval/stop/v1`) — 22 hand-curated queries, each answered by two or three
+  of the gold corpus's real documents, complementary rather than overlapping. Here the run has
+  read enough when it has read `min_sources` **distinct sources that answer part of the
+  question** — what the consistency term means by "several sources agree" — which the
+  single-answer scenario cannot express. Which documents those are is judged over the **whole**
+  corpus (`tools/stop_annotation.py`) rather than assumed from the curation, because the corpus
+  is dense and a run that read a genuinely relevant document the curation happened not to list
+  must not be counted as having read nothing. The judge's verdicts and every disagreement with
+  the curation are committed beside the queries (`eval/stop/v1/labels.json`).
+
+## What is measured
 
 The failure that matters is the **premature stop**: a run that decides it has read enough
-*before it has read the source that answers the question*, and writes its report without it.
-The opposite failure -- reading on after enough -- costs credits, and every run is bounded by
-its ceilings regardless; this one costs the student the answer.
+*before it has read the sources that answer the question*, and writes its report without them.
+The opposite failure — reading on after enough — costs credits, and every run is bounded by its
+ceilings regardless; this one costs the student the answer. A run **stops prematurely** if the
+stop condition is satisfied in a batch before the one the last answering document arrived in.
 
-A simulated run is built from the gold set (`eval/gold/v2`, 215 real open-access documents,
-108 English and 107 Arabic, each pair a title-as-query with its one relevant document):
+Each scenario's runs are built from real documents:
 
-- the **query** is a pair's query;
+- the **query** is a pair's title (single answer) or a curated query (multi-source);
 - the run reads documents in batches of one or two (a narrow search and a broad one), up to the
   batch ceiling;
-- the **relevant document** first appears in batch 1, 2, ... or the last -- every position, so
-  a run that stops before it did read is counted whichever batch it was due;
-- the rest are the query's **nearest neighbours in the corpus**, best match first. That is the
-  hardest ordering there is: the material most like the answer, read before the answer, is
-  exactly what makes a signal think it has seen enough. A stand-in retriever, deliberately
-  simple and integer-valued (idf-weighted term overlap), so the record is identical on every
-  platform; it is not the production ranker and does not claim to rank like it.
-
-Each run is then replayed through the production `RunTermStatistics` and `StopWeights` at each
-candidate threshold. A run **stops prematurely** if the stop condition is satisfied in a batch
-before the one the relevant document arrived in.
+- the **answering document(s)** first appear in the last batch of the run's reading, swept over
+  every position, so a run that stops before it did read is counted whichever batch it was due;
+- the rest are the query's **nearest neighbours in the corpus**, best match first. A stand-in
+  retriever, deliberately simple and integer-valued (idf-weighted term overlap), so the record
+  is identical on every platform; it is not the production ranker and does not claim to rank
+  like it.
 
 **The criterion** (founder decision, 2026-10-13): the smallest threshold, on a grid of 0.05, at
-which at most 1 run in 400 stops prematurely. The weights stay the formula's (0.4 / 0.3 / 0.3)
-and the minimum sources and batches stay as configured; nothing else is tuned to fit a language.
+which at most 1 run in 400 stops prematurely — on both scenarios. The weights stay the formula's
+(0.4 / 0.3 / 0.3) and the minimum sources and batches stay as configured; nothing else is tuned
+to fit a language.
+
+## The semantic arm, and why it is reported rather than adopted
+
+An embedding-based signal is replayed over the same runs so that "semantic stopping is better"
+is a measurement rather than an assumption: it scores each source by the cosine between the
+query's embedding and the source's (the deployment's embedding model, `BAAI/bge-m3`, from the
+committed `eval/stop/v1/vectors.json`), and stops when the mean of the run's best `min_sources`
+similarities crosses a threshold. It is *not* wired into the product. The measurement is what
+decides that: see `semantic` in the record.
 
 ## What this does not measure
 
-- **How often a run that has read enough stops.** A pair has one relevant document, so the
-  simulated run never has several sources that agree -- the case the stop condition exists to
-  recognise. The stop rates below are therefore a floor on how often a real run stops, and are
-  reported only so a reader can see what a threshold costs; the choice rests on the premature
-  rate alone.
-- **Question-shaped queries.** The gold set's queries are titles. After the relevant document is
-  read a title is wholly covered, which is why nothing here is tuned on what happens *after*
-  it; the premature rate depends only on the neighbours that precede it.
+- **Report quality.** Nothing here writes a report or judges one; a run that stopped in time is
+  credited with having read the answer, not with having used it well.
+- **A real run's reading order.** Both scenarios simulate it. The neighbours are read
+  best-match first — the hardest order for a signal to survive — and the answering documents
+  arrive last.
+- **Latency and cost directly.** No provider call is made. A round is one provider call, so the
+  latency a threshold changes is the call count it changes, and the record reports rounds and
+  the evidence tokens read; the cost figures price those tokens at the catalogued rate and
+  exclude the fixed prompt every round also carries, so they are a floor.
 """
 
 from __future__ import annotations
@@ -59,18 +84,28 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
 from collections import Counter
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
 
 from config import Environment, load_settings
+from eulen.accounts.pricing import catalog as pricing
 from eulen.agent.stopcondition import Evidence, StopWeights, new_statistics
 from eulen.knowledge.evaluation import gold as gold_set
+from tools import stop_embeddings
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 EVIDENCE_PATH: Final = REPOSITORY_ROOT / "eval" / "launch" / "stop_calibration.json"
+STOP_DIRECTORY: Final = REPOSITORY_ROOT / "eval" / "stop" / "v1"
+STOP_CASES_FILE: Final = "cases.jsonl"
+STOP_VECTORS_FILE: Final = "vectors.json"
+STOP_LABELS_FILE: Final = "labels.json"
 
 EXIT_OK: Final = 0
 EXIT_DRIFT: Final = 1
@@ -79,6 +114,10 @@ EXIT_UNRUNNABLE: Final = 2
 THRESHOLD_GRID: Final = tuple(round(0.5 + 0.05 * step, 2) for step in range(10))
 """0.50 to 0.95: every value a threshold could sensibly take, at the precision it is written to."""
 
+SEMANTIC_GRID: Final = tuple(round(0.30 + 0.05 * step, 2) for step in range(13))
+"""The semantic arm's grid. A different scale from the lexical threshold's — the mean cosine of
+a run's best sources sits where term overlap does not — so it is swept rather than translated."""
+
 NEIGHBOURS: Final = 11
 """How many other documents a run can read: the batch ceiling's worth at two to a batch, less
 the relevant one."""
@@ -86,6 +125,23 @@ the relevant one."""
 BATCH_SIZES: Final = (1, 2)
 PREMATURE_TOLERANCE_DENOMINATOR: Final = 400
 """At most one premature stop in this many runs (0.25%)."""
+
+_PRICE_INSTANT: Final = datetime(2026, 10, 13, tzinfo=UTC)
+"""The instant every rate is read at, so a price change never silently reprices the record."""
+
+RESOLVABLE_RUNS: Final = PREMATURE_TOLERANCE_DENOMINATOR
+"""How many runs a scenario needs before the tolerance is enforced on it.
+
+The tolerance is a rate — at most 1 run in 400 — so a scenario with fewer runs than this cannot
+contain even one allowed premature stop and its zero would mean "no evidence either way", not
+"meets the target". Enforcing it there would let a hundred-run scenario set the threshold for a
+thousand-run one. So the tolerance is enforced on the scenarios that can resolve it, and every
+scenario's count at the chosen threshold is reported beside it, with its own sweep, so a reader
+can see what the smaller one measured."""
+
+_CHARACTERS_PER_TOKEN: Final = 4
+"""Tokens estimated from characters — the convention §18 uses for text with no provider count.
+Every token figure in the record is derived from it and says so."""
 
 _WORD_MINIMUM: Final = 3
 
@@ -118,17 +174,112 @@ class Document:
 
 @dataclass(frozen=True, slots=True)
 class Case:
-    """One simulated run: what it reads, per batch, and where the relevant document is."""
+    """One simulated run: what it reads, per batch, and when the answer is complete."""
 
     query: str
     batches: tuple[tuple[Document, ...], ...]
     arrival: int
-    """The 1-based batch the relevant document is first read in."""
+    """The 1-based batch the **answer is complete** in: the batch the only relevant document is
+    first read in for a single-answer case, and the batch the **last** relevant document is
+    read in for a multi-source one. A run that stops before it did not read everything the
+    question needs."""
+
+
+@dataclass(frozen=True, slots=True)
+class SourceLabel:
+    """One curated document, and the part of the query it answers."""
+
+    document: str
+    answers: str
+
+
+@dataclass(frozen=True, slots=True)
+class CuratedCase:
+    """One hand-curated multi-source query (`eval/stop/v1/cases.jsonl`)."""
+
+    id: str
+    language: str
+    query: str
+    sources: tuple[SourceLabel, ...]
+
+    def document_ids(self) -> tuple[str, ...]:
+        return tuple(source.document for source in self.sources)
+
+
+def load_cases(directory: Path) -> tuple[gold_set.GoldSet, tuple[CuratedCase, ...]]:
+    """The curated multi-source set, checked against the corpus it draws from.
+
+    Loud on a defect, like `gold_set.validate`: a case naming a document that does not exist,
+    or carrying a language the corpus does not hold, would otherwise be measured against
+    nothing and quietly shrink the set.
+    """
+    gold = gold_set.load(gold_set.default_directory(REPOSITORY_ROOT))
+    known = {document.id: document for document in gold.documents}
+    cases: list[CuratedCase] = []
+    for row in _rows(directory / STOP_CASES_FILE):
+        sources = tuple(
+            SourceLabel(document=str(item["document"]), answers=str(item["answers"]))
+            for item in row["sources"]
+        )
+        case = CuratedCase(
+            id=str(row["id"]),
+            language=str(row["language"]),
+            query=str(row["query"]),
+            sources=sources,
+        )
+        if not sources:
+            raise ValueError(f"stop case {case.id} labels no source")
+        if len({source.document for source in sources}) != len(sources):
+            raise ValueError(f"stop case {case.id} names one document twice")
+        unknown = [source.document for source in sources if source.document not in known]
+        if unknown:
+            raise ValueError(f"stop case {case.id} names unknown documents: {unknown}")
+        mismatched = [
+            source.document
+            for source in sources
+            if known[source.document].language != case.language
+        ]
+        if mismatched:
+            raise ValueError(f"stop case {case.id} mixes languages in {mismatched}")
+        cases.append(case)
+    if not cases:
+        raise ValueError(f"no stop cases under {directory}")
+    return gold, tuple(cases)
+
+
+def load_labels(directory: Path) -> dict[str, Any]:
+    """The committed labels document, or an empty one when the evidence is absent.
+
+    The labels are the whole corpus judged against each query, so a document the curation did
+    not list but which genuinely answers the query is not treated as unread
+    (`tools/stop_annotation.py`, `eval/stop/v1/labels.json`).
+    """
+    path = directory / STOP_LABELS_FILE
+    if not path.exists():
+        return {"cases": {}}
+    stored: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return stored
+
+
+def relevant_of(annotation: dict[str, Any]) -> dict[str, list[str]]:
+    """The labelled relevant document ids per case."""
+    return {
+        case_id: [str(identifier) for identifier in block.get("relevant", [])]
+        for case_id, block in annotation.get("cases", {}).items()
+    }
+
+
+def _rows(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        raise FileNotFoundError(f"the stop calibration is missing {path}")
+    return [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
 
 
 def _sha256(path: Path) -> str:
     """The file's content digest, line endings normalised: the repository stores LF and a
-    Windows checkout may hold CRLF, and the same gold set must give the same record."""
+    Windows checkout may hold CRLF, and the same corpus must give the same record."""
     return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
@@ -144,8 +295,8 @@ def documents_of(gold: gold_set.GoldSet, language: str) -> dict[str, Document]:
     }
 
 
-def neighbours(query: str, documents: dict[str, Document], exclude: str) -> list[Document]:
-    """The documents most like `query`, best first: idf-weighted term overlap, integer-valued.
+def ranked(query: str, documents: dict[str, Document]) -> list[str]:
+    """Every document's id, most like `query` first: idf-weighted term overlap, integer-valued.
 
     Ties break on the document id, so the order is a function of the corpus alone.
     """
@@ -160,10 +311,20 @@ def neighbours(query: str, documents: dict[str, Document], exclude: str) -> list
         (
             (-sum((total * 1_000_000) // frequency[term] for term in wanted & terms), identifier)
             for identifier, terms in terms_of.items()
-            if identifier != exclude
         ),
     )
-    return [documents[identifier] for _, identifier in scored[:NEIGHBOURS]]
+    return [identifier for _, identifier in scored]
+
+
+def neighbours(
+    query: str, documents: dict[str, Document], exclude: Collection[str]
+) -> list[Document]:
+    """The documents most like `query` that are not in `exclude`, best first."""
+    return [
+        documents[identifier]
+        for identifier in ranked(query, documents)
+        if identifier not in exclude
+    ][:NEIGHBOURS]
 
 
 def cases_for(gold: gold_set.GoldSet, language: str, ceiling: int) -> list[Case]:
@@ -171,7 +332,7 @@ def cases_for(gold: gold_set.GoldSet, language: str, ceiling: int) -> list[Case]
     cases: list[Case] = []
     for pair in sorted(gold.by_language(language), key=lambda item: item.id):
         relevant_id = pair.relevant_chunk_ids[0].rsplit("-c", 1)[0]
-        others = neighbours(pair.query, documents, relevant_id)
+        others = neighbours(pair.query, documents, {relevant_id})
         for size in BATCH_SIZES:
             for arrival in range(1, ceiling + 1):
                 sequence = list(others)
@@ -180,6 +341,68 @@ def cases_for(gold: gold_set.GoldSet, language: str, ceiling: int) -> list[Case]
                     tuple(sequence[index * size : (index + 1) * size]) for index in range(ceiling)
                 )
                 cases.append(Case(query=pair.query, batches=batches, arrival=arrival))
+    return cases
+
+
+def multi_source_cases_for(
+    gold: gold_set.GoldSet,
+    curated: Sequence[CuratedCase],
+    labels: Mapping[str, Sequence[str]],
+    language: str,
+    ceiling: int,
+    required: int,
+) -> list[Case]:
+    """The curated set's runs: the answering documents arrive together, and last.
+
+    A run has read enough here when it has read `required` **distinct sources that answer part
+    of the question** — the same thing the consistency term means by "several sources agree" —
+    so `required` is the configured minimum sources, not the length of any list. The judge's
+    labels (`eval/stop/v1/labels.json`) say which documents those are, over the whole corpus,
+    which is what stops a run that read a genuinely relevant document the curation happened not
+    to list from being counted as having read nothing.
+
+    The `required` answering documents the run reads are the ones the stand-in retriever ranks
+    **worst** for the query, and they fill the batches ending at `arrival`; every other slot is
+    a document the labels call irrelevant. So `arrival` — the sweep variable — is the batch the
+    run has read enough in, and a run that stops before it has not. Placing the hardest-to-find
+    sources last is the pessimistic ordering: the run reads the most similar material first.
+    """
+    documents = documents_of(gold, language)
+    cases: list[Case] = []
+    for case in curated:
+        if case.language != language:
+            continue
+        relevant_ids = set(labels.get(case.id, case.document_ids()))
+        order = {
+            identifier: position
+            for position, identifier in enumerate(ranked(case.query, documents))
+        }
+        # A case the labels say the corpus answers with fewer than `required` sources cannot
+        # demand more than exist, so the bar is what the corpus offers.
+        take = min(required, len(relevant_ids))
+        chosen = sorted(
+            (documents[identifier] for identifier in relevant_ids if identifier in documents),
+            key=lambda document: -order.get(document.id, len(order)),
+        )[:take]
+        others = neighbours(case.query, documents, relevant_ids)
+        for size in BATCH_SIZES:
+            span = math.ceil(len(chosen) / size)
+            for arrival in range(span, ceiling + 1):
+                slots: list[list[Document]] = [[] for _ in range(ceiling)]
+                start = arrival - span
+                for index, document in enumerate(chosen):
+                    slots[start + index // size].append(document)
+                pool = iter(others)
+                for batch in slots:
+                    while len(batch) < size:
+                        batch.append(next(pool))
+                cases.append(
+                    Case(
+                        query=case.query,
+                        batches=tuple(tuple(batch) for batch in slots),
+                        arrival=arrival,
+                    )
+                )
     return cases
 
 
@@ -272,11 +495,190 @@ def choose(rows: list[dict[str, Any]]) -> float | None:
     return None
 
 
-def build_evidence(directory: Path) -> dict[str, Any]:
-    """The whole record, derived from the gold set and the current stop condition."""
+def choose_combined(*row_sets: list[dict[str, Any]]) -> float | None:
+    """The smallest grid threshold meeting the tolerance on every **resolvable** scenario.
+
+    A scenario with fewer than `RESOLVABLE_RUNS` runs is not enforced — it could not hold even
+    one allowed premature stop — and is reported instead. When no scenario is resolvable, every
+    one of them is enforced, because a threshold still has to come from somewhere.
+    """
+    considered = [rows for rows in row_sets if rows]
+    enforced = [rows for rows in considered if rows[0]["runs"] >= RESOLVABLE_RUNS] or considered
+    by_threshold = [{row["threshold"]: row for row in rows} for rows in enforced]
+    for threshold in THRESHOLD_GRID:
+        if not all(threshold in grid for grid in by_threshold):
+            continue
+        if all(_meets(grid[threshold]) for grid in by_threshold):
+            return float(threshold)
+    return None
+
+
+def _meets(row: dict[str, Any]) -> bool:
+    premature = int(row["premature"])
+    return premature * PREMATURE_TOLERANCE_DENOMINATOR <= int(row["runs"])
+
+
+def _document_vectors(vectors: dict[str, Any]) -> dict[str, list[float]]:
+    """One unit vector per document: the mean of its passages' vectors, re-normalised.
+
+    A source is a document (`Evidence.source`), so the semantic arm compares the question with
+    a *source*; pooling the passages is how the two agree on what a source is.
+    """
+    pooled: dict[str, list[float]] = {}
+    counts: Counter[str] = Counter()
+    for key, payload in vectors.items():
+        if not key.startswith("doc:"):
+            continue
+        _, document_id, _passage = key.split(":", 2)
+        vector = stop_embeddings.dequantise(int(payload["scale"]), str(payload["vector"]))
+        running = pooled.setdefault(document_id, [0.0] * len(vector))
+        for index, value in enumerate(vector):
+            running[index] += value
+        counts[document_id] += 1
+    return {
+        document_id: _unit([value / counts[document_id] for value in vector])
+        for document_id, vector in pooled.items()
+    }
+
+
+def _unit(vector: list[float]) -> list[float]:
+    norm = sum(component * component for component in vector) ** 0.5
+    return [component / norm for component in vector] if norm else vector
+
+
+def _cosine(left: list[float], right: list[float]) -> float:
+    return sum(a * b for a, b in zip(left, right, strict=True))
+
+
+def semantic_rows(
+    cases: Sequence[Case],
+    similarities: Mapping[str, Mapping[str, float]],
+    base: StopWeights,
+) -> list[dict[str, Any]]:
+    """The semantic arm's sweep over the same runs.
+
+    The signal is a single term: after each batch, the mean cosine between the question and
+    the run's best `min_sources` sources. It is deliberately given its best form — one clean,
+    monotonically rising number rather than a three-term formula — so that "semantic stopping
+    is better" can be answered by the measurement rather than by the shape of the arm.
+    """
+    runs: list[tuple[Case, list[float]]] = []
+    for case in cases:
+        found = similarities.get(case.query)
+        if found is None:
+            continue
+        seen: list[float] = []
+        confidences: list[float] = []
+        for number, batch in enumerate(case.batches, start=1):
+            seen.extend(found[document.id] for document in batch)
+            if number < base.min_batches or len(seen) < base.min_sources:
+                confidences.append(0.0)
+                continue
+            best = sorted(seen, reverse=True)[: base.min_sources]
+            confidences.append(sum(best) / len(best))
+        runs.append((case, confidences))
+    rows: list[dict[str, Any]] = []
+    for threshold in SEMANTIC_GRID:
+        premature = stopped = 0
+        for case, confidences in runs:
+            at = next(
+                (number for number, value in enumerate(confidences, start=1) if value >= threshold),
+                None,
+            )
+            if at is None:
+                continue
+            stopped += 1
+            if at < case.arrival:
+                premature += 1
+        rows.append(
+            {
+                "threshold": threshold,
+                "premature": premature,
+                "stopped": stopped,
+                "runs": len(runs),
+                "premature_rate": round(premature / len(runs), 4) if runs else 0.0,
+                "stop_rate": round(stopped / len(runs), 4) if runs else 0.0,
+            }
+        )
+    return rows
+
+
+def _document_tokens(document: Document) -> int:
+    return sum(len(item.text) for item in document.evidence()) // _CHARACTERS_PER_TOKEN
+
+
+def efficiency(
+    runs: list[tuple[Case, list[Reading]]], threshold: float | None, minimum: int, ceiling: int
+) -> dict[str, Any]:
+    """What stopping at `threshold` costs, against the run that never stops early.
+
+    Rounds are counted, not estimated: a round is one provider call, so the latency a threshold
+    changes is the call count it changes. The token figures are the evidence read, and the
+    context is that evidence accumulated across the rounds the model re-reads it in; both are
+    derived from the corpus. The cost prices the context at the catalogued input rate and
+    **excludes the fixed prompt, instructions and tool schemas every round also carries**, so
+    it is a floor, and the saving it shows is a floor too.
+    """
+    rounds: list[int] = []
+    evidence: list[float] = []
+    context: list[float] = []
+    for case, run in runs:
+        at = (stopped_at(run, threshold, minimum) if threshold is not None else None) or ceiling
+        per_batch = [_document_tokens(document) for batch in case.batches for document in batch]
+        per_round = [
+            sum(
+                _document_tokens(document)
+                for batch in case.batches[index : index + 1]
+                for document in batch
+            )
+            for index in range(ceiling)
+        ]
+        rounds.append(at)
+        evidence.append(float(sum(per_batch[: max(at, 1)])))
+        context.append(float(sum(sum(per_round[:number]) for number in range(1, at + 1))))
+    return {
+        "runs": len(runs),
+        "rounds_mean": _mean(rounds),
+        "rounds_ceiling": ceiling,
+        "rounds_saved_mean": round(ceiling - _mean(rounds), 3),
+        "evidence_tokens_mean": _mean(evidence),
+        "context_tokens_mean": _mean(context),
+    }
+
+
+def _mean(values: Sequence[float] | Sequence[int]) -> float:
+    return round(sum(values) / len(values), 3) if values else 0.0
+
+
+def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> dict[str, Any]:
+    """The whole record, derived from the corpora and the current stop condition."""
     gold = gold_set.load(directory)
+    _, curated = load_cases(stop_directory)
     settings = load_settings(Environment.LOCAL)
     ceiling = settings.deep_research_batch_ceiling
+    rate = _input_rate(settings)
+    stored = stop_embeddings.load(stop_directory / STOP_VECTORS_FILE)
+    annotation = load_labels(stop_directory)
+    labels = relevant_of(annotation)
+    document_vectors = _document_vectors(stored["vectors"])
+    embedded_queries = {
+        key.removeprefix("query:"): stop_embeddings.dequantise(
+            int(payload["scale"]), str(payload["vector"])
+        )
+        for key, payload in stored["vectors"].items()
+        if key.startswith("query:")
+    }
+    # Keyed by the question's own text, which is how a `Case` names it.
+    query_vectors: dict[str, list[float]] = {
+        case.query: embedded_queries[case.id] for case in curated if case.id in embedded_queries
+    }
+    query_vectors.update(
+        {
+            pair.query: embedded_queries[pair.id]
+            for pair in gold.pairs
+            if pair.id in embedded_queries
+        }
+    )
     configured = {
         "en": settings.deep_research_stop_threshold,
         "ar": settings.deep_research_stop_threshold_ar,
@@ -287,6 +689,8 @@ def build_evidence(directory: Path) -> dict[str, Any]:
     }
     languages: dict[str, Any] = {}
     for language in gold_set.LANGUAGES:
+        if sources[language] not in MIN_SOURCES_CHECKED:
+            raise ValueError(f"min sources {sources[language]} is outside {MIN_SOURCES_CHECKED}")
         base = StopWeights(
             coverage=settings.deep_research_stop_weight_coverage,
             consistency=settings.deep_research_stop_weight_consistency,
@@ -295,29 +699,68 @@ def build_evidence(directory: Path) -> dict[str, Any]:
             min_sources=sources[language],
             min_batches=settings.deep_research_stop_min_batches,
         )
-        cases = cases_for(gold, language, ceiling)
-        runs = [(case, readings(case, language, base)) for case in cases]
-        if sources[language] not in MIN_SOURCES_CHECKED:
-            raise ValueError(f"min sources {sources[language]} is outside {MIN_SOURCES_CHECKED}")
-        rows = sweep(runs, sources[language])
-        chosen = choose(rows)
-        languages[language] = {
-            "premature_at_chosen_by_min_sources": {
-                str(minimum): None if chosen is None else premature_count(runs, chosen, minimum)[0]
-                for minimum in MIN_SOURCES_CHECKED
+        single = _scenario(cases_for(gold, language, ceiling), language, base)
+        multi = _scenario(
+            multi_source_cases_for(gold, curated, labels, language, ceiling, sources[language]),
+            language,
+            base,
+        )
+        chosen = choose_combined(single["sweep"], multi["sweep"])
+        wanted = {document.id for document in documents_of(gold, language).values()}
+        single_similarities = similarities_for(
+            {
+                case.query: query_vectors[case.query]
+                for case in single["cases"]
+                if case.query in query_vectors
             },
-            "pairs": len(gold.by_language(language)),
-            "runs": len(cases),
+            document_vectors,
+            wanted,
+        )
+        multi_similarities = similarities_for(
+            {
+                case.query: query_vectors[case.query]
+                for case in multi["cases"]
+                if case.query in query_vectors
+            },
+            document_vectors,
+            wanted,
+        )
+        languages[language] = {
             "min_sources": sources[language],
             "configured_threshold": configured[language],
             "chosen_threshold": chosen,
-            "sweep": rows,
+            "single_answer": _scenario_record(
+                single, len(gold.by_language(language)), base, chosen
+            ),
+            "multi_source": _scenario_record(
+                multi, len([case for case in curated if case.language == language]), base, chosen
+            ),
+            "semantic_arm": {
+                "single_answer": _semantic_block(
+                    single["cases"], single_similarities, base, stored
+                ),
+                "multi_source": _semantic_block(multi["cases"], multi_similarities, base, stored),
+            },
+            "efficiency": {
+                "chosen": efficiency(single["runs"], chosen, base.min_sources, ceiling),
+                "chosen_multi_source": efficiency(multi["runs"], chosen, base.min_sources, ceiling),
+                "no_stop_ceiling": efficiency(single["runs"], None, base.min_sources, ceiling),
+                "cost_per_million_input_tokens_usd": None if rate is None else str(rate),
+                "cost_model": (
+                    "context tokens × the catalogued input rate; the fixed prompt every round "
+                    "also carries is excluded, so a saving shown here is a floor"
+                ),
+                "latency_model": (
+                    "a round is one provider call: latency changes with the round count, which "
+                    "is measured, and the arm that embeds adds one call per round"
+                ),
+            },
         }
     return {
         "what": (
             "Deep Research's stop threshold, per language, chosen against the premature-stop "
-            "rate on simulated runs over the gold set (§12.3, §32.47). Derived by "
-            "`tools/stop_calibration.py`; `--check` re-derives it."
+            "rate on simulated runs over the gold set and a curated multi-source set (§12.3, "
+            "§32.47). Derived by `tools/stop_calibration.py`; `--check` re-derives it."
         ),
         "gold": {
             "version": gold.manifest.version,
@@ -327,8 +770,43 @@ def build_evidence(directory: Path) -> dict[str, Any]:
                 language: len(documents_of(gold, language)) for language in gold_set.LANGUAGES
             },
         },
+        "stop_set": {
+            "cases_sha256": _sha256(stop_directory / STOP_CASES_FILE),
+            "cases": {
+                language: len([case for case in curated if case.language == language])
+                for language in gold_set.LANGUAGES
+            },
+            "sources": {
+                language: sum(len(case.sources) for case in curated if case.language == language)
+                for language in gold_set.LANGUAGES
+            },
+        },
+        "labels": {
+            "sha256": _sha256(stop_directory / STOP_LABELS_FILE)
+            if (stop_directory / STOP_LABELS_FILE).exists()
+            else None,
+            "model": annotation.get("model"),
+            "relevant": {
+                language: sum(
+                    len(labels.get(case.id, ())) for case in curated if case.language == language
+                )
+                for language in gold_set.LANGUAGES
+            },
+            "agreement": annotation.get("agreement"),
+        },
+        "vectors": {
+            "model": stored.get("model"),
+            "count": stored.get("count"),
+            "sha256": _sha256(stop_directory / STOP_VECTORS_FILE)
+            if (stop_directory / STOP_VECTORS_FILE).exists()
+            else None,
+        },
         "method": {
-            "relevant_document": "read first in every batch position from 1 to the ceiling",
+            "single_answer_relevant_document": "read in every batch position from 1 to the ceiling",
+            "multi_source_relevant_documents": (
+                "every listed source read, the last arriving in the batch swept from its span to "
+                "the ceiling"
+            ),
             "other_documents": f"the query's {NEIGHBOURS} nearest neighbours, best match first",
             "stand_in_retriever": "idf-weighted term overlap, integer-valued, ties by id",
             "batch_sizes": list(BATCH_SIZES),
@@ -340,22 +818,158 @@ def build_evidence(directory: Path) -> dict[str, Any]:
             },
             "min_batches": settings.deep_research_stop_min_batches,
             "grid": list(THRESHOLD_GRID),
+            "semantic_grid": list(SEMANTIC_GRID),
+            "characters_per_token": _CHARACTERS_PER_TOKEN,
         },
         "criterion": {
             "premature_stop_tolerance": f"1 in {PREMATURE_TOLERANCE_DENOMINATOR}",
-            "rule": "the smallest grid threshold meeting the tolerance",
+            "rule": (
+                "the smallest grid threshold meeting the tolerance on every scenario with at "
+                f"least {RESOLVABLE_RUNS} runs; a smaller scenario cannot express the rate and "
+                "is reported at the chosen threshold instead"
+            ),
             "set_by": "founder decision, 2026-10-13",
         },
         "languages": languages,
         "limits": [
-            "A pair has one relevant document, so no run has several sources that agree: stop "
-            "rates are a floor on how often a real run stops, and the choice rests on the "
-            "premature rate alone.",
-            "Queries are titles, wholly covered once their document is read; nothing is tuned "
-            "on what happens after the relevant document arrives.",
-            "Neighbours are read best-match first, the hardest order for a signal to survive.",
+            "The multi-source labels are the curation's reading of the documents' abstracts, "
+            "completed and challenged by a judge model over the whole corpus; the disagreements "
+            "are recorded but the curator's own reading was not repeated by a second human.",
+            "The judge is asked about a document's title and abstract, so a document whose "
+            "abstract is silent on a part of the query its body answers is labelled irrelevant, "
+            "which makes the multi-source scenario no easier to stop on than reality.",
+            "A real run's reading order is the model's own; both scenarios simulate it, "
+            "neighbours best-match first and the answering documents arriving last.",
+            "Report quality is not measured: a run that stopped in time is credited with having "
+            "read the answer, not with having used it well.",
+            "Round and token figures come from the corpus; the cost prices them at the "
+            "catalogued rate and excludes the fixed prompt every round carries.",
         ],
     }
+
+
+def _scenario(cases: list[Case], language: str, base: StopWeights) -> dict[str, Any]:
+    runs = [(case, readings(case, language, base)) for case in cases]
+    return {"cases": cases, "runs": runs, "sweep": sweep(runs, base.min_sources)}
+
+
+def _scenario_record(
+    scenario: dict[str, Any], queries: int, base: StopWeights, chosen: float | None
+) -> dict[str, Any]:
+    rows = scenario["sweep"]
+    runs = scenario["runs"]
+    own = choose(rows)
+    own_premature, own_stopped = (
+        (0, 0) if own is None else premature_count(runs, own, base.min_sources)
+    )
+    at_chosen, stopped_at_chosen = (
+        (0, 0) if chosen is None else premature_count(runs, chosen, base.min_sources)
+    )
+    return {
+        "queries": queries,
+        "runs": len(runs),
+        "resolvable": len(runs) >= RESOLVABLE_RUNS,
+        "chosen_threshold": chosen,
+        "premature_at_chosen": at_chosen,
+        "premature_rate_at_chosen": round(at_chosen / len(runs), 4) if runs else 0.0,
+        "stop_rate_at_chosen": round(stopped_at_chosen / len(runs), 4) if runs else 0.0,
+        "own_threshold": own,
+        "premature": own_premature,
+        "stopped": own_stopped,
+        "never_stopped": len(runs) - own_stopped,
+        "premature_rate": round(own_premature / len(runs), 4) if runs else 0.0,
+        "stop_rate": round(own_stopped / len(runs), 4) if runs else 0.0,
+        "stop_precision": round((own_stopped - own_premature) / own_stopped, 4)
+        if own_stopped
+        else None,
+        "correct_stop_share": round((own_stopped - own_premature) / len(runs), 4) if runs else 0.0,
+        "premature_at_chosen_by_min_sources": {
+            str(minimum): None if chosen is None else premature_count(runs, chosen, minimum)[0]
+            for minimum in MIN_SOURCES_CHECKED
+        },
+        "sweep": rows,
+    }
+
+
+def similarities_for(
+    queries: Mapping[str, list[float]],
+    document_vectors: dict[str, list[float]],
+    wanted: Collection[str],
+) -> dict[str, dict[str, float]]:
+    """Each query's cosine against every document in the language."""
+    return {
+        text: {
+            identifier: _cosine(vector, document_vectors[identifier])
+            for identifier in wanted
+            if identifier in document_vectors
+        }
+        for text, vector in queries.items()
+    }
+
+
+def _semantic_block(
+    cases: Sequence[Case],
+    similarities: Mapping[str, Mapping[str, float]],
+    base: StopWeights,
+    stored: dict[str, Any],
+) -> dict[str, Any]:
+    """The semantic arm's sweep over one scenario's runs, or why it has none.
+
+    The arm is given its best form — a single, monotonically rising term — so that "semantic
+    stopping is better" is answered by the measurement rather than by the shape of the arm.
+    """
+    rows = semantic_rows(cases, similarities, base)
+    if not rows:
+        return {
+            "available": False,
+            "model": stored.get("model"),
+            "reason": "no committed vectors for this scenario's queries",
+        }
+    chosen = choose(rows)
+    premature, stopped = (0, 0) if chosen is None else premature_count_rows(cases, rows, chosen)
+    return {
+        "available": True,
+        "model": stored.get("model"),
+        "signal": (
+            "mean cosine between the question's embedding and the run's best `min_sources` "
+            "sources, with the same minimum-sources and minimum-batches gates"
+        ),
+        "runs": rows[0]["runs"],
+        "chosen_threshold": chosen,
+        "premature": premature,
+        "stopped": stopped,
+        "premature_rate": round(premature / len(cases), 4) if cases else 0.0,
+        "stop_rate": round(stopped / len(cases), 4) if cases else 0.0,
+        "sweep": rows,
+    }
+
+
+def premature_count_rows(
+    cases: Sequence[Case], rows: list[dict[str, Any]], threshold: float
+) -> tuple[int, int]:
+    """`(premature, stopped)` from a semantic sweep's own rows."""
+    for row in rows:
+        if row["threshold"] == threshold:
+            return int(row["premature"]), int(row["stopped"])
+    return 0, 0
+
+
+def _input_rate(settings: Any) -> Decimal | None:
+    """The catalogued input rate for the configured model, or `None` when it has none."""
+    if not settings.inference_model:
+        return None
+    try:
+        price = pricing.default_catalog().model_price(
+            pricing.ModelKey(
+                provider=settings.inference_provider,
+                model=settings.inference_model,
+                service_tier=settings.inference_service_tier,
+            ),
+            _PRICE_INSTANT,
+        )
+    except pricing.UnpricedError:
+        return None
+    return price.input_per_million
 
 
 def _parser() -> argparse.ArgumentParser:

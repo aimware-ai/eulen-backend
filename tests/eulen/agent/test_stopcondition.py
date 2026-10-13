@@ -146,12 +146,17 @@ def test_a_run_rebuilt_from_its_stored_batches_is_the_run_it_was(corpus: Corpus)
     assert replayed.confidence(WEIGHTS) == original.confidence(WEIGHTS)
 
 
-def test_arabic_terms_are_trigrams_within_words_not_across_them() -> None:
-    grams = terms_of("أسباب الثورة", arabic=True)
+def test_arabic_terms_are_light_stemmed_words_not_letter_runs() -> None:
+    """The unit that replaced character trigrams: a word, not a run of letters. Trigrams were
+    measured over-crediting unrelated Arabic text, because Arabic's frequent letter sequences
+    recur across words that share no meaning (`tools/stop_calibration.py`)."""
+    assert terms_of("أسباب الثورة", arabic=True) == ["اسباب", "ثوره"]
 
-    assert grams == ["اسب", "سبا", "باب", "ثور", "وره"]
-    # None of the trigrams a joined-up reading would add across the space between the words.
-    assert not {"ابا", "بال", "الث", "لثو"} & set(grams)
+
+def test_arabic_inflectional_endings_collapse_to_one_term() -> None:
+    assert terms_of("المعلمون", arabic=True) == terms_of("معلم", arabic=True)
+    assert terms_of("كتابها", arabic=True) == terms_of("كتاب", arabic=True)
+    assert terms_of("السؤال", arabic=True) == terms_of("سؤال", arabic=True)
 
 
 def test_arabic_spelling_variants_and_the_definite_article_do_not_make_new_terms() -> None:

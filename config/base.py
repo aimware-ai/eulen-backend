@@ -1531,18 +1531,17 @@ class AppSettings(BaseSettings):
     which at most 1 simulated run in 400 stops before reading the source that answers the
     question. This is English's; see `deep_research_stop_threshold_ar` for Arabic's."""
 
-    deep_research_stop_threshold_ar: float = Field(default=0.9, ge=0.0, le=1.0)
+    deep_research_stop_threshold_ar: float = Field(default=0.75, ge=0.0, le=1.0)
     """Arabic's stop threshold, held separately from English's (§12.3).
 
-    §12.3 requires calibration "separately per language, because the coverage term is
-    purely lexical and surface term-frequency is a poor coverage proxy under Arabic
-    morphology" -- and the measurement found exactly that: at English's 0.7, 11.7% of the
-    simulated Arabic runs stopped before the source that answers the question, against 0.24%
-    in English (the trigram unit is the likely cause: it credits unrelated Arabic text with
-    covering a query's terms far more readily than a word unit does). 0.9 is the first value
-    that meets the same tolerance, and the price is that an Arabic run rarely stops early --
-    9% of the simulated runs stopped at all -- and mostly runs to its batch ceiling, which
-    the batch, tool-call and credit ceilings bound (`eval/launch/stop_calibration.json`)."""
+    §12.3 requires calibration "separately per language, because the coverage term is purely
+    lexical and surface term-frequency is a poor coverage proxy under Arabic morphology". The
+    measurement that followed found the cause was the *term unit*, not the signal: character
+    trigrams credited unrelated Arabic text with covering a query's terms, so the threshold had
+    to sit at 0.9 and an Arabic run almost never stopped early. The unit is now the phrase's
+    words after light stemming (`eulen.agent.stopcondition`), and at the same 1-in-400 tolerance
+    Arabic stops about as often as English — 0.75, against English's 0.70
+    (`eval/launch/stop_calibration.json`)."""
 
     deep_research_stop_min_sources: int = Field(default=3, gt=0)
     """The fewest distinct sources an English run reads before it may be judged saturated

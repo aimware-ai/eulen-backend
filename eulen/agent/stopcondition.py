@@ -54,28 +54,29 @@ was read.
 The coverage term is purely lexical, and surface term-frequency is a poor coverage proxy
 under Arabic morphology (§12.3). Rather than a stemmer or an embedding fallback, the term
 unit itself changes: English (and everything else) tokenises on whitespace-delimited words,
-while Arabic tokenises on character trigrams over normalised text — a standard,
-dependency-free technique for morphology-robust lexical matching.
+while Arabic tokenises on the same words after light stemming — spelling variants folded,
+the definite article and an attached conjunction stripped, a common inflectional ending
+removed. A standard, dependency-free technique for morphology-robust lexical matching.
 
 The two units are not comparable, so nothing requires their calibration to match, and the
-**threshold** and the **minimum sources** are held per language (`StopWeights`). Two things
-make the Arabic unit usable as a coverage proxy rather than a noisy one. Trigrams are cut
-**within words**, after spelling variants are folded and the definite article is stripped: a
-trigram that spans two words matches nothing but that word pair, and the article (`ال` plus
-a letter) gives every Arabic text trigrams in common with every other, which made two
-unrelated passages score 0.14 coverage by chance. And the calibration is held to the same
-scenarios as English: `tests/eulen/agent/test_stopcondition.py` runs one question and the
-same eleven passages in each language — unrelated evidence never satisfies the run, a topic
-read repeatedly does, a new sub-topic does not — which pins the mechanics.
+**threshold** and the **minimum sources** are held per language (`StopWeights`). What makes
+the Arabic unit usable as a coverage proxy rather than a noisy one is that it lands on a
+*word*: the first unit tried was character trigrams, and the calibration measured them
+crediting unrelated Arabic text with covering a query's terms, because Arabic's
+high-frequency letter sequences recur across words that share no meaning. Stemming removes
+that chance overlap. And the calibration is held to the same scenarios as English:
+`tests/eulen/agent/test_stopcondition.py` runs one question and the same eleven passages in
+each language — unrelated evidence never satisfies the run, a topic read repeatedly does, a
+new sub-topic does not — which pins the mechanics.
 
 **The thresholds themselves are measured, not authored.** `tools/stop_calibration.py` replays
-simulated runs over the gold set's real documents through this module and chooses, per language,
-the smallest threshold at which at most 1 run in 400 stops before reading the source that
-answers the question. The measurement is why Arabic's is 0.9 and English's 0.7: at 0.7 Arabic
-stopped prematurely in 11.7% of runs against English's 0.24%, the likely cause being that a
-trigram unit credits unrelated Arabic text with covering a query's terms far more readily than
-a word unit does.
-`--check` keeps the record, the code and the defaults from drifting apart.
+simulated runs over the gold set's real documents through this module, on the single-answer
+scenario and on a curated multi-source scenario, and chooses, per language, the smallest
+threshold at which at most 1 run in 400 stops before reading the sources that answer the
+question. Both languages land at the same point: a little over 0.2% premature with roughly
+one run in five stopping early. Arabic's threshold sits higher than English's because its
+stemmed word unit still matches a little more loosely than an English word, not because its
+signal is unusable. `--check` keeps the record, the code and the defaults from drifting apart.
 """
 
 from __future__ import annotations
@@ -84,6 +85,7 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Final
 
 from eulen.knowledge.text import is_arabic
 
@@ -174,8 +176,21 @@ _ARABIC_PREFIX: re.Pattern[str] = re.compile(
 )
 """The definite article, with the one-letter conjunction or preposition that attaches to it
 (wa-, bi-, ka-, fa-). The article is on most Arabic nouns, so left in it gives every text a
-set of trigrams in common with every other (`ال` plus a letter) and is the largest single
-source of chance overlap between unrelated documents."""
+term in common with every other and is the largest single source of chance overlap between
+unrelated documents."""
+
+_ARABIC_SUFFIX: re.Pattern[str] = re.compile(
+    "(?:\u0627\u062a|\u0648\u0646|\u064a\u0646|\u0647\u0627|\u0647\u0645|\u0647\u0646"
+    "|\u0643\u0645|\u0643\u0646|\u064a\u0647)$"
+)
+"""The inflectional endings Arabic writes the same stem with: the feminine plural `-at`, the
+masculine plural `-un`/`-in`, and the attached possessive pronouns `-ha`/`-hum`/`-hun`/
+`-kum`/`-kun`/`-yah`. Stripped after the article, so one concept's forms collapse to one
+term. Applied only to words long enough that the ending is an ending rather than the word."""
+
+_ARABIC_STEM_MINIMUM: Final = 4
+"""How long a word must be to lose its article: below this the leading letters are the word
+(`بيت`, `يوم`), not an article plus a stem, and stripping them would invent a term."""
 
 _STOPWORDS_AR: frozenset[str] = frozenset(
     word.translate(_ARABIC_FOLDS)
@@ -213,12 +228,22 @@ folded spelling, and nothing more."""
 def _terms(text: str, *, arabic: bool) -> list[str]:
     """The term units one passage contributes (§12.3).
 
-    Word tokens for English and everything else. For Arabic, character trigrams **within each
-    word** after folding spelling variants and stripping the definite article, which is what
+    Word tokens for English and everything else: letters only, at least three of them, so
+    single letters and numerals do not dominate the vocabulary. For Arabic, the same word
+    unit after **light stemming** — spelling variants folded, the definite article and an
+    attached conjunction stripped, and a common inflectional ending removed — which is what
     stays a coverage proxy across inflected forms a plain word split would count as unrelated
-    tokens. Within words rather than across the text: a trigram spanning two words is a
-    property of that word pair, matches nothing but the same pair, and dilutes coverage with
-    terms no morphology could ever recover.
+    tokens.
+
+    Light stemming rather than character trigrams. Trigrams were the first unit tried, and
+    the calibration measured them over-crediting unrelated Arabic text: a trigram is a
+    property of three adjacent letters, and Arabic's high-frequency letter sequences (the
+    article, the inflectional endings, the root patterns) recur across words that share no
+    meaning, so two unrelated passages scored coverage by chance. That inflated the whole
+    signal, which is why Arabic's threshold had to be pushed to 0.90 and only 9% of the
+    simulated runs ever stopped (`tools/stop_calibration.py`). Stemming to the word removes
+    that chance overlap, and the same calibration measures the result: at the same 1-in-400
+    premature tolerance, roughly twice as many runs stop.
     """
     if not arabic:
         return [word for word in _WORD.findall(text.casefold()) if word not in _STOPWORDS_EN]
@@ -226,15 +251,16 @@ def _terms(text: str, *, arabic: bool) -> list[str]:
     normalised = unicodedata.normalize("NFC", text)
     normalised = _DIACRITICS.sub("", normalised).translate(_ARABIC_FOLDS)
     normalised = _NON_ARABIC_LETTER.sub(" ", normalised)
-    grams: list[str] = []
+    terms: list[str] = []
     for word in normalised.split():
         stem = _ARABIC_PREFIX.sub("", word)
-        if len(stem) < 3:
+        if len(stem) < _ARABIC_STEM_MINIMUM:
             stem = word
+        stem = _ARABIC_SUFFIX.sub("", stem)
         if len(stem) < 3 or stem in _STOPWORDS_AR:
             continue
-        grams.extend(stem[index : index + 3] for index in range(len(stem) - 2))
-    return grams
+        terms.append(stem)
+    return terms
 
 
 @dataclass(frozen=True, slots=True)
