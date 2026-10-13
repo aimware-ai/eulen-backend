@@ -28,6 +28,15 @@ with a model the catalog does not price is charged at the requested model's rate
 (`eulen.accounts.pricing.meter`); the flagged lines from Postgres are reported per served model,
 so a divergence can be traced to them rather than guessed at.
 
+**As are the lines that are estimates rather than reports.** A call abandoned in flight is
+priced at its own bound and flagged `estimated` (`metered.Turn.record_abandoned`), because the
+provider may have billed it in full and there is no usage block to price it from. Those lines
+are real cost and belong in the recorded total — but a divergence is only *readable* beside
+them: "we are $4 over and $3 of what we recorded was estimated" is a finding, and the same $4
+without that line is a guess. This is also where a *vendor* differs, deliberately: a scrape a
+client-side timeout abandoned has no line at all, so it shows up as an invoice with nothing
+behind it rather than as an estimate.
+
 Reports and changes nothing. A divergence is a catalog entry to add — a new effective-dated
 row, never an edit (`eulen.accounts.pricing.catalog`) — and that is a deliberate act.
 """
@@ -197,6 +206,47 @@ async def substituted(database: Database, since: date, until: date) -> list[dict
     ]
 
 
+async def estimated(database: Database, since: date, until: date) -> list[dict[str, Any]]:
+    """How much of the recorded spend is an *estimate* rather than what the provider reported.
+
+    **The half of the comparison that cannot be checked by adding up.** A call abandoned in
+    flight — a timeout, a shutdown, a stream that broke mid-answer — is filed at its own bound
+    and flagged, because the provider may have billed it in full and there is no usage block to
+    price it from (`metered.Turn.record_abandoned`). Those lines are real cost and belong in the
+    recorded total; what they are not is measured, so a divergence has to be readable *against*
+    them: "we are $4 over, and $3 of what we recorded was estimated" is a finding an operator can
+    act on, and the same $4 without that line is a guess (§18.3, §25.2).
+    """
+    start = datetime.combine(since, time.min, tzinfo=UTC)
+    end = datetime.combine(until + timedelta(days=1), time.min, tzinfo=UTC)
+    async with database.session() as session:
+        rows = (
+            await session.execute(
+                select(
+                    LedgerLine.purpose,
+                    LedgerLine.cause,
+                    func.count(),
+                    func.coalesce(func.sum(LedgerLine.usd), 0),
+                )
+                .where(
+                    LedgerLine.estimated.is_(True),
+                    LedgerLine.occurred_at >= start,
+                    LedgerLine.occurred_at < end,
+                )
+                .group_by(LedgerLine.purpose, LedgerLine.cause)
+            )
+        ).all()
+    return [
+        {
+            "purpose": purpose,
+            "cause": cause.value if cause is not None else None,
+            "lines": int(lines),
+            "estimated_usd": str(Decimal(usd)),
+        }
+        for purpose, cause, lines, usd in rows
+    ]
+
+
 async def run(
     month: str,
     invoice: tuple[InvoiceLine, ...],
@@ -220,6 +270,7 @@ async def run(
     database = Database(settings)
     try:
         flagged = await substituted(database, since, until)
+        estimated_lines = await estimated(database, since, until)
     finally:
         await database.dispose()
     models_agreed, rows = compare(totals, invoice, tolerance)
@@ -234,6 +285,7 @@ async def run(
         "models": rows,
         "vendors": vendor_rows,
         "priced_as_requested": flagged,
+        "estimated": estimated_lines,
     }
 
 

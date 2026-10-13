@@ -8,15 +8,25 @@ other lacks, the tolerance, and the refusal to report agreement when nothing cou
 from __future__ import annotations
 
 import argparse
-from datetime import date
+import uuid
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
 import pytest
 
+from eulen.accounts import ledger
+from eulen.accounts.metering import (
+    AbsorbedCause,
+    Action,
+    Attribution,
+    LineKind,
+)
+from eulen.accounts.models import User
 from eulen.analytics.activity import Activity
 from eulen.analytics.tinybird import ModelTotals, VendorTotals
 from eulen.analytics.vendors import Vendor, VendorUnit
+from eulen.data.engine import Database
 from tools import reconcile_invoice as tool
 
 
@@ -121,6 +131,80 @@ def test_a_vendors_invoice_is_compared_with_every_row_on_its_account() -> None:
     )
     assert not agreed
     assert Decimal(rows[0]["difference_usd"]) == Decimal("-15")
+
+
+async def test_the_lines_that_are_estimates_are_reported_beside_the_divergence(
+    database: Database,
+) -> None:
+    """**The half of the comparison that cannot be checked by adding up.**
+
+    A call abandoned in flight — a timeout, a shutdown, a stream that broke mid-answer — is
+    filed at its own bound and flagged, because the provider may have billed it in full and
+    there is no usage block to price it from (`metered.Turn.record_abandoned`). It is real cost
+    and belongs in the recorded total; what it is not is measured, so a divergence has to be
+    readable *against* it: "$4 over, $3 of it estimated" is a finding an operator can act on,
+    and the same $4 alone is a guess.
+
+    A number the provider reported is **not** reported here, which is the whole point of the
+    section: only the unmeasurable part is itemised.
+    """
+    async with database.session() as session:
+        user = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
+        session.add(user)
+        await session.flush()
+        reservation_id = uuid.uuid4()
+        await ledger.open_reservation(
+            session,
+            reservation_id=reservation_id,
+            user_id=user.id,
+            action=Action.HIGH_REASONING_MESSAGE,
+            held_credits=Decimal("5"),
+            from_overage=False,
+        )
+        await ledger.write_lines(
+            session,
+            [
+                ledger.Line(
+                    reservation_id=reservation_id,
+                    user_id=user.id,
+                    step_key=uuid.uuid4().hex,
+                    kind=LineKind.MODEL_CALL,
+                    attribution=Attribution.PLATFORM,
+                    cause=AbsorbedCause.FAILED_ACTION,
+                    purpose=ledger.Purpose.CHAT.value,
+                    price_version="test-1",
+                    usd=Decimal("0.003"),
+                    credits=Decimal("3"),
+                    occurred_at=datetime.now(UTC),
+                    estimated=True,
+                ),
+                ledger.Line(
+                    reservation_id=reservation_id,
+                    user_id=user.id,
+                    step_key=uuid.uuid4().hex,
+                    kind=LineKind.MODEL_CALL,
+                    attribution=Attribution.STUDENT,
+                    cause=None,
+                    purpose=ledger.Purpose.CHAT.value,
+                    price_version="test-1",
+                    usd=Decimal("0.002"),
+                    credits=Decimal("2"),
+                    occurred_at=datetime.now(UTC),
+                ),
+            ],
+        )
+        await session.commit()
+
+    today = datetime.now(UTC).date()
+
+    assert await tool.estimated(database, today, today) == [
+        {
+            "purpose": "chat",
+            "cause": "failed_action",
+            "lines": 1,
+            "estimated_usd": "0.003",
+        }
+    ]
 
 
 async def test_an_unreadable_stream_is_unmeasured_not_agreed(
