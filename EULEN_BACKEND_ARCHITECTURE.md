@@ -1764,7 +1764,7 @@ Credits are **held before any expensive work begins**, not debited after. A hold
 
 **An action that costs more than its hold is debited the difference, and a balance may go briefly negative** — repaid by refill, never forgiven and never spendable. This is what lets the hold be a percentile rather than a worst case. **How far negative is bounded**: a student may have at most **3** metered actions in flight (`metering_max_concurrent_actions`), and each can overrun only by its calls' hard bounds. A hold a dead process stranded stops counting after its 2-hour lease and is released by the `sweep_holds` job, which runs every 5 minutes; the unconsumed work is Eulen's (§18.9). **[DECIDED — founder, 2026-09-27]**
 
-A cancelled or failed action is released: the work it actually performed is re-attributed to Eulen (§18.9), and the student is charged nothing.
+A cancelled or failed action is released: the work it actually performed is re-attributed to Eulen (§18.9), and the student is charged nothing. **What that costs across a *retry* — a second provider invocation, still one charge — is stated layer by layer in §24.3.1**, together with the one thing no release can undo: the provider may have been asked twice.
 
 ### 18.6 Settlement
 
@@ -1814,7 +1814,7 @@ Three classification consequences follow:
 2. **Marginal per-request retrieval cost is user-attributed**, because it is caused by fulfilling the request. A web-search call is already charged its vendor price against its own pool (§18.2); academic-source calls caused by a turn are attributed to that turn.
 3. **Fixed subscription floors remain platform cost**, because they are paid whether or not any student makes a request. The dividing line in Group E below is therefore *marginal versus fixed*, not *external versus internal*.
 
-**Every item below is recorded, not just listed.** A cost Eulen absorbs is written as a `ledger_lines` row attributed to `platform`, and the Group B items carry a `cause` from a closed list — `citation_regeneration`, `structured_retry`, `failed_action` — so the register is a query over the ledger rather than a belief about it. **Group B is bounded per student**: one student can cause Eulen to absorb at most `absorbed_budget_fraction` (5%) of their tier's 5-day general capacity per rolling 5 days — Idle 20, Mach 33, Escape 102 credits. Once it is spent the optional items are skipped and the product degrades honestly (§10.12's uncited answer) rather than absorbing without limit, and §18.1's worst-case bound includes it. **[DECIDED — founder, 2026-09-27]**
+**Every item below is recorded, not just listed.** A cost Eulen absorbs is written as a `ledger_lines` row attributed to `platform`, and the Group B items carry a `cause` from a closed list — `citation_regeneration`, `structured_retry`, `failed_action` — so the register is a query over the ledger rather than a belief about it. **That includes the cost nobody can measure**: a call abandoned in flight by a timeout or a shutdown is filed at its own request's bound under `failed_action`, flagged `estimated`, so a provider invoice has something to be reconciled *against* rather than a hole where an unknowable call was (§24.3.1). **Group B is bounded per student**: one student can cause Eulen to absorb at most `absorbed_budget_fraction` (5%) of their tier's 5-day general capacity per rolling 5 days — Idle 20, Mach 33, Escape 102 credits. Once it is spent the optional items are skipped and the product degrades honestly (§10.12's uncited answer) rather than absorbing without limit, and §18.1's worst-case bound includes it. **[DECIDED — founder, 2026-09-27]**
 
 What remains here is the genuinely complete list of model-related cost Aimware absorbs rather than passing on. Each row states whether the tier COGS ceilings in `EULEN_UNIT_ECONOMICS.md` §5.1 account for it — the part that matters, because **every group but one sits entirely outside those ceilings and is invisible to the current margin simulation.**
 
@@ -2276,6 +2276,20 @@ Every job is **idempotent**, because at-least-once execution is assumed:
 - Ingestion keys on the attachment's `sha256`.
 
 Retries use bounded exponential backoff. A job that exhausts retries writes a durable failure record and, where a student is waiting on it, surfaces an honest failure state — never silence.
+
+#### 24.3.1 Exactly once — for what, precisely
+
+"Exactly once" is three different claims wearing one phrase, and each has a different answer. Stated separately, because the honest version of one is not the honest version of another:
+
+| Layer | What is guaranteed | Enforced by | What is **not** claimed |
+|---|---|---|---|
+| **Provider invocation** | **At-least-once**, and nothing stronger | `retrying` re-runs a failed job; a request that reached the network cannot be unsent | That a retry does not call the provider again. **It does**, and Eulen pays for it. A *timed-out* call is deliberately never re-sent, because the provider may still be generating the first and a second copy beside it is worse than one unknown outcome — but no mechanism here can make a network call happen once |
+| **Persistence** | **Exactly once per idempotency key** (per task run, per turn) | A unique index the writer must lose gracefully: card sets and edit requests on `(user_id, idempotency_key)`, agent runs on their `TaskRun.id`, turns on their generation | That two callers cannot both *reach* the provider. They can — a lease can lapse — and what cannot happen is two artifacts: the second write finds the first's row and is discarded (`cards.DuplicateSetError`) |
+| **Billing** | **At most one charge per action**, and exactly what that action's calls cost | `reserve` → `settle` (idempotent, sums the action's own lines) or `release` (idempotent, refunds once, re-attributes every student line to `platform`/`failed_action`), with `release_stranded` for an action whose process died and `_write_late` for work that reports after its action closed | That the *provider* was paid once. On a retry it is paid twice and the student once: the dead attempt is released in full and its calls are recorded as Eulen's, and the surviving attempt is charged for what it delivered |
+
+**So the sentence this system can defend is:** *a student is charged once, and for exactly what was delivered to them; a retried or overlapped attempt costs Eulen the redundant invocation and costs the student nothing; and the provider is invoked at least once, which is the strongest claim available about a call that leaves the process.*
+
+**An unknown outcome is recorded, not assumed away.** A call abandoned in flight — a timeout, or a cancellation as the process goes away — may have been generated and billed in full. `abandoned_hold` already assumes exactly that when it keeps the admission slot rather than handing it on; the ledger now makes the same assumption, by filing the call at its own request's bound, attributed to Eulen with `estimated` set, so a provider invoice can be reconciled against it (`Turn.record_abandoned`). A stream that broke part-way files what it actually saw instead — the prompt estimate plus the tokens that arrived — because overstating a known quantity would spend the student's absorbed budget on tokens nobody generated. **What a hard kill loses is that estimate**, not the refund: `adopt` attempts the release on every `BaseException`, and where even that cannot finish the sweep releases the stranded hold.
 
 ### 24.4 Scheduling
 

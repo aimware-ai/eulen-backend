@@ -1322,6 +1322,75 @@ async def test_a_deadline_prep_increment_lost_before_delivery_is_not_charged(
     assert await _thread_messages(agent, thread_id) == []
 
 
+async def test_a_worker_that_died_before_settling_costs_one_charge_and_not_two(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**The claim stated as arithmetic, over a crash the worker survives and retries.**
+
+    A worker that fails before the charge has taken a hold and delivered nothing. `_close` is
+    attempted on every `BaseException`, so the hold is released whole — the student is charged
+    nothing for the attempt that died — and the run is still the worker's, so the retry runs the
+    work again and charges for it once.
+
+    The ledger therefore holds **two actions and one charge**: a released one charged zero, and a
+    settled one charged exactly what the run cost. Nothing is charged twice, and nothing is
+    delivered twice. That the provider is invoked *again* by the retry is not a defect and is not
+    claimed away: what §24.3 requires is that the second invocation does not produce a second
+    artifact or a second charge, and it does not (`_Checkpoint`, and the run key for the cards).
+    """
+    user_id = await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+    )
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
+    real = chat_service.extend
+    state = {"crashed": False}
+
+    async def flaky(*args: Any, **kwargs: Any) -> Any:
+        if not state["crashed"]:
+            state["crashed"] = True
+            raise ConnectionError("the database went away")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(chat_service, "extend", flaky)
+    collaborators = _collaborators(agent)
+    run_id = await _pending_run(agent, task_id)
+
+    with pytest.raises(ConnectionError):
+        await tasks.run_scheduled_task(_ctx(collaborators), str(run_id))
+
+    [run] = await _runs(agent, task_id)
+    assert run.status is TaskRunStatus.RUNNING, "still the worker's occurrence to finish"
+    [interrupted] = await _actions(agent, user_id)
+    assert interrupted.status is LedgerStatus.RELEASED
+    assert interrupted.charged_credits == 0
+    assert await _thread_messages(agent, thread_id) == []
+
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "ok"
+
+    released, settled = await _actions(agent, user_id)
+    assert released.status is LedgerStatus.RELEASED and released.charged_credits == 0
+    assert settled.status is LedgerStatus.SETTLED
+    assert settled.charged_credits is not None and settled.charged_credits > 0
+    # One charge across both attempts, and one increment on the thread.
+    assert (
+        sum(entry.charged_credits or Decimal(0) for entry in (released, settled))
+        == settled.charged_credits
+    )
+    [message] = await _thread_messages(agent, thread_id)
+    assert message.content.startswith("Tonight")
+
+
 async def test_a_redelivered_parallel_research_occurrence_launches_one_run(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
