@@ -276,30 +276,9 @@ async def create_attachment(
         # Serialised on the content address (`data/locks.py`): the dedupe below is a read followed
         # by a write, so two requests for one file must not both read "no" before either writes.
         await lock_content_address(session, str(principal.user_id), digest)
-        existing = await _existing(session, principal.user_id, digest)
-        if existing is not None and existing.ingest_status is IngestStatus.FAILED:
-            # **A failed upload is retried by uploading it again, not returned.** Returning the
-            # dead row would make every failure permanent: a transient one (`not_dispatched`
-            # after a broker blip, `insufficient_credits` before a window refilled,
-            # `interrupted`, `upload_not_received` on a slow link) would leave a student unable
-            # to ever ingest those exact bytes, and the file is the one thing they cannot change.
-            # The row, and so the document id it aliases, is reused: one upload, one document.
-            retrying = existing.id
-        elif existing is not None:
-            session.expunge_all()
-            # A row this student already has for these exact bytes. An upload URL is issued
-            # only where the object is still missing -- a re-`POST` after a completed upload
-            # is a client that lost the response, not a client that needs to send it again
-            # (§32.22).
-            stored = (
-                await runtime.storage.exists(existing.storage_key)
-                if runtime.storage.is_configured()
-                else False
-            )
-            return _response(
-                existing,
-                upload=None if stored else await _upload_for(request, existing),
-            )
+        answered, retrying = await _settle_existing(request, session, principal, digest)
+    if answered is not None:
+        return answered
 
     async with runtime.database.session() as session:
         await require_room(
@@ -336,11 +315,15 @@ async def create_attachment(
             # committed in between — and the answer then is that request's row, not a second
             # ingestion of a file the student already has.
             await lock_content_address(session, str(principal.user_id), digest)
-            raced = await _existing(session, principal.user_id, digest)
-            if raced is not None:
-                session.expunge_all()
+            # Re-applied under the lock, through the *same* function the read above used: between
+            # that read and here the request this one is racing may have committed, and the answer
+            # is then its row — or its id to retry, where that is what its state means. A second
+            # copy of that rule is how the retry stopped working.
+            answered, discovered = await _settle_existing(request, session, principal, digest)
+            if answered is not None:
                 await _return_reservation(request, principal, admission.reservation.id)
-                return _response(raced, upload=None)
+                return answered
+            retrying = discovered if discovered is not None else retrying
 
             attachment = await session.get(Attachment, retrying) if retrying is not None else None
             if attachment is None:
@@ -448,6 +431,45 @@ async def read_attachment_references(
     return render(attachment_id, entries, format)
 
 
+async def _settle_existing(
+    request: Request, session: AsyncSession, principal: ConsumingPrincipalDep, digest: str
+) -> tuple[AttachmentResponse | None, uuid.UUID | None]:
+    """What this student's existing row for these bytes means for *this* request (§32.22).
+
+    Reads the row under the caller's lock and applies the one policy both reads need — which is why
+    it is a function rather than a block. The read before the reservation and the re-read under the
+    lock have to reach the same conclusion, and a second copy of this rule is how the retry below
+    stops working.
+
+    **A failed upload is retried by uploading it again, not returned.** Returning the dead row would
+    make every failure permanent: a transient one (`not_dispatched` after a broker blip,
+    `insufficient_credits` before a window refilled, `interrupted`, `upload_not_received` on a slow
+    link) would leave a student unable to ever ingest those exact bytes, and the file is the one
+    thing they cannot change. The row, and so the document id it aliases, is reused: one upload, one
+    document.
+
+    Anything else is answered exactly as a repeat `POST` of the same file would be, with an upload
+    URL only where the object is still missing — a re-`POST` after a completed upload is a client
+    that lost the response, not one that needs to send the bytes again. `(None, None)` means there
+    is no row and the caller creates one.
+    """
+    existing = await _existing(session, principal.user_id, digest)
+    if existing is None:
+        return None, None
+    if existing.ingest_status is IngestStatus.FAILED:
+        return None, existing.id
+    session.expunge_all()
+    runtime = runtime_of(request)
+    stored = (
+        await runtime.storage.exists(existing.storage_key)
+        if runtime.storage.is_configured()
+        else False
+    )
+    return _response(
+        existing, upload=None if stored else await _upload_for(request, existing)
+    ), None
+
+
 async def _return_reservation(
     request: Request, principal: ConsumingPrincipalDep, reservation_id: uuid.UUID
 ) -> None:
@@ -476,30 +498,19 @@ async def _after_duplicate(
 ) -> AttachmentResponse | None:
     """What a request that lost the race for its own content address answers with (§32.22).
 
-    The reservation is returned first and unconditionally: nothing was ingested either way. Then
-    the row that won is read back, and the response is what a second `POST` of the same file gets —
-    the same id, and no upload URL where the object is already stored.
+    The reservation is returned first and unconditionally: nothing was ingested either way. Then the
+    row that won is read back through the same policy a repeat `POST` gets — the same id, and an
+    upload URL only where the bytes are still missing. Where they have not landed, that URL is the
+    right answer: the row that won has a job of its own waiting on that exact object, so a client
+    sending them now is completing the upload already in flight rather than starting a second one.
 
     `None` where no competing row exists, which is not this race at all but a genuine constraint
     violation; the caller re-raises rather than disguising a defect as a success.
     """
     await _return_reservation(request, principal, reservation_id)
-    runtime = runtime_of(request)
-    async with runtime.database.session() as session:
-        raced = await _existing(session, principal.user_id, digest)
-        if raced is not None:
-            session.expunge_all()
-    if raced is None:
-        return None
-    # Where the bytes have not landed yet an upload URL is still the right answer: the row that
-    # won has a job of its own waiting on that exact object, so the client sending them now is
-    # completing the upload that is already in flight rather than starting a second one.
-    stored = (
-        await runtime.storage.exists(raced.storage_key)
-        if runtime.storage.is_configured()
-        else False
-    )
-    return _response(raced, upload=None if stored else await _upload_for(request, raced))
+    async with runtime_of(request).database.session() as session:
+        answered, _ = await _settle_existing(request, session, principal, digest)
+    return answered
 
 
 async def _upload_for(request: Request, attachment: Attachment) -> UploadInstruction | None:
