@@ -1,10 +1,14 @@
 """Visual document/query embeddings over the configured provider account.
 
 DeepInfra uses its current OpenAI-compatible multimodal contract: one list of
-content parts per input and input_type=query/document to preserve retrieval roles.
-The earlier native multimodal_inputs contract now returns HTTP 422. Sending an
-image data URI as an ordinary string is never an equivalent image request.
-See https://docs.deepinfra.com/api-reference/embeddings/openai-embeddings .
+content parts per input, with input_type=query or passage to preserve retrieval
+roles. The model vendor accepts images only as passages ("Use input_type: passage
+or omit input_type"); DeepInfra answered an image sent as input_type=document with
+HTTP 405 "does not accept image input" (CI run 38653681585). The earlier native
+multimodal_inputs contract now returns HTTP 422. Sending an image data URI as an
+ordinary string is never an equivalent image request.
+See https://docs.deepinfra.com/api-reference/embeddings/openai-embeddings and
+https://docs.nvidia.com/nim/nemo-retriever/embedding/2.0/reference.html .
 
 Other configured hosts retain the native contract. Credential resolution, bounded
 transient retries and caller-owned HTTP clients are shared across both transports.
@@ -186,13 +190,17 @@ class VisualEmbeddingClient:
         deepinfra = endpoint.hostname == "api.deepinfra.com"
         if deepinfra:
             # DeepInfra's current OpenAPI contract accepts content parts and an
-            # explicit retrieval role. The former native multimodal_inputs field
-            # is now rejected (HTTP 422); a data URI as plain text is not an image.
+            # explicit retrieval role; `passage` is the document role the vendor
+            # accepts images under, and it carries the same `passage: ` prefix.
+            # The former native multimodal_inputs field is now rejected (HTTP 422);
+            # a data URI as plain text is not an image.
             route = "https://api.deepinfra.com/v1/openai/embeddings"
             payload = {
                 "model": self.model,
                 "input": [message["content"]],
-                "input_type": message["role"],
+                "input_type": (
+                    "passage" if message["role"] == EmbedRole.DOCUMENT.value else message["role"]
+                ),
                 "encoding_format": "float",
             }
         else:

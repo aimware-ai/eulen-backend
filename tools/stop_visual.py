@@ -15,9 +15,11 @@ from PIL import Image, ImageDraw
 
 from config import Environment, load_settings
 from eulen.inference.client import CredentialReference
-from eulen.inference.visual_embedding import VisualEmbeddingClient
+from eulen.inference.visual_embedding import VisualEmbeddingClient, _image_data_uri
 from tools.stop_evidence import journal, require_evaluation_route
-from tools.stop_workload import VISUAL, Receipts
+from tools.stop_workload import VISUAL, VISUAL_CONTEXT, Receipts
+
+PAGE_TEXT = "Mitosis separates replicated chromosomes into two identical nuclei."
 
 
 async def run(path: Path, cap: Decimal, priors: list[Path]) -> None:
@@ -47,10 +49,22 @@ async def run(path: Path, cap: Decimal, priors: list[Path]) -> None:
             "schema": "https://docs.deepinfra.com/api-reference/embeddings/openai-embeddings",
         },
     )
-    page = Image.new("RGB", (640, 160), "white")
-    ImageDraw.Draw(page).text((24, 60), "Mitosis separates chromosomes.", fill="black")
+    # A full page rendered at the production settings. Its data URI is far longer than
+    # the model's whole context, so a successful call reporting few input tokens can only
+    # mean the provider read the pixels, not the URI as text (the September failure mode).
+    page = Image.new("RGB", (1224, 1584), "white")
+    draw = ImageDraw.Draw(page)
+    for row in range(70):
+        draw.text((48, 40 + row * 21), f"{row:02d} {PAGE_TEXT}", fill="black")
     buffer = io.BytesIO()
     page.save(buffer, format="PNG")
+    uri = _image_data_uri(
+        buffer.getvalue(),
+        long_side=settings.visual_embedding_image_long_side,
+        jpeg_quality=settings.visual_embedding_jpeg_quality,
+    )
+    if len(uri) <= 8 * VISUAL_CONTEXT:
+        raise ValueError("The fixture must be too large to fit the context as text.")
     async with httpx2.AsyncClient(
         event_hooks={"request": [receipts.request], "response": [receipts.response]},
         trust_env=False,
@@ -64,16 +78,13 @@ async def run(path: Path, cap: Decimal, priors: list[Path]) -> None:
             ),
             timeout_seconds=60,
             max_retries=0,
-            image_long_side=640,
-            jpeg_quality=90,
-            page_text_characters=200,
+            image_long_side=settings.visual_embedding_image_long_side,
+            jpeg_quality=settings.visual_embedding_jpeg_quality,
+            page_text_characters=settings.visual_embedding_page_text_characters,
             http_client=http,
         )
         query = await client.embed_query("How are chromosomes separated during mitosis?")
-        document = await client.embed_document(
-            image=buffer.getvalue(),
-            text="Mitosis separates chromosomes.",
-        )
+        document = await client.embed_document(image=buffer.getvalue(), text=PAGE_TEXT)
     for result in (query, document):
         if (
             len(result.vector) != 2048
@@ -81,6 +92,8 @@ async def run(path: Path, cap: Decimal, priors: list[Path]) -> None:
             or not any(result.vector)
         ):
             raise ValueError("The production visual index requires finite nonzero 2048-d vectors.")
+    if not query.input_tokens < document.input_tokens < VISUAL_CONTEXT:
+        raise ValueError("The document call did not consume the page as an image.")
     journal(
         path,
         {
@@ -90,6 +103,8 @@ async def run(path: Path, cap: Decimal, priors: list[Path]) -> None:
             "query_tokens": query.input_tokens,
             "document_tokens": document.input_tokens,
             "dimensions": 2048,
+            "image_uri_characters": len(uri),
+            "image_consumed": True,
             "quality_validated": False,
         },
     )

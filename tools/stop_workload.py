@@ -57,6 +57,7 @@ CHAT = "deepseek-ai/DeepSeek-V4-Flash-0731"
 EMBEDDING = "Qwen/Qwen3-Embedding-0.6B"
 RERANKER = "Qwen/Qwen3-Reranker-0.6B"
 VISUAL = "nvidia/llama-nemotron-embed-vl-1b-v2"
+VISUAL_CONTEXT = 10240
 CONTEXTS = {CHAT: 1048576, EMBEDDING: 32768, RERANKER: 32768}
 
 
@@ -129,7 +130,7 @@ class Receipts:
             raise ValueError("Earlier attempts already exceed the approved cap.")
         self.lock = asyncio.Lock()
         self.phase = "setup"
-        self.contexts = {VISUAL: 10240} if visual_only else CONTEXTS
+        self.contexts = {VISUAL: VISUAL_CONTEXT} if visual_only else CONTEXTS
         self.calls: dict[str, Held] = {}
         path.parent.mkdir(parents=True, exist_ok=True)
 

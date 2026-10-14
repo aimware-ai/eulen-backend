@@ -124,8 +124,10 @@ async def test_a_page_without_text_sends_only_its_image_and_a_query_only_text() 
     assert query.input_tokens == 7
 
 
-@pytest.mark.parametrize("role", ["query", "document"])
-async def test_deepinfra_uses_content_parts_and_preserves_the_retrieval_role(role: str) -> None:
+@pytest.mark.parametrize(("role", "input_type"), [("query", "query"), ("document", "passage")])
+async def test_deepinfra_uses_content_parts_and_preserves_the_retrieval_role(
+    role: str, input_type: str
+) -> None:
     route = Route(
         {
             "model": MODEL,
@@ -144,7 +146,7 @@ async def test_deepinfra_uses_content_parts_and_preserves_the_retrieval_role(rol
     assert str(route.requests[0].url) == "https://api.deepinfra.com/v1/openai/embeddings"
     body = route.bodies[0]
     assert body["model"] == MODEL
-    assert body["input_type"] == role
+    assert body["input_type"] == input_type
     assert "multimodal_inputs" not in body
     [parts] = body["input"]
     assert [part["type"] for part in parts] == (
