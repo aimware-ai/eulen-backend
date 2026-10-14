@@ -7,6 +7,6 @@
   "maximum_provider_usd": "0.20840448",
   "price_version": "31df1d08766d",
   "input_usd_per_million": "0.01",
-  "texts_sha256": "3c43cd08d2708fdb459732c9c07f4ca21c941f6205e47f6ea5e80ab09573edc9",
+  "texts_sha256": "00f0f85bee8630f21a2084389d5b49f0a92a764afbc2db0a95526cb72d410194",
   "validity": "Development only; no acceptance labels or quality inference"
 }

@@ -7,6 +7,29 @@ import os
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+
+from config.base import AppSettings
+
+
+def require_evaluation_route(settings: AppSettings) -> None:
+    """The approved published rates apply only to the registered provider and tier."""
+    route = urlsplit(settings.inference_base_url or "")
+    if (
+        settings.inference_provider != "deepinfra"
+        or settings.inference_service_tier != "standard"
+        or route.scheme != "https"
+        or route.hostname != "api.deepinfra.com"
+        or route.port not in (None, 443)
+        or route.username
+        or route.password
+        or route.path.rstrip("/") != "/v1/openai"
+        or route.query
+        or route.fragment
+    ):
+        raise ValueError(
+            "Paid stopping evaluation requires its registered DeepInfra standard route."
+        )
 
 
 def journal(path: Path, event: dict[str, Any]) -> None:

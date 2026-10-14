@@ -5,6 +5,13 @@
   "unit": "USD per million tokens",
   "models": [
     {
+      "model": "google/gemma-4-31B-it",
+      "input": "0.20",
+      "output": "0.40",
+      "source": "https://deepinfra.com/google/gemma-4-31B-it",
+      "selection": "Development reviewer replacement after Gemma 3 repeatedly failed validation and treated unrelated diseases as support; not an acceptance validity claim."
+    },
+    {
       "model": "Qwen/Qwen3-235B-A22B-Instruct-2507",
       "input": "0.09",
       "output": "0.55",

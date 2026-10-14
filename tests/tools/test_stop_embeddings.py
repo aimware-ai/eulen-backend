@@ -24,7 +24,7 @@ def test_paid_development_plan_names_the_actual_production_model_and_full_contex
     assert registered["count"] == 636
     assert registered["calls"] == 20
     assert registered["texts_sha256"] == (
-        "3c43cd08d2708fdb459732c9c07f4ca21c941f6205e47f6ea5e80ab09573edc9"
+        "00f0f85bee8630f21a2084389d5b49f0a92a764afbc2db0a95526cb72d410194"
     )
     assert registered["context_tokens_per_text"] == 32768
     assert registered["validity"].startswith("Development only")

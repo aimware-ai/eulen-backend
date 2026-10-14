@@ -64,6 +64,7 @@ def _review() -> dict[str, object]:
         "answer_sufficient": True,
         "agreement": "single_source",
         "diversity_reason": "One study supports this facet",
+        "evidence_independence": "uncertain",
         "limitations": "Only the supplied text was reviewed",
     }
 
@@ -111,9 +112,9 @@ def test_source_counts_cannot_replace_actual_supporting_spans() -> None:
         Requirements(clauses=["Measured benefit"], rationale="Question"),
         _mapped(),
     )
-    assert checked["independent_families"] == ["paper-a"]
+    assert checked["supporting_families"] == ["paper-a"]
     raw = _review()
-    raw["independent_families"] = ["paper-a", "paper-b"]
+    raw["supporting_families"] = ["paper-a", "paper-b"]
     with pytest.raises(ValidationError, match="Extra inputs"):
         Review.model_validate(raw)
 
@@ -133,6 +134,24 @@ def test_one_supporting_source_cannot_be_declared_corroborated() -> None:
     raw = _review()
     raw["agreement"] = "corroborated"
     with pytest.raises(ValueError, match="two supporting families"):
+        checked_review(
+            Review.model_validate(raw),
+            Requirements(clauses=["Measured benefit"], rationale="Question"),
+            _mapped(),
+        )
+
+
+@pytest.mark.parametrize("independence", ["uncertain", "overlapping"])
+def test_source_counts_do_not_prove_independent_multi_source_sufficiency(
+    independence: str,
+) -> None:
+    raw = _review()
+    raw["agreement"] = "complementary"
+    raw["evidence_independence"] = independence
+    raw["clauses"][0]["evidence"].append(  # type: ignore[index]
+        {"source": "s001", "span": 0, "stance": "support"}
+    )
+    with pytest.raises(ValueError, match="evidence independence"):
         checked_review(
             Review.model_validate(raw),
             Requirements(clauses=["Measured benefit"], rationale="Question"),
@@ -168,6 +187,12 @@ def test_copied_text_cannot_supply_another_independent_family() -> None:
 def test_the_failed_live_attempt_is_charged_before_any_retry() -> None:
     evidence = Path(__file__).resolve().parents[2] / "eval/stop/validation/evidence"
     assert prior_spend([evidence / "judges-38565835200-1.jsonl"]) == Decimal("0.00017584")
+
+
+@pytest.mark.parametrize("cap", ["NaN", "Infinity", "-1", "0"])
+def test_provider_caps_cannot_be_unbounded(tmp_path: Path, cap: str) -> None:
+    with pytest.raises(ValueError, match="finite and positive"):
+        Panel(tmp_path / "journal.jsonl", Decimal(cap), 42)
 
 
 def test_crash_without_a_verified_receipt_keeps_the_full_hold(tmp_path: Path) -> None:

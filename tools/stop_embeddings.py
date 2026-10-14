@@ -17,7 +17,7 @@ against a model the product does not use would answer the wrong question.
 
 Two kinds of text, keyed so the comparison can find them:
 
-- `doc:<document id>` — one per gold-corpus document, its title and one of its chunks, the same
+- `doc:<document id>:<chunk id>` — one per gold-corpus chunk, its title and text, the same
   text the stop condition and the retrievers see.
 - `query:<case id>` — one per curated multi-source case (`eval/stop/v1/cases.jsonl`).
 
@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from config import Environment, load_settings
+from eulen.accounts.ledger import ComputePurpose
 from eulen.accounts.pricing.catalog import default_catalog
 from eulen.accounts.pricing.readiness import meter_for
 from eulen.agent.stopcondition import unit
@@ -50,7 +51,7 @@ from eulen.analytics.activity import Activity
 from eulen.inference.runtime import build_inference_client
 from eulen.knowledge.evaluation import gold as gold_set
 from tools import clients, spend
-from tools.stop_evidence import journal, prior_spend
+from tools.stop_evidence import journal, prior_spend, require_evaluation_route
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 GOLD_DIRECTORY: Final = REPOSITORY_ROOT / "eval" / "gold" / "v2"
@@ -75,7 +76,7 @@ def texts_to_embed() -> list[tuple[str, str]]:
     rows: list[tuple[str, str]] = []
     for document in sorted(gold.documents, key=lambda item: item.id):
         for chunk in document.chunks:
-            rows.append((f"doc:{document.id}:{chunk.id}", f"{document.title}. {chunk.text}"))
+            rows.append((f"doc:{document.id}:{chunk.id}", f"{document.title}\n{chunk.text}"))
     for line in (STOP_DIRECTORY / "cases.jsonl").read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -131,6 +132,7 @@ async def emit(
     destination: Path, evidence: Path, budget: Decimal, priors: list[Path]
 ) -> dict[str, Any]:
     settings = load_settings(Environment.LOCAL)
+    require_evaluation_route(settings)
     if settings.embedding_model != MODEL:
         raise ValueError(
             "This registered development collection requires the production Qwen model."
@@ -228,7 +230,9 @@ async def emit(
                         "price_version": priced.price_version,
                     },
                 )
-                await recorder.record(used, at=started, model=MODEL)
+                await recorder.record(
+                    used, at=started, model=MODEL, purpose=ComputePurpose.EMBEDDING
+                )
                 reserved -= bound - priced.usd
                 tokens += used.input_tokens
                 for (key, _), vector in zip(batch, answered.vectors, strict=True):
