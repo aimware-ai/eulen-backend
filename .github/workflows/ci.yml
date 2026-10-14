@@ -103,7 +103,7 @@ on:
         required: false
         default: none
         type: choice
-        options: [none, refresh, collect, adjudicate, embed, adjudicate-embed, workload]
+        options: [none, refresh, collect, families, adjudicate, embed, adjudicate-embed, workload]
       stop_budget_usd:
         description: Maximum approved aggregate provider spend for the selected development activity.
         required: false
@@ -195,6 +195,38 @@ jobs:
           mkdir -p eval/stop/validation/evidence
           cp .stopping-question-pool/collection.json \
             "eval/stop/validation/evidence/questions-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+      - uses: ./.github/actions/r2-artifact
+        if: inputs.stop_evaluation == 'families'
+        with:
+          mode: download
+          name: stopping-question-pool
+          run-id: "38574224492"
+          run-attempt: "1"
+          dest: .
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
+      - name: Resolve article subjects across languages
+        if: inputs.stop_evaluation == 'families'
+        run: |
+          uv run --frozen python -m tools.stop_families \
+            --pool .stopping-question-pool/questions.jsonl \
+            --out .stopping-family-pool
+          mkdir -p eval/stop/validation/evidence
+          cp .stopping-family-pool/summary.json \
+            "eval/stop/validation/evidence/families-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+      - uses: ./.github/actions/r2-artifact
+        if: always() && inputs.stop_evaluation == 'families'
+        with:
+          mode: upload
+          name: stopping-family-pool
+          path: .stopping-family-pool/
+          if-no-files-found: error
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
       - name: Measure production-model development embeddings
         if: >-
           !cancelled() &&
@@ -996,4 +1028,3 @@ jobs:
             git commit -m "evidence(research): paired workload ${GITHUB_RUN_ID} [skip ci]"
             git push origin HEAD:refs/heads/fix/agentic-boundary-f1-f6
           fi
-
