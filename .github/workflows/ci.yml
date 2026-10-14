@@ -98,11 +98,12 @@ on:
       stop_evaluation:
         description: >-
           Explicit scoped Deep Research work: refresh the exploratory calibration record,
-          or run the paid independent development judge panel. Never implied by a push.
+          collect a human-authored question pool, or run the paid independent development
+          judge panel. Never implied by a push.
         required: false
         default: none
         type: choice
-        options: [none, refresh, adjudicate]
+        options: [none, refresh, collect, adjudicate]
       stop_budget_usd:
         description: Maximum approved provider spend for the development judge panel.
         required: false
@@ -171,10 +172,36 @@ jobs:
           test -n "$INFERENCE_API_KEY"
           mkdir -p eval/stop/validation/evidence
           uv run --frozen python -m tools.stop_adjudication prepare --out "$RUNNER_TEMP/stop-development.jsonl"
+          prior=()
+          for journal in eval/stop/validation/evidence/judges-*.jsonl; do
+            if [ -f "$journal" ]; then
+              prior+=(--prior-journal "$journal")
+            fi
+          done
           uv run --frozen python -m tools.stop_adjudication rate \
             --input "$RUNNER_TEMP/stop-development.jsonl" \
             --out "eval/stop/validation/evidence/judges-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.jsonl" \
-            --budget-usd "$APPROVED_BUDGET"
+            --budget-usd "$APPROVED_BUDGET" "${prior[@]}"
+      - name: Collect native human-authored questions
+        if: inputs.stop_evaluation == 'collect'
+        run: |
+          uv run --frozen python -m tools.stop_questions --out .stopping-question-pool
+          mkdir -p eval/stop/validation/evidence
+          cp .stopping-question-pool/collection.json \
+            "eval/stop/validation/evidence/questions-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+      - uses: ./.github/actions/r2-artifact
+        if: always() && inputs.stop_evaluation == 'collect'
+        with:
+          mode: upload
+          name: stopping-question-pool
+          path: |
+            .stopping-question-pool/collection.json
+            .stopping-question-pool/questions.jsonl
+          if-no-files-found: error
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
       - uses: ./.github/actions/r2-artifact
         if: always()
         with:
@@ -183,6 +210,7 @@ jobs:
           path: |
             eval/launch/stop_calibration.json
             eval/stop/validation/evidence/*.jsonl
+            eval/stop/validation/evidence/*.json
           if-no-files-found: error
           endpoint: ${{ secrets.R2_CI_ENDPOINT }}
           bucket: ${{ secrets.R2_CI_BUCKET }}
