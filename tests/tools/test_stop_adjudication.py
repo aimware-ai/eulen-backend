@@ -4,12 +4,16 @@ import copy
 import json
 from decimal import Decimal
 from pathlib import Path
+from typing import cast
 
 import pytest
+from openai.types.chat import ChatCompletion
 from pydantic import ValidationError
 
+from tools import spend
 from tools.stop_adjudication import (
     Case,
+    Panel,
     Requirements,
     Review,
     Source,
@@ -191,3 +195,85 @@ def test_invalid_or_over_bound_historical_cost_cannot_authorise_more_calls(
     )
     with pytest.raises(ValueError):
         prior_spend([path])
+
+
+@pytest.mark.parametrize("repairable", [True, False])
+async def test_invalid_evidence_is_repaired_boundedly_without_accepting_bad_labels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repairable: bool
+) -> None:
+    panel = Panel(tmp_path / "journal.jsonl", Decimal(3), 42)
+    attempts: list[dict[str, object]] = []
+
+    async def response(*args: object) -> ChatCompletion:
+        body = args[3]
+        assert isinstance(body, dict)
+        attempts.append(body)
+        raw = _review()
+        if not repairable or len(attempts) == 1:
+            raw["clauses"][0]["evidence"][0]["quote"] = "fabricated"  # type: ignore[index]
+        return ChatCompletion.model_validate(
+            {
+                "id": "test",
+                "created": 0,
+                "model": "test",
+                "object": "chat.completion",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": json.dumps(raw)},
+                    }
+                ],
+            }
+        )
+
+    def validate(value: object) -> None:
+        assert isinstance(value, Review)
+        checked_review(
+            value, Requirements(clauses=["Measured benefit"], rationale="Question"), _mapped()
+        )
+
+    monkeypatch.setattr(panel, "_call_once", response)
+
+    async def call() -> object:
+        return await panel.call(
+            _case(),
+            0,
+            "review",
+            {"question": _case().query},
+            Review,
+            cast(spend.DevelopmentSpend, None),
+            validate,
+        )
+
+    if repairable:
+        assert isinstance(await call(), Review)
+        assert len(attempts) == 2
+        resumed = Panel(
+            tmp_path / "resumed.jsonl", Decimal(3), 42, prior_journals=[panel.destination]
+        )
+
+        async def unexpected(*args: object) -> ChatCompletion:
+            raise AssertionError("An identical validated request must not spend again.")
+
+        monkeypatch.setattr(resumed, "_call_once", unexpected)
+        assert isinstance(
+            await resumed.call(
+                _case(),
+                0,
+                "review",
+                {"question": _case().query},
+                Review,
+                cast(spend.DevelopmentSpend, None),
+                validate,
+            ),
+            Review,
+        )
+    else:
+        with pytest.raises(ValueError, match="exact span"):
+            await call()
+        assert len(attempts) == 3
+    assert "validation_error" in attempts[1]
+    assert "desired verdict" in str(attempts[1]["repair_instruction"])
+    events = [json.loads(line) for line in panel.destination.read_text().splitlines()]
+    assert sum(event["event"] == "validated_call" for event in events) == int(repairable)

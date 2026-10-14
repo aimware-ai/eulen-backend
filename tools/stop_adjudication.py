@@ -19,6 +19,7 @@ import json
 import os
 import random
 import time
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -172,7 +173,11 @@ def checked_review(
         for citation, quoted in zip(clause.evidence, row["evidence"], strict=True):
             source = sources.get(citation.source)
             if source is None or not citation.quote.strip() or citation.quote not in source.text:
-                raise ValueError("Every citation must be an exact span of a supplied source.")
+                raise ValueError(
+                    f"Every citation must be an exact span of a supplied source; "
+                    f"invalid source/quote in clause {row['requirement']!r}, "
+                    f"source {citation.source!r}. Use the source id, never its family id."
+                )
             quoted["source"] = source.id
             quoted["start"] = source.text.index(citation.quote)
             quoted["end"] = quoted["start"] + len(citation.quote)
@@ -235,7 +240,12 @@ def prior_spend(paths: list[Path]) -> Decimal:
 
 class Panel:
     def __init__(
-        self, destination: Path, budget: Decimal, seed: int, spent_before: Decimal = Decimal(0)
+        self,
+        destination: Path,
+        budget: Decimal,
+        seed: int,
+        spent_before: Decimal = Decimal(0),
+        prior_journals: list[Path] | None = None,
     ) -> None:
         if budget <= 0:
             raise ValueError("The provider budget must be positive.")
@@ -249,6 +259,12 @@ class Panel:
         self.reserved = spent_before
         self.seed = seed
         self.sdk: openai.AsyncOpenAI | None = None
+        self.cache: dict[str, tuple[str, str]] = {}
+        for path in prior_journals or []:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                event = json.loads(line)
+                if event["event"] == "validated_call":
+                    self.cache[event["request_sha256"]] = (event["content"], str(path))
 
     async def call(
         self,
@@ -258,7 +274,92 @@ class Panel:
         body: dict[str, Any],
         schema: type[BaseModel],
         recorder: spend.DevelopmentSpend,
+        validate: Callable[[BaseModel], None] | None = None,
     ) -> BaseModel:
+        # Reuse only a validated result of the identical blinded request. Policy/prompt,
+        # source order/text, schema and model changes all invalidate this cache.
+        request_key = hashlib.sha256(
+            json.dumps(
+                [SYSTEM, PANEL[role], body, schema.model_json_schema()],
+                sort_keys=True,
+                ensure_ascii=False,
+            ).encode()
+        ).hexdigest()
+        previous = self.cache.get(request_key)
+        if previous is not None:
+            value = schema.model_validate_json(previous[0])
+            if validate is not None:
+                validate(value)
+            journal(
+                self.destination,
+                {
+                    "event": "reused_call",
+                    "request_sha256": request_key,
+                    "journal": previous[1],
+                    "case": case.id,
+                    "role": role,
+                    "phase": phase,
+                },
+            )
+            return value
+        repair: dict[str, Any] = {}
+        for attempt in range(3):
+            response = await self._call_once(
+                case, role, f"{phase}:{attempt}", {**body, **repair}, schema, recorder
+            )
+            content = response.choices[0].message.content if response.choices else None
+            try:
+                if not response.choices or response.choices[0].finish_reason != "stop":
+                    raise ValueError("Incomplete judge output is not an adjudication.")
+                value = schema.model_validate_json(content or "")
+                if validate is not None:
+                    validate(value)
+            except ValueError as failure:
+                journal(
+                    self.destination,
+                    {
+                        "event": "validation_rejection",
+                        "case": case.id,
+                        "role": role,
+                        "phase": phase,
+                        "attempt": attempt,
+                        "reason": str(failure),
+                    },
+                )
+                if attempt == 2:
+                    raise
+                repair = {
+                    "invalid_output": content,
+                    "validation_error": str(failure),
+                    "repair_instruction": "Correct only the invalid structure or citations "
+                    "against the original sources. The error supplies no desired verdict. "
+                    "Never invent evidence or change the requirements to obtain sufficiency. "
+                    "If evidence is absent, retain the required clause and mark it missing.",
+                }
+                continue
+            journal(
+                self.destination,
+                {
+                    "event": "validated_call",
+                    "case": case.id,
+                    "role": role,
+                    "phase": phase,
+                    "request_sha256": request_key,
+                    "content": content,
+                },
+            )
+            return value
+        raise AssertionError("The bounded review loop must return or reject.")
+
+    async def _call_once(
+        self,
+        case: Case,
+        role: int,
+        phase: str,
+        body: dict[str, Any],
+        schema: type[BaseModel],
+        recorder: spend.DevelopmentSpend,
+    ) -> openai.types.chat.ChatCompletion:
         model, context = PANEL[role]
         started = datetime.now(UTC)
         price = self.meter.model_price(model, started)
@@ -365,9 +466,7 @@ class Panel:
         )
         await recorder.record(used, at=started, model=model)
         self.reserved -= bound - priced.usd
-        if not response.choices or response.choices[0].finish_reason != "stop":
-            raise ValueError("Incomplete judge output is not an adjudication.")
-        return schema.model_validate_json(response.choices[0].message.content or "")
+        return cast(openai.types.chat.ChatCompletion, response)
 
     async def review(
         self,
@@ -382,7 +481,11 @@ class Panel:
             "requirements",
             {
                 "question": case.query,
-                "instruction": "Derive only clauses necessary to answer this question as "
+                "instruction": "Decompose this question into the information facets an answer "
+                "must address. Write requirements as requests (for example, 'Explain the "
+                "reported mechanisms and their evidence'), NEVER as proposed answer facts, "
+                "named expected treatments, asserted mechanisms, numbers or memorised answers. "
+                "Derive only clauses necessary to answer this question as "
                 "written. Do not add unrequested future directions, exhaustive treatment "
                 "categories, safety outcomes or other optional background. The maximum clause "
                 "count is a limit, not a target. Do not assume which sources will be available.",
@@ -398,7 +501,8 @@ class Panel:
             "sources": rows,
             "instruction": "Review every required clause in order, copying each requirement "
             "string exactly. Cite verbatim, contiguous source quotes without ellipses or "
-            "paraphrases. A source's family is metadata attached to that source. "
+            "paraphrases. Citation.source must copy the source's id (s...), NEVER its "
+            "family (f...). A source's family is metadata attached to that source. "
             "Use single_source when only one family supports the answer; corroborated and "
             "complementary require supporting evidence from multiple families. "
             "Resolve conflicts or mark insufficiency.",
@@ -422,12 +526,12 @@ class Panel:
                 "with its reason and zero-based indices of the final clauses it maps to. "
                 "Do not silently omit a required facet."
             )
-        verdict = await self.call(
-            case, role, "review", body, Adjudication if prior is not None else Review, recorder
-        )
-        assert isinstance(verdict, Review)
-        checked = checked_review(verdict, requirements, sources)
-        if prior is not None:
+
+        def validate(verdict: BaseModel) -> None:
+            assert isinstance(verdict, Review)
+            checked_review(verdict, requirements, sources)
+            if prior is None:
+                return
             assert isinstance(verdict, Adjudication)
             expected = {
                 f"p{index}:c{clause_index}"
@@ -443,6 +547,18 @@ class Panel:
                     raise ValueError("A disposition must map to existing final clauses.")
                 if (disposition.decision == "not_required") != (not indices):
                     raise ValueError("Included or merged proposals require a final clause mapping.")
+
+        verdict = await self.call(
+            case,
+            role,
+            "review",
+            body,
+            Adjudication if prior is not None else Review,
+            recorder,
+            validate,
+        )
+        assert isinstance(verdict, Review)
+        checked = checked_review(verdict, requirements, sources)
         journal(
             self.destination,
             {
@@ -561,7 +677,13 @@ def main() -> None:
     if not cases:
         parser.error("rate requires a nonempty case set")
     asyncio.run(
-        Panel(args.out, args.budget_usd, args.seed, prior_spend(args.prior_journal)).run(cases)
+        Panel(
+            args.out,
+            args.budget_usd,
+            args.seed,
+            prior_spend(args.prior_journal),
+            args.prior_journal,
+        ).run(cases)
     )
 
 
