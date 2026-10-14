@@ -399,7 +399,10 @@ class RunTermStatistics:
         "do separate sources agree on what was asked", rather than one source dominating
         the run's whole picture."""
         if not self.query_terms:
-            return 1.0 if self.source_count >= 2 else 0.0
+            # Multiple sources cannot corroborate a question whose terms this lexical
+            # unit cannot represent (for example, "AI"). Semantic coverage remains
+            # usable, but an absent lexical signal must not become perfect agreement.
+            return 0.0
         if self.source_count < 2:
             return 0.0
         corroborated = sum(

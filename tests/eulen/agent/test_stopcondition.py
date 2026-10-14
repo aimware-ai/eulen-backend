@@ -236,6 +236,20 @@ def test_failed_semantic_measurement_invalidates_the_previous_score(missing: flo
     assert not statistics.satisfied(SEMANTIC)
 
 
+def test_source_counts_alone_cannot_manufacture_lexical_agreement() -> None:
+    statistics = new_statistics("AI", language="en")
+    evidence = tuple(
+        Evidence(source=str(index), text="artificial intelligence machine learning")
+        for index in range(3)
+    )
+    statistics.observe_batch(evidence, coverage=1.0)
+    statistics.observe_batch(evidence, coverage=1.0)
+
+    assert statistics.components()[1] == 0.0
+    # The genuinely measured semantic signal can still provide a useful early stop.
+    assert statistics.satisfied(SEMANTIC)
+
+
 def test_a_supplied_coverage_replaces_the_lexical_one() -> None:
     statistics = new_statistics("a question about mitosis", language="en")
     statistics.observe_batch((Evidence(source="a", text="unrelated words entirely"),))

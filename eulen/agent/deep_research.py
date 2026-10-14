@@ -744,7 +744,6 @@ class _Execution:
         # That needs the embedder when this calibration's coverage term is the semantic one, so it
         # happens in `_load_statistics` at the top of the run rather than here (§32.47).
         self.query_text = claimed.query
-        self.stats: RunTermStatistics | None = None
         self.query_vector: tuple[float, ...] | None = None
         self.source_sums: dict[str, list[float]] = {}
         self._embedding_lock = asyncio.Lock()
@@ -873,7 +872,6 @@ class _Execution:
             )
             await self._cover(evidence, replaying=True)
             statistics.observe_batch(evidence, searched=record.searched, coverage=record.coverage)
-        self.stats = statistics
         return statistics
 
     async def _embed_query(self) -> None:

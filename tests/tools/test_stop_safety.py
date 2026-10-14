@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from tools.stop_safety import Observation, report, upper_bound
+from tools.stop_safety import Observation, RegisteredRun, report, upper_bound
 
 
 def test_zero_failures_is_not_proof_and_1197_independent_trials_are_required() -> None:
@@ -30,8 +30,15 @@ def _rows() -> list[Observation]:
     ]
 
 
+def _registered() -> list[RegisteredRun]:
+    return [
+        RegisteredRun(run_id=row.run_id, cluster=row.cluster, language=row.language)
+        for row in _rows()
+    ]
+
+
 def test_correlated_variants_are_one_trial_and_one_failure_is_not_diluted() -> None:
-    result = report(_rows())
+    result = report(_rows(), registered=_registered())
     assert result["languages"] == {
         language: {
             "runs": 20,
@@ -51,9 +58,18 @@ def test_unresolved_labels_and_duplicate_runs_cannot_be_excluded_to_pass() -> No
     rows = _rows()
     rows[0] = rows[0].model_copy(update={"adjudicated": False})
     with pytest.raises(ValueError, match="adjudication"):
-        report(rows)
+        report(rows, registered=_registered())
     with pytest.raises(ValueError, match="unique"):
-        report([*_rows(), _rows()[0]])
+        report([*_rows(), _rows()[0]], registered=_registered())
+
+
+def test_missing_runs_and_reassigned_clusters_cannot_improve_the_bound() -> None:
+    with pytest.raises(ValueError, match="preregistered"):
+        report(_rows()[1:], registered=_registered())
+    rows = _rows()
+    rows[0] = rows[0].model_copy(update={"cluster": "fake-independent-trial"})
+    with pytest.raises(ValueError, match="preregistered"):
+        report(rows, registered=_registered())
 
 
 @pytest.mark.parametrize("failures,trials", [(0, 0), (-1, 10), (11, 10)])
