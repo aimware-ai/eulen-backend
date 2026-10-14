@@ -57,8 +57,9 @@ platform reranking. Use a migrated scratch database and disposable CI Redis,
 with no production analytics publication. Retain partial/failing evidence and fail
 the job; no partial result passes a quality or efficiency gate.
 
-Invocation after approval: dispatch `stopping-workload.yml` on the fix branch with
-`budget_usd=2`, only after its affected scoped mechanics CI passes and every prior
+Invocation after approval: dispatch `ci.yml` on the fix branch with an explicit
+affected test selection, `stop_evaluation=workload` and `stop_budget_usd=2`. The
+workload job depends on those tests and type checking; dispatch only after every prior
 same-ref workflow is terminal. The tool itself refuses execution outside GitHub
 Actions. Fast request-hook and cap tests are local; actual workload execution is
 exclusively scoped GitHub Actions. Independent blinded answer judging, representative
