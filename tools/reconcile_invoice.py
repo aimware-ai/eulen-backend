@@ -37,6 +37,13 @@ without that line is a guess. This is also where a *vendor* differs, deliberatel
 client-side timeout abandoned has no line at all, so it shows up as an invoice with nothing
 behind it rather than as an estimate.
 
+**And the actions whose outcome died with their process.** A hold swept from a worker killed
+mid-action carries the *bound* on what that action can have spent (`unaccounted_credits`: the
+hold, less whatever it managed to record before it died), and `unaccounted` reports it by action.
+It is the one class of spend with no line that could ever have carried it — the call, if it
+happened, was never in a position to report usage — so it is reported beside the divergence
+rather than inside it, as an upper bound and never as a measurement.
+
 Reports and changes nothing. A divergence is a catalog entry to add — a new effective-dated
 row, never an edit (`eulen.accounts.pricing.catalog`) — and that is a deliberate act.
 """
@@ -56,7 +63,8 @@ import httpx2
 from sqlalchemy import func, select
 
 from config import Environment, load_settings
-from eulen.accounts.metering import LedgerLine
+from eulen.accounts.metering import CreditLedgerEntry, LedgerLine
+from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.analytics.tinybird import ModelTotals, VendorTotals, build_cost_ledger_stream
 from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
@@ -247,6 +255,49 @@ async def estimated(database: Database, since: date, until: date) -> list[dict[s
     ]
 
 
+async def unaccounted(database: Database, since: date, until: date) -> list[dict[str, Any]]:
+    """Actions whose outcome died with their process: a bound, and nothing that can price it.
+
+    **The part of the invoice with no line that could ever have carried it.** A hold swept from a
+    process killed mid-action says so on its own row (`credit_ledger.unaccounted_credits`), because
+    the provider may have billed for a call that never reported and no usage block exists to price
+    one from. The figure is an upper bound — the hold, less whatever the action did record before
+    it died — so it is reported as exactly that, beside the divergence rather than inside it.
+
+    **By `created_at`, not by when the sweep noticed.** The spend, if there was any, happened when
+    the action ran; a hold swept on the 1st belongs to the month it was taken in, or a divergence
+    would move from one month's report to the next.
+    """
+    start = datetime.combine(since, time.min, tzinfo=UTC)
+    end = datetime.combine(until + timedelta(days=1), time.min, tzinfo=UTC)
+    async with database.session() as session:
+        rows = (
+            await session.execute(
+                select(
+                    CreditLedgerEntry.action,
+                    func.count(),
+                    func.coalesce(func.sum(CreditLedgerEntry.unaccounted_credits), 0),
+                )
+                .where(
+                    CreditLedgerEntry.unaccounted_credits.is_not(None),
+                    CreditLedgerEntry.created_at >= start,
+                    CreditLedgerEntry.created_at < end,
+                )
+                .group_by(CreditLedgerEntry.action)
+            )
+        ).all()
+    return [
+        {
+            "action": action.value,
+            "actions": int(actions),
+            # The figure is a credit quantity, and a credit is a dollar at `CREDIT_USD` — the same
+            # peg every line's `credits` is derived from, so a bound and a measurement compare.
+            "bound_usd": str((Decimal(bound) * CREDIT_USD).quantize(Decimal("0.000001"))),
+        }
+        for action, actions, bound in rows
+    ]
+
+
 async def run(
     month: str,
     invoice: tuple[InvoiceLine, ...],
@@ -271,6 +322,7 @@ async def run(
     try:
         flagged = await substituted(database, since, until)
         estimated_lines = await estimated(database, since, until)
+        unaccounted_actions = await unaccounted(database, since, until)
     finally:
         await database.dispose()
     models_agreed, rows = compare(totals, invoice, tolerance)
@@ -286,6 +338,7 @@ async def run(
         "vendors": vendor_rows,
         "priced_as_requested": flagged,
         "estimated": estimated_lines,
+        "unaccounted": unaccounted_actions,
     }
 
 

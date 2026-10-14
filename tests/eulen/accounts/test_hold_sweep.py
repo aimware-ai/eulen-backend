@@ -106,6 +106,10 @@ async def test_the_sweep_returns_retentions_releases_stranded_holds_and_reschedu
     assert (await _entry(database, turn.reservation.id)).retention_closed_at is not None
     assert (await _entry(database, stranded.reservation.id)).status is LedgerStatus.RELEASED
     assert (await _entry(database, fresh.reservation.id)).status is LedgerStatus.RESERVED
+    # The swept action says what it may have spent and cannot measure — the held amount, on the
+    # row — and the action that is simply still running says nothing of the kind.
+    assert (await _entry(database, stranded.reservation.id)).unaccounted_credits == Decimal(5)
+    assert (await _entry(database, fresh.reservation.id)).unaccounted_credits is None
     async with database.session() as session:
         scheduled = (
             (await session.execute(select(DueWork).where(DueWork.kind == SWEEP_HOLDS)))

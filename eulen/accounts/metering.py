@@ -468,6 +468,28 @@ class CreditLedgerEntry(Base, UserScopedMixin):
     absorbed_usd: Mapped[Decimal | None] = mapped_column(_dollars(), default=None)
     """What Eulen absorbed for this action: the sum of its platform lines (§18.9)."""
 
+    unaccounted_credits: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
+    """The most this action can have spent that no line can now price, or null (§24.3.1).
+
+    **The bound on a call whose outcome died with its process.** A hard kill leaves the action's
+    hold to be swept (`release_stranded`), and such an action may have been billed by the
+    provider for a call that never reported — so its lines cannot say what it cost, and the row
+    would otherwise assert `absorbed_usd = 0`, which is a *claim* where nothing was measured.
+    What is durable in that case is the hold itself, because `open_reservation` writes it before
+    the work starts and §30.4 keeps it readable forever: the swept release records the hold less
+    whatever the action did manage to record, which is the most it can have spent and no more.
+
+    Cleared where the work reports in late and the unknown resolves (`CreditService._write_late`),
+    because from that moment the action's cost *is* measured and a bound beside it would
+    double-count Eulen's exposure.
+
+    Deliberately **not** folded into `absorbed_usd`: that column is and stays the sum of the
+    action's platform lines, so a reader can tell a measured cost from an upper bound. These
+    credits therefore never count against a student's absorbed budget
+    (`ledger.absorbed_since` sums lines) — the bound exists for reconciliation, not for the
+    budget.
+    """
+
     usage_input_tokens: Mapped[int | None] = mapped_column(default=None)
     usage_cached_input_tokens: Mapped[int | None] = mapped_column(default=None)
     usage_output_tokens: Mapped[int | None] = mapped_column(default=None)

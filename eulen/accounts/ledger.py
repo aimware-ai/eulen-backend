@@ -490,7 +490,13 @@ async def settle(
     )
 
 
-async def release(session: AsyncSession, *, reservation: Reservation, at: datetime) -> Decimal:
+async def release(
+    session: AsyncSession,
+    *,
+    reservation: Reservation,
+    at: datetime,
+    unaccounted: bool = False,
+) -> Decimal:
     """Return the whole hold of an action that did not complete for a reason not the
     student's (§18.5, §20.5), and record what Eulen absorbed for it.
 
@@ -501,6 +507,15 @@ async def release(session: AsyncSession, *, reservation: Reservation, at: dateti
     a released action never carries a student line. Returns the credits to hand back, and
     `Decimal(0)` when the action is not open — a release delivered twice must not refund
     twice.
+
+    `unaccounted` marks a release closing work that **never reported** — a hold swept from a
+    process that died mid-action (`CreditService.release_stranded`). Such an action may have
+    been billed by the provider for a call nobody saw, and the lines cannot say so: without
+    this, the row's `absorbed_usd = 0` is a claim where nothing was measured, and the invoice
+    can name a call the ledger has no record of. So the *bound* is recorded instead — the hold,
+    which `open_reservation` wrote before any work started, less whatever the action did manage
+    to record — in `unaccounted_credits`, which is deliberately a column of its own so
+    `absorbed_usd` stays what it says it is (§24.3.1, `CreditLedgerEntry.unaccounted_credits`).
     """
     entry = await entry_for(session, reservation.id, lock=True)
     if entry is None or entry.status is not LedgerStatus.RESERVED:
@@ -523,6 +538,11 @@ async def release(session: AsyncSession, *, reservation: Reservation, at: dateti
     entry.overrun_credits = Decimal(0)
     entry.real_cost_usd = Decimal(0)
     entry.absorbed_usd = platform.usd
+    entry.unaccounted_credits = (
+        max(Decimal(0), entry.held_credits - platform.credits.quantize(_CREDIT_QUANTUM))
+        if unaccounted
+        else None
+    )
     entry.settled_at = at
     entry.retention_closed_at = at
     await session.flush()
