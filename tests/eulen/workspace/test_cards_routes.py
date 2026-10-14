@@ -565,12 +565,16 @@ async def test_a_second_winner_under_one_key_stores_nothing_and_is_charged_nothi
     released = [entry for entry in entries if entry.status is LedgerStatus.RELEASED]
     assert len(settled) == 1 and settled[0].charged_credits is not None
     assert len(released) == 1 and released[0].charged_credits == 0
-    # The discarded answer is recorded, attributed to Eulen, at its own request's bound.
+    # The discarded answer is recorded and attributed to Eulen.
     platform = [line for line in ledger_lines if line.attribution is Attribution.PLATFORM]
     assert len(platform) == 1
     assert platform[0].cause is AbsorbedCause.FAILED_ACTION
-    assert platform[0].estimated is True
     assert platform[0].credits > 0
+    # **Reported, not estimated** — the exact opposite of an abandoned call, and the distinction
+    # the flag exists to draw: the provider answered this one, so its usage is real and its price
+    # is exact. What makes the cost Eulen's is that the artifact was *discarded*, not that the
+    # cost is unknown.
+    assert platform[0].estimated is False
 
 
 async def test_a_lease_that_lapses_frees_the_key_for_the_next_attempt(
