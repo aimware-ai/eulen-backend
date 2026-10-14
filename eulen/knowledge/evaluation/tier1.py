@@ -347,9 +347,8 @@ def scope_id(name: str | None) -> uuid.UUID | None:
 
     The gold set names universities and majors as strings because that is what a human
     editing it can write; the schema keys them by UUID. Derived rather than looked up, so
-    the harness needs no reference rows and no fixture ordering — §10.5's boost compares
-    ids for equality and never dereferences them, so a derived id is as good as a real one
-    for what this measures.
+    the loader and scorer agree without a mapping table. `load_corpus` creates the
+    corresponding reference rows before inserting documents with these foreign keys.
     """
     if name is None:
         return None

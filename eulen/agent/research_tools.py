@@ -83,6 +83,7 @@ from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.sources import SourceRequest
+from eulen.knowledge.text import query_language
 
 SEARCH_TOOL_NAME: Final = "search"
 
@@ -342,7 +343,7 @@ async def _search_one(
 
     request = SourceRequest(
         query=query,
-        language=context.language,
+        language=query_language(query, fallback=context.language),
         embedding=embedding,
         wanted=RESULTS_PER_QUERY,
         deadline_seconds=context.descent_seconds,

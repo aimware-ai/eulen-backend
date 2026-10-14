@@ -101,7 +101,10 @@ class Requirements(StrictModel):
         if any(not clause.strip() for clause in self.clauses):
             raise ValueError("Required clauses cannot be whitespace.")
         if len(set(self.clauses)) != len(self.clauses):
-            raise ValueError("Duplicated clauses are not additional requirements.")
+            raise ValueError(
+                "Duplicated clauses are not additional requirements. Name the specific "
+                "question subject in each facet; merge repetitions about the same subject."
+            )
         return self
 
 
@@ -331,10 +334,17 @@ class Panel:
                 repair = {
                     "invalid_output": content,
                     "validation_error": str(failure),
-                    "repair_instruction": "Correct only the invalid structure or citations "
-                    "against the original sources. The error supplies no desired verdict. "
-                    "Never invent evidence or change the requirements to obtain sufficiency. "
-                    "If evidence is absent, retain the required clause and mark it missing.",
+                    "repair_instruction": (
+                        "Correct the invalid question decomposition. Each clause must name "
+                        "its specific subject, so two different subjects do not have identical "
+                        "generic clauses. Merge actual repetitions without dropping requested "
+                        "facets. Derive only requests from the question, never answer facts."
+                        if schema is Requirements
+                        else "Correct only the invalid structure or citations against the "
+                        "original sources. The error supplies no desired verdict. Never invent "
+                        "evidence or change the requirements to obtain sufficiency. If evidence "
+                        "is absent, retain the required clause and mark it missing."
+                    ),
                 }
                 continue
             journal(
@@ -488,7 +498,9 @@ class Panel:
                 "Derive only clauses necessary to answer this question as "
                 "written. Do not add unrequested future directions, exhaustive treatment "
                 "categories, safety outcomes or other optional background. The maximum clause "
-                "count is a limit, not a target. Do not assume which sources will be available.",
+                "count is a limit, not a target. Each facet must explicitly name its subject; "
+                "do not repeat generic clauses like 'describe the evidence' under different "
+                "subjects. Do not assume which sources will be available.",
             },
             Requirements,
             recorder,

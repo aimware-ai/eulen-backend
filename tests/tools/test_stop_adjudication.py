@@ -300,3 +300,47 @@ async def test_invalid_evidence_is_repaired_boundedly_without_accepting_bad_labe
     assert "desired verdict" in str(attempts[1]["repair_instruction"])
     events = [json.loads(line) for line in panel.destination.read_text().splitlines()]
     assert sum(event["event"] == "validated_call" for event in events) == int(repairable)
+
+
+async def test_duplicate_requirements_can_be_scoped_to_their_question_subjects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    panel = Panel(tmp_path / "journal.jsonl", Decimal(3), 42)
+    attempts: list[dict[str, object]] = []
+
+    async def response(*args: object) -> ChatCompletion:
+        body = args[3]
+        assert isinstance(body, dict)
+        attempts.append(body)
+        clauses = (
+            ["Explain the evidence", "Explain the evidence"]
+            if len(attempts) == 1
+            else ["Explain the evidence for molecular evolution", "Explain the evidence for waves"]
+        )
+        return ChatCompletion.model_validate(
+            {
+                "id": "test",
+                "created": 0,
+                "model": "test",
+                "object": "chat.completion",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": json.dumps({"clauses": clauses, "rationale": "Question"}),
+                        },
+                    }
+                ],
+            }
+        )
+
+    monkeypatch.setattr(panel, "_call_once", response)
+    value = await panel.call(
+        _case(), 1, "requirements", {}, Requirements, cast(spend.DevelopmentSpend, None)
+    )
+    assert isinstance(value, Requirements)
+    assert len(value.clauses) == 2
+    assert "specific subject" in str(attempts[1]["repair_instruction"])
+    assert "without dropping requested" in str(attempts[1]["repair_instruction"])

@@ -38,10 +38,12 @@ class _Index:
     def __init__(self, table: dict[str, list[Passage]]) -> None:
         self.table = table
         self.asked: list[str] = []
+        self.languages: list[str] = []
         self.failing: set[str] = set()
 
     async def descend(self, registry: Any, *, request: Any, **_: Any) -> Grounding:
         self.asked.append(request.query)
+        self.languages.append(request.language)
         if request.query in self.failing:
             raise RuntimeError("the hierarchy failed")
         return Grounding(passages=tuple(self.table.get(request.query, [])))
@@ -63,6 +65,18 @@ CONTEXT = SearchContext(
     rung_ceiling=3,
     descent_seconds=1.0,
 )
+
+
+async def test_each_parallel_query_uses_its_own_language(index: _Index) -> None:
+    index.table = {"mitosis": [_passage("a")], "الخلية": [_passage("b")]}
+    await research_tools.run_searches(
+        [{"query": "mitosis"}, {"query": "الخلية"}],
+        knowledge=KNOWLEDGE,
+        context=CONTEXT,
+        budget=_budget(),
+    )
+    assert index.asked == ["mitosis", "الخلية"]
+    assert index.languages == ["en", "ar"]
 
 
 def _budget(

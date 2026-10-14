@@ -28,7 +28,7 @@ from sqlalchemy import select
 from config.base import AppSettings
 from eulen.accounts.ledger import ComputePurpose
 from eulen.accounts.metering import Attribution, CreditLedgerEntry, LedgerLine, LedgerStatus
-from eulen.accounts.models import User
+from eulen.accounts.models import Language, User
 from eulen.agent import deep_research, runs
 from eulen.agent.checkpoint import RunCheckpoint
 from eulen.agent.models import (
@@ -47,6 +47,7 @@ from eulen.chat.models import Message, MessageRole
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.inference.client import ProviderError
+from eulen.inference.prompt import region_a
 from eulen.knowledge import retrieval
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.passages import Passage
@@ -136,6 +137,37 @@ async def _run(world: World, run_id: uuid.UUID) -> DeepResearchRun:
         assert run is not None
         session.expunge(run)
         return run
+
+
+@pytest.mark.parametrize(
+    "preference,query,language",
+    [
+        (Language.AR, EN.query, "en"),
+        (Language.EN, AR.query, "ar"),
+    ],
+)
+async def test_research_calibration_uses_question_language_and_preserves_response_language(
+    world: World,
+    preference: Language,
+    query: str,
+    language: str,
+) -> None:
+    async with world.database.session() as session:
+        user = await session.get(User, world.user.id)
+        assert user is not None
+        user.preferred_language = preference
+    run_id = await _start(world, query=query)
+    collaborators = _collaborators(world)
+    claimed = await deep_research._claim(run_id, collaborators)
+    assert isinstance(claimed, deep_research._Claimed)
+    execution = deep_research._Execution(collaborators, claimed)
+    assert execution.research_language == language
+    assert execution.weights == deep_research._stop_weights(world.settings, arabic=language == "ar")
+    statistics = await execution._load_statistics()
+    assert statistics.query_terms
+    assert statistics.arabic == (language == "ar")
+    assert execution.prefix[0] == region_a(preference)
+    assert (await execution._cancel()).status == "cancelled"
 
 
 async def _entry(world: World, run: DeepResearchRun) -> CreditLedgerEntry:

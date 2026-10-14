@@ -20,6 +20,7 @@ from eulen.agent.stopcondition import (
     unit,
 )
 from eulen.agent.stopcondition import _terms as terms_of
+from eulen.knowledge.text import query_language
 from tests.eulen.agent.stop_corpus import AR, CORPORA, EN, Corpus
 
 WEIGHTS = StopWeights(coverage=0.4, consistency=0.3, saturation=0.3, threshold=0.7, min_sources=3)
@@ -191,6 +192,28 @@ def test_each_language_is_scored_in_its_own_unit() -> None:
     # No declared language: the question's own script decides.
     assert new_statistics(AR.query, language=None).arabic is True
     assert new_statistics(EN.query, language=None).arabic is False
+
+
+@pytest.mark.parametrize(
+    "query,preference,expected",
+    [
+        (EN.query, "ar", "en"),
+        (AR.query, "en", "ar"),
+        ("mitosis", "ar", "en"),
+        ("الخلية", "en", "ar"),
+        ("How does the Arabic word الخلية describe a biological cell?", "ar", "en"),
+        ("2026", "ar", "ar"),
+        ("2026", "en", "en"),
+    ],
+)
+def test_query_language_is_independent_of_interface_preference(
+    query: str,
+    preference: str,
+    expected: str,
+) -> None:
+    detected = query_language(query, fallback=preference)
+    assert detected == expected
+    assert new_statistics(query, language=detected).arabic == (expected == "ar")
 
 
 SEMANTIC = StopWeights(

@@ -138,6 +138,7 @@ from eulen.knowledge import citations as citation_rules
 from eulen.knowledge import corpus, passages
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.runtime import KnowledgeRuntime
+from eulen.knowledge.text import query_language
 from eulen.retention.models import Notification, NotificationCategory
 from eulen.retention.notifications import Notifier
 
@@ -714,7 +715,8 @@ class _Execution:
             WireMessage.user(claimed.query),
         )
         self.plan = claimed.plan or DeepResearchPlan(angles=[claimed.query])
-        self.weights = _stop_weights(self.settings, arabic=claimed.language is Language.AR)
+        self.research_language = query_language(claimed.query, fallback=claimed.language.value)
+        self.weights = _stop_weights(self.settings, arabic=self.research_language == "ar")
 
         self.turn = MeteredTurn(
             client=collaborators.client,
@@ -862,7 +864,7 @@ class _Execution:
         Anything that goes wrong leaves `semantic_ok` false rather than substituting a signal
         whose threshold was never calibrated.
         """
-        statistics = new_statistics(self.query_text, language=self.claimed.language.value)
+        statistics = new_statistics(self.query_text, language=self.research_language)
         by_id = {passage.chunk_id: passage for passage in self.checkpoint.passages}
         if self.semantic_ok:
             await self._embed_query()

@@ -341,12 +341,14 @@ def _ordered(
             )
             return None
         indexed = []
+        seen: set[int] = set()
         for entry in results:
             if not isinstance(entry, dict):
                 return None
             rank = entry.get("index")
-            if not isinstance(rank, int) or not 0 <= rank < len(passages):
+            if type(rank) is not int or not 0 <= rank < len(passages) or rank in seen:
                 return None
+            seen.add(rank)
             indexed.append((rank, _number(entry.get("relevance_score"))))
     else:
         return None

@@ -129,6 +129,18 @@ def hosted(handler: Any, *, timeout: float = 1.0, retries: int = 0) -> HostedRer
     )
 
 
+@pytest.mark.parametrize("indices", [[0, 0], [True, 0], [0, 2], [-1, 0]])
+async def test_indexed_scores_cannot_duplicate_or_replace_candidates(indices: list[object]) -> None:
+    candidates = [passage("a"), passage("b")]
+    stage = hosted(
+        lambda _: httpx2.Response(
+            200,
+            json={"results": [{"index": index, "relevance_score": 0.9} for index in indices]},
+        )
+    )
+    assert await stage.rerank("query", candidates) == tuple(candidates)
+
+
 # ------------------------------------------------------------------ no model at all ---
 
 

@@ -101,6 +101,16 @@ def dominant_language(text: str) -> str | None:
     return ARABIC_SUBTAG if arabic * 2 >= len(letters) else "en"
 
 
+def query_language(query: str, *, fallback: str) -> str:
+    """Infer a query's language; interface preference applies only to nonlinguistic input."""
+    detected = dominant_language(query)
+    if detected is not None:
+        return detected
+    if not LETTER.search(query):
+        return fallback
+    return ARABIC_SUBTAG if is_arabic(None, query) else "en"
+
+
 def configuration(language: str | None, *, english: str, arabic: str, sample: str = "") -> str:
     """The Postgres text-search configuration for this text (§10.5).
 
@@ -211,6 +221,7 @@ __all__ = [
     "contains",
     "dominant_language",
     "is_arabic",
+    "query_language",
     "to_tsquery",
     "to_tsvector",
 ]
