@@ -142,6 +142,8 @@ def test_initial_judges_do_not_receive_original_ids_or_other_reviews() -> None:
     rows, mapped = blind_sources(_case(), 0, 42)
     assert set(mapped) == {"s000", "s001"}
     assert all(set(row) == {"id", "family", "title", "text"} for row in rows)
+    assert {row["family"] for row in rows} == {"f000", "f001"}
+    assert not {row["family"] for row in rows} & {source.family for source in mapped.values()}
     assert {source.id for source in mapped.values()} == {"original-a", "original-b"}
 
 

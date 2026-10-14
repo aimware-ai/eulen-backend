@@ -143,8 +143,17 @@ def blind_sources(
     ordered = list(case.sources)
     random.Random(f"{seed}:{case.id}:{role}").shuffle(ordered)
     mapped = {f"s{index:03d}": source for index, source in enumerate(ordered)}
+    families = {
+        family: f"f{index:03d}"
+        for index, family in enumerate(dict.fromkeys(source.family for source in ordered))
+    }
     rows = [
-        {"id": identifier, "family": source.family, "title": source.title, "text": source.text}
+        {
+            "id": identifier,
+            "family": families[source.family],
+            "title": source.title,
+            "text": source.text,
+        }
         for identifier, source in mapped.items()
     ]
     return rows, mapped
