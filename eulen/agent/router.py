@@ -238,6 +238,12 @@ async def _follow_run(
     try:
         async for event in events:
             if event is None:
+                # A worker can commit its outcome and lose the Redis terminal publish.
+                # A surviving progress buffer must not leave its follower waiting forever.
+                terminal = await ending()
+                if terminal is not None:
+                    yield terminal.sse()
+                    return
                 yield KEEP_ALIVE
                 continue
             yield event.sse()
@@ -581,7 +587,10 @@ async def patch_task(
         if action == "pause":
             await tasks.pause(session, task)
         elif action == "resume":
-            await tasks.resume(session, task, now=datetime.now(UTC))
+            try:
+                await tasks.resume(session, task, now=datetime.now(UTC))
+            except tasks.TaskValidationError as error:
+                raise errors.invalid_scope(str(error)) from error
         else:
             await tasks.cancel(session, task)
         return _task_response(runtime, task)

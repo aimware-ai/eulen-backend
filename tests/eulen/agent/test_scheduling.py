@@ -45,6 +45,58 @@ def test_an_unparsable_rule_is_rejected() -> None:
         validate_recurrence("not a real rrule", timezone_name="UTC", now=datetime.now(UTC))
 
 
+@pytest.mark.parametrize("frequency", ["DAILY", "WEEKLY", "MONTHLY", "YEARLY"])
+def test_a_later_dense_occurrence_cannot_hide_behind_a_safe_prefix(frequency: str) -> None:
+    with pytest.raises(InvalidRecurrenceError):
+        validate_recurrence(
+            f"FREQ={frequency};BYMINUTE=0,10,20,30,31",
+            timezone_name="UTC",
+            now=datetime(2026, 10, 14, 10, 55, tzinfo=UTC),
+        )
+
+
+def test_a_time_grid_with_calendar_filters_remains_provably_safe() -> None:
+    validate_recurrence(
+        "FREQ=MONTHLY;BYDAY=MO,TU;BYHOUR=9,10;BYMINUTE=0,10,30;BYSETPOS=1,-1",
+        timezone_name="UTC",
+        now=datetime(2026, 10, 14, tzinfo=UTC),
+    )
+
+
+def test_a_seven_minute_lattice_is_safe_in_utc_but_not_proven_across_new_york_dst() -> None:
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    validate_recurrence("FREQ=MINUTELY;INTERVAL=7", timezone_name="UTC", now=now)
+    with pytest.raises(InvalidRecurrenceError):
+        validate_recurrence("FREQ=MINUTELY;INTERVAL=7", timezone_name=NEW_YORK, now=now)
+
+
+def test_five_minute_rules_remain_safe_across_whole_and_half_hour_dst() -> None:
+    for zone in (NEW_YORK, "Australia/Lord_Howe"):
+        validate_recurrence(
+            "FREQ=MINUTELY;INTERVAL=5", timezone_name=zone, now=datetime(2026, 1, 1, tzinfo=UTC)
+        )
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "FREQ=MINUTELY;INTERVAL=5;COUNT=100000000",
+        "FREQ=DAILY;BYSECOND=60",
+        "FREQ=YEARLY;BYSECOND=0,1;BYSETPOS=1",
+        "RRULE:FREQ=DAILY\nRDATE:20261015T000000",
+    ],
+)
+def test_unproven_or_unbounded_rules_are_refused_without_walking_them(rule: str) -> None:
+    with pytest.raises(InvalidRecurrenceError):
+        validate_recurrence(rule, timezone_name="UTC", now=datetime(2026, 10, 14, tzinfo=UTC))
+
+
+@pytest.mark.parametrize("name", ["../UTC", "/UTC", "C:/secret", "UTC\0", "UTC\\bad"])
+def test_timezone_keys_cannot_escape_the_declared_package(name: str) -> None:
+    with pytest.raises(InvalidTimezoneError):
+        resolve_zone(name)
+
+
 def test_a_dst_spring_forward_gap_is_skipped_not_misfired() -> None:
     """2026-03-08, America/New_York: clocks jump from 02:00 to 03:00. A daily 02:30
     rule has no such instant on that date, and the rule must skip straight to the next
@@ -418,6 +470,7 @@ def test_every_zone_resolves_from_the_declared_tz_database_when_the_host_has_non
     rules."""
     zoneinfo.reset_tzpath(to=[])
     ZoneInfo.clear_cache()
+    resolve_zone.cache_clear()
     try:
         zone = resolve_zone(NEW_YORK)
         assert zone.key == NEW_YORK

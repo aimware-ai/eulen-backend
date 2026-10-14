@@ -369,6 +369,31 @@ async def _run_next(
 # -------------------------------------------------------------------------- dormancy ---
 
 
+async def test_a_legacy_unproven_rule_pauses_records_why_and_notifies_without_requeueing(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(api, timezone="UTC")
+    async with agent.database.session() as session:
+        task = await session.get(ScheduledTask, task_id)
+        assert task is not None
+        task.rrule = "FREQ=DAILY;BYMINUTE=0,10,20,30,31"
+    await _run_next(agent, task_id, _collaborators(agent, _Firecrawl(None)))
+    assert (await _task_row(agent, task_id)).status is TaskStatus.PAUSED
+    recorded = await _runs(agent, task_id)
+    assert len(recorded) == 1
+    assert recorded[0].finished_at is not None
+    assert recorded[0].failure_reason is not None and "schedule" in recorded[0].failure_reason
+    notices = await _notifications(agent, user_id)
+    assert any(row.payload.get("degraded") for row in notices)
+    resumed = await api.patch(f"/v1/tasks/{task_id}?action=resume", headers=bearer(TOKEN))
+    assert resumed.status_code == status.HTTP_400_BAD_REQUEST
+    assert (await _task_row(agent, task_id)).status is TaskStatus.PAUSED
+
+
 async def test_a_dormant_owner_gets_a_skipped_run_and_the_schedule_keeps_ticking(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,

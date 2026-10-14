@@ -285,7 +285,14 @@ async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -
     """Resume a paused task from now, computing a fresh next occurrence (§14.1)."""
     if task.status is not TaskStatus.PAUSED:
         return
-    next_run = _next_for(task, after=now)
+    try:
+        next_run = _next_for(task, after=now)
+    except (
+        scheduling.InvalidRecurrenceError,
+        scheduling.InvalidTimezoneError,
+        scheduling.IntervalTooShortError,
+    ) as error:
+        raise TaskValidationError(str(error)) from error
     if next_run is None:
         task.status = TaskStatus.COMPLETED
         await session.flush()
@@ -332,6 +339,7 @@ def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
     first occurrence from the rule and every later one from the deadline.
     """
     if task.rrule:
+        scheduling.validate_recurrence(task.rrule, timezone_name=task.timezone, now=task.created_at)
         return scheduling.next_occurrence(
             task.rrule,
             timezone_name=task.timezone,
@@ -523,7 +531,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
             )
             return "failed"
 
-    await _conclude(
+    schedule_failure = await _conclude(
         collaborators,
         run_id,
         task_id,
@@ -535,7 +543,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
         credits_settled=outcome.credits_settled,
         failure_reason=outcome.failure_reason,
     )
-    if outcome.surfaced or outcome.failure_reason is not None:
+    if outcome.surfaced or outcome.failure_reason is not None or schedule_failure is not None:
         # §14.3's honest failure state reaches the student as a notification of its own
         # rather than as silence: "a task that cannot locate its target records the reason
         # and surfaces a degraded state — never 'nothing new'". A run that genuinely found
@@ -547,7 +555,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
                 "task_id": str(task_id),
                 "task": recap.label(instruction),
                 "result_ref": outcome.result_ref,
-                "degraded": outcome.failure_reason is not None,
+                "degraded": outcome.failure_reason is not None or schedule_failure is not None,
             },
             at=datetime.now(UTC),
         )
@@ -1132,7 +1140,7 @@ async def _conclude(
     surfaced: bool = False,
     credits_settled: Decimal | None = None,
     failure_reason: str | None = None,
-) -> None:
+) -> str | None:
     """Record how an occurrence ended and book the next one, as one transaction.
 
     Two transactions left a window between them: an occurrence recorded as finished whose
@@ -1148,13 +1156,18 @@ async def _conclude(
             credits_settled=credits_settled,
             failure_reason=failure_reason,
         )
-        await _advance(
+        schedule_failure = await _advance(
             session,
             task_id,
             occurred=occurred,
             max_monitoring_failures=collaborators.settings.monitoring_max_consecutive_failures,
             failed=failed,
         )
+        if schedule_failure is not None:
+            run = await session.get(TaskRun, run_id)
+            if run is not None:
+                run.failure_reason = schedule_failure
+        return schedule_failure
 
 
 async def _finish_run(
@@ -1186,7 +1199,7 @@ async def _advance(
     max_monitoring_failures: int,
     failed: bool = False,
     now: datetime | None = None,
-) -> None:
+) -> str | None:
     """Schedule this task's next occurrence, or complete it (§14.2, §14.3's self-pause).
 
     The next occurrence follows **both** the one that just ran and the present: the present
@@ -1202,7 +1215,7 @@ async def _advance(
     moment = now if now is not None else datetime.now(UTC)
     task = await session.get(ScheduledTask, task_id)
     if task is None or task.status is not TaskStatus.ACTIVE:
-        return
+        return None
     if failed:
         task.consecutive_failures += 1
     else:
@@ -1214,17 +1227,29 @@ async def _advance(
     ):
         task.status = TaskStatus.PAUSED
         await session.flush()
-        return
+        return None
 
-    next_run = _next_for(task, after=max(moment, occurred))
+    try:
+        next_run = _next_for(task, after=max(moment, occurred))
+    except (
+        scheduling.InvalidRecurrenceError,
+        scheduling.InvalidTimezoneError,
+        scheduling.IntervalTooShortError,
+    ):
+        # Revalidate older rows against the current proof and locked timezone data.
+        # Preserve the completed work; an unsafe next occurrence is never queued.
+        task.status = TaskStatus.PAUSED
+        await session.flush()
+        return "The schedule cannot continue safely. Update it before resuming."
     if next_run is None:
         task.status = TaskStatus.COMPLETED
         await session.flush()
-        return
+        return None
     task.next_run_at = next_run
     task.last_run_at = moment
     await session.flush()
     await _schedule_run(session, task, at=next_run)
+    return None
 
 
 __all__ = [

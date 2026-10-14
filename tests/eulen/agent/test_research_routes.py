@@ -11,6 +11,7 @@ until somebody releases them.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
@@ -19,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import httpx2
+import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select
 
@@ -593,6 +595,32 @@ async def test_a_run_whose_buffer_expired_is_still_told_how_it_ended(
     response = await api.get(f"/v1/deep-research/{run_id}/stream", headers=bearer(TOKEN))
 
     assert [frame[0] for frame in _frames(response.text)] == [streaming.EventKind.STOPPED.value]
+
+
+async def test_a_progress_buffer_without_terminal_publish_ends_from_the_durable_outcome(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    run_id = uuid.UUID((await _start(api, thread_id, confirmed=True)).json()["id"])
+    await agent.stream.publish(
+        str(run_id), streaming.research_progress(batches_completed=1, confidence=0.4)
+    )
+    async with agent.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        assert run is not None
+        run.status = DeepResearchStatus.CANCELLED
+    monkeypatch.setattr(streaming, "KEEP_ALIVE_SECONDS", 0.1)
+    async with asyncio.timeout(5):
+        response = await api.get(f"/v1/deep-research/{run_id}/stream", headers=bearer(TOKEN))
+    assert [frame[0] for frame in _frames(response.text)] == [
+        streaming.EventKind.RESEARCH_PROGRESS.value,
+        streaming.EventKind.STOPPED.value,
+    ]
 
 
 async def _council(api: httpx2.AsyncClient) -> uuid.UUID:
