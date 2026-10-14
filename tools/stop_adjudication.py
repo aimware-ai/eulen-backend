@@ -121,7 +121,6 @@ class Review(StrictModel):
     agreement: Literal[
         "corroborated", "complementary", "single_source", "conflicting", "insufficient"
     ]
-    independent_families: list[str]
     diversity_reason: str = Field(min_length=1)
     limitations: str = Field(min_length=1)
 
@@ -176,8 +175,7 @@ def checked_review(
             raise ValueError("A full clause requires actual supporting evidence.")
         if clause.status == "missing" and support:
             raise ValueError("A missing clause cannot cite supporting evidence.")
-    if set(review.independent_families) != families:
-        raise ValueError("Claimed diversity must match the families of supporting evidence.")
+    payload["independent_families"] = sorted(families)
     if review.agreement in ("corroborated", "complementary") and len(families) < 2:
         raise ValueError("Agreement between sources requires at least two supporting families.")
     if review.agreement == "single_source" and len(families) != 1:
@@ -375,8 +373,10 @@ class Panel:
             "requirements",
             {
                 "question": case.query,
-                "instruction": "Derive the necessary answer clauses from "
-                "this question alone. Do not assume which sources will be available.",
+                "instruction": "Derive only clauses necessary to answer this question as "
+                "written. Do not add unrequested future directions, exhaustive treatment "
+                "categories, safety outcomes or other optional background. The maximum clause "
+                "count is a limit, not a target. Do not assume which sources will be available.",
             },
             Requirements,
             recorder,
@@ -389,7 +389,7 @@ class Panel:
             "sources": rows,
             "instruction": "Review every required clause in order, copying each requirement "
             "string exactly. Cite verbatim, contiguous source quotes without ellipses or "
-            "paraphrases. Independent families are only those providing support. "
+            "paraphrases. A source's family is metadata attached to that source. "
             "Use single_source when only one family supports the answer; corroborated and "
             "complementary require supporting evidence from multiple families. "
             "Resolve conflicts or mark insufficiency.",
@@ -399,6 +399,7 @@ class Panel:
             reverse = {source.id: identifier for identifier, source in sources.items()}
             proposals = json.loads(json.dumps(prior))
             for proposal_index, proposed in enumerate(proposals):
+                proposed.pop("independent_families", None)
                 for clause_index, clause in enumerate(proposed["clauses"]):
                     clause["proposal"] = f"p{proposal_index}:c{clause_index}"
                     for citation in clause["evidence"]:

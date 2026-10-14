@@ -88,7 +88,7 @@ async def collect(destination: Path) -> None:
         if not generation or not generation.isdecimal():
             raise ValueError("The source object must identify its immutable generation.")
         with archive.open("xb") as output:
-            async for block in response.aiter_bytes():
+            async for block in response.aiter_raw():
                 digest.update(block)
                 output.write(block)
             output.flush()

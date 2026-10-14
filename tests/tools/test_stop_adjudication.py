@@ -61,7 +61,6 @@ def _review() -> dict[str, object]:
         ],
         "answer_sufficient": True,
         "agreement": "single_source",
-        "independent_families": ["paper-a"],
         "diversity_reason": "One study supports this facet",
         "limitations": "Only the supplied text was reviewed",
     }
@@ -105,14 +104,16 @@ def test_a_judge_cannot_omit_the_questions_limitation_clause() -> None:
 
 
 def test_source_counts_cannot_replace_actual_supporting_spans() -> None:
+    checked = checked_review(
+        Review.model_validate(_review()),
+        Requirements(clauses=["Measured benefit"], rationale="Question"),
+        _mapped(),
+    )
+    assert checked["independent_families"] == ["paper-a"]
     raw = _review()
     raw["independent_families"] = ["paper-a", "paper-b"]
-    with pytest.raises(ValueError, match="diversity"):
-        checked_review(
-            Review.model_validate(raw),
-            Requirements(clauses=["Measured benefit"], rationale="Question"),
-            _mapped(),
-        )
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        Review.model_validate(raw)
 
 
 def test_unresolved_clauses_cannot_yield_a_sufficient_answer() -> None:

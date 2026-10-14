@@ -1,82 +1,27 @@
-"""§12.3 / §32.47: calibrating Deep Research's stop threshold, per language, on real corpora.
+"""Exploratory replay of Deep Research stopping on development corpora (§12.3, §32.47).
 
-```
-uv run python -m tools.stop_calibration --out eval/launch/stop_calibration.json
-uv run python -m tools.stop_calibration --check
-```
+`python -m tools.stop_calibration --out eval/launch/stop_calibration.json` derives
+historical development comparisons; `--check` verifies reproducibility. Neither
+command establishes independent labels, model match, stopping safety or answer quality.
+Acceptance follows `eval/stop/validation/PROTOCOL.md` and excludes these cases.
 
-**Why this is a command and not a number somebody once chose.** §12.3 calls the stop
-condition's threshold an "unvalidated default" and requires it to be calibrated on Eulen's own
-corpora, separately per language. This is that measurement, and `--check` is what keeps it
-true: it re-derives the whole record from the committed corpora and the current stop condition,
-and fails if the record, the code or a default has moved without the others.
+The single-answer scenario uses gold-corpus title queries. The multi-source scenario
+uses 22 curated questions and legacy clause labels that automatically retained curator
+sources. Repeated arrival positions and batch sizes are dependent simulations, not
+independent trials. Lexical nearest-neighbour ordering stands in for retrieval and does
+not exercise the production ranker. Clause coverage is scored from the legacy labels;
+source IDs and repeated vocabulary do not prove independent evidence agreement.
 
-## Two scenarios, because one of them cannot see the signal that matters
+Term-only, pure semantic and hybrid confidence sweeps explore thresholds. Historical
+vectors use BAAI/bge-m3; production's configured Qwen model requires fresh matched
+calibration. The blinded panel in `tools.stop_adjudication` replaces the superseded
+single-judge labeling generators. Existing legacy data remains reproducible history.
 
-The stop condition's consistency term asks whether **two or more independent sources** agree
-on what the question asked. A scenario where a query has exactly one answering document can
-never exercise it: no run ever reads two sources that agree, so the stop rates it reports are
-a floor. Two scenarios are therefore replayed, and a threshold has to satisfy the tolerance on
-**both**:
-
-- **Single answer** (`eval/gold/v2`) — 211 title-as-query pairs, each with one relevant
-  document. The hardest ordering there is, and the safety case: the run reads the documents
-  most like the query, best first, with the one that answers it arriving last.
-- **Multi-source** (`eval/stop/v1`) — 22 hand-curated queries, each answered by two or three
-  of the gold corpus's real documents, complementary rather than overlapping. Here the run has
-  read enough when it has read `min_sources` **distinct sources that answer part of the
-  question** — what the consistency term means by "several sources agree" — which the
-  single-answer scenario cannot express. Which documents those are is judged over the **whole**
-  corpus (`tools/stop_annotation.py`) rather than assumed from the curation, because the corpus
-  is dense and a run that read a genuinely relevant document the curation happened not to list
-  must not be counted as having read nothing. The judge's verdicts and every disagreement with
-  the curation are committed beside the queries (`eval/stop/v1/labels.json`).
-
-## What is measured
-
-The failure that matters is the **premature stop**: a run that decides it has read enough
-*before it has read the sources that answer the question*, and writes its report without them.
-The opposite failure — reading on after enough — costs credits, and every run is bounded by its
-ceilings regardless; this one costs the student the answer. A run **stops prematurely** if the
-stop condition is satisfied in a batch before the one the last answering document arrived in.
-
-Each scenario's runs are built from real documents:
-
-- the **query** is a pair's title (single answer) or a curated query (multi-source);
-- the run reads documents in batches of one or two (a narrow search and a broad one), up to the
-  batch ceiling;
-- the **answering document(s)** first appear in the last batch of the run's reading, swept over
-  every position, so a run that stops before it did read is counted whichever batch it was due;
-- the rest are the query's **nearest neighbours in the corpus**, best match first. A stand-in
-  retriever, deliberately simple and integer-valued (idf-weighted term overlap), so the record
-  is identical on every platform; it is not the production ranker and does not claim to rank
-  like it.
-
-**The criterion** (founder decision, 2026-10-13): the smallest threshold, on a grid of 0.05, at
-which at most 1 run in 400 stops prematurely — on both scenarios. The weights stay the formula's
-(0.4 / 0.3 / 0.3) and the minimum sources and batches stay as configured; nothing else is tuned
-to fit a language.
-
-## The semantic arm, and why it is reported rather than adopted
-
-An embedding-based signal is replayed over the same runs so that "semantic stopping is better"
-is a measurement rather than an assumption: it scores each source by the cosine between the
-query's embedding and the source's (the deployment's embedding model, `BAAI/bge-m3`, from the
-committed `eval/stop/v1/vectors.json`), and stops when the mean of the run's best `min_sources`
-similarities crosses a threshold. It is *not* wired into the product. The measurement is what
-decides that: see `semantic` in the record.
-
-## What this does not measure
-
-- **Report quality.** Nothing here writes a report or judges one; a run that stopped in time is
-  credited with having read the answer, not with having used it well.
-- **A real run's reading order.** Both scenarios simulate it. The neighbours are read
-  best-match first — the hardest order for a signal to survive — and the answering documents
-  arrive last.
-- **Latency and cost directly.** No provider call is made. A round is one provider call, so the
-  latency a threshold changes is the call count it changes, and the record reports rounds and
-  the evidence tokens read; the cost figures price those tokens at the catalogued rate and
-  exclude the fixed prompt every round also carries, so they are a floor.
+No report is synthesized, no provider workload is executed and no latency is measured.
+Character-based context estimates omit fixed prompts, output, retrieval and embedding
+costs and cannot prove actual savings. Wilson intervals over correlated simulations
+cannot establish the requested premature-stop bound. `tools.stop_safety` computes
+registered independent-cluster bounds only after valid collection and adjudication.
 """
 
 from __future__ import annotations
@@ -269,9 +214,8 @@ def load_cases(directory: Path) -> tuple[gold_set.GoldSet, tuple[CuratedCase, ..
 def load_labels(directory: Path) -> dict[str, Any]:
     """The committed labels document, or an empty one when the evidence is absent.
 
-    The labels are the whole corpus judged against each query, so a document the curation did
-    not list but which genuinely answers the query is not treated as unread
-    (`tools/stop_annotation.py`, `eval/stop/v1/labels.json`).
+    These historical single-judge development labels automatically retained curator sources.
+    They are preserved for the exploratory replay, not accepted as independently valid gold.
     """
     path = directory / STOP_LABELS_FILE
     if not path.exists():
@@ -283,8 +227,8 @@ def load_labels(directory: Path) -> dict[str, Any]:
 def load_clauses(directory: Path) -> dict[str, Any]:
     """The committed per-clause answer sets, or an empty one when the evidence is absent.
 
-    Read here rather than through `tools.stop_clauses`, which imports this module, so the two do
-    not depend on each other's import order (`tools/stop_clauses.py rate`).
+    Historical development clauses retain curator assumptions. New independently reviewed
+    clauses come from `tools.stop_adjudication`; acceptance cannot use this legacy set.
     """
     path = directory / STOP_CLAUSES_FILE
     if not path.exists():
