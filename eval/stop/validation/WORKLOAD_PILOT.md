@@ -1,6 +1,6 @@
 # Paired production-loop development pilot
 
-Prepared scope; provider execution requires the user's separate approval. This pilot
+The user approved the $2 aggregate provider cap on 2026-10-14. This pilot
 does not establish stopping safety, answer quality, representative efficiency, or
 held-out acceptance. No provider execution or result is claimed here.
 
@@ -11,6 +11,12 @@ Eight runs are not eight independent acceptance trials. The controlled developme
 corpus contains public source excerpts across multiple works. Current independent
 adjudication has not yet accepted the entire corpus; original relevance labels
 are excluded from execution and cannot establish sufficiency.
+
+The actual source file is `eval/gold/v2/corpus.jsonl`, containing DOAJ article
+metadata (titles and abstracts). DOAJ's [current terms](https://doaj.org/terms/)
+make article metadata available under CC0; this does not assert a license for
+the full articles. The pilot records the actual corpus file's SHA256. Four
+uncleared documents remain excluded by the production retrieval license gate.
 
 Drive the actual `deep_research.start` and `execute` path, using real PostgreSQL
 with pgvector, Redis admission and streams, credit reservation and settlement,

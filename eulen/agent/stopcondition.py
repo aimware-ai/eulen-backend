@@ -391,9 +391,10 @@ class RunTermStatistics:
         return len(self.query_terms & self.seen_terms) / len(self.query_terms)
 
     def _consistency(self) -> float:
-        """What fraction of the question's terms two or more independent sources use —
-        "do separate sources agree on what was asked", rather than one source dominating
-        the run's whole picture."""
+        """What fraction of query terms occur under two or more distinct source IDs.
+
+        This measures repeated vocabulary, not source independence or factual agreement.
+        """
         if not self.query_terms:
             # Multiple sources cannot corroborate a question whose terms this lexical
             # unit cannot represent (for example, "AI"). Semantic coverage remains

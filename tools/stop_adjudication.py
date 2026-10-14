@@ -27,7 +27,7 @@ from typing import Any, Literal, cast
 
 import httpx2
 import openai
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
 from config import Environment, load_settings
 from eulen.accounts.pricing.catalog import default_catalog
@@ -164,6 +164,7 @@ def blind_sources(
             "id": identifier,
             "family": families[source.family],
             "title": source.title,
+            "provenance": source.provenance,
             "spans": [
                 {"index": index, "text": text} for index, text in enumerate(source_spans(source))
             ],
@@ -536,6 +537,9 @@ class Panel:
                         citation["source"] = reverse[citation["source"]]
             random.Random(f"{self.seed}:{case.id}:proposals").shuffle(proposals)
             body["anonymous_proposals"] = proposals
+            body["required_disposition_ids"] = [
+                clause["proposal"] for proposal in proposals for clause in proposal["clauses"]
+            ]
             body["instruction"] += " Adjudicate the anonymous proposals against the original "
             body["instruction"] += "evidence; neither reviewer is privileged. Use your own clauses."
             body["instruction"] += (
@@ -557,7 +561,11 @@ class Panel:
             }
             found = {disposition.proposal for disposition in verdict.dispositions}
             if found != expected or len(found) != len(verdict.dispositions):
-                raise ValueError("Every initial proposal requires a unique explicit disposition.")
+                raise ValueError(
+                    "Every initial proposal requires a unique explicit disposition. "
+                    f"Missing: {sorted(expected - found)}; unexpected: {sorted(found - expected)}. "
+                    "Include all required IDs exactly once, including both anonymous reviewers."
+                )
             for disposition in verdict.dispositions:
                 indices = disposition.final_clause_indices
                 if any(index < 0 or index >= len(verdict.clauses) for index in indices):
@@ -565,12 +573,20 @@ class Panel:
                 if (disposition.decision == "not_required") != (not indices):
                     raise ValueError("Included or merged proposals require a final clause mapping.")
 
+        review_schema: type[BaseModel] = Review
+        if prior is not None:
+            count = sum(len(proposal["clauses"]) for proposal in prior)
+            review_schema = create_model(
+                "CompleteAdjudication",
+                __base__=Adjudication,
+                dispositions=(list[Disposition], Field(min_length=count, max_length=count)),
+            )
         verdict = await self.call(
             case,
             role,
             "review",
             body,
-            Adjudication if prior is not None else Review,
+            review_schema,
             recorder,
             validate,
         )

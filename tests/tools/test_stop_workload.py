@@ -13,7 +13,7 @@ import httpx2
 import pytest
 
 from tools.stop_evidence import prior_spend
-from tools.stop_workload import CHAT, EMBEDDING, RERANKER, Receipts, registered_cases
+from tools.stop_workload import CHAT, EMBEDDING, RERANKER, Receipts, corpus_digest, registered_cases
 
 
 @pytest.mark.parametrize("model", [CHAT, EMBEDDING, RERANKER])
@@ -128,3 +128,4 @@ def test_the_pilot_scope_is_fixed_and_development_only() -> None:
     assert len(cases) == 4
     assert {case.language for case in cases} == {"ar", "en"}
     assert all(case.id.endswith(("001", "002")) for case in cases)
+    assert len(corpus_digest()) == 64

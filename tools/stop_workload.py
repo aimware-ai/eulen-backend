@@ -43,6 +43,7 @@ from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge import corpus
+from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.models import CorpusChunk
 from eulen.knowledge.runtime import build_knowledge_runtime
@@ -265,6 +266,11 @@ def registered_cases() -> list[stop_calibration.CuratedCase]:
     return selected
 
 
+def corpus_digest() -> str:
+    path = gold_set.default_directory(REPOSITORY_ROOT) / gold_set.CORPUS_FILE
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 async def run(path: Path, cap: Decimal, priors: list[Path], seed: int) -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise ValueError("Complex paid workload runs are restricted to scoped GitHub Actions.")
@@ -306,9 +312,7 @@ async def run(path: Path, cap: Decimal, priors: list[Path], seed: int) -> None:
                     if key.startswith("deep_research_")
                 },
             },
-            "corpus_sha256": hashlib.sha256(
-                (REPOSITORY_ROOT / "eval" / "stop" / "v1" / "corpus.jsonl").read_bytes()
-            ).hexdigest(),
+            "corpus_sha256": corpus_digest(),
         },
     )
     scratch = ScratchDatabase(settings.database_url, prefix="eulen_stop")
@@ -405,6 +409,7 @@ async def run(path: Path, cap: Decimal, priors: list[Path], seed: int) -> None:
                             session.add(subscription)
                             await session.flush()
                             thread = await chat_service.create_thread(session, user.id)
+                            started, clock = datetime.now(UTC), time.perf_counter()
                             research = await deep_research.start(
                                 session,
                                 user=user,
@@ -417,8 +422,9 @@ async def run(path: Path, cap: Decimal, priors: list[Path], seed: int) -> None:
                                 settings=active,
                             )
                             run_id = research.id
-                        started, clock = datetime.now(UTC), time.perf_counter()
+                        admitted_seconds = time.perf_counter() - clock
                         outcome = await deep_research.execute(run_id, collaborators)
+                        finished, duration = datetime.now(UTC), time.perf_counter() - clock
                         async with database.session() as session:
                             result = await session.get(DeepResearchRun, run_id)
                             assert result is not None
@@ -452,8 +458,9 @@ async def run(path: Path, cap: Decimal, priors: list[Path], seed: int) -> None:
                                     "case": case.id,
                                     "arm": arm,
                                     "started": started.isoformat(),
-                                    "finished": datetime.now(UTC).isoformat(),
-                                    "latency_seconds": time.perf_counter() - clock,
+                                    "finished": finished.isoformat(),
+                                    "latency_seconds": duration,
+                                    "admission_seconds": admitted_seconds,
                                     "outcome": outcome.status,
                                     "status": result.status.value,
                                     "checkpoint": result.checkpoint,

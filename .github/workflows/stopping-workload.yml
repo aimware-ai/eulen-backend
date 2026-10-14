@@ -51,6 +51,11 @@ jobs:
           enable-cache: true
       - name: Install dependencies
         run: uv sync --frozen --all-groups
+      - name: Require affected pilot mechanics to pass before spending
+        run: |
+          uv run --frozen ruff check tools/stop_workload.py eulen/inference/runtime.py
+          uv run --frozen mypy tools/stop_workload.py eulen/inference/runtime.py
+          uv run --frozen python -m pytest tests/tools/test_stop_workload.py tests/eulen/inference/test_runtime.py
       - name: Run only the approved paired development pilot
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}

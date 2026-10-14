@@ -4,11 +4,11 @@ import copy
 import json
 from decimal import Decimal
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from openai.types.chat import ChatCompletion
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from tools import spend
 from tools.stop_adjudication import (
@@ -162,7 +162,8 @@ def test_source_counts_do_not_prove_independent_multi_source_sufficiency(
 def test_initial_judges_do_not_receive_original_ids_or_other_reviews() -> None:
     rows, mapped = blind_sources(_case(), 0, 42)
     assert set(mapped) == {"s000", "s001"}
-    assert all(set(row) == {"id", "family", "title", "spans"} for row in rows)
+    assert all(set(row) == {"id", "family", "title", "provenance", "spans"} for row in rows)
+    assert all(row["provenance"] == mapped[row["id"]].provenance for row in rows)
     assert {row["family"] for row in rows} == {"f000", "f001"}
     assert not {row["family"] for row in rows} & {source.family for source in mapped.values()}
     assert {source.id for source in mapped.values()} == {"original-a", "original-b"}
@@ -344,3 +345,60 @@ async def test_duplicate_requirements_can_be_scoped_to_their_question_subjects(
     assert len(value.clauses) == 2
     assert "specific subject" in str(attempts[1]["repair_instruction"])
     assert "without dropping requested" in str(attempts[1]["repair_instruction"])
+
+
+async def test_adjudicator_must_dispose_both_initial_reviewers_proposals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    panel = Panel(tmp_path / "journal.jsonl", Decimal(3), 42)
+    review_attempts: list[dict[str, Any]] = []
+
+    async def response(*args: object) -> ChatCompletion:
+        body, schema = args[3], args[4]
+        assert isinstance(body, dict)
+        assert isinstance(schema, type)
+        assert issubclass(schema, BaseModel)
+        if schema is Requirements:
+            raw: dict[str, Any] = {"clauses": ["Measured benefit"], "rationale": "Question"}
+        else:
+            review_attempts.append(body)
+            raw = _review()
+            required = body["required_disposition_ids"]
+            assert set(required) == {"p0:c0", "p1:c0"}
+            count = schema.model_json_schema()["properties"]["dispositions"]
+            assert count["minItems"] == count["maxItems"] == 2
+            raw["dispositions"] = [
+                {
+                    "proposal": identifier,
+                    "decision": "included",
+                    "final_clause_indices": [0],
+                    "reason": "Same facet",
+                }
+                for identifier in (required[:1] if len(review_attempts) == 1 else required)
+            ]
+        return ChatCompletion.model_validate(
+            {
+                "id": "test",
+                "created": 0,
+                "model": "test",
+                "object": "chat.completion",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": json.dumps(raw)},
+                    }
+                ],
+            }
+        )
+
+    monkeypatch.setattr(panel, "_call_once", response)
+    first = checked_review(
+        Review.model_validate(_review()),
+        Requirements(clauses=["Measured benefit"], rationale="Question"),
+        _mapped(),
+    )
+    final = await panel.review(_case(), 2, cast(spend.DevelopmentSpend, None), [first, first])
+    assert len(review_attempts) == 2
+    assert len(final["dispositions"]) == 2
+    assert "validation_error" in review_attempts[1]
