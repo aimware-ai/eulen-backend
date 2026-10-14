@@ -1,6 +1,6 @@
 # Deep Research independent validation protocol
 
-Status: preparation. No held-out corpus, independent labels, provider workload result or safety acceptance is claimed by this document. `eval/stop/v1` and every previous stop-calibration case are development data and cannot enter this validation set.
+Status: preparation. On 2026-10-14 the user confirmed that acceptance questions must remain human-authored and that generated cases may be used only for development. No held-out corpus, independent labels, provider workload result or safety acceptance is claimed by this document. `eval/stop/v1` and every previous stop-calibration case are development data and cannot enter this validation set.
 
 ## Freeze and isolate
 

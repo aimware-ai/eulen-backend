@@ -27,6 +27,40 @@
 
 schema = 1
 
+# Independent stopping-evaluation judges; the product's served model stays configured separately.
+[[model]]
+provider = "deepinfra"
+model = "Qwen/Qwen3-235B-A22B-Instruct-2507"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2026-10-14T00:00:00Z"
+input_per_million = "0.09"
+output_per_million = "0.55"
+source = "DeepInfra's published standard model rates, read 2026-10-14"
+evidence = "eval/stop/validation/judge_prices.json"
+
+[[model]]
+provider = "deepinfra"
+model = "google/gemma-3-27b-it"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2026-10-14T00:00:00Z"
+input_per_million = "0.08"
+output_per_million = "0.16"
+source = "DeepInfra's published standard model rates, read 2026-10-14"
+evidence = "eval/stop/validation/judge_prices.json"
+
+[[model]]
+provider = "deepinfra"
+model = "mistralai/Mistral-Small-3.2-24B-Instruct-2506"
+service_tier = "standard"
+kind = "chat"
+effective_from = "2026-10-14T00:00:00Z"
+input_per_million = "0.075"
+output_per_million = "0.20"
+source = "DeepInfra's published standard model rates, read 2026-10-14"
+evidence = "eval/stop/validation/judge_prices.json"
+
 # ------------------------------------------------------------------ language models ---
 
 [[model]]

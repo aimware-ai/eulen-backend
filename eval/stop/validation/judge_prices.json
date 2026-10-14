@@ -1,0 +1,27 @@
+{
+  "observed_on": "2026-10-14",
+  "provider": "deepinfra",
+  "service_tier": "standard",
+  "unit": "USD per million tokens",
+  "models": [
+    {
+      "model": "Qwen/Qwen3-235B-A22B-Instruct-2507",
+      "input": "0.09",
+      "output": "0.55",
+      "source": "https://deepinfra.com/Qwen/Qwen3-235B-A22B-Instruct-2507"
+    },
+    {
+      "model": "google/gemma-3-27b-it",
+      "input": "0.08",
+      "output": "0.16",
+      "source": "https://deepinfra.com/google/gemma-3-27b-it"
+    },
+    {
+      "model": "mistralai/Mistral-Small-3.2-24B-Instruct-2506",
+      "input": "0.075",
+      "output": "0.20",
+      "source": "https://deepinfra.com/mistralai/Mistral-Small-3.2-24B-Instruct-2506"
+    }
+  ],
+  "limits": "These are published standard rates, not invoices or measured workload costs. Paid measurements must retain actual usage, served model, effective price version and any unpriced or missing receipts."
+}

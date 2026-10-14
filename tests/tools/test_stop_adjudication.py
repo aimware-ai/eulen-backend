@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+import copy
+
+import pytest
+from pydantic import ValidationError
+
+from tools.stop_adjudication import (
+    Case,
+    Requirements,
+    Review,
+    Source,
+    blind_sources,
+    checked_review,
+)
+
+
+def _case() -> Case:
+    return Case(
+        id="case",
+        query="Compare the measured benefits and limitations.",
+        language="ar",
+        split="development",
+        cluster="family",
+        authorship="unverified",
+        question_provenance="test fixture",
+        sources=[
+            Source(
+                id="original-a",
+                family="paper-a",
+                title="A",
+                text="انخفض الوقت بنسبة ٢٠٪.",
+                provenance="test fixture",
+            ),
+            Source(
+                id="original-b",
+                family="paper-b",
+                title="B",
+                text="لم تتحسن الدقة.",
+                provenance="test fixture",
+            ),
+        ],
+    )
+
+
+def _review() -> dict[str, object]:
+    return {
+        "clauses": [
+            {
+                "requirement": "Measured benefit",
+                "status": "full",
+                "reason": "Observed",
+                "evidence": [
+                    {"source": "s000", "quote": "انخفض الوقت بنسبة ٢٠٪.", "stance": "support"}
+                ],
+            }
+        ],
+        "answer_sufficient": True,
+        "agreement": "complementary",
+        "independent_families": ["paper-a"],
+        "diversity_reason": "One study supports this facet",
+        "limitations": "Only the supplied text was reviewed",
+    }
+
+
+def _mapped() -> dict[str, Source]:
+    return {"s000": _case().sources[0], "s001": _case().sources[1]}
+
+
+def test_arabic_support_is_an_exact_span_with_original_source_and_content_digest() -> None:
+    verdict = checked_review(
+        Review.model_validate(_review()),
+        Requirements(clauses=["Measured benefit"], rationale="Question-derived"),
+        _mapped(),
+    )
+    citation = verdict["clauses"][0]["evidence"][0]
+    assert citation["source"] == "original-a"
+    assert _mapped()["s000"].text[citation["start"] : citation["end"]] == citation["quote"]
+    assert len(citation["source_sha256"]) == 64
+
+
+@pytest.mark.parametrize("quote", ["invented quotation", " "])
+def test_a_judge_cannot_manufacture_support(quote: str) -> None:
+    raw = copy.deepcopy(_review())
+    raw["clauses"][0]["evidence"][0]["quote"] = quote  # type: ignore[index]
+    with pytest.raises(ValueError, match="exact span"):
+        checked_review(
+            Review.model_validate(raw),
+            Requirements(clauses=["Measured benefit"], rationale="Question-derived"),
+            _mapped(),
+        )
+
+
+def test_a_judge_cannot_omit_the_questions_limitation_clause() -> None:
+    with pytest.raises(ValueError, match="every question-derived clause"):
+        checked_review(
+            Review.model_validate(_review()),
+            Requirements(clauses=["Measured benefit", "Limitation"], rationale="Question"),
+            _mapped(),
+        )
+
+
+def test_source_counts_cannot_replace_actual_supporting_spans() -> None:
+    raw = _review()
+    raw["independent_families"] = ["paper-a", "paper-b"]
+    with pytest.raises(ValueError, match="diversity"):
+        checked_review(
+            Review.model_validate(raw),
+            Requirements(clauses=["Measured benefit"], rationale="Question"),
+            _mapped(),
+        )
+
+
+def test_unresolved_clauses_cannot_yield_a_sufficient_answer() -> None:
+    raw = copy.deepcopy(_review())
+    raw["clauses"][0]["status"] = "partial"  # type: ignore[index]
+    with pytest.raises(ValueError, match="unresolved"):
+        checked_review(
+            Review.model_validate(raw),
+            Requirements(clauses=["Measured benefit"], rationale="Question"),
+            _mapped(),
+        )
+
+
+def test_initial_judges_do_not_receive_original_ids_or_other_reviews() -> None:
+    rows, mapped = blind_sources(_case(), 0, 42)
+    assert set(mapped) == {"s000", "s001"}
+    assert all(set(row) == {"id", "family", "title", "text"} for row in rows)
+    assert {source.id for source in mapped.values()} == {"original-a", "original-b"}
+
+
+def test_holdout_rejects_unverified_or_generated_authorship() -> None:
+    raw = _case().model_dump()
+    raw["split"] = "holdout"
+    with pytest.raises(ValidationError, match="human authorship"):
+        Case.model_validate(raw)
+    raw["authorship"] = "human"
+    assert Case.model_validate(raw).split == "holdout"
+
+
+def test_copied_text_cannot_supply_another_independent_family() -> None:
+    raw = _case().model_dump()
+    raw["sources"][1]["text"] = raw["sources"][0]["text"]
+    with pytest.raises(ValidationError, match="Copied evidence"):
+        Case.model_validate(raw)
