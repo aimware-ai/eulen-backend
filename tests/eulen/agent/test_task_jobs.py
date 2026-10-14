@@ -945,7 +945,9 @@ async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_i
     await _run_next(agent, task_id, replace(_collaborators(agent), embed=embedder))
 
     assert embedder.queries == ["my statistics final"]
-    assert ranked_with == [(0.25,) * 8]
+    answered = await embedder("my statistics final")
+    assert answered.vectors is not None
+    assert ranked_with == [tuple(answered.vectors[0])]
     [action] = await _actions(agent, user_id)
     assert action.status is LedgerStatus.SETTLED
     async with agent.database.session() as session:

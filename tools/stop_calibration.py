@@ -143,6 +143,11 @@ small is how a defect survives. What the record does instead is mark the scenari
 false and carry the Wilson upper bound beside its rate, so a reader can see that a zero there
 bounds the rate at a few per cent and is not a demonstration of 0.25%."""
 
+_TERM_SIGNAL: Final = (
+    "§12.3's formula as written: coverage is the share of the question's own terms the evidence "
+    "uses, with the consistency and saturation terms beside it"
+)
+
 _SEMANTIC_SIGNAL: Final = (
     "mean cosine between the question's embedding and the run's best `min_sources` sources, "
     "with the same minimum-sources and minimum-batches gates"
@@ -708,6 +713,43 @@ def semantic_rows(
     return _sweep_confidences(runs)
 
 
+def efficiency_from_confidences(
+    runs: Sequence[tuple[Case, list[float]]], threshold: float | None, ceiling: int
+) -> dict[str, Any]:
+    """What the calibrated arm's runs cost, in rounds and in the context the model re-reads.
+
+    The same measure as `efficiency`, taken from an arm whose confidence is computed per batch
+    rather than through the production statistic — the arm the thresholds are actually set on.
+    `None` means no stop, so every run reaches the ceiling.
+    """
+    rounds: list[int] = []
+    read: list[int] = []
+    accumulated: list[int] = []
+    for case, confidences in runs:
+        at = (
+            ceiling
+            if threshold is None
+            else next(
+                (number for number, value in enumerate(confidences, start=1) if value >= threshold),
+                ceiling,
+            )
+        )
+        per_batch = [
+            sum(_document_tokens(document) for document in batch) for batch in case.batches
+        ]
+        rounds.append(at)
+        read.append(sum(per_batch[:at]))
+        accumulated.append(sum(sum(per_batch[:index]) for index in range(1, at + 1)))
+    return {
+        "runs": len(runs),
+        "rounds_ceiling": ceiling,
+        "rounds_mean": round(_mean(rounds), 3),
+        "rounds_saved_mean": round(ceiling - _mean(rounds), 3),
+        "evidence_tokens_mean": round(_mean(read), 3),
+        "context_tokens_mean": round(_mean(accumulated), 3),
+    }
+
+
 def _document_tokens(document: Document) -> int:
     return sum(len(item.text) for item in document.evidence()) // _CHARACTERS_PER_TOKEN
 
@@ -812,7 +854,6 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
             language,
             base,
         )
-        chosen = choose_combined(single["sweep"], multi["sweep"])
         wanted = {document.id for document in documents_of(gold, language).values()}
         single_similarities = similarities_for(
             {
@@ -832,6 +873,17 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
             document_vectors,
             wanted,
         )
+        # The calibrated signal is the hybrid: §12.3's formula with its coverage term measured
+        # semantically. The term-only and semantic sweeps stay in the record as the comparison
+        # that says why (§32.47).
+        hybrid_runs = {
+            "single_answer": hybrid_confidences(
+                single["cases"], language, single_similarities, base
+            ),
+            "multi_source": hybrid_confidences(multi["cases"], language, multi_similarities, base),
+        }
+        hybrid = {name: _sweep_confidences(runs) for name, runs in hybrid_runs.items()}
+        chosen = choose_combined(hybrid["single_answer"], hybrid["multi_source"])
         languages[language] = {
             "min_sources": sources[language],
             "configured_threshold": configured[language],
@@ -843,6 +895,14 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
                 multi, len([case for case in curated if case.language == language]), base, chosen
             ),
             "arms": {
+                "term_only": {
+                    "single_answer": _arm_block(
+                        single["sweep"], single["cases"], stored, _TERM_SIGNAL
+                    ),
+                    "multi_source": _arm_block(
+                        multi["sweep"], multi["cases"], stored, _TERM_SIGNAL
+                    ),
+                },
                 "semantic": {
                     "single_answer": _arm_block(
                         semantic_rows(single["cases"], single_similarities, base),
@@ -859,23 +919,23 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
                 },
                 "hybrid": {
                     "single_answer": _arm_block(
-                        hybrid_rows(single["cases"], language, single_similarities, base),
-                        single["cases"],
-                        stored,
-                        _HYBRID_SIGNAL,
+                        hybrid["single_answer"], single["cases"], stored, _HYBRID_SIGNAL
                     ),
                     "multi_source": _arm_block(
-                        hybrid_rows(multi["cases"], language, multi_similarities, base),
-                        multi["cases"],
-                        stored,
-                        _HYBRID_SIGNAL,
+                        hybrid["multi_source"], multi["cases"], stored, _HYBRID_SIGNAL
                     ),
                 },
             },
             "efficiency": {
-                "chosen": efficiency(single["runs"], chosen, base.min_sources, ceiling),
-                "chosen_multi_source": efficiency(multi["runs"], chosen, base.min_sources, ceiling),
-                "no_stop_ceiling": efficiency(single["runs"], None, base.min_sources, ceiling),
+                "chosen": efficiency_from_confidences(
+                    hybrid_runs["single_answer"], chosen, ceiling
+                ),
+                "chosen_multi_source": efficiency_from_confidences(
+                    hybrid_runs["multi_source"], chosen, ceiling
+                ),
+                "no_stop_ceiling": efficiency_from_confidences(
+                    hybrid_runs["single_answer"], None, ceiling
+                ),
                 "cost_per_million_input_tokens_usd": None if rate is None else str(rate),
                 "cost_model": (
                     "context tokens × the catalogued input rate of the committed serving model "
@@ -1108,12 +1168,12 @@ def _arm_block(
     }
 
 
-def hybrid_rows(
+def hybrid_confidences(
     cases: Sequence[Case],
     language: str,
     similarities: Mapping[str, Mapping[str, float]],
     base: StopWeights,
-) -> list[dict[str, Any]]:
+) -> list[tuple[Case, list[float]]]:
     """The formula's shape kept, its coverage term replaced by the question's meaning.
 
     §12.3's coverage term is the morphology-sensitive one, so the hybrid swaps only that: the
@@ -1149,7 +1209,7 @@ def hybrid_rows(
                 )
             )
         runs.append((case, confidences))
-    return _sweep_confidences(runs)
+    return runs
 
 
 def premature_count_rows(

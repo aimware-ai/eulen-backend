@@ -1523,29 +1523,43 @@ class AppSettings(BaseSettings):
     §14.4 makes per-tool timeouts something "declared by the tool itself rather than
     imposed uniformly"; this is the fallback for a tool that declares none."""
 
-    deep_research_stop_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
+    deep_research_stop_threshold: float = Field(default=0.55, ge=0.0, le=1.0)
     """The confidence threshold a Deep Research run stops at (§12.3, §32.47).
 
     Calibrated per language against a premature-stop tolerance of 1 run in 400, over two
     scenarios: the gold set's questions with one answering document, and a curated set of
     questions whose clauses are answered by several (`tools/stop_calibration.py`, record at
-    `eval/launch/stop_calibration.json`, kept true by `--check`). The tolerance is enforced on
-    both, and a scenario too small to express the rate carries the Wilson bound beside its count
-    instead of being treated as a demonstration of 0.25%. This is English's; see
-    `deep_research_stop_threshold_ar` for Arabic's."""
+    `eval/launch/stop_calibration.json`, kept true by `--check`). Both are enforced, and a
+    scenario too small to express the rate carries the Wilson bound beside its count rather than
+    being read as a demonstration of 0.25%.
 
-    deep_research_stop_threshold_ar: float = Field(default=0.9, ge=0.0, le=1.0)
+    This is the *hybrid* calibration's: the coverage term is measured from embeddings where the
+    run has them (`deep_research_stop_semantic`), which is what made a functional Arabic threshold
+    possible at all. A run with no embedder does not stop early — see
+    `eulen.agent.stopcondition.StopWeights.semantic` — so the number is never applied to the
+    signal it was not calibrated for. This is English's; see `deep_research_stop_threshold_ar`."""
+
+    deep_research_stop_threshold_ar: float = Field(default=0.7, ge=0.0, le=1.0)
     """Arabic's stop threshold, held separately from English's (§12.3).
 
     §12.3 requires calibration "separately per language, because the coverage term is purely
-    lexical and surface term-frequency is a poor coverage proxy under Arabic morphology". The
-    first measurement found the term unit was the cause — character trigrams credited unrelated
-    Arabic text with covering a query's terms — and light-stemming the words fixed that on the
-    single-answer scenario. The second measurement, on the curated multi-source set, found the
-    remaining cause is the coverage term itself: term overlap cannot tell a document that uses
-    the question's words from one that answers it, so under the 1-in-400 tolerance Arabic's
-    threshold has to sit at 0.9 and an Arabic run then stops on almost nothing
-    (`eval/launch/stop_calibration.json`). §32.47 records the measured alternatives."""
+    lexical and surface term-frequency is a poor coverage proxy under Arabic morphology". Three
+    measurements found three causes. The term unit: character trigrams credited unrelated Arabic
+    text with covering a query's terms, fixed by light-stemming the words. Then the coverage term
+    itself: term overlap cannot tell a document that uses the question's words from one that
+    answers it, and under the 1-in-400 tolerance the term-only signal's threshold has to sit at
+    the signal's own ceiling, where the rule never fires. Measuring the coverage from embeddings
+    instead — the hybrid arm, which `tools/stop_calibration.py` benchmarks against the same
+    criterion as the term-only and purely semantic arms — is what keeps the rule functional:
+    0.7 for Arabic against 0.55 for English, both at zero premature stops on both scenarios
+    (`eval/launch/stop_calibration.json`, §32.47)."""
+
+    deep_research_stop_semantic: bool = Field(default=True)
+    """Whether the coverage term is measured from embeddings (`eulen.inference`, `EmbedFn`).
+
+    On, because it is the signal the thresholds above are calibrated for. With it off, or with no
+    embedder configured, a run does not stop early at all: `StopWeights.semantic` refuses a
+    threshold calibrated for a different signal, and the batch ceiling bounds the run instead."""
 
     deep_research_stop_min_sources: int = Field(default=3, gt=0)
     """The fewest distinct sources an English run reads before it may be judged saturated

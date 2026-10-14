@@ -46,7 +46,7 @@ def test_the_check_command_passes_on_the_committed_record_and_fails_on_a_drifted
     assert calibration.main(["--check"]) == calibration.EXIT_OK
 
     drifted = json.loads(_rendered(derived))
-    drifted["languages"]["ar"]["chosen_threshold"] = 0.7
+    drifted["languages"]["ar"]["chosen_threshold"] = 0.95
     monkeypatch.setattr(calibration, "build_evidence", lambda directory: drifted)
     assert calibration.main(["--check"]) == calibration.EXIT_DRIFT
 
@@ -64,8 +64,15 @@ def test_each_languages_configured_threshold_is_its_calibrated_one(
     block = derived["languages"][language]
 
     assert block["chosen_threshold"] == configured
-    [row] = [row for row in block["single_answer"]["sweep"] if row["threshold"] == configured]
+    [row] = [
+        row
+        for row in block["arms"]["hybrid"]["single_answer"]["sweep"]
+        if row["threshold"] == configured
+    ]
     assert row["premature"] * calibration.PREMATURE_TOLERANCE_DENOMINATOR <= row["runs"]
+    # The thresholds are calibrated for the hybrid; a run without an embedder does not stop at
+    # all rather than reusing them (`StopWeights.semantic`), so nothing else applies them.
+    assert settings.deep_research_stop_semantic
 
 
 @pytest.mark.parametrize("language", ["en", "ar"])
@@ -77,11 +84,12 @@ def test_the_chosen_threshold_is_the_smallest_that_meets_the_tolerance(
     that breaks it there."""
     block = derived["languages"][language]
     chosen = block["chosen_threshold"]
+    sweeps = {name: block["arms"]["hybrid"][name]["sweep"] for name in block["arms"]["hybrid"]}
 
     assert block["single_answer"]["resolvable"]
     assert not block["multi_source"]["resolvable"]
-    for name in ("single_answer", "multi_source"):
-        for row in block[name]["sweep"]:
+    for name, rows in sweeps.items():
+        for row in rows:
             meets = row["premature"] * calibration.PREMATURE_TOLERANCE_DENOMINATOR <= row["runs"]
             if row["threshold"] >= chosen:
                 assert meets, (name, row)
@@ -89,7 +97,7 @@ def test_the_chosen_threshold_is_the_smallest_that_meets_the_tolerance(
                 # A threshold below the chosen one may meet the tolerance on this scenario alone
                 # only if the other scenario is what raised the bar.
                 other = "multi_source" if name == "single_answer" else "single_answer"
-                [sibling] = [r for r in block[other]["sweep"] if r["threshold"] == row["threshold"]]
+                [sibling] = [r for r in sweeps[other] if r["threshold"] == row["threshold"]]
                 assert (
                     sibling["premature"] * calibration.PREMATURE_TOLERANCE_DENOMINATOR
                     > sibling["runs"]
@@ -343,7 +351,7 @@ def test_the_wilson_bound_says_how_little_a_small_scenario_resolves() -> None:
 
 def test_every_alternative_arm_is_reported_for_both_scenarios(derived: dict[str, Any]) -> None:
     for block in derived["languages"].values():
-        assert set(block["arms"]) == {"semantic", "hybrid"}
+        assert set(block["arms"]) == {"term_only", "semantic", "hybrid"}
         for arm_name, arm in block["arms"].items():
             assert set(arm) == {"single_answer", "multi_source"}, arm_name
             for scenario in ("single_answer", "multi_source"):

@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -344,6 +345,26 @@ def passage(label: str, *, document: uuid.UUID | None = None, size: int = 300) -
 EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-0.6B"
 
 
+_EMBEDDING_DIMENSION = 64
+
+
+def _stand_in_vector(text: str) -> list[float]:
+    """A deterministic stand-in for an embedding: strings that share words point the same way.
+
+    Not a constant vector, which would make every source equally similar to the question and turn
+    the coverage term into a term that reads 1.0 whatever was read — a stub of the wiring rather
+    than of the signal. Character trigrams over the folded text keep the property the coverage
+    term depends on (shared meaning shows up as shared strings) without depending on a word
+    segmenting the way a real embedder does, which matters for the Arabic corpus. `crc32` rather
+    than `hash()`, whose salt makes it differ between processes.
+    """
+    folded = "".join(character for character in text.casefold() if character.isalnum())
+    counts = [0.0] * _EMBEDDING_DIMENSION
+    for start in range(len(folded) - 1):
+        counts[zlib.crc32(folded[start : start + 2].encode("utf-8")) % _EMBEDDING_DIMENSION] += 1.0
+    return counts
+
+
 class Embedder:
     """`chat.runtime.build_embedder`'s function: a vector per string and the call it cost, or no
     vector (and no call, as the real one reports a provider that could not answer) when told to
@@ -361,7 +382,7 @@ class Embedder:
         call = usage.as_model_call(
             Purpose.EMBEDDING, model_requested=EMBEDDING_MODEL, occurred_at=datetime.now(UTC)
         )
-        return Embedded(vectors=([0.25] * 8,), calls=(call,))
+        return Embedded(vectors=(_stand_in_vector(text),), calls=(call,))
 
 
 class Retrieval:

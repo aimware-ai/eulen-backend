@@ -81,6 +81,7 @@ signal is unusable. `--check` keeps the record, the code and the defaults from d
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from collections.abc import Sequence
@@ -290,6 +291,47 @@ class StopWeights:
     """The fewest batches that searched, starting from the first that brought evidence, before
     a run may be judged saturated."""
 
+    semantic: bool = False
+    """Whether this calibration's coverage term is the semantic one.
+
+    Set by the language's calibration (§32.47). A run whose coverage is not semantic — no embedder
+    configured, or the embedder failed — does not stop at all under a semantic calibration: the
+    ceiling bounds the run, which is the safe answer, whereas reusing a threshold calibrated for a
+    different signal is not."""
+
+
+def unit(vector: Sequence[float]) -> tuple[float, ...]:
+    """`vector` scaled to length one, so a cosine between two of them is a dot product."""
+    norm = math.sqrt(sum(value * value for value in vector))
+    if norm == 0:
+        return tuple(0.0 for _ in vector)
+    return tuple(value / norm for value in vector)
+
+
+def semantic_coverage(
+    query_vector: Sequence[float], source_vectors: Sequence[Sequence[float]], min_sources: int
+) -> float:
+    """The mean cosine between the question and a run's best `min_sources` sources (§32.47).
+
+    One vector per **source** — the caller pools a source's passages the way the calibration
+    pools them — so a document that arrived in two passages counts once, which is what the
+    consistency term already means by a source. It is the hybrid arm's coverage term: the
+    question's meaning in the evidence rather than its spelling.
+    """
+    if not source_vectors or not query_vector:
+        return 0.0
+    asked = unit(query_vector)
+    scored = sorted((cosine(asked, unit(source)) for source in source_vectors), reverse=True)
+    best = scored[: max(1, min_sources)]
+    return min(1.0, sum(best) / len(best))
+
+
+def cosine(left: Sequence[float], right: Sequence[float]) -> float:
+    """The cosine of two vectors already scaled to length one, or zero if either is empty."""
+    if not left or not right:
+        return 0.0
+    return sum(a * b for a, b in zip(left, right, strict=True))
+
 
 @dataclass(slots=True)
 class RunTermStatistics:
@@ -314,7 +356,13 @@ class RunTermStatistics:
     """The new-term rate of each batch that searched, in order, starting with the first
     batch that brought evidence."""
 
-    def observe_batch(self, evidence: Sequence[Evidence], *, searched: bool = True) -> None:
+    semantic_coverage: float | None = None
+    """The meaning-based coverage the caller measured for what has been gathered, or None when
+    no embedder supplied one. See `StopWeights.semantic`."""
+
+    def observe_batch(
+        self, evidence: Sequence[Evidence], *, searched: bool = True, coverage: float | None = None
+    ) -> None:
         """Fold one batch's newly gathered evidence into the running statistics.
 
         `evidence` is the batch's *new* passages — what the model was shown for the first
@@ -322,7 +370,15 @@ class RunTermStatistics:
         (the run's allowance was already spent) says nothing about the sources and is not
         observed. A batch that searched and brought nothing new, after evidence had been
         read, is the diminishing-returns signal itself and records a zero rate.
+
+        `coverage` is the caller's semantic coverage over everything gathered so far, when it
+        has an embedder to measure one with. It replaces the term overlap the coverage term would
+        otherwise be (`StopWeights.semantic`), and is recorded before the early returns because a
+        batch that brought no new terms may still have gathered the passages that cover the
+        question.
         """
+        if coverage is not None:
+            self.semantic_coverage = coverage
         if not searched:
             return
         tokens: list[str] = []
@@ -358,7 +414,15 @@ class RunTermStatistics:
 
     def satisfied(self, weights: StopWeights) -> bool:
         """Whether this run has read enough to stop: the signal crossed the threshold *and*
-        was computed from enough evidence to mean something."""
+        was computed from enough evidence to mean something.
+
+        Under a semantic calibration a run with no semantic coverage never stops. An absent or
+        failed embedder must not fall back to a threshold calibrated for a different signal: not
+        stopping costs the run its early exit, which the batch ceiling bounds, and that is the
+        only answer that cannot be premature.
+        """
+        if weights.semantic and self.semantic_coverage is None:
+            return False
         return (
             self.source_count >= weights.min_sources
             and len(self.rates) >= weights.min_batches
@@ -375,7 +439,13 @@ class RunTermStatistics:
 
     def _coverage(self) -> float:
         """What fraction of the original query's own significant terms have been
-        touched by anything gathered so far — "are we finding what was asked for"."""
+        touched by anything gathered so far — "are we finding what was asked for".
+
+        When the caller measured a semantic coverage, that is the term instead: the question's
+        meaning in the evidence rather than its spelling, which is what the Arabic calibration
+        needs and what §32.47 records the measurement of."""
+        if self.semantic_coverage is not None:
+            return self.semantic_coverage
         if not self.query_terms:
             return 1.0
         return len(self.query_terms & self.seen_terms) / len(self.query_terms)

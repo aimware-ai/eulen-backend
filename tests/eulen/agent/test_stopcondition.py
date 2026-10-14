@@ -11,7 +11,13 @@ from __future__ import annotations
 
 import pytest
 
-from eulen.agent.stopcondition import Evidence, RunTermStatistics, StopWeights, new_statistics
+from eulen.agent.stopcondition import (
+    Evidence,
+    RunTermStatistics,
+    StopWeights,
+    new_statistics,
+    semantic_coverage,
+)
 from eulen.agent.stopcondition import _terms as terms_of
 from tests.eulen.agent.stop_corpus import AR, CORPORA, EN, Corpus
 
@@ -184,3 +190,62 @@ def test_each_language_is_scored_in_its_own_unit() -> None:
     # No declared language: the question's own script decides.
     assert new_statistics(AR.query, language=None).arabic is True
     assert new_statistics(EN.query, language=None).arabic is False
+
+
+SEMANTIC = StopWeights(
+    coverage=0.4,
+    consistency=0.3,
+    saturation=0.3,
+    threshold=0.5,
+    min_sources=1,
+    min_batches=1,
+    semantic=True,
+)
+
+
+def test_semantic_coverage_is_the_mean_of_a_runs_best_sources() -> None:
+    assert semantic_coverage((1.0, 0.0), ((1.0, 0.0), (0.0, 1.0), (1.0, 0.0)), 3) == pytest.approx(
+        2 / 3
+    )
+    # Fewer sources than the minimum still averages what there is, so a low threshold cannot be
+    # met by reading one good source where three were asked for.
+    assert semantic_coverage((1.0, 0.0), ((0.0, 1.0),), 3) == 0.0
+    assert semantic_coverage((), ((1.0,),), 1) == 0.0
+    assert semantic_coverage((1.0, 0.0), (), 1) == 0.0
+
+
+def test_a_supplied_coverage_replaces_the_lexical_one() -> None:
+    statistics = new_statistics("a question about mitosis", language="en")
+    statistics.observe_batch((Evidence(source="a", text="unrelated words entirely"),))
+    assert statistics.components()[0] == 0.0
+    statistics.observe_batch(
+        (Evidence(source="b", text="unrelated words entirely"),), coverage=0.75
+    )
+    assert statistics.components()[0] == 0.75
+
+
+def test_a_semantic_calibration_refuses_to_stop_a_run_it_cannot_measure() -> None:
+    """The fallback: no coverage means no stop, because the threshold was calibrated for the
+    coverage term and not for the term statistics it would otherwise fall back to."""
+    measured = new_statistics("a question about mitosis", language="en")
+    unmeasured = new_statistics("a question about mitosis", language="en")
+    for statistics in (measured, unmeasured):
+        statistics.observe_batch((Evidence(source="a", text="mitosis mitosis mitosis"),))
+    unmeasured.observe_batch((Evidence(source="b", text="mitosis mitosis mitosis"),))
+    assert not unmeasured.satisfied(SEMANTIC)
+    measured.observe_batch((Evidence(source="b", text="mitosis mitosis mitosis"),), coverage=1.0)
+    assert measured.satisfied(SEMANTIC)
+
+
+def test_a_supplied_coverage_is_the_coverage_term_whoever_asked_for_it() -> None:
+    """The caller decides whether the coverage is semantic; `semantic` weights then add the one
+    thing on top of it — that a run which never supplied one is never judged satisfied."""
+    statistics = new_statistics("mitosis", language="en")
+    statistics.observe_batch((Evidence(source="a", text="mitosis mitosis"),), coverage=0.9)
+    assert statistics.components()[0] == 0.9
+    assert (
+        statistics.confidence(
+            StopWeights(coverage=0.4, consistency=0.3, saturation=0.3, threshold=0.5, min_sources=1)
+        )
+        >= 0.4 * 0.9
+    )

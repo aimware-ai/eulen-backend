@@ -784,13 +784,18 @@ async def test_a_topic_read_until_it_repeats_ends_saturated_before_the_ceiling(
 ) -> None:
     built, run_id = await _saturating_run(database, database_settings, monkeypatch, corpus)
 
-    await deep_research.execute(run_id, _collaborators(built))
+    await deep_research.execute(run_id, _collaborators(built, Embedder()))
 
     run = await _run(built, run_id)
     assert run.status is DeepResearchStatus.COMPLETED
     assert run.stop_reason is DeepResearchStopReason.SATURATED
     assert 2 <= run.batches_completed < 6
-    assert run.confidence is not None and run.confidence >= Decimal("0.7")
+    threshold = (
+        database_settings.deep_research_stop_threshold_ar
+        if corpus.language == "ar"
+        else database_settings.deep_research_stop_threshold
+    )
+    assert run.confidence is not None and run.confidence >= Decimal(str(threshold))
 
 
 # ------------------------------------------------------------------- task origin ---
@@ -915,12 +920,20 @@ async def test_a_search_ranks_with_its_query_vector_and_the_embedding_is_charged
 
     await deep_research.execute(run_id, _collaborators(world, embedder))
 
-    assert embedder.queries == ["mitosis", "nuclei"]
-    assert _index(world).vectors == [(0.25,) * 8, (0.25,) * 8]
+    # The searches embed their own queries; the run also embeds the question and each round's
+    # passages, because the stop condition's coverage term is measured from them (§32.47).
+    assert [asked for asked in embedder.queries if asked in {"mitosis", "nuclei"}] == [
+        "mitosis",
+        "nuclei",
+    ]
+    first = await embedder("mitosis")
+    second = await embedder("nuclei")
+    assert first.vectors is not None and second.vectors is not None
+    assert _index(world).vectors == [tuple(first.vectors[0]), tuple(second.vectors[0])]
     run = await _run(world, run_id)
     lines = await _lines(world, run)
     embeddings = [line for line in lines if line.purpose == Purpose.EMBEDDING.value]
-    assert len(embeddings) == 2
+    assert len(embeddings) >= 2
     assert all(line.attribution is Attribution.STUDENT and line.credits > 0 for line in embeddings)
     entry = await _entry(world, run)
     assert entry.status is LedgerStatus.SETTLED

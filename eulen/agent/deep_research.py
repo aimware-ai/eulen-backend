@@ -98,7 +98,13 @@ from eulen.agent.models import (
 )
 from eulen.agent.research_tools import ResearchBudget, SearchContext, build_search_tool
 from eulen.agent.runs import Outcome
-from eulen.agent.stopcondition import StopWeights, new_statistics
+from eulen.agent.stopcondition import (
+    Evidence,
+    RunTermStatistics,
+    StopWeights,
+    new_statistics,
+    semantic_coverage,
+)
 from eulen.agent.toolloop import StopRequestedError, ToolRunSet, run_tool_loop
 from eulen.chat import service as chat_service
 from eulen.chat.models import MessageCitation, Thread
@@ -195,6 +201,7 @@ def _stop_weights(settings: AppSettings, *, arabic: bool) -> StopWeights:
             else settings.deep_research_stop_min_sources
         ),
         min_batches=settings.deep_research_stop_min_batches,
+        semantic=settings.deep_research_stop_semantic,
     )
 
 
@@ -730,15 +737,13 @@ class _Execution:
         self.seen = self.checkpoint.restore(self.budget)
 
         # The statistic is rebuilt from the evidence of the rounds already finished, in order.
-        self.stats = new_statistics(claimed.query, language=claimed.language.value)
-        by_id = {passage.chunk_id: passage for passage in self.checkpoint.passages}
-        for record in self.checkpoint.rounds:
-            self.stats.observe_batch(
-                research_tools.evidence_of(
-                    tuple(by_id[chunk_id] for chunk_id in record.passage_ids if chunk_id in by_id)
-                ),
-                searched=record.searched,
-            )
+        # That needs the embedder when this calibration's coverage term is the semantic one, so it
+        # happens in `_load_statistics` at the top of the run rather than here (§32.47).
+        self.query_text = claimed.query
+        self.stats: RunTermStatistics | None = None
+        self.query_vector: tuple[float, ...] | None = None
+        self.source_sums: dict[str, list[float]] = {}
+        self.semantic_ok = self.weights.semantic and self.c.embed is not None
 
         context = SearchContext(
             user_id=claimed.user_id,
@@ -842,6 +847,80 @@ class _Execution:
         self.checkpoint.planned = True
         await self._save(plan=self.plan.model_dump(mode="json"))
 
+    # ------------------------------------------------------------------- statistics ---
+
+    async def _load_statistics(self) -> RunTermStatistics:
+        """Rebuild the statistic from the checkpoint, measuring coverage semantically if this
+        language's calibration uses it (§32.47).
+
+        The embedder is asked once for the question and once per passage the finished rounds
+        gathered, in order, so a resumed run arrives at the state it left rather than at a partial
+        one. Anything that goes wrong leaves `semantic_ok` false, and the run then does not stop
+        early at all: the batch ceiling bounds it, which is the only answer that cannot be
+        premature, and `StopWeights.semantic` refuses a threshold calibrated for the other signal.
+        """
+        statistics = new_statistics(self.query_text, language=self.claimed.language.value)
+        by_id = {passage.chunk_id: passage for passage in self.checkpoint.passages}
+        if self.semantic_ok:
+            await self._embed_query()
+        for record in self.checkpoint.rounds:
+            evidence = research_tools.evidence_of(
+                tuple(by_id[chunk_id] for chunk_id in record.passage_ids if chunk_id in by_id)
+            )
+            statistics.observe_batch(
+                evidence, searched=record.searched, coverage=await self._cover(evidence)
+            )
+        self.stats = statistics
+        return statistics
+
+    async def _embed_query(self) -> None:
+        """The question's vector, or nothing — a failure leaves the run without a semantic term."""
+        embed = self.c.embed
+        if embed is None:
+            self.semantic_ok = False
+            return
+        try:
+            answered = await embed(self.query_text)
+            vector = answered.vectors[0] if answered.vectors else None
+        except Exception:
+            vector = None
+        if vector is None:
+            self.semantic_ok = False
+            return
+        self.query_vector = tuple(vector)
+
+    async def _cover(self, evidence: Sequence[Evidence]) -> float | None:
+        """The semantic coverage after `evidence`, or None when it cannot be measured.
+
+        Every passage is embedded once and summed into its source, so a document that arrived in
+        two passages is one source here as it is everywhere else. A failure turns the semantic
+        term off for the rest of the run rather than freezing the last number it produced — a
+        stale coverage is a coverage that no longer describes what the run has read.
+        """
+        if not self.semantic_ok or self.query_vector is None or self.c.embed is None:
+            return None
+        embed = self.c.embed
+        for item in evidence:
+            try:
+                answered = await embed(item.text)
+                vector = answered.vectors[0] if answered.vectors else None
+            except Exception:
+                vector = None
+            if vector is None:
+                self.semantic_ok = False
+                return None
+            running = self.source_sums.get(item.source)
+            if running is None:
+                self.source_sums[item.source] = list(vector)
+            else:
+                for index, value in enumerate(vector):
+                    running[index] += value
+        if not self.source_sums:
+            return None
+        return semantic_coverage(
+            self.query_vector, tuple(self.source_sums.values()), self.weights.min_sources
+        )
+
     async def _research(self) -> None:
         checkpoint = self.checkpoint
         ceiling = self.settings.deep_research_batch_ceiling
@@ -849,6 +928,7 @@ class _Execution:
             return
         if not checkpoint.planned:
             await self._plan_run()
+        stats = await self._load_statistics()
 
         angles = ", ".join(self.plan.angles) if self.plan.angles else self.claimed.query
         while checkpoint.rounds_done < ceiling and checkpoint.stop is None:
@@ -884,7 +964,8 @@ class _Execution:
             )
             shown = self.budget.round_evidence()
             searched = self.budget.searches_this_round > 0
-            self.stats.observe_batch(research_tools.evidence_of(shown), searched=searched)
+            evidence = research_tools.evidence_of(shown)
+            stats.observe_batch(evidence, searched=searched, coverage=await self._cover(evidence))
             checkpoint.rounds.append(
                 RoundRecord(
                     number=number,
@@ -893,8 +974,8 @@ class _Execution:
                 )
             )
             checkpoint.capture(self.budget, self.seen)
-            confidence = self.stats.confidence(self.weights)
-            if self.stats.satisfied(self.weights):
+            confidence = stats.confidence(self.weights)
+            if stats.satisfied(self.weights):
                 checkpoint.stop = DeepResearchStopReason.SATURATED.value
             elif self.budget.exhausted:
                 checkpoint.stop = DeepResearchStopReason.SEARCH_CEILING.value

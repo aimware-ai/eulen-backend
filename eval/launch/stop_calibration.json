@@ -554,25 +554,215 @@
               }
             ]
           }
+        },
+        "term_only": {
+          "multi_source": {
+            "available": true,
+            "chosen_threshold": 0.9,
+            "model": "BAAI/bge-m3",
+            "premature": 0,
+            "premature_rate": 0.0,
+            "premature_upper_95": 0.0385,
+            "runs": 96,
+            "signal": "§12.3's formula as written: coverage is the share of the question's own terms the evidence uses, with the consistency and saturation terms beside it",
+            "stop_rate": 0.0104,
+            "stopped": 1,
+            "sweep": [
+              {
+                "premature": 36,
+                "premature_rate": 0.375,
+                "runs": 96,
+                "stop_rate": 0.9062,
+                "stopped": 87,
+                "threshold": 0.5
+              },
+              {
+                "premature": 28,
+                "premature_rate": 0.2917,
+                "runs": 96,
+                "stop_rate": 0.8438,
+                "stopped": 81,
+                "threshold": 0.55
+              },
+              {
+                "premature": 21,
+                "premature_rate": 0.2188,
+                "runs": 96,
+                "stop_rate": 0.6458,
+                "stopped": 62,
+                "threshold": 0.6
+              },
+              {
+                "premature": 15,
+                "premature_rate": 0.1562,
+                "runs": 96,
+                "stop_rate": 0.3958,
+                "stopped": 38,
+                "threshold": 0.65
+              },
+              {
+                "premature": 12,
+                "premature_rate": 0.125,
+                "runs": 96,
+                "stop_rate": 0.2917,
+                "stopped": 28,
+                "threshold": 0.7
+              },
+              {
+                "premature": 8,
+                "premature_rate": 0.0833,
+                "runs": 96,
+                "stop_rate": 0.2292,
+                "stopped": 22,
+                "threshold": 0.75
+              },
+              {
+                "premature": 3,
+                "premature_rate": 0.0312,
+                "runs": 96,
+                "stop_rate": 0.1146,
+                "stopped": 11,
+                "threshold": 0.8
+              },
+              {
+                "premature": 1,
+                "premature_rate": 0.0104,
+                "runs": 96,
+                "stop_rate": 0.0521,
+                "stopped": 5,
+                "threshold": 0.85
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 96,
+                "stop_rate": 0.0104,
+                "stopped": 1,
+                "threshold": 0.9
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 96,
+                "stop_rate": 0.0,
+                "stopped": 0,
+                "threshold": 0.95
+              }
+            ]
+          },
+          "single_answer": {
+            "available": true,
+            "chosen_threshold": 0.75,
+            "model": "BAAI/bge-m3",
+            "premature": 3,
+            "premature_rate": 0.0024,
+            "premature_upper_95": 0.007,
+            "runs": 1260,
+            "signal": "§12.3's formula as written: coverage is the share of the question's own terms the evidence uses, with the consistency and saturation terms beside it",
+            "stop_rate": 0.196,
+            "stopped": 247,
+            "sweep": [
+              {
+                "premature": 127,
+                "premature_rate": 0.1008,
+                "runs": 1260,
+                "stop_rate": 0.9714,
+                "stopped": 1224,
+                "threshold": 0.5
+              },
+              {
+                "premature": 72,
+                "premature_rate": 0.0571,
+                "runs": 1260,
+                "stop_rate": 0.9175,
+                "stopped": 1156,
+                "threshold": 0.55
+              },
+              {
+                "premature": 38,
+                "premature_rate": 0.0302,
+                "runs": 1260,
+                "stop_rate": 0.8016,
+                "stopped": 1010,
+                "threshold": 0.6
+              },
+              {
+                "premature": 21,
+                "premature_rate": 0.0167,
+                "runs": 1260,
+                "stop_rate": 0.6183,
+                "stopped": 779,
+                "threshold": 0.65
+              },
+              {
+                "premature": 10,
+                "premature_rate": 0.0079,
+                "runs": 1260,
+                "stop_rate": 0.4222,
+                "stopped": 532,
+                "threshold": 0.7
+              },
+              {
+                "premature": 3,
+                "premature_rate": 0.0024,
+                "runs": 1260,
+                "stop_rate": 0.196,
+                "stopped": 247,
+                "threshold": 0.75
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 1260,
+                "stop_rate": 0.0579,
+                "stopped": 73,
+                "threshold": 0.8
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 1260,
+                "stop_rate": 0.0095,
+                "stopped": 12,
+                "threshold": 0.85
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 1260,
+                "stop_rate": 0.0,
+                "stopped": 0,
+                "threshold": 0.9
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 1260,
+                "stop_rate": 0.0,
+                "stopped": 0,
+                "threshold": 0.95
+              }
+            ]
+          }
         }
       },
-      "chosen_threshold": 0.9,
-      "configured_threshold": 0.9,
+      "chosen_threshold": 0.7,
+      "configured_threshold": 0.7,
       "efficiency": {
         "chosen": {
-          "context_tokens_mean": 12552.192,
-          "evidence_tokens_mean": 2401.238,
+          "context_tokens_mean": 12514.676,
+          "evidence_tokens_mean": 3557.861,
           "rounds_ceiling": 6,
-          "rounds_mean": 6.0,
-          "rounds_saved_mean": 0.0,
+          "rounds_mean": 5.99,
+          "rounds_saved_mean": 0.01,
           "runs": 1260
         },
         "chosen_multi_source": {
-          "context_tokens_mean": 15966.25,
-          "evidence_tokens_mean": 3149.688,
+          "context_tokens_mean": 15662.219,
+          "evidence_tokens_mean": 4371.865,
           "rounds_ceiling": 6,
-          "rounds_mean": 6.0,
-          "rounds_saved_mean": 0.0,
+          "rounds_mean": 5.948,
+          "rounds_saved_mean": 0.052,
           "runs": 96
         },
         "cost_model": "context tokens × the catalogued input rate of the committed serving model (eval/economics/calibration.env); the fixed prompt every round also carries is excluded, so a saving shown here is a floor",
@@ -580,7 +770,7 @@
         "latency_model": "a round is one provider call: latency changes with the round count, which is measured, and the arm that embeds adds one call per round",
         "no_stop_ceiling": {
           "context_tokens_mean": 12552.192,
-          "evidence_tokens_mean": 2401.238,
+          "evidence_tokens_mean": 3564.905,
           "rounds_ceiling": 6,
           "rounds_mean": 6.0,
           "rounds_saved_mean": 0.0,
@@ -589,27 +779,27 @@
       },
       "min_sources": 3,
       "multi_source": {
-        "chosen_threshold": 0.9,
+        "chosen_threshold": 0.7,
         "correct_stop_share": 0.0104,
         "never_stopped": 95,
         "own_threshold": 0.9,
         "premature": 0,
-        "premature_at_chosen": 0,
+        "premature_at_chosen": 12,
         "premature_at_chosen_by_min_sources": {
-          "2": 0,
-          "3": 0,
-          "4": 0,
-          "5": 0
+          "2": 12,
+          "3": 12,
+          "4": 12,
+          "5": 10
         },
-        "premature_at_chosen_upper_95": 0.0385,
+        "premature_at_chosen_upper_95": 0.2059,
         "premature_rate": 0.0,
-        "premature_rate_at_chosen": 0.0,
+        "premature_rate_at_chosen": 0.125,
         "queries": 10,
         "resolvable": false,
         "runs": 96,
         "stop_precision": 1.0,
         "stop_rate": 0.0104,
-        "stop_rate_at_chosen": 0.0104,
+        "stop_rate_at_chosen": 0.2917,
         "stopped": 1,
         "sweep": [
           {
@@ -695,27 +885,27 @@
         ]
       },
       "single_answer": {
-        "chosen_threshold": 0.9,
+        "chosen_threshold": 0.7,
         "correct_stop_share": 0.1937,
         "never_stopped": 1013,
         "own_threshold": 0.75,
         "premature": 3,
-        "premature_at_chosen": 0,
+        "premature_at_chosen": 10,
         "premature_at_chosen_by_min_sources": {
-          "2": 0,
-          "3": 0,
-          "4": 0,
-          "5": 0
+          "2": 11,
+          "3": 10,
+          "4": 9,
+          "5": 7
         },
-        "premature_at_chosen_upper_95": 0.003,
+        "premature_at_chosen_upper_95": 0.0145,
         "premature_rate": 0.0024,
-        "premature_rate_at_chosen": 0.0,
+        "premature_rate_at_chosen": 0.0079,
         "queries": 105,
         "resolvable": true,
         "runs": 1260,
         "stop_precision": 0.9879,
         "stop_rate": 0.196,
-        "stop_rate_at_chosen": 0.0,
+        "stop_rate_at_chosen": 0.4222,
         "stopped": 247,
         "sweep": [
           {
@@ -1278,25 +1468,215 @@
               }
             ]
           }
+        },
+        "term_only": {
+          "multi_source": {
+            "available": true,
+            "chosen_threshold": 0.75,
+            "model": "BAAI/bge-m3",
+            "premature": 0,
+            "premature_rate": 0.0,
+            "premature_upper_95": 0.0287,
+            "runs": 130,
+            "signal": "§12.3's formula as written: coverage is the share of the question's own terms the evidence uses, with the consistency and saturation terms beside it",
+            "stop_rate": 0.1154,
+            "stopped": 15,
+            "sweep": [
+              {
+                "premature": 27,
+                "premature_rate": 0.2077,
+                "runs": 130,
+                "stop_rate": 0.8385,
+                "stopped": 109,
+                "threshold": 0.5
+              },
+              {
+                "premature": 14,
+                "premature_rate": 0.1077,
+                "runs": 130,
+                "stop_rate": 0.7462,
+                "stopped": 97,
+                "threshold": 0.55
+              },
+              {
+                "premature": 5,
+                "premature_rate": 0.0385,
+                "runs": 130,
+                "stop_rate": 0.5308,
+                "stopped": 69,
+                "threshold": 0.6
+              },
+              {
+                "premature": 4,
+                "premature_rate": 0.0308,
+                "runs": 130,
+                "stop_rate": 0.4,
+                "stopped": 52,
+                "threshold": 0.65
+              },
+              {
+                "premature": 2,
+                "premature_rate": 0.0154,
+                "runs": 130,
+                "stop_rate": 0.2846,
+                "stopped": 37,
+                "threshold": 0.7
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 130,
+                "stop_rate": 0.1154,
+                "stopped": 15,
+                "threshold": 0.75
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 130,
+                "stop_rate": 0.0154,
+                "stopped": 2,
+                "threshold": 0.8
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 130,
+                "stop_rate": 0.0,
+                "stopped": 0,
+                "threshold": 0.85
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 130,
+                "stop_rate": 0.0,
+                "stopped": 0,
+                "threshold": 0.9
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 130,
+                "stop_rate": 0.0,
+                "stopped": 0,
+                "threshold": 0.95
+              }
+            ]
+          },
+          "single_answer": {
+            "available": true,
+            "chosen_threshold": 0.7,
+            "model": "BAAI/bge-m3",
+            "premature": 3,
+            "premature_rate": 0.0024,
+            "premature_upper_95": 0.0069,
+            "runs": 1272,
+            "signal": "§12.3's formula as written: coverage is the share of the question's own terms the evidence uses, with the consistency and saturation terms beside it",
+            "stop_rate": 0.2115,
+            "stopped": 269,
+            "sweep": [
+              {
+                "premature": 64,
+                "premature_rate": 0.0503,
+                "runs": 1272,
+                "stop_rate": 0.9701,
+                "stopped": 1234,
+                "threshold": 0.5
+              },
+              {
+                "premature": 27,
+                "premature_rate": 0.0212,
+                "runs": 1272,
+                "stop_rate": 0.9033,
+                "stopped": 1149,
+                "threshold": 0.55
+              },
+              {
+                "premature": 13,
+                "premature_rate": 0.0102,
+                "runs": 1272,
+                "stop_rate": 0.7807,
+                "stopped": 993,
+                "threshold": 0.6
+              },
+              {
+                "premature": 7,
+                "premature_rate": 0.0055,
+                "runs": 1272,
+                "stop_rate": 0.5267,
+                "stopped": 670,
+                "threshold": 0.65
+              },
+              {
+                "premature": 3,
+                "premature_rate": 0.0024,
+                "runs": 1272,
+                "stop_rate": 0.2115,
+                "stopped": 269,
+                "threshold": 0.7
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 1272,
+                "stop_rate": 0.07,
+                "stopped": 89,
+                "threshold": 0.75
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 1272,
+                "stop_rate": 0.0165,
+                "stopped": 21,
+                "threshold": 0.8
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 1272,
+                "stop_rate": 0.0,
+                "stopped": 0,
+                "threshold": 0.85
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 1272,
+                "stop_rate": 0.0,
+                "stopped": 0,
+                "threshold": 0.9
+              },
+              {
+                "premature": 0,
+                "premature_rate": 0.0,
+                "runs": 1272,
+                "stop_rate": 0.0,
+                "stopped": 0,
+                "threshold": 0.95
+              }
+            ]
+          }
         }
       },
-      "chosen_threshold": 0.75,
-      "configured_threshold": 0.75,
+      "chosen_threshold": 0.55,
+      "configured_threshold": 0.55,
       "efficiency": {
         "chosen": {
-          "context_tokens_mean": 13538.708,
-          "evidence_tokens_mean": 2588.504,
+          "context_tokens_mean": 13017.034,
+          "evidence_tokens_mean": 3771.404,
           "rounds_ceiling": 6,
-          "rounds_mean": 5.955,
-          "rounds_saved_mean": 0.045,
+          "rounds_mean": 5.841,
+          "rounds_saved_mean": 0.159,
           "runs": 1272
         },
         "chosen_multi_source": {
-          "context_tokens_mean": 13722.985,
-          "evidence_tokens_mean": 2594.531,
+          "context_tokens_mean": 12941.408,
+          "evidence_tokens_mean": 3827.515,
           "rounds_ceiling": 6,
-          "rounds_mean": 5.892,
-          "rounds_saved_mean": 0.108,
+          "rounds_mean": 5.715,
+          "rounds_saved_mean": 0.285,
           "runs": 130
         },
         "cost_model": "context tokens × the catalogued input rate of the committed serving model (eval/economics/calibration.env); the fixed prompt every round also carries is excluded, so a saving shown here is a floor",
@@ -1304,7 +1684,7 @@
         "latency_model": "a round is one provider call: latency changes with the round count, which is measured, and the arm that embeds adds one call per round",
         "no_stop_ceiling": {
           "context_tokens_mean": 13747.318,
-          "evidence_tokens_mean": 2608.125,
+          "evidence_tokens_mean": 3900.307,
           "rounds_ceiling": 6,
           "rounds_mean": 6.0,
           "rounds_saved_mean": 0.0,
@@ -1313,27 +1693,27 @@
       },
       "min_sources": 3,
       "multi_source": {
-        "chosen_threshold": 0.75,
+        "chosen_threshold": 0.55,
         "correct_stop_share": 0.1154,
         "never_stopped": 115,
         "own_threshold": 0.75,
         "premature": 0,
-        "premature_at_chosen": 0,
+        "premature_at_chosen": 14,
         "premature_at_chosen_by_min_sources": {
-          "2": 0,
-          "3": 0,
-          "4": 0,
-          "5": 0
+          "2": 14,
+          "3": 14,
+          "4": 14,
+          "5": 13
         },
-        "premature_at_chosen_upper_95": 0.0287,
+        "premature_at_chosen_upper_95": 0.1727,
         "premature_rate": 0.0,
-        "premature_rate_at_chosen": 0.0,
+        "premature_rate_at_chosen": 0.1077,
         "queries": 12,
         "resolvable": false,
         "runs": 130,
         "stop_precision": 1.0,
         "stop_rate": 0.1154,
-        "stop_rate_at_chosen": 0.1154,
+        "stop_rate_at_chosen": 0.7462,
         "stopped": 15,
         "sweep": [
           {
@@ -1419,27 +1799,27 @@
         ]
       },
       "single_answer": {
-        "chosen_threshold": 0.75,
+        "chosen_threshold": 0.55,
         "correct_stop_share": 0.2091,
         "never_stopped": 1003,
         "own_threshold": 0.7,
         "premature": 3,
-        "premature_at_chosen": 0,
+        "premature_at_chosen": 27,
         "premature_at_chosen_by_min_sources": {
-          "2": 0,
-          "3": 0,
-          "4": 0,
-          "5": 0
+          "2": 27,
+          "3": 27,
+          "4": 27,
+          "5": 27
         },
-        "premature_at_chosen_upper_95": 0.003,
+        "premature_at_chosen_upper_95": 0.0307,
         "premature_rate": 0.0024,
-        "premature_rate_at_chosen": 0.0,
+        "premature_rate_at_chosen": 0.0212,
         "queries": 106,
         "resolvable": true,
         "runs": 1272,
         "stop_precision": 0.9888,
         "stop_rate": 0.2115,
-        "stop_rate_at_chosen": 0.07,
+        "stop_rate_at_chosen": 0.9033,
         "stopped": 269,
         "sweep": [
           {
