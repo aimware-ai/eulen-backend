@@ -103,11 +103,16 @@ on:
         required: false
         default: none
         type: choice
-        options: [none, refresh, collect, adjudicate]
+        options: [none, refresh, collect, adjudicate, embed, adjudicate-embed]
       stop_budget_usd:
-        description: Maximum approved provider spend for the development judge panel.
+        description: Maximum approved aggregate provider spend for the selected development activity.
         required: false
         default: "3"
+        type: string
+      stop_embedding_budget_usd:
+        description: Separate approved embedding cap when running adjudicate-embed.
+        required: false
+        default: "0.25"
         type: string
       memory_arms:
         description: The extraction arms a memory evaluation runs (tools/memory_eval.py).
@@ -161,7 +166,7 @@ jobs:
           uv run --frozen python -m tools.stop_calibration --check
           uv run --frozen python -m pytest tests/tools/test_stop_calibration.py
       - name: Blind independent development review
-        if: inputs.stop_evaluation == 'adjudicate'
+        if: inputs.stop_evaluation == 'adjudicate' || inputs.stop_evaluation == 'adjudicate-embed'
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
           APPROVED_BUDGET: ${{ inputs.stop_budget_usd }}
@@ -189,6 +194,46 @@ jobs:
           mkdir -p eval/stop/validation/evidence
           cp .stopping-question-pool/collection.json \
             "eval/stop/validation/evidence/questions-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+      - name: Measure production-model development embeddings
+        if: >-
+          !cancelled() &&
+          (inputs.stop_evaluation == 'embed' || inputs.stop_evaluation == 'adjudicate-embed')
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          APPROVED_BUDGET: >-
+            ${{ inputs.stop_evaluation == 'adjudicate-embed' &&
+                inputs.stop_embedding_budget_usd || inputs.stop_budget_usd }}
+        run: |
+          set -a
+          source eval/economics/calibration.env
+          set +a
+          test -n "$INFERENCE_API_KEY"
+          mkdir -p eval/stop/validation/evidence
+          prior=()
+          for journal in eval/stop/validation/evidence/embeddings-*.jsonl; do
+            if [ -f "$journal" ]; then
+              prior+=(--prior-journal "$journal")
+            fi
+          done
+          uv run --frozen python -m tools.stop_embeddings emit \
+            --out .stopping-embedding-pool/vectors.json \
+            --journal "eval/stop/validation/evidence/embeddings-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.jsonl" \
+            --budget-usd "$APPROVED_BUDGET" "${prior[@]}"
+          cp .stopping-embedding-pool/summary.json \
+            "eval/stop/validation/evidence/embeddings-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+      - uses: ./.github/actions/r2-artifact
+        if: >-
+          always() &&
+          (inputs.stop_evaluation == 'embed' || inputs.stop_evaluation == 'adjudicate-embed')
+        with:
+          mode: upload
+          name: stopping-development-embeddings
+          path: .stopping-embedding-pool/
+          if-no-files-found: error
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
       - uses: ./.github/actions/r2-artifact
         if: always() && inputs.stop_evaluation == 'collect'
         with:

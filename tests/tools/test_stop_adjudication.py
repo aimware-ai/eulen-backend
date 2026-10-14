@@ -58,9 +58,7 @@ def _review() -> dict[str, object]:
                 "requirement": "Measured benefit",
                 "status": "full",
                 "reason": "Observed",
-                "evidence": [
-                    {"source": "s000", "quote": "انخفض الوقت بنسبة ٢٠٪.", "stance": "support"}
-                ],
+                "evidence": [{"source": "s000", "span": 0, "stance": "support"}],
             }
         ],
         "answer_sufficient": True,
@@ -86,10 +84,10 @@ def test_arabic_support_is_an_exact_span_with_original_source_and_content_digest
     assert len(citation["source_sha256"]) == 64
 
 
-@pytest.mark.parametrize("quote", ["invented quotation", " "])
-def test_a_judge_cannot_manufacture_support(quote: str) -> None:
+@pytest.mark.parametrize("span", [2, 1000])
+def test_a_judge_cannot_manufacture_support(span: int) -> None:
     raw = copy.deepcopy(_review())
-    raw["clauses"][0]["evidence"][0]["quote"] = quote  # type: ignore[index]
+    raw["clauses"][0]["evidence"][0]["span"] = span  # type: ignore[index]
     with pytest.raises(ValueError, match="exact span"):
         checked_review(
             Review.model_validate(raw),
@@ -145,7 +143,7 @@ def test_one_supporting_source_cannot_be_declared_corroborated() -> None:
 def test_initial_judges_do_not_receive_original_ids_or_other_reviews() -> None:
     rows, mapped = blind_sources(_case(), 0, 42)
     assert set(mapped) == {"s000", "s001"}
-    assert all(set(row) == {"id", "family", "title", "text"} for row in rows)
+    assert all(set(row) == {"id", "family", "title", "spans"} for row in rows)
     assert {row["family"] for row in rows} == {"f000", "f001"}
     assert not {row["family"] for row in rows} & {source.family for source in mapped.values()}
     assert {source.id for source in mapped.values()} == {"original-a", "original-b"}
@@ -210,7 +208,7 @@ async def test_invalid_evidence_is_repaired_boundedly_without_accepting_bad_labe
         attempts.append(body)
         raw = _review()
         if not repairable or len(attempts) == 1:
-            raw["clauses"][0]["evidence"][0]["quote"] = "fabricated"  # type: ignore[index]
+            raw["clauses"][0]["evidence"][0]["span"] = 1000  # type: ignore[index]
         return ChatCompletion.model_validate(
             {
                 "id": "test",

@@ -16,7 +16,6 @@ import argparse
 import asyncio
 import hashlib
 import json
-import os
 import random
 import time
 from collections.abc import Callable
@@ -36,6 +35,7 @@ from eulen.accounts.pricing.readiness import meter_for
 from eulen.analytics.activity import Activity
 from eulen.inference.tokens import count_text
 from tools import clients, spend, stop_calibration
+from tools.stop_evidence import journal, prior_spend
 
 PANEL = (
     ("google/gemma-3-27b-it", 131_072),
@@ -105,7 +105,7 @@ class Requirements(StrictModel):
 
 class Citation(StrictModel):
     source: str
-    quote: str = Field(min_length=1)
+    span: int = Field(ge=0)
     stance: Literal["support", "contradict", "context"]
 
 
@@ -137,9 +137,14 @@ class Adjudication(Review):
     dispositions: list[Disposition]
 
 
+def source_spans(source: Source) -> list[str]:
+    """Address original paragraphs without generating, normalising or trimming evidence."""
+    return source.text.split("\n\n")
+
+
 def blind_sources(
     case: Case, role: int, seed: int
-) -> tuple[list[dict[str, str]], dict[str, Source]]:
+) -> tuple[list[dict[str, Any]], dict[str, Source]]:
     """Opaque per-review source IDs and independent order; no labels or original ranks."""
     ordered = list(case.sources)
     random.Random(f"{seed}:{case.id}:{role}").shuffle(ordered)
@@ -153,7 +158,9 @@ def blind_sources(
             "id": identifier,
             "family": families[source.family],
             "title": source.title,
-            "text": source.text,
+            "spans": [
+                {"index": index, "text": text} for index, text in enumerate(source_spans(source))
+            ],
         }
         for identifier, source in mapped.items()
     ]
@@ -172,15 +179,19 @@ def checked_review(
         support = False
         for citation, quoted in zip(clause.evidence, row["evidence"], strict=True):
             source = sources.get(citation.source)
-            if source is None or not citation.quote.strip() or citation.quote not in source.text:
+            if source is None or citation.span >= len(source_spans(source)):
                 raise ValueError(
-                    f"Every citation must be an exact span of a supplied source; "
-                    f"invalid source/quote in clause {row['requirement']!r}, "
+                    f"Every citation must select an existing exact span of a supplied source; "
+                    f"invalid source/span in clause {row['requirement']!r}, "
                     f"source {citation.source!r}. Use the source id, never its family id."
                 )
+            quote = source_spans(source)[citation.span]
+            if not quote.strip():
+                raise ValueError("Blank spans cannot provide evidence.")
+            quoted["quote"] = quote
             quoted["source"] = source.id
-            quoted["start"] = source.text.index(citation.quote)
-            quoted["end"] = quoted["start"] + len(citation.quote)
+            quoted["start"] = sum(len(span) + 2 for span in source_spans(source)[: citation.span])
+            quoted["end"] = quoted["start"] + len(quote)
             quoted["source_sha256"] = hashlib.sha256(source.text.encode()).hexdigest()
             if citation.stance == "support":
                 support = True
@@ -199,43 +210,6 @@ def checked_review(
     if review.answer_sufficient and review.agreement in ("conflicting", "insufficient"):
         raise ValueError("Unresolved evidence cannot yield a sufficient answer.")
     return payload
-
-
-def journal(path: Path, event: dict[str, Any]) -> None:
-    """Append and sync before further provider work, preserving receipts through crashes."""
-    with path.open("a", encoding="utf-8") as output:
-        output.write(json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n")
-        output.flush()
-        os.fsync(output.fileno())
-
-
-def prior_spend(paths: list[Path]) -> Decimal:
-    """Charge previous attempts against the same cap; unknown usage retains its hold."""
-    total = Decimal(0)
-    for path in paths:
-        holds: dict[str, Decimal] = {}
-        priced: dict[str, Decimal] = {}
-        for line in path.read_text(encoding="utf-8").splitlines():
-            event = json.loads(line)
-            kind = event["event"]
-            if kind not in ("intent", "priced"):
-                continue
-            identifier = event["id"]
-            value = Decimal(event["bound_usd"] if kind == "intent" else event["catalogued_usd"])
-            if not value.is_finite() or value < 0:
-                raise ValueError("Historical cost evidence must be finite and nonnegative.")
-            destination = holds if kind == "intent" else priced
-            if identifier in destination:
-                raise ValueError("Duplicate historical call IDs require reconciliation.")
-            destination[identifier] = value
-        if priced.keys() - holds.keys():
-            raise ValueError("A priced historical call must have its original intent.")
-        if any(value > holds[identifier] for identifier, value in priced.items()):
-            raise ValueError("A historical receipt exceeded its held bound.")
-        total += sum(
-            (priced.get(identifier, bound) for identifier, bound in holds.items()), Decimal(0)
-        )
-    return total
 
 
 class Panel:
@@ -363,7 +337,7 @@ class Panel:
         model, context = PANEL[role]
         started = datetime.now(UTC)
         price = self.meter.model_price(model, started)
-        output_cap = 1024 if schema is Requirements else 4096
+        output_cap = 1024 if schema is Requirements else (8192 if schema is Adjudication else 4096)
         bound = price.cost_usd(input_tokens=context, output_tokens=output_cap)
         if self.reserved + bound > self.budget:
             raise ValueError("The remaining approved budget cannot hold the next judge call.")
@@ -500,8 +474,9 @@ class Panel:
             "requirements": requirements.model_dump(),
             "sources": rows,
             "instruction": "Review every required clause in order, copying each requirement "
-            "string exactly. Cite verbatim, contiguous source quotes without ellipses or "
-            "paraphrases. Citation.source must copy the source's id (s...), NEVER its "
+            "string exactly. Select evidence only by its source id and integer span index. "
+            "The cited text will be taken verbatim from that original span; do not generate "
+            "quotes. Citation.source must copy the source's id (s...), NEVER its "
             "family (f...). A source's family is metadata attached to that source. "
             "Use single_source when only one family supports the answer; corroborated and "
             "complementary require supporting evidence from multiple families. "

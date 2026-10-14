@@ -1,8 +1,7 @@
 """The embedding evidence the stop calibration's semantic arm is compared on (§12.3, §32.47).
 
-```
-uv run python -m tools.stop_embeddings emit
-```
+Run paid embedding only in scoped GitHub Actions under an approved aggregate cap.
+`plan` reports the exact texts/digests and conservative maximum before any paid work.
 
 **Why this is a command and not a file somebody once pasted.** The semantic arm exists to be
 *measured against* the deterministic one, and a measurement that cannot be re-derived is an
@@ -22,12 +21,9 @@ Two kinds of text, keyed so the comparison can find them:
   text the stop condition and the retrievers see.
 - `query:<case id>` — one per curated multi-source case (`eval/stop/v1/cases.jsonl`).
 
-Stored as a JSON envelope holding L2-normalised vectors quantised to int8 with a per-vector
-scale, base64-encoded. Quantisation is what makes committing them reasonable — a float32 matrix
-would be tens of megabytes — and the error it introduces (about 1/127 per component, on unit
-vectors) is two orders of magnitude below the differences the comparison reads. The file is
-therefore evidence, not a model artifact: it is regenerable from the provider and its sha256 is
-recorded by the calibration record.
+The legacy replay reads int8 vectors. Fresh evidence also retains unquantised vectors
+and measures quantisation error; small component errors are not proof that cosine error
+is negligible. The corpus is development-only and cannot establish acceptance safety.
 """
 
 from __future__ import annotations
@@ -35,14 +31,26 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import hashlib
 import json
+import logging
 import sys
+import time
+from dataclasses import asdict
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
 
 from config import Environment, load_settings
+from eulen.accounts.pricing.catalog import default_catalog
+from eulen.accounts.pricing.readiness import meter_for
+from eulen.agent.stopcondition import unit
+from eulen.analytics.activity import Activity
 from eulen.inference.runtime import build_inference_client
 from eulen.knowledge.evaluation import gold as gold_set
+from tools import clients, spend
+from tools.stop_evidence import journal, prior_spend
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 GOLD_DIRECTORY: Final = REPOSITORY_ROOT / "eval" / "gold" / "v2"
@@ -55,6 +63,10 @@ retry after one failure does not re-embed a whole corpus."""
 
 EXIT_OK: Final = 0
 EXIT_UNRUNNABLE: Final = 2
+MODEL: Final = "Qwen/Qwen3-Embedding-0.6B"
+CONTEXT: Final = 32768
+MODEL_EVIDENCE: Final = "https://deepinfra.com/Qwen/Qwen3-Embedding-0.6B"
+logger = logging.getLogger(__name__)
 
 
 def texts_to_embed() -> list[tuple[str, str]]:
@@ -82,12 +94,11 @@ def _quantise(vector: list[float]) -> tuple[int, str]:
     The scale is per vector and stored beside it, so a vector is reconstructed without a
     corpus-wide constant that would have to be regenerated with the file.
     """
-    norm = sum(component * component for component in vector) ** 0.5
-    if norm == 0.0:
-        return 1, base64.b64encode(bytes(len(vector))).decode("ascii")
-    unit = [component / norm for component in vector]
+    normalised = unit(vector)
     scale = 127.0
-    quantised = bytes(max(-127, min(127, round(component * scale))) & 0xFF for component in unit)
+    quantised = bytes(
+        max(-127, min(127, round(component * scale))) & 0xFF for component in normalised
+    )
     return int(scale), base64.b64encode(quantised).decode("ascii")
 
 
@@ -95,28 +106,146 @@ def dequantise(scale: int, encoded: str) -> list[float]:
     """The stored vector back to floats, re-normalised. The comparison's only reader."""
     raw = base64.b64decode(encoded)
     values = [((byte + 128) % 256 - 128) / scale for byte in raw]
-    norm = sum(value * value for value in values) ** 0.5
-    return [value / norm for value in values] if norm else values
+    return list(unit(values))
 
 
-async def emit(destination: Path) -> dict[str, Any]:
-    settings = load_settings(Environment.LOCAL)
-    if not settings.embedding_model:
-        print(  # noqa: T201 — this is a CLI
-            "EMBEDDING_MODEL is not configured, so there is nothing to embed.", file=sys.stderr
-        )
-        raise SystemExit(EXIT_UNRUNNABLE)
-    client = build_inference_client(settings)
+def plan() -> dict[str, Any]:
     rows = texts_to_embed()
+    settings = load_settings(Environment.LOCAL)
+    price = meter_for(settings, default_catalog()).model_price(MODEL, datetime.now(UTC))
+    return {
+        "model": MODEL,
+        "model_evidence": MODEL_EVIDENCE,
+        "count": len(rows),
+        "calls": (len(rows) + REQUEST_BATCH - 1) // REQUEST_BATCH,
+        "context_tokens_per_text": CONTEXT,
+        "maximum_provider_usd": str(price.cost_usd(input_tokens=CONTEXT * len(rows))),
+        "price_version": price.version,
+        "input_usd_per_million": str(price.input_per_million),
+        "texts_sha256": hashlib.sha256(json.dumps(rows, ensure_ascii=False).encode()).hexdigest(),
+        "validity": "Development only; no acceptance labels or quality inference",
+    }
+
+
+async def emit(
+    destination: Path, evidence: Path, budget: Decimal, priors: list[Path]
+) -> dict[str, Any]:
+    settings = load_settings(Environment.LOCAL)
+    if settings.embedding_model != MODEL:
+        raise ValueError(
+            "This registered development collection requires the production Qwen model."
+        )
+    if not budget.is_finite() or budget <= 0 or evidence.exists() or destination.exists():
+        raise ValueError("A finite approved cap and new evidence paths are required.")
+    reserved = prior_spend(priors)
+    meter = meter_for(settings, default_catalog())
+    client = build_inference_client(settings.model_copy(update={"inference_max_retries": 0}))
+    rows = texts_to_embed()
+    evidence.parent.mkdir(parents=True, exist_ok=True)
+    journal(
+        evidence,
+        {
+            "event": "registration",
+            **plan(),
+            "provider_cap_usd": str(budget),
+            "previous_attempts_usd": str(reserved),
+        },
+    )
     vectors: dict[str, Any] = {}
+    raw_vectors: dict[str, list[float]] = {}
+    errors: list[float] = []
     tokens = 0
-    for start in range(0, len(rows), REQUEST_BATCH):
-        batch = rows[start : start + REQUEST_BATCH]
-        answered = await client.embed([text for _, text in batch], model=settings.embedding_model)
-        tokens += answered.usage.input_tokens
-        for (key, _), vector in zip(batch, answered.vectors, strict=True):
-            scale, encoded = _quantise(list(vector))
-            vectors[key] = {"scale": scale, "dim": len(vector), "vector": encoded}
+    async with clients.web() as http:
+        recorder = spend.recorder(settings, http, Activity.RETRIEVAL_EVAL_TIER2)
+        try:
+            for start in range(0, len(rows), REQUEST_BATCH):
+                batch = rows[start : start + REQUEST_BATCH]
+                started = datetime.now(UTC)
+                price = meter.model_price(MODEL, started)
+                bound = price.cost_usd(input_tokens=CONTEXT * len(batch))
+                if reserved + bound > budget:
+                    raise ValueError(
+                        "The approved aggregate budget cannot hold this embedding batch."
+                    )
+                reserved += bound
+                identifier = str(start)
+                journal(
+                    evidence,
+                    {
+                        "event": "intent",
+                        "id": identifier,
+                        "bound_usd": str(bound),
+                        "model": MODEL,
+                        "started": started.isoformat(),
+                        "texts": batch,
+                    },
+                )
+                clock_started = time.perf_counter()
+                answered = await client.embed([text for _, text in batch], model=MODEL)
+                journal(
+                    evidence,
+                    {
+                        "event": "receipt",
+                        "id": identifier,
+                        "response": {
+                            "usage": asdict(answered.usage),
+                            "model_requested": answered.model_requested,
+                            "vectors_sha256": hashlib.sha256(
+                                json.dumps(answered.vectors).encode()
+                            ).hexdigest(),
+                        },
+                        "finished": datetime.now(UTC).isoformat(),
+                        "latency_seconds": time.perf_counter() - clock_started,
+                    },
+                )
+                usage = answered.usage
+                if (
+                    usage.model_served != MODEL
+                    or type(usage.input_tokens) is not int
+                    or not 0 <= usage.input_tokens <= CONTEXT * len(batch)
+                    or usage.cached_input_tokens
+                    or usage.output_tokens
+                ):
+                    raise ValueError(
+                        "Embedding usage/model must match the registered priced request."
+                    )
+                used = spend.Usage(input_tokens=usage.input_tokens)
+                priced = meter.price_call(
+                    model_requested=MODEL,
+                    model_served=MODEL,
+                    at=started,
+                    input_tokens=used.input_tokens,
+                    cached_input_tokens=0,
+                    output_tokens=0,
+                )
+                journal(
+                    evidence,
+                    {
+                        "event": "priced",
+                        "id": identifier,
+                        "usage": asdict(used),
+                        "catalogued_usd": str(priced.usd),
+                        "price_version": priced.price_version,
+                    },
+                )
+                await recorder.record(used, at=started, model=MODEL)
+                reserved -= bound - priced.usd
+                tokens += used.input_tokens
+                for (key, _), vector in zip(batch, answered.vectors, strict=True):
+                    normalised = list(unit(vector))
+                    if len(normalised) != 1024:
+                        raise ValueError(
+                            "The configured Qwen model must return its full 1024 dimensions."
+                        )
+                    scale, encoded = _quantise(normalised)
+                    reconstructed = dequantise(scale, encoded)
+                    errors.append(
+                        1 - sum(a * b for a, b in zip(normalised, reconstructed, strict=True))
+                    )
+                    raw_vectors[key] = normalised
+                    vectors[key] = {"scale": scale, "dim": len(vector), "vector": encoded}
+        finally:
+            await client.aclose()
     document = {
         "what": (
             "L2-normalised int8-quantised embeddings of the gold corpus's documents and the "
@@ -128,12 +257,33 @@ async def emit(destination: Path) -> dict[str, Any]:
         "tokens": tokens,
         "count": len(vectors),
         "vectors": vectors,
+        "raw_vectors": raw_vectors,
+        "maximum_self_cosine_quantisation_error": max(errors),
+        "registration": plan(),
+        "spend": recorder.report(),
     }
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(
         json.dumps(document, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8"
     )
-    print(f"embedded {len(vectors)} texts, {tokens} input tokens -> {destination}")  # noqa: T201
+    journal(
+        evidence,
+        {"event": "complete", "tokens": tokens, "count": len(vectors), "spend": recorder.report()},
+    )
+    (destination.parent / "summary.json").write_text(
+        json.dumps(
+            {
+                key: value
+                for key, value in document.items()
+                if key not in ("vectors", "raw_vectors")
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    logger.info("Embedded %s development texts, %s input tokens", len(vectors), tokens)
     return document
 
 
@@ -150,15 +300,26 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="stop_embeddings", description="§12.3's embedding evidence for the stop comparison."
     )
-    parser.add_argument("command", choices=("emit",))
+    parser.add_argument("command", choices=("plan", "emit"))
     parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--journal", type=Path)
+    parser.add_argument("--budget-usd", type=Decimal)
+    parser.add_argument("--prior-journal", type=Path, action="append", default=[])
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
-    if arguments.command == "emit":
-        asyncio.run(emit(arguments.out or VECTORS_PATH))
+    if arguments.command == "plan":
+        if arguments.out is None:
+            raise ValueError("plan requires an output path.")
+        arguments.out.write_text(json.dumps(plan(), indent=2) + "\n", encoding="utf-8")
+    else:
+        if arguments.out is None or arguments.journal is None or arguments.budget_usd is None:
+            raise ValueError("emit requires --out, --journal and an approved --budget-usd.")
+        asyncio.run(
+            emit(arguments.out, arguments.journal, arguments.budget_usd, arguments.prior_journal)
+        )
     return EXIT_OK
 
 

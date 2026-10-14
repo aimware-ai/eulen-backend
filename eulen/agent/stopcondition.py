@@ -173,15 +173,11 @@ def _terms(text: str, *, arabic: bool) -> list[str]:
     stays a coverage proxy across inflected forms a plain word split would count as unrelated
     tokens.
 
-    Light stemming rather than character trigrams. Trigrams were the first unit tried, and
-    the calibration measured them over-crediting unrelated Arabic text: a trigram is a
-    property of three adjacent letters, and Arabic's high-frequency letter sequences (the
-    article, the inflectional endings, the root patterns) recur across words that share no
-    meaning, so two unrelated passages scored coverage by chance. That inflated the whole
-    signal, which is why Arabic's threshold had to be pushed to 0.90 and only 9% of the
-    simulated runs ever stopped (`tools/stop_calibration.py`). Stemming to the word removes
-    that chance overlap, and the same calibration measures the result: at the same 1-in-400
-    premature tolerance, roughly twice as many runs stop.
+    Historical development replay found that character trigrams over-credited unrelated
+    Arabic text: frequent letter sequences recur across words with different meanings.
+    Light stemming reduced that overlap in the replay. Its correlated simulations and
+    legacy relevance labels do not prove the requested premature-stop safety bound or
+    real research efficiency (`eval/stop/validation/PROTOCOL.md`).
     """
     if not arabic:
         return [word for word in _WORD.findall(text.casefold()) if word not in _STOPWORDS_EN]
