@@ -1330,18 +1330,19 @@ async def test_a_worker_that_died_before_settling_costs_one_charge_and_not_two(
     provider: Provider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """**The claim stated as arithmetic, over a crash the worker survives and retries.**
+    """**The claim stated as arithmetic, over the crash-then-retry the schedule actually makes.**
 
-    A worker that fails before the charge has taken a hold and delivered nothing. `_close` is
-    attempted on every `BaseException`, so the hold is released whole — the student is charged
-    nothing for the attempt that died — and the run is still the worker's, so the retry runs the
-    work again and charges for it once.
+    An occurrence that dies before its charge has taken a hold and delivered nothing. The failure
+    concludes it — `failed`, in the same transaction that releases its hold — so the student is
+    charged **nothing** for the attempt that died, and the next occurrence is booked in that same
+    transaction. That next occurrence is the retry: a new action, doing the work again, charged
+    for what it delivers.
 
     The ledger therefore holds **two actions and one charge**: a released one charged zero, and a
-    settled one charged exactly what the run cost. Nothing is charged twice, and nothing is
-    delivered twice. That the provider is invoked *again* by the retry is not a defect and is not
-    claimed away: what §24.3 requires is that the second invocation does not produce a second
-    artifact or a second charge, and it does not (`_Checkpoint`, and the run key for the cards).
+    settled one charged exactly what the surviving attempt cost, with the sum equal to the
+    settled figure. Nothing is charged twice and nothing is delivered twice. That the provider is
+    invoked a second time is not a defect and is not claimed away — it is the honest cost of
+    at-least-once execution (§24.3.1), absorbed as Eulen's on the released action's behalf.
     """
     user_id = await _student(api, identity, subscribe)
     task_id, thread_id = await _task(
@@ -1354,38 +1355,34 @@ async def test_a_worker_that_died_before_settling_costs_one_charge_and_not_two(
     )
     provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
     real = chat_service.extend
-    # Unavailable for as long as the flag is set, rather than once: `extend` is reached more than
-    # once on this path, and a one-shot would be spent on a call that cannot fail the run.
-    state = {"unavailable": True}
 
-    async def flaky(*args: Any, **kwargs: Any) -> Any:
-        if state["unavailable"]:
-            raise ConnectionError("the database went away")
-        return await real(*args, **kwargs)
+    async def unavailable(*args: Any, **kwargs: Any) -> Any:
+        raise ConnectionError("the database went away")
 
-    monkeypatch.setattr(chat_service, "extend", flaky)
+    monkeypatch.setattr(chat_service, "extend", unavailable)
     collaborators = _collaborators(agent)
     run_id = await _pending_run(agent, task_id)
 
-    with pytest.raises(ConnectionError):
-        await tasks.run_scheduled_task(_ctx(collaborators), str(run_id))
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "failed"
 
-    [run] = await _runs(agent, task_id)
-    assert run.status is TaskRunStatus.RUNNING, "still the worker's occurrence to finish"
-    [interrupted] = await _actions(agent, user_id)
-    assert interrupted.status is LedgerStatus.RELEASED
-    assert interrupted.charged_credits == 0
+    [failed, following] = await _runs(agent, task_id)
+    assert failed.status is TaskRunStatus.FAILED
+    assert following.status is TaskRunStatus.RUNNING, "the next occurrence is already booked"
+    [released] = await _actions(agent, user_id)
+    assert released.status is LedgerStatus.RELEASED
+    assert released.charged_credits == 0
     assert await _thread_messages(agent, thread_id) == []
 
-    # The worker's next attempt, with the database reachable again.
-    state["unavailable"] = False
-    assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "ok"
+    # The occurrence the schedule booked, with the database reachable again: the retry.
+    monkeypatch.setattr(chat_service, "extend", real)
+    next_run = await _pending_run(agent, task_id)
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(next_run)) == "ok"
 
     released, settled = await _actions(agent, user_id)
     assert released.status is LedgerStatus.RELEASED and released.charged_credits == 0
     assert settled.status is LedgerStatus.SETTLED
     assert settled.charged_credits is not None and settled.charged_credits > 0
-    # One charge across both attempts, and one increment on the thread.
+    # **One charge across both attempts**, and one increment on the thread.
     assert (
         sum(entry.charged_credits or Decimal(0) for entry in (released, settled))
         == settled.charged_credits

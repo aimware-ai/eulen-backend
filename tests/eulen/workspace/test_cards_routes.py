@@ -25,7 +25,7 @@ from eulen.accounts.models import Language
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.data.redis import Claims
-from eulen.workspace import card_generation, cards
+from eulen.workspace import card_generation
 from eulen.workspace.models import CardAttempt, CardSetAttempt, CardSetKind
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
@@ -545,10 +545,12 @@ async def test_a_second_winner_under_one_key_stores_nothing_and_is_charged_nothi
             return str(card_set.id)
 
     first = await generate()
-    with pytest.raises(cards.DuplicateSetError) as lost:
-        await generate()
+    second = await generate()
 
-    assert str(lost.value.existing.id) == first
+    # The losing caller is handed the winner rather than a second artifact — which is what
+    # `generate` does with the `DuplicateSetError` the write raised, the exception being an
+    # internal signal rather than something a caller sees.
+    assert second == first
     listed = await api.get("/v1/card-sets", headers=bearer(generator))
     assert [item["id"] for item in listed.json()] == [first]
 
