@@ -1,0 +1,96 @@
+name: Scoped Deep Research workload
+
+on:
+  workflow_dispatch:
+    inputs:
+      budget_usd:
+        description: Explicitly approved aggregate provider cap for the four-question development pilot.
+        required: true
+        type: string
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workload:
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: eulen
+          POSTGRES_PASSWORD: eulen
+          POSTGRES_DB: eulen
+          POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8"
+        options: >-
+          --health-cmd "pg_isready -U eulen"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+        ports: ["5432:5432"]
+      redis:
+        image: redis:8-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+        ports: ["6379:6379"]
+    env:
+      DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
+      REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - name: Require the authorized branch
+        env:
+          SOURCE_REF: ${{ github.ref }}
+        run: test "$SOURCE_REF" = 'refs/heads/fix/agentic-boundary-f1-f6'
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.11.21"
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+      - name: Run only the approved paired development pilot
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          APPROVED_BUDGET: ${{ inputs.budget_usd }}
+        run: |
+          set -a
+          source eval/economics/calibration.env
+          set +a
+          test -n "$INFERENCE_API_KEY"
+          mkdir -p eval/stop/validation/evidence
+          prior=()
+          for journal in eval/stop/validation/evidence/workload-*.jsonl; do
+            if [ -f "$journal" ]; then
+              prior+=(--prior-journal "$journal")
+            fi
+          done
+          uv run --frozen python -m tools.stop_workload \
+            --out "eval/stop/validation/evidence/workload-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.jsonl" \
+            --budget-usd "$APPROVED_BUDGET" "${prior[@]}"
+      - uses: ./.github/actions/r2-artifact
+        if: always()
+        with:
+          mode: upload
+          name: stopping-workload
+          path: |
+            eval/stop/validation/evidence/workload-*.jsonl
+            .stopping-workload-pool/
+          if-no-files-found: error
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
+      - name: Preserve receipts on the authorized branch
+        if: always()
+        run: |
+          test "$GITHUB_REF" = 'refs/heads/fix/agentic-boundary-f1-f6'
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add eval/stop/validation/evidence
+          if ! git diff --cached --quiet; then
+            git commit -m "evidence(research): paired workload ${GITHUB_RUN_ID} [skip ci]"
+            git push origin HEAD:refs/heads/fix/agentic-boundary-f1-f6
+          fi

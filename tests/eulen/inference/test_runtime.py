@@ -8,6 +8,7 @@ three-state distinction holds for the provider exactly as it does for the rest.
 
 from __future__ import annotations
 
+import httpx
 import httpx2
 import pytest
 
@@ -50,6 +51,42 @@ def _runtime(settings: AppSettings, metering: CreditService) -> InferenceRuntime
     return build_inference_runtime(
         settings, Database(settings), RedisConnection(settings), metering
     )
+
+
+async def test_measurement_transport_reaches_the_real_sdk_client(
+    settings: AppSettings, metering: CreditService
+) -> None:
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "model": "Qwen/Qwen3-Embedding-0.6B",
+                "data": [{"object": "embedding", "index": 0, "embedding": [1.0, 0.0]}],
+                "usage": {"prompt_tokens": 7, "total_tokens": 7},
+            },
+        )
+
+    configured = settings.model_copy(update=CONFIGURED)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        runtime = build_inference_runtime(
+            configured,
+            Database(configured),
+            RedisConnection(configured),
+            metering,
+            http_client=http,
+        )
+        try:
+            answer = await runtime.metered.client.embed(
+                ["Question"], model="Qwen/Qwen3-Embedding-0.6B"
+            )
+            assert answer.usage.input_tokens == 7
+            assert requests[0].url.path == "/v1/embeddings"
+        finally:
+            await runtime.metered.client.aclose()
 
 
 def test_an_unconfigured_provider_is_absent_rather_than_failing(
