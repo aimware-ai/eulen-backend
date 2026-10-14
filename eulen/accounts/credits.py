@@ -62,6 +62,7 @@ from eulen.accounts.entitlements import (
 )
 from eulen.accounts.fuse import SpendFuse
 from eulen.accounts.ledger import (
+    CallPurpose,
     Line,
     ModelCall,
     Purpose,
@@ -988,12 +989,12 @@ class CreditService:
     async def record_platform_call(
         self,
         *,
-        purpose: Purpose,
+        purpose: CallPurpose,
         call: ModelCall,
         at: datetime,
         activity: Activity = Activity.PRODUCT,
     ) -> None:
-        """Record a model call with no triggering student (§18.9 Group A, §32.72).
+        """Record platform-borne model or compute work (§18.9 Groups A/C, §32.72).
 
         A weekly recap's phrasing, a book-library embedding, an evaluation run: real cost
         Aimware bears, priced exactly like a student's call and streamed with no student, so

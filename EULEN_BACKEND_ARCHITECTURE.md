@@ -672,6 +672,13 @@ evaluation and calibration spend (§18.9 Group D) is not a kind of request-path 
 tracked on a **separate `activity` dimension** rather than by adding members here — see
 §32.72, which also records why extending this enum would be the wrong instrument.
 
+**Generation and compute purposes are separate. [DECIDED — founder, 2026-10-14]**
+PostgreSQL's `model_purpose` and `Purpose` retain the twelve generation values above.
+Ledger-only calls use `ComputePurpose`: `embedding` preserves the existing cost value;
+`reranking` identifies hosted cross-encoder compute. Neither creates a generation row.
+Query embeddings remain attributed to the request that caused them; corpus embeddings
+and hosted reranking follow §18.9 Group C. Development activity remains orthogonal.
+
 Two rules attach to this and both are architectural, not conventional:
 
 1. **Auxiliary calls append, never prepend.** Compaction, memory extraction, title generation, Deep Research planning and Council cross-review each replay the unchanged system prompt + tools + history and add **one trailing user message**. Prepending or introducing a distinct system prompt invalidates the provider's prefix cache before the shared content, which is the single largest identified input-token lever in the product. **[EVIDENCE + ARCHITECTURE — synthesis §2.2; §32.32]**
@@ -1844,7 +1851,7 @@ What remains here is the genuinely complete list of model-related cost Aimware a
 | **Corpus embedding generation** | §10.4, every chunk of the book library | **No** |
 | **Re-OCR and re-embedding after an engine or model change** | §33 items 1 and 12; a real, recurring possibility, not hypothetical | **No** |
 | Grobid reference extraction | §16.4, per academic PDF | **No** (CPU, not tokens) |
-| Cross-encoder reranking | §10.5, every grounded turn — a hosted GPU rerank route (`retrieval_reranker_base_url`), not in-process CPU | **No** (platform-borne compute, like the query embedding; never charged to the student) |
+| Cross-encoder reranking | §10.5, every grounded turn — a hosted GPU rerank route (`retrieval_reranker_base_url`), not in-process CPU | **No** — platform-borne compute; never charged to the student. Priced hosted receipts use the `reranking` compute purpose; the provider's spend fuse applies before a call or retry. Missing usage is unverified, never a measured zero. |
 
 **Memory operations are deliberately absent from Group C.** Under the attribution rule above they belong to the user's buckets in full — lifecycle judgements, embedding on write, and re-embedding after a panel edit — and are charged exactly, through the turn's retention (turn-triggered) or directly (panel-initiated). They are recorded here only to make their absence legible rather than look like an oversight.
 

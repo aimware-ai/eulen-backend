@@ -67,7 +67,7 @@ from typing import Any, Final
 import httpx
 import numpy as np
 
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.ledger import ComputePurpose
 from eulen.accounts.pricing.catalog import default_catalog
 from eulen.analytics.vendors import Vendor
 from eulen.knowledge.corpus import Embedded, EmbedManyFn
@@ -602,7 +602,7 @@ async def text_rankings(
             tally.add(tokens)
             await spend.record(
                 SpendUsage(input_tokens=tokens),
-                purpose=Purpose.EMBEDDING,
+                purpose=ComputePurpose.EMBEDDING,
                 model=settings.embedding_model,
             )
 
@@ -745,7 +745,7 @@ class VisualClient:
                     self.tally.add(tokens)
                     await self.spend.record(
                         SpendUsage(input_tokens=tokens),
-                        purpose=Purpose.EMBEDDING,
+                        purpose=ComputePurpose.EMBEDDING,
                         model=VISUAL_MODEL,
                     )
                     return np.asarray(body["embeddings"][0], dtype=np.float32)

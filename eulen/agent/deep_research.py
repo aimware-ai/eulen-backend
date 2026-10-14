@@ -83,7 +83,7 @@ from config.base import AppSettings
 from eulen.accounts import errors
 from eulen.accounts.credits import CreditService, Recorded, refusal_error
 from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for, permits
-from eulen.accounts.ledger import ModelCall, Purpose, Reservation, reservation_for
+from eulen.accounts.ledger import ComputePurpose, ModelCall, Purpose, Reservation, reservation_for
 from eulen.accounts.metering import AbsorbedCause, Action
 from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.accounts.pricing.units import hold_credits, usd_of
@@ -945,7 +945,7 @@ class _Execution:
             raise ValueError("A research embedder requires its configured model for the hold.")
         await self.turn.hold_call(
             ModelCall(
-                purpose=Purpose.EMBEDDING,
+                purpose=ComputePurpose.EMBEDDING,
                 model_requested=model,
                 occurred_at=datetime.now(UTC),
                 # A byte-level tokenizer cannot consume more tokens than UTF-8 bytes.

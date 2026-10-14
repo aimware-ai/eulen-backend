@@ -28,7 +28,7 @@ from sqlalchemy import select
 
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.ledger import ComputePurpose, Purpose
 from eulen.accounts.metering import (
     AbsorbedCause,
     Action,
@@ -986,7 +986,7 @@ async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_i
             .scalars()
             .all()
         )
-    assert sorted(line.purpose for line in lines) == [AGENT_TASK, Purpose.EMBEDDING.value]
+    assert sorted(line.purpose for line in lines) == [AGENT_TASK, ComputePurpose.EMBEDDING.value]
     assert action.charged_credits == sum(line.credits for line in lines)
 
 

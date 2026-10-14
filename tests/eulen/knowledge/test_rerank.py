@@ -17,6 +17,7 @@ cross-encoder would download half a gigabyte of weights to assert the same thing
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import time
 import uuid
@@ -26,6 +27,7 @@ from typing import Any
 import httpx2
 import pytest
 
+from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.inference.client import CredentialReference
 from eulen.knowledge import rerank
 from eulen.knowledge.passages import Passage
@@ -45,6 +47,75 @@ def passage(label: str, score: float = 0.5) -> Passage:
 
 def credential() -> CredentialReference:
     return CredentialReference(entry_point="RETRIEVAL_RERANKER_API_KEY", read=lambda: "k" * 24)
+
+
+@pytest.mark.parametrize("status,scores", [(200, [0.1, 0.9]), (200, []), (503, [])])
+async def test_a_billed_receipt_is_recorded_even_when_scoring_degrades(
+    status: int, scores: list[float]
+) -> None:
+    stage = hosted(lambda _: httpx2.Response(status, json={"scores": scores, "input_tokens": 217}))
+    recorded: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        recorded.append(call)
+
+    stage.record = record
+    await stage.rerank("query", [passage("a"), passage("b")])
+    assert len(recorded) == 1
+    assert recorded[0].purpose is ComputePurpose.RERANKING
+    assert recorded[0].input_tokens == 217
+    assert not recorded[0].estimated
+
+
+@pytest.mark.parametrize("tokens", [None, True, -1, "217"])
+async def test_an_unverified_receipt_is_not_recorded_as_measured_or_free(
+    tokens: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.1], "input_tokens": tokens}))
+    recorded: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        recorded.append(call)
+
+    stage.record = record
+    await stage.rerank("query", [passage("a")])
+    assert not recorded
+    assert "cost unverified" in caplog.text
+
+
+async def test_a_closed_account_never_reaches_the_hosted_provider() -> None:
+    def unexpected(_: httpx2.Request) -> httpx2.Response:
+        raise AssertionError("A closed account cannot spend.")
+
+    stage = hosted(unexpected)
+
+    async def closed() -> bool:
+        return False
+
+    stage.allowed = closed
+    candidates = [passage("a")]
+    assert await stage.rerank("query", candidates) == tuple(candidates)
+
+
+async def test_cancellation_records_the_received_usage_before_leaving() -> None:
+    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.1], "input_tokens": 217}))
+    entered = asyncio.Event()
+    finish = asyncio.Event()
+    recorded: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        entered.set()
+        await finish.wait()
+        recorded.append(call)
+
+    stage.record = record
+    pending = asyncio.create_task(stage.rerank("query", [passage("a")]))
+    await entered.wait()
+    pending.cancel()
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert len(recorded) == 1
 
 
 def hosted(handler: Any, *, timeout: float = 1.0, retries: int = 0) -> HostedReranker:

@@ -43,7 +43,7 @@ from config import get_settings
 from config.base import AppSettings, ServiceRole
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
@@ -109,7 +109,7 @@ def build_embedder(client: InferenceClient, model: str | None) -> EmbedManyFn | 
                 batch = texts[start : start + EMBEDDING_BATCH]
                 started = datetime.now(UTC)
                 answered = await client.embed(batch, model=model)
-                calls.append(answered.as_model_call(Purpose.EMBEDDING, occurred_at=started))
+                calls.append(answered.as_model_call(ComputePurpose.EMBEDDING, occurred_at=started))
                 if len(answered.vectors) != len(batch):
                     logger.warning(
                         "Embedding answered the wrong number of vectors; the document is "
@@ -153,7 +153,7 @@ def build_page_embedder(embedder: VisualEmbedder, model: str | None) -> PageEmbe
         return PageEmbedded(
             vector=list(result.vector),
             call=ModelCall(
-                purpose=Purpose.EMBEDDING,
+                purpose=ComputePurpose.EMBEDDING,
                 model_requested=model,
                 model_served=model,
                 occurred_at=started,

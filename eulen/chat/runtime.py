@@ -26,7 +26,7 @@ from arq import ArqRedis
 from fastapi import Request
 
 from config.base import AppSettings
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.ledger import ComputePurpose
 from eulen.chat.compaction import SummaryCache
 from eulen.chat.streaming import (
     GenerationStream,
@@ -222,7 +222,7 @@ def build_embedder(settings: AppSettings, inference: InferenceRuntime) -> EmbedF
         except InferenceError:
             logger.warning("Embedding unavailable; ranking without the vector arm")
             return Embedded(vectors=None, calls=())
-        call = answered.as_model_call(Purpose.EMBEDDING, occurred_at=started)
+        call = answered.as_model_call(ComputePurpose.EMBEDDING, occurred_at=started)
         return Embedded(vectors=answered.vectors or None, calls=(call,))
 
     return embed

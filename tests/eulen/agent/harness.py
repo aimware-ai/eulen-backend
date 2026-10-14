@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.base import AppSettings
 from eulen.accounts.buckets import Capacities, Outcome, PoolState, SpendResult, SpendSource
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.ledger import ComputePurpose
 from eulen.accounts.metering import Pool, Window
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
@@ -392,7 +392,7 @@ class Embedder:
             return Embedded(vectors=None, calls=())
         usage = Usage(input_tokens=24, cached_input_tokens=0, output_tokens=0)
         call = usage.as_model_call(
-            Purpose.EMBEDDING, model_requested=EMBEDDING_MODEL, occurred_at=datetime.now(UTC)
+            ComputePurpose.EMBEDDING, model_requested=EMBEDDING_MODEL, occurred_at=datetime.now(UTC)
         )
         return Embedded(vectors=(_stand_in_vector(text),), calls=(call,))
 

@@ -39,7 +39,7 @@ from config import get_settings
 from config.base import AppSettings, ServiceRole
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
@@ -177,7 +177,7 @@ async def run(settings: AppSettings) -> ReembedReport:
             for call in calls:
                 try:
                     await metering.record_platform_call(
-                        purpose=Purpose.EMBEDDING, call=call, at=call.occurred_at
+                        purpose=ComputePurpose.EMBEDDING, call=call, at=call.occurred_at
                     )
                 except Exception:
                     logger.warning("Re-embedding spend could not be recorded", exc_info=True)

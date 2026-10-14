@@ -30,7 +30,7 @@ from arq import ArqRedis
 from fastapi import FastAPI, status
 from sqlalchemy import func, select
 
-from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.accounts.ledger import ComputePurpose, ModelCall, Purpose
 from eulen.accounts.metering import (
     Action,
     Attribution,
@@ -637,7 +637,7 @@ def _with_embedder(runtime: ChatRuntime, embed: Callable[..., Any]) -> ChatRunti
 
 def _embedding_call(text: str) -> ModelCall:
     return ModelCall(
-        purpose=Purpose.EMBEDDING,
+        purpose=ComputePurpose.EMBEDDING,
         model_requested=EMBEDDING_MODEL,
         model_served=EMBEDDING_MODEL,
         occurred_at=datetime.now(UTC),

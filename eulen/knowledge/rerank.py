@@ -5,9 +5,9 @@ that would otherwise consume context budget without earning it — it is one of 
 in this backend that makes an answer both better and cheaper, which is why §10.5 places it
 after every cheap signal rather than instead of one.
 
-**Platform-borne compute, not a student's tokens** (§18.9 Group C). It takes no `purpose`,
-opens no reservation, and is not charged to any student action. It is a real cost that is not
-a token cost of the student's, which is exactly what it is.
+**Platform-borne compute** (§18.9 Group C). Hosted receipts are recorded with the
+reranking purpose where the deployment has a priced provider account. No student
+reservation is opened or charged. Unknown usage is reported as unverified, never as free.
 
 **The model is configuration, and its absence is a state rather than a failure** (§32.44).
 `:func:`build`` returns a real implementation either way: a configured `retrieval_reranker_model`
@@ -44,12 +44,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import Any, Final, Protocol
 
 import httpx2
 
+from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.inference.client import CredentialReference
 from eulen.knowledge.passages import Passage
 
@@ -155,6 +157,8 @@ class HostedReranker:
     timeout_seconds: float
     max_retries: int
     http_client: httpx2.AsyncClient | None = None
+    record: Callable[[ModelCall], Awaitable[None]] | None = None
+    allowed: Callable[[], Awaitable[bool]] | None = None
     _owns_client: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -176,6 +180,9 @@ class HostedReranker:
             return ()
         started = time.monotonic()
         try:
+            if self.allowed is not None and not await self.allowed():
+                self._record(len(passages), started, "degraded:account_unavailable")
+                return tuple(passages)
             async with asyncio.timeout(self.timeout_seconds):
                 scores = await self._score(query, passages)
         except TimeoutError:
@@ -231,6 +238,9 @@ class HostedReranker:
 
         last_status: int | None = None
         for attempt in range(1, self.max_retries + 2):
+            if attempt > 1 and self.allowed is not None and not await self.allowed():
+                return None
+            occurred_at = datetime.now(UTC)
             try:
                 response = await self.http_client.post(
                     route,
@@ -242,6 +252,37 @@ class HostedReranker:
                 raise TimeoutError from error
             except httpx2.HTTPError as error:
                 raise RuntimeError(f"The hosted rerank call failed: {error}") from error
+
+            if self.record is not None:
+                try:
+                    receipt = response.json()
+                except ValueError:
+                    receipt = None
+                tokens = receipt.get("input_tokens") if isinstance(receipt, dict) else None
+                if type(tokens) is int and tokens >= 0:
+                    recording = asyncio.ensure_future(
+                        self.record(
+                            ModelCall(
+                                purpose=ComputePurpose.RERANKING,
+                                model_requested=self.model,
+                                occurred_at=occurred_at,
+                                input_tokens=tokens,
+                            )
+                        )
+                    )
+                    try:
+                        await asyncio.shield(recording)
+                    except asyncio.CancelledError:
+                        await recording
+                        raise
+                else:
+                    logger.warning(
+                        "Hosted rerank cost unverified: provider usage unavailable",
+                        extra={
+                            "reranker_model": self.model,
+                            "reranker_status": response.status_code,
+                        },
+                    )
 
             if response.status_code == 200:
                 return _ordered(response.json(), passages)
@@ -281,7 +322,7 @@ def _ordered(
     if not isinstance(payload, dict):
         return None
     input_tokens = payload.get("input_tokens")
-    tokens = input_tokens if isinstance(input_tokens, int) and input_tokens >= 0 else None
+    tokens = input_tokens if type(input_tokens) is int and input_tokens >= 0 else None
 
     indexed: list[tuple[int, float]]
     if isinstance(payload.get("scores"), list):
@@ -473,6 +514,8 @@ def build(
     timeout_seconds: float = 3.0,
     max_retries: int = 2,
     http_client: httpx2.AsyncClient | None = None,
+    record: Callable[[ModelCall], Awaitable[None]] | None = None,
+    allowed: Callable[[], Awaitable[bool]] | None = None,
 ) -> Reranker:
     """The rerank stage this deployment has (§32.44).
 
@@ -500,6 +543,8 @@ def build(
             timeout_seconds=timeout_seconds,
             max_retries=max_retries,
             http_client=http_client,
+            record=record,
+            allowed=allowed,
         )
     if model is not None:
         return CrossEncoderReranker(model, model_type=model_type, timeout_seconds=timeout_seconds)

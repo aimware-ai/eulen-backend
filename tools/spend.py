@@ -48,7 +48,7 @@ from typing import Any, Final
 import httpx2
 
 from config.base import AppSettings
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.ledger import CallPurpose, Purpose
 from eulen.accounts.pricing.catalog import UnpricedVendorError, default_catalog
 from eulen.accounts.pricing.meter import Meter
 from eulen.accounts.pricing.readiness import meter_for
@@ -193,7 +193,7 @@ class DevelopmentSpend:
         self,
         usage: Usage,
         *,
-        purpose: Purpose = Purpose.CHAT,
+        purpose: CallPurpose = Purpose.CHAT,
         at: datetime | None = None,
         model: str | None = None,
     ) -> bool:

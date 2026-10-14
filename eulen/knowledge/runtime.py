@@ -37,12 +37,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Final
+from urllib.parse import urlsplit
 
 import httpx2
 
 from config.base import AppSettings
 from eulen.accounts.credits import CreditService
 from eulen.accounts.fuse import SpendFuse
+from eulen.accounts.ledger import ComputePurpose, ModelCall
+from eulen.accounts.pricing.catalog import ModelKey, ModelKind, UnpricedError, default_catalog
 from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
@@ -286,6 +289,34 @@ def build_knowledge_runtime(
     # provider relationship — the same posture `VisualEmbeddingClient` takes. `rerank.build`
     # returns `NoReranker` when nothing is configured, so the absent case stays a real stage
     # rather than a branch at each call site (§32.44).
+    # Other hosts can be self-hosted CPU/GPU services without per-token billing. Do not
+    # apply DeepInfra prices to those services merely because they use the same model.
+    billed_reranker = (urlsplit(settings.retrieval_reranker_base_url or "").hostname or "").rstrip(
+        "."
+    ) == "api.deepinfra.com"
+
+    async def record_rerank(call: ModelCall) -> None:
+        await metering.record_platform_call(
+            purpose=ComputePurpose.RERANKING, call=call, at=datetime.now(UTC)
+        )
+
+    async def rerank_allowed() -> bool:
+        moment = datetime.now(UTC)
+        try:
+            price = default_catalog().model_price(
+                ModelKey(
+                    settings.inference_provider,
+                    settings.retrieval_reranker_model or "",
+                    settings.inference_service_tier,
+                ),
+                moment,
+            )
+        except UnpricedError:
+            return False
+        return price.kind is ModelKind.RERANKING and not await metering.fuse.closed(
+            metering.spend_account(None), moment
+        )
+
     reranker = rerank.build(
         model=settings.retrieval_reranker_model,
         model_type=settings.retrieval_reranker_type,
@@ -297,6 +328,8 @@ def build_knowledge_runtime(
         timeout_seconds=settings.retrieval_reranker_timeout_seconds,
         max_retries=settings.retrieval_reranker_max_retries,
         http_client=client,
+        record=record_rerank if billed_reranker else None,
+        allowed=rerank_allowed if billed_reranker else None,
     )
     resolver = LanguageResolver(arabic_ratio=settings.arabic_verification_ratio)
     policy = build_fetch_policy(settings)

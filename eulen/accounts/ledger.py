@@ -64,7 +64,7 @@ _CREDIT_QUANTUM: Final = Decimal(1).scaleb(-CREDIT_SCALE)
 
 
 class Purpose(StrEnum):
-    """§9.4's closed enum. Every model call declares one.
+    """§9.4's twelve generation purposes; ledger-only compute is separate below.
 
     Declared here in full rather than growing phase by phase, because §25.2's ledger is
     only useful if internal traffic is separable from student traffic *from the first
@@ -84,10 +84,24 @@ class Purpose(StrEnum):
     TITLE = "title"
     AGENT_TASK = "agent_task"
     SKILL_SUGGESTION = "skill_suggestion"
+
+
+class ComputePurpose(StrEnum):
+    """Ledger-only compute; these calls never create a generation row (§18.9).
+
+    Separate from PostgreSQL's twelve generation purposes. Existing embedding cost
+    records retain their wire value; no native enum or stored row is changed.
+    """
+
     EMBEDDING = "embedding"
     """A text or page embedding: a student's query, an upload's chunks, a remembered fact,
     a textbook's pages. Added 2026-09-27, when embeddings began to be charged; no earlier row
     recorded one, so none is left unclassifiable by it."""
+    RERANKING = "reranking"
+    """Hosted cross-encoder compute, borne by Eulen (§18.9 Group C)."""
+
+
+type CallPurpose = Purpose | ComputePurpose
 
 
 AUXILIARY_PURPOSES: Final[frozenset[Purpose]] = frozenset(
@@ -120,7 +134,7 @@ class ModelCall:
     cached token twice.
     """
 
-    purpose: Purpose
+    purpose: CallPurpose
     model_requested: str
     occurred_at: datetime
     """When the call started — the instant its price is looked up at."""
@@ -709,6 +723,8 @@ async def lock_account(session: AsyncSession, user_id: uuid.UUID) -> None:
 __all__ = [
     "AUXILIARY_PURPOSES",
     "POST_TURN_PURPOSES",
+    "CallPurpose",
+    "ComputePurpose",
     "Line",
     "ModelCall",
     "Purpose",

@@ -1,0 +1,10 @@
+{
+  "model": "Qwen/Qwen3-Reranker-0.6B",
+  "provider": "deepinfra",
+  "service_tier": "standard",
+  "input_usd_per_million": "0.01",
+  "context_tokens": 32768,
+  "source": "https://deepinfra.com/Qwen/Qwen3-Reranker-0.6B",
+  "read_at": "2026-10-14",
+  "attribution": "Eulen; architecture 18.9 Group C"
+}

@@ -57,7 +57,7 @@ from sqlalchemy import func, select, text
 
 from config import Environment, load_settings
 from config.base import AppSettings
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.ledger import ComputePurpose, Purpose
 from eulen.accounts.models import User
 from eulen.accounts.pricing.catalog import UnpricedModelError
 from eulen.analytics.activity import Activity
@@ -761,7 +761,7 @@ async def _embed_texts(
             try:
                 await spend.record(
                     SpendUsage(input_tokens=embedded.usage.input_tokens),
-                    purpose=Purpose.EMBEDDING,
+                    purpose=ComputePurpose.EMBEDDING,
                     model=candidate.model,
                 )
             except UnpricedModelError:

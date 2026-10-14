@@ -109,6 +109,17 @@ def test_a_recorded_version_resolves_to_the_entry_that_priced_it() -> None:
         shipped.by_version("000000000000")
 
 
+def test_hosted_reranking_is_priced_on_its_reported_input_only() -> None:
+    price = default_catalog().model_price(
+        ModelKey("deepinfra", "Qwen/Qwen3-Reranker-0.6B", "standard"),
+        datetime(2026, 10, 14, tzinfo=UTC),
+    )
+    assert price.kind is ModelKind.RERANKING
+    assert price.cost_usd(input_tokens=217) == Decimal("0.00000217")
+    with pytest.raises(ValueError, match="no output"):
+        price.cost_usd(input_tokens=217, output_tokens=1)
+
+
 # ------------------------------------------------------------------ the arithmetic ---
 
 

@@ -18,7 +18,7 @@ import pytest
 from sqlalchemy import select
 
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.accounts.metering import (
     Action,
     Attribution,
@@ -47,7 +47,7 @@ def _embedder(*, answers: bool = True) -> tuple[list[tuple[str, ...]], object]:
     async def embed(texts: Sequence[str]) -> Embedded:
         calls.append(tuple(texts))
         billed = ModelCall(
-            purpose=Purpose.EMBEDDING,
+            purpose=ComputePurpose.EMBEDDING,
             model_requested=EMBEDDING_MODEL,
             model_served=EMBEDDING_MODEL,
             occurred_at=datetime.now(UTC),

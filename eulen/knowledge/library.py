@@ -40,7 +40,7 @@ from typing import Final
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.data.engine import Database
 from eulen.inference.visual_embedding import VisualEmbedder
 from eulen.knowledge import corpus, ranking
@@ -531,7 +531,7 @@ class VisualPageSource:
             self._metering,
             request,
             call=ModelCall(
-                purpose=Purpose.EMBEDDING,
+                purpose=ComputePurpose.EMBEDDING,
                 model_requested=self._model,
                 model_served=self._model,
                 occurred_at=started,

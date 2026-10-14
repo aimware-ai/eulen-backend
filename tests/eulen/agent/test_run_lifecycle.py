@@ -4,8 +4,9 @@ agentic-boundary audit), against real Postgres and the doubles in `harness`.
 The properties, each stated as what the audit found missing:
 
 - **Nothing is lost when a run is interrupted.** A call is in the ledger when it completes; a
-  round is a checkpoint; a restarted executor continues from the last one — it does not plan
-  again, search again or pay again.
+  round is a checkpoint; a restarted executor reuses completed rounds and stopping vectors.
+  Work in an
+  interrupted, uncommitted round may be retried; each distinct paid call remains accounted.
 - **Settlement happens once, and with the delivery.** A report and the end of its run are one
   transaction; a redelivered job charges nothing; an executor that lost its lease writes nothing.
 - **A Cancel is honoured exactly.** Seen before the next provider call; decided against a
@@ -25,7 +26,7 @@ import pytest
 from sqlalchemy import select
 
 from config.base import AppSettings
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.ledger import ComputePurpose
 from eulen.accounts.metering import Attribution, CreditLedgerEntry, LedgerLine, LedgerStatus
 from eulen.accounts.models import User
 from eulen.agent import deep_research, runs
@@ -956,7 +957,7 @@ async def test_a_search_ranks_with_its_query_vector_and_the_embedding_is_charged
     assert _index(world).vectors == [tuple(first.vectors[0]), tuple(second.vectors[0])]
     run = await _run(world, run_id)
     lines = await _lines(world, run)
-    embeddings = [line for line in lines if line.purpose == Purpose.EMBEDDING.value]
+    embeddings = [line for line in lines if line.purpose == ComputePurpose.EMBEDDING.value]
     assert len(embeddings) == billed_count
     assert all(line.attribution is Attribution.STUDENT and line.credits > 0 for line in embeddings)
     entry = await _entry(world, run)
@@ -978,7 +979,7 @@ async def test_a_search_whose_query_cannot_be_embedded_ranks_lexically_and_costs
     assert outcome.status == "completed"
     assert _index(world).vectors == [None, None]
     lines = await _lines(world, await _run(world, run_id))
-    assert [line for line in lines if line.purpose == Purpose.EMBEDDING.value] == []
+    assert [line for line in lines if line.purpose == ComputePurpose.EMBEDDING.value] == []
 
 
 async def test_a_deployment_with_no_embedder_searches_lexically_as_before(world: World) -> None:
@@ -1007,7 +1008,7 @@ async def test_the_embeddings_of_a_round_are_on_the_ledger_before_its_checkpoint
     run = await _run(world, run_id)
     assert run.batches_completed == 1
     lines = await _lines(world, run)
-    assert len([line for line in lines if line.purpose == Purpose.EMBEDDING.value]) == 3
+    assert len([line for line in lines if line.purpose == ComputePurpose.EMBEDDING.value]) == 3
 
 
 async def test_stopping_vectors_are_reused_after_a_worker_failure(world: World) -> None:
@@ -1039,7 +1040,7 @@ async def test_stopping_vectors_are_reused_after_a_worker_failure(world: World) 
         [
             line
             for line in await _lines(world, await _run(world, run_id))
-            if line.purpose == Purpose.EMBEDDING.value
+            if line.purpose == ComputePurpose.EMBEDDING.value
         ]
     )
 
@@ -1062,7 +1063,7 @@ async def test_cancel_during_a_stopping_embedding_bills_it_and_prevents_search(
     assert underlying.queries == [QUERY]
     assert _index(world).asked == []
     lines = await _lines(world, await _run(world, run_id))
-    assert len([line for line in lines if line.purpose == Purpose.EMBEDDING.value]) == 1
+    assert len([line for line in lines if line.purpose == ComputePurpose.EMBEDDING.value]) == 1
 
 
 async def test_a_billed_embedding_without_vectors_is_still_settled(world: World) -> None:
@@ -1081,7 +1082,7 @@ async def test_a_billed_embedding_without_vectors_is_still_settled(world: World)
     run = await _run(world, run_id)
     assert run.stop_reason is DeepResearchStopReason.BATCH_CEILING
     lines = await _lines(world, run)
-    assert len([line for line in lines if line.purpose == Purpose.EMBEDDING.value]) == len(
+    assert len([line for line in lines if line.purpose == ComputePurpose.EMBEDDING.value]) == len(
         underlying.queries
     )
     assert (await _entry(world, run)).charged_credits == _student_credits(lines)

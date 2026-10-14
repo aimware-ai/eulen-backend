@@ -92,13 +92,14 @@ class UnpricedVendorError(UnpricedError):
 class ModelKind(StrEnum):
     """What a model is billed for.
 
-    A chat model bills input, cached input and output tokens; an embedding model bills
+    A chat model bills input, cached input and output tokens; embedding and reranking bill
     input tokens alone; a transcription model bills seconds of audio, the one unit here that
     is not a token (DeepInfra's `metadata.pricing.input_seconds`).
     """
 
     CHAT = "chat"
     EMBEDDING = "embedding"
+    RERANKING = "reranking"
     TRANSCRIPTION = "transcription"
 
 
@@ -129,7 +130,7 @@ class ModelPrice:
     actually charges, not a discount assumed absent."""
 
     output_per_million: Decimal | None
-    """`None` for an embedding or transcription model, which produces no output tokens."""
+    """`None` for embedding, reranking and transcription, which bill no output tokens."""
 
     per_million_seconds: Decimal | None
     """USD per million seconds of audio, for a transcription model; `None` otherwise."""
@@ -373,8 +374,10 @@ def _model(entry: Mapping[str, Any]) -> ModelPrice:
     cached_rate = _rate(entry, "cached_input_per_million", required=False)
     output_rate = _rate(entry, "output_per_million", required=kind is ModelKind.CHAT)
     seconds_rate = _rate(entry, "per_million_seconds", required=transcription)
-    if kind is ModelKind.EMBEDDING and (output_rate is not None or cached_rate is not None):
-        raise CatalogError(f"An embedding model is priced on input alone: {dict(entry)!r}")
+    if kind in (ModelKind.EMBEDDING, ModelKind.RERANKING) and (
+        output_rate is not None or cached_rate is not None
+    ):
+        raise CatalogError(f"An {kind.value} model is priced on input alone: {dict(entry)!r}")
     if transcription and not (input_rate is None and cached_rate is None and output_rate is None):
         raise CatalogError(f"A transcription model is priced per second alone: {dict(entry)!r}")
     if not transcription and seconds_rate is not None:
