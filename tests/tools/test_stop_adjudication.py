@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import copy
+import json
+from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -12,6 +15,7 @@ from tools.stop_adjudication import (
     Source,
     blind_sources,
     checked_review,
+    prior_spend,
 )
 
 
@@ -154,3 +158,33 @@ def test_copied_text_cannot_supply_another_independent_family() -> None:
     raw["sources"][1]["text"] = raw["sources"][0]["text"]
     with pytest.raises(ValidationError, match="Copied evidence"):
         Case.model_validate(raw)
+
+
+def test_the_failed_live_attempt_is_charged_before_any_retry() -> None:
+    evidence = Path(__file__).resolve().parents[2] / "eval/stop/validation/evidence"
+    assert prior_spend([evidence / "judges-38565835200-1.jsonl"]) == Decimal("0.00017584")
+
+
+def test_crash_without_a_verified_receipt_keeps_the_full_hold(tmp_path: Path) -> None:
+    path = tmp_path / "journal.jsonl"
+    path.write_text(
+        json.dumps({"event": "intent", "id": "call", "bound_usd": "0.1"}) + "\n",
+        encoding="utf-8",
+    )
+    assert prior_spend([path]) == Decimal("0.1")
+
+
+@pytest.mark.parametrize("cost", ["NaN", "Infinity", "-0.1", "0.2"])
+def test_invalid_or_over_bound_historical_cost_cannot_authorise_more_calls(
+    tmp_path: Path, cost: str
+) -> None:
+    path = tmp_path / "journal.jsonl"
+    path.write_text(
+        json.dumps({"event": "intent", "id": "call", "bound_usd": "0.1"})
+        + "\n"
+        + json.dumps({"event": "priced", "id": "call", "catalogued_usd": cost})
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError):
+        prior_spend([path])

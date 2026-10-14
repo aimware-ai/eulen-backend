@@ -197,15 +197,49 @@ def journal(path: Path, event: dict[str, Any]) -> None:
         os.fsync(output.fileno())
 
 
+def prior_spend(paths: list[Path]) -> Decimal:
+    """Charge previous attempts against the same cap; unknown usage retains its hold."""
+    total = Decimal(0)
+    for path in paths:
+        holds: dict[str, Decimal] = {}
+        priced: dict[str, Decimal] = {}
+        for line in path.read_text(encoding="utf-8").splitlines():
+            event = json.loads(line)
+            kind = event["event"]
+            if kind not in ("intent", "priced"):
+                continue
+            identifier = event["id"]
+            value = Decimal(event["bound_usd"] if kind == "intent" else event["catalogued_usd"])
+            if not value.is_finite() or value < 0:
+                raise ValueError("Historical cost evidence must be finite and nonnegative.")
+            destination = holds if kind == "intent" else priced
+            if identifier in destination:
+                raise ValueError("Duplicate historical call IDs require reconciliation.")
+            destination[identifier] = value
+        if priced.keys() - holds.keys():
+            raise ValueError("A priced historical call must have its original intent.")
+        if any(value > holds[identifier] for identifier, value in priced.items()):
+            raise ValueError("A historical receipt exceeded its held bound.")
+        total += sum(
+            (priced.get(identifier, bound) for identifier, bound in holds.items()), Decimal(0)
+        )
+    return total
+
+
 class Panel:
-    def __init__(self, destination: Path, budget: Decimal, seed: int) -> None:
+    def __init__(
+        self, destination: Path, budget: Decimal, seed: int, spent_before: Decimal = Decimal(0)
+    ) -> None:
         if budget <= 0:
             raise ValueError("The provider budget must be positive.")
         self.settings = load_settings(Environment.LOCAL)
         self.meter = meter_for(self.settings, default_catalog())
         self.destination = destination
         self.budget = budget
-        self.reserved = Decimal(0)
+        if not spent_before.is_finite() or spent_before < 0 or spent_before >= budget:
+            raise ValueError("Earlier attempts must leave room within the approved aggregate cap.")
+        self.spent_before = spent_before
+        self.reserved = spent_before
         self.seed = seed
         self.sdk: openai.AsyncOpenAI | None = None
 
@@ -226,13 +260,17 @@ class Panel:
         if self.reserved + bound > self.budget:
             raise ValueError("The remaining approved budget cannot hold the next judge call.")
         self.reserved += bound
+        output_schema = schema.model_json_schema()
         messages = [
             {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": json.dumps(body, ensure_ascii=False)},
+            {
+                "role": "user",
+                "content": json.dumps({**body, "output_schema": output_schema}, ensure_ascii=False),
+            },
         ]
         response_format = {
             "type": "json_schema",
-            "json_schema": {"name": schema.__name__, "schema": schema.model_json_schema()},
+            "json_schema": {"name": schema.__name__, "strict": True, "schema": output_schema},
         }
         request: dict[str, Any] = {
             "model": model,
@@ -421,6 +459,7 @@ class Panel:
                 "panel": PANEL,
                 "seed": self.seed,
                 "provider_budget_usd": str(self.budget),
+                "previous_attempts_usd": str(self.spent_before),
                 "cases_sha256": hashlib.sha256(
                     json.dumps(
                         [case.model_dump(mode="json") for case in cases],
@@ -497,6 +536,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--budget-usd", type=Decimal)
     parser.add_argument("--seed", type=int, default=20261014)
+    parser.add_argument("--prior-journal", type=Path, action="append", default=[])
     args = parser.parse_args()
     if args.command == "prepare":
         prepare(args.out)
@@ -510,7 +550,9 @@ def main() -> None:
     ]
     if not cases:
         parser.error("rate requires a nonempty case set")
-    asyncio.run(Panel(args.out, args.budget_usd, args.seed).run(cases))
+    asyncio.run(
+        Panel(args.out, args.budget_usd, args.seed, prior_spend(args.prior_journal)).run(cases)
+    )
 
 
 if __name__ == "__main__":
