@@ -1523,34 +1523,36 @@ class AppSettings(BaseSettings):
     §14.4 makes per-tool timeouts something "declared by the tool itself rather than
     imposed uniformly"; this is the fallback for a tool that declares none."""
 
-    deep_research_stop_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
+    deep_research_stop_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
     """The confidence threshold a Deep Research run stops at (§12.3, §32.47).
 
-    Calibrated per language on the gold set and on a curated multi-source set
-    (`tools/stop_calibration.py`, record at `eval/launch/stop_calibration.json`, kept true by
-    `--check`): the smallest threshold at which at most 1 simulated run in 400 stops before
-    reading the sources that answer the question. This is English's; see
+    Calibrated per language against a premature-stop tolerance of 1 run in 400, over two
+    scenarios: the gold set's questions with one answering document, and a curated set of
+    questions whose clauses are answered by several (`tools/stop_calibration.py`, record at
+    `eval/launch/stop_calibration.json`, kept true by `--check`). The tolerance is enforced on
+    both, and a scenario too small to express the rate carries the Wilson bound beside its count
+    instead of being treated as a demonstration of 0.25%. This is English's; see
     `deep_research_stop_threshold_ar` for Arabic's."""
 
-    deep_research_stop_threshold_ar: float = Field(default=0.75, ge=0.0, le=1.0)
+    deep_research_stop_threshold_ar: float = Field(default=0.9, ge=0.0, le=1.0)
     """Arabic's stop threshold, held separately from English's (§12.3).
 
     §12.3 requires calibration "separately per language, because the coverage term is purely
     lexical and surface term-frequency is a poor coverage proxy under Arabic morphology". The
-    measurement that followed found the cause was the *term unit*, not the signal: character
-    trigrams credited unrelated Arabic text with covering a query's terms, so the threshold had
-    to sit at 0.9 and an Arabic run almost never stopped early. The unit is now the phrase's
-    words after light stemming (`eulen.agent.stopcondition`), and at the same 1-in-400 tolerance
-    Arabic stops about as often as English — 0.75, against English's 0.70
-    (`eval/launch/stop_calibration.json`)."""
+    first measurement found the term unit was the cause — character trigrams credited unrelated
+    Arabic text with covering a query's terms — and light-stemming the words fixed that on the
+    single-answer scenario. The second measurement, on the curated multi-source set, found the
+    remaining cause is the coverage term itself: term overlap cannot tell a document that uses
+    the question's words from one that answers it, so under the 1-in-400 tolerance Arabic's
+    threshold has to sit at 0.9 and an Arabic run then stops on almost nothing
+    (`eval/launch/stop_calibration.json`). §32.47 records the measured alternatives."""
 
     deep_research_stop_min_sources: int = Field(default=3, gt=0)
     """The fewest distinct sources an English run reads before it may be judged saturated
     (§12.3, `eulen.agent.stopcondition`): a signal computed from fewer is an artefact of how
     little was read, not of the question. Held at 3 so that agreement is never judged on a
-    single pair of sources, and on the multi-source scenario it is also the number of distinct
-    sources a run is asked to read. The record carries the premature count at every value from
-    2 to 5 at the threshold it chose, so the knob's effect is visible rather than assumed."""
+    single pair of sources. The record carries the premature count at every value from 2 to 5 at
+    the threshold it chose, so the knob's effect is visible rather than assumed."""
 
     deep_research_stop_min_sources_ar: int = Field(default=3, gt=0)
     """Arabic's minimum sources, held apart from English's for the reason the threshold is —

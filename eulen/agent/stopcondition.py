@@ -365,6 +365,14 @@ class RunTermStatistics:
             and self.confidence(weights) >= weights.threshold
         )
 
+    def components(self) -> tuple[float, float, float]:
+        """Coverage, consistency and saturation as they stand — the terms the formula blends.
+
+        Public so a measurement can pair them with another coverage term rather than reimplement
+        the two it is keeping, which would be a second source of truth for the same statistic.
+        """
+        return self._coverage(), self._consistency(), self._saturation()
+
     def _coverage(self) -> float:
         """What fraction of the original query's own significant terms have been
         touched by anything gathered so far — "are we finding what was asked for"."""

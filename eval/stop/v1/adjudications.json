@@ -1,0 +1,100 @@
+{
+  "what": "The adjudication of the judge's relevance verdicts, per case, and the reference labels the calibration uses. The judge proposed; this decides.",
+  "reviewer": "reviewed by reading each document's title and abstract against the criteria below; not a second independent human annotator, which is stated as a limit",
+  "criteria": [
+    "R1: the document reports a finding that directly answers at least one clause of the query — not merely sharing its field or vocabulary",
+    "R2: the finding is substantive (a result, method, definition or measured outcome), not a passing mention",
+    "R3: sources are independent papers, not versions of one another",
+    "R4: each source contributes a distinct part of the answer; a document restating another's ground is not credited",
+    "R5: the set is sufficient — reading all of it covers every clause of the query"
+  ],
+  "method": "For each case the judge's verdicts were compared with the curated sources and with every document in the query's neighbourhood (the documents a run would actually read before the answer arrives). Disagreements in either direction were adjudicated by reading. Only the neighbourhood is hand-adjudicated; verdicts deeper in the corpus remain the judge's proposal, which is recorded as a limit.",
+  "cases": {
+    "en-stop-001": {"added": [], "removed": [], "upheld": []},
+    "en-stop-002": {
+      "added": [{"document": "en-doc-064", "why": "characterises the vaginal microflora and its resistance profile, which answers the query's vaginal-microbiome clause"}],
+      "removed": [],
+      "upheld": []
+    },
+    "en-stop-003": {"added": [], "removed": [], "upheld": []},
+    "en-stop-004": {"added": [], "removed": [], "upheld": []},
+    "en-stop-005": {"added": [], "removed": [], "upheld": []},
+    "en-stop-006": {"added": [], "removed": [], "upheld": []},
+    "en-stop-007": {
+      "added": [{"document": "en-doc-040", "why": "reports the molecular drivers and therapeutic advances of a cancer, answering the pathways-and-targets clause"}],
+      "removed": [{"document": "en-doc-066", "why": "names receptor targets for PCOS, not for cancer therapy, which is what this query asks"}],
+      "upheld": []
+    },
+    "en-stop-008": {"added": [], "removed": [], "upheld": []},
+    "en-stop-009": {"added": [], "removed": [], "upheld": []},
+    "en-stop-010": {"added": [], "removed": [], "upheld": []},
+    "en-stop-011": {"added": [], "removed": [], "upheld": []},
+    "en-stop-012": {"added": [], "removed": [], "upheld": []},
+    "ar-stop-001": {
+      "added": [
+        {"document": "ar-doc-040", "why": "a teaching strategy's measured effect on students' reading skills"},
+        {"document": "ar-doc-089", "why": "a programme's measured effect on kindergarten children's skills, a teaching-and-skills outcome"}
+      ],
+      "removed": [],
+      "upheld": []
+    },
+    "ar-stop-002": {"added": [], "removed": [], "upheld": []},
+    "ar-stop-003": {
+      "added": [{"document": "ar-doc-029", "why": "a sports recovery programme with measured physical outcomes, which is a training method's effect on physical ability"}],
+      "removed": [],
+      "upheld": []
+    },
+    "ar-stop-004": {"added": [], "removed": [], "upheld": []},
+    "ar-stop-005": {
+      "added": [
+        {"document": "ar-doc-076", "why": "strategic thinking as a management practice and its measured effect on organisational adaptability"},
+        {"document": "ar-doc-100", "why": "inspirational leadership as a management practice and its measured effect on strategic vigilance"}
+      ],
+      "removed": [],
+      "upheld": []
+    },
+    "ar-stop-006": {
+      "added": [{"document": "ar-doc-063", "why": "farmers' implementation of integrated pest and disease control, which answers the disease-control clause"}],
+      "removed": [],
+      "upheld": []
+    },
+    "ar-stop-007": {
+      "added": [
+        {"document": "ar-doc-000", "why": "a teaching programme targeting psychological resilience, a psychological outcome"},
+        {"document": "ar-doc-089", "why": "a self-regulation programme's measured effect on children's psychological skills"}
+      ],
+      "removed": [],
+      "upheld": []
+    },
+    "ar-stop-008": {
+      "added": [
+        {"document": "ar-doc-059", "why": "an electronic learning environment, which is the educational technology this clause names"},
+        {"document": "ar-doc-040", "why": "a technology-mediated (flipped-classroom) teaching model with measured learning outcomes"}
+      ],
+      "removed": [],
+      "upheld": []
+    },
+    "ar-stop-009": {"added": [], "removed": [], "upheld": []},
+    "ar-stop-010": {"added": [], "removed": [], "upheld": []}
+  },
+  "disputes": {
+    "what": "The 15 curated sources the judge called irrelevant. Kept, on reading, in every case — the judge under-labels, most on Arabic abstracts.",
+    "kept": [
+      "ar-stop-002:ar-doc-089", "ar-stop-002:ar-doc-106",
+      "ar-stop-003:ar-doc-043",
+      "ar-stop-005:ar-doc-025", "ar-stop-005:ar-doc-035", "ar-stop-005:ar-doc-098",
+      "ar-stop-006:ar-doc-036", "ar-stop-006:ar-doc-073", "ar-stop-006:ar-doc-105",
+      "ar-stop-009:ar-doc-056",
+      "en-stop-002:en-doc-057", "en-stop-002:en-doc-040",
+      "en-stop-005:en-doc-094", "en-stop-005:en-doc-068",
+      "en-stop-006:en-doc-096"
+    ]
+  },
+  "judge": {
+    "model": "the committed serving model",
+    "pairs": 2366,
+    "with_curated_agreement": {"en": "20/25", "ar": "17/27"},
+    "false_positives": 1,
+    "verdict": "unreliable enough that its verdicts are treated as proposals: it missed 37% of the curated Arabic sources it was shown, and added one document that names PCOS targets to a cancer-therapy query. It is not the reference for the neighbourhood."
+  }
+}

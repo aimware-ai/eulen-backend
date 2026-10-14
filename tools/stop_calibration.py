@@ -106,6 +106,8 @@ STOP_DIRECTORY: Final = REPOSITORY_ROOT / "eval" / "stop" / "v1"
 STOP_CASES_FILE: Final = "cases.jsonl"
 STOP_VECTORS_FILE: Final = "vectors.json"
 STOP_LABELS_FILE: Final = "labels.json"
+STOP_ADJUDICATIONS_FILE: Final = "adjudications.json"
+STOP_CLAUSES_FILE: Final = "clauses.json"
 ECONOMICS_ENV: Final = REPOSITORY_ROOT / "eval" / "economics" / "calibration.env"
 """The committed serving configuration the token cost is priced from."""
 
@@ -132,14 +134,24 @@ _PRICE_INSTANT: Final = datetime(2026, 10, 13, tzinfo=UTC)
 """The instant every rate is read at, so a price change never silently reprices the record."""
 
 RESOLVABLE_RUNS: Final = PREMATURE_TOLERANCE_DENOMINATOR
-"""How many runs a scenario needs before the tolerance is enforced on it.
+"""How many runs a scenario needs before its premature rate is a rate rather than a count.
 
 The tolerance is a rate — at most 1 run in 400 — so a scenario with fewer runs than this cannot
-contain even one allowed premature stop and its zero would mean "no evidence either way", not
-"meets the target". Enforcing it there would let a hundred-run scenario set the threshold for a
-thousand-run one. So the tolerance is enforced on the scenarios that can resolve it, and every
-scenario's count at the chosen threshold is reported beside it, with its own sweep, so a reader
-can see what the smaller one measured."""
+contain even one allowed premature stop. Such a scenario is still **enforced**: a run that stops
+early on it is real evidence that something is wrong, and letting it pass because the sample is
+small is how a defect survives. What the record does instead is mark the scenario `resolvable`
+false and carry the Wilson upper bound beside its rate, so a reader can see that a zero there
+bounds the rate at a few per cent and is not a demonstration of 0.25%."""
+
+_SEMANTIC_SIGNAL: Final = (
+    "mean cosine between the question's embedding and the run's best `min_sources` sources, "
+    "with the same minimum-sources and minimum-batches gates"
+)
+
+_HYBRID_SIGNAL: Final = (
+    "§12.3's formula with its coverage term replaced by the same mean cosine; the consistency "
+    "and saturation terms are read from the production statistic rather than reimplemented"
+)
 
 _CHARACTERS_PER_TOKEN: Final = 4
 """Tokens estimated from characters — the convention §18 uses for text with no provider count.
@@ -263,12 +275,48 @@ def load_labels(directory: Path) -> dict[str, Any]:
     return stored
 
 
-def relevant_of(annotation: dict[str, Any]) -> dict[str, list[str]]:
-    """The labelled relevant document ids per case."""
-    return {
-        case_id: [str(identifier) for identifier in block.get("relevant", [])]
-        for case_id, block in annotation.get("cases", {}).items()
-    }
+def load_clauses(directory: Path) -> dict[str, Any]:
+    """The committed per-clause answer sets, or an empty one when the evidence is absent.
+
+    Read here rather than through `tools.stop_clauses`, which imports this module, so the two do
+    not depend on each other's import order (`tools/stop_clauses.py rate`).
+    """
+    path = directory / STOP_CLAUSES_FILE
+    if not path.exists():
+        return {"cases": {}}
+    stored: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return stored
+
+
+def load_adjudications(directory: Path) -> dict[str, Any]:
+    """The committed adjudication of the judge's verdicts, or an empty one when absent."""
+    path = directory / STOP_ADJUDICATIONS_FILE
+    if not path.exists():
+        return {"cases": {}}
+    stored: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return stored
+
+
+def relevant_of(
+    annotation: dict[str, Any], adjudications: dict[str, Any] | None = None
+) -> dict[str, list[str]]:
+    """The reference relevant document ids per case.
+
+    The judge's verdicts are proposals; the adjudication decides. A document is relevant when
+    the judge said so or the curation listed it, less anything the adjudication struck — so a
+    source the judge missed still counts, and one it credited wrongly does not
+    (`eval/stop/v1/adjudications.json`).
+    """
+    decided = (adjudications or {}).get("cases", {})
+    labels: dict[str, list[str]] = {}
+    for case_id, block in annotation.get("cases", {}).items():
+        relevant = {str(identifier) for identifier in block.get("relevant", [])}
+        relevant |= {str(identifier) for identifier in block.get("curated", [])}
+        decision = decided.get(case_id, {})
+        relevant |= {str(item["document"]) for item in decision.get("added", [])}
+        relevant -= {str(item["document"]) for item in decision.get("removed", [])}
+        labels[case_id] = sorted(relevant)
+    return labels
 
 
 def _rows(path: Path) -> list[dict[str, Any]]:
@@ -346,65 +394,93 @@ def cases_for(gold: gold_set.GoldSet, language: str, ceiling: int) -> list[Case]
     return cases
 
 
+def _first_complete_batch(
+    batches: Sequence[Sequence[Document]], clause_sets: Sequence[frozenset[str]]
+) -> int | None:
+    """The batch every clause is first covered in, or None if the run never covers them all.
+
+    Coverage is by clause, not by document: whichever document the run read that answers clause
+    three has covered clause three. Judging the run on whether one *particular* document arrived
+    would require it to know that document exists, which no stopping rule can.
+    """
+    seen: set[str] = set()
+    for number, batch in enumerate(batches, start=1):
+        seen.update(document.id for document in batch)
+        if all(seen & members for members in clause_sets):
+            return number
+    return None
+
+
 def multi_source_cases_for(
     gold: gold_set.GoldSet,
     curated: Sequence[CuratedCase],
-    labels: Mapping[str, Sequence[str]],
+    clauses: Mapping[str, Any],
     language: str,
     ceiling: int,
-    required: int,
 ) -> list[Case]:
-    """The curated set's runs: the answering documents arrive together, and last.
+    """The curated set's runs, judged on clause coverage.
 
-    A run has read enough here when it has read `required` **distinct sources that answer part
-    of the question** — the same thing the consistency term means by "several sources agree" —
-    so `required` is the configured minimum sources, not the length of any list. The judge's
-    labels (`eval/stop/v1/labels.json`) say which documents those are, over the whole corpus,
-    which is what stops a run that read a genuinely relevant document the curation happened not
-    to list from being counted as having read nothing.
+    Each case's question is a set of clauses (`eval/stop/v1/clauses.json`), each satisfied by a
+    set of documents. A run has read enough when it has covered **every** clause; it is premature
+    when it stops with one uncovered. Which document covered a clause does not matter, so a run
+    that read a source the curation never listed is not punished for it.
 
-    The `required` answering documents the run reads are the ones the stand-in retriever ranks
-    **worst** for the query, and they fill the batches ending at `arrival`; every other slot is
-    a document the labels call irrelevant. So `arrival` — the sweep variable — is the batch the
-    run has read enough in, and a run that stops before it has not. Placing the hardest-to-find
-    sources last is the pessimistic ordering: the run reads the most similar material first.
+    The order is built by placing one document per clause after `depth` batches of documents that
+    satisfy no clause, and `arrival` is then *derived* — the batch the last clause is covered in,
+    which is earlier than the last placed document whenever a carrier answers more than one
+    clause. So the sweep variable is how deep the answering documents sit, not a position that
+    assumes a document the run cannot know about.
     """
     documents = documents_of(gold, language)
     cases: list[Case] = []
     for case in curated:
         if case.language != language:
             continue
-        relevant_ids = set(labels.get(case.id, case.document_ids()))
+        block = clauses.get("cases", {}).get(case.id)
+        if not block:
+            continue
+        clause_sets = [frozenset(entry["satisfied_by"]) for entry in block["clauses"]]
+        clause_sets = [members for members in clause_sets if members]
+        if not clause_sets:
+            continue
         order = {
             identifier: position
             for position, identifier in enumerate(ranked(case.query, documents))
         }
-        # A case the labels say the corpus answers with fewer than `required` sources cannot
-        # demand more than exist, so the bar is what the corpus offers.
-        take = min(required, len(relevant_ids))
-        chosen = sorted(
-            (documents[identifier] for identifier in relevant_ids if identifier in documents),
-            key=lambda document: -order.get(document.id, len(order)),
-        )[:take]
-        others = neighbours(case.query, documents, relevant_ids)
+        carriers: list[Document] = []
+        used: set[str] = set()
+        for members in clause_sets:
+            options = sorted(
+                (identifier for identifier in members if identifier not in used),
+                key=lambda identifier: -order.get(identifier, len(order)),
+            )
+            if not options:
+                continue
+            carriers.append(documents[options[0]])
+            used.add(options[0])
+        if not carriers:
+            continue
+        answering = set().union(*clause_sets)
+        distractors = [
+            documents[identifier]
+            for identifier in sorted(block["neighbourhood"], key=lambda item: order.get(item, 0))
+            if identifier in documents and identifier not in answering
+        ]
+        others = distractors or neighbours(case.query, documents, answering)
         for size in BATCH_SIZES:
-            span = math.ceil(len(chosen) / size)
-            for arrival in range(span, ceiling + 1):
-                slots: list[list[Document]] = [[] for _ in range(ceiling)]
-                start = arrival - span
-                for index, document in enumerate(chosen):
-                    slots[start + index // size].append(document)
+            for depth in range(ceiling):
                 pool = iter(others)
-                for batch in slots:
-                    while len(batch) < size:
-                        batch.append(next(pool))
-                cases.append(
-                    Case(
-                        query=case.query,
-                        batches=tuple(tuple(batch) for batch in slots),
-                        arrival=arrival,
-                    )
+                flat: list[Document] = [next(pool, others[0]) for _ in range(depth * size)]
+                flat.extend(carriers)
+                while len(flat) < ceiling * size:
+                    flat.append(next(pool, others[-1]))
+                batches = tuple(
+                    tuple(flat[index * size : (index + 1) * size]) for index in range(ceiling)
                 )
+                arrival = _first_complete_batch(batches, clause_sets)
+                if arrival is None:
+                    continue
+                cases.append(Case(query=case.query, batches=batches, arrival=arrival))
     return cases
 
 
@@ -498,21 +574,37 @@ def choose(rows: list[dict[str, Any]]) -> float | None:
 
 
 def choose_combined(*row_sets: list[dict[str, Any]]) -> float | None:
-    """The smallest grid threshold meeting the tolerance on every **resolvable** scenario.
+    """The smallest grid threshold meeting the tolerance on **every** scenario.
 
-    A scenario with fewer than `RESOLVABLE_RUNS` runs is not enforced — it could not hold even
-    one allowed premature stop — and is reported instead. When no scenario is resolvable, every
-    one of them is enforced, because a threshold still has to come from somewhere.
+    Every scenario is enforced, including one too small to hold even an allowed premature stop:
+    a few runs that stop early still say something, even when they cannot measure a rate.
+    `RESOLVABLE_RUNS` marks which scenarios the rate is resolved on, and the record carries the
+    Wilson bound for every one, so a reader can see which figures are rates and which are counts.
     """
     considered = [rows for rows in row_sets if rows]
-    enforced = [rows for rows in considered if rows[0]["runs"] >= RESOLVABLE_RUNS] or considered
-    by_threshold = [{row["threshold"]: row for row in rows} for rows in enforced]
+    by_threshold = [{row["threshold"]: row for row in rows} for rows in considered]
     for threshold in THRESHOLD_GRID:
         if not all(threshold in grid for grid in by_threshold):
             continue
         if all(_meets(grid[threshold]) for grid in by_threshold):
             return float(threshold)
     return None
+
+
+def wilson_upper(premature: int, runs: int, z: float = 1.96) -> float:
+    """The upper end of the 95% Wilson interval on a premature-stop rate.
+
+    Carried beside every rate: a scenario with ninety runs cannot distinguish a target of 0.25%
+    from several per cent, and reporting the bound is how the record says so instead of implying
+    a precision it does not have.
+    """
+    if runs <= 0:
+        return 0.0
+    observed = premature / runs
+    denominator = 1 + z * z / runs
+    centre = (observed + z * z / (2 * runs)) / denominator
+    half = z * math.sqrt(observed * (1 - observed) / runs + z * z / (4 * runs * runs)) / denominator
+    return round(min(1.0, centre + half), 4)
 
 
 def _meets(row: dict[str, Any]) -> bool:
@@ -552,6 +644,40 @@ def _cosine(left: list[float], right: list[float]) -> float:
     return sum(a * b for a, b in zip(left, right, strict=True))
 
 
+def _sweep_confidences(
+    runs: list[tuple[Case, list[float]]], grid: Sequence[float] = SEMANTIC_GRID
+) -> list[dict[str, Any]]:
+    """A sweep over runs whose confidence is already computed per batch.
+
+    One shape serves every arm that does not go through the production statistic — the semantic
+    one and the hybrid — so their sweeps are comparable rather than each written slightly apart.
+    """
+    rows: list[dict[str, Any]] = []
+    for threshold in grid:
+        premature = stopped = 0
+        for case, confidences in runs:
+            at = next(
+                (number for number, value in enumerate(confidences, start=1) if value >= threshold),
+                None,
+            )
+            if at is None:
+                continue
+            stopped += 1
+            if at < case.arrival:
+                premature += 1
+        rows.append(
+            {
+                "threshold": threshold,
+                "premature": premature,
+                "stopped": stopped,
+                "runs": len(runs),
+                "premature_rate": round(premature / len(runs), 4) if runs else 0.0,
+                "stop_rate": round(stopped / len(runs), 4) if runs else 0.0,
+            }
+        )
+    return rows
+
+
 def semantic_rows(
     cases: Sequence[Case],
     similarities: Mapping[str, Mapping[str, float]],
@@ -579,30 +705,7 @@ def semantic_rows(
             best = sorted(seen, reverse=True)[: base.min_sources]
             confidences.append(sum(best) / len(best))
         runs.append((case, confidences))
-    rows: list[dict[str, Any]] = []
-    for threshold in SEMANTIC_GRID:
-        premature = stopped = 0
-        for case, confidences in runs:
-            at = next(
-                (number for number, value in enumerate(confidences, start=1) if value >= threshold),
-                None,
-            )
-            if at is None:
-                continue
-            stopped += 1
-            if at < case.arrival:
-                premature += 1
-        rows.append(
-            {
-                "threshold": threshold,
-                "premature": premature,
-                "stopped": stopped,
-                "runs": len(runs),
-                "premature_rate": round(premature / len(runs), 4) if runs else 0.0,
-                "stop_rate": round(stopped / len(runs), 4) if runs else 0.0,
-            }
-        )
-    return rows
+    return _sweep_confidences(runs)
 
 
 def _document_tokens(document: Document) -> int:
@@ -661,7 +764,9 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
     rate = _input_rate(_serving_configuration())
     stored = stop_embeddings.load(stop_directory / STOP_VECTORS_FILE)
     annotation = load_labels(stop_directory)
-    labels = relevant_of(annotation)
+    adjudications = load_adjudications(stop_directory)
+    clauses = load_clauses(stop_directory)
+    labels = relevant_of(annotation, adjudications)
     document_vectors = _document_vectors(stored["vectors"])
     embedded_queries = {
         key.removeprefix("query:"): stop_embeddings.dequantise(
@@ -703,7 +808,7 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
         )
         single = _scenario(cases_for(gold, language, ceiling), language, base)
         multi = _scenario(
-            multi_source_cases_for(gold, curated, labels, language, ceiling, sources[language]),
+            multi_source_cases_for(gold, curated, clauses, language, ceiling),
             language,
             base,
         )
@@ -737,11 +842,35 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
             "multi_source": _scenario_record(
                 multi, len([case for case in curated if case.language == language]), base, chosen
             ),
-            "semantic_arm": {
-                "single_answer": _semantic_block(
-                    single["cases"], single_similarities, base, stored
-                ),
-                "multi_source": _semantic_block(multi["cases"], multi_similarities, base, stored),
+            "arms": {
+                "semantic": {
+                    "single_answer": _arm_block(
+                        semantic_rows(single["cases"], single_similarities, base),
+                        single["cases"],
+                        stored,
+                        _SEMANTIC_SIGNAL,
+                    ),
+                    "multi_source": _arm_block(
+                        semantic_rows(multi["cases"], multi_similarities, base),
+                        multi["cases"],
+                        stored,
+                        _SEMANTIC_SIGNAL,
+                    ),
+                },
+                "hybrid": {
+                    "single_answer": _arm_block(
+                        hybrid_rows(single["cases"], language, single_similarities, base),
+                        single["cases"],
+                        stored,
+                        _HYBRID_SIGNAL,
+                    ),
+                    "multi_source": _arm_block(
+                        hybrid_rows(multi["cases"], language, multi_similarities, base),
+                        multi["cases"],
+                        stored,
+                        _HYBRID_SIGNAL,
+                    ),
+                },
             },
             "efficiency": {
                 "chosen": efficiency(single["runs"], chosen, base.min_sources, ceiling),
@@ -795,7 +924,40 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
                 )
                 for language in gold_set.LANGUAGES
             },
-            "agreement": annotation.get("agreement"),
+            "judge_agreement": annotation.get("agreement"),
+            "adjudication": {
+                "sha256": _sha256(stop_directory / STOP_ADJUDICATIONS_FILE)
+                if (stop_directory / STOP_ADJUDICATIONS_FILE).exists()
+                else None,
+                "added": sum(
+                    len(block.get("added", ())) for block in adjudications.get("cases", {}).values()
+                ),
+                "removed": sum(
+                    len(block.get("removed", ()))
+                    for block in adjudications.get("cases", {}).values()
+                ),
+                "disputes_upheld": len(adjudications.get("disputes", {}).get("kept", ())),
+            },
+        },
+        "clauses": {
+            "sha256": _sha256(stop_directory / STOP_CLAUSES_FILE)
+            if (stop_directory / STOP_CLAUSES_FILE).exists()
+            else None,
+            "model": clauses.get("model"),
+            "neighbourhood": clauses.get("neighbourhood"),
+            "clauses": {
+                language: sum(
+                    len(clauses.get("cases", {}).get(case.id, {}).get("clauses", ()))
+                    for case in curated
+                    if case.language == language
+                )
+                for language in gold_set.LANGUAGES
+            },
+            "alternative_sources": sum(
+                max(0, len(entry["satisfied_by"]) - 1)
+                for block in clauses.get("cases", {}).values()
+                for entry in block.get("clauses", ())
+            ),
         },
         "vectors": {
             "model": stored.get("model"),
@@ -827,9 +989,10 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
         "criterion": {
             "premature_stop_tolerance": f"1 in {PREMATURE_TOLERANCE_DENOMINATOR}",
             "rule": (
-                "the smallest grid threshold meeting the tolerance on every scenario with at "
-                f"least {RESOLVABLE_RUNS} runs; a smaller scenario cannot express the rate and "
-                "is reported at the chosen threshold instead"
+                "the smallest grid threshold meeting the tolerance on every scenario; a scenario "
+                f"with fewer than {RESOLVABLE_RUNS} runs is marked not resolvable and carries the "
+                "95% Wilson upper bound on its rate, because a count that small bounds the rate "
+                "at a few per cent rather than demonstrating 0.25%"
             ),
             "set_by": "founder decision, 2026-10-13",
         },
@@ -875,6 +1038,7 @@ def _scenario_record(
         "chosen_threshold": chosen,
         "premature_at_chosen": at_chosen,
         "premature_rate_at_chosen": round(at_chosen / len(runs), 4) if runs else 0.0,
+        "premature_at_chosen_upper_95": wilson_upper(at_chosen, len(runs)),
         "stop_rate_at_chosen": round(stopped_at_chosen / len(runs), 4) if runs else 0.0,
         "own_threshold": own,
         "premature": own_premature,
@@ -910,18 +1074,17 @@ def similarities_for(
     }
 
 
-def _semantic_block(
+def _arm_block(
+    rows: list[dict[str, Any]],
     cases: Sequence[Case],
-    similarities: Mapping[str, Mapping[str, float]],
-    base: StopWeights,
     stored: dict[str, Any],
+    signal: str,
 ) -> dict[str, Any]:
-    """The semantic arm's sweep over one scenario's runs, or why it has none.
+    """One alternative arm's sweep over a scenario, or why it has none.
 
-    The arm is given its best form — a single, monotonically rising term — so that "semantic
-    stopping is better" is answered by the measurement rather than by the shape of the arm.
+    Every arm is swept and reported, and the winner is the one that stops most often at zero
+    premature stops — the measurement decides, not the shape of whichever arm was built first.
     """
-    rows = semantic_rows(cases, similarities, base)
     if not rows:
         return {
             "available": False,
@@ -933,18 +1096,60 @@ def _semantic_block(
     return {
         "available": True,
         "model": stored.get("model"),
-        "signal": (
-            "mean cosine between the question's embedding and the run's best `min_sources` "
-            "sources, with the same minimum-sources and minimum-batches gates"
-        ),
+        "signal": signal,
         "runs": rows[0]["runs"],
         "chosen_threshold": chosen,
         "premature": premature,
         "stopped": stopped,
         "premature_rate": round(premature / len(cases), 4) if cases else 0.0,
+        "premature_upper_95": wilson_upper(premature, len(cases)),
         "stop_rate": round(stopped / len(cases), 4) if cases else 0.0,
         "sweep": rows,
     }
+
+
+def hybrid_rows(
+    cases: Sequence[Case],
+    language: str,
+    similarities: Mapping[str, Mapping[str, float]],
+    base: StopWeights,
+) -> list[dict[str, Any]]:
+    """The formula's shape kept, its coverage term replaced by the question's meaning.
+
+    §12.3's coverage term is the morphology-sensitive one, so the hybrid swaps only that: the
+    confidence stays `coverage × semantic + consistency × terms + saturation × rounds`, with the
+    consistency and saturation terms read from the production statistic rather than reimplemented
+    here. It is the cheapest thing that could work — one term changed, no new shape to learn.
+    """
+    runs: list[tuple[Case, list[float]]] = []
+    for case in cases:
+        found = similarities.get(case.query)
+        if found is None:
+            continue
+        statistics = new_statistics(case.query, language=language)
+        seen: list[float] = []
+        confidences: list[float] = []
+        for number, batch in enumerate(case.batches, start=1):
+            statistics.observe_batch(
+                [item for document in batch for item in document.evidence()], searched=True
+            )
+            seen.extend(found.get(document.id, 0.0) for document in batch)
+            _, consistency, saturation = statistics.components()
+            if number < base.min_batches or statistics.source_count < base.min_sources:
+                confidences.append(0.0)
+                continue
+            best = sorted(seen, reverse=True)[: base.min_sources]
+            coverage_here = sum(best) / len(best)
+            confidences.append(
+                min(
+                    1.0,
+                    base.coverage * coverage_here
+                    + base.consistency * consistency
+                    + base.saturation * saturation,
+                )
+            )
+        runs.append((case, confidences))
+    return _sweep_confidences(runs)
 
 
 def premature_count_rows(

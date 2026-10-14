@@ -72,31 +72,44 @@ def test_each_languages_configured_threshold_is_its_calibrated_one(
 def test_the_chosen_threshold_is_the_smallest_that_meets_the_tolerance(
     derived: dict[str, Any], language: str
 ) -> None:
-    """The tolerance is enforced on the scenario that can resolve it — the single-answer set,
-    which has more runs than 1-in-400 needs — and the smaller one is reported instead."""
+    """The tolerance is enforced on **every** scenario, so the chosen threshold is the smallest
+    that meets it on both — a scenario too small to resolve the rate still forbids a threshold
+    that breaks it there."""
     block = derived["languages"][language]
-    rows = block["single_answer"]["sweep"]
     chosen = block["chosen_threshold"]
 
     assert block["single_answer"]["resolvable"]
     assert not block["multi_source"]["resolvable"]
-    for row in rows:
-        meets = row["premature"] * calibration.PREMATURE_TOLERANCE_DENOMINATOR <= row["runs"]
-        assert meets == (row["threshold"] >= chosen)
+    for name in ("single_answer", "multi_source"):
+        for row in block[name]["sweep"]:
+            meets = row["premature"] * calibration.PREMATURE_TOLERANCE_DENOMINATOR <= row["runs"]
+            if row["threshold"] >= chosen:
+                assert meets, (name, row)
+            elif meets:
+                # A threshold below the chosen one may meet the tolerance on this scenario alone
+                # only if the other scenario is what raised the bar.
+                other = "multi_source" if name == "single_answer" else "single_answer"
+                [sibling] = [r for r in block[other]["sweep"] if r["threshold"] == row["threshold"]]
+                assert (
+                    sibling["premature"] * calibration.PREMATURE_TOLERANCE_DENOMINATOR
+                    > sibling["runs"]
+                )
 
 
 def test_englishs_threshold_does_not_transfer_to_arabic(derived: dict[str, Any]) -> None:
     """§12.3's reason for calibrating separately: the two term units are not comparable, so
-    English's threshold applied to Arabic stops prematurely above the tolerance."""
+    English's threshold applied to Arabic breaks the tolerance on one of the two scenarios."""
     english, arabic = derived["languages"]["en"], derived["languages"]["ar"]
-    [row] = [
-        row
-        for row in arabic["single_answer"]["sweep"]
-        if row["threshold"] == english["chosen_threshold"]
+    threshold = english["chosen_threshold"]
+    breached = [
+        name
+        for name in ("single_answer", "multi_source")
+        for row in [r for r in arabic[name]["sweep"] if r["threshold"] == threshold]
+        if row["premature"] * calibration.PREMATURE_TOLERANCE_DENOMINATOR > row["runs"]
     ]
 
-    assert arabic["chosen_threshold"] > english["chosen_threshold"]
-    assert row["premature_rate"] > 1 / calibration.PREMATURE_TOLERANCE_DENOMINATOR
+    assert arabic["chosen_threshold"] > threshold
+    assert breached
 
 
 def test_the_record_shows_the_premature_count_for_every_minimum_sources_checked(
@@ -263,54 +276,80 @@ def test_the_judge_answered_for_every_document_and_recorded_its_disagreements() 
     assert isinstance(judged, list)
 
 
-def test_a_case_demands_no_more_sources_than_its_labels_offer() -> None:
-    """A case the corpus answers with fewer than `min_sources` documents cannot ask a run to
-    read more than exist."""
+def test_each_case_arrives_in_the_batch_its_last_clause_is_covered() -> None:
+    """Coverage is by clause: `arrival` is the batch every clause is first covered in, whichever
+    document covered it — not the batch some particular listed document happened to arrive in."""
     gold, curated = calibration.load_cases(calibration.STOP_DIRECTORY)
-    case = curated[0]
-    only = sorted(calibration.documents_of(gold, case.language))[0]
-    labels = {case.id: [only]}
+    clauses = calibration.load_clauses(calibration.STOP_DIRECTORY)
+    assert clauses["cases"]
+    for case in curated:
+        groups = [set(entry["satisfied_by"]) for entry in clauses["cases"][case.id]["clauses"]]
+        runs = [
+            one
+            for one in calibration.multi_source_cases_for(gold, curated, clauses, case.language, 6)
+            if one.query == case.query
+        ]
+        assert runs
+        for run in runs:
+            seen: set[str] = set()
+            expected = None
+            for number, batch in enumerate(run.batches, start=1):
+                seen.update(document.id for document in batch)
+                if expected is None and all(seen & group for group in groups):
+                    expected = number
+            assert expected is not None
+            assert run.arrival == expected
 
-    cases = [
-        one
-        for one in calibration.multi_source_cases_for(gold, curated, labels, case.language, 6, 3)
-        if one.query == case.query
-    ]
 
-    assert cases
-    for one in cases:
-        present = {
-            document.id for batch in one.batches for document in batch if document.id == only
-        }
-        assert present == {only}
-        assert any(document.id == only for batch in one.batches for document in batch)
+def test_every_clause_is_satisfied_by_the_source_the_case_names_for_it() -> None:
+    clauses = calibration.load_clauses(calibration.STOP_DIRECTORY)
+    for block in clauses["cases"].values():
+        for entry in block["clauses"]:
+            assert entry["curated"] in entry["satisfied_by"]
 
 
-def test_the_tolerance_is_enforced_only_on_a_scenario_that_can_resolve_it() -> None:
-    big = [
-        {"threshold": 0.5, "premature": 4, "runs": 1000},
+def test_the_record_carries_the_clause_ground_truth(derived: dict[str, Any]) -> None:
+    block = derived["clauses"]
+    assert block["sha256"]
+    assert block["model"]
+    assert block["neighbourhood"] > 0
+    assert all(count > 0 for count in block["clauses"].values())
+
+
+def test_every_scenario_is_enforced_including_one_too_small_to_resolve_the_rate() -> None:
+    """A few runs that stop early are still evidence, so a scenario of ninety runs may set the
+    threshold; the record marks it not resolvable and carries the Wilson bound beside its rate."""
+    resolvable = [
+        {"threshold": 0.5, "premature": 2, "runs": 1000},
         {"threshold": 0.6, "premature": 0, "runs": 1000},
     ]
     small = [
-        {"threshold": 0.5, "premature": 3, "runs": 50},
-        {"threshold": 0.6, "premature": 3, "runs": 50},
+        {"threshold": 0.5, "premature": 2, "runs": 50},
+        {"threshold": 0.6, "premature": 0, "runs": 50},
     ]
 
-    # The 50-run scenario is reported, not enforced: 0.5 fails only the larger one.
-    assert calibration.choose_combined(big, small) == 0.6
-    # Nothing resolvable: every scenario is enforced, because a threshold has to come from one.
-    assert calibration.choose_combined(small) is None
+    # On its own the larger scenario would stop at 0.5; the 50-run one forbids it.
+    assert calibration.choose_combined(resolvable) == 0.5
+    assert calibration.choose_combined(resolvable, small) == 0.6
     never = [{"threshold": 0.5, "premature": 100, "runs": 1000}]
     assert calibration.choose_combined(never) is None
 
 
-def test_the_semantic_arm_is_reported_for_both_scenarios(derived: dict[str, Any]) -> None:
+def test_the_wilson_bound_says_how_little_a_small_scenario_resolves() -> None:
+    assert calibration.wilson_upper(0, 94) > 0.02
+    assert calibration.wilson_upper(0, 100_000) < 0.001
+    assert calibration.wilson_upper(0, 0) == 0.0
+
+
+def test_every_alternative_arm_is_reported_for_both_scenarios(derived: dict[str, Any]) -> None:
     for block in derived["languages"].values():
-        for scenario in ("single_answer", "multi_source"):
-            arm = block["semantic_arm"][scenario]
-            assert arm["available"]
-            assert arm["model"] == derived["vectors"]["model"]
-            assert arm["sweep"]
+        assert set(block["arms"]) == {"semantic", "hybrid"}
+        for arm_name, arm in block["arms"].items():
+            assert set(arm) == {"single_answer", "multi_source"}, arm_name
+            for scenario in ("single_answer", "multi_source"):
+                assert arm[scenario]["available"]
+                assert arm[scenario]["model"] == derived["vectors"]["model"]
+                assert arm[scenario]["sweep"]
 
 
 def test_the_embedding_evidence_round_trips_through_its_quantisation() -> None:
