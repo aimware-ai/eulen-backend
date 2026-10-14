@@ -91,7 +91,7 @@ def test_unproven_or_unbounded_rules_are_refused_without_walking_them(rule: str)
         validate_recurrence(rule, timezone_name="UTC", now=datetime(2026, 10, 14, tzinfo=UTC))
 
 
-@pytest.mark.parametrize("name", ["../UTC", "/UTC", "C:/secret", "UTC\0", "UTC\\bad"])
+@pytest.mark.parametrize("name", ["../UTC", "/UTC", "C:/secret", "UTC\0", "UTC\\bad", "utc"])
 def test_timezone_keys_cannot_escape_the_declared_package(name: str) -> None:
     with pytest.raises(InvalidTimezoneError):
         resolve_zone(name)
@@ -418,8 +418,10 @@ def test_starting_the_walk_near_the_lookup_gives_the_series_walking_from_the_anc
     assert sum(1 for outcome in fast if outcome != "refused") > len(cases) * 0.6
 
 
+@pytest.mark.parametrize("rule", ["FREQ=MINUTELY;INTERVAL=5", "RRULE:FREQ=MINUTELY;INTERVAL=5"])
 def test_a_dense_rule_a_year_old_walks_the_occurrences_near_now_not_every_one_since(
     monkeypatch: pytest.MonkeyPatch,
+    rule: str,
 ) -> None:
     """The cost the audit named: a five-minute task a year old walked ~105,000 occurrences to
     find the next one, on every advance. The walk now starts within two intervals of the
@@ -428,9 +430,7 @@ def test_a_dense_rule_a_year_old_walks_the_occurrences_near_now_not_every_one_si
     anchor = datetime(2024, 1, 1, 9, 0, tzinfo=UTC)
     after = datetime(2026, 10, 13, 15, 3, tzinfo=UTC)
 
-    found = next_occurrence(
-        "FREQ=MINUTELY;INTERVAL=5", timezone_name="UTC", after=after, anchor=anchor
-    )
+    found = next_occurrence(rule, timezone_name="UTC", after=after, anchor=anchor)
 
     assert found == datetime(2026, 10, 13, 15, 5, tzinfo=UTC)
     [walk_from] = started

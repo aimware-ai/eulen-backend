@@ -46,6 +46,7 @@ MAX_COUNT: Final = 4096
 MAX_TRANSITIONS: Final = 20_000
 # Both readers use the declared, locked tzdata package, independent of the host image.
 whenever.reset_tzpath([])
+_IANA_ZONES: Final = frozenset(files("tzdata").joinpath("zones").read_text().splitlines())
 
 
 class InvalidTimezoneError(ValueError):
@@ -79,9 +80,7 @@ class IntervalTooShortError(ValueError):
 def resolve_zone(timezone_name: str) -> ZoneInfo:
     """The IANA zone a task is evaluated in, or an honest refusal (§14.2)."""
     try:
-        if any(part in ("", ".", "..") for part in timezone_name.split("/")) or any(
-            marker in timezone_name for marker in ("\\", ":", "\0")
-        ):
+        if timezone_name not in _IANA_ZONES:
             raise ZoneInfoNotFoundError(timezone_name)
         with files("tzdata.zoneinfo").joinpath(timezone_name).open("rb") as source:
             return ZoneInfo.from_file(source, key=timezone_name)
@@ -218,6 +217,8 @@ def _walk_start(rrule_text: str, anchor: datetime, local_after: datetime) -> dat
     recognise (a multi-line rule, a `DTSTART` line of its own) walks from the anchor, as before.
     """
     text = rrule_text.strip()
+    if text.upper().startswith("RRULE:"):
+        text = text[6:]
     frequency = _FREQ.search(text)
     if frequency is None or len(text.splitlines()) > 1 or "DTSTART" in text.upper():
         return anchor
