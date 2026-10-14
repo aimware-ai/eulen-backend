@@ -47,6 +47,7 @@ from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.inference.client import ProviderError
 from eulen.knowledge import retrieval
+from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.passages import Passage
 from eulen.retention.models import NotificationCategory
 from tests.conftest import until_waiting_on_a_lock
@@ -926,14 +927,15 @@ async def test_a_search_ranks_with_its_query_vector_and_the_embedding_is_charged
         "mitosis",
         "nuclei",
     ]
-    first = await embedder("mitosis")
-    second = await embedder("nuclei")
+    billed_count = len(embedder.queries)
+    first = await Embedder()("mitosis")
+    second = await Embedder()("nuclei")
     assert first.vectors is not None and second.vectors is not None
     assert _index(world).vectors == [tuple(first.vectors[0]), tuple(second.vectors[0])]
     run = await _run(world, run_id)
     lines = await _lines(world, run)
     embeddings = [line for line in lines if line.purpose == Purpose.EMBEDDING.value]
-    assert len(embeddings) >= 2
+    assert len(embeddings) == billed_count
     assert all(line.attribution is Attribution.STUDENT and line.credits > 0 for line in embeddings)
     entry = await _entry(world, run)
     assert entry.status is LedgerStatus.SETTLED
@@ -983,7 +985,84 @@ async def test_the_embeddings_of_a_round_are_on_the_ledger_before_its_checkpoint
     run = await _run(world, run_id)
     assert run.batches_completed == 1
     lines = await _lines(world, run)
+    assert len([line for line in lines if line.purpose == Purpose.EMBEDDING.value]) == 3
+
+
+async def test_stopping_vectors_are_reused_after_a_worker_failure(world: World) -> None:
+    world.client.say("plan", Say(PLAN))
+    world.client.say(
+        PLAN_PURPOSE,
+        Call(("mitosis",)),
+        Say("note one"),
+        Fail(),
+        Call(("nuclei",)),
+        Say("note two"),
+        Say("note three"),
+    )
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    first = passage("m1")
+    _index(world).table = {"mitosis": [first], "nuclei": [passage("n1")]}
+    embedder = Embedder()
+    run_id = await _start(world)
+    collaborators = _collaborators(world, embedder)
+    with pytest.raises(ProviderError):
+        await deep_research.execute(run_id, collaborators, final_attempt=False)
+    interrupted = RunCheckpoint.from_json((await _run(world, run_id)).checkpoint)
+    assert len(interrupted.stop_embeddings) == 2
+
+    assert (await deep_research.execute(run_id, collaborators)).status == "completed"
+
+    assert embedder.queries.count(QUERY) == 1
+    assert len(embedder.queries) == len(
+        [
+            line
+            for line in await _lines(world, await _run(world, run_id))
+            if line.purpose == Purpose.EMBEDDING.value
+        ]
+    )
+
+
+async def test_cancel_during_a_stopping_embedding_bills_it_and_prevents_search(
+    world: World,
+) -> None:
+    world.client.say("plan", Say(PLAN))
+    run_id = await _start(world)
+    underlying = Embedder()
+
+    async def cancel_embedding(text: str) -> Embedded:
+        answered = await underlying(text)
+        await _cancel(world, run_id)
+        return answered
+
+    collaborators = _collaborators(world)
+    collaborators.embed = cancel_embedding
+    assert (await deep_research.execute(run_id, collaborators)).status == "cancelled"
+    assert underlying.queries == [QUERY]
+    assert _index(world).asked == []
+    lines = await _lines(world, await _run(world, run_id))
     assert len([line for line in lines if line.purpose == Purpose.EMBEDDING.value]) == 1
+
+
+async def test_a_billed_embedding_without_vectors_is_still_settled(world: World) -> None:
+    _script_two_rounds(world)
+    world.client.script[PLAN_PURPOSE].append(Say("note three"))
+    underlying = Embedder()
+
+    async def billed_failure(text: str) -> Embedded:
+        answered = await underlying(text)
+        return Embedded(vectors=None, calls=answered.calls)
+
+    run_id = await _start(world)
+    collaborators = _collaborators(world)
+    collaborators.embed = billed_failure
+    assert (await deep_research.execute(run_id, collaborators)).status == "completed"
+    run = await _run(world, run_id)
+    assert run.stop_reason is DeepResearchStopReason.BATCH_CEILING
+    lines = await _lines(world, run)
+    assert len([line for line in lines if line.purpose == Purpose.EMBEDDING.value]) == len(
+        underlying.queries
+    )
+    assert (await _entry(world, run)).charged_credits == _student_credits(lines)
 
 
 async def test_a_run_whose_checkpoint_this_worker_cannot_read_is_failed_and_its_hold_returned(

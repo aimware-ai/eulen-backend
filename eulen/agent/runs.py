@@ -77,7 +77,7 @@ class Outcome:
     """For `leased`: when the lease the other executor holds will have lapsed."""
 
 
-class LeaseLostError(Exception):
+class LeaseLostError(StopRequestedError):
     """Another executor holds the run now (or it is no longer running): stop, write nothing."""
 
 

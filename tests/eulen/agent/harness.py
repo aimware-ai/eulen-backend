@@ -349,14 +349,10 @@ _EMBEDDING_DIMENSION = 64
 
 
 def _stand_in_vector(text: str) -> list[float]:
-    """A deterministic stand-in for an embedding: strings that share words point the same way.
+    """Deterministic character-bigram vectors for wiring tests only.
 
-    Not a constant vector, which would make every source equally similar to the question and turn
-    the coverage term into a term that reads 1.0 whatever was read — a stub of the wiring rather
-    than of the signal. Character trigrams over the folded text keep the property the coverage
-    term depends on (shared meaning shows up as shared strings) without depending on a word
-    segmenting the way a real embedder does, which matters for the Arabic corpus. `crc32` rather
-    than `hash()`, whose salt makes it differ between processes.
+    This double carries no semantic-quality guarantee and cannot validate thresholds.
+    `crc32` makes it stable across processes, unlike Python's salted `hash`.
     """
     folded = "".join(character for character in text.casefold() if character.isalnum())
     counts = [0.0] * _EMBEDDING_DIMENSION
@@ -408,6 +404,7 @@ async def build_world(database: Database, settings: AppSettings, **overrides: An
     settings = settings.model_copy(
         update={
             "inference_model": CATALOGUED_CHAT_MODEL,
+            "embedding_model": EMBEDDING_MODEL,
             "deep_research_batch_ceiling": 3,
             "agent_run_heartbeat_seconds": 0.05,
             **overrides,

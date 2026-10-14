@@ -22,6 +22,7 @@ from eulen.agent.toolloop import (
     run_tool_loop,
 )
 from eulen.inference.client import Completion, Usage
+from eulen.inference.metered import HoldExhaustedError
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.tools import ToolDefinition
 from eulen.inference.wire import Message, ToolCall
@@ -58,6 +59,26 @@ class _ScriptedTurn:
 
 def _call(query: str, call_id: str) -> ToolCall:
     return ToolCall(id=call_id, name="search", arguments=f'{{"query": "{query}"}}')
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+@pytest.mark.parametrize("failure", [StopRequestedError(), HoldExhaustedError("no credit")])
+async def test_control_flow_errors_escape_tools_before_another_provider_call(
+    grouped: bool, failure: Exception
+) -> None:
+    async def single(arguments: dict[str, Any]) -> str:
+        raise failure
+
+    async def group(arguments: list[dict[str, Any]]) -> list[str]:
+        raise failure
+
+    tools = ToolRunSet(
+        (ToolExecution(definition=DEFINITION, run=single, run_group=group if grouped else None),)
+    )
+    turn = _ScriptedTurn([_completion(content="", tool_calls=(_call("a", "c1"),))])
+    with pytest.raises(type(failure)):
+        await _loop(turn, tools)
+    assert turn.calls_made == 1
 
 
 def _group_tools(

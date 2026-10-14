@@ -377,6 +377,26 @@ class Turn:
         if not self._stepped:
             return
         bound = self._bound(request, at)
+        await self._hold_bound(bound, at)
+
+    async def hold_call(self, call: ModelCall) -> None:
+        """Reserve a conservatively bounded auxiliary call before it reaches the provider.
+
+        The actual receipt is recorded separately with `record_call`; this estimate never
+        enters the ledger. Stepped actions retain their final-step protection.
+        """
+        if not self._stepped:
+            return
+        bound = sum(
+            (
+                line.credits
+                for line in self._credits.price_calls(self._reservation, [Recorded(call)])
+            ),
+            Decimal(0),
+        )
+        await self._hold_bound(bound, call.occurred_at)
+
+    async def _hold_bound(self, bound: Decimal, at: datetime) -> None:
         available = self._reservation.credits - self._protected - self.spent_credits()
         if available >= bound:
             return

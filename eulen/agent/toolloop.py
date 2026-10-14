@@ -80,6 +80,7 @@ from typing import Any, Final
 
 from eulen.accounts.ledger import Purpose
 from eulen.inference.client import Completion, InferenceRequest
+from eulen.inference.metered import HoldExhaustedError
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.tools import ToolDefinition, ToolRegistry
@@ -364,6 +365,8 @@ async def _run_admitted(
             )
             if len(texts) != len(members):
                 raise ValueError("A group execution must answer every call it was given.")
+        except (StopRequestedError, HoldExhaustedError):
+            raise
         except TimeoutError:
             texts = [TOOL_TIMEOUT_NOTICE] * len(members)
         except Exception:
@@ -386,6 +389,8 @@ async def _run_one(call: _Admitted, default_timeout_seconds: float) -> str:
     )
     try:
         return await asyncio.wait_for(execution.run(call.arguments), timeout=timeout)
+    except (StopRequestedError, HoldExhaustedError):
+        raise
     except TimeoutError:
         return TOOL_TIMEOUT_NOTICE
     except Exception:

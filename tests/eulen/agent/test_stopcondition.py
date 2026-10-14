@@ -17,6 +17,7 @@ from eulen.agent.stopcondition import (
     StopWeights,
     new_statistics,
     semantic_coverage,
+    unit,
 )
 from eulen.agent.stopcondition import _terms as terms_of
 from tests.eulen.agent.stop_corpus import AR, CORPORA, EN, Corpus
@@ -207,11 +208,32 @@ def test_semantic_coverage_is_the_mean_of_a_runs_best_sources() -> None:
     assert semantic_coverage((1.0, 0.0), ((1.0, 0.0), (0.0, 1.0), (1.0, 0.0)), 3) == pytest.approx(
         2 / 3
     )
-    # Fewer sources than the minimum still averages what there is, so a low threshold cannot be
-    # met by reading one good source where three were asked for.
+    # A partially measured source set cannot earn semantic coverage.
     assert semantic_coverage((1.0, 0.0), ((0.0, 1.0),), 3) == 0.0
     assert semantic_coverage((), ((1.0,),), 1) == 0.0
     assert semantic_coverage((1.0, 0.0), (), 1) == 0.0
+    assert semantic_coverage((1.0, 0.0), ((1.0, 0.0),), 3) == 0.0
+    assert semantic_coverage((1.0, 0.0), ((-1.0, 0.0),), 1) == 0.0
+
+
+@pytest.mark.parametrize("bad", [(), (0.0,), (float("nan"),), (float("inf"),)])
+def test_invalid_vectors_cannot_become_stopping_evidence(bad: tuple[float, ...]) -> None:
+    with pytest.raises(ValueError):
+        unit(bad)
+
+
+@pytest.mark.parametrize("missing", [None, float("nan"), float("inf"), -0.1, 1.1])
+def test_failed_semantic_measurement_invalidates_the_previous_score(missing: float | None) -> None:
+    statistics = new_statistics("mitosis", language="en")
+    evidence = (Evidence(source="a", text="mitosis mitosis"),)
+    statistics.observe_batch(evidence, coverage=1.0)
+    statistics.observe_batch(evidence, coverage=1.0)
+    assert statistics.satisfied(SEMANTIC)
+
+    statistics.observe_batch(evidence, coverage=missing)
+
+    assert statistics.semantic_coverage is None
+    assert not statistics.satisfied(SEMANTIC)
 
 
 def test_a_supplied_coverage_replaces_the_lexical_one() -> None:

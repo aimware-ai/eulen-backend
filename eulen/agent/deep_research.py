@@ -66,6 +66,7 @@ without another provider call.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import uuid
 from collections.abc import Sequence
@@ -82,7 +83,7 @@ from config.base import AppSettings
 from eulen.accounts import errors
 from eulen.accounts.credits import CreditService, Recorded, refusal_error
 from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for, permits
-from eulen.accounts.ledger import Purpose, Reservation, reservation_for
+from eulen.accounts.ledger import ModelCall, Purpose, Reservation, reservation_for
 from eulen.accounts.metering import AbsorbedCause, Action
 from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.accounts.pricing.units import hold_credits, usd_of
@@ -104,6 +105,7 @@ from eulen.agent.stopcondition import (
     StopWeights,
     new_statistics,
     semantic_coverage,
+    unit,
 )
 from eulen.agent.toolloop import StopRequestedError, ToolRunSet, run_tool_loop
 from eulen.chat import service as chat_service
@@ -201,7 +203,9 @@ def _stop_weights(settings: AppSettings, *, arabic: bool) -> StopWeights:
             else settings.deep_research_stop_min_sources
         ),
         min_batches=settings.deep_research_stop_min_batches,
-        semantic=settings.deep_research_stop_semantic,
+        # These thresholds belong to the semantic calibration even if its measurement
+        # is disabled. They must never be applied to lexical coverage instead.
+        semantic=True,
     )
 
 
@@ -743,7 +747,8 @@ class _Execution:
         self.stats: RunTermStatistics | None = None
         self.query_vector: tuple[float, ...] | None = None
         self.source_sums: dict[str, list[float]] = {}
-        self.semantic_ok = self.weights.semantic and self.c.embed is not None
+        self._embedding_lock = asyncio.Lock()
+        self.semantic_ok = self.settings.deep_research_stop_semantic and self.c.embed is not None
 
         context = SearchContext(
             user_id=claimed.user_id,
@@ -753,9 +758,9 @@ class _Execution:
             major_id=claimed.major_id,
             rung_ceiling=collaborators.knowledge.rung_ceiling,
             descent_seconds=collaborators.knowledge.descent_seconds,
-            embed=collaborators.embed,
+            embed=self._meter_embedding if collaborators.embed is not None else None,
             reservation_id=claimed.reservation.id,
-            record=self.turn.record_call,
+            record=None,  # `_meter_embedding` writes the receipt before returning.
         )
         self.tools = ToolRunSet(
             (build_search_tool(collaborators.knowledge, context=context, budget=self.budget),)
@@ -853,11 +858,10 @@ class _Execution:
         """Rebuild the statistic from the checkpoint, measuring coverage semantically if this
         language's calibration uses it (§32.47).
 
-        The embedder is asked once for the question and once per passage the finished rounds
-        gathered, in order, so a resumed run arrives at the state it left rather than at a partial
-        one. Anything that goes wrong leaves `semantic_ok` false, and the run then does not stop
-        early at all: the batch ceiling bounds it, which is the only answer that cannot be
-        premature, and `StopWeights.semantic` refuses a threshold calibrated for the other signal.
+        Finished rounds use cached vectors and their recorded coverage, without provider calls.
+        An old checkpoint without these measurements retains the research ceiling fallback.
+        Anything that goes wrong leaves `semantic_ok` false rather than substituting a signal
+        whose threshold was never calibrated.
         """
         statistics = new_statistics(self.query_text, language=self.claimed.language.value)
         by_id = {passage.chunk_id: passage for passage in self.checkpoint.passages}
@@ -867,9 +871,8 @@ class _Execution:
             evidence = research_tools.evidence_of(
                 tuple(by_id[chunk_id] for chunk_id in record.passage_ids if chunk_id in by_id)
             )
-            statistics.observe_batch(
-                evidence, searched=record.searched, coverage=await self._cover(evidence)
-            )
+            await self._cover(evidence, replaying=True)
+            statistics.observe_batch(evidence, searched=record.searched, coverage=record.coverage)
         self.stats = statistics
         return statistics
 
@@ -879,17 +882,91 @@ class _Execution:
         if embed is None:
             self.semantic_ok = False
             return
-        try:
-            answered = await embed(self.query_text)
-            vector = answered.vectors[0] if answered.vectors else None
-        except Exception:
-            vector = None
+        vector = await self._stop_embedding(
+            self.query_text, cached_only=bool(self.checkpoint.rounds)
+        )
         if vector is None:
             self.semantic_ok = False
             return
         self.query_vector = tuple(vector)
 
-    async def _cover(self, evidence: Sequence[Evidence]) -> float | None:
+    async def _stop_embedding(
+        self, text: str, *, cached_only: bool = False
+    ) -> tuple[float, ...] | None:
+        """Check cancellation and durably meter a stopping measurement, including failures."""
+        await self.guard.check()
+        key = hashlib.sha256(f"{self.settings.embedding_model}\0{text}".encode()).hexdigest()
+        cached = self.checkpoint.stop_embeddings.get(key)
+        if cached is not None:
+            try:
+                vector = unit(cached)
+            except ValueError:
+                return None
+            if self.query_vector is None or len(vector) == len(self.query_vector):
+                return vector
+            return None
+        if cached_only:
+            return None
+        try:
+            answered = await self._meter_embedding(text)
+        except InferenceError:
+            logger.warning("Stopping embedding unavailable; retaining remaining research rounds")
+            return None
+        if not answered.vectors or len(answered.vectors) != 1:
+            return None
+        try:
+            vector = unit(answered.vectors[0])
+        except ValueError:
+            logger.warning("Invalid stopping embedding; retaining remaining research rounds")
+            return None
+        if self.query_vector is not None and len(vector) != len(self.query_vector):
+            logger.warning("Stopping embedding dimension changed; retaining research rounds")
+            return None
+        self.checkpoint.stop_embeddings[key] = list(vector)
+        async with self.c.database.session() as session:
+            run = await self._lock(session)
+            # Do not checkpoint a partly finished round's transcript or budget here.
+            # Only the vector cache advances; the round still commits through `_save`.
+            stored = dict(run.checkpoint or self.claimed.checkpoint.to_json())
+            stored["stop_embeddings"] = dict(self.checkpoint.stop_embeddings)
+            run.checkpoint = stored
+        return vector
+
+    async def _meter_embedding(self, text: str) -> corpus.Embedded:
+        """Hold, cancel-check and persist every retrieval or stopping embedding receipt."""
+        # Search queries can arrive concurrently. Their bounds must not all spend the
+        # same available hold before any receipt is written.
+        async with self._embedding_lock:
+            return await self._meter_embedding_serial(text)
+
+    async def _meter_embedding_serial(self, text: str) -> corpus.Embedded:
+        await self.guard.check()
+        assert self.c.embed is not None
+        model = self.settings.embedding_model
+        if model is None:
+            raise ValueError("A research embedder requires its configured model for the hold.")
+        await self.turn.hold_call(
+            ModelCall(
+                purpose=Purpose.EMBEDDING,
+                model_requested=model,
+                occurred_at=datetime.now(UTC),
+                # A byte-level tokenizer cannot consume more tokens than UTF-8 bytes.
+                # This is a hold bound only; billing uses the provider's receipt below.
+                input_tokens=len(text.encode("utf-8")),
+                estimated=True,
+            )
+        )
+        await self.guard.check()
+        answered = await self.c.embed(text)
+        for call in answered.calls:
+            self.turn.record_call(call)
+        await self.turn.persist()
+        await self.guard.check()
+        return answered
+
+    async def _cover(
+        self, evidence: Sequence[Evidence], *, replaying: bool = False
+    ) -> float | None:
         """The semantic coverage after `evidence`, or None when it cannot be measured.
 
         Every passage is embedded once and summed into its source, so a document that arrived in
@@ -899,13 +976,8 @@ class _Execution:
         """
         if not self.semantic_ok or self.query_vector is None or self.c.embed is None:
             return None
-        embed = self.c.embed
         for item in evidence:
-            try:
-                answered = await embed(item.text)
-                vector = answered.vectors[0] if answered.vectors else None
-            except Exception:
-                vector = None
+            vector = await self._stop_embedding(item.text, cached_only=replaying)
             if vector is None:
                 self.semantic_ok = False
                 return None
@@ -917,9 +989,14 @@ class _Execution:
                     running[index] += value
         if not self.source_sums:
             return None
-        return semantic_coverage(
-            self.query_vector, tuple(self.source_sums.values()), self.weights.min_sources
-        )
+        try:
+            return semantic_coverage(
+                self.query_vector, tuple(self.source_sums.values()), self.weights.min_sources
+            )
+        except ValueError:
+            self.semantic_ok = False
+            logger.warning("Invalid pooled stopping vector; retaining remaining research rounds")
+            return None
 
     async def _research(self) -> None:
         checkpoint = self.checkpoint
@@ -928,7 +1005,12 @@ class _Execution:
             return
         if not checkpoint.planned:
             await self._plan_run()
-        stats = await self._load_statistics()
+        try:
+            stats = await self._load_statistics()
+        except HoldExhaustedError:
+            checkpoint.stop = DeepResearchStopReason.CREDIT_CEILING.value
+            await self._save()
+            return
 
         angles = ", ".join(self.plan.angles) if self.plan.angles else self.claimed.query
         while checkpoint.rounds_done < ceiling and checkpoint.stop is None:
@@ -965,17 +1047,25 @@ class _Execution:
             shown = self.budget.round_evidence()
             searched = self.budget.searches_this_round > 0
             evidence = research_tools.evidence_of(shown)
-            stats.observe_batch(evidence, searched=searched, coverage=await self._cover(evidence))
+            try:
+                coverage = await self._cover(evidence)
+            except HoldExhaustedError:
+                coverage = None
+                checkpoint.stop = DeepResearchStopReason.CREDIT_CEILING.value
+            stats.observe_batch(evidence, searched=searched, coverage=coverage)
             checkpoint.rounds.append(
                 RoundRecord(
                     number=number,
                     searched=searched,
                     passage_ids=tuple(passage.chunk_id for passage in shown),
+                    coverage=coverage,
                 )
             )
             checkpoint.capture(self.budget, self.seen)
             confidence = stats.confidence(self.weights)
-            if stats.satisfied(self.weights):
+            if checkpoint.stop is not None:
+                pass
+            elif stats.satisfied(self.weights):
                 checkpoint.stop = DeepResearchStopReason.SATURATED.value
             elif self.budget.exhausted:
                 checkpoint.stop = DeepResearchStopReason.SEARCH_CEILING.value

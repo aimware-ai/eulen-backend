@@ -1,82 +1,19 @@
-"""Deep Research's stop condition — a statistical signal from term statistics alone,
-with no LLM and no embeddings (§12.3, §32.47).
+"""Deep Research stopping statistics over source evidence (§12.3, §32.47).
 
-**Why not ask the model "do we have enough yet?" after every batch.** That is exactly
-the token-burning pattern the economic discipline exists to prevent, and it scales
-linearly with crawl depth — the more a run has already read, the more it costs to ask
-whether to read more. This module computes the same judgement from term frequencies
-over the gathered text, which costs nothing beyond string processing already paid for
-by having the text in hand.
+Coverage can be measured from the mean cosine of the question and the best distinct
+sources. Consistency is lexical corroboration across sources; saturation is the
+reduction in new-term rate across searched batches. Arabic terms use light stemming.
+Scaffolding and tool notices are never evidence. Source-count and searched-batch
+minimums apply before a threshold can stop a run.
 
-```
-confidence = 0.4*coverage + 0.3*consistency + 0.3*saturation
-saturation = 1 - (recent_new_term_rate / initial_new_term_rate)
-```
+A semantic calibration requires a valid current semantic measurement. An absent,
+failed or invalid measurement cannot reuse an older score or a lexical threshold.
+The caller normalises passage vectors before pooling, meters their provider receipts,
+and checkpoints the measurements for recovery.
 
-The weights and the per-language thresholds are held in configuration rather than as
-constants here precisely so they can move without a release. The thresholds are calibrated on
-the gold set (`tools/stop_calibration.py`, record at `eval/launch/stop_calibration.json`); the
-weights are the formula's own, not tuned (§12.3).
-
-## What is measured: the evidence, and only the evidence
-
-**The unit is a distinct source, and the text is the source's own words.** `Evidence` is
-one retrieved passage's title and text, keyed by the document it came from. What a search
-tool *returned to the model* — the citation instructions, the disclosure instructions, the
-grounding delimiters, a "budget used up" notice — is the product's own scaffolding and says
-nothing about what was found. An earlier version fed the statistic the whole tool-result
-string, so the fixed instructions wrapped around every result were counted as the most
-corroborated vocabulary in the run: two unrelated passages scored a consistency of 1.00,
-and a batch that introduced an entirely new topic read as 0.80 saturated. Scaffolding no
-longer reaches this module at all, which is a stronger guarantee than filtering it out.
-
-- **coverage** — the share of the question's own significant terms that the gathered
-  evidence touches: "are we finding what was asked for".
-- **consistency** — the share of the question's terms that **two or more independent
-  sources** use: "do separate sources agree on what was asked". Anchored to the question
-  rather than to whatever vocabulary happens to be frequent, so common words that every
-  document shares corroborate nothing. It can never exceed coverage.
-- **saturation** — `1 - recent/initial` of the *rate* at which a batch's evidence brings
-  new terms, new distinct terms per term read. A rate, because a raw count of new terms
-  falls whenever a batch happens to be smaller and would read as saturation.
-
-**Saturation must be earned by evidence.** A batch that found nothing because the run's
-search allowance was spent is not "nothing new" — it is no search — and is not observed at
-all (`searched=False`); the caller ends the run on its allowance instead (`SEARCH_CEILING`).
-A batch that searched and found only what was already gathered is the real signal and counts
-as a zero rate. Beyond that, `satisfied` refuses to stop a run that has read fewer than
-`min_sources` distinct sources or fewer than `min_batches` batches searched since evidence
-first arrived: a signal computed from one batch or two documents is an artefact of how little
-was read.
-
-## Calibrated separately per language
-
-The coverage term is purely lexical, and surface term-frequency is a poor coverage proxy
-under Arabic morphology (§12.3). Rather than a stemmer or an embedding fallback, the term
-unit itself changes: English (and everything else) tokenises on whitespace-delimited words,
-while Arabic tokenises on the same words after light stemming — spelling variants folded,
-the definite article and an attached conjunction stripped, a common inflectional ending
-removed. A standard, dependency-free technique for morphology-robust lexical matching.
-
-The two units are not comparable, so nothing requires their calibration to match, and the
-**threshold** and the **minimum sources** are held per language (`StopWeights`). What makes
-the Arabic unit usable as a coverage proxy rather than a noisy one is that it lands on a
-*word*: the first unit tried was character trigrams, and the calibration measured them
-crediting unrelated Arabic text with covering a query's terms, because Arabic's
-high-frequency letter sequences recur across words that share no meaning. Stemming removes
-that chance overlap. And the calibration is held to the same scenarios as English:
-`tests/eulen/agent/test_stopcondition.py` runs one question and the same eleven passages in
-each language — unrelated evidence never satisfies the run, a topic read repeatedly does, a
-new sub-topic does not — which pins the mechanics.
-
-**The thresholds themselves are measured, not authored.** `tools/stop_calibration.py` replays
-simulated runs over the gold set's real documents through this module, on the single-answer
-scenario and on a curated multi-source scenario, and chooses, per language, the smallest
-threshold at which at most 1 run in 400 stops before reading the sources that answer the
-question. Both languages land at the same point: a little over 0.2% premature with roughly
-one run in five stopping early. Arabic's threshold sits higher than English's because its
-stemmed word unit still matches a little more loosely than an English word, not because its
-signal is unusable. `--check` keeps the record, the code and the defaults from drifting apart.
+The committed calibration is development evidence, not a held-out safety proof.
+Topical similarity and repeated vocabulary do not establish clause sufficiency or
+agreement. The requested premature-stop bound still requires independent validation.
 """
 
 from __future__ import annotations
@@ -301,10 +238,12 @@ class StopWeights:
 
 
 def unit(vector: Sequence[float]) -> tuple[float, ...]:
-    """`vector` scaled to length one, so a cosine between two of them is a dot product."""
-    norm = math.sqrt(sum(value * value for value in vector))
-    if norm == 0:
-        return tuple(0.0 for _ in vector)
+    """A finite, nonzero vector scaled to length one."""
+    if not vector or not all(math.isfinite(value) for value in vector):
+        raise ValueError("An embedding must be nonempty and finite.")
+    norm = math.hypot(*vector)
+    if not math.isfinite(norm) or norm == 0:
+        raise ValueError("An embedding must have a finite, positive norm.")
     return tuple(value / norm for value in vector)
 
 
@@ -318,12 +257,12 @@ def semantic_coverage(
     consistency term already means by a source. It is the hybrid arm's coverage term: the
     question's meaning in the evidence rather than its spelling.
     """
-    if not source_vectors or not query_vector:
+    if not query_vector or len(source_vectors) < max(1, min_sources):
         return 0.0
     asked = unit(query_vector)
     scored = sorted((cosine(asked, unit(source)) for source in source_vectors), reverse=True)
     best = scored[: max(1, min_sources)]
-    return min(1.0, sum(best) / len(best))
+    return max(0.0, min(1.0, sum(best) / len(best)))
 
 
 def cosine(left: Sequence[float], right: Sequence[float]) -> float:
@@ -377,8 +316,13 @@ class RunTermStatistics:
         batch that brought no new terms may still have gathered the passages that cover the
         question.
         """
-        if coverage is not None:
-            self.semantic_coverage = coverage
+        # A failed measurement invalidates the earlier score: it no longer describes
+        # the current evidence. Never retain it through an embedding outage.
+        self.semantic_coverage = (
+            coverage
+            if coverage is not None and math.isfinite(coverage) and 0.0 <= coverage <= 1.0
+            else None
+        )
         if not searched:
             return
         tokens: list[str] = []

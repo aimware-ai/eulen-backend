@@ -43,6 +43,7 @@ class RoundRecord:
     number: int
     searched: bool
     passage_ids: tuple[uuid.UUID, ...]
+    coverage: float | None = None
 
 
 @dataclass(slots=True)
@@ -81,6 +82,9 @@ class RunCheckpoint:
     """The report as last written, before the citation check's final verdict."""
 
     draft_attempts: int = 0
+    stop_embeddings: dict[str, list[float]] = field(default_factory=dict)
+    """Validated, normalised stopping vectors keyed by model and text digest. Stored as
+    each call completes so recovery reuses the measurement without another paid call."""
 
     @property
     def rounds_done(self) -> int:
@@ -124,6 +128,7 @@ class RunCheckpoint:
                     "number": record.number,
                     "searched": record.searched,
                     "passages": [str(chunk_id) for chunk_id in record.passage_ids],
+                    "coverage": record.coverage,
                 }
                 for record in self.rounds
             ],
@@ -136,6 +141,7 @@ class RunCheckpoint:
             "stop": self.stop,
             "draft": self.draft,
             "draft_attempts": self.draft_attempts,
+            "stop_embeddings": self.stop_embeddings,
         }
 
     @classmethod
@@ -156,6 +162,7 @@ class RunCheckpoint:
                     number=int(item["number"]),
                     searched=bool(item["searched"]),
                     passage_ids=tuple(uuid.UUID(value) for value in item["passages"]),
+                    coverage=item.get("coverage"),
                 )
                 for item in data.get("rounds", [])
             ],
@@ -168,6 +175,7 @@ class RunCheckpoint:
             stop=data.get("stop"),
             draft=data.get("draft"),
             draft_attempts=int(data.get("draft_attempts", 0)),
+            stop_embeddings=data.get("stop_embeddings", {}),
         )
 
 

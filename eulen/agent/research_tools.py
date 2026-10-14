@@ -73,8 +73,10 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from eulen.accounts.ledger import ModelCall
+from eulen.agent.runs import LeaseLostError
 from eulen.agent.stopcondition import Evidence
-from eulen.agent.toolloop import ToolExecution
+from eulen.agent.toolloop import StopRequestedError, ToolExecution
+from eulen.inference.metered import HoldExhaustedError
 from eulen.inference.tools import ToolDefinition
 from eulen.knowledge import passages, retrieval
 from eulen.knowledge.corpus import Embedded
@@ -403,6 +405,11 @@ async def run_searches(
         *(_search_one(query, knowledge=knowledge, context=context) for _, query in admitted),
         return_exceptions=True,
     )
+    for outcome in outcomes:
+        if isinstance(outcome, (StopRequestedError, LeaseLostError, HoldExhaustedError)):
+            raise outcome
+        if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
+            raise outcome
 
     # The share of the round these calls are entitled to: their fraction of the queries the
     # round still allowed when they were admitted, rounded up so a lone final call gets all
