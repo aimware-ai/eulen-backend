@@ -56,7 +56,7 @@ def _review() -> dict[str, object]:
             }
         ],
         "answer_sufficient": True,
-        "agreement": "complementary",
+        "agreement": "single_source",
         "independent_families": ["paper-a"],
         "diversity_reason": "One study supports this facet",
         "limitations": "Only the supplied text was reviewed",
@@ -115,6 +115,17 @@ def test_unresolved_clauses_cannot_yield_a_sufficient_answer() -> None:
     raw = copy.deepcopy(_review())
     raw["clauses"][0]["status"] = "partial"  # type: ignore[index]
     with pytest.raises(ValueError, match="unresolved"):
+        checked_review(
+            Review.model_validate(raw),
+            Requirements(clauses=["Measured benefit"], rationale="Question"),
+            _mapped(),
+        )
+
+
+def test_one_supporting_source_cannot_be_declared_corroborated() -> None:
+    raw = _review()
+    raw["agreement"] = "corroborated"
+    with pytest.raises(ValueError, match="two supporting families"):
         checked_review(
             Review.model_validate(raw),
             Requirements(clauses=["Measured benefit"], rationale="Question"),

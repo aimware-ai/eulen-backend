@@ -118,7 +118,9 @@ class Clause(StrictModel):
 class Review(StrictModel):
     clauses: list[Clause] = Field(min_length=1, max_length=12)
     answer_sufficient: bool
-    agreement: Literal["corroborated", "complementary", "conflicting", "insufficient"]
+    agreement: Literal[
+        "corroborated", "complementary", "single_source", "conflicting", "insufficient"
+    ]
     independent_families: list[str]
     diversity_reason: str = Field(min_length=1)
     limitations: str = Field(min_length=1)
@@ -176,6 +178,10 @@ def checked_review(
             raise ValueError("A missing clause cannot cite supporting evidence.")
     if set(review.independent_families) != families:
         raise ValueError("Claimed diversity must match the families of supporting evidence.")
+    if review.agreement in ("corroborated", "complementary") and len(families) < 2:
+        raise ValueError("Agreement between sources requires at least two supporting families.")
+    if review.agreement == "single_source" and len(families) != 1:
+        raise ValueError("A single-source assessment must identify exactly one supporting family.")
     if review.answer_sufficient and any(clause.status != "full" for clause in review.clauses):
         raise ValueError("An unresolved required clause cannot yield a sufficient answer.")
     if review.answer_sufficient and review.agreement in ("conflicting", "insufficient"):
@@ -343,9 +349,12 @@ class Panel:
             "question": case.query,
             "requirements": requirements.model_dump(),
             "sources": rows,
-            "instruction": "Review every required clause in "
-            "order. Cite exact source quotes. Independent families are only "
-            "those providing support. Resolve conflicts or mark insufficiency.",
+            "instruction": "Review every required clause in order, copying each requirement "
+            "string exactly. Cite verbatim, contiguous source quotes without ellipses or "
+            "paraphrases. Independent families are only those providing support. "
+            "Use single_source when only one family supports the answer; corroborated and "
+            "complementary require supporting evidence from multiple families. "
+            "Resolve conflicts or mark insufficiency.",
         }
         if prior is not None:
             # Strip identities and remap source IDs into this arbiter's blinded view.
