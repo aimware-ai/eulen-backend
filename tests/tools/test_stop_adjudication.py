@@ -19,8 +19,8 @@ from tools.stop_adjudication import (
     Source,
     blind_sources,
     checked_review,
-    prior_spend,
 )
+from tools.stop_evidence import prior_spend
 
 
 def _case() -> Case:
