@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -12,8 +13,49 @@ import httpx
 import httpx2
 import pytest
 
+from eulen.accounts.metering import CreditLedgerEntry
+from eulen.analytics.tinybird import CostEvent, CostLedgerStream, TokenMeasure
 from tools.stop_evidence import prior_spend
-from tools.stop_workload import CHAT, EMBEDDING, RERANKER, Receipts, corpus_digest, registered_cases
+from tools.stop_workload import (
+    CHAT,
+    EMBEDDING,
+    RERANKER,
+    VISUAL,
+    Receipts,
+    RecordedLedger,
+    corpus_digest,
+    ledger_record,
+    registered_cases,
+)
+
+
+def test_ledger_export_preserves_mapped_hold_and_settlement() -> None:
+    row = CreditLedgerEntry(held_credits=Decimal("2.5"), charged_credits=Decimal("0.4"))
+    exported = ledger_record(row)
+    assert exported["held_credits"] == "2.5"
+    assert exported["charged_credits"] == "0.4"
+    assert "estimated_credits" not in exported
+    assert "settled_credits" not in exported
+
+
+async def test_cost_stream_records_locally_without_claiming_publication(tmp_path: Path) -> None:
+    receipts = Receipts(tmp_path / "calls.jsonl", Decimal(1), [])
+    event = CostEvent(
+        occurred_at=datetime.now(UTC),
+        purpose="reranking",
+        measure=TokenMeasure(input_tokens=100, cached_input_tokens=0, output_tokens=0),
+        real_cost_usd=Decimal("0.000001"),
+        provider="deepinfra",
+        model=RERANKER,
+        price_version="test-price",
+    )
+    async with httpx2.AsyncClient() as client:
+        ledger: CostLedgerStream = RecordedLedger(client, receipts)
+        assert not await ledger.record(event)
+    saved = json.loads(receipts.path.read_text())
+    assert saved["event"] == "cost_ledger"
+    assert saved["row"] == event.as_row()
+    assert saved["published_to_analytics"] is False
 
 
 @pytest.mark.parametrize("model", [CHAT, EMBEDDING, RERANKER])
@@ -121,6 +163,45 @@ async def test_unregistered_routes_never_authorize_spend(tmp_path: Path, route: 
         )
     assert not receipts.calls
     assert not receipts.path.exists()
+
+
+@pytest.mark.parametrize("visual_only,model", [(False, VISUAL), (True, EMBEDDING)])
+async def test_visual_diagnostic_and_workload_spending_are_separate(
+    tmp_path: Path, visual_only: bool, model: str
+) -> None:
+    receipts = Receipts(tmp_path / "calls.jsonl", Decimal(1), [], visual_only=visual_only)
+    with pytest.raises(ValueError, match="registered scope"):
+        await receipts.request(
+            httpx2.Request(
+                "POST",
+                "https://api.deepinfra.com/v1/openai/embeddings",
+                json={"model": model, "input": [[{"type": "text", "text": "question"}]]},
+            )
+        )
+    assert not receipts.calls
+
+
+async def test_visual_receipt_is_counted_against_its_own_cap(tmp_path: Path) -> None:
+    receipts = Receipts(tmp_path / "calls.jsonl", Decimal("0.01"), [], visual_only=True)
+    request = httpx2.Request(
+        "POST",
+        "https://api.deepinfra.com/v1/openai/embeddings",
+        json={"model": VISUAL, "input": [[{"type": "text", "text": "question"}]]},
+    )
+    await receipts.request(request)
+    assert receipts.reserved == Decimal("0.0001024")
+    await receipts.response(
+        httpx2.Response(
+            200,
+            request=request,
+            json={
+                "model": VISUAL,
+                "data": [],
+                "usage": {"prompt_tokens": 100},
+            },
+        )
+    )
+    assert receipts.reserved == prior_spend([receipts.path]) == Decimal("0.000001")
 
 
 def test_the_pilot_scope_is_fixed_and_development_only() -> None:

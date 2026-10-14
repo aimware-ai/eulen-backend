@@ -78,7 +78,7 @@ EXIT_OK: Final = 0
 EXIT_UNRUNNABLE: Final = 2
 
 VISUAL_MODEL: Final = "nvidia/llama-nemotron-embed-vl-1b-v2"
-VISUAL_ROUTE: Final = f"https://api.deepinfra.com/v1/inference/{VISUAL_MODEL}"
+VISUAL_ROUTE: Final = "https://api.deepinfra.com/v1/openai/embeddings"
 
 IMAGE_LONG_SIDE: Final = 1536
 """The largest side a page is sent at. The model tiles an image into at most six 512-pixel
@@ -718,7 +718,7 @@ def query_message(text: str) -> dict[str, Any]:
 
 @dataclass
 class VisualClient:
-    """The one request shape the route accepts: one message per call (§33.1 item 5's probe)."""
+    """The current multimodal embedding contract, one role-labelled input per call."""
 
     http: httpx.AsyncClient
     key: str
@@ -736,19 +736,35 @@ class VisualClient:
                 response = await self.http.post(
                     VISUAL_ROUTE,
                     headers={"Authorization": f"Bearer {self.key}"},
-                    json={"multimodal_inputs": [message]},
+                    json={
+                        "model": VISUAL_MODEL,
+                        "input": [message["content"]],
+                        "input_type": message["role"],
+                        "encoding_format": "float",
+                    },
                 )
                 if response.status_code == 200:
                     body = response.json()
                     self.latencies.append(time.monotonic() - started)
-                    tokens = int(body.get("input_tokens", 0))
+                    usage = body.get("usage")
+                    tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
+                    if type(tokens) is not int or tokens < 0 or body.get("model") != VISUAL_MODEL:
+                        raise ValueError(
+                            "Visual evaluation requires exact model and usage receipts."
+                        )
                     self.tally.add(tokens)
                     await self.spend.record(
                         SpendUsage(input_tokens=tokens),
                         purpose=ComputePurpose.EMBEDDING,
                         model=VISUAL_MODEL,
                     )
-                    return np.asarray(body["embeddings"][0], dtype=np.float32)
+                    [item] = body["data"]
+                    if type(item.get("index")) is not int or item["index"] != 0:
+                        raise ValueError("Visual evaluation requires the original input index.")
+                    vector = np.asarray(item["embedding"], dtype=np.float32)
+                    if vector.ndim != 1 or not np.isfinite(vector).all() or not vector.any():
+                        raise ValueError("Visual evaluation requires a finite nonzero vector.")
+                    return vector
                 if response.status_code in (429, 500, 502, 503, 504) and attempt < attempts:
                     await asyncio.sleep(2**attempt)
                     continue

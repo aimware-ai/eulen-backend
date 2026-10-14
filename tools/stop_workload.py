@@ -18,11 +18,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import httpx
 import httpx2
 from sqlalchemy import select
+from sqlalchemy.orm import class_mapper
 
 from config import Environment, load_settings
 from eulen.accounts.buckets import BucketEngine
@@ -55,7 +56,16 @@ from tools.stop_evidence import journal, prior_spend, require_evaluation_route
 CHAT = "deepseek-ai/DeepSeek-V4-Flash-0731"
 EMBEDDING = "Qwen/Qwen3-Embedding-0.6B"
 RERANKER = "Qwen/Qwen3-Reranker-0.6B"
+VISUAL = "nvidia/llama-nemotron-embed-vl-1b-v2"
 CONTEXTS = {CHAT: 1048576, EMBEDDING: 32768, RERANKER: 32768}
+
+
+def ledger_record(row: CreditLedgerEntry | LedgerLine) -> dict[str, str]:
+    """Export mapped attributes, including those whose SQL column names differ."""
+    return {
+        attribute.key: str(getattr(row, attribute.key))
+        for attribute in class_mapper(type(row)).column_attrs
+    }
 
 
 class RecordedLedger(CostLedgerStream):
@@ -63,7 +73,8 @@ class RecordedLedger(CostLedgerStream):
         super().__init__(client, api_url=None, token=None, datasource="eulen_cost_ledger")
         self.receipts = receipts
 
-    async def append(self, *events: CostEvent) -> bool:
+    @override
+    async def record(self, *events: CostEvent) -> bool:
         for event in events:
             journal(
                 self.receipts.path,
@@ -97,7 +108,13 @@ class Receipts:
     """
 
     def __init__(
-        self, path: Path, cap: Decimal, priors: list[Path], vectors: Path | None = None
+        self,
+        path: Path,
+        cap: Decimal,
+        priors: list[Path],
+        vectors: Path | None = None,
+        *,
+        visual_only: bool = False,
     ) -> None:
         if not cap.is_finite() or cap <= 0 or path.exists():
             raise ValueError("A finite approved cap and a fresh journal are required.")
@@ -112,6 +129,7 @@ class Receipts:
             raise ValueError("Earlier attempts already exceed the approved cap.")
         self.lock = asyncio.Lock()
         self.phase = "setup"
+        self.contexts = {VISUAL: 10240} if visual_only else CONTEXTS
         self.calls: dict[str, Held] = {}
         path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -136,7 +154,7 @@ class Receipts:
         elif route.path == "/v1/openai/embeddings":
             model, output = body["model"], 0
             count = len(body["input"]) if isinstance(body["input"], list) else 1
-            if model != EMBEDDING or count <= 0:
+            if model not in (EMBEDDING, VISUAL) or count <= 0:
                 raise ValueError("An unregistered embedding request cannot spend.")
         elif route.path == f"/v1/inference/{RERANKER}":
             model, output = RERANKER, 0
@@ -145,9 +163,11 @@ class Receipts:
                 raise ValueError("Empty reranking is not a registered request.")
         else:
             raise ValueError("An unregistered provider endpoint cannot spend.")
+        if model not in self.contexts:
+            raise ValueError("The model is outside this evaluation's registered scope.")
         started = datetime.now(UTC)
         price = default_catalog().model_price(ModelKey("deepinfra", model, "standard"), started)
-        input_cap = CONTEXTS[model] * count
+        input_cap = self.contexts[model] * count
         bound = price.cost_usd(input_tokens=input_cap, output_tokens=output)
         async with self.lock:
             if self.reserved + bound > self.cap:
@@ -180,7 +200,7 @@ class Receipts:
         # Embeddings are retained by the corpus write path; save their digest here,
         # while retaining full generation content needed to audit tools and synthesis.
         recorded = body
-        if held.model == EMBEDDING and isinstance(body, dict):
+        if held.model in (EMBEDDING, VISUAL) and isinstance(body, dict):
             journal(self.vectors, {"id": held.identifier, "response": body})
             recorded = {
                 **{key: value for key, value in body.items() if key != "data"},
@@ -465,17 +485,8 @@ async def run(path: Path, cap: Decimal, priors: list[Path], seed: int) -> None:
                                     "status": result.status.value,
                                     "checkpoint": result.checkpoint,
                                     "report": message.content if message else None,
-                                    "ledger": {
-                                        column.name: str(getattr(ledger, column.name))
-                                        for column in ledger.__table__.columns
-                                    },
-                                    "lines": [
-                                        {
-                                            column.name: str(getattr(line, column.name))
-                                            for column in line.__table__.columns
-                                        }
-                                        for line in lines
-                                    ],
+                                    "ledger": ledger_record(ledger),
+                                    "lines": [ledger_record(line) for line in lines],
                                 },
                             )
                             if result.status is not DeepResearchStatus.COMPLETED:

@@ -380,6 +380,7 @@ def build_knowledge_runtime(
         image_long_side=settings.visual_embedding_image_long_side,
         jpeg_quality=settings.visual_embedding_jpeg_quality,
         page_text_characters=settings.visual_embedding_page_text_characters,
+        http_client=client,
     )
 
     def corpus_rung(

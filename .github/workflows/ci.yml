@@ -103,7 +103,7 @@ on:
         required: false
         default: none
         type: choice
-        options: [none, refresh, collect, families, adjudicate, embed, adjudicate-embed, workload]
+        options: [none, refresh, collect, families, adjudicate, embed, adjudicate-embed, workload, visual]
       stop_budget_usd:
         description: Maximum approved aggregate provider spend for the selected development activity.
         required: false
@@ -142,7 +142,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       inputs.stop_evaluation != 'none' && inputs.stop_evaluation != '' &&
-      inputs.stop_evaluation != 'workload'
+      inputs.stop_evaluation != 'workload' && inputs.stop_evaluation != 'visual'
     needs: type-check
     runs-on: namespace-profile-eulen
     timeout-minutes: 90
@@ -207,12 +207,25 @@ jobs:
           bucket: ${{ secrets.R2_CI_BUCKET }}
           access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
+      - uses: ./.github/actions/r2-artifact
+        if: inputs.stop_evaluation == 'families'
+        with:
+          mode: download
+          name: stopping-family-pool
+          run-id: "38651458089"
+          run-attempt: "1"
+          dest: .stopping-family-prior
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
       - name: Resolve article subjects across languages
         if: inputs.stop_evaluation == 'families'
         run: |
           uv run --frozen python -m tools.stop_families \
             --pool .stopping-question-pool/questions.jsonl \
-            --out .stopping-family-pool
+            --out .stopping-family-pool \
+            --prior-metadata .stopping-family-prior/.stopping-family-pool/metadata.jsonl
           mkdir -p eval/stop/validation/evidence
           cp .stopping-family-pool/summary.json \
             "eval/stop/validation/evidence/families-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
@@ -486,7 +499,7 @@ jobs:
           SELECTED_TESTS: ${{ inputs.tests }}
           STOP_EVALUATION: ${{ inputs.stop_evaluation }}
         run: |
-          if [ "$STOP_EVALUATION" = 'workload' ] && [ -z "$SELECTED_TESTS" ]; then
+          if { [ "$STOP_EVALUATION" = 'workload' ] || [ "$STOP_EVALUATION" = 'visual' ]; } && [ -z "$SELECTED_TESTS" ]; then
             echo "::error::The workload requires an explicit scoped test selection."
             exit 1
           fi
@@ -941,7 +954,9 @@ jobs:
 
   stop-workload:
     name: Scoped paired research workload
-    if: github.event_name == 'workflow_dispatch' && inputs.stop_evaluation == 'workload'
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.stop_evaluation == 'workload' || inputs.stop_evaluation == 'visual')
     needs: [type-check, test]
     runs-on: namespace-profile-eulen
     timeout-minutes: 90
@@ -986,6 +1001,7 @@ jobs:
           uv run --frozen mypy tools/stop_workload.py eulen/inference/runtime.py
           uv run --frozen python -m pytest tests/tools/test_stop_workload.py tests/eulen/inference/test_runtime.py
       - name: Run only the approved paired development pilot
+        if: inputs.stop_evaluation == 'workload'
         env:
           INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
           APPROVED_BUDGET: ${{ inputs.stop_budget_usd }}
@@ -1004,6 +1020,26 @@ jobs:
           uv run --frozen python -m tools.stop_workload \
             --out "eval/stop/validation/evidence/workload-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.jsonl" \
             --budget-usd "$APPROVED_BUDGET" "${prior[@]}"
+      - name: Verify the approved visual provider contract
+        if: inputs.stop_evaluation == 'visual'
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          APPROVED_BUDGET: ${{ inputs.stop_budget_usd }}
+        run: |
+          set -a
+          source eval/economics/calibration.env
+          set +a
+          test -n "$INFERENCE_API_KEY"
+          mkdir -p eval/stop/validation/evidence
+          prior=()
+          for journal in eval/stop/validation/evidence/visual-*.jsonl; do
+            if [ -f "$journal" ]; then
+              prior+=(--prior-journal "$journal")
+            fi
+          done
+          uv run --frozen python -m tools.stop_visual \
+            --out "eval/stop/validation/evidence/visual-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.jsonl" \
+            --budget-usd "$APPROVED_BUDGET" "${prior[@]}"
       - uses: ./.github/actions/r2-artifact
         if: always()
         with:
@@ -1011,6 +1047,7 @@ jobs:
           name: stopping-workload
           path: |
             eval/stop/validation/evidence/workload-*.jsonl
+            eval/stop/validation/evidence/visual-*.jsonl
             .stopping-workload-pool/
           if-no-files-found: error
           endpoint: ${{ secrets.R2_CI_ENDPOINT }}

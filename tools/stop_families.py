@@ -78,7 +78,32 @@ def identities(titles: list[str], body: dict[str, Any]) -> dict[str, dict[str, A
     return resolved
 
 
-async def resolve(pool: Path, destination: Path) -> None:
+def recover_metadata(
+    path: Path, pool_digest: str
+) -> tuple[list[dict[str, Any]], dict[tuple[str, str], dict[str, Any]]]:
+    """Reuse validated responses from the same pool; failed batches remain pending."""
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    registrations = [event for event in events if event["event"] == "registration"]
+    if len(registrations) != 1 or registrations[0]["pool_sha256"] != pool_digest:
+        raise ValueError("Prior metadata must belong to this exact question pool.")
+    mappings: dict[tuple[str, str], dict[str, Any]] = {}
+    metadata = [event for event in events if event["event"] == "metadata"]
+    for event in metadata:
+        body = event["response"]
+        if event["status"] != 200 or not isinstance(body, dict) or "error" in body:
+            continue
+        language = event["language"]
+        if language not in ("ar", "en"):
+            raise ValueError("Prior metadata has an unregistered language.")
+        for title, value in identities(event["request"]["titles"].split("|"), body).items():
+            key = (language, title)
+            if key in mappings and mappings[key] != value:
+                raise ValueError("Conflicting historical article identities need review.")
+            mappings[key] = value
+    return metadata, mappings
+
+
+async def resolve(pool: Path, destination: Path, prior: Path | None = None) -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise ValueError("Pool-level collection and review run only in scoped GitHub Actions.")
     expected = json.loads(POOL_RECORD.read_text(encoding="utf-8"))
@@ -122,6 +147,11 @@ async def resolve(pool: Path, destination: Path) -> None:
         },
     )
     mappings: dict[tuple[str, str], dict[str, Any]] = {}
+    if prior is not None:
+        metadata, mappings = recover_metadata(prior, digest)
+        prior_digest = hashlib.sha256(prior.read_bytes()).hexdigest()
+        for event in metadata:
+            journal(calls, {**event, "reused_from_sha256": prior_digest})
     async with httpx2.AsyncClient(
         timeout=30,
         follow_redirects=False,
@@ -131,7 +161,13 @@ async def resolve(pool: Path, destination: Path) -> None:
         for language in ("ar", "en"):
             titles = sorted(unique[language])
             for offset in range(0, len(titles), BATCH):
-                batch = titles[offset : offset + BATCH]
+                batch = [
+                    title
+                    for title in titles[offset : offset + BATCH]
+                    if (language, title) not in mappings
+                ]
+                if not batch:
+                    continue
                 params = {
                     "action": "query",
                     "format": "json",
@@ -177,8 +213,10 @@ async def resolve(pool: Path, destination: Path) -> None:
                         )
                         break
                     if attempt == 2:
+                        code = body.get("error", {}).get("code") if isinstance(body, dict) else None
                         raise ValueError(
-                            "Public metadata unavailable; the pool remains unreviewed."
+                            f"Public metadata unavailable (HTTP {response.status_code}, "
+                            f"API code {code}); the pool remains unreviewed."
                         )
                     requested = retry_after_delay(response.headers.get("Retry-After"))
                     delay = max(5 * (attempt + 1), requested.total_seconds() if requested else 0)
@@ -235,8 +273,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pool", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--prior-metadata", type=Path)
     args = parser.parse_args()
-    asyncio.run(resolve(args.pool, args.out))
+    asyncio.run(resolve(args.pool, args.out, args.prior_metadata))
 
 
 if __name__ == "__main__":

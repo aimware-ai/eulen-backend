@@ -37,6 +37,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Final
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.credits import CreditService
@@ -48,6 +49,7 @@ from eulen.knowledge import text as text_config
 from eulen.knowledge.charging import charge_call
 from eulen.knowledge.models import (
     CapabilityState,
+    CorpusPageEmbedding,
     DocumentKind,
     NotCheckedReason,
     PageEmbeddingRole,
@@ -523,6 +525,20 @@ class VisualPageSource:
         # is exactly the condition under which `self._model` (the same setting that
         # configures the embedder) is non-None — see `book_library_visual`.
         assert self._model is not None
+        # A query vector cannot rank an empty eligible page set. Use the ranking
+        # predicates so private, uncleared or differently embedded pages cannot
+        # trigger an otherwise useless paid request.
+        async with self._database.session() as session:
+            candidates = ranking.page_eligible(
+                select(CorpusPageEmbedding.document_id),
+                role=self._role,
+                model=self._model,
+                kinds=BOOK_KINDS,
+                user_id=None,
+                document_ids=_scoped_documents(request.scope),
+            )
+            if (await session.execute(candidates.limit(1))).first() is None:
+                return ()
         started = datetime.now(UTC)
         result = await self._embedder.embed_query(request.query)
         # The query's embedding is the student's cost — this rung runs because their turn

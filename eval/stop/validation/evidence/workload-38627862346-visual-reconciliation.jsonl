@@ -1,0 +1,8 @@
+{"event":"reconciliation","source":"https://github.com/aimware-ai/eulen-backend/actions/runs/38627862346/job/116079546585","reason":"Seven HTTP 422 visual requests bypassed receipt hooks because the visual client owned a separate transport. Their usage was not returned in the retained logs. Each receives a conservative 10240-token full-context bound at USD 0.01/M; these are reconstructed reservations, not measured cost or pre-request holds. HTTP 422 is nonretryable in the executed client. The original journal remains unchanged.","model":"nvidia/llama-nemotron-embed-vl-1b-v2","price_source":"https://deepinfra.com/nvidia/llama-nemotron-embed-vl-1b-v2/api"}
+{"event":"intent","id":"recovered-visual-1","bound_usd":"0.00010240","reconstructed":true,"observed_at":"2026-10-14T20:19:45.7735370Z"}
+{"event":"intent","id":"recovered-visual-2","bound_usd":"0.00010240","reconstructed":true,"observed_at":"2026-10-14T20:19:45.8749425Z"}
+{"event":"intent","id":"recovered-visual-3","bound_usd":"0.00010240","reconstructed":true,"observed_at":"2026-10-14T20:20:08.0963967Z"}
+{"event":"intent","id":"recovered-visual-4","bound_usd":"0.00010240","reconstructed":true,"observed_at":"2026-10-14T20:20:08.2586634Z"}
+{"event":"intent","id":"recovered-visual-5","bound_usd":"0.00010240","reconstructed":true,"observed_at":"2026-10-14T20:20:28.0726031Z"}
+{"event":"intent","id":"recovered-visual-6","bound_usd":"0.00010240","reconstructed":true,"observed_at":"2026-10-14T20:20:50.3035804Z"}
+{"event":"intent","id":"recovered-visual-7","bound_usd":"0.00010240","reconstructed":true,"observed_at":"2026-10-14T20:21:17.7991704Z"}

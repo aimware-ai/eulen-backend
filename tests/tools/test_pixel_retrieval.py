@@ -9,14 +9,19 @@ a provider, and they are the parts a wrong result would come through.
 
 from __future__ import annotations
 
+import json
 from typing import Any
+from unittest.mock import AsyncMock
 
+import httpx
 import numpy as np
 import pytest
 
 from tools.pixel_retrieval import (
     RANKING_DEPTH,
+    VISUAL_MODEL,
     PageIndex,
+    VisualClient,
     cluster_bootstrap,
     decide,
     dump_extraction,
@@ -28,6 +33,40 @@ from tools.pixel_retrieval import (
 )
 
 RELEVANT = {("book", 4): 2, ("book", 5): 1}
+
+
+@pytest.mark.parametrize("tokens", [7, None, True])
+async def test_visual_experiment_uses_current_contract_and_never_invents_usage(
+    tokens: object,
+) -> None:
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "model": VISUAL_MODEL,
+                "data": [{"index": 0, "embedding": [0.5, 0.25]}],
+                "usage": {"prompt_tokens": tokens},
+            },
+        )
+
+    spend = AsyncMock()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = VisualClient(http=http, key="test-key", spend=spend)
+        message = {"role": "query", "content": [{"type": "text", "text": "Question"}]}
+        if type(tokens) is int:
+            result = await client.embed(message)
+            assert list(result) == [0.5, 0.25]
+            spend.record.assert_awaited_once()
+            assert spend.record.call_args.args[0].input_tokens == 7
+        else:
+            with pytest.raises(ValueError, match="usage receipts"):
+                await client.embed(message)
+            spend.record.assert_not_awaited()
+    assert str(requests[0].url) == "https://api.deepinfra.com/v1/openai/embeddings"
+    assert json.loads(requests[0].content)["input_type"] == "query"
 
 
 # ----------------------------------------------------------------------- the metrics ---

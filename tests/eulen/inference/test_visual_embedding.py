@@ -47,6 +47,8 @@ class Route:
         answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         if isinstance(answer, Exception):
             raise answer
+        if isinstance(answer, httpx2.Response):
+            return answer
         if isinstance(answer, int):
             return httpx2.Response(answer, text="refused by the route")
         return httpx2.Response(200, json=answer)
@@ -93,6 +95,7 @@ async def test_a_page_is_embedded_in_the_document_formulation() -> None:
     request = route.requests[0]
     assert str(request.url) == f"{BASE_URL}/{MODEL}"
     assert request.headers["Authorization"] == "Bearer visual-recorded-key-0001"
+    assert request.extensions["timeout"]["read"] == 5.0
     [message] = route.bodies[0]["multimodal_inputs"]
     assert message["role"] == "document"
     image, text = message["content"]
@@ -119,6 +122,34 @@ async def test_a_page_without_text_sends_only_its_image_and_a_query_only_text() 
         {"role": "query", "content": [{"type": "text", "text": "what is mitosis?"}]}
     ]
     assert query.input_tokens == 7
+
+
+@pytest.mark.parametrize("role", ["query", "document"])
+async def test_deepinfra_uses_content_parts_and_preserves_the_retrieval_role(role: str) -> None:
+    route = Route(
+        {
+            "model": MODEL,
+            "data": [{"index": 0, "embedding": [0.5, 0.25]}],
+            "usage": {"prompt_tokens": 812},
+        }
+    )
+    client = _client(route, base_url="https://api.deepinfra.com/v1/inference")
+    result = (
+        await client.embed_query("what is mitosis?")
+        if role == "query"
+        else await client.embed_document(image=png(), text="Mitosis")
+    )
+    assert result.vector == (0.5, 0.25)
+    assert result.input_tokens == 812
+    assert str(route.requests[0].url) == "https://api.deepinfra.com/v1/openai/embeddings"
+    body = route.bodies[0]
+    assert body["model"] == MODEL
+    assert body["input_type"] == role
+    assert "multimodal_inputs" not in body
+    [parts] = body["input"]
+    assert [part["type"] for part in parts] == (
+        ["text"] if role == "query" else ["image_url", "text"]
+    )
 
 
 async def test_a_retryable_status_is_retried_and_then_answers() -> None:
@@ -160,7 +191,9 @@ async def test_an_answer_without_an_embedding_violates_the_wire_contract() -> No
         await _client(Route({"embeddings": []})).embed_query("q")
 
 
-@pytest.mark.parametrize("reported", [None, -1, "12"], ids=["missing", "negative", "not-an-int"])
+@pytest.mark.parametrize(
+    "reported", [None, -1, "12", True], ids=["missing", "negative", "not-an-int", "boolean"]
+)
 async def test_an_answer_that_cannot_state_its_cost_violates_the_wire_contract(
     reported: object,
 ) -> None:
@@ -182,6 +215,13 @@ async def test_an_unconfigured_client_is_absent_and_refuses_to_call() -> None:
     assert not client.is_configured
     with pytest.raises(VisualEmbeddingNotConfiguredError):
         await client.embed_query("q")
+
+
+@pytest.mark.parametrize("vector", [[True], ["0.1"], [0.0], [float("inf")], [None]])
+async def test_invalid_vectors_do_not_reach_the_ranking_index(vector: list[object]) -> None:
+    response = httpx2.Response(200, content=json.dumps({"embeddings": [vector], "input_tokens": 1}))
+    with pytest.raises(WireContractViolationError, match="invalid vector"):
+        await _client(Route(response)).embed_query("q")
 
 
 async def test_the_client_closes_only_a_pool_it_opened() -> None:

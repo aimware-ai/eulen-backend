@@ -197,6 +197,7 @@ async def test_a_visual_timeout_falls_back_to_the_existing_ranking(
     document_id = await _cleared_document(database)
     await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
     embedder = FakeEmbedder(delay_seconds=5.0)
+    await _page_embedding(database, document_id, page=1, vector=_visual_unit_vector(0))
 
     outcome = await _rung(database, metering, embedder, visual_query_timeout_seconds=0.05).search(
         _request()
@@ -204,6 +205,7 @@ async def test_a_visual_timeout_falls_back_to_the_existing_ranking(
 
     assert outcome.state is CapabilityState.OK
     assert any("Mitosis" in p.text for p in outcome.passages)
+    assert embedder.calls == 1
 
 
 async def test_a_visual_provider_error_falls_back_to_the_existing_ranking(
@@ -213,6 +215,7 @@ async def test_a_visual_provider_error_falls_back_to_the_existing_ranking(
     document_id = await _cleared_document(database)
     await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
     embedder = FakeEmbedder(raises=RuntimeError("provider unavailable"))
+    await _page_embedding(database, document_id, page=1, vector=_visual_unit_vector(0))
 
     outcome = await _rung(database, metering, embedder).search(_request())
 
@@ -235,6 +238,7 @@ async def test_a_visually_unmatched_query_falls_back_rather_than_reporting_empty
 
     assert outcome.state is CapabilityState.OK
     assert any("Mitosis" in p.text for p in outcome.passages)
+    assert embedder.calls == 0
 
 
 async def test_a_scope_excluded_query_delegates_without_attempting_a_visual_call(
@@ -250,6 +254,32 @@ async def test_a_scope_excluded_query_delegates_without_attempting_a_visual_call
 
     assert embedder.calls == 0
     assert outcome.state is CapabilityState.NOT_CHECKED
+
+
+@pytest.mark.parametrize("excluded", ["uncleared", "other_model", "other_kind"])
+async def test_ineligible_pages_do_not_trigger_paid_visual_queries(
+    database: Database, metering: CreditService, excluded: str
+) -> None:
+    from eulen.knowledge.models import CorpusDocument, CorpusPageEmbedding
+
+    document_id = await _cleared_document(database)
+    await _page_embedding(database, document_id, page=1, vector=_visual_unit_vector(0))
+    request = _request()
+    async with database.session() as session:
+        if excluded in ("uncleared", "other_kind"):
+            document = await session.get(CorpusDocument, document_id)
+            assert document is not None
+            if excluded == "uncleared":
+                document.licence_cleared_at = None
+            else:
+                document.kind = DocumentKind.USER_UPLOAD
+        else:
+            page = await session.get(CorpusPageEmbedding, (document_id, 1, VISUAL_MODEL))
+            assert page is not None
+            page.model = "another-model"
+    embedder = FakeEmbedder()
+    await _rung(database, metering, embedder).search(request)
+    assert embedder.calls == 0
 
 
 # ----------------------------------------------------------------- the visual arm hits ---

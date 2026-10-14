@@ -2,9 +2,50 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
-from tools.stop_families import identities
+from tools.stop_families import identities, recover_metadata
+
+
+def test_recovery_reuses_only_successful_identity_responses(tmp_path: Path) -> None:
+    events = [
+        {"event": "registration", "pool_sha256": "pool"},
+        {
+            "event": "metadata",
+            "language": "ar",
+            "status": 200,
+            "request": {"titles": "Title"},
+            "response": {
+                "query": {
+                    "pages": [
+                        {
+                            "title": "Title",
+                            "pageid": 1,
+                            "ns": 0,
+                            "pageprops": {"wikibase_item": "Q1"},
+                        }
+                    ]
+                }
+            },
+        },
+        {
+            "event": "metadata",
+            "language": "en",
+            "status": 429,
+            "request": {"titles": "Other"},
+            "response": None,
+        },
+    ]
+    path = tmp_path / "metadata.jsonl"
+    path.write_text("\n".join(json.dumps(event) for event in events))
+    metadata, found = recover_metadata(path, "pool")
+    assert len(metadata) == 2
+    assert set(found) == {("ar", "Title")}
+    with pytest.raises(ValueError, match="exact question pool"):
+        recover_metadata(path, "different")
 
 
 def test_normalization_and_redirects_share_the_canonical_cross_language_subject() -> None:

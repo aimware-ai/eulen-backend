@@ -2,7 +2,21 @@
 
 The user approved the $2 aggregate provider cap on 2026-10-14. This pilot
 does not establish stopping safety, answer quality, representative efficiency, or
-held-out acceptance. No provider execution or result is claimed here.
+held-out acceptance.
+
+The first execution, [38627862346](https://github.com/aimware-ai/eulen-backend/actions/runs/38627862346),
+passed 2,434 affected tests but failed exporting the first arm's ledger because SQL
+column names differ from mapped Python attributes. The retained journal contains
+provider receipts, but no completed paired comparison or exported settlement.
+Seven visual queries also returned HTTP 422 through an unintended separate client.
+The reconciliation journal reserves their full-context cost ($0.00071680); it does
+not claim measured usage. These failed requests remain charged against the same
+$2 aggregate cap. The transport wiring and empty eligible-page check are repaired
+separately, with integration verification still required before rerunning.
+The first run's analytics mirror also overrode `append` instead of the stream's
+actual `record` method, so it retained no cost-event mirror. The repair overrides
+the real interface explicitly and has a regression test. Original provider receipts
+remain intact; they do not prove missing credit-ledger or analytics reconciliation.
 
 Use existing development questions `en-stop-001`, `ar-stop-001`, `en-stop-002`, and
 `ar-stop-002`, each with candidate and baseline arms (eight runs). The questions'

@@ -10,13 +10,47 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import httpx2
 import pytest
 
 from config import Environment, load_settings
+from eulen.accounts.buckets import BucketEngine
+from eulen.accounts.credits import CreditService
+from eulen.analytics.tinybird import CostLedgerStream
+from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
+from eulen.inference.visual_embedding import VisualEmbeddingClient
 from eulen.knowledge.external.pacing import UnknownProviderError
 from eulen.knowledge.external.throttle import HOST_FETCH_BURST
-from eulen.knowledge.runtime import build_fetch_policy, build_host_throttle, enrichment_providers
+from eulen.knowledge.library import VisualPageSource
+from eulen.knowledge.runtime import (
+    build_fetch_policy,
+    build_host_throttle,
+    build_knowledge_runtime,
+    enrichment_providers,
+)
+
+
+async def test_visual_provider_uses_the_shared_receipt_transport() -> None:
+    settings = load_settings(Environment.TEST).model_copy(
+        update={"database_url": None, "redis_url": None}
+    )
+    database, redis = Database(settings), RedisConnection(settings)
+    async with httpx2.AsyncClient() as client:
+        metering = CreditService(
+            settings,
+            BucketEngine(redis),
+            CostLedgerStream(client, api_url=None, token=None, datasource="unused"),
+            database=database,
+            overage_purchasable=False,
+        )
+        knowledge = build_knowledge_runtime(settings, database, redis, metering, client)
+        source = knowledge.registry.ordered()[0].source
+        assert isinstance(source, VisualPageSource)
+        assert isinstance(source._embedder, VisualEmbeddingClient)
+        assert source._embedder.http_client is client
+        await source._embedder.aclose()
+        assert not client.is_closed
 
 
 def unconfigured() -> RedisConnection:
