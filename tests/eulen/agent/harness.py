@@ -47,6 +47,7 @@ from eulen.inference.wire import Message, ToolCall
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.retrieval import Grounding
+from eulen.retention.models import Notification, NotificationCategory
 from tests.conftest import CATALOGUED_CHAT_MODEL
 
 
@@ -303,8 +304,23 @@ class RecordingNotifier:
     def __init__(self) -> None:
         self.raised: list[dict[str, Any]] = []
 
-    async def raise_for(self, user_id: uuid.UUID, **fields: Any) -> None:
-        self.raised.append({"user_id": user_id, **fields})
+    async def record_for(
+        self,
+        session: AsyncSession,
+        user_id: uuid.UUID,
+        *,
+        category: NotificationCategory,
+        payload: dict[str, Any],
+    ) -> Notification:
+        row = Notification(user_id=user_id, category=category, payload=payload)
+        session.add(row)
+        await session.flush()
+        return row
+
+    async def deliver(self, row: Notification, *, at: datetime) -> None:
+        self.raised.append(
+            {"user_id": row.user_id, "category": row.category, "payload": row.payload, "at": at}
+        )
 
 
 @dataclass(slots=True)

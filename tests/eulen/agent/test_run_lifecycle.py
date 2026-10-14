@@ -49,7 +49,7 @@ from eulen.inference.client import ProviderError
 from eulen.knowledge import retrieval
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.passages import Passage
-from eulen.retention.models import NotificationCategory
+from eulen.retention.models import Notification, NotificationCategory
 from tests.conftest import until_waiting_on_a_lock
 from tests.eulen.agent.harness import (
     Call,
@@ -802,8 +802,11 @@ async def test_a_topic_read_until_it_repeats_ends_saturated_before_the_ceiling(
 # ------------------------------------------------------------------- task origin ---
 
 
+@pytest.mark.parametrize("crash_after_commit", [False, True])
 async def test_a_run_a_task_launched_reports_back_to_the_occurrence_that_launched_it(
     world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    crash_after_commit: bool,
 ) -> None:
     async with world.database.session() as session:
         task = ScheduledTask(
@@ -830,18 +833,37 @@ async def test_a_run_a_task_launched_reports_back_to_the_occurrence_that_launche
         origin={"task_id": str(task_id), "task_run_id": str(occurrence_id), "label": "Motivation"},
     )
 
-    await deep_research.execute(run_id, _collaborators(world))
+    if crash_after_commit:
+
+        async def crash(*args: Any, **kwargs: Any) -> None:
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(world.notifier, "deliver", crash)
+        with pytest.raises(asyncio.CancelledError):
+            await deep_research.execute(run_id, _collaborators(world))
+    else:
+        await deep_research.execute(run_id, _collaborators(world))
 
     async with world.database.session() as session:
         reported = await session.get(TaskRun, occurrence_id)
+        found = await session.execute(
+            select(Notification).where(Notification.user_id == world.user.id)
+        )
+        [notice] = found.scalars().all()
     run = await _run(world, run_id)
     assert reported is not None
     assert reported.surfaced is True and reported.result_ref == str(run.message_id)
-    [notice] = world.notifier.raised
-    assert notice["category"] is NotificationCategory.AGENT_TASK_RESULT
-    assert notice["payload"]["task"] == "Motivation"
-    assert notice["payload"]["degraded"] is False
-    assert notice["payload"]["result_ref"] == str(run.message_id)
+    assert notice.category is NotificationCategory.AGENT_TASK_RESULT
+    assert notice.payload["task"] == "Motivation"
+    assert notice.payload["degraded"] is False
+    assert notice.payload["result_ref"] == str(run.message_id)
+    assert len(world.notifier.raised) == int(not crash_after_commit)
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "terminal"
+    async with world.database.session() as session:
+        found = await session.execute(
+            select(Notification).where(Notification.user_id == world.user.id)
+        )
+        assert len(found.scalars().all()) == 1
 
 
 async def test_a_run_a_task_launched_that_fails_gives_its_occurrence_the_honest_reason(

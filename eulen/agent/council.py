@@ -96,7 +96,7 @@ from eulen.inference.structured import StructuredOutput
 from eulen.inference.tokens import count_messages
 from eulen.inference.wire import Message as WireMessage
 from eulen.inference.wire import serialise
-from eulen.retention.models import NotificationCategory
+from eulen.retention.models import Notification, NotificationCategory
 from eulen.retention.notifications import Notifier
 
 logger = logging.getLogger(__name__)
@@ -623,6 +623,7 @@ class _Execution:
         """Complete the session and settle its hold in one transaction, unless the student
         cancelled — read under the row lock the cancel route writes it under."""
         now = datetime.now(UTC)
+        notice: Notification | None = None
         async with self.c.database.session() as session:
             row = await self._lock(session)
             if row.cancel_requested_at is not None:
@@ -648,18 +649,22 @@ class _Execution:
                     at=now,
                 )
                 status = "completed"
+                notice = await self.c.notifier.record_for(
+                    session,
+                    self.claimed.user_id,
+                    category=NotificationCategory.COUNCIL_READY,
+                    payload={"council_session_id": str(self.claimed.session_id)},
+                )
         await _announce(self.c, self.claimed.session_id, self.claimed.user_id, status)
-        if status == "completed":
-            # §17.4's `council_ready`: a **durable** notification, not only a stream event. A
-            # session finishes minutes after it was started and the student may well have
-            # closed the tab, which is exactly the case §17.4 requires a durable row for. Only
-            # for a session that is ready: a failed or cancelled one has nothing to be ready.
-            await self.c.notifier.raise_for(
-                self.claimed.user_id,
-                category=NotificationCategory.COUNCIL_READY,
-                payload={"council_session_id": str(self.claimed.session_id)},
-                at=datetime.now(UTC),
-            )
+        if notice is not None:
+            try:
+                await self.c.notifier.deliver(notice, at=now)
+            except Exception:
+                logger.warning(
+                    "Council notification delivery failed; its durable row stands",
+                    exc_info=True,
+                    extra={"council_session_id": str(self.claimed.session_id)},
+                )
         return Outcome(status)
 
     async def _cancel(self) -> Outcome:

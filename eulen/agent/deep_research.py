@@ -138,7 +138,7 @@ from eulen.knowledge import citations as citation_rules
 from eulen.knowledge import corpus, passages
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.runtime import KnowledgeRuntime
-from eulen.retention.models import NotificationCategory
+from eulen.retention.models import Notification, NotificationCategory
 from eulen.retention.notifications import Notifier
 
 logger = logging.getLogger(__name__)
@@ -485,7 +485,7 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
     """
     settings = collaborators.settings
     now = datetime.now(UTC)
-    ended: tuple[str, uuid.UUID, uuid.UUID, dict[str, Any] | None] | None = None
+    ended: tuple[str, uuid.UUID, uuid.UUID, Notification | None] | None = None
     async with collaborators.database.session() as session:
         run = await session.get(DeepResearchRun, run_id, with_for_update=True)
         if run is None or run.status not in (DeepResearchStatus.QUEUED, DeepResearchStatus.RUNNING):
@@ -528,7 +528,15 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
             run.finished_at = now
             runs.surrender(run)
             report = await _report_origin(session, checkpoint.origin, "failed", None)
-            ended = ("failed", run.thread_id, run.user_id, report)
+            notice = None
+            if report is not None and collaborators.notifier is not None:
+                notice = await collaborators.notifier.record_for(
+                    session,
+                    run.user_id,
+                    category=NotificationCategory.AGENT_TASK_RESULT,
+                    payload=report,
+                )
+            ended = ("failed", run.thread_id, run.user_id, notice)
         elif run.cancel_requested_at is not None:
             await _close_cancelled(
                 collaborators.credits, session, run, subscription, at=now, reservation=reservation
@@ -565,7 +573,7 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
             )
 
     assert ended is not None
-    status, thread_id, user_id, report = ended
+    status, thread_id, user_id, notice = ended
     await announce(
         collaborators,
         run_id,
@@ -576,7 +584,7 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
         confidence=0.0,
         message_id=None,
     )
-    await _notify_origin(collaborators, user_id, report)
+    await _notify_origin(collaborators, notice)
     return Outcome(status)
 
 
@@ -590,7 +598,7 @@ async def _report_origin(
     message_id: uuid.UUID | None,
 ) -> dict[str, Any] | None:
     """Tell the scheduled-task occurrence that launched a run how it ended, in the run's own
-    ending transaction, and return the notification to raise once that has committed.
+    ending transaction, and return the payload to record durably in that same transaction.
 
     A completed run gives its occurrence its result; a failed one gives it the reason, so the
     occurrence's history never reads as a launch that went nowhere. A run the student cancelled
@@ -614,25 +622,17 @@ async def _report_origin(
     }
 
 
-async def _notify_origin(
-    collaborators: RunCollaborators, user_id: uuid.UUID, report: dict[str, Any] | None
-) -> None:
-    """§17.4's task notification for a run a task launched: a durable row, because the student
-    who scheduled it is very likely not watching (`Notifier.raise_for`)."""
-    if report is None or collaborators.notifier is None:
+async def _notify_origin(collaborators: RunCollaborators, notice: Notification | None) -> None:
+    """Deliver channels after commit; the scheduled student's notification is already durable."""
+    if notice is None or collaborators.notifier is None:
         return
     try:
-        await collaborators.notifier.raise_for(
-            user_id,
-            category=NotificationCategory.AGENT_TASK_RESULT,
-            payload=report,
-            at=datetime.now(UTC),
-        )
+        await collaborators.notifier.deliver(notice, at=datetime.now(UTC))
     except Exception:
         logger.warning(
             "A task's research result could not be notified; its row says it",
             exc_info=True,
-            extra={"scheduled_task_id": report.get("task_id")},
+            extra={"scheduled_task_id": notice.payload.get("task_id")},
         )
 
 
@@ -1183,7 +1183,7 @@ class _Execution:
         """
         now = datetime.now(UTC)
         message_id: uuid.UUID | None = None
-        report_back: dict[str, Any] | None = None
+        notice: Notification | None = None
         async with self.c.database.session() as session:
             run = await self._lock(session)
             if run.cancel_requested_at is not None:
@@ -1230,10 +1230,17 @@ class _Execution:
                 report_back = await _report_origin(
                     session, self.checkpoint.origin, "completed", message.id
                 )
+                if report_back is not None and self.c.notifier is not None:
+                    notice = await self.c.notifier.record_for(
+                        session,
+                        self.claimed.user_id,
+                        category=NotificationCategory.AGENT_TASK_RESULT,
+                        payload=report_back,
+                    )
             batches, confidence = run.batches_completed, float(run.confidence or 0)
         status = "completed" if message_id is not None else "cancelled"
         await self._announce(status, batches, confidence, message_id)
-        await _notify_origin(self.c, self.claimed.user_id, report_back)
+        await _notify_origin(self.c, notice)
         return Outcome(status)
 
     async def _finish_cancelled(
@@ -1263,7 +1270,7 @@ class _Execution:
         """The run failed on Eulen's or the provider's side: nothing is charged, and what it
         had cost is recorded as Eulen's (§20.5)."""
         now = datetime.now(UTC)
-        report_back: dict[str, Any] | None = None
+        notice: Notification | None = None
         try:
             async with self.c.database.session() as session:
                 run = await self._lock(session)
@@ -1281,11 +1288,18 @@ class _Execution:
                     at=now,
                 )
                 report_back = await _report_origin(session, self.checkpoint.origin, "failed", None)
+                if report_back is not None and self.c.notifier is not None:
+                    notice = await self.c.notifier.record_for(
+                        session,
+                        self.claimed.user_id,
+                        category=NotificationCategory.AGENT_TASK_RESULT,
+                        payload=report_back,
+                    )
                 batches, confidence = run.batches_completed, float(run.confidence or 0)
         except runs.LeaseLostError:
             return Outcome("lost")
         await self._announce("failed", batches, confidence, None)
-        await _notify_origin(self.c, self.claimed.user_id, report_back)
+        await _notify_origin(self.c, notice)
         return Outcome("failed")
 
     async def _yield_lease(self) -> None:

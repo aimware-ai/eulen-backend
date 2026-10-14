@@ -24,7 +24,7 @@ from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, Coun
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.inference.client import ProviderError
-from eulen.retention.models import NotificationCategory
+from eulen.retention.models import Notification, NotificationCategory
 from tests.eulen.agent.harness import Fail, Say, World, build_world
 
 TAKE = "council_take"
@@ -150,6 +150,30 @@ async def test_a_session_completes_stores_every_call_in_order_and_notifies_once(
         NotificationCategory.COUNCIL_READY
     ]
     assert world.stream.kinds(str(session_id)) == [EventKind.DONE.value]
+
+
+async def test_a_crash_after_commit_preserves_the_council_notice_without_duplicate_rows(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _script(world)
+    session_id = await _start(world)
+
+    async def crash(*args: Any, **kwargs: Any) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(world.notifier, "deliver", crash)
+    with pytest.raises(asyncio.CancelledError):
+        await council.execute(session_id, _collaborators(world))
+    assert (await _row(world, session_id)).status is CouncilStatus.COMPLETED
+    assert (await council.execute(session_id, _collaborators(world))).status == "terminal"
+    async with world.database.session() as session:
+        found = await session.execute(
+            select(Notification).where(Notification.user_id == world.user.id)
+        )
+        [notice] = found.scalars().all()
+    assert notice.category is NotificationCategory.COUNCIL_READY
+    assert notice.payload["council_session_id"] == str(session_id)
 
 
 async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running(

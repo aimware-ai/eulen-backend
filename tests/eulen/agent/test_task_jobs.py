@@ -390,7 +390,8 @@ async def test_a_legacy_unproven_rule_pauses_records_why_and_notifies_without_re
     notices = await _notifications(agent, user_id)
     assert any(row.payload.get("degraded") for row in notices)
     resumed = await api.patch(f"/v1/tasks/{task_id}?action=resume", headers=bearer(TOKEN))
-    assert resumed.status_code == status.HTTP_400_BAD_REQUEST
+    assert resumed.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert resumed.json()["error"]["code"] == "invalid_scope"
     assert (await _task_row(agent, task_id)).status is TaskStatus.PAUSED
 
 

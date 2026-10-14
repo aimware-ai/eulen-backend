@@ -194,6 +194,46 @@ async def test_an_unreachable_stream_costs_the_ping_and_not_the_fact(
     assert len(await notifications.listing(session, user.id)) == 1
 
 
+async def test_recording_with_the_cause_is_durable_without_attempting_channels(
+    database: object,
+    session: AsyncSession,
+) -> None:
+    user = await account(session)
+    await session.commit()
+    stream, mailer = RecordingStream(), RecordingMailer()
+    service = notifier(database, stream, mailer)
+    row = await service.record_for(
+        session,
+        user.id,
+        category=NotificationCategory.COUNCIL_READY,
+        payload={"council_session_id": str(uuid.uuid4())},
+    )
+    assert row is not None
+    await session.commit()
+    assert stream.published == [] and mailer.sent == []
+    assert [item.id for item in await notifications.listing(session, user.id)] == [row.id]
+
+
+async def test_rolling_the_cause_back_rolls_its_notification_back_too(
+    database: object,
+    session: AsyncSession,
+) -> None:
+    user = await account(session)
+    await session.commit()
+    service = notifier(database, RecordingStream(), RecordingMailer())
+    assert (
+        await service.record_for(
+            session,
+            user.id,
+            category=NotificationCategory.COUNCIL_READY,
+            payload={"council_session_id": str(uuid.uuid4())},
+        )
+        is not None
+    )
+    await session.rollback()
+    assert await notifications.listing(session, user.id) == []
+
+
 async def test_an_unconfigured_mailer_sends_nothing_and_fails_nothing(
     database: object, session: AsyncSession
 ) -> None:

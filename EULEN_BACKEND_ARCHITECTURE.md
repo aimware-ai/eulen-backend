@@ -3018,6 +3018,7 @@ Two costs of the adopted model were examined and accepted: a member reading a lo
 ### 32.56 Notification delivery
 **Decision.** In-app via the SSE events stream plus email at MVP, with durable `notifications` rows and a transport-agnostic model.
 **Constraint.** MVP is web-only, but Stage 2/3 native clients will need push. A transport-agnostic model means adding push later adds a deliverer, not a schema migration. Durable rows matter because a student who was offline must still see an agent-task result.
+**Crash recovery.** Deep Research task results and Council-ready notices are recorded in the same transaction as the run's terminal state and settlement. Stream/email delivery follows commit; a worker lost between commit and channel delivery cannot lose the in-app row. Muted categories and deleted accounts still create no notification.
 **Governs.** §17.4.
 
 ### 32.57 Auxiliary calls are billed to their triggering turn — *this document's original decision, superseded*
