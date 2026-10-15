@@ -8,21 +8,26 @@ but differently would be measuring itself, and the divergence would never announ
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
 
 import httpx2
 import pytest
 
 from config import Environment, load_settings
+from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
-from eulen.analytics.tinybird import CostLedgerStream
+from eulen.accounts.ledger import ComputePurpose, ModelCall
+from eulen.analytics.tinybird import CostEvent, CostLedgerStream
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference.visual_embedding import VisualEmbeddingClient
 from eulen.knowledge.external.pacing import UnknownProviderError
 from eulen.knowledge.external.throttle import HOST_FETCH_BURST
 from eulen.knowledge.library import VisualPageSource
+from eulen.knowledge.rerank import HostedReranker
 from eulen.knowledge.runtime import (
     build_fetch_policy,
     build_host_throttle,
@@ -149,3 +154,95 @@ def test_the_grace_and_the_arabic_depth_are_bounded_settings() -> None:
 
     assert 0.0 <= settings.retrieval_enrichment_grace_seconds <= 4.0
     assert settings.retrieval_rerank_candidates_arabic > 0
+
+
+# ------------------------------------------------- the hosted reranker's billing and gate ---
+
+RERANKER = "Qwen/Qwen3-Reranker-0.6B"
+
+
+class _Register(CostLedgerStream):
+    """§18.9's register, kept in memory."""
+
+    def __init__(self, client: httpx2.AsyncClient) -> None:
+        super().__init__(client, api_url=None, token=None, datasource="unused")
+        self.events: list[CostEvent] = []
+
+    async def record(self, *events: CostEvent) -> bool:
+        self.events.extend(events)
+        return True
+
+
+def _billed_route(**changes: object) -> AppSettings:
+    return load_settings(Environment.TEST).model_copy(
+        update={
+            "database_url": None,
+            "inference_provider": "deepinfra",
+            "inference_service_tier": "standard",
+            "inference_api_key": "test-credential-0123456789abcdef",
+            "retrieval_reranker_base_url": "https://api.deepinfra.com/v1/inference",
+            "retrieval_reranker_model": RERANKER,
+            **changes,
+        }
+    )
+
+
+async def _hosted(settings: AppSettings, client: httpx2.AsyncClient) -> tuple[Any, _Register]:
+    register = _Register(client)
+    redis = RedisConnection(settings)
+    metering = CreditService(
+        settings,
+        BucketEngine(redis),
+        register,
+        database=Database(settings),
+        overage_purchasable=False,
+    )
+    knowledge = build_knowledge_runtime(settings, Database(settings), redis, metering, client)
+    assert isinstance(knowledge.reranker, HostedReranker)
+    return knowledge.reranker, register
+
+
+async def test_an_uncatalogued_reranker_is_never_allowed_to_spend() -> None:
+    """A model with no catalogued price could not be charged to anyone, so it is not called."""
+    async with httpx2.AsyncClient() as client:
+        reranker, _ = await _hosted(
+            _billed_route(redis_url=None, retrieval_reranker_model="vendor/uncatalogued"), client
+        )
+        assert reranker.allowed is not None
+        assert await reranker.allowed() is False
+
+
+async def test_a_catalogued_reranker_may_spend_while_the_platform_fuse_is_open(
+    redis_url: str,
+) -> None:
+    async with httpx2.AsyncClient() as client:
+        reranker, _ = await _hosted(_billed_route(redis_url=redis_url), client)
+        assert reranker.allowed is not None
+        assert await reranker.allowed() is True
+
+
+async def test_a_rerank_no_action_asked_for_is_recorded_as_platform_reranking(
+    redis_url: str,
+) -> None:
+    """The fallback for a rerank with no triggering action (§32.83): priced at the catalogued
+    rate, filed under reranking, and attributed to no student."""
+    async with httpx2.AsyncClient() as client:
+        reranker, register = await _hosted(_billed_route(redis_url=redis_url), client)
+        assert reranker.record is not None
+
+        await reranker.record(
+            ModelCall(
+                purpose=ComputePurpose.RERANKING,
+                model_requested=RERANKER,
+                occurred_at=datetime.now(UTC),
+                input_tokens=217,
+            )
+        )
+
+    [event] = register.events
+    row = event.as_row()
+    assert row["purpose"] == ComputePurpose.RERANKING.value
+    assert row["model"] == RERANKER
+    assert row["input_tokens"] == 217
+    assert not row["user_id"] and not row["reservation_id"]
+    assert Decimal(row["real_cost_usd"]) > 0

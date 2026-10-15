@@ -36,6 +36,7 @@ from eulen.agent.models import (
 )
 from eulen.agent.tasks import _advance
 from eulen.data.engine import Database
+from eulen.data.scheduling import DueWork
 from tests.eulen.agent import test_council_lifecycle as council_lifecycle
 from tests.eulen.agent.harness import World, build_world
 from tests.eulen.agent.test_run_lifecycle import _start as start_run
@@ -304,3 +305,123 @@ async def test_a_job_that_runs_late_through_a_fall_back_never_books_an_instant_t
         )
         instants = [row[0] for row in found.all()]
     assert len(instants) == len(set(instants)) == len(booked)
+
+
+# ------------------------------------------------------- the sweep as the worker runs it ---
+
+
+async def test_a_run_that_ends_between_being_found_and_being_locked_is_not_dispatched(
+    world: World,
+) -> None:
+    """The queue is asked outside any lock, so the run is read again under it: one that an
+    executor finished meanwhile is left alone."""
+    run_id = await start_run(world)
+    await _age(world, run_id)
+
+    class FinishedMeanwhile(Alive):
+        async def __call__(self, job_id: str, queue_name: str) -> bool:
+            async with world.database.session() as session:
+                row = await session.get(DeepResearchRun, run_id)
+                assert row is not None
+                row.status = DeepResearchStatus.COMPLETED
+            return await super().__call__(job_id, queue_name)
+
+    queue = Queue()
+
+    assert await _recover(world, queue, FinishedMeanwhile()) == 0
+    assert queue.enqueued == []
+
+
+async def _arq(redis_url: str) -> Any:
+    from arq import create_pool
+    from arq.connections import RedisSettings
+
+    return await create_pool(RedisSettings.from_dsn(redis_url))
+
+
+async def test_the_queues_own_job_states_say_whether_a_dispatch_is_alive(redis_url: str) -> None:
+    pool = await _arq(redis_url)
+    queue_name, job_id = f"queue-{uuid.uuid4().hex}", f"job-{uuid.uuid4().hex}"
+    alive = recovery.arq_job_alive(pool)
+    try:
+        assert await alive(job_id, queue_name) is False
+        assert await pool.enqueue_job(
+            RUN_DEEP_RESEARCH, "run", _queue_name=queue_name, _job_id=job_id
+        )
+        assert await alive(job_id, queue_name) is True
+    finally:
+        await pool.delete(f"arq:job:{job_id}", queue_name)
+        await pool.aclose()
+
+
+def _runtime(world: World, queue: Any) -> Any:
+    from eulen.agent.runtime import AgentRuntime
+
+    return AgentRuntime(
+        database=world.database,
+        client=world.client,  # type: ignore[arg-type]
+        structured=world.structured,  # type: ignore[arg-type]
+        admission=world.admission,  # type: ignore[arg-type]
+        credits=world.credits,
+        knowledge=world.knowledge,
+        firecrawl=None,  # type: ignore[arg-type]
+        stream=world.stream,  # type: ignore[arg-type]
+        notifications=world.notifications,  # type: ignore[arg-type]
+        notifier=world.notifier,  # type: ignore[arg-type]
+        activity=world.activity,  # type: ignore[arg-type]
+        settings=world.settings,
+        queue=queue,
+        queue_of=_queue_of if queue is not None else None,
+    )
+
+
+async def _sweeps(world: World) -> list[DueWork]:
+    async with world.database.session() as session:
+        found = await session.execute(
+            select(DueWork).where(DueWork.kind == recovery.SWEEP_AGENT_RUNS)
+        )
+        return list(found.scalars().all())
+
+
+async def test_the_sweep_schedules_its_successor_even_with_no_queue_to_dispatch_to(
+    world: World,
+) -> None:
+    from eulen.agent.jobs import CONTEXT_AGENT
+
+    run_id = await start_run(world)
+    await _age(world, run_id)
+
+    assert await recovery.sweep_agent_runs({CONTEXT_AGENT: _runtime(world, None)}) == "no_queue"
+
+    [successor] = await _sweeps(world)
+    assert successor.reference == recovery.SWEEP_AGENT_RUNS
+
+
+async def test_the_sweep_dispatches_an_orphan_into_the_real_queue(
+    world: World, redis_url: str
+) -> None:
+    from eulen.agent.jobs import CONTEXT_AGENT
+
+    run_id = await start_run(world)
+    await _age(world, run_id)
+    pool = await _arq(redis_url)
+    job_id = runs.job_id(RUN_DEEP_RESEARCH, run_id, 1)
+    try:
+        outcome = await recovery.sweep_agent_runs({CONTEXT_AGENT: _runtime(world, pool)})
+
+        assert outcome == "redispatched=1"
+        assert await recovery.arq_job_alive(pool)(job_id, _queue_of(RUN_DEEP_RESEARCH))
+        assert len(await _sweeps(world)) == 1
+    finally:
+        await pool.delete(f"arq:job:{job_id}", _queue_of(RUN_DEEP_RESEARCH))
+        await pool.aclose()
+
+
+async def test_the_sweeps_schedule_is_created_once_however_often_it_is_ensured(
+    world: World,
+) -> None:
+    now = datetime.now(UTC)
+    await recovery.ensure_agent_schedules(world.database, now)
+    await recovery.ensure_agent_schedules(world.database, now)
+
+    assert len(await _sweeps(world)) == 1

@@ -1562,3 +1562,64 @@ async def test_a_broker_outage_leaves_the_launched_run_queued_for_the_recovery_s
 
     assert redispatched == 1
     assert queue.ids == [runs.job_id(RUN_DEEP_RESEARCH, research_id, 1)]
+
+
+async def _research_task(api: httpx2.AsyncClient) -> uuid.UUID:
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.PARALLEL_RESEARCH.value,
+        instruction="Compare three theories of motivation",
+        monitoring_target_url=None,
+    )
+    return task_id
+
+
+async def test_a_research_occurrence_whose_thread_is_gone_records_why_and_launches_nothing(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _student(api, identity, subscribe)
+    task_id = await _research_task(api)
+    async with agent.database.session() as session:
+        task = await session.get(ScheduledTask, task_id)
+        assert task is not None
+        task.thread_id = None
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    [occurrence, _] = await _runs(agent, task_id)
+    assert occurrence.failure_reason == "No thread to research into."
+    assert occurrence.result_ref is None
+    async with agent.database.session() as session:
+        assert (await session.execute(select(DeepResearchRun))).scalars().all() == []
+
+
+async def test_a_research_occurrence_the_account_cannot_run_records_why_and_holds_nothing(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The student's task is fine; this occurrence could not start (its plan's allowance is
+    spent), says so, and the schedule keeps going."""
+    from eulen.accounts import errors as accounts_errors
+    from eulen.agent import deep_research
+
+    user_id = await _student(api, identity, subscribe)
+    task_id = await _research_task(api)
+
+    async def refused(*_: object, **__: object) -> DeepResearchRun:
+        raise accounts_errors.deep_research_allowance_exhausted()
+
+    monkeypatch.setattr(deep_research, "start", refused)
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    [occurrence, following] = await _runs(agent, task_id)
+    assert occurrence.failure_reason is not None
+    assert "cannot run one right now" in occurrence.failure_reason
+    assert following.status is TaskRunStatus.RUNNING  # the next occurrence is booked
+    assert await _actions(agent, user_id) == []

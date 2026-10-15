@@ -697,3 +697,64 @@ async def test_another_students_council_session_cannot_be_cancelled_or_followed(
 
     assert cancel.status_code == status.HTTP_404_NOT_FOUND
     assert follow.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_a_follower_of_a_working_run_with_no_buffer_is_kept_alive_until_it_ends(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing published yet and the run still working: the follower is kept alive rather
+    than told an ending that has not happened, and is told the real one when it comes."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    run_id = uuid.UUID((await _start(api, thread_id, confirmed=True)).json()["id"])
+    monkeypatch.setattr(streaming, "KEEP_ALIVE_SECONDS", 0.1)
+
+    async def fail_later() -> None:
+        await asyncio.sleep(0.5)
+        async with agent.database.session() as session:
+            run = await session.get(DeepResearchRun, run_id)
+            assert run is not None
+            run.status = DeepResearchStatus.FAILED
+
+    ending = asyncio.create_task(fail_later())
+    async with asyncio.timeout(10):
+        response = await api.get(f"/v1/deep-research/{run_id}/stream", headers=bearer(TOKEN))
+    await ending
+
+    assert response.text.startswith(":")  # at least one keep-alive comment came first
+    assert [frame[0] for frame in _frames(response.text)] == [streaming.EventKind.ERROR.value]
+
+
+@pytest.mark.parametrize(
+    ("ended", "kind"),
+    [
+        (CouncilStatus.COMPLETED, streaming.EventKind.DONE),
+        (CouncilStatus.CANCELLED, streaming.EventKind.STOPPED),
+        (CouncilStatus.FAILED, streaming.EventKind.ERROR),
+    ],
+)
+async def test_a_council_session_whose_buffer_expired_is_still_told_how_it_ended(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    ended: CouncilStatus,
+    kind: streaming.EventKind,
+) -> None:
+    await _escape(api, identity, subscribe)
+    session_id = await _council(api)
+    async with agent.database.session() as session:
+        row = await session.get(CouncilSession, session_id)
+        assert row is not None
+        row.status = ended
+
+    response = await api.get(f"/v1/council/sessions/{session_id}/stream", headers=bearer(TOKEN))
+
+    frames = _frames(response.text)
+    assert [frame[0] for frame in frames] == [kind.value]
+    if kind is streaming.EventKind.DONE:
+        assert frames[0][2]["message_id"] == str(session_id)

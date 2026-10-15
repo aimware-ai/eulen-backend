@@ -378,3 +378,119 @@ async def test_a_session_whose_hold_is_closed_is_failed_not_run_unpaid(world: Wo
 
 
 def _keep(_: Any) -> None: ...
+
+
+# ---------------------------------------------------------- endings the route never sees ---
+
+
+async def test_a_session_cancelled_while_no_worker_held_it_is_closed_by_the_next_one(
+    world: World,
+) -> None:
+    session_id = await _start(world)
+    held = (await _entry(world, await _row(world, session_id))).held_credits
+    before = world.buckets.credits_of(world.user.id)
+    async with world.database.session() as session:
+        row = await session.get(CouncilSession, session_id)
+        assert row is not None
+        row.cancel_requested_at = datetime.now(UTC)  # recorded while a worker held it, then died
+
+    assert (await council.execute(session_id, _collaborators(world))).status == "cancelled"
+
+    assert (await _row(world, session_id)).status is CouncilStatus.CANCELLED
+    assert world.client.requests == []
+    assert world.buckets.credits_of(world.user.id) == before + held
+    assert world.stream.kinds(str(session_id)) == [EventKind.STOPPED.value]
+
+
+async def test_a_cancel_that_lands_during_the_synthesis_wins_over_the_delivery(
+    world: World,
+) -> None:
+    async def cancel() -> None:
+        async with world.database.session() as session:
+            row = await session.get(CouncilSession, session_id, with_for_update=True)
+            assert row is not None
+            await council.request_cancel(world.credits, session, row, world.subscription())
+
+    _script(world)
+    world.client.script[SYNTHESIS] = [Say("The considered answer.", before=cancel)]
+    session_id = await _start(world)
+
+    assert (await council.execute(session_id, _collaborators(world))).status == "cancelled"
+
+    row = await _row(world, session_id)
+    assert row.status is CouncilStatus.CANCELLED
+    entry = await _entry(world, row)
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits == sum(line.credits for line in await _lines(world, row))
+    assert world.notifier.raised == []
+
+
+async def test_a_cancel_of_a_finished_session_changes_nothing(world: World) -> None:
+    _script(world)
+    session_id = await _start(world)
+    assert (await council.execute(session_id, _collaborators(world))).status == "completed"
+
+    async with world.database.session() as session:
+        row = await session.get(CouncilSession, session_id, with_for_update=True)
+        assert row is not None
+        closed = await council.request_cancel(world.credits, session, row, world.subscription())
+
+    assert closed is False
+    row = await _row(world, session_id)
+    assert row.status is CouncilStatus.COMPLETED and row.cancel_requested_at is None
+
+
+async def test_a_session_that_outlives_its_hold_is_failed_and_its_hold_returned(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def slow() -> None:
+        await asyncio.sleep(5)
+
+    count = world.settings.council_panelist_count
+    world.client.say(TAKE, *(Say(f"take {i}", before=slow) for i in range(count)))
+    session_id = await _start(world)
+    held = (await _entry(world, await _row(world, session_id))).held_credits
+    before = world.buckets.credits_of(world.user.id)
+    monkeypatch.setattr(world.credits, "seconds_left", lambda reservation, at: 0.2)
+
+    assert (await council.execute(session_id, _collaborators(world))).status == "failed"
+
+    row = await _row(world, session_id)
+    assert row.status is CouncilStatus.FAILED
+    assert (await _entry(world, row)).status is LedgerStatus.RELEASED
+    assert world.buckets.credits_of(world.user.id) == before + held
+    assert world.notifier.raised == []
+
+
+class _Unreachable:
+    def __init__(self) -> None:
+        self.attempted = 0
+
+    async def publish(self, key: str, event: Any) -> Any:
+        self.attempted += 1
+        raise ConnectionError("the stream is unreachable")
+
+
+async def test_a_session_whose_stream_and_push_are_down_still_completes_and_is_recorded(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def undeliverable(row: Notification, *, at: datetime) -> None:
+        raise ConnectionError("push is unreachable")
+
+    _script(world)
+    session_id = await _start(world)
+    collaborators = _collaborators(world)
+    stream = _Unreachable()
+    collaborators.stream = stream  # type: ignore[assignment]
+    monkeypatch.setattr(world.notifier, "deliver", undeliverable)
+
+    assert (await council.execute(session_id, collaborators)).status == "completed"
+
+    assert (await _row(world, session_id)).status is CouncilStatus.COMPLETED
+    assert stream.attempted >= 1
+    async with world.database.session() as session:
+        found = await session.execute(
+            select(Notification).where(Notification.user_id == world.user.id)
+        )
+        [notice] = found.scalars().all()
+    assert notice.category is NotificationCategory.COUNCIL_READY
