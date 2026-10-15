@@ -144,6 +144,8 @@ async def test_unverified_work_keeps_its_full_hold(
             await receipts.response(response)
     else:
         await receipts.response(response)
+        unverified = json.loads(receipts.path.read_text().splitlines()[-1])
+        assert unverified["reason"].startswith(f"HTTP {status} without a usage receipt")
     assert receipts.reserved == bound == prior_spend([receipts.path])
 
 

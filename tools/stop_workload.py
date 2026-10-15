@@ -248,9 +248,14 @@ class Receipts:
                 input_tokens=prompt - cached, cached_input_tokens=cached, output_tokens=output
             )
         except (ValueError, AttributeError) as error:
+            reason = (
+                str(error)
+                if response.status_code < 400
+                else f"HTTP {response.status_code} without a usage receipt; the bound is retained."
+            )
             journal(
                 self.path,
-                {"event": "unverified_call", "id": held.identifier, "reason": str(error)},
+                {"event": "unverified_call", "id": held.identifier, "reason": reason},
             )
             if response.status_code < 400:
                 raise ValueError(

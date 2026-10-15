@@ -1,7 +1,9 @@
 # Nemotron transport repair and scoped verification
 
-Status: attempt 1 failed live; attempt 2 prepared, not yet run. The user selected
-preserving the model and investigating an equivalent supported request on 2026-10-15.
+Status: **provider-blocked; temporary operational Hold.** Both live attempts were
+refused by DeepInfra. Visual page ingestion is not verified and is not claimed to work.
+The user selected preserving the model and investigating an equivalent supported
+request on 2026-10-15, then placed visual retrieval on Hold the same day.
 
 The first workload run returned seven HTTP 422 rejections for the old native
 `multimodal_inputs` body. Its public per-model schema still lists that field, so
@@ -55,3 +57,54 @@ After approval, dispatch `ci.yml` with `stop_evaluation=visual`,
 the selected tests and type checking. Only scoped GitHub Actions may execute it.
 Its receipt scope rejects generation, Qwen embeddings and reranking; the workload
 receipt scope independently rejects this visual-only diagnostic model.
+
+Attempt 2, [run 38657402822](https://github.com/aimware-ai/eulen-backend/actions/runs/38657402822)
+at `10ab397`: the query again succeeded (11 tokens, 2048-d). The page sent with
+`input_type: "passage"` at production render settings (data URI 320,939 characters)
+returned the same HTTP 405 "does not accept image input", `param: messages`
+(`visual-38657402822-1.jsonl`). Identical refusals under both document roles, and
+the 422 on the native field, indicate a provider-side capability gate rather than a
+request-shape defect. Cumulative diagnostic reservation: $0.00020502 of $0.01.
+
+## Provider blocker
+
+DeepInfra currently accepts no image input for this model on any contract
+equivalent to the validated `visual_text` formulation. The 2026-09-17 catalogue
+survey found no other visual document embedder on DeepInfra. NVIDIA's hosted
+endpoint documents image input, but it is governed by the
+[NVIDIA API Trial Terms](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf):
+§1.2 and §1.4 forbid production use without a paid Subscription, and §3.3(iv)
+lets NVIDIA use submitted content to improve its models. NVIDIA's production path
+for this model is an NVIDIA AI Enterprise licence for the self-hosted NIM, or an
+NVIDIA Cloud Partner. Neither has a self-serve checkout; procurement is with the
+founders. No code targets the NVIDIA endpoint.
+
+## Temporary Hold (2026-10-15)
+
+This is an operational compromise to avoid wider disruption, not a solution and
+not evidence of visual capability. Configuration is unchanged, so recovery needs
+no deploy once a provider accepts images again. Behaviour under the Hold:
+
+- Ingestion: `build_page_embedder` (`eulen/knowledge/ingest.py`) catches the
+  rejection, stores no page vector and charges nothing; the page stays rankable
+  through text.
+- Ranking: `VisualPageSource` embeds the query only if eligible page vectors exist
+  (`eulen/knowledge/library.py`). Text queries still succeed, so pages embedded
+  before the regression remain visually rankable; newly ingested pages fall back
+  to the existing hybrid ranking (lexical, Qwen3 embeddings, Qwen3 reranker).
+- Not verified here: whether the production database holds pre-regression page
+  vectors, and whether DeepInfra bills rejected requests (receipts carry no usage,
+  so evaluation journals keep the full bound).
+
+Measured quality impact, from committed experiments (`eval/pixel/*/report.json`):
+`visual_text` beat the text arm on nDCG@10 by +0.152 (95% CI 0.097–0.219,
+confirmatory-v1, 230 queries / 26 documents) and by +0.148 (books-v1, 859 queries /
+72 documents); recall@1 by +0.240 (CI 0.134–0.359) on confirmatory-v1. That text
+arm was bge-m3 dense ranking without a reranker, not the production hybrid, so
+these differences bound rather than measure the loss under the Hold. The loss
+applies only to pages ingested while the blocker lasts.
+
+Exit criteria: a provider route that is permitted for production returns a
+2048-d vector for an image passage, and passes `tools.stop_visual`'s
+image-consumption check in scoped CI. That route then needs re-validation
+against the confirmatory set before it is called equivalent.
