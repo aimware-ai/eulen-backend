@@ -306,6 +306,35 @@ async def test_a_second_violation_degrades_to_an_uncited_answer(
     assert stored and not any(citation.verified for citation in stored)
 
 
+async def test_an_answer_released_uncited_shows_no_source_even_for_a_span_that_verified(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """One span verifies and one never does, twice: the answer is released uncited, so the
+    span that verified must not survive as a verified citation the thread would render."""
+    answer = 'It "separates the chromosomes" [1, p. 41] and "takes four hours" [1].'
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[answer, answer],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("mixed", email="mixed@example.edu.jo")
+    thread = await _thread(api, "mixed")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("mixed"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    assert "[1" not in answered.text
+    stored = await _citations(runtime)
+    assert [citation.quote for citation in stored] == ["takes four hours"]
+    assert not any(citation.verified for citation in stored)
+
+
 async def test_a_failed_span_is_recorded_so_the_rate_can_be_monitored(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
 ) -> None:

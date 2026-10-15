@@ -44,6 +44,9 @@ Defects found and fixed in this closure pass:
 | A long turn became Brave's whole `q`, beyond its documented 400-character / 50-word bound | HTTP 414 audit | `websearch.brave_query` |
 | Pilot spend never reached the §18.9 register | `test_evaluation_spend_coverage` | filed under `retrieval_eval_tier2` |
 | Stop tools read the environment outside `config/`; pixel-arm tests and a harness fake out of date; evidence digests varied with line endings | full gate run 38768751907 (26 failures) | see `RUNTIME_MATRIX.md` |
+| The full gate passed every test and failed the 95% coverage floor (94.12%): the evaluation tools were tested only at their pure edges, and F1–F6 failure paths not at all | full gate run 38787181826 | end-to-end tests of every tool and of those paths; dead code they exposed removed |
+| A stopping measurement the hold could not cover was logged as a provider outage, and the run tried another round before stopping | coverage audit of run 38787181826 | hold exhaustion re-raised; the run stops on `credit_ceiling` where it ran out |
+| An answer released uncited (§10.12) kept the spans that had verified as `verified` citations, so the thread, page jump and export could show sources for claims it no longer attributes; in chat and Deep Research alike | scoped run 38801801046 | `citations.withdrawn`: only the failures are kept, for the failure rate |
 
 Every finding is traced from evidence to the production path that carries it, with the test
 that pins it, in `RUNTIME_MATRIX.md`.

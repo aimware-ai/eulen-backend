@@ -313,6 +313,18 @@ def strip_all(answer: str) -> str:
     return strip(answer, extract(answer))
 
 
+def withdrawn(citations: Sequence[Citation]) -> tuple[Citation, ...]:
+    """What an answer released uncited (`strip_all`) keeps of its citations: the failures.
+
+    They are recorded so §25.3's failure rate sees them. A span that verified is not kept:
+    its marker is gone from the answer, so a `verified` row would show the student a source
+    for a claim the answer no longer attributes — the thread's cited passages, the page jump
+    and the export all read `verified` rows. Kept as unverified instead, it would count a
+    span that passed as one that failed.
+    """
+    return tuple(citation for citation in citations if not citation.verified)
+
+
 def log_outcome(verification: Verification, *, attempt: int) -> None:
     """One structured line per verification (§25.3).
 
@@ -342,4 +354,5 @@ __all__ = [
     "strip",
     "strip_all",
     "verify",
+    "withdrawn",
 ]

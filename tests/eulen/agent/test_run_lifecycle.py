@@ -1270,7 +1270,11 @@ async def test_a_source_whose_passages_cancel_out_cannot_be_measured(world: Worl
     world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
     document = uuid.uuid4()
     first, second = passage("m1", document=document), passage("m2", document=document)
-    _index(world).table = {"mitosis": [first, second]}
+    # Coverage compares the best `min_sources` sources, so enough of them are read.
+    others = [
+        passage(f"o{index}") for index in range(world.settings.deep_research_stop_min_sources)
+    ]
+    _index(world).table = {"mitosis": [first, second, *others]}
     inner = Embedder()
 
     async def opposed(text: str) -> Embedded:
@@ -1476,16 +1480,15 @@ async def test_a_correction_the_provider_cannot_make_delivers_the_report_without
 ) -> None:
     world.client.say("plan", Say(PLAN))
     world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"))
-    world.client.say(
-        SYNTHESIS_PURPOSE, Say('Mitosis "invents a quotation" [1] and more [9].'), Fail()
-    )
+    world.client.say(SYNTHESIS_PURPOSE, Say("Mitosis has a further stage [9]."), Fail())
     _index(world).table = {"mitosis": [passage("m1")]}
     run_id = await _start(world)
 
     assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
 
     [report] = await _messages(world)
-    assert "[9]" not in report.content and "[1]" not in report.content
+    assert report.content == "Mitosis has a further stage."
+    assert len(world.client.calls(SYNTHESIS_PURPOSE)) == 2  # the draft and its correction
 
 
 async def test_a_run_resumed_under_a_lower_ceiling_reports_at_that_ceiling(world: World) -> None:

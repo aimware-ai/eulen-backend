@@ -1135,6 +1135,7 @@ class _Execution:
                 break
             if checkpoint.draft_attempts >= MAX_CITATION_ATTEMPTS:
                 current = citation_rules.strip_all(current)
+                checked = citation_rules.withdrawn(checked)
                 break
             await self.guard.check()
             corrective = InferenceRequest(
@@ -1156,6 +1157,7 @@ class _Execution:
                 ).message.content
             except InferenceError:
                 current = citation_rules.strip_all(current)
+                checked = citation_rules.withdrawn(checked)
                 break
             checkpoint.draft = current
             checkpoint.draft_attempts += 1

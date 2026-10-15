@@ -186,7 +186,15 @@ def test_every_paired_run_completes_and_every_rerank_is_charged_to_its_run_once(
     registered: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(stop_workload, "load_settings", lambda environment: registered)
-    monkeypatch.chdir(tmp_path)  # the raw vector archive is written beside the run, as in CI
+    real = stop_workload.Receipts
+
+    def beside_the_run(
+        path: Path, cap: Decimal, priors: list[Path], vectors: Path | None = None, **options: Any
+    ) -> stop_workload.Receipts:
+        # The raw vector archive goes beside this run, not into the checkout CI writes it to.
+        return real(path, cap, priors, tmp_path / "vectors.jsonl", **options)
+
+    monkeypatch.setattr(stop_workload, "Receipts", beside_the_run)
     provider = _DeepInfra()
     _serve(monkeypatch, provider)
     journal = tmp_path / "workload.jsonl"
