@@ -103,6 +103,18 @@ def recover_metadata(
     return metadata, mappings
 
 
+async def request_metadata(
+    client: httpx2.AsyncClient, language: str, params: dict[str, str]
+) -> httpx2.Response:
+    """One batched page-metadata query, form-encoded in the request body.
+
+    A GET carries the titles in the URL, and fifty percent-encoded Arabic titles exceed
+    Wikimedia's URL limit (HTTP 414 in run 38668633323). The API accepts the same query
+    as a POST, so a batch no longer fails on the length of its titles.
+    """
+    return await client.post(f"https://{language}.wikipedia.org/w/api.php", data=params)
+
+
 async def resolve(pool: Path, destination: Path, prior: Path | None = None) -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise ValueError("Pool-level collection and review run only in scoped GitHub Actions.")
@@ -181,9 +193,7 @@ async def resolve(pool: Path, destination: Path, prior: Path | None = None) -> N
                 }
                 for attempt in range(3):
                     started = time.perf_counter()
-                    response = await client.get(
-                        f"https://{language}.wikipedia.org/w/api.php", params=params
-                    )
+                    response = await request_metadata(client, language, params)
                     try:
                         body = response.json()
                     except ValueError:

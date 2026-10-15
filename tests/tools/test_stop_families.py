@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from urllib.parse import parse_qs
 
+import httpx2
 import pytest
 
-from tools.stop_families import identities, recover_metadata
+from tools.stop_families import BATCH, identities, recover_metadata, request_metadata
 
 
 def test_recovery_reuses_only_successful_identity_responses(tmp_path: Path) -> None:
@@ -142,3 +144,25 @@ def test_redirect_cycles_cannot_validate_a_family() -> None:
 def test_partial_metadata_cannot_validate_the_pool() -> None:
     with pytest.raises(ValueError, match="Incomplete"):
         identities(["Title"], {"continue": {}, "query": {"pages": []}})
+
+
+async def test_a_full_batch_of_long_arabic_titles_travels_in_the_body() -> None:
+    # Fifty percent-encoded Arabic titles overflowed Wikimedia's URL limit (HTTP 414).
+    titles = [f"مقالة طويلة {index}" * 8 for index in range(BATCH)]
+    params = {"action": "query", "format": "json", "titles": "|".join(titles)}
+    seen: list[httpx2.Request] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json={"query": {"pages": []}})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(answer)) as client:
+        response = await request_metadata(client, "ar", params)
+
+    [request] = seen
+    assert response.status_code == 200
+    assert request.method == "POST"
+    assert str(request.url) == "https://ar.wikipedia.org/w/api.php"
+    form = parse_qs(request.content.decode("ascii"))
+    assert form["titles"] == ["|".join(titles)]
+    assert form["action"] == ["query"]

@@ -79,3 +79,40 @@ Actions. Fast request-hook and cap tests are local; actual workload execution is
 exclusively scoped GitHub Actions. Independent blinded answer judging, representative
 calibration and fresh human-authored held-out acceptance remain separate required
 work, rather than claims this pilot can make.
+
+## Result: run 38659510195 (2026-10-15)
+
+[Run 38659510195](https://github.com/aimware-ai/eulen-backend/actions/runs/38659510195)
+at `5c31f55` passed its gate (2,692 tests, 0 skipped; 24 pre-spend mechanics tests)
+and completed all eight runs. Every provider call returned a priced receipt; no
+hold remains unverified. Accounted spend across all pilot attempts: **$0.06639476**
+of the $2 cap. Summary: `evidence/pilot-report-38659510195.json`, produced by
+`python -m tools.stop_pilot_report` from the journal alone.
+
+| Arm | Lang | Runs | Saturated stops | Mean rounds | Mean USD | P50 / max latency (s) |
+|---|---|---|---|---|---|---|
+| candidate | ar | 2 | 1 | 4.5 | 0.00826 | 349 / 960 |
+| baseline | ar | 2 | 0 | 6.0 | 0.00907 | 705 / 779 |
+| candidate | en | 2 | 0 | 6.0 | 0.00628 | 207 / 474 |
+| baseline | en | 2 | 0 | 6.0 | 0.00549 | 264 / 421 |
+
+- Early stopping fired once: `ar-stop-002` saturated at round 3 of 6, saving 3
+  rounds, $0.00231 and 431 s against its baseline. It had seen two of the three
+  curated sources; the baseline's three extra rounds found no further curated
+  source. Curated labels are development relevance labels, not adjudicated
+  sufficiency, so this is not a safety verdict.
+- Both English cases were adjudicated earlier as answer-insufficient in this corpus.
+  The candidate correctly did not declare saturation on either; supported-clause
+  coverage at the end was 4/4 and 5/5 in both arms. Semantic coverage is the mean
+  cosine of the best `min_sources` sources (`eulen/agent/stopcondition.py`), so it
+  stayed exactly flat from round 2 in `en-stop-001` and `ar-stop-001` even though
+  `ar-stop-001` kept finding new documents: none ranked above the existing best set.
+  Not stopping there is the conservative failure direction, at a cost in rounds.
+- Stopping embeddings cost 13-24 calls and 2.4k-5.5k tokens per candidate run
+  (about $0.00006 at most) against 6-8 calls for the baseline. Latency differences
+  are dominated by generation (14-68 s mean per call), not by embeddings.
+- Not measured: blinded answer quality (judging is outside this cap) and Arabic
+  clause coverage (no adjudication exists for the Arabic pilot cases).
+
+With four calibration-era questions, these numbers describe mechanics and cost on a
+development set only. They are not held-out evidence and support no safety bound.
