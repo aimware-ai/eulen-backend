@@ -48,7 +48,12 @@ from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import RedisConnection
-from eulen.inference.client import CredentialReference, InferenceClient, InferenceError
+from eulen.inference.client import (
+    CredentialReference,
+    InferenceClient,
+    InferenceError,
+    ProviderRejectedRequestError,
+)
 from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT, build_inference_client
 from eulen.inference.visual_embedding import VisualEmbedder, VisualEmbeddingClient
 from eulen.knowledge.corpus import Embedded, EmbedManyFn, PageEmbedded, PageEmbedFn
@@ -57,6 +62,9 @@ from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.observability import configure_observability
 
 logger = logging.getLogger(__name__)
+
+CAPABILITY_REFUSED: Final = 405
+"""The status a visual route answers when the model accepts no image input at all."""
 
 EXIT_OK: Final = 0
 EXIT_PARTIAL: Final = 1
@@ -142,11 +150,29 @@ def build_page_embedder(embedder: VisualEmbedder, model: str | None) -> PageEmbe
     """
     if model is None or not embedder.is_configured:
         return None
+    refused: list[str] = []
 
     async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
+        # A 405 is the route refusing image input for the model itself, not this page
+        # (runs 38653681585 and 38657402822 refused every image identically). The rest
+        # of this run's pages would be refused the same way, so they are not sent; the
+        # next run asks again, so recovery needs no deploy.
+        if refused:
+            return PageEmbedded(vector=None, call=None)
         started = datetime.now(UTC)
         try:
             result = await embedder.embed_document(image=image, text=text)
+        except ProviderRejectedRequestError as error:
+            if error.status_code == CAPABILITY_REFUSED:
+                refused.append(str(error))
+                logger.error(
+                    "The visual route refuses image input for this model; the run's remaining "
+                    "pages are not sent and fall back to text ranking",
+                    extra={"visual_model": model, "provider_refusal": str(error)},
+                )
+            else:
+                logger.warning("Visual embedding refused; this page is not visually rankable")
+            return PageEmbedded(vector=None, call=None)
         except InferenceError:
             logger.warning("Visual embedding unavailable; this page is not visually rankable")
             return PageEmbedded(vector=None, call=None)

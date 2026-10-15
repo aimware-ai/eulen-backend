@@ -301,3 +301,91 @@ async def test_a_visual_hit_is_served_without_touching_the_delegate(
     assert outcome.state is CapabilityState.OK
     assert [p.text for p in outcome.passages] == ["The visually-ranked page."]
     assert embedder.calls == 1
+
+
+# ------------------------------------------- the Hold's fallback, charged to the student ---
+
+
+async def test_the_holds_refusal_falls_back_and_its_rerank_is_charged_to_the_student_once(
+    database: Database, metering: CreditService
+) -> None:
+    """The production path while visual ingestion is on Hold: the provider refuses the
+    visual call (the live HTTP 405), the hybrid arm answers, and the billed rerank that
+    ordered it lands on the asking student's action as exactly one reranking line, priced
+    from the provider's receipt and never also recorded as Eulen's (§32.83,
+    founder decision 2026-10-15)."""
+    from sqlalchemy import select
+
+    from eulen.accounts.ledger import ComputePurpose, ModelCall
+    from eulen.accounts.metering import Action, LedgerLine
+    from eulen.accounts.models import User
+    from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
+    from eulen.inference.client import CredentialReference, ProviderRejectedRequestError
+    from eulen.knowledge.rerank import HostedReranker
+
+    rerank_model = "Qwen/Qwen3-Reranker-0.6B"
+    document_id = await _cleared_document(database)
+    await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
+    await _page_embedding(database, document_id, page=1, vector=_visual_unit_vector(0))
+    embedder = FakeEmbedder(
+        raises=ProviderRejectedRequestError(
+            405,
+            "Model nvidia/llama-nemotron-embed-vl-1b-v2 does not accept image input",
+        )
+    )
+    platform: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        platform.append(call)
+
+    reranker = HostedReranker(
+        base_url="https://api.deepinfra.com/v1/inference",
+        model=rerank_model,
+        credential=CredentialReference(
+            entry_point="RETRIEVAL_RERANKER_API_KEY", read=lambda: "k" * 24
+        ),
+        timeout_seconds=5.0,
+        max_retries=0,
+        http_client=httpx2.AsyncClient(
+            transport=httpx2.MockTransport(
+                lambda request: httpx2.Response(200, json={"scores": [0.9], "input_tokens": 217})
+            )
+        ),
+        record=record,
+    )
+    async with database.session() as session:
+        student = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
+        session.add(student)
+        await session.flush()
+        subscription = Subscription(
+            user_id=student.id, tier=Tier.MACH, status=SubscriptionStatus.ACTIVE
+        )
+        admission = await metering.reserve(
+            session, subscription, action=Action.LOW_REASONING_MESSAGE, now=datetime.now(UTC)
+        )
+    assert admission.reservation is not None
+
+    outcome = await _rung(database, metering, embedder, reranker=reranker).search(
+        _request(reservation_id=admission.reservation.id)
+    )
+
+    assert outcome.state is CapabilityState.OK
+    assert any("Mitosis" in p.text for p in outcome.passages)
+    assert embedder.calls == 1
+    assert platform == []
+    async with database.session() as session:
+        lines = (
+            (
+                await session.execute(
+                    select(LedgerLine).where(LedgerLine.reservation_id == admission.reservation.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    [line] = lines
+    assert line.purpose == ComputePurpose.RERANKING.value
+    assert line.model_requested == rerank_model
+    assert line.input_tokens == 217
+    assert line.user_id == student.id
+    assert line.credits > 0

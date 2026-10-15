@@ -148,6 +148,7 @@ from eulen.accounts.models import User
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.analytics.vendors import Vendor, billed_as
 from eulen.data.engine import Database
+from eulen.knowledge.charging import charger
 from eulen.knowledge.external import boundary
 from eulen.knowledge.external.cache import WebCache
 from eulen.knowledge.external.fetch import (
@@ -399,6 +400,31 @@ class TavilySearch:
             self._client = None
 
 
+BRAVE_QUERY_CHARACTERS: Final = 400
+BRAVE_QUERY_WORDS: Final = 50
+"""Brave's documented bound on `q`: 1-400 characters and at most 50 words
+(https://github.com/brave/brave-search-skills, `skills/web-search/SKILL.md`)."""
+
+
+def brave_query(query: str) -> str:
+    """`query` inside Brave's bound, whole words from the start.
+
+    A turn's query can be the student's whole message, pasted text included. Sent unbounded,
+    Brave refuses it and the web rung reports an error on exactly the turns that needed it;
+    the corpus rungs bound their lexical query for the same reason. Only a single word longer
+    than the whole bound is cut inside itself.
+    """
+    kept: list[str] = []
+    length = 0
+    for word in query.split()[:BRAVE_QUERY_WORDS]:
+        added = len(word) + (1 if kept else 0)
+        if length + added > BRAVE_QUERY_CHARACTERS:
+            break
+        kept.append(word)
+        length += added
+    return " ".join(kept) if kept else query.strip()[:BRAVE_QUERY_CHARACTERS]
+
+
 class BraveSearch:
     """§32.11's primary provider, over the shared `httpx2` client.
 
@@ -448,7 +474,7 @@ class BraveSearch:
         """
         if not self.available() or not query.strip():
             return ()
-        params: dict[str, str | int] = {"q": query.strip(), "count": limit}
+        params: dict[str, str | int] = {"q": brave_query(query), "count": limit}
         search_lang = _primary_subtag(language)
         if search_lang is not None and search_lang in BRAVE_SEARCH_LANGUAGES:
             params["search_lang"] = search_lang
@@ -836,7 +862,9 @@ class WebSearchSource:
             )
         if not passages:  # pragma: no cover — boundary.extract guarantees non-blank text
             return ()
-        reranked = await self._reranker.rerank(request.query, passages)
+        reranked = await self._reranker.rerank(
+            request.query, passages, charge=charger(self._credits, request)
+        )
         return tuple(reranked[: max(1, request.wanted)])
 
     async def _read(

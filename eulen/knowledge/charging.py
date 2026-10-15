@@ -20,6 +20,7 @@ from datetime import datetime
 from eulen.accounts.credits import CreditService, VendorUse
 from eulen.accounts.ledger import ModelCall, Purpose
 from eulen.analytics.vendors import Vendor
+from eulen.knowledge.rerank import Charge
 from eulen.knowledge.sources import SourceRequest
 
 logger = logging.getLogger(__name__)
@@ -75,4 +76,17 @@ async def charge_call(metering: CreditService, request: SourceRequest, *, call: 
         logger.warning("A retrieval model call could not be recorded", exc_info=True)
 
 
-__all__ = ["charge_call", "charge_vendor"]
+def charger(metering: CreditService, request: SourceRequest) -> Charge:
+    """Bind `request`'s action as the place each billed rerank receipt is charged.
+
+    Handed to the rerank stage, so the receipt it receives from the provider is charged once,
+    to the student who asked, exactly as `charge_call` charges a rung's own embedding.
+    """
+
+    async def charge(call: ModelCall) -> None:
+        await charge_call(metering, request, call=call)
+
+    return charge
+
+
+__all__ = ["charge_call", "charge_vendor", "charger"]

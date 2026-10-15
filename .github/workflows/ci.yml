@@ -225,7 +225,8 @@ jobs:
           uv run --frozen python -m tools.stop_families \
             --pool .stopping-question-pool/questions.jsonl \
             --out .stopping-family-pool \
-            --prior-metadata .stopping-family-prior/.stopping-family-pool/metadata.jsonl
+            --prior-metadata .stopping-family-prior/.stopping-family-pool/metadata.jsonl \
+            --sha "$GITHUB_SHA"
           mkdir -p eval/stop/validation/evidence
           cp .stopping-family-pool/summary.json \
             "eval/stop/validation/evidence/families-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
@@ -1019,7 +1020,7 @@ jobs:
           done
           uv run --frozen python -m tools.stop_workload \
             --out "eval/stop/validation/evidence/workload-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.jsonl" \
-            --budget-usd "$APPROVED_BUDGET" "${prior[@]}"
+            --budget-usd "$APPROVED_BUDGET" --sha "$GITHUB_SHA" "${prior[@]}"
       - name: Verify the approved visual provider contract
         if: inputs.stop_evaluation == 'visual'
         env:
@@ -1039,7 +1040,7 @@ jobs:
           done
           uv run --frozen python -m tools.stop_visual \
             --out "eval/stop/validation/evidence/visual-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.jsonl" \
-            --budget-usd "$APPROVED_BUDGET" "${prior[@]}"
+            --budget-usd "$APPROVED_BUDGET" --sha "$GITHUB_SHA" "${prior[@]}"
       - uses: ./.github/actions/r2-artifact
         if: always()
         with:

@@ -832,6 +832,26 @@ async def test_a_topic_read_until_it_repeats_ends_saturated_before_the_ceiling(
     assert run.confidence is not None and run.confidence >= Decimal(str(threshold))
 
 
+@pytest.mark.parametrize("corpus", [EN, AR], ids=lambda corpus: corpus.language)
+async def test_a_saturating_topic_never_ends_saturated_when_stopping_cannot_be_measured(
+    database: Database,
+    database_settings: AppSettings,
+    monkeypatch: pytest.MonkeyPatch,
+    corpus: Corpus,
+) -> None:
+    """The same evidence that saturates a measured run, with the embedding provider down:
+    the semantic calibration cannot be applied to lexical coverage, so the run keeps
+    researching to its ceiling instead of stopping on a signal it was not calibrated for."""
+    built, run_id = await _saturating_run(database, database_settings, monkeypatch, corpus)
+
+    await deep_research.execute(run_id, _collaborators(built, Embedder(fails=True)))
+
+    run = await _run(built, run_id)
+    assert run.status is DeepResearchStatus.COMPLETED
+    assert run.stop_reason is not DeepResearchStopReason.SATURATED
+    assert run.batches_completed == 6
+
+
 # ------------------------------------------------------------------- task origin ---
 
 

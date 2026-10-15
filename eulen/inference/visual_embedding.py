@@ -100,6 +100,17 @@ def _document_message(
     return {"role": EmbedRole.DOCUMENT.value, "content": content}
 
 
+def provider_input_type(role: str) -> str:
+    """A retrieval role as DeepInfra's OpenAI-compatible route names it.
+
+    The model vendor accepts images only as passages, and `passage` carries the measured
+    `passage: ` prefix; DeepInfra refused page images sent as `document` (HTTP 405, CI run
+    38653681585). Shared with `tools/pixel_retrieval.py` so evaluation and production send
+    the same request.
+    """
+    return "passage" if role == EmbedRole.DOCUMENT.value else role
+
+
 def _query_message(text: str) -> dict[str, Any]:
     return {"role": EmbedRole.QUERY.value, "content": [{"type": "text", "text": text}]}
 
@@ -198,9 +209,7 @@ class VisualEmbeddingClient:
             payload = {
                 "model": self.model,
                 "input": [message["content"]],
-                "input_type": (
-                    "passage" if message["role"] == EmbedRole.DOCUMENT.value else message["role"]
-                ),
+                "input_type": provider_input_type(message["role"]),
                 "encoding_format": "float",
             }
         else:
@@ -323,4 +332,5 @@ __all__ = [
     "VisualEmbedder",
     "VisualEmbeddingClient",
     "VisualEmbeddingNotConfiguredError",
+    "provider_input_type",
 ]

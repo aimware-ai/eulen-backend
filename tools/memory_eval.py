@@ -95,7 +95,7 @@ from eulen.memory.models import (
 )
 from tools import clients
 from tools.free_stack_stats import BOOTSTRAP, Paired, holm, paired_bootstrap, quantile_interval
-from tools.paths import REPOSITORY_ROOT
+from tools.paths import REPOSITORY_ROOT, text_bytes
 from tools.scratch import ScratchDatabase
 from tools.spend import DevelopmentSpend, recorder
 from tools.spend import Usage as SpendUsage
@@ -701,7 +701,7 @@ def _digest(paths: Iterable[Path]) -> str:
     hasher = hashlib.sha256()
     for path in sorted(paths):
         hasher.update(path.name.encode())
-        hasher.update(path.read_bytes())
+        hasher.update(text_bytes(path))
     return hasher.hexdigest()
 
 

@@ -396,6 +396,7 @@ def build_knowledge_runtime(
         return factory(
             database=database,
             reranker=reranker,
+            metering=metering,
             embedding_model=settings.embedding_model,
             english_configuration=settings.retrieval_text_search_config_en,
             arabic_configuration=settings.retrieval_text_search_config_ar,

@@ -1,9 +1,10 @@
 """§10.5's rerank stage: the hosted GPU route, the local cross-encoder, and the honest
-absence of one (§18.9 Group C, §32.44).
+absence of one (§18.9, §32.44).
 
-**The stage is a "better results at fewer tokens" move, not a capability.** It reaches no
-student credit, opens no reservation and is platform-borne compute — so every failure path
-here returns the input order rather than raising. §10.5 places it last precisely because
+**The stage is a "better results at fewer tokens" move, not a capability**, so every failure
+path here returns the input order rather than raising. Its billed receipts are charged once,
+to the action that asked through the caller's `charge`, or to Eulen's own record when no
+action did. §10.5 places it last precisely because
 everything before it has already ranked, and a reranker that raised would turn a quality
 improvement into an outage on the busiest path in the product.
 
@@ -65,6 +66,64 @@ async def test_a_billed_receipt_is_recorded_even_when_scoring_degrades(
     assert recorded[0].purpose is ComputePurpose.RERANKING
     assert recorded[0].input_tokens == 217
     assert not recorded[0].estimated
+
+
+async def test_a_requesting_actions_charge_takes_the_receipt_instead_of_the_platform() -> None:
+    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.1, 0.9], "input_tokens": 217}))
+    platform: list[ModelCall] = []
+    charged: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        platform.append(call)
+
+    async def charge(call: ModelCall) -> None:
+        charged.append(call)
+
+    stage.record = record
+    await stage.rerank("query", [passage("a"), passage("b")], charge=charge)
+    assert platform == []
+    assert [(call.purpose, call.input_tokens) for call in charged] == [
+        (ComputePurpose.RERANKING, 217)
+    ]
+
+
+async def test_an_unbilled_route_charges_nobody_even_when_an_action_asks() -> None:
+    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.4], "input_tokens": 217}))
+    charged: list[ModelCall] = []
+
+    async def charge(call: ModelCall) -> None:
+        charged.append(call)
+
+    assert stage.record is None
+    await stage.rerank("query", [passage("a")], charge=charge)
+    assert charged == []
+
+
+async def test_each_billed_attempt_of_a_retried_call_is_charged_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def instant(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", instant)
+    answers = [
+        httpx2.Response(503, json={"input_tokens": 100}),
+        httpx2.Response(200, json={"scores": [0.2, 0.8], "input_tokens": 120}),
+    ]
+    stage = hosted(lambda _: answers.pop(0), retries=1)
+    platform: list[ModelCall] = []
+    charged: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        platform.append(call)
+
+    async def charge(call: ModelCall) -> None:
+        charged.append(call)
+
+    stage.record = record
+    await stage.rerank("query", [passage("a"), passage("b")], charge=charge)
+    assert platform == []
+    assert [call.input_tokens for call in charged] == [100, 120]
 
 
 @pytest.mark.parametrize("tokens", [None, True, -1, "217"])

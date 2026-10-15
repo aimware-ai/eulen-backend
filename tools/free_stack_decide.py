@@ -24,7 +24,6 @@ has a grade; a page that does not exist for a query is missing, not zero.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import statistics
 from collections import Counter, defaultdict
@@ -41,7 +40,7 @@ from tools import free_stack_stats as stats
 from tools.free_stack_lattice import Config
 from tools.free_stack_metrics import PRIMARY, Grades
 from tools.free_stack_trace import MEASURED
-from tools.paths import REPOSITORY_ROOT, fingerprint
+from tools.paths import REPOSITORY_ROOT, fingerprint, text_sha256
 
 OUTPUT: Final = REPOSITORY_ROOT / "eval/launch/free-stack-v2/decision.json"
 PREREGISTRATION: Final = (
@@ -562,7 +561,7 @@ def provenance(evidence: Evidence) -> dict[str, Any]:
         }
     )
     return {
-        "preregistration_sha256": hashlib.sha256(PREREGISTRATION.read_bytes()).hexdigest(),
+        "preregistration_sha256": text_sha256(PREREGISTRATION),
         "inputs": {
             name: fingerprint(path) for name, path in sorted(files.items()) if path.exists()
         },

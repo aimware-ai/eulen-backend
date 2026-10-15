@@ -20,6 +20,7 @@ from eulen.agent.stopcondition import StopWeights, new_statistics
 from eulen.knowledge.evaluation import gold as gold_set
 from tools import stop_calibration as calibration
 from tools import stop_embeddings
+from tools.paths import text_sha256
 
 WEIGHTS = StopWeights(coverage=0.4, consistency=0.3, saturation=0.3, threshold=0.7, min_sources=3)
 
@@ -135,8 +136,8 @@ def test_the_record_shows_the_premature_count_for_every_minimum_sources_checked(
 def test_the_record_names_the_gold_set_it_was_derived_from(derived: dict[str, Any]) -> None:
     directory = gold_set.default_directory(calibration.REPOSITORY_ROOT)
 
-    assert derived["gold"]["corpus_sha256"] == calibration._sha256(directory / gold_set.CORPUS_FILE)
-    assert derived["gold"]["pairs_sha256"] == calibration._sha256(directory / gold_set.PAIRS_FILE)
+    assert derived["gold"]["corpus_sha256"] == text_sha256(directory / gold_set.CORPUS_FILE)
+    assert derived["gold"]["pairs_sha256"] == text_sha256(directory / gold_set.PAIRS_FILE)
     assert derived["gold"]["documents"] == {"en": 108, "ar": 107}
 
 

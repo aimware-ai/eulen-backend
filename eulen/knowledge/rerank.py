@@ -1,13 +1,16 @@
-"""The cross-encoder rerank stage, behind one protocol (§10.5, §18.9 Group C, §32.44).
+"""The cross-encoder rerank stage, behind one protocol (§10.5, §18.9, §32.44).
 
 **A deliberate "better results at fewer tokens" move** (§10.5). The rerank removes passages
 that would otherwise consume context budget without earning it — it is one of the few stages
 in this backend that makes an answer both better and cheaper, which is why §10.5 places it
 after every cheap signal rather than instead of one.
 
-**Platform-borne compute** (§18.9 Group C). Hosted receipts are recorded with the
-reranking purpose where the deployment has a priced provider account. No student
-reservation is opened or charged. Unknown usage is reported as unverified, never as free.
+**Charged to the action that caused it** (§18.9, §32.83). Where the
+deployment reranks on a priced provider account, each provider receipt is charged once with
+the reranking purpose: to the student's turn or run through the caller's `charge`, or to
+Eulen through the deployment's `record` when no action asked (an evaluation, a sweep). A
+self-hosted route with no per-token price charges nobody. Unknown usage is reported as
+unverified, never as free.
 
 **The model is configuration, and its absence is a state rather than a failure** (§32.44).
 `:func:`build`` returns a real implementation either way: a configured `retrieval_reranker_model`
@@ -33,7 +36,7 @@ retrieval source already follow.
 **Every failure path returns the input order.** §10.5 places this stage last precisely because
 everything before it has already ranked: a reranker that raised, timed out, or answered a
 malformed body would turn a quality improvement into an outage on the busiest path in the
-product, for a stage §18.9 classifies as platform compute rather than a capability. The stage
+product, for a stage that improves ordering rather than providing a capability. The stage
 therefore bounds its own call and degrades rather than letting the rung's deadline turn into an
 `error` — and it never *shrinks* the candidate set (the caller's own `top_k` is what filters),
 so a library or route that dropped candidates cannot silently make the selection smaller.
@@ -54,6 +57,10 @@ import httpx2
 from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.inference.client import CredentialReference
 from eulen.knowledge.passages import Passage
+
+Charge = Callable[[ModelCall], Awaitable[None]]
+"""Where one billed rerank receipt is charged: the requesting action's ledger, normally
+`eulen.knowledge.charging.charge_call` bound to the request."""
 
 logger = logging.getLogger(__name__)
 
@@ -79,8 +86,14 @@ class Reranker(Protocol):
         """Whether this deployment has a cross-encoder at all. No I/O."""
         ...
 
-    async def rerank(self, query: str, passages: Sequence[Passage]) -> tuple[Passage, ...]:
-        """`passages`, reordered most relevant first."""
+    async def rerank(
+        self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
+    ) -> tuple[Passage, ...]:
+        """`passages`, reordered most relevant first.
+
+        `charge` receives each billed receipt of this call, so the cost lands on the action
+        that asked; an implementation that bills nothing ignores it.
+        """
         ...
 
 
@@ -98,7 +111,9 @@ class NoReranker:
     def is_configured(self) -> bool:
         return False
 
-    async def rerank(self, query: str, passages: Sequence[Passage]) -> tuple[Passage, ...]:
+    async def rerank(
+        self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
+    ) -> tuple[Passage, ...]:
         return tuple(passages)
 
 
@@ -134,7 +149,7 @@ def _log(
 
 @dataclass(slots=True)
 class HostedReranker:
-    """§10.5's rerank stage, served by a GPU-backed rerank route (§10.5, §18.9 Group C).
+    """§10.5's rerank stage, served by a GPU-backed rerank route (§10.5, §18.9).
 
     The production transport. One instance per process, holding the shared `httpx2.AsyncClient`
     every other rung's HTTP traffic uses where one is supplied — the same seam
@@ -170,11 +185,15 @@ class HostedReranker:
     def is_configured(self) -> bool:
         return True
 
-    async def rerank(self, query: str, passages: Sequence[Passage]) -> tuple[Passage, ...]:
+    async def rerank(
+        self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
+    ) -> tuple[Passage, ...]:
         """Reorder `passages` for `query`, or leave them as they are.
 
         Every failure path returns the input order. The call is bounded by this object's own
         timeout so a slow route costs the ordering rather than the rung's whole deadline.
+        Each billed receipt goes to `charge` when the caller has an action to charge, and to
+        the deployment's own `record` otherwise; never to both.
         """
         if not passages:
             return ()
@@ -184,7 +203,7 @@ class HostedReranker:
                 self._record(len(passages), started, "degraded:account_unavailable")
                 return tuple(passages)
             async with asyncio.timeout(self.timeout_seconds):
-                scores = await self._score(query, passages)
+                scores = await self._score(query, passages, charge)
         except TimeoutError:
             logger.warning(
                 "Hosted rerank timed out; keeping the produced order",
@@ -221,7 +240,7 @@ class HostedReranker:
         )
 
     async def _score(
-        self, query: str, passages: Sequence[Passage]
+        self, query: str, passages: Sequence[Passage], charge: Charge | None
     ) -> tuple[tuple[Passage, ...], int | None] | None:
         """The scores, mapped back onto `passages`, or `None` where the body is unusable.
 
@@ -235,6 +254,9 @@ class HostedReranker:
             "documents": [passage.text for passage in passages],
         }
         assert self.http_client is not None  # narrowed by __post_init__
+        # `record` is set only where this route bills per token; an unbilled route charges
+        # nobody, whoever asked.
+        recorder = None if self.record is None else (charge or self.record)
 
         last_status: int | None = None
         for attempt in range(1, self.max_retries + 2):
@@ -253,7 +275,7 @@ class HostedReranker:
             except httpx2.HTTPError as error:
                 raise RuntimeError(f"The hosted rerank call failed: {error}") from error
 
-            if self.record is not None:
+            if recorder is not None:
                 try:
                     receipt = response.json()
                 except ValueError:
@@ -261,7 +283,7 @@ class HostedReranker:
                 tokens = receipt.get("input_tokens") if isinstance(receipt, dict) else None
                 if type(tokens) is int and tokens >= 0:
                     recording = asyncio.ensure_future(
-                        self.record(
+                        recorder(
                             ModelCall(
                                 purpose=ComputePurpose.RERANKING,
                                 model_requested=self.model,
@@ -429,8 +451,11 @@ class CrossEncoderReranker:
             )
         return self._ranker
 
-    async def rerank(self, query: str, passages: Sequence[Passage]) -> tuple[Passage, ...]:
-        """Reorder `passages` for `query`, or leave them as they are.
+    async def rerank(
+        self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
+    ) -> tuple[Passage, ...]:
+        """Reorder `passages` for `query`, or leave them as they are. In-process inference has
+        no provider receipt, so `charge` is never called.
 
         Every failure path returns the input order — including the deadline below, which
         exists so a CPU-bound pass that cannot finish inside the budget degrades the ordering
@@ -556,6 +581,7 @@ def build(
 __all__ = [
     "BACKOFF_BASE_SECONDS",
     "RETRYABLE_STATUSES",
+    "Charge",
     "CrossEncoderReranker",
     "HostedReranker",
     "NoReranker",

@@ -10,7 +10,6 @@ import argparse
 import asyncio
 import hashlib
 import json
-import os
 import random
 import time
 import uuid
@@ -28,13 +27,14 @@ from sqlalchemy.orm import class_mapper
 from config import Environment, load_settings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import ComputePurpose
+from eulen.accounts.ledger import CallPurpose, ComputePurpose, Purpose
 from eulen.accounts.metering import CreditLedgerEntry, LedgerLine
 from eulen.accounts.models import Language, User
 from eulen.accounts.pricing.catalog import ModelKey, default_catalog
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.agent import deep_research
 from eulen.agent.models import DeepResearchRun, DeepResearchStatus
+from eulen.analytics.activity import Activity
 from eulen.analytics.tinybird import CostEvent, CostLedgerStream
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message
@@ -48,16 +48,21 @@ from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.models import CorpusChunk
 from eulen.knowledge.runtime import build_knowledge_runtime
+from tools import spend as development_spend
 from tools import stop_calibration
-from tools.paths import REPOSITORY_ROOT
+from tools.paths import REPOSITORY_ROOT, text_sha256
 from tools.scratch import ScratchDatabase
-from tools.stop_evidence import journal, prior_spend, require_evaluation_route
+from tools.spend import DevelopmentSpend, Usage
+from tools.stop_evidence import journal, prior_spend, require_commit, require_evaluation_route
 
 CHAT = "deepseek-ai/DeepSeek-V4-Flash-0731"
 EMBEDDING = "Qwen/Qwen3-Embedding-0.6B"
 RERANKER = "Qwen/Qwen3-Reranker-0.6B"
 VISUAL = "nvidia/llama-nemotron-embed-vl-1b-v2"
 VISUAL_CONTEXT = 10240
+ACTIVITY = Activity.RETRIEVAL_EVAL_TIER2
+"""The register activity this evaluation's provider spend is filed under: the same §18.9
+Group D member the blinded judges and stopping embeddings already file under."""
 CONTEXTS = {CHAT: 1048576, EMBEDDING: 32768, RERANKER: 32768}
 
 
@@ -132,6 +137,10 @@ class Receipts:
         self.phase = "setup"
         self.contexts = {VISUAL: VISUAL_CONTEXT} if visual_only else CONTEXTS
         self.calls: dict[str, Held] = {}
+        self.spend: DevelopmentSpend | None = None
+        """Files each priced receipt in §18.9's register. Attached once the run opens an
+        unhooked client for it; the receipt hooks must never observe the register's own
+        traffic."""
         path.parent.mkdir(parents=True, exist_ok=True)
 
     async def request(self, request: Any) -> None:
@@ -280,6 +289,31 @@ class Receipts:
                 },
             )
             self.reserved -= held.bound - usd
+        if self.spend is not None:
+            purpose: CallPurpose = (
+                Purpose.CHAT
+                if held.model == CHAT
+                else ComputePurpose.RERANKING
+                if held.model == RERANKER
+                else ComputePurpose.EMBEDDING
+            )
+            filed = await self.spend.record(
+                Usage(
+                    input_tokens=prompt - cached, cached_input_tokens=cached, output_tokens=output
+                ),
+                purpose=purpose,
+                at=held.started,
+                model=held.model,
+            )
+            journal(
+                self.path,
+                {
+                    "event": "registered",
+                    "id": held.identifier,
+                    "activity": ACTIVITY.value,
+                    "reached_stream": filed,
+                },
+            )
 
 
 def registered_cases() -> list[stop_calibration.CuratedCase]:
@@ -294,12 +328,11 @@ def registered_cases() -> list[stop_calibration.CuratedCase]:
 
 def corpus_digest() -> str:
     path = gold_set.default_directory(REPOSITORY_ROOT) / gold_set.CORPUS_FILE
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return text_sha256(path)
 
 
-async def run(path: Path, cap: Decimal, priors: list[Path], seed: int) -> None:
-    if os.environ.get("GITHUB_ACTIONS") != "true":
-        raise ValueError("Complex paid workload runs are restricted to scoped GitHub Actions.")
+async def run(path: Path, cap: Decimal, priors: list[Path], seed: int, sha: str) -> None:
+    require_commit(sha)
     settings = load_settings(Environment.LOCAL)
     require_evaluation_route(settings)
     if (
@@ -321,7 +354,7 @@ async def run(path: Path, cap: Decimal, priors: list[Path], seed: int) -> None:
             "validity": (
                 "Development only; four questions, independence unreviewed; no acceptance claim."
             ),
-            "sha": os.environ.get("GITHUB_SHA"),
+            "sha": sha,
             "provider_cap_usd": str(cap),
             "previous_attempts_usd": str(receipts.reserved),
             "seed": seed,
@@ -363,7 +396,9 @@ async def run(path: Path, cap: Decimal, priors: list[Path], seed: int) -> None:
                 httpx2.AsyncClient(
                     event_hooks={"request": [receipts.request], "response": [receipts.response]}
                 ) as web_http,
+                httpx2.AsyncClient() as register_http,
             ):
+                receipts.spend = development_spend.recorder(scoped, register_http, ACTIVITY)
                 metering = CreditService(
                     scoped,
                     BucketEngine(redis),
@@ -524,8 +559,11 @@ def main() -> None:
     parser.add_argument("--budget-usd", type=Decimal, required=True)
     parser.add_argument("--prior-journal", type=Path, action="append", default=[])
     parser.add_argument("--seed", type=int, default=20261014)
+    parser.add_argument(
+        "--sha", required=True, help="The commit measured; the workflow passes $GITHUB_SHA."
+    )
     args = parser.parse_args()
-    asyncio.run(run(args.out, args.budget_usd, args.prior_journal, args.seed))
+    asyncio.run(run(args.out, args.budget_usd, args.prior_journal, args.seed, args.sha))
 
 
 if __name__ == "__main__":

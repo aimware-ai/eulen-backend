@@ -11,7 +11,6 @@ import argparse
 import asyncio
 import hashlib
 import json
-import os
 import re
 import time
 from collections import Counter
@@ -23,7 +22,7 @@ import httpx2
 
 from eulen.knowledge.external.throttle import retry_after_delay
 from tools.paths import REPOSITORY_ROOT
-from tools.stop_evidence import journal
+from tools.stop_evidence import journal, require_commit
 
 QID = re.compile(r"Q[1-9][0-9]*\Z")
 BATCH = 50
@@ -115,9 +114,8 @@ async def request_metadata(
     return await client.post(f"https://{language}.wikipedia.org/w/api.php", data=params)
 
 
-async def resolve(pool: Path, destination: Path, prior: Path | None = None) -> None:
-    if os.environ.get("GITHUB_ACTIONS") != "true":
-        raise ValueError("Pool-level collection and review run only in scoped GitHub Actions.")
+async def resolve(pool: Path, destination: Path, sha: str, prior: Path | None = None) -> None:
+    require_commit(sha)
     expected = json.loads(POOL_RECORD.read_text(encoding="utf-8"))
     with pool.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
@@ -151,7 +149,7 @@ async def resolve(pool: Path, destination: Path, prior: Path | None = None) -> N
         {
             "event": "registration",
             "pool_sha256": digest,
-            "sha": os.environ.get("GITHUB_SHA"),
+            "sha": sha,
             "questions": dict(counts),
             "article_titles": {language: len(titles) for language, titles in unique.items()},
             "source": "https://www.mediawiki.org/wiki/API:Pageprops",
@@ -284,8 +282,11 @@ def main() -> None:
     parser.add_argument("--pool", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--prior-metadata", type=Path)
+    parser.add_argument(
+        "--sha", required=True, help="The commit measured; the workflow passes $GITHUB_SHA."
+    )
     args = parser.parse_args()
-    asyncio.run(resolve(args.pool, args.out, args.prior_metadata))
+    asyncio.run(resolve(args.pool, args.out, args.sha, args.prior_metadata))
 
 
 if __name__ == "__main__":

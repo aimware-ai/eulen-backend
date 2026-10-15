@@ -676,8 +676,9 @@ tracked on a **separate `activity` dimension** rather than by adding members her
 PostgreSQL's `model_purpose` and `Purpose` retain the twelve generation values above.
 Ledger-only calls use `ComputePurpose`: `embedding` preserves the existing cost value;
 `reranking` identifies hosted cross-encoder compute. Neither creates a generation row.
-Query embeddings remain attributed to the request that caused them; corpus embeddings
-and hosted reranking follow §18.9 Group C. Development activity remains orthogonal.
+Query embeddings and hosted reranking are attributed to the request that caused them
+(hosted reranking since §32.83); corpus embeddings follow §18.9 Group C. Development
+activity remains orthogonal.
 
 Two rules attach to this and both are architectural, not conventional:
 
@@ -1851,7 +1852,7 @@ What remains here is the genuinely complete list of model-related cost Aimware a
 | **Corpus embedding generation** | §10.4, every chunk of the book library | **No** |
 | **Re-OCR and re-embedding after an engine or model change** | §33 items 1 and 12; a real, recurring possibility, not hypothetical | **No** |
 | Grobid reference extraction | §16.4, per academic PDF | **No** (CPU, not tokens) |
-| Cross-encoder reranking | §10.5, every grounded turn — a hosted GPU rerank route (`retrieval_reranker_base_url`), not in-process CPU | **No** — platform-borne compute; never charged to the student. Priced hosted receipts use the `reranking` compute purpose; the provider's spend fuse applies before a call or retry. Missing usage is unverified, never a measured zero. |
+| Cross-encoder reranking with no triggering action | §10.5 — an evaluation run or a background sweep; every rerank a turn or a Deep Research run asks for is charged to that action instead (§32.83) | **No** — recorded with the `reranking` compute purpose from the provider's receipt; the provider's spend fuse applies before a call or retry. Missing usage is unverified, never a measured zero. |
 
 **Memory operations are deliberately absent from Group C.** Under the attribution rule above they belong to the user's buckets in full — lifecycle judgements, embedding on write, and re-embedding after a panel edit — and are charged exactly, through the turn's retention (turn-triggered) or directly (panel-initiated). They are recorded here only to make their absence legible rather than look like an oversight.
 
@@ -3371,6 +3372,14 @@ No other document required an edit, and none was made to one.
 **That mismatch was closed on 2026-09-27.** `economics/` now models the web-search pool as its own pair of buckets beside the general pool and the overage ledger (`economics/eulen_economics/buckets.py`), at the decided caps, and §18.1's worst-case bound includes it; §33.2 item 9 is closed. The per-tier COGS ceilings were re-derived accordingly.
 
 **One further statement was too pessimistic as written**, unrelated to the pool question, and has now been corrected: `EULEN_UX_BLUEPRINT.md` §12.7's "no Arabic-language academic source with genuine public API access was found" is narrowed to the §10.7.1 position — DOAJ and OpenAlex both expose free, key-less Arabic-language filtering, so Arabic academic grounding is reachable; what remains unreachable is an Arabic-*specialist* index without a negotiated licence.
+
+### 32.83 Hosted reranking is charged to the action that asked for it — *superseding 2026-10-14's platform-borne decision*
+**Superseded decision (founder, 2026-10-14).** Hosted cross-encoder reranking was platform-borne compute in §18.9 Group C, never charged to the student.
+**Superseding decision (founder, 2026-10-15).** Reranking is metered, attributed, recorded and reconciled like every other call a student's request causes, with no missing or duplicate charge.
+**Evidence that prompted it.** The paired Deep Research pilot (run 38659510195) reconciled every generation and embedding receipt to a ledger line on the run's reservation, but its 57 hosted rerank receipts reached only the platform cost stream, with no line on any student's reservation.
+**Implementation.** `Reranker.rerank` takes the caller's `charge`; each rung that holds a request (book library, personal material, academic, paper passages, web search) binds it to the request's action through `knowledge.charging.charger`, which charges the student's reservation and falls back to Eulen's record only where the request has none. Each billed provider receipt, including each billed retry attempt, is charged exactly once, to the action or to Eulen, never both. A route with no per-token price (a self-hosted server) charges nobody. Covered by `tests/eulen/knowledge/test_rerank.py` and, against the real ledger, `tests/eulen/knowledge/test_visual_page_source.py`.
+**Recorded rather than deleted** so the reversal is legible to a later reader.
+**Governs.** §10.5, §18.9, §25.2.
 
 ---
 

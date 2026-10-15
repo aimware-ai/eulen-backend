@@ -39,6 +39,14 @@ Defects found and fixed in this closure pass:
 | A rejected provider call journalled as "returned model differs" | `visual-38653681585-1.jsonl` | names the HTTP status, `c306acb` |
 | Wikipedia identity batches failed with HTTP 414 (Arabic titles overflow the URL) | run 38668633323 | form-encoded POST body, `1193bd6` |
 | No reproducible pilot summary | — | `tools.stop_pilot_report` with tests, `c306acb` |
+| Hosted reranking never charged to the student who caused it (57 pilot receipts, none on a reservation); founder decision 2026-10-15 | run 38659510195 ledger export | charged to the requesting action, Architecture §32.83 |
+| Ingestion sent every page to a route that refuses images for the model | runs 38653681585, 38657402822 | per-run stop after a 405 |
+| A long turn became Brave's whole `q`, beyond its documented 400-character / 50-word bound | HTTP 414 audit | `websearch.brave_query` |
+| Pilot spend never reached the §18.9 register | `test_evaluation_spend_coverage` | filed under `retrieval_eval_tier2` |
+| Stop tools read the environment outside `config/`; pixel-arm tests and a harness fake out of date; evidence digests varied with line endings | full gate run 38768751907 (26 failures) | see `RUNTIME_MATRIX.md` |
+
+Every finding is traced from evidence to the production path that carries it, with the test
+that pins it, in `RUNTIME_MATRIX.md`.
 
 ## 2. Scientific validation
 

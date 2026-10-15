@@ -249,6 +249,39 @@ async def test_brave_is_told_the_turn_is_arabic() -> None:
     assert seen["search_lang"] == "ar"
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        " ".join(["التمثيل الضوئي"] * 120),
+        " ".join(["photosynthesis"] * 120),
+        "x" * 900,
+    ],
+    ids=["arabic-words", "english-words", "one-long-token"],
+)
+async def test_a_long_turn_reaches_brave_inside_its_documented_query_bound(query: str) -> None:
+    """A pasted paragraph is a real turn; Brave accepts at most 400 characters and 50 words."""
+    seen: dict[str, str] = {}
+
+    def handler(request_: httpx2.Request) -> httpx2.Response:
+        seen.update(params_of(request_.url))
+        return httpx2.Response(200, json={"web": {"results": []}})
+
+    await BraveSearch("k", client=client(handler), policy=POLICY).search(
+        query, language="ar", limit=5, timeout=1.0
+    )
+
+    sent = seen["q"]
+    assert 0 < len(sent) <= 400
+    assert len(sent.split()) <= 50
+    assert query.startswith(sent)
+
+
+def test_a_query_inside_the_bound_is_sent_whole() -> None:
+    from eulen.knowledge.external.websearch import brave_query
+
+    assert brave_query("  how does   photosynthesis work ") == "how does photosynthesis work"
+
+
 async def test_omitting_search_lang_was_never_neutral_for_brave() -> None:
     """**Why this change is a correction rather than an addition.**
 

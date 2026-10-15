@@ -6,7 +6,6 @@ import argparse
 import asyncio
 import io
 import math
-import os
 from decimal import Decimal
 from pathlib import Path
 
@@ -16,15 +15,15 @@ from PIL import Image, ImageDraw
 from config import Environment, load_settings
 from eulen.inference.client import CredentialReference
 from eulen.inference.visual_embedding import VisualEmbeddingClient, _image_data_uri
-from tools.stop_evidence import journal, require_evaluation_route
-from tools.stop_workload import VISUAL, VISUAL_CONTEXT, Receipts
+from tools import spend as development_spend
+from tools.stop_evidence import journal, require_commit, require_evaluation_route
+from tools.stop_workload import ACTIVITY, VISUAL, VISUAL_CONTEXT, Receipts
 
 PAGE_TEXT = "Mitosis separates replicated chromosomes into two identical nuclei."
 
 
-async def run(path: Path, cap: Decimal, priors: list[Path]) -> None:
-    if os.environ.get("GITHUB_ACTIONS") != "true":
-        raise ValueError("Live contract verification runs only in scoped GitHub Actions.")
+async def run(path: Path, cap: Decimal, priors: list[Path], sha: str) -> None:
+    require_commit(sha)
     if path.exists():
         raise ValueError("Contract evidence must not overwrite an earlier attempt.")
     settings = load_settings(Environment.TEST)
@@ -44,7 +43,7 @@ async def run(path: Path, cap: Decimal, priors: list[Path]) -> None:
             "calls": 2,
             "cap_usd": str(cap),
             "prior_reserved_usd": str(receipts.reserved),
-            "sha": os.environ.get("GITHUB_SHA"),
+            "sha": sha,
             "validity": "Synthetic transport fixture; no quality or acceptance claim.",
             "schema": "https://docs.deepinfra.com/api-reference/embeddings/openai-embeddings",
         },
@@ -65,10 +64,14 @@ async def run(path: Path, cap: Decimal, priors: list[Path]) -> None:
     )
     if len(uri) <= 8 * VISUAL_CONTEXT:
         raise ValueError("The fixture must be too large to fit the context as text.")
-    async with httpx2.AsyncClient(
-        event_hooks={"request": [receipts.request], "response": [receipts.response]},
-        trust_env=False,
-    ) as http:
+    async with (
+        httpx2.AsyncClient(
+            event_hooks={"request": [receipts.request], "response": [receipts.response]},
+            trust_env=False,
+        ) as http,
+        httpx2.AsyncClient() as register_http,
+    ):
+        receipts.spend = development_spend.recorder(settings, register_http, ACTIVITY)
         client = VisualEmbeddingClient(
             base_url="https://api.deepinfra.com/v1/inference",
             model=VISUAL,
@@ -115,8 +118,11 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--budget-usd", type=Decimal, required=True)
     parser.add_argument("--prior-journal", type=Path, action="append", default=[])
+    parser.add_argument(
+        "--sha", required=True, help="The commit measured; the workflow passes $GITHUB_SHA."
+    )
     args = parser.parse_args()
-    asyncio.run(run(args.out, args.budget_usd, args.prior_journal))
+    asyncio.run(run(args.out, args.budget_usd, args.prior_journal, args.sha))
 
 
 if __name__ == "__main__":

@@ -46,7 +46,7 @@ from eulen.data.engine import Database
 from eulen.inference.visual_embedding import VisualEmbedder
 from eulen.knowledge import corpus, ranking
 from eulen.knowledge import text as text_config
-from eulen.knowledge.charging import charge_call
+from eulen.knowledge.charging import charge_call, charger
 from eulen.knowledge.models import (
     CapabilityState,
     CorpusPageEmbedding,
@@ -109,6 +109,7 @@ class CorpusSource:
         candidate_limit: int,
         relevance_floor: float,
         owned: bool,
+        metering: CreditService | None,
         rerank_ceiling: int = 0,
     ) -> None:
         self._kind = kind
@@ -122,6 +123,9 @@ class CorpusSource:
         self._floor = relevance_floor
         self._rerank_ceiling = rerank_ceiling
         self._owned = owned
+        # Where a billed rerank is charged: the request's action. `None` only outside
+        # production (an evaluation tool), where the reranker's own record applies.
+        self._metering = metering
 
     @property
     def kind(self) -> SourceKind:
@@ -216,6 +220,7 @@ class CorpusSource:
                 top_k=request.wanted,
                 floor=self._floor,
                 rerank_ceiling=self._rerank_ceiling,
+                charge=(charger(self._metering, request) if self._metering is not None else None),
             )
             if passages:
                 return passages, False
@@ -368,6 +373,7 @@ def book_library(
     arabic_configuration: str,
     candidate_limit: int,
     relevance_floor: float,
+    metering: CreditService | None,
     rerank_ceiling: int = 0,
 ) -> CorpusSource:
     """Rung 1: the book library's three silos, as one index (§10.5, §32.39)."""
@@ -383,6 +389,7 @@ def book_library(
         relevance_floor=relevance_floor,
         rerank_ceiling=rerank_ceiling,
         owned=False,
+        metering=metering,
     )
 
 
@@ -584,6 +591,7 @@ def personal_material(
     arabic_configuration: str,
     candidate_limit: int,
     relevance_floor: float,
+    metering: CreditService | None,
     rerank_ceiling: int = 0,
 ) -> CorpusSource:
     """Rung 2: the student's own uploads and Library items (§16.1, §32.21).
@@ -604,6 +612,7 @@ def personal_material(
         relevance_floor=relevance_floor,
         rerank_ceiling=rerank_ceiling,
         owned=True,
+        metering=metering,
     )
 
 
@@ -644,6 +653,7 @@ def book_library_visual(
             arabic_configuration=arabic_configuration,
             candidate_limit=candidate_limit,
             relevance_floor=relevance_floor,
+            metering=metering,
             rerank_ceiling=rerank_ceiling,
         ),
         database=database,

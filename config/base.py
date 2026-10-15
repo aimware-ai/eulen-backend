@@ -584,8 +584,8 @@ class AppSettings(BaseSettings):
     Arabic pairs would score noise, which is worse than the fused order it replaced because it
     would look like a ranking.
 
-    Reranking is platform-borne compute rather than a student's token cost (§18.9 Group C): it
-    takes no `purpose`, opens no reservation, and is not charged to any student action."""
+    A billed rerank is charged to the action that asked for it, with the `reranking` compute
+    purpose; one with no triggering action is Eulen's (§18.9, §32.83)."""
 
     retrieval_reranker_base_url: str | None = None
     """The hosted reranker's own route root, or absent (§9.1, §30.3).

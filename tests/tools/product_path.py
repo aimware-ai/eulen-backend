@@ -43,10 +43,17 @@ def harness_settings(api_settings: AppSettings) -> AppSettings:
 def recorded_route(
     monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]
 ) -> None:
-    """Every inference client the process builds answers from `handler`."""
+    """Every inference client the process builds answers from `handler`.
+
+    The production builder's own `http_client` seam is accepted and replaced: whatever pool a
+    caller hands in, the recorded provider is the one that answers.
+    """
 
     def build(
-        settings: AppSettings, *, max_output_tokens: Mapping[str, int] | None = None
+        settings: AppSettings,
+        *,
+        max_output_tokens: Mapping[str, int] | None = None,
+        http_client: httpx.AsyncClient | None = None,
     ) -> InferenceClient:
         return InferenceClient(
             base_url=settings.inference_base_url,

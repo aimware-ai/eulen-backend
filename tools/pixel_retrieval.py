@@ -70,6 +70,7 @@ import numpy as np
 from eulen.accounts.ledger import ComputePurpose
 from eulen.accounts.pricing.catalog import default_catalog
 from eulen.analytics.vendors import Vendor
+from eulen.inference.visual_embedding import provider_input_type
 from eulen.knowledge.corpus import Embedded, EmbedManyFn
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
@@ -666,6 +667,8 @@ async def text_rankings(
             arabic_configuration=settings.retrieval_text_search_config_ar,
             candidate_limit=settings.retrieval_candidate_limit,
             relevance_floor=settings.retrieval_relevance_floor,
+            # An experiment, not a student's action: no rerank charge is attributed.
+            metering=None,
         )
         by_uuid = {document.uuid: document.id for document in documents}
         full: dict[str, list[PageKey]] = {}
@@ -739,7 +742,7 @@ class VisualClient:
                     json={
                         "model": VISUAL_MODEL,
                         "input": [message["content"]],
-                        "input_type": message["role"],
+                        "input_type": provider_input_type(message["role"]),
                         "encoding_format": "float",
                     },
                 )

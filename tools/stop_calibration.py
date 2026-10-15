@@ -27,7 +27,6 @@ registered independent-cluster bounds only after valid collection and adjudicati
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import sys
@@ -44,6 +43,7 @@ from eulen.accounts.pricing import catalog as pricing
 from eulen.agent.stopcondition import Evidence, StopWeights, new_statistics
 from eulen.knowledge.evaluation import gold as gold_set
 from tools import stop_embeddings
+from tools.paths import text_sha256
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 EVIDENCE_PATH: Final = REPOSITORY_ROOT / "eval" / "launch" / "stop_calibration.json"
@@ -274,12 +274,6 @@ def _rows(path: Path) -> list[dict[str, Any]]:
     return [
         json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
     ]
-
-
-def _sha256(path: Path) -> str:
-    """The file's content digest, line endings normalised: the repository stores LF and a
-    Windows checkout may hold CRLF, and the same corpus must give the same record."""
-    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def documents_of(gold: gold_set.GoldSet, language: str) -> dict[str, Document]:
@@ -900,14 +894,14 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
         ),
         "gold": {
             "version": gold.manifest.version,
-            "corpus_sha256": _sha256(directory / gold_set.CORPUS_FILE),
-            "pairs_sha256": _sha256(directory / gold_set.PAIRS_FILE),
+            "corpus_sha256": text_sha256(directory / gold_set.CORPUS_FILE),
+            "pairs_sha256": text_sha256(directory / gold_set.PAIRS_FILE),
             "documents": {
                 language: len(documents_of(gold, language)) for language in gold_set.LANGUAGES
             },
         },
         "stop_set": {
-            "cases_sha256": _sha256(stop_directory / STOP_CASES_FILE),
+            "cases_sha256": text_sha256(stop_directory / STOP_CASES_FILE),
             "cases": {
                 language: len([case for case in curated if case.language == language])
                 for language in gold_set.LANGUAGES
@@ -918,7 +912,7 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
             },
         },
         "labels": {
-            "sha256": _sha256(stop_directory / STOP_LABELS_FILE)
+            "sha256": text_sha256(stop_directory / STOP_LABELS_FILE)
             if (stop_directory / STOP_LABELS_FILE).exists()
             else None,
             "model": annotation.get("model"),
@@ -930,7 +924,7 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
             },
             "judge_agreement": annotation.get("agreement"),
             "adjudication": {
-                "sha256": _sha256(stop_directory / STOP_ADJUDICATIONS_FILE)
+                "sha256": text_sha256(stop_directory / STOP_ADJUDICATIONS_FILE)
                 if (stop_directory / STOP_ADJUDICATIONS_FILE).exists()
                 else None,
                 "added": sum(
@@ -944,7 +938,7 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
             },
         },
         "clauses": {
-            "sha256": _sha256(stop_directory / STOP_CLAUSES_FILE)
+            "sha256": text_sha256(stop_directory / STOP_CLAUSES_FILE)
             if (stop_directory / STOP_CLAUSES_FILE).exists()
             else None,
             "model": clauses.get("model"),
@@ -966,7 +960,7 @@ def build_evidence(directory: Path, stop_directory: Path = STOP_DIRECTORY) -> di
         "vectors": {
             "model": stored.get("model"),
             "count": stored.get("count"),
-            "sha256": _sha256(stop_directory / STOP_VECTORS_FILE)
+            "sha256": text_sha256(stop_directory / STOP_VECTORS_FILE)
             if (stop_directory / STOP_VECTORS_FILE).exists()
             else None,
         },

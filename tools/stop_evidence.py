@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 from urllib.parse import urlsplit
 
 from config.base import AppSettings
@@ -30,6 +31,23 @@ def require_evaluation_route(settings: AppSettings) -> None:
         raise ValueError(
             "Paid stopping evaluation requires its registered DeepInfra standard route."
         )
+
+
+COMMIT: Final = re.compile(r"[0-9a-f]{40}")
+
+
+def require_commit(sha: str) -> str:
+    """The commit a scoped CI run's evidence belongs to, or a refusal.
+
+    The workflow passes `$GITHUB_SHA`; an evaluation started without the commit it measures
+    has no provenance and is refused. Taken as an argument rather than read from the
+    environment, so `config/` stays the only reader of it (§30.3).
+    """
+    if not COMMIT.fullmatch(sha):
+        raise ValueError(
+            "This evaluation runs only in scoped GitHub Actions, which passes the commit SHA."
+        )
+    return sha
 
 
 def journal(path: Path, event: dict[str, Any]) -> None:
