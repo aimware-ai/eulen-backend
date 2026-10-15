@@ -47,6 +47,7 @@ Defects found and fixed in this closure pass:
 | The full gate passed every test and failed the 95% coverage floor (94.12%): the evaluation tools were tested only at their pure edges, and F1–F6 failure paths not at all | full gate run 38787181826 | end-to-end tests of every tool and of those paths; dead code they exposed removed |
 | A stopping measurement the hold could not cover was logged as a provider outage, and the run tried another round before stopping | coverage audit of run 38787181826 | hold exhaustion re-raised; the run stops on `credit_ceiling` where it ran out |
 | An answer released uncited (§10.12) kept the spans that had verified as `verified` citations, so the thread, page jump and export could show sources for claims it no longer attributes; in chat and Deep Research alike | scoped run 38801801046 | `citations.withdrawn`: only the failures are kept, for the failure rate |
+| That fix moved `citations.py`'s digest, so the holds record's staleness gate failed: nothing proved the record still described what a turn sends | full gate run 38808243851 | the module's model-facing surface (corrective instruction; how an answer is parsed and stripped before it becomes history) is now recomputed by the suite, is identical at the measured revision and on the tree, and is declared in `reconciled.json` — no re-measurement, no spend |
 
 Every finding is traced from evidence to the production path that carries it, with the test
 that pins it, in `RUNTIME_MATRIX.md`.
