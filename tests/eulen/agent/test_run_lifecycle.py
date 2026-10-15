@@ -1480,14 +1480,14 @@ async def test_a_correction_the_provider_cannot_make_delivers_the_report_without
 ) -> None:
     world.client.say("plan", Say(PLAN))
     world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"))
-    world.client.say(SYNTHESIS_PURPOSE, Say("Mitosis has a further stage [9]."), Fail())
+    world.client.say(SYNTHESIS_PURPOSE, Say('Mitosis "has a further stage" [9].'), Fail())
     _index(world).table = {"mitosis": [passage("m1")]}
     run_id = await _start(world)
 
     assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
 
     [report] = await _messages(world)
-    assert report.content == "Mitosis has a further stage."
+    assert report.content == 'Mitosis "has a further stage".'
     assert len(world.client.calls(SYNTHESIS_PURPOSE)) == 2  # the draft and its correction
 
 
