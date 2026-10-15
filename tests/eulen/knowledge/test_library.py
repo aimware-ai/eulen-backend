@@ -44,6 +44,7 @@ def _rung(database: Database, *, owned: bool = False, embedding_model: str | Non
         arabic_configuration="arabic",
         candidate_limit=50,
         relevance_floor=0.0,
+        metering=None,
     )
 
 
