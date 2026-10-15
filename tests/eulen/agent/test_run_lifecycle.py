@@ -20,7 +20,7 @@ import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import select
@@ -47,6 +47,7 @@ from eulen.chat.models import Message, MessageRole
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.inference.client import ProviderError
+from eulen.inference.metered import HoldExhaustedError
 from eulen.inference.prompt import region_a
 from eulen.knowledge import retrieval
 from eulen.knowledge.corpus import Embedded
@@ -58,6 +59,8 @@ from tests.eulen.agent.harness import (
     Embedder,
     Fail,
     Interrupt,
+    RecordingNotifier,
+    RecordingStream,
     Retrieval,
     Say,
     World,
@@ -1193,3 +1196,453 @@ async def test_a_resumed_run_sizes_its_steps_against_what_it_has_already_spent(
 
     assert not isinstance(resumed, runs.Outcome)
     assert resumed.carried == spent
+
+
+# --------------------------------------------- a stopping measurement that cannot be used ---
+
+
+class _Measured:
+    """`Embedder`, with what it answers for the question and for the evidence chosen apart."""
+
+    def __init__(self, question: str, evidence: Any) -> None:
+        self.inner = Embedder()
+        self.question = question
+        self.evidence = evidence
+
+    async def __call__(self, text: str) -> Embedded:
+        answered = await self.inner(text)
+        if text == self.question:
+            return answered
+        return cast(Embedded, self.evidence(answered))
+
+
+def _raising(_answered: Embedded) -> Embedded:
+    raise ProviderError("the embedding route is unavailable")
+
+
+def _zero(answered: Embedded) -> Embedded:
+    return Embedded(vectors=([0.0] * 64,), calls=answered.calls)
+
+
+def _narrower(answered: Embedded) -> Embedded:
+    assert answered.vectors is not None
+    return Embedded(vectors=(answered.vectors[0][:32],), calls=answered.calls)
+
+
+def _unanswered(answered: Embedded) -> Embedded:
+    return Embedded(vectors=None, calls=answered.calls)
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [_raising, _zero, _narrower, _unanswered],
+    ids=["unavailable", "zero-vector", "changed-dimension", "no-vector"],
+)
+async def test_evidence_that_cannot_be_measured_never_ends_a_saturating_run_saturated(
+    database: Database,
+    database_settings: AppSettings,
+    monkeypatch: pytest.MonkeyPatch,
+    evidence: Any,
+) -> None:
+    """The question is measured; its evidence is not, in each way a provider can fail. The
+    semantic term goes off for the rest of the run rather than keeping its last number, so the
+    evidence that saturates a measured run reads to the ceiling here."""
+    built, run_id = await _saturating_run(database, database_settings, monkeypatch, EN)
+
+    collaborators = _collaborators(built)
+    collaborators.embed = _Measured(EN.query, evidence)
+
+    await deep_research.execute(run_id, collaborators)
+
+    run = await _run(built, run_id)
+    assert run.status is DeepResearchStatus.COMPLETED
+    assert run.stop_reason is not DeepResearchStopReason.SATURATED
+    assert run.batches_completed == 6
+    checkpoint = RunCheckpoint.from_json(run.checkpoint)
+    assert [record.coverage for record in checkpoint.rounds] == [None] * 6
+
+
+async def test_a_source_whose_passages_cancel_out_cannot_be_measured(world: World) -> None:
+    """Two passages of one source are pooled into one vector; when they point in opposite
+    directions there is no direction left to compare, and the round has no coverage."""
+    world.client.say("plan", Say(PLAN))
+    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"))
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    document = uuid.uuid4()
+    first, second = passage("m1", document=document), passage("m2", document=document)
+    _index(world).table = {"mitosis": [first, second]}
+    inner = Embedder()
+
+    async def opposed(text: str) -> Embedded:
+        answered = await inner(text)
+        if text.startswith(f"{second.document_title}\n{second.text}"):
+            twin = await inner(f"{first.document_title}\n{first.text}")
+            assert twin.vectors is not None
+            return Embedded(vectors=([-value for value in twin.vectors[0]],), calls=answered.calls)
+        return answered
+
+    run_id = await _start(world)
+    collaborators = _collaborators(world)
+    collaborators.embed = opposed
+
+    assert (await deep_research.execute(run_id, collaborators)).status == "completed"
+
+    run = await _run(world, run_id)
+    assert run.stop_reason is DeepResearchStopReason.BATCH_CEILING
+    assert RunCheckpoint.from_json(run.checkpoint).rounds[0].coverage is None
+
+
+def _tamper_none(vectors: dict[str, list[float]], question: str) -> None:
+    vectors.clear()
+
+
+def _tamper_zero(vectors: dict[str, list[float]], question: str) -> None:
+    for key in vectors:
+        vectors[key] = [0.0] * len(vectors[key])
+
+
+def _tamper_width(vectors: dict[str, list[float]], question: str) -> None:
+    for key, value in list(vectors.items()):
+        if key != question:
+            vectors[key] = value[:32]
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [_tamper_none, _tamper_zero, _tamper_width],
+    ids=["missing", "zero", "changed-width"],
+)
+async def test_a_resumed_run_whose_stored_vectors_cannot_be_replayed_measures_nothing_new(
+    world: World, tamper: Any
+) -> None:
+    """Finished rounds are replayed from stored vectors without provider calls. A store that
+    no longer replays cleanly turns the semantic term off instead of mixing a stale number
+    with a fresh one."""
+    import hashlib
+
+    world.client.say("plan", Say(PLAN))
+    world.client.say(
+        PLAN_PURPOSE, Call(("mitosis",)), Say("note one"), Fail(), Call(("nuclei",)), Say("two")
+    )
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    _index(world).table = {"mitosis": [passage("m1")], "nuclei": [passage("n1")]}
+    run_id = await _start(world)
+    collaborators = _collaborators(world, Embedder())
+    with pytest.raises(ProviderError):
+        await deep_research.execute(run_id, collaborators, final_attempt=False)
+    question = hashlib.sha256(f"{world.settings.embedding_model}\0{QUERY}".encode()).hexdigest()
+    async with world.database.session() as session:
+        stored = await session.get(DeepResearchRun, run_id)
+        assert stored is not None
+        checkpoint: dict[str, Any] = dict(stored.checkpoint or {})
+        assert checkpoint["rounds"][0]["coverage"] is not None
+        vectors = dict(checkpoint["stop_embeddings"])
+        tamper(vectors, question)
+        checkpoint["stop_embeddings"] = vectors
+        stored.checkpoint = checkpoint
+
+    assert (await deep_research.execute(run_id, collaborators)).status == "completed"
+
+    rounds = RunCheckpoint.from_json((await _run(world, run_id)).checkpoint).rounds
+    assert len(rounds) >= 2
+    assert all(record.coverage is None for record in rounds[1:])
+
+
+# ------------------------------------------------------------- the hold runs out ---
+
+
+async def _exhausted(*_: object) -> None:
+    raise HoldExhaustedError("the hold cannot cover another call")
+
+
+async def test_a_hold_that_cannot_pay_for_the_first_measurement_ends_the_research(
+    world: World,
+) -> None:
+    world.client.say("plan", Say(PLAN))
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    run_id = await _start(world)
+
+    async def unaffordable(text: str) -> Embedded:
+        raise HoldExhaustedError("the hold cannot cover the measurement")
+
+    collaborators = _collaborators(world)
+    collaborators.embed = unaffordable
+
+    assert (await deep_research.execute(run_id, collaborators)).status == "completed"
+
+    run = await _run(world, run_id)
+    assert run.stop_reason is DeepResearchStopReason.CREDIT_CEILING
+    assert run.batches_completed == 0
+    assert len(world.client.calls(PLAN_PURPOSE)) == _plan_calls(world)  # no round began
+    assert len(await _messages(world)) == 1
+
+
+async def test_a_hold_that_cannot_pay_for_a_rounds_measurement_ends_after_that_round(
+    world: World,
+) -> None:
+    _script_two_rounds(world)
+    run_id = await _start(world)
+    inner = Embedder()
+
+    async def evidence_unaffordable(text: str) -> Embedded:
+        # A stopping measurement of what the round read starts with its title; the
+        # question and the search queries are affordable.
+        if text.startswith("Title "):
+            raise HoldExhaustedError("the hold cannot cover the measurement")
+        return await inner(text)
+
+    collaborators = _collaborators(world)
+    collaborators.embed = evidence_unaffordable
+
+    assert (await deep_research.execute(run_id, collaborators)).status == "completed"
+
+    run = await _run(world, run_id)
+    assert run.stop_reason is DeepResearchStopReason.CREDIT_CEILING
+    assert run.batches_completed == 1
+    assert _index(world).asked == ["mitosis"]
+
+
+async def test_a_hold_that_cannot_pay_for_the_next_round_writes_the_report_from_what_was_found(
+    world: World,
+) -> None:
+    world.client.say("plan", Say(PLAN))
+    world.client.say(
+        PLAN_PURPOSE, Call(("mitosis",)), Say("note one"), Call(("nuclei",), before=_exhausted)
+    )
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    _index(world).table = {"mitosis": [passage("m1")], "nuclei": [passage("n1")]}
+    run_id = await _start(world)
+
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
+
+    run = await _run(world, run_id)
+    assert run.stop_reason is DeepResearchStopReason.CREDIT_CEILING
+    assert run.batches_completed == 1
+    assert [message.content for message in await _messages(world)] == ["The report."]
+
+
+async def test_a_hold_that_cannot_pay_for_a_searchs_query_vector_ends_the_research(
+    world: World,
+) -> None:
+    _script_two_rounds(world)
+    run_id = await _start(world)
+    inner = Embedder()
+
+    async def second_search_unaffordable(text: str) -> Embedded:
+        if text == "nuclei":
+            raise HoldExhaustedError("the hold cannot cover the search")
+        return await inner(text)
+
+    collaborators = _collaborators(world)
+    collaborators.embed = second_search_unaffordable
+
+    assert (await deep_research.execute(run_id, collaborators)).status == "completed"
+
+    run = await _run(world, run_id)
+    assert run.stop_reason is DeepResearchStopReason.CREDIT_CEILING
+    assert run.batches_completed == 1
+    assert _index(world).asked == ["mitosis"]
+
+
+async def test_a_run_that_outlives_its_hold_is_failed_and_its_hold_returned(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No action may outlive its hold: one still working when the hold's lifetime ends is a
+    failure, with the hold given back, rather than work done after its credits were returned."""
+
+    async def slow() -> None:
+        await asyncio.sleep(5)
+
+    world.client.say("plan", Say(PLAN, before=slow))
+    run_id = await _start(world)
+    before = world.buckets.credits_of(world.user.id)
+    held = (await _entry(world, await _run(world, run_id))).held_credits
+    monkeypatch.setattr(world.credits, "seconds_left", lambda reservation, at: 0.2)
+
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "failed"
+
+    run = await _run(world, run_id)
+    assert run.status is DeepResearchStatus.FAILED
+    assert (await _entry(world, run)).status is LedgerStatus.RELEASED
+    assert world.buckets.credits_of(world.user.id) == before + held
+    assert await _messages(world) == []
+
+
+# ---------------------------------------------------------- the report and its ending ---
+
+
+async def test_a_correction_the_provider_cannot_make_delivers_the_report_without_citations(
+    world: World,
+) -> None:
+    world.client.say("plan", Say(PLAN))
+    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"))
+    world.client.say(
+        SYNTHESIS_PURPOSE, Say('Mitosis "invents a quotation" [1] and more [9].'), Fail()
+    )
+    _index(world).table = {"mitosis": [passage("m1")]}
+    run_id = await _start(world)
+
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
+
+    [report] = await _messages(world)
+    assert "[9]" not in report.content and "[1]" not in report.content
+
+
+async def test_a_run_resumed_under_a_lower_ceiling_reports_at_that_ceiling(world: World) -> None:
+    """A deployment that lowered the ceiling while a run was between rounds: the run has already
+    read that many, so it writes its report rather than reading further."""
+    world.client.say("plan", Say(PLAN))
+    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    _index(world).table = {"mitosis": [passage("m1")]}
+    run_id = await _start(world)
+    collaborators = _collaborators(world)
+    with pytest.raises(ProviderError):
+        await deep_research.execute(run_id, collaborators, final_attempt=False)
+    collaborators.settings = world.settings.model_copy(update={"deep_research_batch_ceiling": 1})
+
+    assert (await deep_research.execute(run_id, collaborators)).status == "completed"
+
+    run = await _run(world, run_id)
+    assert run.stop_reason is DeepResearchStopReason.BATCH_CEILING
+    assert run.batches_completed == 1
+
+
+async def test_a_plan_with_no_angles_researches_the_question_itself(world: World) -> None:
+    world.client.say("plan", Say('{"angles": []}'))
+    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"))
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    _index(world).table = {"mitosis": [passage("m1")]}
+    run_id = await _start(world)
+
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
+
+    assert (await _run(world, run_id)).plan == {"angles": [QUERY]}
+
+
+async def test_a_run_requested_before_its_dial_was_recorded_takes_the_students_own(
+    world: World,
+) -> None:
+    _script_two_rounds(world)
+    world.client.script[PLAN_PURPOSE].append(Say("note three"))
+    run_id = await _start(world)
+    async with world.database.session() as session:
+        stored = await session.get(DeepResearchRun, run_id)
+        assert stored is not None
+        stored.checkpoint = {**(stored.checkpoint or {}), "dial": None, "language": None}
+        user = await session.get(User, world.user.id)
+        assert user is not None
+        dial, language = user.reasoning_default.value, user.preferred_language.value
+
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
+
+    checkpoint = RunCheckpoint.from_json((await _run(world, run_id)).checkpoint)
+    assert (checkpoint.dial, checkpoint.language) == (dial, language)
+
+
+class _Unreachable(RecordingStream):
+    async def publish(self, key: str, event: Any) -> Any:
+        raise ConnectionError("the stream is unreachable")
+
+
+async def test_a_run_whose_streams_are_unreachable_still_completes_and_delivers(
+    world: World,
+) -> None:
+    """Progress and the ending are courtesies on top of rows that already say the same thing."""
+    _script_two_rounds(world)
+    world.client.script[PLAN_PURPOSE].append(Say("note three"))
+    run_id = await _start(world)
+    collaborators = _collaborators(world)
+    collaborators.stream = _Unreachable()  # type: ignore[assignment]
+    collaborators.activity = _Unreachable()  # type: ignore[assignment]
+
+    assert (await deep_research.execute(run_id, collaborators)).status == "completed"
+
+    assert (await _run(world, run_id)).status is DeepResearchStatus.COMPLETED
+    assert [message.content for message in await _messages(world)] == ["The report."]
+
+
+async def test_a_second_cancel_keeps_the_first_requests_moment(world: World) -> None:
+    moments: list[datetime | None] = []
+
+    async def cancel_twice() -> None:
+        for _ in range(2):
+            assert await _cancel(world, run_id) is False  # a live executor will close it
+            moments.append((await _run(world, run_id)).cancel_requested_at)
+
+    world.client.say("plan", Say(PLAN))
+    world.client.say(PLAN_PURPOSE, Call(("mitosis",), before=cancel_twice))
+    _index(world).table = {"mitosis": [passage("m1")]}
+    run_id = await _start(world)
+
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "cancelled"
+
+    assert moments[0] is not None and moments[0] == moments[1]
+
+
+class _Undeliverable(RecordingNotifier):
+    async def deliver(self, row: Notification, *, at: datetime) -> None:
+        raise ConnectionError("push is unreachable")
+
+
+async def test_a_task_launched_run_whose_hold_was_closed_reports_its_failure_durably(
+    world: World,
+) -> None:
+    """The occurrence that launched it is gone and its push channel is down; the student's
+    notification row says what happened all the same."""
+    run_id = await _start(
+        world,
+        origin={
+            "task_id": str(uuid.uuid4()),
+            "task_run_id": str(uuid.uuid4()),
+            "label": "Motivation",
+        },
+    )
+    run = await _run(world, run_id)
+    async with world.database.session() as session:
+        entry = (
+            await session.execute(
+                select(CreditLedgerEntry).where(
+                    CreditLedgerEntry.reservation_id == run.reservation_id
+                )
+            )
+        ).scalar_one()
+        entry.status = LedgerStatus.RELEASED
+    collaborators = _collaborators(world)
+    collaborators.notifier = _Undeliverable()  # type: ignore[assignment]
+
+    assert (await deep_research.execute(run_id, collaborators)).status == "failed"
+
+    async with world.database.session() as session:
+        found = await session.execute(
+            select(Notification).where(Notification.user_id == world.user.id)
+        )
+        [notice] = found.scalars().all()
+    assert notice.payload["degraded"] is True
+    assert notice.payload["task"] == "Motivation"
+    assert world.client.requests == []
+
+
+async def test_an_unreadable_run_whose_hold_was_already_closed_is_failed_without_a_release(
+    world: World,
+) -> None:
+    run_id = await _start(world)
+    run = await _run(world, run_id)
+    async with world.database.session() as session:
+        entry = (
+            await session.execute(
+                select(CreditLedgerEntry).where(
+                    CreditLedgerEntry.reservation_id == run.reservation_id
+                )
+            )
+        ).scalar_one()
+        entry.status = LedgerStatus.RELEASED
+        stored = await session.get(DeepResearchRun, run_id)
+        assert stored is not None
+        stored.checkpoint = {"version": 999}
+    before = world.buckets.credits_of(world.user.id)
+
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "failed"
+
+    assert (await _run(world, run_id)).status is DeepResearchStatus.FAILED
+    assert world.buckets.credits_of(world.user.id) == before

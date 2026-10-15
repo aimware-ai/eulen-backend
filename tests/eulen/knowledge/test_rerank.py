@@ -684,3 +684,55 @@ async def test_an_empty_candidate_set_never_loads_a_model(
     _install(monkeypatch, factory)
 
     assert await CrossEncoderReranker("m").rerank("q", []) == ()
+
+
+async def test_an_account_closed_between_attempts_is_not_retried_and_keeps_its_charge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first, billed attempt is charged; the account closes before the retry, so the
+    retry is never sent and the candidates keep their order."""
+    monkeypatch.setattr(rerank, "BACKOFF_BASE_SECONDS", 0.0)
+    sent: list[httpx2.Request] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request)
+        return httpx2.Response(503, json={"input_tokens": 90})
+
+    stage = hosted(answer, retries=2)
+    checks = iter([True, False])
+
+    async def allowed() -> bool:
+        return next(checks)
+
+    charged: list[ModelCall] = []
+
+    async def charge(call: ModelCall) -> None:
+        charged.append(call)
+
+    async def platform(call: ModelCall) -> None:
+        raise AssertionError("A charged action's receipt never reaches the platform.")
+
+    stage.allowed = allowed
+    stage.record = platform
+    candidates = [passage("a"), passage("b")]
+
+    assert await stage.rerank("query", candidates, charge=charge) == tuple(candidates)
+    assert len(sent) == 1
+    assert [call.input_tokens for call in charged] == [90]
+
+
+async def test_a_failure_without_a_json_receipt_is_logged_as_unverified_not_charged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    stage = hosted(lambda _: httpx2.Response(502, text="<html>bad gateway</html>"))
+    recorded: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        recorded.append(call)
+
+    stage.record = record
+    candidates = [passage("a"), passage("b")]
+
+    assert await stage.rerank("query", candidates) == tuple(candidates)
+    assert recorded == []
+    assert "cost unverified" in caplog.text

@@ -141,10 +141,6 @@ def _prove_interval(rule: rrule, zone: ZoneInfo, now: datetime) -> None:
         quantum, expansions = interval * 3600, (("BYMINUTE", 60), ("BYSECOND", 1))
     else:
         quantum, expansions = 86400, (("BYHOUR", 3600), ("BYMINUTE", 60), ("BYSECOND", 1))
-    for name, upper in (("BYHOUR", 23), ("BYMINUTE", 59), ("BYSECOND", 59)):
-        values = [int(value) for value in fields.get(name, "0").split(",")]
-        if any(value < 0 or value > upper for value in values):
-            raise InvalidRecurrenceError("The recurrence contains an invalid clock time.")
     for name, multiplier in expansions:
         values = [int(value) for value in fields.get(name, "0").split(",")]
         for value in values[1:]:

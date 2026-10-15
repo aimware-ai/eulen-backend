@@ -482,3 +482,84 @@ def test_every_zone_resolves_from_the_declared_tz_database_when_the_host_has_non
     finally:
         zoneinfo.reset_tzpath()
         ZoneInfo.clear_cache()
+
+
+# ---------------------------------------------------------------- the interval proof's edges ---
+
+
+@pytest.mark.parametrize(
+    ("rule", "safe"),
+    [
+        ("FREQ=SECONDLY;INTERVAL=600", True),
+        ("FREQ=SECONDLY;INTERVAL=30", False),
+        ("FREQ=HOURLY;BYMINUTE=0,30", True),
+        ("FREQ=HOURLY;BYMINUTE=0,2", False),
+    ],
+)
+def test_secondly_and_hourly_grids_are_proven_like_every_other(rule: str, safe: bool) -> None:
+    def validate() -> None:
+        validate_recurrence(rule, timezone_name="UTC", now=datetime(2026, 10, 14, tzinfo=UTC))
+
+    if safe:
+        validate()
+    else:
+        with pytest.raises(InvalidRecurrenceError, match="five minutes apart"):
+            validate()
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "FREQ=DAILY;BYHOUR=24",
+        "FREQ=DAILY;BYHOUR=-1",
+        "FREQ=DAILY;BYMINUTE=60",
+        "FREQ=DAILY;BYMINUTE=-5",
+        "FREQ=DAILY;BYSECOND=-1",
+    ],
+)
+def test_a_clock_time_outside_the_day_is_refused_before_it_is_proven(rule: str) -> None:
+    """The parser refuses it, so the interval proof only ever reads real clock times."""
+    with pytest.raises(InvalidRecurrenceError, match="could not be parsed"):
+        validate_recurrence(rule, timezone_name="UTC", now=datetime(2026, 10, 14, tzinfo=UTC))
+
+
+def test_a_set_of_dates_rather_than_a_rule_is_refused() -> None:
+    with pytest.raises(InvalidRecurrenceError, match="single recurrence rule"):
+        validate_recurrence(
+            "RDATE:20261015T000000", timezone_name="UTC", now=datetime(2026, 10, 14, tzinfo=UTC)
+        )
+
+
+def test_a_zone_whose_transitions_cannot_be_enumerated_in_bound_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rule is proven against every remaining offset change; a zone with more of them than
+    the bound allows is refused rather than treated as safe in the years not inspected."""
+    monkeypatch.setattr(scheduling, "MAX_TRANSITIONS", 3)
+    scheduling._offset_quantum.cache_clear()
+    try:
+        with pytest.raises(InvalidRecurrenceError, match="simpler recurrence"):
+            validate_recurrence(
+                "FREQ=DAILY;BYHOUR=9",
+                timezone_name=NEW_YORK,
+                now=datetime(2026, 10, 14, tzinfo=UTC),
+            )
+    finally:
+        scheduling._offset_quantum.cache_clear()
+
+
+def test_a_lookup_within_one_interval_of_the_anchor_walks_from_the_anchor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = _watch_walks(monkeypatch)
+    anchor = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
+
+    found = next_occurrence(
+        "FREQ=MINUTELY;INTERVAL=5",
+        timezone_name="UTC",
+        after=anchor + timedelta(minutes=3),
+        anchor=anchor,
+    )
+
+    assert found == anchor + timedelta(minutes=5)
+    assert started == [anchor.replace(tzinfo=None)]

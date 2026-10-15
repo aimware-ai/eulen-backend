@@ -878,10 +878,6 @@ class _Execution:
 
     async def _embed_query(self) -> None:
         """The question's vector, or nothing — a failure leaves the run without a semantic term."""
-        embed = self.c.embed
-        if embed is None:
-            self.semantic_ok = False
-            return
         vector = await self._stop_embedding(
             self.query_text, cached_only=bool(self.checkpoint.rounds)
         )
@@ -909,6 +905,10 @@ class _Execution:
             return None
         try:
             answered = await self._meter_embedding(text)
+        except HoldExhaustedError:
+            # The student's hold cannot pay for the measurement: that ends the research
+            # (§12.3, §18.5), and the callers stop on it. It is not a provider outage.
+            raise
         except InferenceError:
             logger.warning("Stopping embedding unavailable; retaining remaining research rounds")
             return None

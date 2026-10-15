@@ -406,3 +406,36 @@ async def test_a_run_over_no_manifest_completes_with_nothing_ingested(
 
     assert report.ingested == 0
     assert not report.failed
+
+
+async def test_an_unavailable_route_leaves_only_that_page_unrankable() -> None:
+    """A timeout or a server failure says nothing about the model's capability, so unlike a
+    405 it does not stop the run: the next page is still sent, and embedded when it answers."""
+    import httpx2
+
+    from tests.eulen.knowledge.ingestion.conftest import png
+
+    answers: list[httpx2.Response | Exception] = [
+        httpx2.ReadTimeout("the route did not answer"),
+        httpx2.Response(503, json={"error": "overloaded"}),
+        httpx2.Response(200, json={"embeddings": [[0.5, 0.25]], "input_tokens": 812}),
+    ]
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    embed_page = ingest.build_page_embedder(_visual(respond), "vendor/visual-embedder")
+    assert embed_page is not None
+
+    timed_out = await embed_page(png(), "a page")
+    failed = await embed_page(png(), "another page")
+    embedded = await embed_page(png(), "the next page")
+
+    assert (timed_out.vector, timed_out.call) == (None, None)
+    assert (failed.vector, failed.call) == (None, None)
+    assert embedded.vector == [0.5, 0.25]
+    assert embedded.call is not None
+    assert embedded.call.input_tokens == 812

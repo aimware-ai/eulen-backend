@@ -238,3 +238,33 @@ async def test_the_client_closes_only_a_pool_it_opened() -> None:
     assert owning.http_client is not None
     await owning.aclose()
     assert owning.http_client.is_closed
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        [{"index": 0, "embedding": [0.5]}],
+        {"model": "another/model", "data": [{"index": 0, "embedding": [0.5]}]},
+        {"model": MODEL, "data": {"index": 0, "embedding": [0.5]}},
+        {"model": MODEL, "data": []},
+        {"model": MODEL, "data": [[0.5]]},
+        {"model": MODEL, "data": [{"index": "0", "embedding": [0.5]}]},
+        {"model": MODEL, "data": [{"index": 1, "embedding": [0.5]}]},
+    ],
+    ids=[
+        "not-an-object",
+        "another-model",
+        "data-not-a-list",
+        "no-data",
+        "item-not-an-object",
+        "index-not-an-int",
+        "wrong-index",
+    ],
+)
+async def test_a_deepinfra_answer_outside_its_contract_is_refused(answer: object) -> None:
+    """The OpenAI-compatible route must answer for the model asked, with exactly one item at
+    index 0; anything else could rank a page by another model's vector or the wrong item's."""
+    route = Route(httpx2.Response(200, json=answer))
+    client = _client(route, base_url="https://api.deepinfra.com/v1/inference")
+    with pytest.raises(WireContractViolationError, match="response is invalid"):
+        await client.embed_query("q")
