@@ -402,3 +402,157 @@ def test_the_record_prices_its_tokens_from_the_committed_serving_model(
     assert derived["languages"]["en"]["efficiency"]["cost_per_million_input_tokens_usd"] == str(
         rate
     )
+
+
+# ------------------------------------------------------- the curated set's own refusals ---
+
+
+def _cases_file(tmp_path: Path, *rows: dict[str, Any]) -> Path:
+    (tmp_path / calibration.STOP_CASES_FILE).write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8"
+    )
+    return tmp_path
+
+
+def _curated(identifier: str, language: str, *documents: str) -> dict[str, Any]:
+    return {
+        "id": identifier,
+        "language": language,
+        "query": "How do the sources differ?",
+        "sources": [{"document": document, "answers": "a facet"} for document in documents],
+    }
+
+
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        (_curated("c", "en"), "labels no source"),
+        (_curated("c", "en", "en-doc-000", "en-doc-000"), "names one document twice"),
+        (_curated("c", "en", "en-doc-000", "en-doc-999"), r"unknown documents: \['en-doc-999'\]"),
+        (_curated("c", "en", "en-doc-000", "ar-doc-000"), r"mixes languages in \['ar-doc-000'\]"),
+    ],
+)
+def test_a_curated_case_that_cannot_be_measured_is_refused_loudly(
+    tmp_path: Path, row: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        calibration.load_cases(_cases_file(tmp_path, row))
+
+
+def test_an_empty_curated_set_is_refused(tmp_path: Path) -> None:
+    (tmp_path / calibration.STOP_CASES_FILE).write_text("\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="no stop cases"):
+        calibration.load_cases(tmp_path)
+
+
+def test_a_missing_curated_set_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="missing"):
+        calibration.load_cases(tmp_path)
+
+
+def test_absent_label_clause_and_adjudication_evidence_reads_as_none(tmp_path: Path) -> None:
+    assert calibration.load_labels(tmp_path) == {"cases": {}}
+    assert calibration.load_clauses(tmp_path) == {"cases": {}}
+    assert calibration.load_adjudications(tmp_path) == {"cases": {}}
+
+
+def test_only_cases_with_coverable_clauses_in_the_language_become_runs() -> None:
+    gold, _ = calibration.load_cases(calibration.STOP_DIRECTORY)
+    curated = [
+        calibration.CuratedCase(
+            id=identifier,
+            language=language,
+            query="How do mitosis and meiosis differ?",
+            sources=(calibration.SourceLabel(document="en-doc-000", answers="facet"),),
+        )
+        for identifier, language in [
+            ("other-language", "ar"),
+            ("unclaused", "en"),
+            ("empty-clauses", "en"),
+            ("one-carrier", "en"),
+        ]
+    ]
+    clauses = {
+        "cases": {
+            "other-language": {"clauses": [{"satisfied_by": ["ar-doc-000"]}], "neighbourhood": []},
+            "empty-clauses": {"clauses": [{"satisfied_by": []}], "neighbourhood": []},
+            # Both clauses are carried by one document: it is placed once, for the first.
+            "one-carrier": {
+                "clauses": [{"satisfied_by": ["en-doc-000"]}, {"satisfied_by": ["en-doc-000"]}],
+                "neighbourhood": ["en-doc-001", "en-doc-002"],
+            },
+        }
+    }
+
+    cases = calibration.multi_source_cases_for(gold, curated, clauses, "en", ceiling=3)
+
+    assert cases
+    assert {case.query for case in cases} == {"How do mitosis and meiosis differ?"}
+    for case in cases:
+        placed = [[document.id for document in batch] for batch in case.batches]
+        assert sum(batch.count("en-doc-000") for batch in placed) == 1
+        # Its one carrier covers both clauses, so the answer is complete where it is read.
+        assert "en-doc-000" in placed[case.arrival - 1]
+
+
+def test_an_arm_without_vectors_for_a_question_skips_that_run() -> None:
+    document = _document("d", "Title", "text")
+    case = _run("unembedded question", 1, (document,))
+    assert calibration.semantic_rows([case], {}, WEIGHTS)[0]["runs"] == 0
+    assert calibration.hybrid_confidences([case], "en", {}, WEIGHTS) == []
+
+
+def test_an_arm_with_no_rows_reports_why_it_has_no_result() -> None:
+    assert calibration._arm_block([], [], {"model": "m"}, "semantic") == {
+        "available": False,
+        "model": "m",
+        "reason": "no committed vectors for this scenario's queries",
+    }
+
+
+def test_a_threshold_the_sweep_never_tried_counts_nothing() -> None:
+    rows = [{"threshold": 0.5, "premature": 1, "stopped": 2}]
+    assert calibration.premature_count_rows([], rows, 0.75) == (0, 0)
+    assert calibration.premature_count_rows([], rows, 0.5) == (1, 2)
+
+
+def test_a_minimum_sources_outside_the_checked_set_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configured = load_settings(Environment.LOCAL).model_copy(
+        update={"deep_research_stop_min_sources": 7}
+    )
+    monkeypatch.setattr(calibration, "load_settings", lambda environment: configured)
+    with pytest.raises(ValueError, match="min sources 7 is outside"):
+        calibration.build_evidence(gold_set.default_directory(calibration.REPOSITORY_ROOT))
+
+
+def test_the_serving_configuration_is_read_from_its_committed_file(tmp_path: Path) -> None:
+    assert calibration._serving_configuration(tmp_path / "absent.env") == {}
+    path = tmp_path / "serving.env"
+    path.write_text(
+        "# how it is served\n\nINFERENCE_MODEL='a/b'\nnot a setting\nINFERENCE_PROVIDER = \"x\"\n",
+        encoding="utf-8",
+    )
+    assert calibration._serving_configuration(path) == {
+        "INFERENCE_MODEL": "a/b",
+        "INFERENCE_PROVIDER": "x",
+    }
+
+
+def test_an_unnamed_or_uncatalogued_model_has_no_rate() -> None:
+    assert calibration._input_rate({}) is None
+    assert calibration._input_rate({"INFERENCE_MODEL": "nobody/uncatalogued-model"}) is None
+
+
+def test_the_record_is_written_where_asked_and_printed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(calibration, "build_evidence", lambda directory: {"languages": {}})
+    out = tmp_path / "nested" / "record.json"
+
+    assert calibration.main(["--out", str(out)]) == calibration.EXIT_OK
+
+    rendered = _rendered({"languages": {}})
+    assert out.read_text(encoding="utf-8") == rendered
+    assert capsys.readouterr().out == rendered + "\n"

@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
+from tools import stop_safety
 from tools.stop_safety import Observation, RegisteredRun, report, upper_bound
 
 
@@ -76,3 +80,50 @@ def test_missing_runs_and_reassigned_clusters_cannot_improve_the_bound() -> None
 def test_invalid_counts_cannot_produce_a_bound(failures: int, trials: int) -> None:
     with pytest.raises(ValueError):
         upper_bound(failures, trials)
+
+
+def test_a_premature_stop_must_be_an_early_stop() -> None:
+    with pytest.raises(ValueError, match="must be an early-stop event"):
+        Observation(
+            run_id="r",
+            cluster="c",
+            language="en",
+            early_stop=False,
+            premature=True,
+            adjudicated=True,
+        )
+
+
+def test_an_empty_preregistration_proves_nothing() -> None:
+    with pytest.raises(ValueError, match="nonempty set of unique run identifiers"):
+        report(_rows(), registered=[])
+
+
+def test_a_bound_needs_both_preregistered_languages() -> None:
+    english = [row for row in _rows() if row.language == "en"]
+    registered = [
+        RegisteredRun(run_id=row.run_id, cluster=row.cluster, language=row.language)
+        for row in english
+    ]
+    with pytest.raises(ValueError, match="Both preregistered languages"):
+        report(english, registered=registered)
+
+
+def test_the_command_bounds_adjudicated_observations_against_their_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    observations = tmp_path / "observations.json"
+    observations.write_text(json.dumps([row.model_dump() for row in _rows()]), encoding="utf-8")
+    registration = tmp_path / "runs.json"
+    registration.write_text(
+        json.dumps([row.model_dump() for row in _registered()]), encoding="utf-8"
+    )
+    out = tmp_path / "bounds.json"
+    argv = ["stop_safety", str(observations), "--registration", str(registration)]
+    monkeypatch.setattr("sys.argv", [*argv, "--out", str(out)])
+
+    stop_safety.main()
+
+    assert json.loads(out.read_text(encoding="utf-8")) == json.loads(
+        json.dumps(report(_rows(), registered=_registered()))
+    )

@@ -96,7 +96,6 @@ async def collect(destination: Path) -> None:
         raise ValueError("Every registered training shard must be collected exactly once.")
     counts: Counter[str] = Counter()
     families: dict[str, set[str]] = {language: set() for language in LANGUAGES.values()}
-    identifiers: set[str] = set()
     questions: set[str] = set()
     duplicates = 0
     pool = destination / "questions.jsonl"
@@ -130,9 +129,6 @@ async def collect(destination: Path) -> None:
                         row = project(raw, line, shard["path"])
                         if row is None:
                             continue
-                        if row["id"] in identifiers:
-                            raise ValueError("Duplicate source rows prevent an auditable pool.")
-                        identifiers.add(row["id"])
                         # Keep duplicate questions visible rather than inflating independence.
                         duplicates += int(row["question_sha256"] in questions)
                         questions.add(row["question_sha256"])

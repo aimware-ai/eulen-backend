@@ -144,3 +144,24 @@ def test_an_incomplete_pilot_is_refused(tmp_path: Path) -> None:
 def test_nearest_rank_percentiles() -> None:
     assert stop_pilot_report.nearest_rank([3.0, 1.0, 2.0, 4.0], 0.5) == 2.0
     assert stop_pilot_report.nearest_rank([3.0, 1.0, 2.0, 4.0], 0.95) == 4.0
+
+
+def test_the_command_writes_the_report_from_every_named_journal(
+    pilot: tuple[Path, Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal, judges, english = pilot
+    # A judge journal carries every call's receipts; only its adjudications are verdicts.
+    with judges.open("a", encoding="utf-8") as output:
+        output.write(json.dumps({"event": "intent", "id": "j", "bound_usd": "0.001"}) + "\n")
+    out = tmp_path / "report.json"
+    argv = ["stop_pilot_report", str(journal), "--adjudications", str(judges)]
+    argv += ["--judges", str(judges), "--cap-usd", "2", "--out", str(out)]
+    monkeypatch.setattr("sys.argv", argv)
+
+    stop_pilot_report.main()
+
+    written = json.loads(out.read_text(encoding="utf-8"))
+    expected = stop_pilot_report.report(journal, [judges], [judges], Decimal(2), [])
+    assert written == json.loads(json.dumps(expected, sort_keys=True))
+    runs = {(row["case"], row["arm"]): row for row in written["runs"]}
+    assert runs[(english, "candidate")]["clause_coverage"]["clauses_with_support"] == 2

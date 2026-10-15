@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import io
-import math
 from decimal import Decimal
 from pathlib import Path
 
@@ -88,13 +87,9 @@ async def run(path: Path, cap: Decimal, priors: list[Path], sha: str) -> None:
         )
         query = await client.embed_query("How are chromosomes separated during mitosis?")
         document = await client.embed_document(image=buffer.getvalue(), text=PAGE_TEXT)
-    for result in (query, document):
-        if (
-            len(result.vector) != 2048
-            or not all(math.isfinite(value) for value in result.vector)
-            or not any(result.vector)
-        ):
-            raise ValueError("The production visual index requires finite nonzero 2048-d vectors.")
+    # The client itself refuses a non-finite or all-zero vector; the index's width is ours.
+    if any(len(result.vector) != 2048 for result in (query, document)):
+        raise ValueError("The production visual index requires 2048-d vectors.")
     if not query.input_tokens < document.input_tokens < VISUAL_CONTEXT:
         raise ValueError("The document call did not consume the page as an image.")
     journal(

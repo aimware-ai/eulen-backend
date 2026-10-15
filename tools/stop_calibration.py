@@ -401,8 +401,6 @@ def multi_source_cases_for(
                 continue
             carriers.append(documents[options[0]])
             used.add(options[0])
-        if not carriers:
-            continue
         answering = set().union(*clause_sets)
         distractors = [
             documents[identifier]
@@ -656,9 +654,14 @@ def efficiency_from_confidences(
 ) -> dict[str, Any]:
     """What the calibrated arm's runs cost, in rounds and in the context the model re-reads.
 
-    The same measure as `efficiency`, taken from an arm whose confidence is computed per batch
-    rather than through the production statistic — the arm the thresholds are actually set on.
-    `None` means no stop, so every run reaches the ceiling.
+    Taken from the arm whose confidence is computed per batch — the arm the thresholds are
+    actually set on. `None` means no stop, so every run reaches the ceiling.
+
+    Rounds are counted, not estimated: a round is one provider call, so the latency a threshold
+    changes is the call count it changes. The token figures are the evidence read, and the
+    context is that evidence accumulated across the rounds the model re-reads it in; both are
+    derived from the corpus. Priced, the context **excludes the fixed prompt, instructions and
+    tool schemas every round also carries**, so its cost is a floor, and so is any saving.
     """
     rounds: list[int] = []
     read: list[int] = []
@@ -690,45 +693,6 @@ def efficiency_from_confidences(
 
 def _document_tokens(document: Document) -> int:
     return sum(len(item.text) for item in document.evidence()) // _CHARACTERS_PER_TOKEN
-
-
-def efficiency(
-    runs: list[tuple[Case, list[Reading]]], threshold: float | None, minimum: int, ceiling: int
-) -> dict[str, Any]:
-    """What stopping at `threshold` costs, against the run that never stops early.
-
-    Rounds are counted, not estimated: a round is one provider call, so the latency a threshold
-    changes is the call count it changes. The token figures are the evidence read, and the
-    context is that evidence accumulated across the rounds the model re-reads it in; both are
-    derived from the corpus. The cost prices the context at the catalogued input rate and
-    **excludes the fixed prompt, instructions and tool schemas every round also carries**, so
-    it is a floor, and the saving it shows is a floor too.
-    """
-    rounds: list[int] = []
-    evidence: list[float] = []
-    context: list[float] = []
-    for case, run in runs:
-        at = (stopped_at(run, threshold, minimum) if threshold is not None else None) or ceiling
-        per_batch = [_document_tokens(document) for batch in case.batches for document in batch]
-        per_round = [
-            sum(
-                _document_tokens(document)
-                for batch in case.batches[index : index + 1]
-                for document in batch
-            )
-            for index in range(ceiling)
-        ]
-        rounds.append(at)
-        evidence.append(float(sum(per_batch[: max(at, 1)])))
-        context.append(float(sum(sum(per_round[:number]) for number in range(1, at + 1))))
-    return {
-        "runs": len(runs),
-        "rounds_mean": _mean(rounds),
-        "rounds_ceiling": ceiling,
-        "rounds_saved_mean": round(ceiling - _mean(rounds), 3),
-        "evidence_tokens_mean": _mean(evidence),
-        "context_tokens_mean": _mean(context),
-    }
 
 
 def _mean(values: Sequence[float] | Sequence[int]) -> float:

@@ -313,3 +313,125 @@ def test_the_commit_the_workflow_passes_is_the_runs_provenance() -> None:
 
     sha = "cfa9a3092f745dbda13a313006bd23f8a7e64e7d"
     assert require_commit(sha) == sha
+
+
+# ----------------------------------------------------------------- the hold's refusals ---
+
+
+@pytest.mark.parametrize("cap", [Decimal("NaN"), Decimal("Infinity"), Decimal(0), Decimal(-1)])
+def test_a_pilot_needs_a_finite_positive_cap(tmp_path: Path, cap: Decimal) -> None:
+    with pytest.raises(ValueError, match="finite approved cap"):
+        Receipts(tmp_path / "calls.jsonl", cap, [])
+
+
+def test_an_earlier_journal_or_vector_archive_is_never_reused(tmp_path: Path) -> None:
+    journal = tmp_path / "calls.jsonl"
+    journal.write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match="fresh journal"):
+        Receipts(journal, Decimal(1), [])
+    vectors = tmp_path / "vectors.jsonl"
+    vectors.write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match="raw vector archive must also be fresh"):
+        Receipts(tmp_path / "other.jsonl", Decimal(1), [], vectors)
+
+
+def test_earlier_attempts_beyond_the_cap_stop_the_pilot(tmp_path: Path) -> None:
+    earlier = tmp_path / "earlier.jsonl"
+    earlier.write_text(
+        json.dumps({"event": "intent", "id": "a", "bound_usd": "1.5"}) + "\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="already exceed the approved cap"):
+        Receipts(tmp_path / "calls.jsonl", Decimal(1), [earlier])
+
+
+CHAT_ROUTE = "https://api.deepinfra.com/v1/openai/chat/completions"
+EMBEDDING_ROUTE = "https://api.deepinfra.com/v1/openai/embeddings"
+RERANK_ROUTE = f"https://api.deepinfra.com/v1/inference/{RERANKER}"
+
+
+@pytest.mark.parametrize(
+    ("route", "body", "message"),
+    [
+        (CHAT_ROUTE, {"model": CHAT, "max_tokens": 10, "stream": True}, "nonstreaming"),
+        (CHAT_ROUTE, {"model": CHAT, "max_tokens": 10, "service_tier": "priority"}, "standard"),
+        (CHAT_ROUTE, {"model": EMBEDDING, "max_tokens": 10}, "unregistered generation"),
+        (CHAT_ROUTE, {"model": CHAT, "max_tokens": 0}, "unregistered generation"),
+        (CHAT_ROUTE, {"model": CHAT, "max_tokens": 2_000_000}, "unregistered generation"),
+        (CHAT_ROUTE, {"model": CHAT, "max_tokens": 10.5}, "unregistered generation"),
+        (EMBEDDING_ROUTE, {"model": CHAT, "input": ["q"]}, "unregistered embedding"),
+        (EMBEDDING_ROUTE, {"model": EMBEDDING, "input": []}, "unregistered embedding"),
+        (RERANK_ROUTE, {"queries": ["q"], "documents": []}, "Empty reranking"),
+    ],
+)
+async def test_a_request_outside_the_registration_cannot_spend(
+    tmp_path: Path, route: str, body: dict[str, Any], message: str
+) -> None:
+    receipts = Receipts(tmp_path / "calls.jsonl", Decimal(1), [])
+    with pytest.raises(ValueError, match=message):
+        await receipts.request(httpx2.Request("POST", route, json=body))
+    assert not receipts.calls
+    assert receipts.reserved == 0
+
+
+async def _held_chat(receipts: Receipts) -> httpx2.Request:
+    request = httpx2.Request("POST", CHAT_ROUTE, json={"model": CHAT, "max_tokens": 100})
+    await receipts.request(request)
+    return request
+
+
+def _usage(**changes: Any) -> dict[str, Any]:
+    return {"model": CHAT, "usage": {"prompt_tokens": 10, "completion_tokens": 5}, **changes}
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [
+        (b"<html>not json</html>", "No JSON usage receipt."),
+        (_usage(model=EMBEDDING), "The returned model differs from the registration."),
+        ({"model": CHAT}, "No usage block."),
+        (
+            _usage(usage={"prompt_tokens": 10, "completion_tokens": 101}),
+            "Usage exceeds the registered request bounds.",
+        ),
+        (
+            _usage(
+                usage={
+                    "prompt_tokens": 10,
+                    "completion_tokens": 5,
+                    "prompt_tokens_details": {"cached_tokens": 11},
+                }
+            ),
+            "Usage exceeds the registered request bounds.",
+        ),
+    ],
+)
+async def test_a_successful_answer_without_a_valid_receipt_keeps_its_full_hold(
+    tmp_path: Path, reply: bytes | dict[str, Any], reason: str
+) -> None:
+    receipts = Receipts(tmp_path / "calls.jsonl", Decimal(1), [])
+    request = await _held_chat(receipts)
+    bound = receipts.reserved
+    response = (
+        httpx2.Response(200, request=request, content=reply)
+        if isinstance(reply, bytes)
+        else httpx2.Response(200, request=request, json=reply)
+    )
+
+    with pytest.raises(ValueError, match="without valid usage is unverified"):
+        await receipts.response(response)
+
+    events = [json.loads(line) for line in receipts.path.read_text().splitlines()]
+    assert events[-1] == {"event": "unverified_call", "id": events[0]["id"], "reason": reason}
+    assert receipts.reserved == bound == prior_spend([receipts.path])
+
+
+def test_a_pilot_missing_one_of_its_registered_questions_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import stop_calibration
+
+    gold, cases = stop_calibration.load_cases(stop_calibration.STOP_DIRECTORY)
+    without = tuple(case for case in cases if case.id != "ar-stop-002")
+    monkeypatch.setattr(stop_calibration, "load_cases", lambda directory: (gold, without))
+    with pytest.raises(ValueError, match="must all exist"):
+        registered_cases()
