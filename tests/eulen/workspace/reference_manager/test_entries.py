@@ -30,6 +30,22 @@ def test_normalise_doi_strips_resolver_prefix_and_case() -> None:
     assert normalise_doi("doi:10.1234/ABC") == "10.1234/abc"
 
 
+def test_normalise_doi_is_the_products_canonical_form_and_not_a_second_spelling() -> None:
+    """The resolver spellings a vendor's own field carries, the legacy host included.
+
+    This key was once its own prefix loop and it had drifted from
+    `credibility.normalise_doi`: a `dx.doi.org` link was left whole, so one work imported
+    under the old host and the same work imported bare became two records — and this value is
+    what `reference_import_records.doi` stores, so the duplicate outlived the import.
+    """
+    legacy = normalise_doi("https://dx.doi.org/10.1234/ABC")
+    secure = normalise_doi("http://dx.doi.org/10.1234/ABC")
+    bare = normalise_doi("10.1234/abc")
+
+    assert legacy == secure == bare == "10.1234/abc"
+    assert normalise_doi("https://doi.org/10.1234/abc/") == "10.1234/abc"
+
+
 def test_normalise_doi_of_none_or_empty_is_none() -> None:
     assert normalise_doi(None) is None
     assert normalise_doi("") is None

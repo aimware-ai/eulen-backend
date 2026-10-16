@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Final
 
+from eulen.knowledge.external.credibility import normalise_doi as canonical_doi
+
 
 class ItemType(StrEnum):
     """A record's kind, in Eulen's own vocabulary (§16.1, §32.53).
@@ -152,18 +154,17 @@ def normalise_title(title: str) -> str:
 
 
 def normalise_doi(doi: str | None) -> str | None:
-    """A DOI as §16.1's first dedup key reads it — lower-cased, and stripped of a
-    resolver prefix a vendor sometimes includes (`https://doi.org/10.1234/x` and
-    `10.1234/x` are one DOI)."""
-    if not doi:
-        return None
-    cleaned = doi.strip()
-    for prefix in ("https://doi.org/", "http://doi.org/", "doi:"):
-        if cleaned.lower().startswith(prefix):
-            cleaned = cleaned[len(prefix) :]
-            break
-    cleaned = cleaned.strip().casefold()
-    return cleaned or None
+    """A DOI as §16.1's first dedup key reads it.
+
+    **The product's canonical form, not a second spelling of it.** This was its own prefix
+    loop and it had drifted from `credibility.normalise_doi`: it stripped `https://doi.org/`,
+    `http://doi.org/` and `doi:` and left a legacy `dx.doi.org` link whole, so one work
+    arriving under the old resolver host and the same work arriving bare stayed two records.
+    That is the failure `credibility.normalise_doi` enumerates every prefix to prevent, and
+    here it was worse than a missed comparison — this value is also what
+    `reference_import_records.doi` stores, so the duplicate outlived the import that made it.
+    """
+    return canonical_doi(doi)
 
 
 __all__ = [
