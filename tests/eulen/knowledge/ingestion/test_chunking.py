@@ -298,3 +298,51 @@ def test_flags_are_per_page_rather_than_per_document() -> None:
 
     assert by_page[1] == ()
     assert QualityFlag.LOW_EXTRACTION_CONFIDENCE in by_page[2]
+
+
+# --------------------------------------- the repetition gate follows the page, not the file ---
+
+REPEATED = " ".join(["a worked example that a textbook repeats on purpose"] * 12)
+"""Real repetition in a real text layer: a running example restated, which gate 2 would flag
+if it were run on a page nobody recognised."""
+
+
+def _repeating_page(number: int) -> ParsedPage:
+    return ParsedPage(number=number, blocks=(_block(REPEATED, page=number),))
+
+
+def test_the_repetition_gate_runs_only_on_the_pages_an_ocr_engine_read() -> None:
+    """A mixed document is `born_digital=False` for every page, and that used to put a
+    born-digital textbook's own repetition under a gate built for a decoder's."""
+    document = ParsedDocument(
+        pages=(_repeating_page(1), _repeating_page(2)), engine="docling+ocr", born_digital=False
+    )
+
+    by_page = {
+        piece.page: piece.quality_flags for piece in chunk(document, language="en", ocr_pages={2})
+    }
+
+    assert QualityFlag.REPETITION_COLLAPSE not in by_page[1]
+    assert QualityFlag.REPETITION_COLLAPSE in by_page[2]
+
+
+def test_without_a_page_list_the_document_decides_for_every_page() -> None:
+    scanned = ParsedDocument(pages=(_repeating_page(1),), born_digital=False)
+    born_digital = ParsedDocument(pages=(_repeating_page(1),), born_digital=True)
+
+    assert QualityFlag.REPETITION_COLLAPSE in chunk(scanned, language="en")[0].quality_flags
+    assert (
+        QualityFlag.REPETITION_COLLAPSE not in chunk(born_digital, language="en")[0].quality_flags
+    )
+
+
+def test_unpaginated_blocks_of_a_page_judged_document_are_a_text_layers() -> None:
+    """An OCR engine reports pages only, so when pages are named the loose remainder is not
+    OCR output."""
+    document = ParsedDocument(blocks=(_block(REPEATED),), born_digital=False)
+
+    assert QualityFlag.REPETITION_COLLAPSE in chunk(document, language="en")[0].quality_flags
+    assert (
+        QualityFlag.REPETITION_COLLAPSE
+        not in chunk(document, language="en", ocr_pages=frozenset())[0].quality_flags
+    )

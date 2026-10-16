@@ -619,6 +619,9 @@ class Pipeline:
             target_characters=self._chunk_characters,
             overlap_characters=self._chunk_overlap,
             thresholds=self._thresholds,
+            # Page by page for a paginated source, where a mixed document's structural pages
+            # are not OCR output; every other route is judged as the document it is.
+            ocr_pages=frozenset(ocr_pages) if triage is not None else None,
         )
         if assessment is not None and not assessment.accepted:
             # **Advisory, and on purpose** (`capture.py`'s "not a gate"): a capture below a floor

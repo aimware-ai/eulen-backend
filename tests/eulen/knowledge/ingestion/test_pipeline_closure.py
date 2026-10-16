@@ -371,3 +371,86 @@ class _Echo:
 
     def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
         return ParsedDocument(blocks=(ParsedBlock(text="A paragraph of enough length."),))
+
+
+# ------------------------------------------ the repetition gate in a mixed document ---
+
+
+class _RepeatingPaged(StubPaged):
+    """A structural parser whose pages repeat themselves, as a textbook's worked examples do."""
+
+    def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
+        text = " ".join(["a worked example that a textbook repeats on purpose"] * 12)
+        return ParsedDocument(
+            pages=tuple(
+                ParsedPage(
+                    number=number,
+                    blocks=(
+                        ParsedBlock(
+                            text=text,
+                            page=number,
+                            bbox=Rect(top=0.1, left=0.1, width=0.5, height=0.1),
+                        ),
+                    ),
+                )
+                for number in (1, 2)
+            ),
+            engine=self.name,
+            page_count=2,
+        )
+
+
+class _RepeatingOcr(Ocr):
+    """An engine whose reading of a page collapses into a loop."""
+
+    def recognise(
+        self, images: Sequence[PageImage], *, language: str | None = None
+    ) -> ParsedDocument:
+        text = " ".join(["a decoder that has entered a repetition loop repeats itself"] * 12)
+        return ParsedDocument(
+            pages=tuple(
+                ParsedPage(
+                    number=image.number,
+                    blocks=(
+                        ParsedBlock(
+                            text=text,
+                            page=image.number,
+                            bbox=Rect(top=0.1, left=0.1, width=0.5, height=0.1),
+                            confidence=0.9,
+                        ),
+                    ),
+                    confidence=0.9,
+                )
+                for image in images
+            ),
+            engine=self.name,
+            born_digital=False,
+            page_count=len(images),
+        )
+
+
+def test_a_mixed_document_gates_repetition_on_its_ocr_pages_only() -> None:
+    """The defect: one photographed page made the whole document `born_digital=False`, and
+    gate 2 — built for a decoder's collapse — then flagged every born-digital page whose text
+    layer legitimately repeats itself. Page 1 is the text layer, page 2 the recognised one."""
+    from tests.eulen.knowledge.ingestion.test_pipeline import _two_page_mixed_pdf
+
+    extraction = Pipeline(
+        parsers={IngestionRoute.PAGED: _RepeatingPaged(2)}, ocr_engine=_RepeatingOcr()
+    ).extract(_two_page_mixed_pdf(), declared_mime=PDF, language="en")
+
+    assert extraction.ocr_pages == (2,)
+    by_page = {piece.page: piece.quality_flags for piece in extraction.chunks}
+    assert QualityFlag.REPETITION_COLLAPSE not in by_page[1]
+    assert QualityFlag.REPETITION_COLLAPSE in by_page[2]
+
+
+def test_a_fully_scanned_document_still_gates_every_page() -> None:
+    extraction = Pipeline(
+        parsers={IngestionRoute.PAGED: StubPaged(2)}, ocr_engine=_RepeatingOcr()
+    ).extract(imageless_pdf(2), declared_mime=PDF, language="en")
+
+    assert extraction.ocr_pages == (1, 2)
+    assert all(
+        QualityFlag.REPETITION_COLLAPSE in piece.quality_flags for piece in extraction.chunks
+    )
