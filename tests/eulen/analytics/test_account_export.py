@@ -145,7 +145,7 @@ EXPECTED_TABLES = {
 `user_memories` including superseded rows, `library_items`, `documents` with revisions,
 `scheduled_tasks` and runs, `credit_ledger` with its `ledger_lines`, `notifications`, and the
 account's part in its study groups" — the sentence that capability was specified with, when the
-schema had twenty tables and now has fifty-two.
+schema had twenty tables and now has sixty-six.
 
 §25.4's opening line is what governs: "a **full** per-account dataset". A capability that is only
 worth its access controls because it is complete cannot be complete over the schema as it was on

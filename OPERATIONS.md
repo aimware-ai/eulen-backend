@@ -495,6 +495,7 @@ presented — those rows say so.
 | `STRIPE_WEBHOOK_SECRET` | `api` | **Add** the new endpoint secret in Stripe first, redeploy, then remove the old | A mismatch rejects webhooks; the sweeper (`sweep_stripe_events`) is the backstop |
 | `TRACK_A_SHARED_SECRET` | `api`, `worker-scheduled` | **Coordinate with Track A** — it verifies signatures and authenticates §23.4 reads | Deliveries fail with `http_401`-shaped retries and drain once both sides agree; nothing is lost |
 | `ADMIN_API_SECRET` | `api` | Change and redeploy | §19.6's provisioning and §25.4's export are refused until operators have the new value |
+| `SKILL_REVIEW_API_SECRET` | `api` | Change and redeploy | The community-skill review surface (§15.4) refuses until reviewers have the new value; unset, it is unavailable. Deliberately not `ADMIN_API_SECRET`: rotating one leaves the other working |
 | `OBJECT_STORAGE_*` | `api`, workers, `ingest` | Issue a new R2 token, redeploy, revoke | Uploads and presigned reads fail; existing objects are untouched |
 | `EMAIL_API_KEY` | `api`, workers | Rotate in Resend, redeploy | Notification email is skipped; **the durable row still exists** (§17.4) |
 | `TURNSTILE_SECRET_KEY` | `api` | Rotate in Cloudflare, redeploy | §6.3's checkpoint refuses; signup is affected, sign-in is not |
