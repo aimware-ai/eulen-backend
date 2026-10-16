@@ -52,7 +52,8 @@ from eulen.agent.models import (
     DeepResearchStopReason,
 )
 from eulen.agent.runtime import AgentRuntime
-from eulen.chat.models import Message, MessageCitation, MessageRole
+from eulen.chat import service as chat_service
+from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.chat.streaming import TERMINAL, Event, EventKind, GenerationStream, ThreadActivity
 from eulen.data.redis import RedisConnection
 from eulen.inference.client import InferenceError
@@ -777,3 +778,162 @@ async def test_a_council_session_whose_reservation_is_closed_is_not_run_unpaid(
         row = await session.get(CouncilSession, session_id)
         assert row is not None
         assert row.status is CouncilStatus.FAILED
+
+
+# ------------------------------------------- founder decisions of 2026-10-13, ported ---
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+async def test_an_allowance_is_consumed_only_by_a_run_the_student_received(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+    status: str,
+) -> None:
+    """**Mach's single slot survives an Eulen-side failure** (founder, 2026-10-13): a run the
+    student never received a report from does not spend it, while a run that did — or that the
+    student cancelled — does. Mach is the tier whose allowance is a number, so it is the one
+    this is about."""
+    user_id = await signed_in(api, identity, TOKEN)
+    await subscribe(user_id, Tier.MACH)
+    thread_id = await open_thread(api, TOKEN)
+
+    first = await api.post(
+        f"/v1/threads/{thread_id}/deep-research",
+        json={"query": "How does mitosis separate chromosomes?", "confirmed": True},
+        headers=bearer(TOKEN),
+    )
+    assert first.status_code == 200, first.text
+    run_id = uuid.UUID(first.json()["id"])
+    if status == "failed":
+        provider.fail(DEEP_RESEARCH_SYNTHESIS)
+        with pytest.raises(InferenceError):
+            await jobs.run_deep_research(_ctx(bounded), str(run_id))
+    else:
+        provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), answer("found nothing"))
+        provider.say(DEEP_RESEARCH_SYNTHESIS, answer("A report."))
+        assert await jobs.run_deep_research(_ctx(bounded), str(run_id)) == "completed"
+
+    expected = DeepResearchStatus.FAILED if status == "failed" else DeepResearchStatus.COMPLETED
+    assert (await _run(bounded, run_id)).status is expected
+
+    second = await api.post(
+        f"/v1/threads/{thread_id}/deep-research",
+        json={"query": "And meiosis?", "confirmed": True},
+        headers=bearer(TOKEN),
+    )
+    # A failed run gave the slot back; a completed one used it.
+    assert (second.status_code == 200) is (status == "failed"), second.text
+
+
+async def _said(
+    runtime: AgentRuntime,
+    thread_id: uuid.UUID,
+    user_id: uuid.UUID,
+    content: str,
+    parent: Message | None,
+) -> Message:
+    """One student message appended to the thread's active path."""
+    async with runtime.database.session() as session:
+        thread = await session.get(Thread, thread_id)
+        assert thread is not None
+        if parent is not None:
+            parent = await session.get(Message, parent.id)
+        return await chat_service.append(
+            session,
+            thread,
+            role=MessageRole.USER,
+            content=content,
+            parent=parent,
+            author=user_id,
+        )
+
+
+async def test_a_council_session_grounds_its_question_in_the_threads_conversation(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§13.2 with founder decision 2026-10-13: a session may be asked in the context of a
+    conversation, and its recent messages travel with the question — region C and nothing else,
+    so no memory, no profile, no personal material a shared thread would not already have shown.
+
+    **What travels is what the thread said when the session was admitted**: the hold was sized
+    against it, so a message posted while the session waits is not sent."""
+    user_id = await _student(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    earlier = await _said(
+        bounded,
+        thread_id,
+        user_id,
+        "Earlier: is dark energy the same as the cosmological constant?",
+        None,
+    )
+    started = await api.post(
+        "/v1/council/sessions",
+        json={
+            "question": "What follows for the expansion of the universe?",
+            "thread_id": str(thread_id),
+        },
+        headers=bearer(TOKEN),
+    )
+    assert started.status_code == 200, started.text
+    session_id = uuid.UUID(started.json()["id"])
+    await _said(bounded, thread_id, user_id, "Later: what about quintessence?", earlier)
+
+    count = bounded.settings.council_panelist_count
+    provider.say(Purpose.COUNCIL_TAKE.value, *(answer(f"take {i}") for i in range(count)))
+    provider.say(Purpose.COUNCIL_REVIEW.value, answer("a review"))
+    provider.say(Purpose.COUNCIL_SYNTHESIS.value, answer("The considered answer."))
+
+    assert await jobs.run_council(_ctx(bounded), str(session_id)) == "completed"
+
+    takes = provider.bodies(Purpose.COUNCIL_TAKE.value)
+    assert takes
+    for take in takes:
+        rendered = json.dumps(take["messages"], ensure_ascii=False)
+        assert "cosmological constant" in rendered
+        assert "quintessence" not in rendered
+        # Nothing private: the context is the thread's words, not an internal identifier.
+        assert str(user_id) not in rendered
+
+
+async def test_a_run_carries_the_conversation_it_was_admitted_with(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§12.2 with founder decision 2026-10-13: a Deep Research run asked in a conversation plans
+    from it — region C ahead of the question. It is read once, at admission, and kept on the
+    run's checkpoint: a message posted while the run waits changes neither what it sends nor
+    what its hold covers."""
+    user_id = await _student(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    earlier = await _said(
+        bounded, thread_id, user_id, "Earlier: we compared mitosis with binary fission.", None
+    )
+    started = await api.post(
+        f"/v1/threads/{thread_id}/deep-research",
+        json={"query": "How does mitosis separate chromosomes?", "confirmed": True},
+        headers=bearer(TOKEN),
+    )
+    assert started.status_code == 200, started.text
+    run_id = uuid.UUID(started.json()["id"])
+    await _said(bounded, thread_id, user_id, "Later: and what about meiosis?", earlier)
+
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), answer("found nothing"))
+    provider.say(DEEP_RESEARCH_SYNTHESIS, answer("A report."))
+    assert await jobs.run_deep_research(_ctx(bounded), str(run_id)) == "completed"
+
+    plans = provider.bodies(DEEP_RESEARCH_PLAN)
+    assert plans
+    for body in plans:
+        rendered = json.dumps(body["messages"], ensure_ascii=False)
+        assert "binary fission" in rendered
+        assert "what about meiosis" not in rendered

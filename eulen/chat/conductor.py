@@ -1011,6 +1011,10 @@ async def _load(runtime: ChatRuntime, session: AsyncSession, generation_id: uuid
         else None
     )
     settings = runtime.settings
+    # A shared thread is read by the whole group, so the personal half of the catalog — this
+    # student's own skills — is withheld (§16.5.1, founder 2026-10-13). The platform library
+    # is everyone's and stays.
+    shared = thread.shared_thread_id is not None
     catalog: WireMessage | None = None
     try:
         entries = await skills.catalog_for(
@@ -1018,6 +1022,7 @@ async def _load(runtime: ChatRuntime, session: AsyncSession, generation_id: uuid
             author.id,
             subscription=subscription,
             max_entries=settings.skill_catalog_max_entries,
+            personal=not shared,
         )
         catalog = skills.catalog_message(
             entries, description_limit=settings.skill_description_max_characters
@@ -1028,7 +1033,11 @@ async def _load(runtime: ChatRuntime, session: AsyncSession, generation_id: uuid
         logger.warning("Skill catalog unavailable for this turn", exc_info=True)
     content_prefix = (
         await skills.resolve_invocation(
-            session, user_id=author.id, skill_id=request.skill_id, subscription=subscription
+            session,
+            user_id=author.id,
+            skill_id=request.skill_id,
+            subscription=subscription,
+            shared=shared,
         )
         if request.skill_id is not None
         else None

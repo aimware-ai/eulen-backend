@@ -370,6 +370,16 @@ async def start_council(
         raise errors.not_entitled()
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
+        if body.thread_id is not None:
+            # Ground a session in a conversation only where the caller may read it — the same
+            # participant check a thread read passes, never a second, weaker path to a thread
+            # (§32.21, §16.5). `readable` raises the typed refusal itself.
+            await chat_service.readable(
+                session,
+                body.thread_id,
+                principal.user_id,
+                entitled=principal.entitlements.capabilities.study_group_membership,
+            )
         session_row = await council.start(
             session,
             user=principal.user,
@@ -377,6 +387,7 @@ async def start_council(
             question=body.question,
             credit_service=runtime.credits,
             client=runtime.client,
+            thread_id=body.thread_id,
         )
         session_id = session_row.id
     if not await _dispatch(runtime, RUN_COUNCIL, session_id):

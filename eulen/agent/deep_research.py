@@ -76,19 +76,27 @@ from decimal import Decimal
 from typing import Any, Final, Protocol
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
 from eulen.accounts import errors
 from eulen.accounts.credits import CreditService, Recorded, refusal_error
 from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for, permits
-from eulen.accounts.ledger import ComputePurpose, ModelCall, Purpose, Reservation, reservation_for
+from eulen.accounts.ledger import (
+    ComputePurpose,
+    ModelCall,
+    Purpose,
+    Reservation,
+    lock_account,
+    reservation_for,
+)
 from eulen.accounts.metering import AbsorbedCause, Action
 from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
+from eulen.agent import context as agent_context
 from eulen.agent import research_tools, runs
 from eulen.agent.checkpoint import RoundRecord, RunCheckpoint, UnsupportedCheckpointError
 from eulen.agent.models import (
@@ -214,23 +222,45 @@ async def _mach_runs_in_window(
     session: AsyncSession, user_id: uuid.UUID, *, since: datetime
 ) -> int:
     """How many Deep Research runs this student has started in the trailing window
-    (§12.4). Every run counts, including one that later failed or was cancelled — the
-    allowance is about how many times the capability was drawn on, not how many
-    finished cleanly."""
-    found = await session.execute(
-        select(DeepResearchRun).where(
-            DeepResearchRun.user_id == user_id, DeepResearchRun.created_at >= since
+    (§12.4), counting the ones that consumed the allowance.
+
+    **A run that failed on Eulen's or the provider's side does not count** (founder,
+    2026-10-13). The allowance is for the capability the student actually drew on; a run they
+    never received a report from because Eulen could not deliver one — a provider failure, an
+    internal error, a hold closed under it, a checkpoint it could not resume from — must not burn
+    their single Mach slot, and excluding it here *is* the refund, atomically: the run's terminal
+    `failed` state and this count are the same row read at different times, so there is no
+    separate credit to return and no window in which the two disagree. A run the student
+    **cancelled** counts, because that is the student's own choice to have drawn on it (§12.3
+    settles a cancelled run against the work it performed).
+
+    Read under the account lock `start` takes before calling this, so two concurrent starts
+    cannot both see room for the one run (§12.4).
+    """
+    count = await session.scalar(
+        select(func.count())
+        .select_from(DeepResearchRun)
+        .where(
+            DeepResearchRun.user_id == user_id,
+            DeepResearchRun.created_at >= since,
+            DeepResearchRun.status != DeepResearchStatus.FAILED,
         )
     )
-    return len(found.scalars().all())
+    return int(count or 0)
 
 
 def _planning_request(
-    language: Language, query: str, dial: ReasoningTemperature
+    language: Language,
+    query: str,
+    dial: ReasoningTemperature,
+    context: Sequence[WireMessage] = (),
 ) -> InferenceRequest:
+    """The plan call, with the thread's conversation ahead of the query where the run carries
+    one (§12.2). No region B and no memory — see `eulen/agent/context.py`."""
     return InferenceRequest(
         messages=(
             region_a(language),
+            *context,
             WireMessage.user(query),
             WireMessage.user(PLANNING_INSTRUCTION),
         ),
@@ -269,14 +299,17 @@ def opening_hold(
     query: str,
     dial: ReasoningTemperature,
     at: datetime,
+    context: Sequence[WireMessage] = (),
 ) -> Decimal:
     """What a run holds to start: its plan, its first research round, and its report.
 
     The first round reads what the plan read plus one instruction, so it is bounded by the
     plan's own prompt. Held at start so an admitted run always researches at least once and
-    always reports; every round after it is held as it comes (`Turn.enable_steps`).
+    always reports; every round after it is held as it comes (`Turn.enable_steps`). The
+    thread's conversation, where one travels with the run, is part of what the plan reads and
+    so part of what the hold must cover.
     """
-    plan = request_bound(metering, client, _planning_request(language, query, dial), at)
+    plan = request_bound(metering, client, _planning_request(language, query, dial, context), at)
     return hold_credits(usd_of(plan * 2 + synthesis_reserve(metering, client, dial, at)))
 
 
@@ -317,6 +350,12 @@ async def start(
         raise errors.not_entitled()
 
     if entitlements.deep_research is DeepResearchAccess.LIMITED:
+        # Serialise this student's Mach admissions for the rest of the transaction, so the
+        # count and the insert it permits are one decision: two concurrent starts would
+        # otherwise both read room for the single run and both take it. It is the same lock
+        # `credit_service.reserve` takes, taken here only because the allowance is counted
+        # *before* that call (§12.4) — re-locking the same row in the same transaction is free.
+        await lock_account(session, user.id)
         window_start = moment - timedelta(days=5)
         if (
             await _mach_runs_in_window(session, user.id, since=window_start)
@@ -324,6 +363,13 @@ async def start(
         ):
             raise errors.deep_research_allowance_exhausted()
 
+    # The thread's own recent messages, region C and nothing else — part of what the plan reads
+    # and therefore part of the hold (§12.2, `eulen/agent/context.py`). Read once, here, and kept
+    # on the checkpoint, so what the run sends is what was held for. The caller has already
+    # proved the student may post in this thread.
+    context = await agent_context.conversation(
+        session, thread_id, limit=settings.agent_context_max_messages
+    )
     admission = await credit_service.reserve(
         session,
         subscription,
@@ -336,6 +382,7 @@ async def start(
             query=query,
             dial=user.reasoning_default,
             at=moment,
+            context=context,
         ),
     )
     if admission.reservation is None:
@@ -351,6 +398,7 @@ async def start(
         checkpoint=RunCheckpoint(
             dial=user.reasoning_default.value,
             language=user.preferred_language.value,
+            context=list(context),
             origin=origin,
             skill=skill_body,
         ).to_json(),
@@ -712,6 +760,7 @@ class _Execution:
         self.dial = claimed.dial
         self.prefix: tuple[WireMessage, ...] = (
             region_a(claimed.language),
+            *claimed.checkpoint.context,
             WireMessage.user(claimed.query),
         )
         self.plan = claimed.plan or DeepResearchPlan(angles=[claimed.query])
@@ -841,7 +890,9 @@ class _Execution:
 
     async def _plan_run(self) -> None:
         await self.guard.check()
-        request = _planning_request(self.claimed.language, self.claimed.query, self.dial)
+        request = _planning_request(
+            self.claimed.language, self.claimed.query, self.dial, self.checkpoint.context
+        )
         try:
             planned = await self.turn.parse(request, DeepResearchPlan)
             if planned.value.angles:

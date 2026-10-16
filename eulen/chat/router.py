@@ -344,12 +344,19 @@ async def _submitted(
     runtime = runtime_of(request)
     if skill_id is not None:
         async with runtime.database.session() as session:
+            # A personal skill is not invocable in a shared thread (founder, 2026-10-13): its
+            # body would be folded into a turn the whole group reads. Read the thread here so
+            # the refusal is the same typed one every other un-invocable skill gets, before the
+            # stream — not a failure inside the turn.
+            thread = await session.get(Thread, thread_id)
+            shared = thread is not None and thread.shared_thread_id is not None
             try:
                 await skills.resolve_invocation(
                     session,
                     user_id=principal.user_id,
                     skill_id=skill_id,
                     subscription=principal.entitlements.subscription,
+                    shared=shared,
                 )
             except skills.SkillNotInvocableError as error:
                 raise errors.not_found() from error

@@ -13,7 +13,8 @@ what those calls cost at catalogued prices (§18.6), like every other action.
 
 **KV cache effect:** this is §32.32's whole point. **Panelists differ by a trailing
 role message, never by system prompt** — every take request replays the identical
-`(region A, question)` prefix and appends one different final message, so N-1 of the N
+`(region A, region C where the session carries one, question)` prefix and appends one
+different final message, so N-1 of the N
 takes read that shared prefix from the provider's cache instead of paying full price
 for it N times over.
 
@@ -80,7 +81,9 @@ from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
+from eulen.agent import context as agent_context
 from eulen.agent import runs
+from eulen.agent.checkpoint import message_from_json, message_to_json
 from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, CouncilTake
 from eulen.agent.runs import Outcome
 from eulen.agent.toolloop import StopRequestedError
@@ -165,15 +168,17 @@ def opening_hold(
     question: str,
     dial: ReasoningTemperature,
     at: datetime,
+    context: Sequence[WireMessage] = (),
 ) -> Decimal:
     """What one Council session holds before its first call: all of it, at its bound.
 
     Takes read the shared prefix and one role; each review reads the prefix and every other
     take, each at most the take's output cap; the synthesis reads the prefix and every take
-    and review. Refunded down to what the session cost.
+    and review. Refunded down to what the session cost. Where the session was grounded in a
+    conversation, its recent messages are part of the shared prefix and so part of the bound.
     """
     panelists = metering.settings.council_panelist_count
-    prefix: tuple[WireMessage, ...] = (region_a(language), WireMessage.user(question))
+    prefix: tuple[WireMessage, ...] = (region_a(language), *context, WireMessage.user(question))
     take_effort = effort_for(Purpose.COUNCIL_TAKE, dial)
     synthesis_effort = effort_for(Purpose.COUNCIL_SYNTHESIS, dial)
     cap = client.max_output_tokens(take_effort)
@@ -218,6 +223,7 @@ async def start(
     credit_service: CreditService,
     client: InferenceClient,
     now: datetime | None = None,
+    thread_id: uuid.UUID | None = None,
 ) -> CouncilSession:
     """Reserve and open one Council session (§13.2, §18.5).
 
@@ -226,10 +232,22 @@ async def start(
     "refuses before the block is entered" property `MeteredInference.turn` documents,
     reused manually here for the reason `deep_research.py`'s own docstring gives:
     settlement, not release, is what a run's real cost needs.
+
+    Where `thread_id` is given, the thread's recent messages travel with the question as region C
+    (§13.2, founder 2026-10-13) — the same context Deep Research carries, under the same
+    boundaries (`eulen/agent/context.py`). They are read once, here, sized into the hold and kept
+    on the session (`council_sessions.context`), so the calls send exactly what was held for.
+    The caller has already proved the student may read that thread. Council itself stays a
+    top-level surface: the thread is where its question came from, not where its answer goes.
     """
     moment = now if now is not None else datetime.now(UTC)
     dial = user.council_reasoning_default
     effort = effort_for(Purpose.COUNCIL_TAKE, dial)
+    context: tuple[WireMessage, ...] = ()
+    if thread_id is not None:
+        context = await agent_context.conversation(
+            session, thread_id, limit=credit_service.settings.agent_context_max_messages
+        )
 
     admission = await credit_service.reserve(
         session,
@@ -243,6 +261,7 @@ async def start(
             question=question,
             dial=dial,
             at=moment,
+            context=context,
         ),
     )
     if admission.reservation is None:
@@ -253,6 +272,7 @@ async def start(
         question=question,
         status=CouncilStatus.QUEUED,
         reasoning_effort=effort.value,
+        context=[message_to_json(message) for message in context] if context else None,
         reservation_id=admission.reservation.id,
         credits_reserved=admission.reservation.credits,
     )
@@ -344,6 +364,7 @@ class _Claimed:
     token: uuid.UUID
     user_id: uuid.UUID
     question: str
+    context: tuple[WireMessage, ...]
     language: Language
     effort: ReasoningEffort
     subscription: Subscription
@@ -385,6 +406,7 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
                 token=token,
                 user_id=row.user_id,
                 question=row.question,
+                context=tuple(message_from_json(item) for item in row.context or ()),
                 language=user.preferred_language,
                 effort=ReasoningEffort(row.reasoning_effort),
                 subscription=subscription,
@@ -441,6 +463,7 @@ class _Execution:
         self.panelists = c.settings.council_panelist_count
         self.prefix: tuple[WireMessage, ...] = (
             region_a(claimed.language),
+            *claimed.context,
             WireMessage.user(claimed.question),
         )
         self.turn = MeteredTurn(

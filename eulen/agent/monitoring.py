@@ -83,6 +83,17 @@ class CheckOutcome(StrEnum):
     CHANGED = "changed"
     """Something worth surfacing — the exception to silence."""
 
+    BASELINE = "baseline"
+    """The task's **first** successful check, which establishes what it is watching rather
+    than reporting it as changed (founder, 2026-10-13).
+
+    Nothing can have changed on a check that never ran before, so reading the first check as
+    `CHANGED` was a false alert by construction — and it charged the student a digest for a
+    page they had only just started watching. The first check records the page's fingerprint
+    and nothing else: the next one has something to compare against. A page that cannot be
+    read on the first check is still `TARGET_LOST` or `NOT_ATTEMPTED`; only a check that
+    genuinely read its target establishes a baseline."""
+
     TARGET_LOST = "target_lost"
     """The task cannot locate what it is watching (§14.3) — never reported as
     `unchanged`."""
@@ -100,6 +111,11 @@ class CheckOutcome(StrEnum):
         same is a completed check — "nothing new" is an answer — while a blocked, removed,
         restyled or unreachable page is no answer at all, and charging for it would charge
         for something the student never received.
+
+        **A baseline is not a completed check** (founder, 2026-10-13). It is setup, not the
+        service the student set up: there was no change to surface and no comparison to make,
+        so nothing was delivered and nothing is charged. The check that completes is the one
+        after it, which has a fingerprint to compare against.
         """
         return self in (CheckOutcome.UNCHANGED, CheckOutcome.CHANGED)
 
@@ -228,7 +244,16 @@ async def check(
         )
 
     fingerprint = document.content_hash
-    if known_fingerprint is not None and fingerprint == known_fingerprint:
+    if known_fingerprint is None:
+        # The first successful check establishes the baseline rather than reporting a
+        # change: nothing can have changed since a check that never ran. The fingerprint is
+        # stored so the next check has something to compare against, and no digest follows —
+        # there is no change to phrase and nothing to charge (§14.1, §14.3). What a hosted
+        # read billed is still reported, so Eulen records what the baseline cost it (§18.9).
+        return CheckResult(
+            outcome=CheckOutcome.BASELINE, fingerprint=fingerprint, credits=meter.credits
+        )
+    if fingerprint == known_fingerprint:
         return CheckResult(
             outcome=CheckOutcome.UNCHANGED, fingerprint=fingerprint, credits=meter.credits
         )

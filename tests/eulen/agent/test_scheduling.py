@@ -16,7 +16,9 @@ from eulen.agent.scheduling import (
     IntervalTooShortError,
     InvalidRecurrenceError,
     InvalidTimezoneError,
+    is_finite,
     next_occurrence,
+    normalize_deadline,
     resolve_zone,
     validate_recurrence,
 )
@@ -563,3 +565,42 @@ def test_a_lookup_within_one_interval_of_the_anchor_walks_from_the_anchor(
 
     assert found == anchor + timedelta(minutes=5)
     assert started == [anchor.replace(tzinfo=None)]
+
+
+def test_a_reschedule_across_the_fall_back_never_returns_an_instant_already_past() -> None:
+    """The regression: `xafter` walks naive local time, and on a fall-back day a candidate can
+    resolve to an absolute instant at or before `after`. Returning it re-opens an occurrence
+    that already exists — `task_runs`' unique `(task_id, scheduled_instant)` rejects it — so a
+    task's closing bookkeeping failed and the schedule stalled permanently on the one day of
+    the year the offset moves (founder, 2026-10-13)."""
+    anchor = datetime(2026, 10, 31, 0, 0, tzinfo=UTC)
+
+    for after in (
+        datetime(2026, 11, 1, 6, 1, tzinfo=UTC),
+        datetime(2026, 11, 1, 5, 30, tzinfo=UTC),
+    ):
+        for rule in ("FREQ=MINUTELY;INTERVAL=5", "FREQ=DAILY;BYHOUR=1;BYMINUTE=30"):
+            occurrence = next_occurrence(rule, timezone_name=NEW_YORK, after=after, anchor=anchor)
+            assert occurrence is not None
+            assert occurrence > after
+
+
+def test_a_naive_deadline_is_read_as_wall_clock_time_in_the_tasks_timezone() -> None:
+    """A one-shot deadline typed as wall-clock time means that time *where the student is*,
+    never UTC — the same rule §14.2 gives the recurrence, arriving through the deadline."""
+    amman = normalize_deadline(datetime(2026, 1, 1, 9, 0), timezone_name="Asia/Amman")
+
+    assert amman == datetime(2026, 1, 1, 6, 0, tzinfo=UTC)
+
+
+def test_an_aware_deadline_is_taken_as_the_instant_it_names() -> None:
+    aware = datetime(2026, 1, 1, 9, 0, tzinfo=ZoneInfo("Asia/Amman"))
+
+    assert normalize_deadline(aware, timezone_name="UTC") == datetime(2026, 1, 1, 6, 0, tzinfo=UTC)
+
+
+def test_a_schedule_is_finite_when_it_is_one_shot_or_bounded() -> None:
+    assert is_finite(None) is True
+    assert is_finite("FREQ=DAILY;COUNT=3") is True
+    assert is_finite("FREQ=DAILY;UNTIL=20260101T000000Z") is True
+    assert is_finite("FREQ=DAILY;BYHOUR=9;BYMINUTE=0") is False

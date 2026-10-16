@@ -229,6 +229,17 @@ class CouncilSession(Base, UserScopedMixin):
 
     question: Mapped[str] = mapped_column(nullable=False)
 
+    context: Mapped[list[dict[str, object]] | None] = mapped_column(JSONB, default=None)
+    """The recent messages of the thread the student grounded this session in, as region C, or
+    null for a session posed as a bare question (§13.2, founder 2026-10-13).
+
+    Council remains "an independent, top-level surface... not a mode inside Chat" (§13.1): the
+    session carries no thread, only what that thread said when the session was admitted — read
+    once under the boundaries `eulen/agent/context.py` keeps (no memory, no private profile),
+    sized into the hold, and replayed by every call and every resumed attempt. Stored rather than
+    re-read so a message posted while the session waits cannot change what it sends or what its
+    hold covers. `jsonb` in `eulen/agent/checkpoint.py`'s message form."""
+
     status: Mapped[CouncilStatus] = mapped_column(
         _enum(CouncilStatus, "council_status"), nullable=False
     )

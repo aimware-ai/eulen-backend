@@ -1573,7 +1573,26 @@ class AppSettings(BaseSettings):
     step needs plus its report's synthesis, which is held from the start so a run always
     delivers what it researched (`eulen.agent.deep_research`). A Mach student's windows
     therefore pay for the run exactly, and this count is what "limited" means beside them.
-    Counted independently of the general pool's own admission check; a run must pass both."""
+    Counted independently of the general pool's own admission check; a run must pass both.
+
+    **A run that failed on Eulen's or the provider's side does not consume it** (founder,
+    2026-10-13). The allowance is for the capability *drawn on successfully*; a run the
+    student never received a report from because Eulen could not deliver one must not burn
+    their single slot. Only runs that reached a terminal state that was not Eulen's fault —
+    completed, or cancelled by the student — count against it
+    (`eulen.agent.deep_research._mach_runs_in_window`)."""
+
+    deep_research_suggest_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
+    """The `deep_research_score` at or above which Eulen surfaces the auto-suggested door
+    (§12.2, §12.3, `EULEN_UX_BLUEPRINT.md` §6.3).
+
+    The second threshold on the router's same classification: a turn the classifier scores
+    at or above this emits the `deep_research_suggested` event so the client can offer the
+    choice rather than spending the tier-gated quota silently. Emitted only for a tier that
+    can act on it, and the score is asked for only then (`knowledge.routing`), so the value
+    and its absence agree. **Unvalidated default, like the stop threshold** (§12.3) — a
+    calibration, not a law, and deliberately in configuration so it can move without a
+    release."""
 
     council_panelist_count: int = Field(default=4, gt=0)
     """How many independent agents take Council's first stage (§13.2, §13.5).
@@ -1599,6 +1618,18 @@ class AppSettings(BaseSettings):
     agent_run_redispatch_seconds: int = Field(default=120, gt=0)
     """How long a run may sit with no executor and no job in the queue before the recovery
     sweep (`eulen.agent.recovery`) dispatches it again."""
+
+    scheduled_task_dormant_recheck_minutes: int = Field(default=30, gt=0)
+    """How often a dormant **finite** task is re-checked for entitlement (§14.5).
+
+    A finite or one-shot schedule a dormant owner reaches is frozen, not consumed: its
+    occurrence is kept and its `next_run_at` unchanged, so a re-upgrade restores exactly
+    what was left (`eulen.agent.tasks._freeze`). Because the occurrence is preserved rather
+    than advanced, something has to wake the task again to notice a re-upgrade, and this is
+    that interval — short enough that a restored task runs soon after the student returns,
+    long enough that a dormant schedule is not a busy loop against the database. It is a
+    re-check, not a delay: the occurrence the task fires is the one it was frozen at, and
+    its instant is preserved exactly."""
 
     monitoring_max_consecutive_failures: int = Field(default=3, gt=0)
     """How many consecutive failures a recurring-monitoring task tolerates before it
@@ -1630,6 +1661,21 @@ class AppSettings(BaseSettings):
     so this is the same kind of bound §8.4 already places on any other region-B content —
     large enough for a genuinely detailed instruction set, small enough that one skill
     cannot dominate a turn's budget."""
+
+    agent_context_max_messages: int = Field(default=20, gt=0)
+    """How many recent messages of a thread an agentic surface carries into its context
+    (§12.2, §13.2).
+
+    Deep Research and, where it is given one, Council read the thread's own active path ahead
+    of the question so a follow-up keeps the conversation it is a follow-up to. It is read once,
+    when the run or session is admitted, and kept with it, so the hold covers what is sent.
+    **They carry region C and nothing else** — no region B, no memory, no automatic
+    personal-material passage beyond the shared-thread rule the search itself already enforces
+    — because a report is written into the thread and read by whoever can read it
+    (`eulen/agent/context.py`).
+    The bound is a message count rather than a token budget: the history is the thread's own
+    words, already public to its readers, and a fixed count keeps the hold's bound predictable.
+    """
 
     study_group_invite_ttl_hours: int = Field(default=168, gt=0)
     """How long a study-group invite token stays redeemable (§16.5, §32.55).

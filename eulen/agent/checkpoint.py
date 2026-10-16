@@ -9,10 +9,12 @@ lease, so what is stored is always a state the run really reached.
 
 ## What is stored, and what is rebuilt
 
-- **Stored**: whether the plan has been made, the transcript the model has been shown (so the
-  next round continues the conversation it was in), the run's repeat guard, its remaining
-  allowances, every passage shown with the round it was shown in, which rounds searched, the
-  decision to stop once made, and the report's latest draft.
+- **Stored**: the thread's recent messages the run was admitted with (region C, read once at
+  `start` so the hold covers exactly what every call is sent), whether the plan has been made,
+  the transcript the model has been shown (so the next round continues the conversation it
+  was in), the run's repeat guard, its remaining allowances, every passage shown with the round
+  it was shown in, which rounds searched, the decision to stop once made, and the report's
+  latest draft.
 - **Rebuilt**: the stop statistic (`stopcondition.RunTermStatistics`) is a pure function of the
   evidence of the rounds in order, so it is replayed rather than serialised. A statistic that
   was stored could drift from the evidence it summarises; one that is replayed cannot.
@@ -55,6 +57,12 @@ class RunCheckpoint:
     changes it mid-run does not change what the run's hold was sized for."""
 
     language: str | None = None
+    context: list[Message] = field(default_factory=list)
+    """The thread's recent messages, as region C, read when the run was admitted
+    (`eulen/agent/context.py`). Part of the run's fixed prefix — ahead of the question — and of
+    what the opening hold was sized against, so it is stored rather than re-read: a message
+    posted while the run waits must not change what the run sends, or what its hold covers."""
+
     origin: dict[str, str] | None = None
     """The scheduled-task occurrence that launched this run (`task_id`, `task_run_id`,
     `label`), or none for a run a student started. The run reports back to it when it ends
@@ -68,7 +76,8 @@ class RunCheckpoint:
     planned: bool = False
     rounds: list[RoundRecord] = field(default_factory=list)
     transcript: list[Message] = field(default_factory=list)
-    """Every message appended after the run's fixed prefix (region A and the question)."""
+    """Every message appended after the run's fixed prefix (region A, region C and the
+    question)."""
 
     seen: list[tuple[str, str]] = field(default_factory=list)
     queries_remaining: int | None = None
@@ -120,6 +129,7 @@ class RunCheckpoint:
             "version": VERSION,
             "dial": self.dial,
             "language": self.language,
+            "context": [message_to_json(message) for message in self.context],
             "origin": self.origin,
             "skill": self.skill,
             "planned": self.planned,
@@ -146,7 +156,10 @@ class RunCheckpoint:
 
     @classmethod
     def from_json(cls, data: dict[str, Any] | None) -> RunCheckpoint:
-        """A checkpoint read back; an absent one is a run that has not begun."""
+        """A checkpoint read back; an absent one is a run that has not begun.
+
+        A checkpoint with no `context` is one written before region C travelled with a run, and
+        is read as a run that carried none — which is what it did."""
         if not data:
             return cls()
         if data.get("version") != VERSION:
@@ -154,6 +167,7 @@ class RunCheckpoint:
         return cls(
             dial=data.get("dial"),
             language=data.get("language"),
+            context=[message_from_json(item) for item in data.get("context", [])],
             origin=data.get("origin"),
             skill=data.get("skill"),
             planned=bool(data.get("planned", False)),

@@ -61,9 +61,20 @@ class DeepResearchResponse(BaseModel):
 
 
 class CouncilRequest(BaseModel):
+    """`POST /v1/council/sessions` (§13.2).
+
+    `thread_id` is optional context, not an attachment to a conversation: Council stays a
+    top-level surface keyed by its own id (§13.1), and a session posed as a bare question
+    carries none. Where one is given, the caller must be able to read that thread and its
+    recent messages travel with the question (`eulen/agent/context`), under the same
+    boundaries Deep Research's own context has — no memory, no private profile, and no
+    personal-material passage a shared thread would not already have shown.
+    """
+
     model_config = ConfigDict(extra="forbid")
 
     question: str = Field(min_length=1)
+    thread_id: uuid.UUID | None = None
 
 
 class CouncilTakeResponse(BaseModel):

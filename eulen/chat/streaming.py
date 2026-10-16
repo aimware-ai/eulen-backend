@@ -140,6 +140,22 @@ class EventKind(StrEnum):
     Eulen deciding the copy from the wrong side of the API.
     """
 
+    DEEP_RESEARCH_SUGGESTED = "deep_research_suggested"
+    """This turn reads as one that would benefit from a Deep Research pass, and the account's
+    tier can act on it (§12.2, `EULEN_UX_BLUEPRINT.md` §6.3).
+
+    The **auto-suggested** of §12.2's two doors: the router's second threshold crossed, and
+    Eulen surfaces the choice rather than spending the tier-gated quota silently. Emitted at
+    most once per turn, and **only when it is actionable** — the account can actually run a
+    Deep Research pass (the score is asked for only where it can, `knowledge.routing`), so an
+    Idle turn never carries it.
+
+    Carries an empty payload. What to say, and whether to say it now, is the client's: the
+    prompt names the cost and the two choices (§6.3), and pressing it still goes through the
+    same endpoint requiring `confirmed`. A field carrying the raw score would be Eulen exposing
+    a classifier's internal number on a surface the student reads.
+    """
+
     USAGE = "usage"
     """Token counts, emitted before completion (§9.3)."""
 
@@ -581,6 +597,11 @@ def attachments_pending(count: int) -> Event:
 def course_context_missing() -> Event:
     """§10.2's onboarding-nudge signal. See `EventKind.COURSE_CONTEXT_MISSING`."""
     return Event(kind=EventKind.COURSE_CONTEXT_MISSING, data={})
+
+
+def deep_research_suggested() -> Event:
+    """§12.2's auto-suggested door. See `EventKind.DEEP_RESEARCH_SUGGESTED`."""
+    return Event(kind=EventKind.DEEP_RESEARCH_SUGGESTED, data={})
 
 
 def grounding(*, passage_count: int) -> Event:
