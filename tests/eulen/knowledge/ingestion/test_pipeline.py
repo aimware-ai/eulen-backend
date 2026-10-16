@@ -37,8 +37,10 @@ from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
 from eulen.knowledge.ingestion.structural import DoclingParser
 from tests.eulen.knowledge.ingestion.conftest import (
+    HIDDEN_TEXT_LINES,
     born_digital_pdf,
     docx,
+    hidden_text_pdf,
     imageless_pdf,
     png,
 )
@@ -344,3 +346,29 @@ def test_a_born_digital_upload_renders_nothing() -> None:
 
     assert extraction.page_images == ()
     assert extraction.ocr_pages == ()
+
+
+# ------------------------------------------ nothing is discarded as hidden (§32.84) ---
+
+
+@pytest.mark.skipif(
+    not DoclingParser().available(),
+    reason="The ingestion dependency group is not installed; the structural parser is absent.",
+)
+def test_text_a_pdf_hides_from_a_reader_is_still_indexed() -> None:
+    """§32.84, pinned. An uploaded PDF is the student's own file and ambiguity biases toward
+    retention (§32.81): white text, invisible text (render mode 3, which is how a scanner's OCR
+    layer is written), a one-point font, a layer the document switches off and text under a
+    rectangle all reach the chunks. Measured on contrast filtering, the one rule that finds the
+    first of these: 285 characters flagged across 11 real PDFs, none of them hidden. Hidden
+    text still reaches the model fenced as untrusted data (§21.3), like everything else.
+
+    If this fails, a filter has been added to the upload path: that is a decision to reopen
+    §32.84 for, not a bug to fix here."""
+    pipeline = Pipeline(parsers={IngestionRoute.PAGED: DoclingParser()})
+
+    extraction = pipeline.extract(hidden_text_pdf(), declared_mime=PDF)
+
+    indexed = " ".join(" ".join(chunk.text.split()) for chunk in extraction.chunks)
+    assert extraction.document.born_digital
+    assert [kind for kind, line in HIDDEN_TEXT_LINES.items() if line not in indexed] == []

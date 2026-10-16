@@ -296,6 +296,56 @@ def identity_font_pdf(
     return _assemble(objects)
 
 
+HIDDEN_TEXT_LINES: dict[str, str] = {
+    "visible": "The visible sentence about the mitochondrion.",
+    "white": "The white sentence about the chloroplast.",
+    "invisible": "The invisible sentence about the ribosome.",
+    "tiny": "The tiny sentence about the lysosome.",
+    "layer": "The hidden layer sentence about the nucleus.",
+    "covered": "The covered sentence about the golgi body.",
+}
+"""What `hidden_text_pdf` draws, by the way each line is hidden."""
+
+
+def hidden_text_pdf() -> bytes:
+    """A page whose text layer carries every kind of text a reader does not see (§32.84).
+
+    One visible line and five others: white on white, text render mode 3 (invisible — how a
+    scanner's OCR layer is written), a one-point font, a line in an optional-content group that
+    the document switches off, and a line under a black rectangle. All of it is real text in
+    the layer, which is the point: this is what a PDF can carry that a viewer does not show.
+    """
+    lines = HIDDEN_TEXT_LINES
+    content = "\n".join(
+        [
+            f"BT /F1 14 Tf 72 720 Td ({lines['visible']}) Tj ET",
+            f"q 1 1 1 rg BT /F1 14 Tf 72 690 Td ({lines['white']}) Tj ET Q",
+            f"BT /F1 14 Tf 3 Tr 72 660 Td ({lines['invisible']}) Tj 0 Tr ET",
+            f"BT /F1 1 Tf 72 630 Td ({lines['tiny']}) Tj ET",
+            f"/OC /Hidden BDC BT /F1 14 Tf 72 600 Td ({lines['layer']}) Tj ET EMC",
+            f"BT /F1 14 Tf 72 570 Td ({lines['covered']}) Tj ET",
+            "q 0 g 60 565 320 24 re f Q",
+        ]
+    ).encode("ascii")
+    return _assemble(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R "
+            b"/OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 5 0 R >> /Properties << /Hidden 6 0 R >> >> "
+            b"/Contents 4 0 R >>",
+            b"<< /Length "
+            + str(len(content)).encode()
+            + b" >>\nstream\n"
+            + content
+            + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            b"<< /Type /OCG /Name (Hidden) >>",
+        ]
+    )
+
+
 def imageless_pdf(page_count: int = 1) -> bytes:
     """A PDF whose pages carry no text at all — the scan case, without the pixels.
 
