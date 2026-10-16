@@ -18,6 +18,8 @@ what stops that passing silently in CI, which installs every group.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from eulen.knowledge.ingestion.parsers import BlockKind
@@ -384,6 +386,116 @@ def test_every_item_keeps_its_text_and_loses_only_what_cannot_be_addressed() -> 
     ]
     assert [number for number, _ in blocks] == [1, None, None, None, None, None, None, None, 1]
     assert blocks[-1][1].bbox is not None
+
+
+def test_pages_docling_fails_on_are_reported_not_dropped(
+    parser: DoclingParser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real pipeline with one stage made to raise, rather than a hand-built document.
+
+    A stage that raises fails the pages it was given, Docling answers `PARTIAL_SUCCESS` and
+    drops them — re-adding each to `document.pages` as an empty, zero-sized entry, so a page
+    that failed and a page that was blank look alike there. They used to leave no `ParsedPage`,
+    no chunk and no flag; they are named in `unread_pages` now, and what the engine said about
+    them is a category and a page, never the text of the exception it raised.
+    """
+    from docling.datamodel.base_models import InputFormat
+
+    converter = parser._converter_for_process()
+    converter.initialize_pipeline(InputFormat.PDF)
+    pipeline: Any = next(iter(converter.initialized_pipelines.values()))
+    layout = pipeline.layout_model
+    original = type(layout).__call__
+
+    def fails_on_the_second_page(self: Any, conv_res: Any, pages: Any) -> Any:
+        batch = list(pages)
+        if any(page.page_no == 2 for page in batch):
+            raise RuntimeError("secret text of the exception")
+        return original(self, conv_res, batch)
+
+    monkeypatch.setattr(type(layout), "__call__", fails_on_the_second_page)
+
+    document = parser.parse(born_digital_pdf(LINES, pages=3))
+
+    # A stage fails the pages it was handed together, so pages batched with page 2 are lost
+    # with it; which ones depends on scheduling. What must hold is that no page of the file is
+    # neither read nor named.
+    read = {page.number for page in document.pages}
+    assert 2 in document.unread_pages
+    assert list(document.unread_pages) == sorted(document.unread_pages)
+    assert read.isdisjoint(document.unread_pages)
+    assert read | set(document.unread_pages) == {1, 2, 3}
+    assert document.page_count == 3
+    assert document.warnings
+    assert all("secret" not in warning for warning in document.warnings)
+    assert any("page 2" in warning for warning in document.warnings)
+
+
+def test_a_timeout_names_no_page_so_the_pages_that_never_completed_are_the_unread_ones() -> None:
+    from types import SimpleNamespace
+
+    from docling.datamodel.base_models import (
+        ConversionStatus,
+        DoclingComponentType,
+        ErrorItem,
+        FailureCategory,
+        InputFormat,
+    )
+
+    from eulen.knowledge.ingestion.structural import _unread_pages
+
+    timeout = ErrorItem(
+        component_type=DoclingComponentType.PIPELINE,
+        module_name="StandardPdfPipeline",
+        error_message="Pipeline stage timeout: processed 1/4 pages successfully",
+        category=FailureCategory.TIMEOUT,
+    )
+    result = SimpleNamespace(
+        status=ConversionStatus.PARTIAL_SUCCESS,
+        errors=[timeout],
+        pages=[SimpleNamespace(page_no=1)],
+        input=SimpleNamespace(format=InputFormat.PDF, page_count=4),
+    )
+
+    assert _unread_pages(result) == (2, 3, 4)
+
+
+def test_only_a_partial_success_has_unread_pages() -> None:
+    """A clean run, and a run that recorded an error no page owns (an enrichment step, say),
+    lost nothing: reading either as a failed page would send a good page to a billed engine."""
+    from types import SimpleNamespace
+
+    from docling.datamodel.base_models import (
+        ConversionStatus,
+        DoclingComponentType,
+        ErrorItem,
+        InputFormat,
+    )
+
+    from eulen.knowledge.ingestion.structural import _unread_pages
+
+    pages = [SimpleNamespace(page_no=number) for number in (1, 2, 3)]
+    pdf = SimpleNamespace(format=InputFormat.PDF, page_count=3)
+    stray = ErrorItem(
+        component_type=DoclingComponentType.MODEL,
+        module_name="picture_classifier",
+        error_message="x",
+    )
+
+    clean = SimpleNamespace(status=ConversionStatus.SUCCESS, errors=[], pages=pages, input=pdf)
+    stray_error = SimpleNamespace(
+        status=ConversionStatus.PARTIAL_SUCCESS, errors=[stray], pages=pages, input=pdf
+    )
+    office = SimpleNamespace(
+        status=ConversionStatus.PARTIAL_SUCCESS,
+        errors=[stray],
+        pages=[],
+        input=SimpleNamespace(format=InputFormat.DOCX, page_count=0),
+    )
+
+    assert _unread_pages(clean) == ()
+    assert _unread_pages(stray_error) == ()
+    assert _unread_pages(office) == ()
 
 
 def test_a_footnote_is_content_and_a_running_head_or_footer_is_furniture() -> None:

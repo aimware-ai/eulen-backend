@@ -190,6 +190,17 @@ class ParsedDocument:
     what a flag means.
     """
 
+    unread_pages: tuple[int, ...] = ()
+    """The pages the engine reported it could not read: 1-based, ascending, none of them in
+    `pages`.
+
+    **A page that is absent is not a page that was empty.** An engine that drops one in
+    silence hands the corpus a document with a hole nobody can find, and §10.3.3's discipline
+    is flag rather than delete, never dropped silently at parse time. They are named here
+    rather than left in `warnings`, which is prose for a log, so that `Pipeline` can read them
+    another way or refuse the file with the page numbers in the refusal (§32.85).
+    """
+
     @property
     def all_blocks(self) -> tuple[ParsedBlock, ...]:
         """Every block in reading order — paginated first, in page order, then the rest."""

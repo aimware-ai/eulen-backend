@@ -428,8 +428,8 @@ class AzureDocumentIntelligenceEngine:
         too.
 
         A page the service returns nothing for is an empty `ParsedPage` rather than a missing
-        one: §10.3.3 gate 1 flags a page with no recognised text as `sparse_page`, and
-        dropping it would make it indistinguishable from a page nobody scanned.
+        one: dropping it would make it indistinguishable from a page nobody scanned. It yields
+        no chunk, and so no `sparse_page` flag; flags ride on chunks.
 
         **When a page fails, the pages that succeeded were still billed**, and the error says
         how many (`billed_units`): a hosted service does not refund the pages it read before
@@ -525,8 +525,7 @@ class AzureDocumentIntelligenceEngine:
                 # polling thread with that timeout and then returns whatever resource it has,
                 # which for an unfinished analysis deserialises into an `AnalyzeResult` with
                 # no pages. Unguarded, a hung request would enter a scanned book as a blank
-                # page carrying a `sparse_page` flag, which is a lie about a page that was
-                # never read.
+                # page, which is a lie about a page that was never read.
                 if not poller.done():
                     raise DocumentParseError(
                         self.name, f"the analysis did not finish in {self._timeout:.0f}s"

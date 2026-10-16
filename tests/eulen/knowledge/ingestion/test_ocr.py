@@ -286,7 +286,7 @@ def test_a_recognised_rectangle_lands_in_the_right_part_of_the_page(
 def test_a_page_with_nothing_on_it_is_empty_rather_than_missing(
     engine: RapidOcrEngine,
 ) -> None:
-    """A page with no recognised text is a `sparse_page` flag on a page that exists.
+    """A page with no recognised text is an empty page that exists.
 
     Dropping it would make it indistinguishable from a page nobody scanned.
     """

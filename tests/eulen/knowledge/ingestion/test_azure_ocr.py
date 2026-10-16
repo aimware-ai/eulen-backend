@@ -657,8 +657,8 @@ def test_the_document_records_what_produced_it(service: _Service) -> None:
 def test_a_page_with_no_text_is_an_empty_page_rather_than_a_missing_one(
     service: _Service,
 ) -> None:
-    """§10.3.3 gate 1 flags a page with nothing on it as `sparse_page`. Dropping it would make
-    it indistinguishable from a page nobody scanned."""
+    """A page with nothing on it stays in the document, empty. Dropping it would make it
+    indistinguishable from a page nobody scanned."""
     service.results = [_analysis()]
 
     document = _engine().recognise((_page(),))
@@ -727,9 +727,8 @@ def test_an_analysis_that_did_not_finish_is_a_failure_and_not_a_blank_page(
 
     It joins its polling thread with that timeout and then returns whatever resource it has,
     which for an unfinished analysis deserialises into an `AnalyzeResult` with no pages.
-    Unguarded, a hung request would enter a scanned book as a blank page carrying a
-    `sparse_page` flag — a lie about a page that was never read, and the kind that nothing
-    downstream can detect.
+    Unguarded, a hung request would enter a scanned book as a blank page — a lie about a page
+    that was never read, and the kind that nothing downstream can detect.
     """
     service.results = [_analysis()]
     service.finishes = False

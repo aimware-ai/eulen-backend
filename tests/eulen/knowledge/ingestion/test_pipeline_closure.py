@@ -10,15 +10,18 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import threading
 import warnings
 import zipfile
 from collections.abc import Sequence
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from eulen.knowledge.geometry import Rect
+from eulen.knowledge.ingestion import branch as branch_module
 from eulen.knowledge.ingestion import ocr as ocr_module
 from eulen.knowledge.ingestion import pipeline as pipeline_module
 from eulen.knowledge.ingestion.hardening import SanitisationError
@@ -89,13 +92,37 @@ class StubPaged:
         )
 
 
+class StubUnreadPaged(StubPaged):
+    """A PAGED parser that fails on some pages and, like Docling's `PARTIAL_SUCCESS`, says so."""
+
+    def __init__(self, pages: int, unread: tuple[int, ...]) -> None:
+        super().__init__(pages)
+        self._unread = unread
+
+    def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
+        parsed = super().parse(data, language=language)
+        return replace(
+            parsed,
+            pages=tuple(page for page in parsed.pages if page.number not in self._unread),
+            unread_pages=self._unread,
+            warnings=tuple(f"backend_failure on page {number}" for number in self._unread),
+        )
+
+
 class Ocr:
     """A counting engine that can be told to fail, stop or lose a page."""
 
     name = "counting"
 
-    def __init__(self, *, fail_on_call: int | None = None, billed_before_failure: int = 0) -> None:
+    def __init__(
+        self,
+        *,
+        fail_on_call: int | None = None,
+        billed_before_failure: int = 0,
+        reads_nothing: bool = False,
+    ) -> None:
         self.calls: list[tuple[int, ...]] = []
+        self._reads_nothing = reads_nothing
         self.cancel: threading.Event | None = None
         self.set_cancel_after_call: int | None = None
         self._fail_on_call = fail_on_call
@@ -119,7 +146,9 @@ class Ocr:
             pages=tuple(
                 ParsedPage(
                     number=image.number,
-                    blocks=(
+                    blocks=()
+                    if self._reads_nothing
+                    else (
                         ParsedBlock(
                             text=f"Recognised page {image.number}.",
                             page=image.number,
@@ -137,9 +166,16 @@ class Ocr:
         )
 
 
-def _pipeline(ocr: Ocr | None = None, *, batch: int = 8, pages: int = 1) -> Pipeline:
+def _pipeline(
+    ocr: Ocr | None = None,
+    *,
+    batch: int = 8,
+    pages: int = 1,
+    unread: tuple[int, ...] = (),
+) -> Pipeline:
+    paged = StubUnreadPaged(pages, unread) if unread else StubPaged(pages)
     return Pipeline(
-        parsers={IngestionRoute.PAGED: StubPaged(pages)},
+        parsers={IngestionRoute.PAGED: paged},
         ocr_engine=ocr,
         ocr_batch_pages=batch,
     )
@@ -245,9 +281,9 @@ def test_a_failure_reports_every_page_the_vendor_had_already_billed() -> None:
 def test_a_page_that_cannot_be_rendered_enters_the_document_empty_not_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Flag rather than delete. A page the renderer refuses (an impossible declared size) used
-    to vanish from the book; it is now an empty page the first quality gate flags
-    `sparse_page`, which is a page that exists and says nothing."""
+    """A page the renderer refuses (an impossible declared size) used to vanish from the book;
+    it is now an empty page, so the document's page numbers stay whole, with a warning that the
+    log carries. A flag cannot say so: flags ride on chunks, and an empty page has none."""
     real = ocr_module.render_pages
 
     def dropping_page_two(
@@ -262,6 +298,116 @@ def test_a_page_that_cannot_be_rendered_enters_the_document_empty_not_missing(
     assert [page.number for page in extraction.document.pages] == [1, 2, 3]
     assert extraction.document.pages[1].blocks == ()
     assert any("page 2" in warning for warning in extraction.document.warnings)
+
+
+# ------------------------------------------------ a page the parser failed on (§32.85) ---
+
+
+def test_a_page_the_parser_failed_on_is_read_by_ocr_not_dropped() -> None:
+    """Docling answers `PARTIAL_SUCCESS` and drops the failed pages, so the document used to
+    arrive one page short with nothing to say which, and §10.3.3 forbids exactly that: never
+    dropped silently at parse time. The page is read the way a scanned one is."""
+    ocr = Ocr()
+
+    extraction = _pipeline(ocr, pages=3, unread=(2,)).extract(
+        born_digital_pdf(ENGLISH, pages=3), declared_mime=PDF
+    )
+
+    assert ocr.calls == [(2,)]
+    assert extraction.ocr_pages == (2,)
+    assert extraction.ocr_billed == 1
+    assert [page.number for page in extraction.document.pages] == [1, 2, 3]
+    assert "Recognised page 2." in extraction.document.pages[1].text
+    assert extraction.document.unread_pages == ()
+    assert not extraction.document.born_digital
+    assert {chunk.page for chunk in extraction.chunks} == {1, 2, 3}
+
+
+def test_a_failed_page_that_is_also_scanned_is_read_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The branch had already sent page 1 to OCR; the parser reporting it too must not read it
+    twice, nor bill it twice."""
+    ocr = Ocr()
+    original = branch_module.probe_pdf
+
+    def one_scanned_page(data: bytes, *, language: str | None = None) -> branch_module.Triage:
+        triage = original(data, language=language)
+        pages = (replace(triage.pages[0], character_count=0), *triage.pages[1:])
+        return replace(triage, pages=pages, born_digital=False)
+
+    monkeypatch.setattr(branch_module, "probe_pdf", one_scanned_page)
+
+    extraction = _pipeline(ocr, pages=3, unread=(1, 3)).extract(
+        born_digital_pdf(ENGLISH, pages=3), declared_mime=PDF
+    )
+
+    assert ocr.calls == [(1, 3)]
+    assert extraction.ocr_pages == (1, 3)
+    assert extraction.ocr_billed == 2
+    assert "Recognised page 1." in extraction.document.pages[0].text
+    assert "Recognised page 3." in extraction.document.pages[2].text
+    assert " ".join(ENGLISH) in extraction.document.pages[1].text
+
+
+def test_a_failed_page_with_no_ocr_engine_is_a_refusal_that_names_the_pages() -> None:
+    with pytest.raises(DocumentParseError) as refused:
+        _pipeline(None, pages=3, unread=(2,)).extract(
+            born_digital_pdf(ENGLISH, pages=3), declared_mime=PDF
+        )
+
+    assert "2" in refused.value.reason
+    assert refused.value.billed_units == 0
+
+
+def test_a_failed_page_ocr_cannot_read_either_is_a_refusal_and_the_page_is_still_billed() -> None:
+    """Read twice and still nothing is not a page this file will give up, and a document
+    missing it would index as complete. The engine that was paid is the one named, because
+    `metering.record_failure` files the spend against it."""
+    ocr = Ocr(reads_nothing=True)
+
+    with pytest.raises(DocumentParseError) as refused:
+        _pipeline(ocr, pages=3, unread=(2,)).extract(
+            born_digital_pdf(ENGLISH, pages=3), declared_mime=PDF
+        )
+
+    assert refused.value.engine == "counting"
+    assert refused.value.billed_units == 1
+    assert "2" in refused.value.reason
+
+
+def test_a_refusal_for_many_pages_names_a_few_and_counts_the_rest() -> None:
+    """A document timeout leaves most of a book unread; the reason is a log line, not a
+    manifest."""
+    unread = tuple(range(1, 31))
+
+    with pytest.raises(DocumentParseError) as refused:
+        _pipeline(None, pages=30, unread=unread).extract(
+            born_digital_pdf(ENGLISH, pages=30), declared_mime=PDF
+        )
+
+    assert refused.value.reason.startswith("pages 1, 2, 3")
+    assert "20 and 10 more" in refused.value.reason
+    assert "30" not in refused.value.reason
+
+
+def test_what_a_parser_says_about_a_document_reaches_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """`ParsedDocument.warnings` was written by every engine and read by nothing."""
+    with caplog.at_level(logging.WARNING, logger=pipeline_module.__name__):
+        _pipeline(Ocr(), pages=3, unread=(2,)).extract(
+            born_digital_pdf(ENGLISH, pages=3), declared_mime=PDF
+        )
+
+    logged = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "An engine reported problems reading a document"
+    ]
+    assert len(logged) == 1
+    assert logged[0].ingestion_warnings == ["backend_failure on page 2"]  # type: ignore[attr-defined]
+    assert logged[0].ingestion_warning_count == 1  # type: ignore[attr-defined]
 
 
 # ---------------------------------------------------- what is handed to the readers ---

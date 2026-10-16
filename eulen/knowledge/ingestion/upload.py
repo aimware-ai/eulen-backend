@@ -332,6 +332,7 @@ class UploadIngestor:
                     extra={
                         "upload_id": str(subject.id),
                         "ingestion_engine": failure.engine,
+                        "ingestion_failure": failure.reason,
                         "ingestion_billed_units": failure.billed_units,
                     },
                 )

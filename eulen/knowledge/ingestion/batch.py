@@ -393,6 +393,7 @@ class BookLibraryIngestor:
                 extra={
                     "document_id": str(entry.document_id),
                     "ingestion_engine": failure.engine,
+                    "ingestion_failure": failure.reason,
                     "ingestion_billed_units": failure.billed_units,
                 },
             )

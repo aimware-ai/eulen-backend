@@ -213,8 +213,42 @@ class DoclingParser:
         return _translate(
             result.document,
             engine=ENGINE_NAME,
-            warnings=tuple(str(error.error_message) for error in result.errors),
+            warnings=tuple(dict.fromkeys(_warning(error) for error in result.errors)),
+            unread_pages=_unread_pages(result),
         )
+
+
+def _warning(error: Any) -> str:
+    """One Docling `ErrorItem` as a line for the ingestion log.
+
+    The failure's category and page, never its message: the message is the text of whatever
+    exception a stage raised, and a library's exception text is where a path or a fragment of
+    the document ends up in a log (§21.1).
+    """
+    where = f" on page {error.page_no}" if error.page_no is not None else ""
+    return f"{error.category.value}{where}"
+
+
+def _unread_pages(result: Any) -> tuple[int, ...]:
+    """The pages of a PDF that Docling did not finish, from its own account of the run.
+
+    **`PARTIAL_SUCCESS` drops the failed pages from the document and keeps going** — a stage
+    that raised, a page the backend could not parse, a document timeout — and re-adds each to
+    `document.pages` as an empty entry, so a page that failed and a page that was blank look
+    the same there. Two records say which it was: an `ErrorItem` that carries the page, and
+    `result.pages`, which holds only the pages that completed every stage. A timeout names no
+    page at all, which is why the second is read: whatever was expected and did not complete
+    is unread, however the failure was reported.
+    """
+    from docling.datamodel.base_models import ConversionStatus, InputFormat
+
+    if result.status is not ConversionStatus.PARTIAL_SUCCESS:
+        return ()
+    unread = {error.page_no for error in result.errors if error.page_no is not None}
+    if result.input.format is InputFormat.PDF:
+        completed = {page.page_no for page in result.pages}
+        unread |= set(range(1, result.input.page_count + 1)) - completed
+    return tuple(sorted(number for number in unread if number > 0))
 
 
 def _page_geometry(page: Any) -> Page | None:
@@ -301,7 +335,13 @@ def _blocks(document: Any) -> Iterator[tuple[int | None, ParsedBlock]]:
         yield number, ParsedBlock(text=text, kind=kind, page=number, bbox=rect)
 
 
-def _translate(document: Any, *, engine: str, warnings: tuple[str, ...]) -> ParsedDocument:
+def _translate(
+    document: Any,
+    *,
+    engine: str,
+    warnings: tuple[str, ...],
+    unread_pages: tuple[int, ...] = (),
+) -> ParsedDocument:
     """A `DoclingDocument` in §10.4's schema.
 
     Splitting paginated blocks from unpaginated ones is what makes "this document has no
@@ -333,6 +373,7 @@ def _translate(document: Any, *, engine: str, warnings: tuple[str, ...]) -> Pars
         born_digital=True,
         page_count=declared or (len(pages) or None),
         warnings=warnings,
+        unread_pages=unread_pages,
     )
 
 

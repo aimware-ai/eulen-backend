@@ -92,6 +92,9 @@ a real and common shape, and recording only the engine that read most of it woul
 the documents where it matters most.
 """
 
+PAGES_NAMED: Final = 20
+"""How many page numbers a refusal or a log line names before it says how many more."""
+
 DEFAULT_OCR_BATCH_PAGES: Final = 8
 """How many scanned pages are rendered and recognised together.
 
@@ -423,34 +426,18 @@ class Pipeline:
         triage = branch.probe_pdf(source, language=language)
         scanned = triage.scanned_pages
 
-        if not scanned:
-            document = parser.parse(source, language=language)
-            return self._finish(
-                document,
-                entry=sniffed.entry,
-                source=source,
-                language=language,
-                triage=triage,
-                images=(),
-                # Every page carried its own text. Nothing was recognised, so nothing about
-                # this document is OCR output — which is what stops §10.3.3's repetition gate
-                # running over a textbook's legitimate repetition.
-                born_digital=True,
-            )
-
-        if self._ocr is None or not self._ocr.available():
+        if scanned and (self._ocr is None or not self._ocr.available()):
             raise RouteUnavailableError(IngestionRoute.PAGED)
 
-        recognised, images, billed = self._recognise(
-            source,
-            scanned,
-            language=language,
-            keep=keep_page_images,
-            cancel=cancel,
-            checkpoint=checkpoint,
-        )
-
-        if len(scanned) == triage.page_count:
+        if scanned and len(scanned) == triage.page_count:
+            recognised, images, billed = self._recognise(
+                source,
+                scanned,
+                language=language,
+                keep=keep_page_images,
+                cancel=cancel,
+                checkpoint=checkpoint,
+            )
             return self._finish(
                 recognised,
                 entry=sniffed.entry,
@@ -463,16 +450,59 @@ class Pipeline:
                 born_digital=False,
             )
 
-        self._raise_if_cancelled(cancel, billed=billed)
         structural = parser.parse(source, language=language)
+        # A page the branch found text on and the parser returned nothing for is not a blank
+        # page: it is a page the parser failed on (§32.85), read the way a scanned one is.
+        unread = tuple(number for number in structural.unread_pages if number not in scanned)
+        recover = tuple(sorted({*scanned, *unread}))
+
+        if not recover:
+            return self._finish(
+                structural,
+                entry=sniffed.entry,
+                source=source,
+                language=language,
+                triage=triage,
+                images=(),
+                # Every page carried its own text. Nothing was recognised, so nothing about
+                # this document is OCR output — which is what stops §10.3.3's repetition gate
+                # running over a textbook's legitimate repetition.
+                born_digital=True,
+            )
+
+        if self._ocr is None or not self._ocr.available():
+            raise DocumentParseError(
+                structural.engine,
+                f"pages {_numbered(unread)} could not be read and no OCR engine is configured",
+            )
+
+        self._raise_if_cancelled(cancel)
+        recognised, images, billed = self._recognise(
+            source,
+            recover,
+            language=language,
+            keep=keep_page_images,
+            cancel=cancel,
+            checkpoint=checkpoint,
+        )
+        if lost := _unrecovered(recognised, unread):
+            # Read twice and still nothing: not a page this file will give up, and a document
+            # missing it would index as complete. The pages OCR did read were billed.
+            raise DocumentParseError(
+                self.ocr_engine_name or structural.engine,
+                f"pages {_numbered(lost)} could not be read by either engine",
+                billed_units=billed,
+            )
+
+        self._raise_if_cancelled(cancel, billed=billed)
         return self._finish(
-            _merge(structural, recognised, scanned=frozenset(scanned)),
+            _merge(structural, recognised, scanned=frozenset(recover)),
             entry=sniffed.entry,
             source=source,
             language=language,
             triage=triage,
             images=images,
-            ocr_pages=scanned,
+            ocr_pages=recover,
             ocr_billed=billed,
             born_digital=False,
         )
@@ -491,8 +521,9 @@ class Pipeline:
         many of them this run was charged for.
 
         A page that cannot be rendered (an impossible declared size) is not lost: it enters
-        the document as an empty page, which §10.3.3's first gate flags `sparse_page` — a page
-        that exists and says nothing, rather than a page that vanished from the book.
+        the document as an empty page and a warning, so the book keeps its page numbers rather
+        than a page vanishing from it. It carries no `sparse_page` flag, because flags ride on
+        chunks and an empty page has none; the warning, which `_finish` logs, is the record.
         """
         assert self._ocr is not None
         resumable = checkpoint is not None and self._resumable is not None
@@ -613,6 +644,18 @@ class Pipeline:
     ) -> Extraction:
         if born_digital is not None and document.born_digital != born_digital:
             document = replace(document, born_digital=born_digital)
+        if document.warnings:
+            # What an engine said about the parse reaches a reader here, once per document:
+            # until it did, a page the structural parser failed on was reported only into a
+            # field nothing read.
+            logger.warning(
+                "An engine reported problems reading a document",
+                extra={
+                    "ingestion_engine": document.engine,
+                    "ingestion_warning_count": len(document.warnings),
+                    "ingestion_warnings": list(document.warnings[:PAGES_NAMED]),
+                },
+            )
         chunks = chunking.chunk(
             document,
             language=language,
@@ -657,6 +700,20 @@ class Pipeline:
             # name would read as "this engine was used and charged for nothing".
             ocr_engine=(self._ocr.name if ocr_pages and self._ocr is not None else ""),
         )
+
+
+def _numbered(numbers: Sequence[int]) -> str:
+    """Page numbers for a refusal: the first few, then how many more, so a document that lost
+    most of its pages (a timeout) does not write them all into one line."""
+    shown = ", ".join(str(number) for number in numbers[:PAGES_NAMED])
+    hidden = len(numbers) - PAGES_NAMED
+    return f"{shown} and {hidden} more" if hidden > 0 else shown
+
+
+def _unrecovered(recognised: ParsedDocument, unread: Sequence[int]) -> tuple[int, ...]:
+    """The pages of `unread` that OCR returned no text for."""
+    read = {page.number for page in recognised.pages if page.text.strip()}
+    return tuple(number for number in unread if number not in read)
 
 
 def _batches(numbers: Sequence[int], size: int) -> Iterator[tuple[int, ...]]:
