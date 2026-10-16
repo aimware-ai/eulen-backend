@@ -67,11 +67,21 @@ RAPIDOCR_ENGINE: Final = "rapidocr"
 RENDER_DPI: Final = 200
 """The resolution a page is rendered at for OCR and for `page/` retention.
 
-200 DPI rather than 300, measured against cost rather than chosen for tidiness: recognition
-accuracy on printed text is flat between the two while a 300-DPI page is 2.25× the pixels,
-and pixels are what an OCR engine's runtime and a scanned corpus's storage are both linear
-in. A page image is also what a student sees behind a citation highlight, where 200 DPI is
-well past screen resolution.
+200 DPI rather than 300 for what it costs, not for what it reads: a 300-DPI page is 2.25× the
+pixels, and pixels are what an OCR engine's runtime and a scanned corpus's storage are both
+linear in. A page image is also what a student sees behind a citation highlight, where 200 DPI
+is well past screen resolution.
+
+**Whether 300 DPI would be read more accurately is not known, and this value does not claim
+it would not.** This used to say that recognition accuracy on printed text is flat between
+the two. No measurement behind that sentence exists: no comparison of any engine at the two
+resolutions is in the repository or its history, and the acceptance gate (`eval/ocr/README.md`)
+scores the images of its corpus as they are, not pages rendered here. What is measured is the
+cost side — a render at this value takes about 190 ms a page (`tessera/EVALUATION.md`, E4) —
+and the service's own limit, 10,000 pixels a side (`azure_ocr.MAXIMUM_SIDE_PIXELS`), which
+neither value approaches. Raising it is a re-run of the acceptance gate over pages this
+function rendered, and it re-reads every checkpointed page, whose key is the digest of the
+exact PNG the engine was shown (`checkpoint.page_key`).
 """
 
 TEXT_SCORE_FLOOR: Final = 0.5
