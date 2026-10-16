@@ -348,6 +348,29 @@ queueing (§20.1) and surfaces as §20.3's status event; this string is only for
 that genuinely failed.
 """
 
+ANSWER_TRUNCATED: Final = LocalisedText(
+    en=(
+        "That answer was longer than I can write in one go, so it stops partway. "
+        "Nothing was charged — ask me to continue, or split the question up."
+    ),
+    ar=(
+        "كانت هذه الإجابة أطول مما أستطيع كتابته في مرة واحدة، لذلك توقفت في منتصفها. "
+        "لم يُخصم من رصيدك شيء — اطلب مني المتابعة أو قسّم سؤالك."
+    ),
+)
+"""The answer reached its length bound and is incomplete (§18.5, `ErrorCode.ANSWER_TRUNCATED`).
+
+**Says what happened, and says what to do instead of "try again".** Retrying the same
+question would stop in the same place, so `PROVIDER_UNAVAILABLE`'s remedy would be advice
+the student can watch fail — the copy names the two things that do work.
+
+**"Nothing was charged" is true here for the same reason it is there**: the hold is
+released rather than settled, so the partial answer is a thing they were shown rather than
+a thing they paid for. It never mentions a bound, a token or a limit of Eulen's —
+§26.3 and `EULEN_VOICE.md` §2.1 keep internal mechanics out, and the actionable fact is
+that the answer is unfinished.
+"""
+
 # ------------------------------------------------------ conversation (§7, §8) ---
 
 NOT_FOUND: Final = LocalisedText(

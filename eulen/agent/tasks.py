@@ -67,7 +67,7 @@ from eulen.chat.streaming import NotificationStream
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
 from eulen.inference.admission import AdmissionController
-from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest
+from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest, answer_of
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.metered import ceiling_bound, request_bound
 from eulen.inference.prompt import region_a
@@ -995,13 +995,18 @@ def _digest_request(
 
 async def _phrase(turn: MeteredTurn, request: InferenceRequest) -> str | None:
     """The digest, or `None` where the provider could not write it — the raw excerpt is then
-    surfaced instead, because the change is the fact and the phrasing is not."""
+    surfaced instead, because the change is the fact and the phrasing is not.
+
+    An answer that carried nothing, or stopped at the output bound, degrades to the raw
+    excerpt for the same reason a failure does (`answer_of`): a half-written digest is not a
+    phrasing worth surfacing in place of the passage it summarises.
+    """
     try:
         completion = await turn.complete(request)
+        return answer_of(completion)
     except InferenceError:
         logger.warning("Monitoring digest call failed; surfacing the raw excerpt", exc_info=True)
         return None
-    return completion.message.content
 
 
 async def _run_deadline_prep(
@@ -1098,7 +1103,7 @@ async def _run_deadline_prep(
         )
         try:
             completion = await turn.complete(request_msg)
-            text = completion.message.content
+            text = answer_of(completion)
         except InferenceError:
             failed = True
             # Surfaced rather than swallowed: a one-shot deadline task that produced nothing

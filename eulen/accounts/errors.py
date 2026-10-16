@@ -214,6 +214,17 @@ class ErrorCode(StrEnum):
     safety layer. Distinct from `window_exhausted` by decision: waiting does not help and
     neither does upgrading — the message itself is what has to change."""
 
+    ANSWER_TRUNCATED = "answer_truncated"
+    """The provider stopped at the output bound, so the answer is not the whole answer (§18.5,
+    §9.3).
+
+    **Reached on a generation's stream rather than on a request.** The partial answer is
+    kept — a student has already read it — the hold is released so nothing is charged for an
+    answer they did not get, and this code is what says why the text stops where it does.
+    Distinct from `provider_unavailable`: the provider answered, and its answer ran out of
+    room rather than failing, so retrying the same question is not the remedy — continuing or
+    narrowing it is."""
+
     ACTIVATION_KEY_INVALID = "activation_key_invalid"
     """§19.6's redeem refusal. One code for unknown, already-redeemed and lapsed, so a
     prober learns nothing from which one they got (§21.2)."""

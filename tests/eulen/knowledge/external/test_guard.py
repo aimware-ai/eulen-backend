@@ -16,6 +16,7 @@ keep it closed.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import threading
 from collections.abc import Sequence
 
@@ -362,6 +363,90 @@ def test_a_multicast_address_is_refused(url: str) -> None:
 def test_a_name_resolving_to_a_nat64_internal_address_is_refused() -> None:
     with pytest.raises(SSRFRejectedError):
         resolve_and_pin("http://example.com/", resolver=lambda host, port: ("64:ff9b::7f00:1",))
+
+
+# ------------------------------------------- the other IPv4-embedded IPv6 forms (§21.4) ---
+#
+# Each of these was admitted by the version that unwrapped only the mapped and well-known
+# forms, and each carries an IPv4 destination: two deprecated transition ranges and a
+# network-specific NAT64 prefix, which is only knowable by asking for it (RFC 7050).
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::7f00:1]/",  # IPv4-compatible, embeds 127.0.0.1
+        "http://[::a9fe:a9fe]/",  # IPv4-compatible, embeds 169.254.169.254
+        "http://[::ffff:0:7f00:1]/",  # IPv4-translated, embeds 127.0.0.1
+        "http://[::ffff:0:a9fe:a9fe]/",  # IPv4-translated, embeds 169.254.169.254
+    ],
+    ids=["compatible loopback", "compatible metadata", "translated loopback", "translated meta"],
+)
+def test_a_deprecated_transition_address_is_refused(url: str) -> None:
+    """`::/96` and `::ffff:0:0:0/96` are how the same destination is spelled in the two
+    transition forms RFC 4291 and RFC 2765 define, and `ipaddress` calls both ranges
+    global. Neither is how anything public is addressed, so both are refused rather than
+    unwrapped — and the probe resolver is unreachable here, because whether a host
+    translates is not the question these two ask."""
+    with pytest.raises(SSRFRejectedError):
+        resolve_and_pin(url, resolver=public_resolver)
+
+
+def _nat64_layout(prefix: str, embedded: str) -> str:
+    """RFC 6052's /64 synthesis, written out: prefix, the zero `u` octet, the IPv4 address.
+
+    Built here rather than by calling the guard's own helper, so the test states the
+    standard's layout independently of the code that reads it.
+    """
+    head = ipaddress.ip_address(f"{prefix}::").packed[:8]
+    body = ipaddress.ip_address(embedded).packed
+    return str(ipaddress.IPv6Address(head + b"\x00" + body + b"\x00\x00\x00"))
+
+
+def test_a_network_specific_nat64_prefix_is_discovered_by_probe() -> None:
+    """A prefix that is nobody's well-known one is still the host's own translation range.
+
+    `2a00:1450:4001:64::/64` embedding `10.0.0.1` is an ordinary global address to every
+    predicate there is, and a NAT64 host routes it to the embedded address. RFC 7050's
+    probe is the deployment stating its prefix, and the address is then judged by what it
+    carries — which is the only thing that distinguishes it from a real destination.
+    """
+    translated = _nat64_layout("2a00:1450:4001:64", "10.0.0.1")
+    probe = _nat64_layout("2a00:1450:4001:64", "192.0.0.170")
+
+    def resolver(host: str, port: int) -> Sequence[str]:
+        return (probe,) if host == "ipv4only.arpa" else (translated,)
+
+    with pytest.raises(SSRFRejectedError) as raised:
+        resolve_and_pin("http://internal.example.com/", resolver=resolver)
+
+    assert "non-routable" in raised.value.reason
+
+
+def test_a_synthesised_address_embedding_a_public_ipv4_is_admitted() -> None:
+    """The unwrapping is a check, not a ban — on the discovered prefix as much as on the
+    well-known one. `93.184.216.34` is a destination whatever carries it."""
+    translated = _nat64_layout("2a00:1450:4001:64", "93.184.216.34")
+    probe = _nat64_layout("2a00:1450:4001:64", "192.0.0.170")
+
+    def resolver(host: str, port: int) -> Sequence[str]:
+        return (probe,) if host == "ipv4only.arpa" else (translated,)
+
+    assert resolve_and_pin("http://example.com/", resolver=resolver).addresses == (translated,)
+
+
+def test_a_probe_that_cannot_answer_leaves_ipv6_admitted() -> None:
+    """No DNS64 is a state, not a refusal: a host that answers nothing to the probe has no
+    prefix, and refusing its IPv6 answers would break every legitimate IPv6 fetch to defend
+    against a gateway that is not there."""
+    ordinary = "2606:2800:220:1:248:1893:25c8:1946"
+
+    def resolver(host: str, port: int) -> Sequence[str]:
+        if host == "ipv4only.arpa":
+            raise OSError("no DNS64 here")
+        return (ordinary,)
+
+    assert resolve_and_pin("https://example.com/", resolver=resolver).addresses == (ordinary,)
 
 
 # -------------------------------------------------------------- every validated address ---

@@ -56,10 +56,11 @@ from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat import service as chat_service
+from eulen.chat.compaction import SummaryCache
 from eulen.chat.streaming import GenerationStream
 from eulen.chat.turn import TurnRunner
 from eulen.data.engine import Database
-from eulen.data.redis import RedisConnection
+from eulen.data.redis import Cache, RedisConnection
 from eulen.knowledge import routing
 from eulen.knowledge.runtime import build_knowledge_runtime
 from tools import free_stack_data as data
@@ -135,6 +136,7 @@ async def measure(split_: data.Split, *, network: str, per_language: int, resume
                     knowledge=knowledge,
                     context_budget=scratch.context_budget_tokens,
                     memory_lexing=memory_lexing(scratch),
+                    summaries=SummaryCache(Cache(redis)),
                     embed=build_embedder(scratch, inference),
                     embedding_model=scratch.embedding_model,
                 )

@@ -18,21 +18,29 @@ import pytest
 from eulen.accounts.ledger import Purpose
 from eulen.inference.client import (
     PURPOSE_HEADER,
+    TRUNCATION_REASON,
     CapabilityState,
+    Completion,
     ContentDelta,
     CredentialError,
     CredentialReference,
+    EmptyCompletionError,
     Finished,
     InferenceClient,
     InferenceNotConfiguredError,
     InferenceRequest,
     ProviderBusyError,
     ProviderError,
+    ProviderRefusal,
     ProviderRejectedRequestError,
     ProviderTimeoutError,
     ReasoningDelta,
+    TruncatedCompletionError,
+    Usage,
     UsageReported,
     WireContractViolationError,
+    answer_of,
+    failure_facts,
     translate,
 )
 from eulen.inference.reasoning import ReasoningEffort
@@ -729,6 +737,143 @@ def test_every_failure_lands_on_one_side_of_the_transient_split(
 
     assert isinstance(translated, ProviderRejectedRequestError if rejected else ProviderError)
     assert expected in str(translated)
+
+
+# ------------------------------------------------------ refusals, kept apart (F2) ---
+#
+# Four causes the client used to collapse into one identical message. What each of these
+# asserts is the *fact* surviving — the cause, the status, the provider's own request id —
+# because none of it reaches a client (§26.3) and a log that lost it made the recorded
+# production run unattributable (§4a of `eval/thinking/REPORT.md`).
+
+
+def _refusal(
+    status: int, body: object, *, headers: dict[str, str] | None = None
+) -> openai.APIStatusError:
+    response = httpx.Response(
+        status,
+        json=body,
+        headers=headers or {},
+        request=httpx.Request("POST", "http://x"),
+    )
+    return openai.APIStatusError(f"status {status}", response=response, body=body)
+
+
+def test_a_spending_limit_is_classified_as_quota() -> None:
+    translated = translate(
+        _refusal(
+            402,
+            {"error": {"message": "You have exceeded your spending limit.", "type": "quota"}},
+            headers={"x-request-id": "req-402"},
+        )
+    )
+
+    assert isinstance(translated, ProviderRejectedRequestError)
+    assert translated.refusal is ProviderRefusal.QUOTA
+    assert translated.status_code == 402
+    assert failure_facts(translated) == {
+        "provider_status": 402,
+        "provider_refusal": "quota",
+        "provider_request_id": "req-402",
+    }
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"error": {"code": "context_length_exceeded", "message": "too long"}},
+        {"error": {"message": "This model's maximum context length is 65,536 tokens."}},
+        {"detail": "Input length 70,000 exceeds the maximum number of tokens"},
+    ],
+    ids=["code", "nested message", "top-level detail"],
+)
+def test_an_overflow_is_told_apart_from_every_other_bad_request(body: object) -> None:
+    """The status cannot say this: an oversized request and a malformed parameter are both
+    400 on this route, so the provider's own words are what separate them."""
+    translated = translate(_refusal(400, body))
+
+    assert isinstance(translated, ProviderRejectedRequestError)
+    assert translated.refusal is ProviderRefusal.CONTEXT_WINDOW_EXCEEDED
+
+
+def test_a_generic_bad_request_stays_an_invalid_request() -> None:
+    translated = translate(
+        _refusal(
+            400,
+            {"error": {"message": "unknown parameter 'foo'", "type": "invalid_request_error"}},
+        )
+    )
+
+    assert isinstance(translated, ProviderRejectedRequestError)
+    assert translated.refusal is ProviderRefusal.INVALID_REQUEST
+    assert "invalid_request" in str(translated)
+
+
+def test_a_credential_refusal_is_classified_without_echoing_the_key() -> None:
+    translated = translate(
+        _refusal(401, {"error": {"message": f"bad key {API_KEY}"}}, headers={"x-request-id": "r"})
+    )
+
+    assert isinstance(translated, ProviderRejectedRequestError)
+    assert translated.refusal is ProviderRefusal.AUTH
+    assert API_KEY not in str(translated)
+
+
+def test_a_rate_limit_keeps_the_pause_the_provider_asked_for() -> None:
+    """Recorded, never obeyed: the SDK honours it and §20.2 queues. What it buys is that one
+    incident's log says whether the provider asked for a pause, and how long."""
+    translated = translate(
+        _refusal(429, {"error": "busy"}, headers={"retry-after": "12", "x-request-id": "r-429"})
+    )
+
+    assert isinstance(translated, ProviderBusyError)
+    assert translated.retry_after_seconds == 12
+    assert failure_facts(translated) == {
+        "provider_request_id": "r-429",
+        "provider_retry_after_seconds": 12,
+    }
+
+
+def test_a_rate_limit_without_a_delta_keeps_no_pause() -> None:
+    """The header's HTTP-date form is not converted: no provider on this route sends one, and
+    converting it would put a clock into a classifier."""
+    translated = translate(_refusal(429, {"error": "busy"}, headers={"retry-after": "later"}))
+
+    assert isinstance(translated, ProviderBusyError)
+    assert translated.retry_after_seconds is None
+
+
+# ------------------------------------------------- the answer a completion carries ---
+
+
+def _answer(
+    content: str, *, finish_reason: str | None = "stop", output_tokens: int = 3
+) -> Completion:
+    return Completion(
+        message=Message.assistant(content),
+        usage=Usage(input_tokens=5, cached_input_tokens=0, output_tokens=output_tokens),
+        finish_reason=finish_reason,
+        provider_request_id="req-1",
+    )
+
+
+@pytest.mark.parametrize("content", ["", "   ", "\n\n"])
+def test_a_completion_that_carried_no_answer_is_refused(content: str) -> None:
+    """Reasoning is not an answer: a response that spent its whole bound thinking and wrote
+    nothing usable is the case this names (F1)."""
+    with pytest.raises(EmptyCompletionError):
+        answer_of(_answer(content))
+
+
+def test_a_completion_that_stopped_at_the_bound_is_refused() -> None:
+    with pytest.raises(TruncatedCompletionError) as raised:
+        answer_of(_answer("half a sen", finish_reason=TRUNCATION_REASON, output_tokens=32_000))
+
+    assert raised.value.output_tokens == 32_000
+
+
+def test_a_finished_answer_passes_through_unchanged() -> None:
+    assert answer_of(_answer("the whole answer")) == "the whole answer"
 
 
 def test_an_unconfigured_client_names_no_sdk_and_no_model() -> None:

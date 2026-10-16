@@ -12,6 +12,7 @@ from eulen.accounts.ledger import Purpose
 from eulen.agent.toolloop import (
     REPEAT_TOOL_REMINDER,
     TOOL_CALL_CEILING_NOTICE,
+    TOOL_FAILED_NOTICE,
     TOOL_TIMEOUT_NOTICE,
     ToolExecution,
     ToolRunSet,
@@ -221,6 +222,80 @@ async def test_a_slow_tool_times_out_honestly() -> None:
 
     timeout_messages = [m for m in result.messages if m.content == TOOL_TIMEOUT_NOTICE]
     assert len(timeout_messages) == 1
+
+
+async def test_a_call_that_produced_nothing_is_retried_rather_than_held_as_a_repeat() -> None:
+    """§14.4's guard holds answered calls, not attempted ones.
+
+    A timeout and an executor failure both return text rather than a result, so the model
+    asking for the same call again is asking for the first time — and a singleton timeout is
+    exactly the case a retry exists for. The reminder is never the answer here: it claims a
+    result above that does not exist.
+    """
+    attempts: list[str] = []
+    timed_out = True
+
+    async def flaky(arguments: dict[str, Any]) -> str:
+        nonlocal timed_out
+        attempts.append(str(arguments))
+        if timed_out:
+            timed_out = False
+            await asyncio.sleep(10)
+        return "the answer"
+
+    async def broken(_arguments: dict[str, Any]) -> str:
+        raise RuntimeError("the executor failed")
+
+    tools = ToolRunSet(
+        (
+            ToolExecution(definition=TOOL_DEFINITION, run=flaky, timeout_seconds=0.01),
+            ToolExecution(
+                definition=ToolDefinition(
+                    name="fetch",
+                    description="fetch something",
+                    parameters={"type": "object", "properties": {}},
+                ),
+                run=broken,
+            ),
+        )
+    )
+    turn = _ScriptedTurn(
+        [
+            _completion(
+                content="",
+                tool_calls=(
+                    _call("search", '{"query": "x"}', "1"),
+                    _call("fetch", "{}", "2"),
+                ),
+            ),
+            _completion(
+                content="",
+                tool_calls=(
+                    _call("search", '{"query": "x"}', "3"),
+                    _call("fetch", "{}", "4"),
+                ),
+            ),
+            _completion(content="done"),
+        ]
+    )
+
+    result = await run_tool_loop(
+        turn,  # type: ignore[arg-type]
+        messages=(Message.user("go"),),
+        purpose=Purpose.DEEP_RESEARCH_PLAN,
+        effort=ReasoningEffort.MEDIUM,
+        tools=tools,
+        call_ceiling=10,
+        default_timeout_seconds=5.0,
+    )
+
+    assert len(attempts) == 2  # the timed-out call ran again, and answered the second time
+    contents = [message.content for message in result.messages]
+    assert contents.count(TOOL_TIMEOUT_NOTICE) == 1
+    assert contents.count(TOOL_FAILED_NOTICE) == 2  # the failure held nothing either
+    assert contents.count("the answer") == 1
+    assert REPEAT_TOOL_REMINDER not in contents
+    assert result.final.message.content == "done"
 
 
 async def test_no_tool_calls_at_all_returns_the_first_answer() -> None:

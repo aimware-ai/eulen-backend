@@ -129,7 +129,7 @@ from eulen.chat.streaming import (
 )
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
-from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest
+from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest, answer_of
 from eulen.inference.metered import (
     HoldExhaustedError,
     ceiling_bound,
@@ -1198,7 +1198,7 @@ class _Execution:
             request = InferenceRequest(
                 messages=base, purpose=Purpose.DEEP_RESEARCH_SYNTHESIS, effort=effort
             )
-            checkpoint.draft = (await self.turn.complete(request)).message.content
+            checkpoint.draft = answer_of(await self.turn.complete(request))
             checkpoint.draft_attempts = 1
             await self._save()
 
@@ -1229,11 +1229,11 @@ class _Execution:
             try:
                 # Eulen's own error to correct, so Eulen's cost (§18.9 Group B) — made only
                 # while the student's absorbed budget can cover it.
-                current = (
+                current = answer_of(
                     await self.turn.complete(
                         corrective, absorbed=AbsorbedCause.CITATION_REGENERATION
                     )
-                ).message.content
+                )
             except InferenceError:
                 current = citation_rules.strip_all(current)
                 checked = citation_rules.withdrawn(checked)

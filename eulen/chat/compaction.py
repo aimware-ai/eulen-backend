@@ -33,6 +33,16 @@ indefinitely and never rewritten, so a summary can always be reproduced from the
 the cache costs one model call, not a conversation — and §4.4's rule that every cached
 value carries an explicit TTL is honoured with a long one, because a thread compacted this
 term should not be recompacted next term.
+
+**Written when the span moves, reused until it does.** A turn asks `SummaryCache.latest` for
+the newest summary and the span it covers; while that summary still covers a prefix of the
+turn's history, the turn sends it plus what came after, and nothing is computed. A new
+summary is written when the messages *beyond* the covered prefix grow past
+`COMPACTION_THRESHOLD` again — not on every turn, because merge-never-copy-forward means
+each new summary re-reads the originals from the thread's first message, and a thread that
+re-summarised itself every turn would pay for its whole history on every turn. The
+`Pending` a turn carries is that decision, already made: which span, and how many of the
+messages it is about to send it will replace.
 """
 
 from __future__ import annotations
@@ -71,6 +81,13 @@ outlives the thread it described.
 """
 
 CACHE_SEGMENT: Final = "compaction"
+
+CURRENT_SEGMENT: Final = "current"
+"""The cache segment a thread's newest span is recorded under (§4.4, §8.6).
+
+A pointer rather than a second copy: the summary itself lives under its span's own key, and
+this holds only the sequence that names it, so the two can never disagree about the text —
+only about which span is newest, and a stale answer there costs one recomputation."""
 
 COMPACTION_INSTRUCTION: Final = (
     "Summarise the conversation above for your own future reference. Keep what would "
@@ -131,21 +148,44 @@ def sources_for(path: Sequence[MessageRow]) -> tuple[tuple[MessageRow, ...], Spa
     return head, Span(thread_id=str(head[0].thread_id), through_sequence=head[-1].sequence)
 
 
-def request_messages(
-    sources: Sequence[MessageRow], history: Sequence[Message]
-) -> tuple[Message, ...]:
+def request_messages(history: Sequence[Message]) -> tuple[Message, ...]:
     """The compaction call's messages: the unchanged replay, plus one trailing instruction.
 
-    `history` is the turn's own already-assembled prefix and message surface; the
-    instruction is appended after it. Appending rather than prepending is §9.4's rule and
-    §8.6's first, and it is the difference between paying for a cached prefix and paying
-    for the whole conversation twice.
+    `history` is the turn's own already-assembled prefix and message surface — everything
+    the summary is to stand in for — and the instruction is appended after it. Appending
+    rather than prepending is §9.4's rule and §8.6's first, and it is the difference between
+    paying for a cached prefix and paying for the whole conversation twice.
+
+    **One parameter, because one is what the call is made of.** An earlier signature also
+    took the source rows and never read them, which made a caller believe the choice of
+    sources was visible here; it is made by `sources_for`, and the messages are the whole of
+    what this returns.
     """
     return (*history, Message.user(COMPACTION_INSTRUCTION))
 
 
+@dataclass(frozen=True, slots=True)
+class Pending:
+    """A compaction a turn is to make, and what it will replace (§8.6).
+
+    `covers` is how many of the turn's leading wire messages the new summary will stand in
+    for — the head `sources_for` returned, counted in the messages the assembler will
+    actually send, because that is the list the summary is spliced into.
+    """
+
+    span: Span
+    covers: int
+
+
 class SummaryCache:
-    """Where a computed summary lives between turns (§4.4's application-cache role)."""
+    """Where a computed summary lives between turns (§4.4's application-cache role).
+
+    **Two keys per summary, and the second is what makes the feature economical.** The
+    summary itself is stored under its span (`Span.key`), and the span of the newest one is
+    recorded under the thread (`CURRENT_SEGMENT`) so a later turn can *find* it: a span's key
+    moves as the thread grows, so a lookup by the current head would miss every turn and
+    recompute the whole conversation each time. `latest` is the read side of that pointer.
+    """
 
     def __init__(self, cache: Cache) -> None:
         self._cache = cache
@@ -155,3 +195,32 @@ class SummaryCache:
 
     async def set(self, span: Span, summary: str) -> None:
         await self._cache.set(*span.key, value=summary, ttl=SUMMARY_TTL)
+        await self._cache.set(
+            CACHE_SEGMENT,
+            span.thread_id,
+            CURRENT_SEGMENT,
+            value=str(span.through_sequence),
+            ttl=SUMMARY_TTL,
+        )
+
+    async def latest(self, thread_id: str) -> tuple[Span, str] | None:
+        """This thread's newest summary and the span it covers, or `None`.
+
+        The pointer is a hint and is treated as one: a value that is absent, unparseable, or
+        whose summary has expired says only that there is nothing to reuse, and the cost of
+        believing it wrongly is one compaction call rather than a wrong answer.
+        """
+        recorded = await self._cache.get(CACHE_SEGMENT, thread_id, CURRENT_SEGMENT)
+        if recorded is None:
+            return None
+        try:
+            sequence = int(recorded)
+        except ValueError:
+            logger.warning(
+                "A compaction pointer was not a sequence; the summary will be recomputed",
+                extra={"thread_id": thread_id},
+            )
+            return None
+        span = Span(thread_id=thread_id, through_sequence=sequence)
+        summary = await self.get(span)
+        return None if summary is None else (span, summary)

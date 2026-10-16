@@ -66,7 +66,7 @@ import contextlib
 import logging
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, cast
 
@@ -79,7 +79,8 @@ from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TurnDimension
 from eulen.accounts.metering import MESSAGE_ACTION, AbsorbedCause
 from eulen.accounts.models import Language, ReasoningTemperature, Role, User
 from eulen.accounts.subscriptions import Subscription
-from eulen.chat import attachment_context, service, streaming
+from eulen.chat import attachment_context, compaction, service, streaming
+from eulen.chat.compaction import SummaryCache
 from eulen.chat.models import Generation, GenerationStatus, MessageCitation, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.streaming import Event, GenerationStream
@@ -87,12 +88,17 @@ from eulen.data.engine import Database
 from eulen.inference import context as assembly
 from eulen.inference.client import (
     ContentDelta,
+    EmptyCompletionError,
     Finished,
     InferenceError,
     InferenceRequest,
     ReasoningDelta,
     StreamEvent,
+    TruncatedCompletionError,
     UsageReported,
+    answer_of,
+    failure_facts,
+    truncated,
 )
 from eulen.inference.metered import MeteredInference
 from eulen.inference.metered import Turn as MeteredTurn
@@ -158,6 +164,12 @@ class TurnRecord:
     usage_output: int = 0
     usage_reasoning: int | None = None
     provider_request_id: str | None = None
+    finish_reason: str | None = None
+    """Why the provider stopped (§9.3).
+
+    Read for the first time here: the client carried it since Phase 5 and nothing outside
+    `inference/client.py` looked at it, so a completion that ended at the output bound was
+    stored and reported as a normal one (`eval/thinking/REPORT.md`, F1)."""
 
     @property
     def answer(self) -> str:
@@ -234,6 +246,28 @@ class Prepared:
     were made — `prepare`'s callers, which hold the turn inside `run`. `run` charges them to
     the turn as soon as its hold is open. Empty for a conductor-run turn, whose hold existed
     first and was charged at once (`compose`)."""
+
+    summary: str | None = None
+    """§8.6's compaction summary standing in for this thread's older spans, or `None`.
+
+    A summary already cached for this turn's own lineage, from `_compaction_plan`. It leads
+    the history it replaces (`assembly.history`), and `summarised_prefix` says how much.
+    """
+
+    summarised_prefix: int = 0
+    """How many of `history`'s leading messages `summary` stands in for (§8.6).
+
+    An index rather than a copy of the trimmed list, so the full history stays available for
+    the compaction call itself — which replays exactly the part the summary is to replace.
+    """
+
+    compaction: compaction.Pending | None = None
+    """A compaction this turn is to make before it answers, or `None` (§8.6).
+
+    Decided while composing — where the thread's rows and their sequences are in hand, and
+    where the cache can be asked what a previous turn already summarised — and *made* inside
+    the turn's hold, because it is a provider call charged to this turn (§18.6, §9.4).
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -403,6 +437,7 @@ def translate(event: StreamEvent, record: TurnRecord) -> list[Event]:
         ]
     if isinstance(event, Finished):
         record.provider_request_id = event.provider_request_id
+        record.finish_reason = event.finish_reason
     return []
 
 
@@ -423,6 +458,7 @@ class TurnRunner:
         knowledge: KnowledgeRuntime,
         context_budget: int,
         memory_lexing: memory_service.Lexing,
+        summaries: SummaryCache,
         embed: EmbedFn | None = None,
         embedding_model: str | None = None,
         diagram_max_characters: int = 20_000,
@@ -435,6 +471,12 @@ class TurnRunner:
         self._budget = context_budget
         self._memory_lexing = memory_lexing
         """The text-search configurations memory's keyword arm lexes with (§11.5)."""
+        self._summaries = summaries
+        """Where a computed compaction summary lives between turns (§4.4, §8.6).
+
+        The same object the runtime holds: a summary written by one worker has to be found
+        by another, which is what makes it a cache rather than per-process state.
+        """
         self._embed = embed
         self._embedding_model = embedding_model
         """The model `embed` uses, which a fact's vector must share to be ranked (§32.14)."""
@@ -651,9 +693,8 @@ class TurnRunner:
             written = await session.get(MessageRow, opened.user_message_id)
             if written is None:  # pragma: no cover — the row `open_turn` wrote
                 raise RuntimeError("A started turn's message no longer exists.")
-            history = [
-                row for row in await service.lineage(session, written) if row.id != written.id
-            ]
+            path = await service.lineage(session, written)
+            history = [row for row in path if row.id != written.id]
             carried = await attachment_context.wire_attachments(
                 session,
                 [row.id for row in history if row.role is MessageRole.USER] + [written.id],
@@ -666,6 +707,14 @@ class TurnRunner:
             effective_content = assembly.attributed(effective_content, situation.asker)
         language = language_of(user)
         self.ensure_fits(user, effective_content)
+
+        summary, summarised, pending = await self._compaction_plan(
+            thread_id=str(thread.id),
+            path=path,
+            history=history,
+            label=label,
+            carried=carried,
+        )
 
         embedding, embedding_calls = await self.embedding_for(content)
         if reservation_id is not None:
@@ -700,6 +749,9 @@ class TurnRunner:
             catalog=catalog,
             situation=situation,
             embedding_calls=embedding_calls,
+            summary=summary,
+            summarised_prefix=summarised,
+            compaction=pending,
         )
 
     async def prepare(
@@ -807,6 +859,10 @@ class TurnRunner:
         Idle student the second threshold is moot regardless of what the turn needs, and
         asking for a score nothing can use is the one avoidable cost on the busiest call in
         the product.
+
+        The replay is the conversation **as this turn will send it**: a compaction summary
+        leads, in the same shape `assembly.history` gives the answer's own call, so the two
+        share a prefix and the classified turn is the turn that gets answered (§8.6).
         """
         registered = sorted(self._knowledge.registry.kinds(), key=lambda kind: kind.value)
         access = entitlements_for(subscription).deep_research
@@ -817,7 +873,7 @@ class TurnRunner:
             # what goes in it is what this call is about to decide.
             replay=(
                 region_a(prepared.language),
-                *prepared.history,
+                *assembly.history(prepared.history[prepared.summarised_prefix :], prepared.summary),
                 WireMessage.user(prepared.content),
             ),
             registered=registered,
@@ -875,6 +931,11 @@ class TurnRunner:
         and everything this adds — the profile, the passages, memory, history — is
         evictable beneath them. That is not an assumption about the inputs; it is §8.4's
         priority order, which is why the floor check is the only one that can refuse.
+
+        **The history is what compaction left of it** (§8.6): a summary standing in for the
+        spans it covers, then whatever came after them. Both arrive on `prepared`, which
+        `run` has already replaced with the summary this turn actually computed where one
+        was pending.
         """
         states = grounding.states()
 
@@ -885,14 +946,150 @@ class TurnRunner:
             language=prepared.language,
             profile=prepared.profile,
             memories=prepared.memories,
-            history_messages=prepared.history,
+            history_messages=prepared.history[prepared.summarised_prefix :],
             turn=assembly.Turn(content=prepared.content, attachments=prepared.attachments),
             budget=self._budget,
+            summary=prepared.summary,
             grounding=render if grounding.needed else None,
             passage_count=len(grounding.passages),
             catalog=prepared.catalog,
             situation=prepared.situation,
         )
+
+    # ------------------------------------------------------------------ compaction ---
+
+    async def _compaction_plan(
+        self,
+        *,
+        thread_id: str,
+        path: Sequence[MessageRow],
+        history: Sequence[MessageRow],
+        label: Callable[[MessageRow], str] | None,
+        carried: Mapping[uuid.UUID, tuple[WireAttachment, ...]],
+    ) -> tuple[str | None, int, compaction.Pending | None]:
+        """What this turn sends in place of its oldest spans, and whether it must compact.
+
+        Three answers from one pass over the rows `compose` has already read:
+
+        - **A summary to send**, where a previous turn's is still usable, and how many of this
+          turn's history messages it stands in for.
+        - **A compaction to make**, where the messages *beyond* whatever is already covered
+          have grown past `COMPACTION_THRESHOLD` again — the whole span, re-read from the
+          thread's first message (§32.31), because a summary of a summary degrades and a
+          thread is retained indefinitely (§4.6).
+
+        **Usability is checked, not assumed.** A span names the *sequence* of the last message
+        it covers, so a summary is only applied where that row is genuinely on this lineage: a
+        fork (§7.3) means a span that was true of one branch can name a row another branch
+        never had, and a cover computed from a boundary that is not here would drop messages
+        the summary never described. A boundary that is absent costs one compaction call, and
+        the alternative is context the model never actually had.
+        """
+        latest = await self._summaries.latest(thread_id)
+        summary: str | None = None
+        boundary: int | None = None
+        if latest is not None:
+            span, text = latest
+            boundary = next(
+                (
+                    position
+                    for position, row in enumerate(history)
+                    if row.sequence == span.through_sequence
+                ),
+                None,
+            )
+            if boundary is not None:
+                summary = text
+        covered = (
+            len(wire_history(history[: boundary + 1], label=label, attachments=carried))
+            if boundary is not None
+            else 0
+        )
+        uncovered = history[boundary + 1 :] if boundary is not None else history
+        if not compaction.due((*uncovered, path[-1])):
+            return summary, covered, None
+        sources, pending_span = compaction.sources_for(path)
+        if pending_span is None:  # pragma: no cover — `due` is the length test `sources_for` makes
+            return summary, covered, None
+        return (
+            summary,
+            covered,
+            compaction.Pending(
+                span=pending_span,
+                covers=len(wire_history(sources, label=label, attachments=carried)),
+            ),
+        )
+
+    async def _compact(
+        self,
+        metered: MeteredTurn,
+        prepared: Prepared,
+        pending: compaction.Pending,
+        on_queued: Callable[[], Awaitable[None]],
+    ) -> Prepared:
+        """Make the compaction this turn is due, and return the turn that answers with it.
+
+        **Inside the hold, and charged to this turn** (§8.6, §9.4 rule 2): it is an auxiliary
+        call like the router's, and an auxiliary call is billed to the turn that caused it at
+        exactly what it cost.
+
+        **The call appends, never prepends** (§32.32). It replays the head the summary is to
+        replace — which is a prefix of the answer's own request, so that much is read from the
+        provider's cache — and adds one trailing instruction.
+
+        **A compaction that fails is not a failed turn.** A provider that refuses the call, or
+        answers it with nothing, leaves the turn exactly as it would have been without one:
+        the history goes out uncollapsed and the student is answered. Losing the economy is a
+        cost; losing the answer to keep it would be a defect.
+        """
+        request = InferenceRequest(
+            messages=compaction.request_messages(prepared.history[: pending.covers]),
+            purpose=Purpose.COMPACTION,
+            # The turn's own dial, not `None`: compaction is summarisation rather than
+            # classification, so §9.5's internal rung is deliberately not open to it
+            # (`reasoning.UNREASONED_PURPOSES` names exactly router, memory and titling) —
+            # and `effort_for` refuses a reasoned purpose without a temperature rather than
+            # silently serving a Medium student the cheapest possible summary.
+            effort=effort_for(Purpose.COMPACTION, prepared.dial),
+        )
+        try:
+            completion = await metered.complete(request, on_queued=on_queued)
+        except InferenceError:
+            logger.warning(
+                "Compaction failed; this turn answers from its history uncollapsed",
+                exc_info=True,
+                extra={"generation_id": str(prepared.generation_id)},
+            )
+            return replace(prepared, compaction=None)
+        summary = completion.message.content.strip()
+        if not summary:
+            # Fail-closed on an empty summary (§8.6): nothing derived from nothing, and a
+            # `[earlier in this conversation]` block with no content under it is worse than
+            # the history it would have replaced.
+            logger.warning(
+                "Compaction produced nothing; this turn answers from its history uncollapsed",
+                extra={"generation_id": str(prepared.generation_id)},
+            )
+            return replace(prepared, compaction=None)
+        await self._summaries.set(pending.span, summary)
+        return replace(prepared, summary=summary, summarised_prefix=pending.covers, compaction=None)
+
+    async def _keep_partial(self, prepared: Prepared, record: TurnRecord) -> None:
+        """Store the part of an answer that arrived before the output bound (§7.5, §18.5).
+
+        Written although the turn fails: the student has already read it, and a record that
+        discarded it would disagree with their screen. No usage columns are written and no
+        hold is settled — `_fail` closes the generation as failed in its own claim — so what
+        they keep is the text they saw and not a charge for it.
+        """
+        async with self._database.session() as session:
+            message = await session.get(MessageRow, prepared.assistant_message_id)
+            if message is None:  # pragma: no cover — the row `open_turn` wrote
+                return
+            message.content = record.answer
+            message.reasoning_content = record.trace
+            await session.flush()
+            await service.complete_copies(session, message)
 
     # ------------------------------------------------------------------- the answer ---
 
@@ -932,6 +1129,13 @@ class TurnRunner:
         A provider failure is emitted as a typed error event and the generation is marked
         `failed`. The reservation has already been released by `MeteredInference` at that
         point (§20.5), so a student is charged for nothing.
+
+        **An unsuccessful outcome is a failure, and the provider's own finish reason is what
+        says so** (§9.3, §18.5). A completion that carried no answer fails as a provider
+        failure; one that stopped at the output bound keeps the text the student already read
+        (`_keep_partial`), is marked `failed` with `answer_truncated`, and releases the hold —
+        so they are told why the answer stops where it does and are charged for no part of it.
+        Both used to be stored, streamed as `done` and settled as a complete turn (F1).
         """
         record = TurnRecord()
         generation_id = str(prepared.generation_id)
@@ -958,6 +1162,14 @@ class TurnRunner:
                 received = False
                 generation_started: datetime | None = None
                 try:
+                    pending = prepared.compaction
+                    if pending is not None:
+                        # §8.6, before anything is classified or retrieved: both calls send
+                        # the conversation this one is about to stand a summary in for, so
+                        # shrinking it first is what keeps them cheap as well as correct.
+                        prepared = await _racing(
+                            self._compact(metered, prepared, pending, on_queued), interrupt
+                        )
                     _check(interrupt)
                     decision = await _racing(
                         self.classify(metered, prepared, subscription, on_queued), interrupt
@@ -1044,15 +1256,52 @@ class TurnRunner:
                         record.content = [partial]
                         yield await self._publish(generation_id, streaming.delta(partial))
 
+                # **An unsuccessful outcome is not a complete turn** (§9.3, §18.5). The
+                # provider's own finish reason is read here for the first time outside the
+                # client, and it decides two things the record could not say before: a
+                # completion that carried no answer is a provider failure, and one that
+                # stopped at the output bound is incomplete. Both release the hold, so
+                # nothing is charged for an answer nobody received.
+                if stopped_by is None and not record.answer.strip():
+                    raise EmptyCompletionError(provider_request_id=record.provider_request_id)
+                if stopped_by is None and truncated(record.finish_reason):
+                    partial = citation_rules.strip_all(record.answer) if held else record.answer
+                    record.content = [partial]
+                    if held and partial:
+                        # Held content was never released (§10.12), and releasing it uncited
+                        # is the terminal state a second violation would have produced: no
+                        # fabricated citation reaches a student, even with a partial answer.
+                        yield await self._publish(generation_id, streaming.delta(partial))
+                    await self._keep_partial(prepared, record)
+                    raise TruncatedCompletionError(output_tokens=record.usage_output)
+
                 # Inside the block, so a persistence failure releases the reservation
                 # rather than charging for an answer no thread can read.
                 await self._finish(prepared, record, assembled, interrupted_by=stopped_by)
+        except TruncatedCompletionError as incomplete:
+            # The one outcome that is neither complete nor a plain failure: the text is kept
+            # (`_keep_partial`) and the turn is reported as what it is — an answer that ran
+            # out of room, for which retrying the same question is not the remedy.
+            if await self._fail(
+                prepared,
+                ErrorCode.ANSWER_TRUNCATED,
+                cause=type(incomplete).__name__,
+                facts=failure_facts(incomplete),
+            ):
+                yield await self._publish(
+                    generation_id, streaming.error(ErrorCode.ANSWER_TRUNCATED.value)
+                )
+            return
         except InferenceError as failure:
             # One symbol reaches both the durable column and the client, so the record and
-            # what the student was told cannot drift apart. The exception's own type is
-            # operational detail and travels in the log instead (§21.2, §26.3).
+            # what the student was told cannot drift apart. The exception's own type — and,
+            # for a refusal, the status and request id it was refused with — is operational
+            # detail and travels in the log instead (§21.2, §26.3).
             if await self._fail(
-                prepared, ErrorCode.PROVIDER_UNAVAILABLE, cause=type(failure).__name__
+                prepared,
+                ErrorCode.PROVIDER_UNAVAILABLE,
+                cause=type(failure).__name__,
+                facts=failure_facts(failure),
             ):
                 yield await self._publish(
                     generation_id, streaming.error(ErrorCode.PROVIDER_UNAVAILABLE.value)
@@ -1159,8 +1408,9 @@ class TurnRunner:
         in front of them are read from the provider's cache — a regeneration re-pays for
         its own output and for nothing else.
 
-        Returns `None` where the provider did not answer, or where the student's absorbed
-        budget could not cover the call and it was not made (`AbsorbedBudgetExhaustedError`).
+        Returns `None` where the provider did not answer, where its answer carried nothing or
+        stopped at the output bound (`answer_of`), or where the student's absorbed budget
+        could not cover the call and it was not made (`AbsorbedBudgetExhaustedError`).
         A regeneration that did not happen is not a failed turn: the first answer still
         exists, and §10.12's terminal state — an explicitly uncited answer — is a better
         outcome than an error for a student who asked a question that was, in fact,
@@ -1180,6 +1430,7 @@ class TurnRunner:
             completion = await metered.complete(
                 request, absorbed=AbsorbedCause.CITATION_REGENERATION
             )
+            return answer_of(completion)
         except InferenceError:
             logger.warning(
                 "Corrective regeneration failed; degrading to an uncited answer",
@@ -1187,7 +1438,6 @@ class TurnRunner:
                 extra={"generation_id": str(prepared.generation_id)},
             )
             return None
-        return completion.message.content
 
     # ------------------------------------------------------------------ persistence ---
 
@@ -1342,7 +1592,14 @@ class TurnRunner:
                 actual=record.usage_input + record.usage_cached,
             )
 
-    async def _fail(self, prepared: Prepared, code: ErrorCode, *, cause: str) -> bool:
+    async def _fail(
+        self,
+        prepared: Prepared,
+        code: ErrorCode,
+        *,
+        cause: str,
+        facts: Mapping[str, Any] | None = None,
+    ) -> bool:
         """Record a generation that ended on a failure, after admission (§20.5, §26.3).
 
         **`code` is §26.3's typed vocabulary — the same code the client is told.** This
@@ -1357,6 +1614,13 @@ class TurnRunner:
         `InferenceError` it actually was. It belongs in the structured log, where a
         timeout and a credential failure need telling apart, and not in a column a student
         could one day read.
+
+        **`facts` are what the provider said about it** (`inference.client.failure_facts`):
+        the status, the classified refusal cause, the provider's own request id, and any
+        `Retry-After`. Same reasoning as `cause`, one level further in — they are the only
+        way an incident on the provider's side can be traced back to their records, and the
+        production run that motivated them had none of them kept (`eval/thinking/REPORT.md`
+        §4a).
 
         Claimed like `_finish`, and returns whether it won: a generation the sweeper
         already closed has already told its client why.
@@ -1374,7 +1638,11 @@ class TurnRunner:
             won = claimed.scalars().first() is not None
         logger.info(
             "Generation failed; the reservation was released",
-            extra={"generation_id": str(prepared.generation_id), "cause": cause},
+            extra={
+                "generation_id": str(prepared.generation_id),
+                "cause": cause,
+                **(facts or {}),
+            },
         )
         return won
 
