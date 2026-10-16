@@ -74,7 +74,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.base import AppSettings
 from eulen.accounts import errors as accounts_errors
 from eulen.accounts.credits import CreditService, Recorded, refusal_error
-from eulen.accounts.ledger import Purpose, Reservation, reservation_for
+from eulen.accounts.ledger import Purpose, Reservation, lock_account, reservation_for
 from eulen.accounts.metering import Action
 from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.accounts.pricing.bounds import input_bound
@@ -145,8 +145,27 @@ SYNTHESIS_INSTRUCTION: Final = (
 )
 
 
+PANELIST_LABELS: Final[tuple[str, ...]] = (
+    "precision",
+    "lateral",
+    "practical",
+    "skeptic",
+)
+"""A short name for each of §13.3's four postures, stored and returned as `agent_role`.
+
+**The label, never the prompt.** §13.2's take prompt text is Eulen's own framing of a
+panelist; storing it on the row and returning it from the API put Eulen's internal
+instruction to the model in front of the student — exactly the implementation detail
+§26.3's no-internal-disclosure rule and this module's own synthesis constraint keep out of
+the answer. The label names the posture for a reader; the prompt stays in the request."""
+
+
 def _panelist_role(index: int) -> str:
     return PANELIST_ROLES[index % len(PANELIST_ROLES)]
+
+
+def _panelist_label(index: int) -> str:
+    return PANELIST_LABELS[index % len(PANELIST_LABELS)]
 
 
 def _estimate(messages: tuple[WireMessage, ...], metering: CreditService) -> int:
@@ -224,6 +243,7 @@ async def start(
     client: InferenceClient,
     now: datetime | None = None,
     thread_id: uuid.UUID | None = None,
+    idempotency_key: str | None = None,
 ) -> CouncilSession:
     """Reserve and open one Council session (§13.2, §18.5).
 
@@ -239,7 +259,24 @@ async def start(
     on the session (`council_sessions.context`), so the calls send exactly what was held for.
     The caller has already proved the student may read that thread. Council itself stays a
     top-level surface: the thread is where its question came from, not where its answer goes.
+
+    **A retried request with the same `idempotency_key` is the same session** (§26.3): the
+    existing session is returned before any hold is taken, so a double-click convenes one
+    Council and holds one reservation, not two.
     """
+    if idempotency_key is not None:
+        # Locked before the key is looked up, so two retries arriving at once serialise: the
+        # second waits for the first's session to commit and finds it, rather than both missing
+        # it and racing the unique constraint to a `500` (`deep_research.start` does the same).
+        await lock_account(session, user.id)
+        existing = await session.scalar(
+            select(CouncilSession).where(
+                CouncilSession.user_id == user.id,
+                CouncilSession.idempotency_key == idempotency_key,
+            )
+        )
+        if existing is not None:
+            return existing
     moment = now if now is not None else datetime.now(UTC)
     dial = user.council_reasoning_default
     effort = effort_for(Purpose.COUNCIL_TAKE, dial)
@@ -273,6 +310,7 @@ async def start(
         status=CouncilStatus.QUEUED,
         reasoning_effort=effort.value,
         context=[message_to_json(message) for message in context] if context else None,
+        idempotency_key=idempotency_key,
         reservation_id=admission.reservation.id,
         credits_reserved=admission.reservation.credits,
     )
@@ -537,9 +575,18 @@ class _Execution:
             return {(row.stage, row.position): row.content for row in found.scalars().all()}
 
     async def _store(
-        self, stage: CouncilStage, position: int, role: str | None, content: str
+        self,
+        stage: CouncilStage,
+        position: int,
+        label: str | None,
+        content: str,
+        provider_request_id: str | None,
     ) -> None:
-        """Keep one finished call. A conflict means an earlier executor already did."""
+        """Keep one finished call. A conflict means an earlier executor already did.
+
+        `provider_request_id` is the provider's own id for the call — the identifier the
+        ledger's cost row carries for it (`ModelCall.provider_request_id`) — so a take can be
+        traced to what it cost; a locally minted id would name no call at all."""
         async with self.c.database.session() as session:
             await session.execute(
                 insert(CouncilTake)
@@ -548,9 +595,9 @@ class _Execution:
                     session_id=self.claimed.session_id,
                     stage=stage,
                     position=position,
-                    agent_role=role,
+                    agent_role=label,
                     content=content,
-                    generation_id=uuid.uuid4(),
+                    provider_request_id=provider_request_id,
                 )
                 .on_conflict_do_nothing(constraint="uq_council_takes_session_id_stage_position")
             )
@@ -583,7 +630,13 @@ class _Execution:
                 effort=effort,
             )
         )
-        await self._store(CouncilStage.TAKE, index, role, completion.message.content)
+        await self._store(
+            CouncilStage.TAKE,
+            index,
+            _panelist_label(index),
+            completion.message.content,
+            completion.provider_request_id,
+        )
 
     async def _review(self, index: int, effort: ReasoningEffort, takes: list[str]) -> None:
         """One panelist reviewing every *other* take (§13.2 step 3)."""
@@ -604,7 +657,11 @@ class _Execution:
             )
         )
         await self._store(
-            CouncilStage.REVIEW, index, _panelist_role(index), completion.message.content
+            CouncilStage.REVIEW,
+            index,
+            _panelist_label(index),
+            completion.message.content,
+            completion.provider_request_id,
         )
 
     async def _synthesise(
@@ -628,7 +685,13 @@ class _Execution:
                 effort=effort,
             )
         )
-        await self._store(CouncilStage.SYNTHESIS, 0, None, completion.message.content)
+        await self._store(
+            CouncilStage.SYNTHESIS,
+            0,
+            None,
+            completion.message.content,
+            completion.provider_request_id,
+        )
 
     # ------------------------------------------------------------------------ endings ---
 
@@ -759,6 +822,7 @@ async def execute(
 
 
 __all__ = [
+    "PANELIST_LABELS",
     "PANELIST_ROLES",
     "REVIEW_INSTRUCTION_TEMPLATE",
     "SYNTHESIS_INSTRUCTION",

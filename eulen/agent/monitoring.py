@@ -186,8 +186,10 @@ async def check(
 ) -> CheckResult:
     """One monitoring check against `url` (§14.3).
 
-    `known_fingerprint` is the task's own stored value from its previous run, or
-    `None` on a task's first check — where anything found is, by definition, new.
+    `known_fingerprint` is the task's own stored value from its previous run, or `None` on
+    a task's first check — where the page's current content is recorded as the **baseline**
+    (`CheckOutcome.BASELINE`). A first reading is not a change: with nothing to compare
+    against, calling it one invents an update and charges a digest for it.
     """
     try:
         response = await ladder.fetch(url, meter=meter, background=True)

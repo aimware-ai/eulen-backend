@@ -524,7 +524,9 @@ async def test_a_naive_deadline_is_stored_as_the_instant_in_the_tasks_timezone(
     assert created.status_code == status.HTTP_200_OK, created.text
     task = await _task_row(agent, uuid.UUID(created.json()["id"]))
     assert task.deadline_at == datetime(2027, 1, 1, 6, 0, tzinfo=UTC)
-    assert task.next_run_at == task.deadline_at
+    # Prepared the default preset's lead ahead of the instant the student named (§14.1).
+    assert task.prepare_before_minutes == 24 * 60
+    assert task.next_run_at == task.deadline_at - timedelta(minutes=task.prepare_before_minutes)
 
 
 async def test_a_deadline_already_past_is_refused(
@@ -607,6 +609,9 @@ async def test_a_target_that_cannot_be_fetched_is_a_degraded_result_then_a_self_
     assert len(notified) == limit
     assert all(row.category is NotificationCategory.AGENT_TASK_RESULT for row in notified)
     assert all(row.payload["degraded"] is True for row in notified)
+    # §14.3: the pause itself is announced — exactly one of the notices says so, the one
+    # the run that pushed it over the line wrote.
+    assert [row.payload["paused"] for row in notified].count(True) == 1
 
 
 async def test_a_page_only_the_hosted_fetch_reads_is_reported_lost_where_there_is_none(
@@ -919,13 +924,16 @@ async def test_a_deadline_prep_increment_is_written_into_the_thread_and_settled(
     assert "my statistics final" in request["messages"][-1]["content"]
 
 
-async def test_a_failed_deadline_prep_call_is_recorded_and_surfaces_nothing(
+async def test_a_failed_deadline_prep_call_is_recorded_and_surfaced_as_degraded(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
     provider: Provider,
 ) -> None:
+    """§14.3's honest state reaches the student. A deadline preparation whose call failed is
+    recorded, surfaced as degraded, and never silently reported as a result — the change the
+    absence of a notification used to hide (§14.1)."""
     user_id = await _student(api, identity, subscribe)
     task_id, thread_id = await _task(
         api,
@@ -943,8 +951,11 @@ async def test_a_failed_deadline_prep_call_is_recorded_and_surfaces_nothing(
     [run] = await _runs(agent, task_id)
     assert run.status is TaskRunStatus.SUCCEEDED
     assert run.surfaced is False
+    assert run.failure_reason is not None
     assert await _thread_messages(agent, thread_id) == []
-    assert await _notifications(agent, user_id) == []
+    [notified] = await _notifications(agent, user_id)
+    assert notified.category is NotificationCategory.AGENT_TASK_RESULT
+    assert notified.payload["degraded"] is True
     # A one-shot deadline schedule has no further occurrence.
     assert (await _task_row(agent, task_id)).status is TaskStatus.COMPLETED
 
@@ -978,15 +989,17 @@ async def test_a_parallel_research_occurrence_launches_a_real_deep_research_run(
         assert research.query == "Compare three theories of motivation"
 
 
-async def test_an_internal_failure_is_recorded_and_counted_rather_than_raised(
+async def test_an_internal_failure_is_recorded_and_does_not_self_pause(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A failed occurrence must not stop the schedule: it is recorded, counted towards
-    §14.3's self-pause, and the next occurrence is still booked."""
+    """A failed occurrence must not stop the schedule: it is recorded, the next occurrence is
+    still booked, and — since the failure is Eulen's, not the page's — it does **not** advance
+    §14.3's self-pause. Three of Eulen's own errors must not stop a task as if the page had
+    gone away."""
     await _student(api, identity, subscribe)
     task_id, _ = await _task(api)
 
@@ -1003,7 +1016,7 @@ async def test_an_internal_failure_is_recorded_and_counted_rather_than_raised(
     assert run.status is TaskRunStatus.FAILED
     assert run.failure_reason == "An internal error stopped this run."
     assert following.status is TaskRunStatus.RUNNING
-    assert (await _task_row(agent, task_id)).consecutive_failures == 1
+    assert (await _task_row(agent, task_id)).consecutive_failures == 0
 
 
 async def test_a_redelivered_or_orphaned_job_does_nothing(

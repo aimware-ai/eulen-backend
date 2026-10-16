@@ -327,6 +327,7 @@ async def start(
     now: datetime | None = None,
     origin: dict[str, str] | None = None,
     skill_body: str | None = None,
+    idempotency_key: str | None = None,
 ) -> DeepResearchRun:
     """§12.2's one entry point for both doors: refuse, hold, then open the run.
 
@@ -340,9 +341,31 @@ async def start(
     changes while it waits. `origin` names the scheduled-task occurrence that launched the run,
     if one did, so the run can report back to it when it ends. `skill_body` is that task's skill,
     if it has one: it shapes the report the run writes and nothing the run searches for.
+
+    **A retried request with the same `idempotency_key` is the same run** (§26.3): a
+    double-click, or a client that resends after a dropped response, finds the run it already
+    started and is handed it back — no second reservation, no second run. The key is looked up
+    before the entitlement and allowance checks and before any hold, so the retry is cheap; the
+    unique `(user_id, idempotency_key)` constraint is what makes two genuinely concurrent
+    requests resolve to one run rather than two.
     """
     if not confirmed:
         raise errors.confirmation_required()
+
+    if idempotency_key is not None:
+        # The student's own row, locked before the key is looked up, so two retries that arrive
+        # at once serialise: the second waits for the first's run to commit and finds it, rather
+        # than both missing it and racing the unique constraint to a `500`. The same lock the
+        # Mach allowance takes below; re-taking it in one transaction is free.
+        await lock_account(session, user.id)
+        existing = await session.scalar(
+            select(DeepResearchRun).where(
+                DeepResearchRun.user_id == user.id,
+                DeepResearchRun.idempotency_key == idempotency_key,
+            )
+        )
+        if existing is not None:
+            return existing
 
     moment = now if now is not None else datetime.now(UTC)
     entitlements = entitlements_for(subscription)
@@ -393,6 +416,7 @@ async def start(
         thread_id=thread_id,
         status=DeepResearchStatus.QUEUED,
         query=query,
+        idempotency_key=idempotency_key,
         reservation_id=admission.reservation.id,
         credits_reserved=admission.reservation.credits,
         checkpoint=RunCheckpoint(
@@ -757,6 +781,10 @@ class _Execution:
         self.claimed = claimed
         self.settings = collaborators.settings
         self.checkpoint = claimed.checkpoint
+        if not claimed.shared:
+            # This executor searches with the thread private, so it may read the student's own
+            # uploads; the run's report must not later land in front of a group (`_complete`).
+            self.checkpoint.read_private = True
         self.dial = claimed.dial
         self.prefix: tuple[WireMessage, ...] = (
             region_a(claimed.language),
@@ -1244,12 +1272,23 @@ class _Execution:
             if run.cancel_requested_at is not None:
                 await self._finish_cancelled(session, run, now)
             else:
+                # Where the thread is *now* decides where a report lands (§16.5) — unless the run
+                # searched while it was private and it has been shared since: those rounds may
+                # have read the student's own uploads, which a shared thread never shows, so the
+                # report goes to their own copy rather than in front of the group (§16.5.1).
+                thread = await session.get(Thread, run.thread_id)
+                private = (
+                    self.checkpoint.read_private
+                    and thread is not None
+                    and thread.shared_thread_id is not None
+                )
                 message = await chat_service.deliver(
                     session,
                     run.thread_id,
                     author=run.user_id,
                     content=report.text,
                     title=run.query,
+                    private=private,
                 )
                 for citation in report.citations:
                     if citation.chunk_id is None:

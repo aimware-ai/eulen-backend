@@ -996,6 +996,16 @@ class AppSettings(BaseSettings):
     deployment that performs no administrative operations should not have to carry a
     credential that mints paid subscriptions."""
 
+    skill_review_api_secret: str | None = None
+    """Shared secret authenticating the machine-only community-skill review surface (§15.4).
+
+    **A credential of its own, not the administrative surface's.** The seat-minting
+    operator and the community-library reviewer are different people with different
+    authority; sharing one secret let whoever could mint a paid subscription also list a
+    skill into every student's catalog. Same signed-request scheme, same
+    absent-means-unavailable posture, distinct material — revoking one leaves the other
+    working."""
+
     # ---------------------------------------------------- cost ledger (§25.2) — P4 ---
 
     analytics_cost_ledger_datasource: str = "eulen_cost_ledger"
@@ -1640,6 +1650,13 @@ class AppSettings(BaseSettings):
     transient fetch failure without silencing a task that is still working, while
     stopping short of running indefinitely against a target that has genuinely gone."""
 
+    agent_tasks_max_per_user: int = Field(default=50, gt=0)
+    """How many standing tasks one account may hold at once (§14.1, §14.5).
+
+    A bound on what one account can create, for the reason `study_group_max_owned` is one:
+    nothing else stops an account scheduling tasks without end, each of which draws on the
+    shared `scheduled` queue and, while its owner is dormant, still ticks."""
+
     skill_catalog_max_entries: int = Field(default=40, gt=0)
     """How many skills may appear in one user's region-A catalog (§15.3).
 
@@ -1647,6 +1664,15 @@ class AppSettings(BaseSettings):
     would not be" (§15.3) — this is that working figure, not a hard product limit:
     additional skills stay adoptable and invocable, they are simply not all offered in
     one catalog."""
+
+    skill_list_max_entries: int = Field(default=200, gt=0)
+    """How many skills `GET /v1/skills` returns (§15.3).
+
+    Deliberately larger than `skill_catalog_max_entries`: the catalog is region A's
+    per-turn prompt block and is capped for token cost, but the listing is a management
+    view, and capping it at the catalog's figure made a student's own skills past the
+    fortieth undiscoverable — invocable by id alone, which they could not find. Still
+    bounded, because nothing else stops an account accumulating them."""
 
     skill_description_max_characters: int = Field(default=160, gt=0)
     """The bound on a skill's catalog description (§15.3).

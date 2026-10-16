@@ -93,6 +93,8 @@ PASSAGE = (
 )
 PRIVATE_NOTE = "Private revision note on mitosis chromosomes nucleus separation for Lina only."
 PRIVATE_FACT = "Preparing privately for the organic chemistry resit exam"
+PRIVATE_SKILL = "My private resit crammer"
+PRIVATE_SKILL_DESCRIPTION = "A private revision routine nobody else should see."
 
 
 # ---------------------------------------------------------------------- the provider ---
@@ -803,6 +805,45 @@ async def test_a_turn_in_a_shared_thread_is_shown_none_of_the_students_memory(
 
     assert PRIVATE_FACT not in shown_in_group
     assert PRIVATE_FACT in shown_in_private
+
+
+async def test_a_turn_in_a_shared_thread_is_shown_none_of_the_students_skills(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§15.3: the skill catalog is the student's own — names and descriptions they wrote for
+    themselves. A shared turn is read by the group, so the catalog stays out of it. The same
+    student's private thread shows it is otherwise there."""
+    bodies: list[dict[str, Any]] = []
+    install_chat(
+        api_app, provider_for(routing=RoutingDecision(needs_retrieval=False), bodies=bodies)
+    )
+    circle = await _circle(api, identity, subscribe, member_tier=Tier.ESCAPE)
+    authored = await api.post(
+        "/v1/skills",
+        json={
+            "name": PRIVATE_SKILL,
+            "description": PRIVATE_SKILL_DESCRIPTION,
+            "body": "Summarise the material as a one-page revision sheet.",
+        },
+        headers=bearer(MEMBER),
+    )
+    assert authored.status_code == status.HTTP_200_OK, authored.text
+    shared = await _shared_thread(api, circle)
+    private = await _thread(api, MEMBER)
+
+    assert (await _send(api, shared, MEMBER, "organic chemistry resit")).status_code == 200
+    shown_in_group = json.dumps(bodies, ensure_ascii=False)
+    bodies.clear()
+    assert (await _send(api, private, MEMBER, "organic chemistry resit")).status_code == 200
+    shown_in_private = json.dumps(bodies, ensure_ascii=False)
+
+    assert PRIVATE_SKILL not in shown_in_group
+    assert PRIVATE_SKILL_DESCRIPTION not in shown_in_group
+    assert PRIVATE_SKILL in shown_in_private
 
 
 async def test_a_turn_in_a_shared_thread_leaves_the_students_uploads_unread(

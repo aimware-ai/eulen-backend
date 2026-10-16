@@ -234,6 +234,8 @@ async def test_the_first_check_establishes_a_baseline_rather_than_reporting_a_ch
     student a digest for a page they had only just started watching (founder, 2026-10-13)."""
     walk = ladder(_Cheap(body=PAGE))
 
+    # The first reading is the baseline (§14.3): the page is recorded as it is now, and
+    # nothing is reported as changed — there is no previous reading to be a change from.
     first = await check(walk)
 
     assert first.outcome is monitoring.CheckOutcome.BASELINE
@@ -258,6 +260,15 @@ async def test_identical_content_is_unchanged_and_a_new_fingerprint_is_changed()
     )
     assert changed.outcome is monitoring.CheckOutcome.CHANGED
     assert changed.excerpt
+
+    # A stored fingerprint the page does not match is a change, with the excerpt to digest.
+    # The change is made by the *stored* value, not by serving different HTML: a page's
+    # fingerprinted text is the extractor's own main-content choice, and a test should not
+    # depend on which paragraph that is.
+    changed = await check(walk, known="a-fingerprint-no-real-page-produces")
+    assert changed.outcome is monitoring.CheckOutcome.CHANGED
+    assert changed.excerpt
+    assert changed.fingerprint == baseline.fingerprint
 
 
 async def test_a_page_the_cheap_rung_reads_costs_no_hosted_credits() -> None:

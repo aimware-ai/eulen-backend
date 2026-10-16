@@ -298,23 +298,29 @@ def normalize_deadline(deadline_at: datetime, *, timezone_name: str) -> datetime
     return deadline_at.astimezone(UTC)
 
 
-def is_finite(rrule_text: str | None) -> bool:
+_FINITE_RULE: Final = re.compile(r"(?:^|[;:\n])(COUNT|UNTIL)=", re.IGNORECASE)
+"""An rrule part that ends the series: `COUNT` bounds its occurrences, `UNTIL` its last one.
+Matched as a whole part — after the start, a `;`, an `RRULE:` prefix or a line break — so a
+part that merely ends in the same letters is not read as one."""
+
+
+def is_finite(rrule_text: str | None, *, deadline_at: datetime | None) -> bool:
     """Whether a task's schedule produces a bounded number of occurrences (§14.5).
 
-    A one-shot deadline (`rrule` absent) and a recurrence bounded by `COUNT` or `UNTIL`
-    end of their own accord; an unbounded recurrence does not. The distinction is what
-    dormancy turns on: an unbounded rule can be advanced past a dormant tick and lose
-    nothing, while a finite or one-shot one that is advanced loses an occurrence it will
-    never get back, and so is frozen instead (`eulen.agent.tasks`).
+    A one-shot deadline (`rrule` absent), a recurrence bounded by `COUNT` or `UNTIL`, and a
+    recurrence bounded by the task's own `deadline_at` all end of their own accord; an
+    unbounded recurrence does not. The distinction is what dormancy turns on: an unbounded
+    rule can be advanced past a dormant tick and lose nothing, while a finite or one-shot one
+    that is advanced loses an occurrence it will never get back — ending the task at a date
+    the student never chose — and so is frozen instead (`eulen.agent.tasks`).
 
     Parsed from the rule text rather than asking `dateutil` for the series, because the
     answer is a property of the rule's own terms and a `COUNT=1` rule is finite however far
     in the future its first occurrence sits.
     """
-    if rrule_text is None:
+    if rrule_text is None or deadline_at is not None:
         return True
-    upper = rrule_text.upper()
-    return "COUNT=" in upper or "UNTIL=" in upper
+    return _FINITE_RULE.search(rrule_text) is not None
 
 
 def validate_recurrence(rrule_text: str, *, timezone_name: str, now: datetime) -> None:

@@ -600,7 +600,13 @@ def test_an_aware_deadline_is_taken_as_the_instant_it_names() -> None:
 
 
 def test_a_schedule_is_finite_when_it_is_one_shot_or_bounded() -> None:
-    assert is_finite(None) is True
-    assert is_finite("FREQ=DAILY;COUNT=3") is True
-    assert is_finite("FREQ=DAILY;UNTIL=20260101T000000Z") is True
-    assert is_finite("FREQ=DAILY;BYHOUR=9;BYMINUTE=0") is False
+    deadline = datetime(2027, 1, 1, tzinfo=UTC)
+    assert is_finite(None, deadline_at=deadline) is True
+    assert is_finite("FREQ=DAILY;COUNT=3", deadline_at=None) is True
+    assert is_finite("RRULE:COUNT=3;FREQ=DAILY", deadline_at=None) is True
+    assert is_finite("FREQ=DAILY;UNTIL=20260101T000000Z", deadline_at=None) is True
+    # A recurrence bounded by the task's own deadline ends too, so a dormant tick must not
+    # consume it.
+    assert is_finite("FREQ=DAILY;BYHOUR=9;BYMINUTE=0", deadline_at=deadline) is True
+    assert is_finite("FREQ=DAILY;BYHOUR=9;BYMINUTE=0", deadline_at=None) is False
+    assert is_finite("FREQ=DAILY;X-COUNT=3", deadline_at=None) is False

@@ -27,11 +27,18 @@ from eulen.agent.models import (
     Skill,
     SkillProvenance,
     SkillPublication,
+    SkillPublicationStatus,
     SkillStatus,
     TaskKind,
 )
 from eulen.agent.runtime import AgentRuntime
-from tests.conftest import StubIdentityProvider, admin_signature, bearer
+from tests.conftest import (
+    ADMIN_API_SECRET,
+    SKILL_REVIEW_API_SECRET,
+    StubIdentityProvider,
+    admin_signature,
+    bearer,
+)
 from tests.eulen.agent.conftest import open_thread, signed_in
 
 Subscribe = Callable[..., Awaitable[Subscription]]
@@ -71,7 +78,9 @@ async def _author(api: httpx2.AsyncClient, name: str = "Exam Cram") -> dict[str,
 
 def _signed(body: dict[str, Any] | None = None) -> tuple[bytes, dict[str, str]]:
     payload = json.dumps(body).encode("utf-8") if body is not None else b""
-    headers = {"X-Eulen-Admin-Signature": admin_signature(payload)}
+    # Signed with the review surface's own secret, not the seat-provisioning one (§15.4):
+    # the two are distinct authorities, and signing with the wrong one must fail here.
+    headers = {"X-Eulen-Admin-Signature": admin_signature(payload, secret=SKILL_REVIEW_API_SECRET)}
     if body is not None:
         headers["Content-Type"] = "application/json"
     return payload, headers
@@ -180,6 +189,58 @@ async def test_the_review_surface_admits_nothing_unsigned(
 
     assert listed.status_code == status.HTTP_401_UNAUTHORIZED
     assert decided.status_code == status.HTTP_401_UNAUTHORIZED
+
+
+async def test_the_review_surface_refuses_the_seat_provisioning_secret(
+    api: httpx2.AsyncClient, agent: AgentRuntime
+) -> None:
+    """§15.4: the review surface is its own authority. A signature made with the institution
+    seat-minting secret must not open it, or the two powers are really one."""
+    forged = {"X-Eulen-Admin-Signature": admin_signature(b"", secret=ADMIN_API_SECRET)}
+
+    assert (await api.get(REVIEW, headers=forged)).status_code == status.HTTP_401_UNAUTHORIZED
+
+
+async def test_editing_a_listed_skill_withdraws_it_until_it_is_reviewed_again(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§15.4: the listed body is the reviewed body. An edit makes the listing stale, so the
+    skill leaves the library until a reviewer lists the new text."""
+    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    skill = await _author(api)
+    await _publish_and_list(api, skill["id"])
+
+    edited = await api.patch(
+        f"/v1/skills/{skill['id']}",
+        json={"body": "Something else entirely."},
+        headers=bearer(AUTHOR),
+    )
+    assert edited.status_code == status.HTTP_200_OK
+
+    library = await api.get("/v1/skills/community", headers=bearer(AUTHOR))
+    assert library.json() == []
+
+
+async def test_the_owner_can_read_a_skills_body_and_a_stranger_cannot(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§15.3: a skill's body is visible to the student who owns it and to no one else."""
+    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    skill = await _author(api)
+
+    mine = await api.get(f"/v1/skills/{skill['id']}", headers=bearer(AUTHOR))
+    assert mine.status_code == status.HTTP_200_OK
+    assert mine.json()["body"] == "Summarise the material as a one-page revision sheet."
+
+    await _on(api, identity, subscribe, ADOPTER, Tier.ESCAPE)
+    theirs = await api.get(f"/v1/skills/{skill['id']}", headers=bearer(ADOPTER))
+    assert theirs.status_code == status.HTTP_404_NOT_FOUND
 
 
 async def test_deciding_an_unknown_publication_is_not_found(
@@ -446,3 +507,63 @@ async def test_a_dormant_skill_cannot_be_invoked_in_a_turn(
     )
 
     assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_switching_a_listed_skill_off_withdraws_its_listing(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§15.5 (founder, 2026-10-13): "off" means off everywhere. The on/off switch withdraws a
+    listing exactly as an edit does, so a skill its author has closed is not offered in the
+    community library — and switching it back on leaves it pending, so a reviewer lists the
+    text again before anyone is offered it."""
+    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    skill = await _author(api)
+    publication_id = await _publish_and_list(api, skill["id"])
+
+    switched_off = await api.patch(
+        f"/v1/skills/{skill['id']}",
+        json={"status": SkillStatus.DORMANT.value},
+        headers=bearer(AUTHOR),
+    )
+    assert switched_off.status_code == status.HTTP_200_OK
+    assert switched_off.json()["status"] == SkillStatus.DORMANT.value
+    assert (await api.get("/v1/skills/community", headers=bearer(AUTHOR))).json() == []
+
+    async with agent.database.session() as session:
+        publication = await session.get(SkillPublication, uuid.UUID(publication_id))
+        assert publication is not None
+        assert publication.status is SkillPublicationStatus.PENDING
+
+    switched_on = await api.patch(
+        f"/v1/skills/{skill['id']}",
+        json={"status": SkillStatus.ACTIVE.value},
+        headers=bearer(AUTHOR),
+    )
+    assert switched_on.json()["status"] == SkillStatus.ACTIVE.value
+    # Still withdrawn: it is reviewed again before it is offered to anyone.
+    assert (await api.get("/v1/skills/community", headers=bearer(AUTHOR))).json() == []
+
+
+async def test_the_review_surface_returns_the_skill_under_review_in_full(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§15.4: a reviewer decides on content, so the review surface returns it — an id-only
+    listing made a real review a direct database read."""
+    await _on(api, identity, subscribe, AUTHOR, Tier.ESCAPE)
+    skill = await _author(api)
+    published = await api.post(f"/v1/skills/{skill['id']}/publish", headers=bearer(AUTHOR))
+    publication_id = published.json()["publication_id"]
+
+    _, headers = _signed()
+    detail = await api.get(f"{REVIEW}/{publication_id}", headers=headers)
+
+    assert detail.status_code == status.HTTP_200_OK
+    assert detail.json()["name"] == "Exam Cram"
+    assert detail.json()["body"] == "Summarise the material as a one-page revision sheet."
+    assert detail.json()["status"] == SkillPublicationStatus.PENDING.value

@@ -70,6 +70,63 @@ def test_canonicalise_falls_back_to_the_raw_string_on_bad_json() -> None:
     assert canonicalise("search", "not json") == ("search", "not json")
 
 
+def test_canonicalise_folds_case_and_whitespace() -> None:
+    """The same search spelled differently is the same search (§14.4)."""
+    a = canonicalise("search", '{"query": "Photosynthesis  IN  plants"}')
+    b = canonicalise("search", '{"query": "photosynthesis in plants"}')
+    assert a == b
+
+
+async def test_a_repeat_across_two_loops_is_held_when_the_guard_is_shared() -> None:
+    """§14.4: the repeat guard is the run's, not a batch's — a query asked in an earlier
+    round is not executed, and charged, again in a later one."""
+    executed: list[str] = []
+
+    async def run(args: dict[str, Any]) -> str:
+        executed.append(str(args))
+        return "one result"
+
+    tools = ToolRunSet((ToolExecution(definition=TOOL_DEFINITION, run=run),))
+    guard: set[tuple[str, str]] = set()
+
+    first = _ScriptedTurn(
+        [
+            _completion(content="", tool_calls=(_call("search", '{"query": "x"}', "1"),)),
+            _completion(content="done"),
+        ]
+    )
+    await run_tool_loop(
+        first,  # type: ignore[arg-type]
+        messages=(Message.user("go"),),
+        purpose=Purpose.DEEP_RESEARCH_PLAN,
+        effort=ReasoningEffort.MEDIUM,
+        tools=tools,
+        call_ceiling=10,
+        default_timeout_seconds=5.0,
+        seen=guard,
+    )
+
+    second = _ScriptedTurn(
+        [
+            _completion(content="", tool_calls=(_call("search", '{"query": "x"}', "2"),)),
+            _completion(content="done"),
+        ]
+    )
+    result = await run_tool_loop(
+        second,  # type: ignore[arg-type]
+        messages=(Message.user("go"),),
+        purpose=Purpose.DEEP_RESEARCH_PLAN,
+        effort=ReasoningEffort.MEDIUM,
+        tools=tools,
+        call_ceiling=10,
+        default_timeout_seconds=5.0,
+        seen=guard,
+    )
+
+    assert len(executed) == 1  # the second loop never re-ran the first loop's search
+    assert any(m.content == REPEAT_TOOL_REMINDER for m in result.messages)
+
+
 async def test_a_repeated_identical_call_is_reminded_not_re_executed() -> None:
     executed: list[str] = []
 

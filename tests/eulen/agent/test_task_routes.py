@@ -297,12 +297,23 @@ async def test_pause_withdraws_the_pending_run_and_resume_schedules_a_fresh_one(
     task_id = uuid.UUID((await _create(api, _monitoring(thread_id))).json()["id"])
     path = f"/v1/tasks/{task_id}"
 
+    # A task that paused itself for repeated failures (§14.3). Resuming is the student saying
+    # "try again", so it clears the count — left where the self-pause put it, the very next
+    # single failure paused the task again immediately (§14.5).
+    async with agent.database.session() as session:
+        from eulen.agent.models import ScheduledTask
+
+        row = await session.get(ScheduledTask, task_id)
+        assert row is not None
+        row.consecutive_failures = agent.settings.monitoring_max_consecutive_failures
+
     paused = await api.patch(path, params={"action": "pause"}, headers=bearer(TOKEN))
     assert paused.json()["status"] == TaskStatus.PAUSED.value
     assert await _pending(agent, task_id) == []
 
     resumed = await api.patch(path, params={"action": "resume"}, headers=bearer(TOKEN))
     assert resumed.json()["status"] == TaskStatus.ACTIVE.value
+    assert resumed.json()["consecutive_failures"] == 0
     assert len(await _pending(agent, task_id)) == 1
 
     # Resuming a task that is not paused changes nothing.
@@ -416,3 +427,84 @@ async def test_an_unknown_action_is_refused_by_the_schema(
     )
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+# ---------------------------------------------------------- the preparation lead (§14.1) ---
+
+
+def _one_shot(thread_id: uuid.UUID, deadline: datetime, **overrides: Any) -> dict[str, Any]:
+    return _monitoring(
+        thread_id,
+        kind=TaskKind.DEADLINE_PREP.value,
+        schedule_kind=ScheduleKind.DEADLINE.value,
+        rrule=None,
+        monitoring_target_url=None,
+        deadline_at=deadline.isoformat(),
+        **overrides,
+    )
+
+
+async def test_a_one_shot_deadline_prepares_a_day_before_by_default(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§14.1 (founder, 2026-10-13): a one-shot deadline prepares *before* the deadline, not at
+    it. The default is a day, so a student who chooses nothing gets a preparation they can
+    still act on."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    deadline = datetime.now(UTC) + timedelta(days=10)
+
+    created = await _create(api, _one_shot(thread_id, deadline))
+
+    assert created.status_code == status.HTTP_200_OK, created.text
+    task = created.json()
+    assert task["prepare_before_minutes"] == 1440
+    assert datetime.fromisoformat(task["next_run_at"]) == deadline - timedelta(days=1)
+
+
+async def test_each_lead_preset_moves_the_preparation_by_its_own_amount(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """Every preset maps to its lead in minutes, and `at_deadline` is the explicit zero — the
+    one value that prepares on the day."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    deadline = datetime.now(UTC) + timedelta(days=10)
+    presets = {
+        "at_deadline": 0,
+        "one_hour": 60,
+        "one_day": 1440,
+        "three_days": 3 * 24 * 60,
+        "one_week": 7 * 24 * 60,
+    }
+
+    for preset, minutes in presets.items():
+        created = await _create(api, _one_shot(thread_id, deadline, prepare_before=preset))
+        assert created.status_code == status.HTTP_200_OK, created.text
+        task = created.json()
+        assert task["prepare_before_minutes"] == minutes
+        assert datetime.fromisoformat(task["next_run_at"]) == deadline - timedelta(minutes=minutes)
+
+
+async def test_a_deadline_closer_than_its_lead_is_refused_by_name(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """A deadline still ahead but sooner than the lead has no future instant to prepare at, so
+    it is refused naming what to move rather than a bare "no future occurrence"."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    deadline = datetime.now(UTC) + timedelta(hours=2)
+
+    refused = await _create(api, _one_shot(thread_id, deadline, prepare_before="one_day"))
+
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert "preparation lead" in refused.json()["error"]["details"]["reason"]

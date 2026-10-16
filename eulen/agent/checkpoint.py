@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from eulen.agent.research_tools import ResearchBudget
+from eulen.agent.toolloop import canonicalise
 from eulen.inference.wire import Message, ToolCall, WireRole
 from eulen.knowledge.passages import Passage
 
@@ -73,6 +74,11 @@ class RunCheckpoint:
     task. It shapes the report only: the searches run on the question alone, because a style
     instruction in a search query is search text (`deep_research._report`)."""
 
+    read_private: bool = False
+    """Whether any executor of this run searched while its thread was private, and so may have
+    read the student's own material. A run that did delivers to the student's own copy if its
+    thread has been shared since (`deep_research._Execution._complete`, §16.5.1)."""
+
     planned: bool = False
     rounds: list[RoundRecord] = field(default_factory=list)
     transcript: list[Message] = field(default_factory=list)
@@ -109,7 +115,11 @@ class RunCheckpoint:
 
     def restore(self, budget: ResearchBudget) -> set[tuple[str, str]]:
         """Put the allowances and shown passages back on a fresh budget; return the repeat
-        guard. A budget that was never captured keeps the allowances it was built with."""
+        guard. A budget that was never captured keeps the allowances it was built with.
+
+        The guard's identities are canonicalised again as they are read back, so one stored
+        before `toolloop.canonicalise` folded case and whitespace still matches the same call
+        spelled differently — a run resumed across that change does not pay for a repeat."""
         if self.queries_remaining is not None:
             budget.queries_remaining = self.queries_remaining
         if self.results_remaining is not None:
@@ -122,7 +132,7 @@ class RunCheckpoint:
         for passage in self.passages:
             budget.gathered[passage.chunk_id] = passage
             budget.shown_in_round[passage.chunk_id] = rounds_of.get(passage.chunk_id, 0)
-        return set(self.seen)
+        return {canonicalise(name, arguments) for name, arguments in self.seen}
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -132,6 +142,7 @@ class RunCheckpoint:
             "context": [message_to_json(message) for message in self.context],
             "origin": self.origin,
             "skill": self.skill,
+            "read_private": self.read_private,
             "planned": self.planned,
             "rounds": [
                 {
@@ -159,7 +170,10 @@ class RunCheckpoint:
         """A checkpoint read back; an absent one is a run that has not begun.
 
         A checkpoint with no `context` is one written before region C travelled with a run, and
-        is read as a run that carried none — which is what it did."""
+        is read as a run that carried none — which is what it did. One with no `read_private`
+        was written before that was recorded: if it has finished rounds, nothing says they did
+        not read the student's own material, so it is read as having done so — the default that
+        can only keep a report private, never expose one."""
         if not data:
             return cls()
         if data.get("version") != VERSION:
@@ -170,6 +184,7 @@ class RunCheckpoint:
             context=[message_from_json(item) for item in data.get("context", [])],
             origin=data.get("origin"),
             skill=data.get("skill"),
+            read_private=bool(data.get("read_private", bool(data.get("rounds")))),
             planned=bool(data.get("planned", False)),
             rounds=[
                 RoundRecord(

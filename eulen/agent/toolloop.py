@@ -111,22 +111,41 @@ UNKNOWN_TOOL_NOTICE: Final = "No tool by this name is available."
 TOOL_FAILED_NOTICE: Final = "This tool call failed and returned nothing."
 
 
+def _normalise(value: Any) -> Any:
+    """One parsed argument value, folded to its repeat-detection identity (§14.4).
+
+    String values are case-folded with runs of whitespace collapsed, and objects and
+    arrays are normalised recursively. The fold is deliberately lossy and applies **only
+    to the identity a call is compared by**, never to the arguments an executor receives:
+    a model that asks the same search twice with different casing or spacing has asked the
+    same question, and paying for it twice is the loop this guard exists to break.
+    """
+    if isinstance(value, str):
+        return " ".join(value.split()).casefold()
+    if isinstance(value, dict):
+        return {str(key): _normalise(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_normalise(item) for item in value]
+    return value
+
+
 def canonicalise(name: str, arguments: str) -> tuple[str, str]:
     """A tool call's identity for repeat detection (§14.4).
 
     Arguments are parsed and re-serialised with sorted keys so `{"a": 1, "b": 2}` and
     `{"b": 2, "a": 1}` canonicalise identically — the provider's own JSON encoding order
-    is an implementation detail, not a fact about what the model asked for. Arguments
-    that fail to parse as JSON are compared as the raw string instead, which still
-    detects the common case (the model repeating byte-for-byte) without raising on a
-    malformed call the executor will reject anyway.
+    is an implementation detail, not a fact about what the model asked for. Parsed string
+    values are then folded (case and whitespace, `_normalise`) so the same request spelled
+    differently is recognised as the same request. Arguments that fail to parse as JSON are
+    compared as their folded raw text instead, which still detects the common case (the
+    model repeating near byte-for-byte) without raising on a malformed call the executor
+    will reject anyway.
     """
     try:
         parsed = json.loads(arguments)
-        normalised = json.dumps(parsed, sort_keys=True, ensure_ascii=False)
     except (json.JSONDecodeError, TypeError):
-        normalised = arguments
-    return (name, normalised)
+        return (name, " ".join(arguments.split()).casefold())
+    return (name, json.dumps(_normalise(parsed), sort_keys=True, ensure_ascii=False))
 
 
 GroupFn = Callable[[list[dict[str, Any]]], Awaitable[list[str]]]

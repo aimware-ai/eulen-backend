@@ -109,6 +109,17 @@ SEARCH_TOOL_DEFINITION: Final = ToolDefinition(
     },
 )
 
+SEARCH_TIMEOUT_MARGIN_SECONDS: Final = 10.0
+"""What one search call may spend beyond its own descent deadline (§14.4).
+
+The tool declares its own cooperative timeout rather than taking the loop's uniform
+default: a search embeds its query and then walks the hierarchy under
+`SearchContext.descent_seconds`, so the wall-clock bound that fits it is that deadline
+plus a margin for the embed — not a number chosen for a tool that does something else.
+The margin is deliberately generous, because the descent's own deadline is what a slow
+rung is stopped by; this outer bound only catches a call that has stopped making progress
+altogether."""
+
 RESULTS_PER_QUERY: Final = 6
 """How many passages one search call asks the hierarchy for.
 
@@ -475,6 +486,7 @@ def build_search_tool(
     return ToolExecution(
         definition=SEARCH_TOOL_DEFINITION,
         run=run,
+        timeout_seconds=context.descent_seconds + SEARCH_TIMEOUT_MARGIN_SECONDS,
         counts_toward_repeat_guard=True,
         run_group=run_group,
     )
@@ -491,6 +503,7 @@ __all__ = [
     "ROUND_ALLOWANCE_USED",
     "ROUND_ROOM_USED",
     "SEARCH_FAILED",
+    "SEARCH_TIMEOUT_MARGIN_SECONDS",
     "SEARCH_TOOL_DEFINITION",
     "SEARCH_TOOL_NAME",
     "EmbedFn",

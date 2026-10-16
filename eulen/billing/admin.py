@@ -156,11 +156,23 @@ def _verify(secret: str | None, signature: str | None, body: bytes) -> bool:
     return hmac.compare_digest(expected, provided)
 
 
+async def _refuse_unless_signed(
+    request: Request, signature: str | None, secret: str | None, *, surface: str
+) -> None:
+    body = await request.body()
+    if not _verify(secret, signature, body):
+        logger.warning("Signed request refused", extra={"surface": surface})
+        # A bare status, with no typed bilingual body: the caller is an operator's
+        # tooling, not a student, and these surfaces are outside the product API whose
+        # error envelope §26.3 defines.
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+
+
 async def require_signed_request(
     request: Request,
     signature: Annotated[str | None, Header(alias=SIGNATURE_HEADER)] = None,
 ) -> None:
-    """Refuse anything that is not a valid signed request.
+    """Refuse anything that is not a valid signed request to the administrative surface.
 
     A **dependency**, not the first line of each handler, and that placement is the
     point: FastAPI resolves dependencies before it validates a request body, so an
@@ -169,18 +181,37 @@ async def require_signed_request(
     authorization sweep asserts against for every `/v1` route, arriving on the one
     surface that mints paid subscriptions.
     """
-    secret = runtime_of(request).settings.admin_api_secret
-    body = await request.body()
-    if not _verify(secret, signature, body):
-        logger.warning("Administrative request refused")
-        # A bare status, with no typed bilingual body: the caller is an operator's
-        # tooling, not a student, and this surface is outside the product API whose
-        # error envelope §26.3 defines.
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+    await _refuse_unless_signed(
+        request,
+        signature,
+        runtime_of(request).settings.admin_api_secret,
+        surface="admin",
+    )
+
+
+async def require_skill_review_request(
+    request: Request,
+    signature: Annotated[str | None, Header(alias=SIGNATURE_HEADER)] = None,
+) -> None:
+    """Refuse anything that is not a valid signed request to the skill-review surface (§15.4).
+
+    The same scheme and the same posture as `require_signed_request`, against a **different
+    secret**: listing a community skill and minting paid subscription seats are two
+    authorities, and one credential should not carry both.
+    """
+    await _refuse_unless_signed(
+        request,
+        signature,
+        runtime_of(request).settings.skill_review_api_secret,
+        surface="skill_review",
+    )
 
 
 SignedRequest = Depends(require_signed_request)
-"""The dependency every route on this surface declares."""
+"""The dependency every administrative route on this surface declares."""
+
+SkillReviewRequest = Depends(require_skill_review_request)
+"""The dependency the community-skill review route declares (§15.4)."""
 
 
 @router.post(

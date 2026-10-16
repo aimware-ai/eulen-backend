@@ -649,6 +649,11 @@ async def test_council_takes_review_the_others_and_synthesises_in_one_voice(
     [synthesis] = [take for take in stored if take.stage is CouncilStage.SYNTHESIS]
     assert synthesis.content == "The considered answer."
     assert synthesis.agent_role is None
+    # §26.3's disclosure rule on a session's surface: a take or review names its panelist by
+    # a short label, never by the role prompt itself.
+    panel = [take for take in stored if take.stage is not CouncilStage.SYNTHESIS]
+    assert {take.agent_role for take in panel} <= set(council.PANELIST_LABELS)
+    assert not any(take.agent_role in council.PANELIST_ROLES for take in panel)
 
     read = await api.get(f"/v1/council/sessions/{session_id}", headers=bearer(TOKEN))
     assert read.json()["status"] == CouncilStatus.COMPLETED.value

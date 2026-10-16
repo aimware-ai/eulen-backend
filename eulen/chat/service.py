@@ -326,6 +326,7 @@ async def deliver(
     author: uuid.UUID,
     content: str,
     title: str | None,
+    private: bool = False,
 ) -> Message:
     """Deliver work a student paid for into the thread they asked for it in — or, where
     they can no longer reach that thread, into their own copy of it (§16.5.1).
@@ -338,8 +339,15 @@ async def deliver(
     a departure that raced the run's start — to a new private thread of their own, empty
     but for the report, because a copy made now would include what the group said after
     they left.
+
+    **`private` forces that private destination even though the author can still read the
+    thread.** A run that began before its thread was shared may have read the student's own
+    uploads, which a shared thread would not; landing its result in the now-shared thread
+    would put that private material in front of the group (`RunCheckpoint.read_private`,
+    `eulen.agent.deep_research`). The same applies to a standing task whose output derives
+    from the student's own material (`eulen.agent.tasks`).
     """
-    thread = await thread_for_participant(session, thread_id, author)
+    thread = None if private else await thread_for_participant(session, thread_id, author)
     if thread is None:
         thread = await _latest_snapshot(session, thread_id, author)
     if thread is None:
