@@ -61,7 +61,9 @@ from eulen.data.engine import Database
 from eulen.data.redis import NAMESPACE, KeyRole, RedisConnection, RedisNotConfiguredError
 from eulen.knowledge.external.jobs import refresh_retractions
 from eulen.knowledge.ingestion.jobs import (
+    CONTEXT_INGESTION,
     INGESTION_JOB_TIMEOUT_SECONDS,
+    IngestionJobs,
     ingest_attachment,
 )
 from eulen.knowledge.jobs import sweep_stalled_ingestions, sweep_superseded_chunks
@@ -1406,3 +1408,57 @@ def test_the_long_running_entry_point_serves_both_of_its_pools(
         (JobQueue.LONG_RUNNING_AGENT,),
         (JobQueue.POST_TURN,),
     ]
+
+
+# --------------------------------------------- the structural parser's models (§32.88) ---
+
+
+def _ingestion_context(warm_up: Callable[[], None]) -> dict[str, Any]:
+    """A context whose pipeline's `warm_up` is the given function."""
+    from types import SimpleNamespace
+
+    pipeline = SimpleNamespace(warm_up=warm_up)
+    return {
+        CONTEXT_INGESTION: IngestionJobs(
+            database=None,  # type: ignore[arg-type]
+            attachments=SimpleNamespace(pipeline=pipeline),  # type: ignore[arg-type]
+            queue_name=JobQueue.LONG_RUNNING.value,
+        )
+    }
+
+
+async def test_only_the_process_that_ingests_uploads_warms_the_structural_parser() -> None:
+    """Docling's models are ~1.3 GB resident. The process that ingests takes them at start,
+    so the first student's upload does not wait; a post-turn or interactive worker would hold
+    them for work it never receives."""
+    warmed: list[str] = []
+    context = _ingestion_context(lambda: warmed.append("warm"))
+
+    for queue in (JobQueue.SCHEDULED, JobQueue.INTERACTIVE, JobQueue.POST_TURN):
+        assert worker_module.start_warm_up((queue,), context) is None
+    assert warmed == []
+
+    task = worker_module.start_warm_up(
+        (JobQueue.LONG_RUNNING, JobQueue.LONG_RUNNING_AGENT), context
+    )
+    assert task is not None
+    await task
+
+    assert warmed == ["warm"]
+
+
+async def test_a_warm_up_that_fails_is_logged_and_never_stops_the_worker(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A Hugging Face outage at boot must not take down the process that also serves Deep
+    Research and exports: the first document builds the parser itself, as it always did."""
+
+    def unreachable() -> None:
+        raise OSError("huggingface.co is unreachable")
+
+    task = worker_module.start_warm_up((JobQueue.LONG_RUNNING,), _ingestion_context(unreachable))
+    assert task is not None
+    with caplog.at_level("WARNING"):
+        await task
+
+    assert any("could not be warmed" in record.getMessage() for record in caplog.records)

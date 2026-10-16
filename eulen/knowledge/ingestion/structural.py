@@ -33,8 +33,10 @@ from __future__ import annotations
 
 import io
 import logging
+import sys
 import threading
 from collections.abc import Iterator
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from eulen.knowledge.geometry import Box, DegenerateBoxError, Page, Rect, normalise
@@ -185,6 +187,23 @@ class DoclingParser:
         if self._converter is None:
             self._converter = self._build()
         return self._converter
+
+    def warm_up(self) -> None:
+        """Load the PDF pipeline's models now, so the first document does not wait for them
+        (§32.88).
+
+        Docling builds the pipeline, and with it the layout and table models, on first use.
+        Measured with the models already on disk: the first parse in a process takes 5.8 s and
+        every later one 1.4 s; with an empty cache the first takes 59.9 s and downloads 506 MB
+        from huggingface.co — on a fresh container, at the moment a student's upload arrives.
+
+        Under the lock `parse` holds, so a document that arrives while this runs waits for it
+        instead of building a second converter beside it.
+        """
+        from docling.datamodel.base_models import InputFormat
+
+        with self._lock:
+            self._converter_for_process().initialize_pipeline(InputFormat.PDF)
 
     def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
         """Read `data` through Docling into §10.4's schema.
@@ -382,4 +401,52 @@ def _replacement_ratio(blocks: list[ParsedBlock]) -> float:
     return body.count("�") / len(body) if body else 0.0
 
 
-__all__ = ["ENGINE_NAME", "DoclingParser"]
+def prefetch_models(directory: Path) -> None:
+    """Download into `directory` the models `DoclingParser` loads and no others (§32.88).
+
+    The layout model and the table model: `_build` turns OCR off and Docling's code, formula
+    and picture enrichments are off by default, so the picture classifier, the code and formula
+    model and the OCR models the downloader fetches unless told not to are left out. The
+    layout model comes in every engine variant it ships (about 670 MB in all). Verified by
+    parsing a PDF with `HF_HUB_OFFLINE=1`, an empty Hugging Face cache and
+    `DOCLING_ARTIFACTS_PATH` pointing here: it succeeds, and the cache stays empty.
+    """
+    from docling.utils.model_downloader import download_models
+
+    download_models(
+        output_dir=directory,
+        with_layout=True,
+        with_tableformer=True,
+        with_code_formula=False,
+        with_picture_classifier=False,
+        with_rapidocr=False,
+    )
+
+
+def main() -> int:
+    """`python -m eulen.knowledge.ingestion.structural`: the image's build step (§32.88).
+
+    Downloads the models into `DOCLING_ARTIFACTS_PATH`, the directory Docling itself reads them
+    from at run time, so one value names where they are put and where they are found. Unset, it
+    refuses: a download into the Hugging Face cache would leave the image holding nothing the
+    running process looks at.
+    """
+    from docling.datamodel.settings import settings
+
+    logging.basicConfig(level=logging.INFO)
+    directory = settings.artifacts_path
+    if directory is None:
+        logger.error("DOCLING_ARTIFACTS_PATH is not set, so there is nowhere to put the models")
+        return 2
+    prefetch_models(directory)
+    logger.info(
+        "The structural parser's models are in place", extra={"models_directory": str(directory)}
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
+
+__all__ = ["ENGINE_NAME", "DoclingParser", "prefetch_models"]

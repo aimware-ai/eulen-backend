@@ -280,6 +280,16 @@ class DocumentParser(Protocol):
 
 
 @runtime_checkable
+class Warmable(Protocol):
+    """A parser that holds something expensive it would otherwise build on its first document
+    (§32.88): the structural parser's layout and table models."""
+
+    def warm_up(self) -> None:
+        """Build it now. Safe to call once, from a worker thread, before any document."""
+        ...
+
+
+@runtime_checkable
 class OcrEngine(Protocol):
     """A parser that reads pixels, and the one extra thing §7.6 requires it to declare.
 
@@ -341,4 +351,5 @@ __all__ = [
     "ParsedBlock",
     "ParsedDocument",
     "ParsedPage",
+    "Warmable",
 ]

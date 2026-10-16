@@ -509,6 +509,107 @@ def test_a_footnote_is_content_and_a_running_head_or_footer_is_furniture() -> No
     assert structural._kind("page_footer") is BlockKind.FURNITURE
 
 
+def _converter_held(parser: DoclingParser) -> Any:
+    """What the parser has built so far, read without letting a type checker narrow it."""
+    return parser._converter
+
+
+def test_warming_up_builds_the_pdf_pipeline_before_any_document() -> None:
+    """§32.88. Docling builds the pipeline, and with it the layout and table models, on first
+    use; measured, that is 4.5 s of the first parse's 5.8 s with the models on disk."""
+    fresh = DoclingParser()
+    assert _converter_held(fresh) is None
+
+    fresh.warm_up()
+
+    assert _converter_held(fresh).initialized_pipelines
+
+
+def test_a_document_that_arrives_during_warm_up_waits_for_it_instead_of_building_a_second(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The warm-up runs on a thread while uploads may already be arriving. Both take the
+    parser's lock, so exactly one converter is ever built."""
+    import threading
+
+    fresh = DoclingParser()
+    built: list[object] = []
+    real = fresh._build
+
+    def counted() -> object:
+        built.append(object())
+        return real()
+
+    monkeypatch.setattr(fresh, "_build", counted)
+    warming = threading.Thread(target=fresh.warm_up)
+    warming.start()
+    fresh.parse(born_digital_pdf(LINES))
+    warming.join()
+
+    assert len(built) == 1
+
+
+def test_prefetch_downloads_the_two_models_the_pipeline_loads_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: object
+) -> None:
+    """§32.88. `_build` turns OCR off and Docling's enrichments are off by default, so the
+    picture classifier, the code and formula model and the OCR models the downloader fetches
+    unless told otherwise are weight in an image that never loads them."""
+    from pathlib import Path
+
+    from docling.utils import model_downloader
+
+    from eulen.knowledge.ingestion.structural import prefetch_models
+
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(model_downloader, "download_models", lambda **kwargs: seen.update(kwargs))
+
+    prefetch_models(Path(str(tmp_path)))
+
+    assert seen == {
+        "output_dir": Path(str(tmp_path)),
+        "with_layout": True,
+        "with_tableformer": True,
+        "with_code_formula": False,
+        "with_picture_classifier": False,
+        "with_rapidocr": False,
+    }
+
+
+def test_the_build_step_downloads_into_the_directory_docling_reads_from(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: object
+) -> None:
+    from pathlib import Path
+
+    from docling.datamodel.settings import settings
+
+    from eulen.knowledge.ingestion import structural
+
+    fetched: list[Path] = []
+    monkeypatch.setattr(structural, "prefetch_models", fetched.append)
+    monkeypatch.setattr(settings, "artifacts_path", Path(str(tmp_path)))
+
+    assert structural.main() == 0
+    assert fetched == [Path(str(tmp_path))]
+
+
+def test_the_build_step_refuses_where_it_would_fill_the_wrong_directory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unset, the models would land in the Hugging Face cache, which the running process is
+    not told to read from: an image that holds them and cannot find them."""
+    from docling.datamodel.settings import settings
+
+    from eulen.knowledge.ingestion import structural
+
+    monkeypatch.setattr(settings, "artifacts_path", None)
+    monkeypatch.setattr(
+        structural, "prefetch_models", lambda _directory: pytest.fail("downloaded anyway")
+    )
+
+    assert structural.main() == 2
+
+
 def test_a_converter_that_raises_is_a_parse_error_naming_the_engine(
     parser: DoclingParser, monkeypatch: pytest.MonkeyPatch
 ) -> None:

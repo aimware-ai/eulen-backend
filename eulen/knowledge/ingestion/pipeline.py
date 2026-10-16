@@ -71,6 +71,7 @@ from eulen.knowledge.ingestion.parsers import (
     PageImage,
     ParsedDocument,
     ParsedPage,
+    Warmable,
 )
 from eulen.knowledge.ingestion.quality import DEFAULT_THRESHOLDS, GateThresholds, QualityFlag
 from eulen.knowledge.ingestion.registry import (
@@ -277,6 +278,13 @@ class Pipeline:
         """The configured OCR engine's name — what decides whether its pages are billed
         (`runtime.BILLED_OCR_ENGINES`) — or `None` where none is configured."""
         return self._ocr.name if self._ocr is not None else None
+
+    def warm_up(self) -> None:
+        """Build, once, whatever each parser would otherwise build on its first document
+        (§32.88). One parser serves several routes, so each is warmed once."""
+        for parser in {id(parser): parser for parser in self._parsers.values()}.values():
+            if isinstance(parser, Warmable):
+                parser.warm_up()
 
     def available_routes(self) -> frozenset[IngestionRoute]:
         """Which routes this deployment can actually serve (§7.6's property 1, §32.44).

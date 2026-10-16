@@ -30,6 +30,7 @@ nothing. A job that is *cancelled* — its time ran out — cannot do that, and 
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from dataclasses import dataclass
@@ -124,9 +125,30 @@ async def ingest_attachment(
     )
 
 
+async def warm_up(ctx: dict[str, Any]) -> None:
+    """Load the structural parser's models on a thread, before the first upload needs them
+    (§32.88).
+
+    Started by the process that serves this job and never awaited by it: a worker that waited
+    would not take a job until the models were in, and one that failed on a Hugging Face outage
+    would stop serving Deep Research and exports as well. A failure is logged, and the first
+    document builds the parser itself exactly as it would have.
+    """
+    try:
+        await asyncio.to_thread(_jobs(ctx).attachments.pipeline.warm_up)
+    except Exception:
+        logger.warning(
+            "The structural parser could not be warmed; the first document will build it",
+            exc_info=True,
+        )
+    else:
+        logger.info("The structural parser is warm")
+
+
 __all__ = [
     "CONTEXT_INGESTION",
     "INGESTION_JOB_TIMEOUT_SECONDS",
     "IngestionJobs",
     "ingest_attachment",
+    "warm_up",
 ]

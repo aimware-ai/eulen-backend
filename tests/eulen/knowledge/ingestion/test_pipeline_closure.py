@@ -427,6 +427,32 @@ def test_what_a_parser_says_about_a_document_reaches_the_log(
     assert logged[0].ingestion_warning_count == 1  # type: ignore[attr-defined]
 
 
+# ------------------------------------------------------ warming the parsers (§32.88) ---
+
+
+def test_each_parser_is_warmed_once_however_many_routes_it_serves() -> None:
+    """One structural parser serves PAGED and STRUCTURAL; a parser with nothing to warm is
+    simply skipped."""
+    warmed: list[str] = []
+
+    class Warm(StubPaged):
+        def warm_up(self) -> None:
+            warmed.append("structural")
+
+    shared = Warm()
+    pipeline = Pipeline(
+        parsers={
+            IngestionRoute.PAGED: shared,
+            IngestionRoute.STRUCTURAL: shared,
+            IngestionRoute.TEXT: StubPaged(),
+        }
+    )
+
+    pipeline.warm_up()
+
+    assert warmed == ["structural"]
+
+
 # ---------------------------------------------------- what is handed to the readers ---
 
 
