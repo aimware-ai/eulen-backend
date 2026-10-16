@@ -98,6 +98,7 @@ from eulen.retention.router import router as retention_router
 from eulen.retention.runtime import STATE_ATTRIBUTE as RETENTION_STATE_ATTRIBUTE
 from eulen.retention.runtime import build_notifier, build_retention_runtime
 from eulen.security import CorrelationThresholds, RateLimiter, TurnstileVerifier
+from eulen.security.body_limit import BodyLimitMiddleware
 from eulen.security.headers import SecurityHeadersMiddleware, cors_middleware
 from eulen.worker import MAX_TRIES, queue_of, redis_settings
 from eulen.workspace.cards_router import router as cards_router
@@ -405,7 +406,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     # Starlette applies middleware outermost-first in *reverse* registration order, so CORS
     # is registered last and therefore runs first — a preflight is answered before anything
     # else touches the request, and the security headers are applied to whatever comes
-    # back, including a CORS rejection.
+    # back, including a CORS rejection. The body bound is registered first and therefore
+    # runs last, just outside the routes: the `413` it writes still passes back through the
+    # correlation id, the security headers and CORS, exactly like any other answer.
+    app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(CorrelationIdMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
     cors_middleware(app, resolved.cors_allowed_origins)
