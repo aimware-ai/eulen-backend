@@ -66,18 +66,29 @@ runs:
         R2_BUCKET: ${{ inputs.bucket }}
         R2_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
         R2_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
+        # Every caller-controlled input reaches the script as an environment variable, never
+        # as an interpolated expression: `${{ }}` inside a `run:` block is expanded into the
+        # shell script *text*, so an artifact named `$(...)` would be executed rather than
+        # argued about (zizmor's template-injection audit; numbat F3).
+        ARTIFACT_MODE: ${{ inputs.mode }}
+        ARTIFACT_NAME: ${{ inputs.name }}
         ARTIFACT_PATH: ${{ inputs.path }}
+        ARTIFACT_PATTERN: ${{ inputs.pattern }}
+        ARTIFACT_DEST: ${{ inputs.dest }}
+        ARTIFACT_IF_NO_FILES_FOUND: ${{ inputs.if-no-files-found }}
+        ARTIFACT_RUN_ID: ${{ inputs.run-id }}
+        ARTIFACT_RUN_ATTEMPT: ${{ inputs.run-attempt }}
       run: |
         # A missing endpoint (a fork's pull request has no secrets) is a warning inside r2.py, and
         # there is then no venv to run it with, so fall back to the system interpreter for that
         # one branch: it exits before importing boto3.
         python_bin="$RUNNER_TEMP/r2-venv/bin/python"
         [ -x "$python_bin" ] || python_bin="python3"
-        "$python_bin" "${{ github.action_path }}/r2.py" "${{ inputs.mode }}" \
-          --name "${{ inputs.name }}" \
+        "$python_bin" "${{ github.action_path }}/r2.py" "$ARTIFACT_MODE" \
+          --name "$ARTIFACT_NAME" \
           --path "$ARTIFACT_PATH" \
-          --pattern "${{ inputs.pattern }}" \
-          --dest "${{ inputs.dest }}" \
-          --if-no-files-found "${{ inputs.if-no-files-found }}" \
-          --run-id "${{ inputs.run-id }}" \
-          --run-attempt "${{ inputs.run-attempt }}"
+          --pattern "$ARTIFACT_PATTERN" \
+          --dest "$ARTIFACT_DEST" \
+          --if-no-files-found "$ARTIFACT_IF_NO_FILES_FOUND" \
+          --run-id "$ARTIFACT_RUN_ID" \
+          --run-attempt "$ARTIFACT_RUN_ATTEMPT"

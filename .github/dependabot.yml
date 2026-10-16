@@ -1,0 +1,43 @@
+# numbat F1/F3's update bot, the other half of `ci.yml`'s `audit` job: that job fails on a
+# new advisory, this one proposes the upgraded pins that clear it. Weekly rather than daily
+# because the two ecosystems here move in grouped waves — the docling and langchain families
+# alone pull a dozen packages at once — and one reviewable pull request per wave is worth
+# more than seven a week nobody reads.
+#
+# **The `uv` ecosystem, not `pip`.** The lockfile is the resolved state of `pyproject.toml`,
+# and only Dependabot's `uv` support updates `uv.lock` itself
+# (https://docs.astral.sh/uv/guides/integration/dependabot/): a `pip` entry would propose a
+# `pyproject.toml` range bump and leave the lock stale, which `uv sync --frozen` and the
+# `build` job's `uv lock --check` would then refuse — a broken pull request every week.
+#
+# Actions are grouped too, and that is a deliberate trade: one pull request that moves every
+# pin keeps the review about "did the SHA pins move as a set", and `audit` re-verifies the
+# Python side of any such pull request anyway.
+#
+# **Seven days of cooldown on every proposal** (zizmor's `dependabot-cooldown` audit; numbat
+# F3's hardening posture). A release is most dangerous in its first week — that is when a
+# compromised publish or a yanked version is discovered — and a bot that opens the update the
+# hour it lands asks a human to be the first line of defence. A week's delay costs nothing
+# here: nothing in this repository consumes these updates automatically, and Dependabot's own
+# security updates bypass the cooldown by design.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      uv:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
