@@ -81,6 +81,10 @@ def _image_data_uri(image: bytes, *, long_side: int, jpeg_quality: int) -> str:
     Unchanged from `tools/pixel_retrieval.py:jpeg` — the model tiles into at most six
     512-pixel tiles plus a thumbnail, so detail beyond `long_side` is discarded by the
     model itself, and sending it would be bandwidth rather than signal.
+
+    A blocking function, and called as one: `embed_document` runs it through
+    `asyncio.to_thread`, because a page's decode, thumbnail and re-encode is CPU work that
+    the event loop must not be serving.
     """
     from PIL import Image
 
@@ -183,8 +187,18 @@ class VisualEmbeddingClient:
         `text` is the page's own extracted text — omitted (not padded with an empty
         string) where a page carries none, exactly as `tools/pixel_retrieval.py`'s
         `visual+text` arm built its document message.
+
+        **The image preparation runs in a worker thread.** Decoding the PNG, thumbnailing
+        it and re-encoding it as JPEG measured 95.7 ms per page (`tessera/EVALUATION.md`
+        E4), and the ingestion path calls this eight pages at a time
+        (`visual_embedding_ingest_concurrency`): on the event loop that would block every
+        other request in the process for a page's encode, once per page. The work is pure
+        CPU over bytes the caller owns and holds no shared state, so a thread is what it is
+        for.
         """
-        uri = _image_data_uri(image, long_side=self.image_long_side, jpeg_quality=self.jpeg_quality)
+        uri = await asyncio.to_thread(
+            _image_data_uri, image, long_side=self.image_long_side, jpeg_quality=self.jpeg_quality
+        )
         message = _document_message(uri, text, page_text_characters=self.page_text_characters)
         return await self._embed(message)
 

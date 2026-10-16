@@ -11,12 +11,14 @@ import asyncio
 import base64
 import io
 import json
+import threading
 from typing import Any
 
 import httpx2
 import pytest
 from PIL import Image
 
+from eulen.inference import visual_embedding
 from eulen.inference.client import (
     CapabilityState,
     CredentialReference,
@@ -122,6 +124,34 @@ async def test_a_page_without_text_sends_only_its_image_and_a_query_only_text() 
         {"role": "query", "content": [{"type": "text", "text": "what is mitosis?"}]}
     ]
     assert query.input_tokens == 7
+
+
+async def test_the_image_preparation_runs_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page's decode, thumbnail and re-encode measured 95.7 ms (`tessera/EVALUATION.md`
+    E4), and the ingestion path runs eight of them at a time: served on the event loop,
+    every other request in the process would wait behind each page's encode.
+
+    Proven by the thread the preparation is observed on, not by the call to
+    `asyncio.to_thread` being present.
+    """
+    preparation = visual_embedding._image_data_uri
+    threads: list[threading.Thread] = []
+
+    def observed(image: bytes, *, long_side: int, jpeg_quality: int) -> str:
+        threads.append(threading.current_thread())
+        return preparation(image, long_side=long_side, jpeg_quality=jpeg_quality)
+
+    monkeypatch.setattr(visual_embedding, "_image_data_uri", observed)
+    route = Route({"embeddings": [[0.5]], "input_tokens": 3})
+    caller = threading.current_thread()
+
+    result = await _client(route).embed_document(image=png(), text="A page")
+
+    assert result.vector == (0.5,)
+    assert len(threads) == 1
+    assert threads[0].ident != caller.ident
 
 
 @pytest.mark.parametrize(("role", "input_type"), [("query", "query"), ("document", "passage")])
