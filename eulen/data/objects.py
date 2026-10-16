@@ -378,6 +378,8 @@ class ObjectStorage:
         """Remove one object.
 
         Used for the regenerable classes and by tests. User content is retained
-        indefinitely and is not deleted through this path (§4.6).
+        indefinitely and is not deleted through this path (§4.6), with one exception: an
+        operator's erasure for a legitimate deletion request (`eulen.workspace.erase`), which
+        deletes an upload only once no row names it.
         """
         await asyncio.to_thread(self.client.delete_object, Bucket=self.bucket, Key=key)

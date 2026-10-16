@@ -443,7 +443,8 @@ class CorpusDocument(Base):
     *same* rows and ids and reconnects those citations by construction.
 
     **Genuine erasure is a separate, explicit act** (`library.erase_item`): it is the only
-    thing that deletes these rows, and it is deliberately never what a plain removal does.
+    thing that deletes these rows, it is deliberately never what a plain removal does, and only an
+    operator runs it, for a legitimate deletion request (`python -m eulen.workspace.erase`).
 
     Deliberately *not* `corpus_chunks.superseded_at`, which means something else and drives the
     retention sweep (`knowledge/lifecycle.py`): a superseded chunk is retired text awaiting

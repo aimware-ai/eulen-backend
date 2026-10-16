@@ -513,7 +513,7 @@ class TestRemovalRestorationAndErasure:
         listed = (await api.get("/v1/library/items", headers=bearer(TOKEN))).json()
         assert [item["id"] for item in listed] == [item_id]
 
-    async def test_removal_alone_destroys_nothing_and_erasure_drops_the_rows(
+    async def test_removal_destroys_nothing_and_no_route_erases(
         self,
         api_app: FastAPI,
         api: httpx2.AsyncClient,
@@ -521,8 +521,9 @@ class TestRemovalRestorationAndErasure:
         stored: WorkspaceRuntime,
         queue: RecordingQueue,
     ) -> None:
-        """The two routes are different acts: the plain `DELETE` keeps every row, and only the
-        explicitly named erasure removes them (§16.1)."""
+        """A student's `DELETE` keeps every row, and there is no route that destroys them: user
+        content is retained indefinitely (§4.17), and a genuine erasure is an operator's act for a
+        legitimate deletion request (`eulen.workspace.erase`), never a student's (§16.1)."""
         data = NOTES + f"\n<!-- {uuid.uuid4()} -->\n".encode()
         item_id = uuid.UUID(await self._ingested(api, api_app, stored, queue, data))
 
@@ -542,13 +543,10 @@ class TestRemovalRestorationAndErasure:
 
         erased = await api.delete(f"/v1/library/items/{item_id}/permanent", headers=bearer(TOKEN))
 
-        assert erased.status_code == status.HTTP_204_NO_CONTENT
+        assert erased.status_code == status.HTTP_404_NOT_FOUND
         async with stored.database.session() as session:
-            assert await session.get(LibraryItem, item_id) is None
-            assert await session.get(CorpusDocument, item_id) is None
-        # Gone is gone: the resource no longer exists, so a second call is a `not_found`.
-        again = await api.delete(f"/v1/library/items/{item_id}/permanent", headers=bearer(TOKEN))
-        assert again.status_code == status.HTTP_404_NOT_FOUND
+            assert await session.get(LibraryItem, item_id) is not None
+            assert await session.get(CorpusDocument, item_id) is not None
 
 
 class TestTheLibrary:

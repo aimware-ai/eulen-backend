@@ -454,46 +454,18 @@ async def update_library_item(
 async def remove_library_item(
     request: Request, principal: PrincipalDep, item_id: uuid.UUID
 ) -> None:
-    """Take an item out of the Library, reversibly (§16.1).
+    """Take an item out of the Library, reversibly (§16.1, §4.6).
 
     Nothing is destroyed and nothing is deleted from storage, so there is nothing to clean up
     after the commit — the item's own row, its document's chunks and vectors and the citations
     pointing at them all stay where they are, and stop being used. An identical re-upload
-    (`POST /v1/library/items/upload`, same `sha256`) restores it with the same ids; a student who
-    wants it gone for good asks for that explicitly, at `DELETE .../permanent`."""
+    (`POST /v1/library/items/upload`, same `sha256`) restores it with the same ids and charges
+    nothing. This is the only deletion a student has: user content is retained indefinitely
+    (§4.17), and a genuine erasure is an operator's act for a legitimate deletion request
+    (`python -m eulen.workspace.erase`), never a route."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         await library.remove_item(session, principal.user_id, item_id)
-
-
-@router.delete(
-    "/library/items/{item_id}/permanent",
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary="Erase a Library item permanently",
-)
-async def erase_library_item(request: Request, principal: PrincipalDep, item_id: uuid.UUID) -> None:
-    """Remove a Library item and its data for good — the explicit, irreversible act (§16.1).
-
-    A separate route rather than a parameter, so a client that meant the reversible removal
-    cannot reach this one by sending the wrong flag: `DELETE /library/items/{id}` never destroys
-    anything, and this never has a partial mode.
-
-    What it deletes is what the item owns — its document, chunks, vectors, page addresses, OCR
-    checkpoint, bibliographic record and the item row — plus the stored bytes **only where no
-    other row names them**, because user uploads are content-addressed and two students who
-    uploaded the same file share one object (`library.erase_item`). Citation rows survive with
-    their pointers nulled: a quotation in a student's own document is their content, not the
-    removed source's."""
-    runtime = runtime_of(request)
-    async with runtime.database.session() as session:
-        orphaned = await library.erase_item(session, principal.user_id, item_id)
-    # After the commit, so a rolled-back erasure never destroys an object the database still
-    # names. A failure here is logged and the erasure still stands: the rows are gone.
-    for key in orphaned:
-        try:
-            await runtime.storage.delete(key)
-        except Exception:
-            logger.warning("An erased item's stored object could not be deleted", exc_info=True)
 
 
 @router.get(

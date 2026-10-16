@@ -262,10 +262,11 @@ async def erase_item(
 ) -> tuple[str, ...]:
     """Delete a Library item **permanently** — its data, and the bytes nothing else names.
 
-    **The only path that destroys anything, and deliberately not what removal does.** A student
-    asking for a source out of their Library gets `remove_item`; a student asking for it to stop
-    existing gets this. The two are separate routes so the destructive one can never be reached
-    by a client that meant the reversible one.
+    **The only path that destroys anything, and an operator's rather than a student's.** User
+    content is retained indefinitely (§4.17), so a student asking for a source out of their
+    Library gets `remove_item`, which hides and keeps. This runs only for a legitimate deletion
+    request a person has decided on — a takedown, unlawful content, a verified request — through
+    `python -m eulen.workspace.erase`, which records who ran it and why. No route reaches it.
 
     Everything the destructive path always did, and nothing less: `document_citations` pointers
     are nulled by the foreign key (the citation row and the student's own quotation survive —

@@ -115,9 +115,6 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/library/items",
         "/v1/library/items/upload",
         "/v1/library/items/{item_id}",
-        # §16.1's two-step removal: the reversible `DELETE` above, and the irreversible erasure
-        # a client has to name explicitly (`library.remove_item`, `library.erase_item`).
-        "/v1/library/items/{item_id}/permanent",
         "/v1/library/items/{item_id}/references",
         "/v1/library/items/bookmark",
         "/v1/library/items/pin",

@@ -378,7 +378,10 @@ closed it, so none is rediscovered as a defect.
 
 - **Original uploads are retained after a Library item is deleted** (§4.6). Deletion removes the
   item's text, vectors, citations, references, page renders and OCR checkpoint; the uploaded file
-  stays in the bucket.
+  stays in the bucket. *Superseded 2026-10-16 (founder):* a student's deletion now removes nothing
+  at all — it hides the item and keeps the file and everything derived from it, so an identical
+  re-upload restores it at no cost — and physical erasure is the operator procedure below
+  ("A legitimate deletion request").
 - **`pi-heif` and its bundled LGPL-3.0 libraries are accepted** (§28). Reopen only if an image
   containing them is ever distributed outside Eulen's own infrastructure.
 - **The GitHub Actions budget stays at $1** (it was $0 with *prevent further usage*, which turned
@@ -394,6 +397,35 @@ closed it, so none is rediscovered as a defect.
 - **A worker that dies after Azure accepts a page and before its operation id is stored re-reads, and
   re-bills, that page.** At most `INGESTION_OCR_CONCURRENCY` (4) pages, about four cents at the
   layout model's list price, per such crash. Accepted.
+
+### A legitimate deletion request (takedown, unlawful content, a verified request)
+
+User content is retained indefinitely (§4.17) and a student's own delete only hides an item (§4.6,
+§16.1). When content genuinely has to stop existing — a copyright takedown, unlawful material, a
+request the founders have agreed to honour — an operator erases it. There is no API route for this,
+deliberately: the decision is a person's.
+
+1. **Identify what to erase.** By Library item id, or — for a takedown, which is about content —
+   by the uploaded file's SHA-256 (`library_items.sha256`), which reaches every account's copy.
+2. **Run it** with the production environment (database and object-storage credentials):
+
+   ```
+   python -m eulen.workspace.erase --operator you@aimware --reason "Ticket T-1042" --item <uuid> [--item <uuid> ...]
+   python -m eulen.workspace.erase --operator you@aimware --reason "Takedown T-1042" --digest <sha256>
+   ```
+
+   Both `--operator` and `--reason` are required; every erased item is logged with them
+   (`Library item erased`), and the run ends with one `Erasure finished` summary.
+3. **Read the summary.** The exit code is `0` only when every named item was found and every
+   released object was deleted.
+   - `items_not_found` — an id that matched nothing (already erased, or mistyped). Nothing was done.
+   - `objects_kept` — the file is also attached to a chat message. The Library copies are gone; the
+     message and its attachment are retained under §7.4, and removing them is a separate decision.
+   - `objects_failed` — the rows are gone but the store refused the delete. Delete those keys from
+     the bucket by hand, then re-run; a re-run reports the erased items as not found and is safe.
+
+Each item is its own transaction, and objects are deleted only after the transaction that released
+them commits, so an interrupted run never leaves a row naming a deleted object.
 
 ### An upload failed, or never finished
 
