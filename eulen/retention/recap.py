@@ -349,7 +349,7 @@ def build_request(facts: Facts, language: Language) -> InferenceRequest:
     """The phrasing call (§17.3, §18.9 Group A).
 
     `purpose = agent_task`, and the choice is forced rather than convenient. §9.4's enum is
-    **closed** and none of its twelve members names a recap; §17.3 itself says "generation
+    **closed** and none of its members names a recap; §17.3 itself says "generation
     is a scheduled job (§14.2)", which is what `agent_task` classifies. The recap stays
     independently summable despite sharing the member, because §18.9's register separates
     it on the other axis: a recap call has no student, and every real agent task does —

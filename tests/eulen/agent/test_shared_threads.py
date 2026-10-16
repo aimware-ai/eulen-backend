@@ -977,9 +977,9 @@ async def _research(
 ) -> DeepResearchRun:
     provider.answers.clear()
     provider.requests.clear()
+    provider.say("deep_research_plan", answer(json.dumps({"angles": ["mitosis"]})))
     provider.say(
-        "deep_research_plan",
-        answer(json.dumps({"angles": ["mitosis"]})),
+        "deep_research_round",
         tool_call("mitosis chromosomes nucleus separation"),
         answer("Enough gathered."),
     )
@@ -1404,9 +1404,9 @@ async def test_a_departed_members_deep_research_lands_in_their_copy(
     await _book(researching)
     thread_id = await _shared_thread(api, circle)
     assert (await _send(api, thread_id, OWNER)).status_code == status.HTTP_200_OK
+    provider.say("deep_research_plan", answer(json.dumps({"angles": ["mitosis"]})))
     provider.say(
-        "deep_research_plan",
-        answer(json.dumps({"angles": ["mitosis"]})),
+        "deep_research_round",
         tool_call("mitosis chromosomes nucleus separation"),
         answer("Enough gathered."),
     )

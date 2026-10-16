@@ -69,7 +69,7 @@ ACTIVITY: Final = "ocr_bakeoff"
 """§18.9 Group D's activity name for this run, as §32.72 fixes it.
 
 A dimension on §25.2's cost stream rather than a `purpose`, because a bake-off creates no
-`generations` row and §9.4's enum is closed at twelve members that could never appear in the
+`generations` row and §9.4's closed enum admits no member that could never appear in the
 column.
 
 It is `Activity.OCR_BAKEOFF`'s wire value, and `tools/ocr_bakeoff.py` files this run's spend

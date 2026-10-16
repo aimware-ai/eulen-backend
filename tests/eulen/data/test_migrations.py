@@ -124,7 +124,7 @@ def test_generation_purposes_exclude_ledger_only_compute() -> None:
     assert isinstance(stored_type, Enum)
     values = set(stored_type.enums)
     assert values == {purpose.value for purpose in Purpose}
-    assert len(values) == 12
+    assert len(values) == 13
     assert not values & {purpose.value for purpose in ComputePurpose}
 
 

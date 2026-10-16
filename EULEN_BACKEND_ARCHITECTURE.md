@@ -668,15 +668,37 @@ Each of these is a verified requirement from DeepSeek's own published integratio
 
 Every model call declares a `purpose` from a closed enum:
 
-`chat` · `router` · `deep_research_plan` · `deep_research_synthesis` · `council_take` · `council_review` · `council_synthesis` · `memory_lifecycle` · `compaction` · `title` · `agent_task` · `skill_suggestion`
+`chat` · `router` · `deep_research_plan` · `deep_research_round` · `deep_research_synthesis` · `council_take` · `council_review` · `council_synthesis` · `memory_lifecycle` · `compaction` · `title` · `agent_task` · `skill_suggestion`
 
 **The enum stays closed, and it classifies request-path calls only.** Development,
 evaluation and calibration spend (§18.9 Group D) is not a kind of request-path call and is
 tracked on a **separate `activity` dimension** rather than by adding members here — see
 §32.72, which also records why extending this enum would be the wrong instrument.
 
+**Closed is not frozen: a member is admitted by rule. [DECIDED — founder, 2026-10-17; §32.84]**
+The enum began with twelve members, and twelve is not a ceiling. A member is admitted only when
+every condition below holds, recorded in a §32 decision record before the code ships:
+
+1. **It names a distinct kind of request-path model call** — one a student's request or a
+   scheduled job causes, and that creates a generation row. Development, evaluation and
+   calibration spend stays on §32.72's `activity` dimension.
+2. **The existing members misclassify it**, so §25.2's ledger cannot separate it from the call
+   it is recorded as today. A second name for a call an existing member already describes is
+   refused.
+3. **It lands expand-only (§30.4).** `Purpose`, the `model_purpose` type (`ADD VALUE`, never
+   used in the migration that adds it) and every consumer that classifies by purpose — §9.5's
+   rung, the capacity model's purpose sets — change together, and rows written before it keep
+   the value they were recorded with.
+4. **Reclassifying relabels; it does not reprice.** The call keeps its charging and its
+   reasoning rung unless a separate decision changes them.
+5. **Its validation moves with it**: the test that pins `Purpose` to the stored type, and every
+   test that scripts the call by its purpose.
+
+Admitted under this rule: `deep_research_round` — a Deep Research run's research batches, the
+tool-calling rounds of §12.3, previously recorded as `deep_research_plan` (§32.84, migration 0038).
+
 **Generation and compute purposes are separate. [DECIDED — founder, 2026-10-14]**
-PostgreSQL's `model_purpose` and `Purpose` retain the twelve generation values above.
+PostgreSQL's `model_purpose` and `Purpose` carry exactly the generation values above.
 Ledger-only calls use `ComputePurpose`: `embedding` preserves the existing cost value;
 `reranking` identifies hosted cross-encoder compute. Neither creates a generation row.
 Query embeddings and hosted reranking are attributed to the request that caused them
@@ -2719,6 +2741,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 93 | Retrieval-side fetch boundary | One boundary for every fetch: monitoring reads down the ladder; a response is a page only with a success status and a markup body (PDFs go to the parser); a removal expires; the sanitiser reads declarations; each rung's network promise is enforced | DECIDED founder 2026-10-10 / ARCHITECTURE §32.80 |
 | 94 | Integrity gate and sanitiser shield | The gate reads volume of prose before density (the 1% floor applies only under 1,000 characters); a page whose `hidden`/`visibility:hidden` masks hold half of its text is kept | DECIDED founder 2026-10-10 / ARCHITECTURE §32.81 |
 | 95 | The free retrieval path | Pages are read for recall before they are called empty; the escalation signal is the outcome; bodies are decoded as a browser decodes them; text PDFs are read in-process; the pages of a search are read together under a deadline | DECIDED founder 2026-10-10 / ARCHITECTURE §32.82 |
+| 96 | Purpose enum admission | §9.4's enum stays closed and admits a member only by rule: a distinct request-path call that existing members misclassify, expand-only, relabelled not repriced, recorded first. `deep_research_round` is the first admitted | DECIDED founder 2026-10-17 / ARCHITECTURE §32.84 |
 
 ---
 
@@ -3442,6 +3465,13 @@ No other document required an edit, and none was made to one.
 **Implementation.** `Reranker.rerank` takes the caller's `charge`; each rung that holds a request (book library, personal material, academic, paper passages, web search) binds it to the request's action through `knowledge.charging.charger`, which charges the student's reservation and falls back to Eulen's record only where the request has none. Each billed provider receipt, including each billed retry attempt, is charged exactly once, to the action or to Eulen, never both. A route with no per-token price (a self-hosted server) charges nobody. Covered by `tests/eulen/knowledge/test_rerank.py` and, against the real ledger, `tests/eulen/knowledge/test_visual_page_source.py`.
 **Recorded rather than deleted** so the reversal is legible to a later reader.
 **Governs.** §10.5, §18.9, §25.2.
+
+### 32.84 §9.4's purpose enum admits a member by rule; `deep_research_round` is the first
+**Decision.** §9.4's `purpose` enum stays closed, but its size is not fixed at twelve: a member is admitted when the five conditions §9.4 lists hold and are recorded here before the code ships. `deep_research_round` is admitted under it. **[DECIDED — founder, 2026-10-17]**
+**Why a rule rather than a one-off exception.** "Closed at twelve" answered §32.72's question — development spend is not a kind of request-path call — and it still refuses members for that. It was never a finding that every request-path call was already correctly named. A call recorded under a neighbour's purpose cannot be separated in §25.2's ledger afterwards, which is why the enum was declared in full at Phase 5. The rule keeps the enum closed against drift and lets a genuine misclassification be corrected on purpose, with a record.
+**Why `deep_research_round` qualifies.** A run's research batches — the tool-calling rounds of §12.3, most of a run's model calls — were recorded as `deep_research_plan`, so the ledger could not tell what a run planned from what it researched. It is a request-path call that creates a generation row (1); no existing member describes it (2); it lands expand-only in migration 0038, and rows written before it keep `deep_research_plan` because nothing in them tells a plan from a round reliably (3); its rung is still the student's dial (§9.5) and its charge is unchanged (4); the purpose-pinning test and the tests that script a round move with it (5).
+**Not changed.** §32.72 stands: Group D spend remains on `activity`, and `ComputePurpose` remains separate and creates no generation row.
+**Governs.** §9.4, §12.3, §25.2, §30.4.
 
 ---
 

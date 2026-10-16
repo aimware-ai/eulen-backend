@@ -84,6 +84,7 @@ PASSAGE = (
 PLAN = json.dumps({"angles": ["what mitosis separates", "how the nuclei form"]})
 
 DEEP_RESEARCH_PLAN = Purpose.DEEP_RESEARCH_PLAN.value
+DEEP_RESEARCH_ROUND = Purpose.DEEP_RESEARCH_ROUND.value
 DEEP_RESEARCH_SYNTHESIS = Purpose.DEEP_RESEARCH_SYNTHESIS.value
 
 
@@ -196,9 +197,9 @@ async def test_a_run_plans_searches_and_publishes_a_verified_report(
     await _student(api, identity, subscribe)
     chunk_id = await _corpus(bounded)
     run_id, thread_id = await _started(api)
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
     provider.say(
-        DEEP_RESEARCH_PLAN,
-        answer(PLAN),
+        DEEP_RESEARCH_ROUND,
         tool_call("mitosis chromosomes nuclei"),
         answer("Found a textbook passage on mitosis; the nuclei part is thin."),
     )
@@ -221,7 +222,7 @@ async def test_a_run_plans_searches_and_publishes_a_verified_report(
     # synthesis was written from.
     [synthesis] = provider.bodies(DEEP_RESEARCH_SYNTHESIS)
     assert PASSAGE in json.dumps(synthesis, ensure_ascii=False)
-    first_batch = provider.bodies(DEEP_RESEARCH_PLAN)[1]
+    first_batch = provider.bodies(DEEP_RESEARCH_ROUND)[0]
     assert [tool["function"]["name"] for tool in first_batch["tools"]] == ["search"]
 
     [message] = await _assistant_messages(bounded, thread_id)
@@ -270,9 +271,9 @@ async def test_a_runs_progress_reaches_its_own_stream_and_the_threads_activity_c
     await _student(api, identity, subscribe)
     await _corpus(bounded)
     run_id, thread_id = await _started(api)
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
     provider.say(
-        DEEP_RESEARCH_PLAN,
-        answer(PLAN),
+        DEEP_RESEARCH_ROUND,
         tool_call("mitosis chromosomes nuclei"),
         answer("Found a textbook passage on mitosis; the nuclei part is thin."),
     )
@@ -317,7 +318,8 @@ async def test_a_fabricated_quote_in_a_report_never_reaches_the_student(
     regeneration is asked for, and a second violation degrades to an uncited report."""
     await _student(api, identity, subscribe)
     run_id, thread_id = await _started(api)
-    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), answer("Nothing much turned up."))
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
+    provider.say(DEEP_RESEARCH_ROUND, answer("Nothing much turned up."))
     provider.say(
         DEEP_RESEARCH_SYNTHESIS,
         answer('It "was discovered in 1742 by nobody" [1].'),
@@ -353,9 +355,9 @@ async def test_a_report_released_uncited_shows_no_source_even_for_a_span_that_ve
     await _student(api, identity, subscribe)
     chunk_id = await _corpus(bounded)
     run_id, thread_id = await _started(api)
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
     provider.say(
-        DEEP_RESEARCH_PLAN,
-        answer(PLAN),
+        DEEP_RESEARCH_ROUND,
         tool_call("mitosis chromosomes nuclei"),
         answer("Found a textbook passage on mitosis."),
     )
@@ -402,6 +404,7 @@ async def test_a_run_cancelled_mid_flight_settles_for_what_it_did(
     assert run.stop_reason is DeepResearchStopReason.CANCELLED
     assert run.message_id is None
     assert len(provider.bodies(DEEP_RESEARCH_PLAN)) == 1
+    assert provider.bodies(DEEP_RESEARCH_ROUND) == []
     assert provider.bodies(DEEP_RESEARCH_SYNTHESIS) == []
     assert await _assistant_messages(bounded, thread_id) == []
     assert await _ledger_status(bounded, run.reservation_id) is LedgerStatus.SETTLED
@@ -416,7 +419,8 @@ async def test_a_failed_plan_is_survived_and_the_question_itself_is_researched(
 ) -> None:
     await _student(api, identity, subscribe)
     run_id, _ = await _started(api)
-    provider.say(DEEP_RESEARCH_PLAN, unavailable(), answer("A first look."))
+    provider.say(DEEP_RESEARCH_PLAN, unavailable())
+    provider.say(DEEP_RESEARCH_ROUND, answer("A first look."))
 
     await jobs.run_deep_research(_ctx(bounded), str(run_id))
 
@@ -434,7 +438,8 @@ async def test_a_provider_failure_fails_the_run_and_releases_its_hold(
 ) -> None:
     await _student(api, identity, subscribe)
     run_id, thread_id = await _started(api)
-    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), answer("Found little."))
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
+    provider.say(DEEP_RESEARCH_ROUND, answer("Found little."))
     provider.fail(DEEP_RESEARCH_SYNTHESIS)
 
     with pytest.raises(InferenceError):
@@ -544,7 +549,8 @@ async def test_an_overage_funded_run_refunds_to_the_overage_it_came_from(
             )
         ).scalar_one()
     assert entry.from_overage is True
-    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), answer("Found little."))
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
+    provider.say(DEEP_RESEARCH_ROUND, answer("Found little."))
 
     await jobs.run_deep_research(_ctx(bounded), str(run_id))
 
@@ -817,7 +823,8 @@ async def test_an_allowance_is_consumed_only_by_a_run_the_student_received(
         with pytest.raises(InferenceError):
             await jobs.run_deep_research(_ctx(bounded), str(run_id))
     else:
-        provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), answer("found nothing"))
+        provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
+        provider.say(DEEP_RESEARCH_ROUND, answer("found nothing"))
         provider.say(DEEP_RESEARCH_SYNTHESIS, answer("A report."))
         assert await jobs.run_deep_research(_ctx(bounded), str(run_id)) == "completed"
 
@@ -932,13 +939,16 @@ async def test_a_run_carries_the_conversation_it_was_admitted_with(
     run_id = uuid.UUID(started.json()["id"])
     await _said(bounded, thread_id, user_id, "Later: and what about meiosis?", earlier)
 
-    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN), answer("found nothing"))
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
+    provider.say(DEEP_RESEARCH_ROUND, answer("found nothing"))
     provider.say(DEEP_RESEARCH_SYNTHESIS, answer("A report."))
     assert await jobs.run_deep_research(_ctx(bounded), str(run_id)) == "completed"
 
-    plans = provider.bodies(DEEP_RESEARCH_PLAN)
-    assert plans
-    for body in plans:
+    planned = provider.bodies(DEEP_RESEARCH_PLAN)
+    researched = provider.bodies(DEEP_RESEARCH_ROUND)
+    assert planned
+    assert researched
+    for body in (*planned, *researched):
         rendered = json.dumps(body["messages"], ensure_ascii=False)
         assert "binary fission" in rendered
         assert "what about meiosis" not in rendered
