@@ -370,8 +370,10 @@ jobs:
     runs-on: namespace-profile-eulen
     # The per-test ceiling (`timeout` in pyproject.toml) is what turns a hang into a named
     # failure; this bounds the job as a whole, so a hang the ceiling cannot interrupt ends
-    # with its log kept rather than holding a runner for hours until it is lost.
-    timeout-minutes: 90
+    # with its log kept rather than holding a runner for hours until it is lost. The full
+    # suite takes ~57 min on a normal runner and about twice that on a slow one, which a
+    # 90-minute bound cancelled with no test hung (run 38817238876).
+    timeout-minutes: 150
 
     services:
       postgres:
