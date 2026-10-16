@@ -116,6 +116,58 @@ def test_a_multi_page_pdf_reports_every_page(parser: DoclingParser) -> None:
     assert {page.number for page in document.pages} == {1, 2}
 
 
+def _drawn_text(data: bytes) -> tuple[float, float, float, float]:
+    """Where the page's text is, as a viewer draws it: `(left, top, right, bottom)` as
+    fractions of the rendered page, measured from PDFium's own picture of it.
+
+    The reference is independent of Docling and of `geometry.py` both, which is what lets it
+    check either: it honours `/Rotate` and `CropBox` the way any viewer does."""
+    import numpy
+    import pypdfium2
+
+    picture = pypdfium2.PdfDocument(data)[0].render(scale=1.0).to_numpy()
+    rows, columns = numpy.where(picture[..., :3].min(axis=2) < 160)
+    height, width = picture.shape[:2]
+    return (
+        columns.min() / width,
+        rows.min() / height,
+        (columns.max() + 1) / width,
+        (rows.max() + 1) / height,
+    )
+
+
+@pytest.mark.parametrize("crop", [None, "36 36 576 756"])
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_docling_reports_provenance_in_the_rotated_cropped_page_it_sizes(
+    parser: DoclingParser, rotate: int, crop: str | None
+) -> None:
+    """`_page_geometry` hands `normalise` the size Docling reports and a rotation of zero, on
+    the premise that Docling has already turned and trimmed the page. That premise was
+    asserted in a docstring and never measured; the older rotation test only held that boxes
+    stay inside the unit square, which a box in the wrong quadrant also does.
+
+    Measured here against where PDFium draws the same text, at all four rotations and with an
+    inset `CropBox` whose origin is not the `MediaBox`'s: the union of the rectangles lands on
+    the drawn text to within a hundredth of the page. A Docling that stopped doing this would
+    put every highlight in the wrong place by a plausible amount."""
+    import re
+
+    data = born_digital_pdf(LINES, rotate=rotate)
+    if crop is not None:
+        data = re.sub(rb"/Rotate", b"/CropBox [" + crop.encode() + b"] /Rotate", data, count=1)
+
+    rects = [block.bbox for block in parser.parse(data).all_blocks if block.bbox is not None]
+    assert rects
+    reported = (
+        min(rect.left for rect in rects),
+        min(rect.top for rect in rects),
+        max(rect.left + rect.width for rect in rects),
+        max(rect.top + rect.height for rect in rects),
+    )
+
+    assert reported == pytest.approx(_drawn_text(data), abs=0.01)
+
+
 def test_a_rotated_page_is_still_addressed_within_the_page(parser: DoclingParser) -> None:
     """`/Rotate` is one of §10.4's three named caveats.
 

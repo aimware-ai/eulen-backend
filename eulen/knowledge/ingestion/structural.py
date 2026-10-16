@@ -224,6 +224,11 @@ def _page_geometry(page: Any) -> Page | None:
     the same units, so the visible area starts at the origin. Rotation is already applied to
     the reported size — Docling renders and measures the rotated page — so `Page` takes zero
     rather than re-applying a turn `geometry.normalise` would then apply twice.
+
+    Measured rather than assumed: at all four rotations, and with an inset `CropBox` whose
+    origin is not the `MediaBox`'s, the rectangles land on PDFium's own rendering of the text
+    within 0.002 of the page, and applying the rotation again moves them by tens of times that
+    (`test_docling_reports_provenance_in_the_rotated_cropped_page_it_sizes`).
     """
     size = getattr(page, "size", None)
     if size is None:
