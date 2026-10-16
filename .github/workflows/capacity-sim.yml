@@ -153,6 +153,10 @@ jobs:
         if: ${{ always() }}
         run: |
           [ -d "$OUT" ] || exit 0
+          # The run's throwaway signing key. `run.py` deletes it when the run ends, but this step
+          # also runs after a cancelled or timed-out run that never reached that cleanup — and a
+          # private key is never evidence, so it is removed here before anything is committed.
+          rm -f "$OUT/signing-key.json"
           find "$OUT" -type f \( -name '*.jsonl' -o -name '*.log' \) -exec gzip -9 {} +
           evidence="eval/launch/capacity_sim/runs/${GITHUB_RUN_ID}/${{ matrix.scenario }}"
           mkdir -p "$evidence"
