@@ -9,7 +9,7 @@
 
 | Document | Remains authoritative for |
 |---|---|
-| `../aimware-backend/AIMWARE_CONCEPT.md` §4 | Every `[DECIDED]` product/architecture constraint it carries, until a newer founder decision supersedes one. Never relitigated here. |
+| `AIMWARE_CONCEPT.md` §4 — verbatim snapshot pinned in this repository; the authoritative copy is `aimware-ai/aimware-backend`'s, and `AIMWARE_CONCEPT.provenance.md` pins the revision taken | Every `[DECIDED]` product/architecture constraint it carries, until a newer founder decision supersedes one. Never relitigated here. |
 | `EULEN_UX_BLUEPRINT.md` | Product/UX behaviour, surfaces, journeys, entitlement *shape* |
 | `EULEN_MEMORY_ARCHITECTURE.md` | The memory layer's storage model and lifecycle (§11 restates and never supersedes it; a newer founder decision may) |
 | `EULEN_UNIT_ECONOMICS.md` + `economics/` | Every credit value, cost figure, margin and discount number (§18, §19 read from them) |
