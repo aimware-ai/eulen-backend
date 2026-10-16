@@ -5,6 +5,12 @@ formatter is the redaction boundary: every record, from Eulen's own modules and 
 every third-party library alike, passes through `Redactor` before it reaches a handler.
 No call site is trusted to redact, and none has to remember to (§25.1, §21.1).
 
+A second boundary applies to rendering. `ensure_ascii=False` keeps Arabic readable, and
+it also lets invisible Unicode *format* characters through raw: U+202E and U+200F can
+reorder how the line displays, and U+2028 can split it in a consumer that treats it as a
+newline. After serialization those code points are re-escaped losslessly
+(`escaping.py`), so the line renders as the record it contains.
+
 Every line carries the same four context fields, so one aggregated stream stays
 separable without a parser per producer:
 
@@ -31,6 +37,7 @@ from typing import Any, Final
 
 from config.base import AppSettings
 from eulen.observability.correlation import current_correlation_id
+from eulen.observability.escaping import escape_unsafe_characters
 from eulen.observability.redaction import Redactor, is_credential_field
 
 _HANDLER_NAME: Final = "eulen-json"
@@ -108,7 +115,7 @@ def build_redactor(settings: AppSettings) -> Redactor:
 
 
 class JsonFormatter(logging.Formatter):
-    """Renders one log record as a single redacted JSON object."""
+    """Renders one log record as a single JSON object, redacted and escaped."""
 
     def __init__(self, redactor: Redactor, settings: AppSettings) -> None:
         super().__init__()
@@ -146,7 +153,18 @@ class JsonFormatter(logging.Formatter):
         if record.stack_info is not None:
             payload["stack"] = self._redactor.text(self.formatStack(record.stack_info))
 
-        return json.dumps(payload, ensure_ascii=False, default=str)
+        return escape_unsafe_characters(
+            json.dumps(payload, ensure_ascii=False, default=self._unserializable)
+        )
+
+    def _unserializable(self, value: object) -> str:
+        """Stringify a value `json` cannot encode, through the redactor.
+
+        `default=str` would put this path outside the boundary: the redactor walks only
+        values it recognises as text, so an object whose `__str__` quotes a credential
+        would be serialized verbatim. Text produced here is redacted like any other.
+        """
+        return self._redactor.text(str(value))
 
     def _render_message(self, record: logging.LogRecord) -> str:
         """Interpolate `%`-style arguments after redacting them.
