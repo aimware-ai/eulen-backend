@@ -72,6 +72,71 @@ class TestCanonicalIdentity:
     def test_an_opaque_url_falls_back_to_the_normalised_url(self) -> None:
         assert harness.key_from_url("https://example.org/a/b").startswith("url:")
 
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            # RFC 3986 ends the path at `?` or `#`, so a DOI in a path is ended by them too. The
+            # reader that ran to the end of the string returned the query as part of the
+            # identifier: a well-formed key for a work that does not exist, under which the work
+            # that owned the DOI lost its own identity.
+            ("https://doi.org/10.3390/nu15194279", "doi:10.3390/nu15194279"),
+            ("https://doi.org/10.3390/nu15194279?utm_source=newsletter", "doi:10.3390/nu15194279"),
+            ("https://doi.org/10.3390/nu15194279#sec2", "doi:10.3390/nu15194279"),
+            # `%2F` is what a DOI's own slash looks like inside a link, and an undecoded reader
+            # saw no identifier at all — so the same work arrived twice, once by DOI and once by
+            # URL, and each system was credited with a unique find neither had made.
+            ("https://doi.org/10.3390%2Fnu15194279", "doi:10.3390/nu15194279"),
+            # A suffix may contain parentheses and angle brackets. Stopping at the first `)`
+            # returned `10.1016/s0022-1694(97` — a different, well-formed, wrong identifier.
+            ("https://doi.org/10.1016/S0022-1694(97)00119-4", "doi:10.1016/s0022-1694(97)00119-4"),
+            (
+                "https://doi.org/10.1002/(SICI)1099-0844(199912)17:4"
+                "%3C297::AID-CBF837%3E3.0.CO;2-K",
+                "doi:10.1002/(sici)1099-0844(199912)17:4<297::aid-cbf837>3.0.co;2-k",
+            ),
+            # A *balanced* closer is the identifier's; an unbalanced one is the sentence's.
+            ("https://doi.org/10.1234/abcd).", "doi:10.1234/abcd"),
+            ("https://doi.org/10.1234/a(b)", "doi:10.1234/a(b)"),
+            # A landing page may name the DOI in a parameter rather than in its path, which is a
+            # shape the recorded evidence holds (`…/viewdoc/summary?doi=…`).
+            ("https://journal.example/article?doi=10.3390%2Fnu15194279", "doi:10.3390/nu15194279"),
+            # A client-side-routed landing page carries the identifier in the fragment, and
+            # reading it there is reading the work's own DOI. Eight such locators are in the
+            # recorded evidence (`…/thesisDetails#10.…`), and refusing the fragment loses them.
+            (
+                "http://jsuese.scu.edu.cn/thesisDetails#10.15961/j.jsuese.201801441",
+                "doi:10.15961/j.jsuese.201801441",
+            ),
+            # Decoded *after* the split, so an escaped delimiter stays a character of the
+            # suffix instead of becoming the delimiter that ends it.
+            ("https://doi.org/10.1234/a%3Fb", "doi:10.1234/a?b"),
+            # A registrant code with no suffix identifies no work, where a DOI does; reading one
+            # would key a landing page to the bare prefix every work from that publisher shares.
+            ("https://doi.org/10.1234/.", "url:https://doi.org/10.1234/."),
+        ],
+    )
+    def test_a_doi_inside_a_locator_is_read_by_the_rules_of_a_url(
+        self, url: str, expected: str
+    ) -> None:
+        assert harness.key_from_url(url) == expected
+
+    def test_two_identifiers_in_one_locator_are_ranked_as_the_registration_ranks_them(self) -> None:
+        """§2 fixes one order — DOI, PMID, PMCID, arXiv — and `canonical_key` applies it.
+
+        A locator carrying two of them was read here in a different order (DOI, arXiv, PMCID,
+        PMID), so the work was keyed by the identifier the registered rule ranks lower and would
+        not have met its own record for the same work.
+        """
+        doi_and_pmid = harness.key_from_url(
+            "https://pubmed.ncbi.nlm.nih.gov/31072562/?doi=10.3390%2Fnu15194279"
+        )
+        pmid_and_arxiv = harness.key_from_url(
+            "https://pubmed.ncbi.nlm.nih.gov/31072562/?arxiv=2307.06435"
+        )
+
+        assert doi_and_pmid == "doi:10.3390/nu15194279"
+        assert pmid_and_arxiv == "pmid:31072562"
+
 
 class TestDiagnosticQueryReduction:
     """The `OA_or` ceiling strips function words; it is not a query rewriter."""
