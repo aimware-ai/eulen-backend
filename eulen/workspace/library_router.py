@@ -28,7 +28,7 @@ from eulen.knowledge.ingestion.metering import one_page_hold
 from eulen.knowledge.ingestion.registry import by_mime
 from eulen.knowledge.ingestion.upload import IngestErrorReason
 from eulen.worker import queue_for
-from eulen.workspace import library
+from eulen.workspace import library, pagination
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from eulen.workspace.reference_export import (
     ReferenceFormat,
@@ -77,15 +77,24 @@ def _response(item: LibraryItem, *, upload: dict[str, str] | None = None) -> Lib
 @router.get("/library/items", summary="Search the Library")
 async def list_library_items(
     request: Request,
+    response: Response,
     principal: PrincipalDep,
     query: Annotated[str | None, Query()] = None,
     tag: Annotated[str | None, Query()] = None,
+    limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
+    cursor: pagination.CursorParameter = None,
 ) -> list[LibraryItemResponse]:
+    """A page of the Library, newest first. The next page, if there is one, is announced on
+    the `Link` and `X-Next-Cursor` headers (`workspace/pagination.py`)."""
+    position = pagination.parse(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        items = await library.list_items(session, principal.user_id, query=query, tag=tag)
+        page = await library.list_items(
+            session, principal.user_id, query=query, tag=tag, limit=limit, cursor=position
+        )
         session.expunge_all()
-    return [_response(item) for item in items]
+    pagination.announce(request, response, page.next)
+    return [_response(item) for item in page.items]
 
 
 class UploadRequest(BaseModel):

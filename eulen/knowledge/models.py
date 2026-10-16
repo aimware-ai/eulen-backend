@@ -349,8 +349,10 @@ class CorpusDocument(Base):
     owner_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The student this document belongs to, or null where it belongs to no one.
 
-    Non-null exactly for `user_upload`. See this module's docstring: §32.21 puts every
-    tenant filter in application code, so the column the filter needs has to exist.
+    Non-null for `user_upload` and for a `paper` that is a student's imported reference
+    (`workspace/reference_manager/service.py`); null for everything the corpus owns, including
+    the cached `paper`s of §10.7. See this module's docstring: §32.21 puts every tenant filter in
+    application code, so the column the filter needs has to exist.
     """
 
     university_id: Mapped[uuid.UUID | None] = mapped_column(default=None)

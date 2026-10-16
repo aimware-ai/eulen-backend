@@ -113,6 +113,8 @@ from eulen.workspace.jobs import (
     import_zotero,
     ingest_library_item,
     render_export,
+    sweep_exports,
+    sweep_reference_connections,
 )
 from tests.conftest import REPOSITORY_ROOT
 
@@ -227,6 +229,8 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         roll_usage_windows,
         sweep_superseded_chunks,
         sweep_stalled_ingestions,
+        sweep_exports,
+        sweep_reference_connections,
         sweep_stalled_turns,
         sweep_holds,
         sweep_agent_runs,

@@ -21,24 +21,23 @@ from __future__ import annotations
 import logging
 import secrets
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import NoReturn
 
 import httpx2
 from fastapi import APIRouter, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
+from eulen.security.secretbox import SecretBoxError
 from eulen.worker import queue_for
 from eulen.workspace.jobs import import_mendeley, import_reference_file, import_zotero
-from eulen.workspace.models import ReferenceManagerConnection, ReferenceManagerVendor
-from eulen.workspace.reference_manager import mendeley, zotero
-from eulen.workspace.runtime import runtime_of
+from eulen.workspace.models import ReferenceManagerVendor
+from eulen.workspace.reference_manager import connections, mendeley, zotero
+from eulen.workspace.runtime import WorkspaceRuntime, runtime_of
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +70,9 @@ class StateMismatchError(ValueError):
 
 def _verify_state_cookie(request: Request, cookie_name: str, state: str) -> None:
     cookie_value = request.cookies.get(cookie_name)
-    if cookie_value is None or not secrets.compare_digest(cookie_value, state):
+    # Compared as bytes: `compare_digest` refuses a non-ASCII `str`, and both values are
+    # attacker-controlled, so a stray character must be a mismatch and not an unhandled error.
+    if cookie_value is None or not secrets.compare_digest(cookie_value.encode(), state.encode()):
         raise StateMismatchError(cookie_name)
 
 
@@ -85,28 +86,163 @@ def _unconfigured() -> NoReturn:
     raise errors.not_found()
 
 
+def _request_token_context(state: str) -> str:
+    return f"zotero-request-token:{state}"
+
+
+def _zotero_offered(runtime: WorkspaceRuntime) -> bool:
+    """Zotero is offered only where its application is configured **and** there is a key to
+    encrypt the student's token with: a connection is refused rather than stored in the clear."""
+    return (
+        runtime.secrets is not None
+        and runtime.zotero_client_id is not None
+        and runtime.zotero_client_secret is not None
+        and runtime.zotero_redirect_uri is not None
+    )
+
+
+def _mendeley_offered(runtime: WorkspaceRuntime) -> bool:
+    return (
+        runtime.secrets is not None
+        and runtime.mendeley_client_id is not None
+        and runtime.mendeley_client_secret is not None
+        and runtime.mendeley_redirect_uri is not None
+    )
+
+
+class ConnectionView(BaseModel):
+    """A connection's health. Never a token, or anything derived from one."""
+
+    model_config = ConfigDict(frozen=True)
+
+    status: str
+    """`connected`, or `reauthorization_required` — connect again to fix it."""
+
+    connected_at: datetime
+    last_sync_at: datetime | None = None
+    last_sync_outcome: str | None = None
+    """`ok`, `rate_limited`, `unauthorized` or `provider_error` (`connections.SyncOutcome`)."""
+
+    last_sync_imported: int | None = None
+    last_sync_skipped: int | None = None
+
+
+class VendorView(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    vendor: ReferenceManagerVendor
+    available: bool
+    """Whether this deployment offers the vendor. EndNote, a file import, needs only storage."""
+
+    connection: ConnectionView | None = None
+
+
+@router.get("/reference-managers", summary="The reference managers and their connections")
+async def list_reference_managers(request: Request, principal: PrincipalDep) -> list[VendorView]:
+    """Which vendors are offered, and for each the student's connection and how its last sync
+    went — what a client shows to say "Mendeley: reconnect" instead of nothing."""
+    runtime = runtime_of(request)
+    views: list[VendorView] = []
+    async with runtime.database.session() as session:
+        for vendor, offered in (
+            (ReferenceManagerVendor.ZOTERO, _zotero_offered(runtime)),
+            (ReferenceManagerVendor.MENDELEY, _mendeley_offered(runtime)),
+        ):
+            row = await connections.find(session, principal.user_id, vendor)
+            views.append(
+                VendorView(
+                    vendor=vendor,
+                    available=offered,
+                    connection=None
+                    if row is None
+                    else ConnectionView(
+                        status=row.status,
+                        connected_at=row.created_at,
+                        last_sync_at=row.last_sync_at,
+                        last_sync_outcome=row.last_sync_outcome,
+                        last_sync_imported=row.last_sync_imported,
+                        last_sync_skipped=row.last_sync_skipped,
+                    ),
+                )
+            )
+    views.append(
+        VendorView(vendor=ReferenceManagerVendor.ENDNOTE, available=runtime.storage.is_configured())
+    )
+    return views
+
+
+class DisconnectResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    status: str = "disconnected"
+    revoked: bool
+    """Whether the vendor itself ended the grant. Zotero is asked to delete the key; **Mendeley
+    offers no way to revoke from outside**, so for it this is `false` and the student removes
+    Eulen in their Mendeley account's connected applications to end access there too."""
+
+
+@router.delete(
+    "/reference-managers/{vendor}", summary="Disconnect a reference manager and forget its token"
+)
+async def disconnect_reference_manager(
+    request: Request, principal: PrincipalDep, vendor: ReferenceManagerVendor
+) -> DisconnectResponse:
+    """Delete the stored grant, and ask the vendor to end it where it can be asked.
+
+    The row goes first, in its own transaction, so the student's decision never waits on a
+    vendor that is slow or down; the revocation follows with the token held in memory only. What
+    was already imported stays in the Library — it is the student's own material.
+    """
+    if vendor is ReferenceManagerVendor.ENDNOTE:
+        raise errors.not_found()
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        tokens = await connections.remove(session, runtime.secrets, principal.user_id, vendor)
+    if tokens is None:
+        raise errors.not_found()
+    application = connections.VendorApplication(
+        zotero_client_id=runtime.zotero_client_id, zotero_client_secret=runtime.zotero_client_secret
+    )
+    async with httpx2.AsyncClient() as http:
+        revoked = await connections.revoke(http, vendor, tokens, application)
+    return DisconnectResponse(revoked=revoked)
+
+
 @router.post("/reference-managers/zotero/connect", summary="Start a Zotero connection")
 async def connect_zotero(
     request: Request, response: Response, principal: PrincipalDep
 ) -> ConnectionResponse:
     runtime = runtime_of(request)
     if (
-        runtime.zotero_client_id is None
+        not _zotero_offered(runtime)
+        or runtime.secrets is None
+        or runtime.zotero_client_id is None
         or runtime.zotero_client_secret is None
         or runtime.zotero_redirect_uri is None
     ):
         _unconfigured()
 
-    async with httpx2.AsyncClient() as http:
-        token = await zotero.request_authorization(
-            http,
-            client_id=runtime.zotero_client_id,
-            client_secret=runtime.zotero_client_secret,
-            redirect_uri=runtime.zotero_redirect_uri,
-        )
+    try:
+        async with httpx2.AsyncClient() as http:
+            token = await zotero.request_authorization(
+                http,
+                client_id=runtime.zotero_client_id,
+                client_secret=runtime.zotero_client_secret,
+                redirect_uri=runtime.zotero_redirect_uri,
+            )
+    except (zotero.ZoteroError, httpx2.HTTPError) as error:
+        logger.warning("Zotero authorization could not be started", exc_info=True)
+        raise errors.provider_unavailable() from error
     state = secrets.token_urlsafe(16)
+    # The request-token secret signs the exchange for the student's access token, so it is
+    # sealed like the grant it leads to, and bound to this state so a value cannot be moved.
     await runtime.oauth_state.set(
-        "zotero-request-token", state, value=f"{token.token}:{token.secret}", ttl=_STATE_TTL
+        "zotero-request-token",
+        state,
+        value=runtime.secrets.seal(
+            f"{token.token}:{token.secret}", context=_request_token_context(state)
+        ),
+        ttl=_STATE_TTL,
     )
     await runtime.oauth_state.set(
         "zotero-user", state, value=str(principal.user_id), ttl=_STATE_TTL
@@ -123,7 +259,11 @@ async def zotero_callback(
     state: str = Query(...),
 ) -> dict[str, str]:
     runtime = runtime_of(request)
-    if runtime.zotero_client_id is None or runtime.zotero_client_secret is None:
+    if (
+        runtime.secrets is None
+        or runtime.zotero_client_id is None
+        or runtime.zotero_client_secret is None
+    ):
         _unconfigured()
 
     try:
@@ -133,26 +273,39 @@ async def zotero_callback(
 
     stored = await runtime.oauth_state.get("zotero-request-token", state)
     owner = await runtime.oauth_state.get("zotero-user", state)
-    if stored is None or owner is None or ":" not in stored:
+    if stored is None or owner is None:
         raise errors.not_found()
-    token, secret = stored.split(":", 1)
+    try:
+        opened = runtime.secrets.open(stored, context=_request_token_context(state))
+    except SecretBoxError as error:
+        raise errors.not_found() from error
+    if ":" not in opened:
+        raise errors.not_found()
+    token, secret = opened.split(":", 1)
 
-    async with httpx2.AsyncClient() as http:
-        credentials = await zotero.exchange_verifier(
-            http,
-            client_id=runtime.zotero_client_id,
-            client_secret=runtime.zotero_client_secret,
-            request_token=zotero.RequestToken(token=token, secret=secret),
-            verifier=oauth_verifier,
-        )
+    try:
+        async with httpx2.AsyncClient() as http:
+            credentials = await zotero.exchange_verifier(
+                http,
+                client_id=runtime.zotero_client_id,
+                client_secret=runtime.zotero_client_secret,
+                request_token=zotero.RequestToken(token=token, secret=secret),
+                verifier=oauth_verifier,
+            )
+    except (zotero.ZoteroError, httpx2.HTTPError) as error:
+        logger.warning("Zotero authorization could not be completed", exc_info=True)
+        raise errors.provider_unavailable() from error
 
     async with runtime.database.session() as session:
-        await _upsert_connection(
+        await connections.save(
             session,
-            uuid.UUID(owner),
-            ReferenceManagerVendor.ZOTERO,
-            access_token=credentials.access_token,
-            access_token_secret=credentials.access_token_secret,
+            runtime.secrets,
+            user_id=uuid.UUID(owner),
+            vendor=ReferenceManagerVendor.ZOTERO,
+            tokens=connections.Tokens(
+                access_token=credentials.access_token,
+                access_token_secret=credentials.access_token_secret,
+            ),
             external_account_id=credentials.user_id,
         )
 
@@ -169,7 +322,11 @@ async def connect_mendeley(
     request: Request, response: Response, principal: PrincipalDep
 ) -> ConnectionResponse:
     runtime = runtime_of(request)
-    if runtime.mendeley_client_id is None or runtime.mendeley_redirect_uri is None:
+    if (
+        not _mendeley_offered(runtime)
+        or runtime.mendeley_client_id is None
+        or runtime.mendeley_redirect_uri is None
+    ):
         _unconfigured()
 
     state = secrets.token_urlsafe(16)
@@ -191,7 +348,8 @@ async def mendeley_callback(
 ) -> dict[str, str]:
     runtime = runtime_of(request)
     if (
-        runtime.mendeley_client_id is None
+        runtime.secrets is None
+        or runtime.mendeley_client_id is None
         or runtime.mendeley_client_secret is None
         or runtime.mendeley_redirect_uri is None
     ):
@@ -206,22 +364,34 @@ async def mendeley_callback(
     if owner is None:
         raise errors.not_found()
 
-    async with httpx2.AsyncClient() as http:
-        credentials = await mendeley.exchange_code(
-            http,
-            client_id=runtime.mendeley_client_id,
-            client_secret=runtime.mendeley_client_secret,
-            redirect_uri=runtime.mendeley_redirect_uri,
-            code=code,
-        )
+    try:
+        async with httpx2.AsyncClient() as http:
+            credentials = await mendeley.exchange_code(
+                http,
+                client_id=runtime.mendeley_client_id,
+                client_secret=runtime.mendeley_client_secret,
+                redirect_uri=runtime.mendeley_redirect_uri,
+                code=code,
+            )
+    except (mendeley.MendeleyError, httpx2.HTTPError) as error:
+        logger.warning("Mendeley authorization could not be completed", exc_info=True)
+        raise errors.provider_unavailable() from error
 
+    lifetime = (
+        timedelta(seconds=credentials.expires_in)
+        if credentials.expires_in is not None
+        else connections.DEFAULT_ACCESS_TOKEN_LIFETIME
+    )
     async with runtime.database.session() as session:
-        await _upsert_connection(
+        await connections.save(
             session,
-            uuid.UUID(owner),
-            ReferenceManagerVendor.MENDELEY,
-            access_token=credentials.access_token,
-            refresh_token=credentials.refresh_token,
+            runtime.secrets,
+            user_id=uuid.UUID(owner),
+            vendor=ReferenceManagerVendor.MENDELEY,
+            tokens=connections.Tokens(
+                access_token=credentials.access_token, refresh_token=credentials.refresh_token
+            ),
+            expires_at=datetime.now(UTC) + lifetime,
         )
 
     await runtime.oauth_state.delete("mendeley-user", state)
@@ -252,43 +422,6 @@ async def _dispatch_import(request: Request, job: str, owner: str) -> bool:
     return True
 
 
-async def _upsert_connection(
-    session: AsyncSession,
-    user_id: uuid.UUID,
-    vendor: ReferenceManagerVendor,
-    *,
-    access_token: str,
-    access_token_secret: str | None = None,
-    refresh_token: str | None = None,
-    external_account_id: str | None = None,
-) -> None:
-    found = await session.execute(
-        select(ReferenceManagerConnection).where(
-            ReferenceManagerConnection.user_id == user_id,
-            ReferenceManagerConnection.vendor == vendor,
-        )
-    )
-    existing = found.scalars().first()
-    if existing is not None:
-        existing.access_token = access_token
-        existing.access_token_secret = access_token_secret
-        existing.refresh_token = refresh_token
-        existing.external_account_id = external_account_id
-        return
-    session.add(
-        ReferenceManagerConnection(
-            id=uuid.uuid4(),
-            user_id=user_id,
-            vendor=vendor,
-            access_token=access_token,
-            access_token_secret=access_token_secret,
-            refresh_token=refresh_token,
-            external_account_id=external_account_id,
-        )
-    )
-    await session.flush()
-
-
 @router.post(
     "/reference-managers/{vendor}/sync", status_code=status.HTTP_202_ACCEPTED, summary="Sync now"
 )
@@ -297,6 +430,15 @@ async def sync_reference_manager(
 ) -> dict[str, str]:
     if vendor is ReferenceManagerVendor.ENDNOTE:
         raise errors.not_found()
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        connection = await connections.find(session, principal.user_id, vendor)
+        if connection is None:
+            raise errors.not_found()
+        needs_student = connection.status == connections.ConnectionStatus.REAUTHORIZATION_REQUIRED
+    if needs_student:
+        # Retrying cannot help: the vendor refused the grant and only the student can renew it.
+        return {"status": connections.ConnectionStatus.REAUTHORIZATION_REQUIRED.value}
     is_zotero = vendor is ReferenceManagerVendor.ZOTERO
     job = import_zotero.__name__ if is_zotero else import_mendeley.__name__
     if not await _dispatch_import(request, job, str(principal.user_id)):

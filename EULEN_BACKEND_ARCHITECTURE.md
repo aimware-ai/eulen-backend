@@ -1497,9 +1497,9 @@ Contents: personal uploads (lecture recordings, notes, scanned pages), saved sou
 
 Organisation is **flat, searchable, taggable — search-first, not a folder tree.** **[DECIDED]**
 
-**Reference-manager import is MVP scope on every tier.** **[DECIDED — `EULEN_UX_BLUEPRINT.md` §4.2, §10.2]** Implementation: **Zotero** and **Mendeley** via their OAuth-authorized Web APIs, and **EndNote** via file import (`.ris`/`.bib`/`.xml` export from the desktop client), since EndNote offers no comparable public sync API. Import is an async job creating `library_items` and `source_records`, deduplicated by DOI, then by normalised title+year. **[DECIDED — the capability; ARCHITECTURE — §32.53 for the per-vendor mechanism]**
+**Reference-manager import is MVP scope on every tier.** **[DECIDED — `EULEN_UX_BLUEPRINT.md` §4.2, §10.2]** Implementation: **Zotero** and **Mendeley** via their OAuth-authorized Web APIs, and **EndNote** via file import (`.ris`/`.bib`/`.xml` export from the desktop client), since EndNote offers no comparable public sync API. Import is an async job creating `library_items` and `reference_import_records` (the per-student table, deliberately not the shared `source_records` of §10.7), deduplicated by DOI, then by normalised title+year. A student's Zotero and Mendeley tokens are stored AES-256-GCM encrypted, removed on disconnect and with the account, and Mendeley's hourly access token is refreshed before use; a connection that the vendor has refused reports `reauthorization_required` rather than failing in a worker log. **[DECIDED — the capability; ARCHITECTURE — §32.53 for the per-vendor mechanism]**
 
-Library items are `corpus_documents` of kind `user_upload` or `paper`, so a Library item is directly scopable in a turn (§10.6) with no separate retrieval path.
+Library items are `corpus_documents` of kind `user_upload` or `paper`, so a Library item is directly scopable in a turn (§10.6) with no separate retrieval path. The scope names the **item** the student sees: retrieval resolves a bookmark to the document it points at (and an upload, pinned passage or reference import to its own), and each rung steps aside as `scope_excluded` if it holds none of what was named. **A scope naming an item the student cannot use is refused when the turn is submitted** — `422 scope_unavailable`, `details.ids` echoing only the client's own unusable values, one answer whether the item does not exist, was deleted, is another student's, or is not cleared for use (`knowledge.library.unavailable_scope_ids`, called from `conductor.submit`). An imported reference (`paper`, owned) is read by the student's own rung only when a turn names it, and only ever as its owner's.
 
 ### 16.2 Writer
 
@@ -1599,7 +1599,7 @@ Rendering: `python-docx`, `openpyxl`, `python-pptx`, and **WeasyPrint** for PDF 
 
 **Arabic export correctness is an acceptance test, not an assumption.** DOCX, XLSX and PPTX writers emit markup, and RTL requires explicitly setting bidi paragraph and run properties — it does not happen by default. Every export format carries a test asserting correct shaping and direction for an Arabic sample, because §22.1 makes an Arabic export defect exactly as unacceptable as an English one. **[DERIVED — §22.1]**
 
-Exports render asynchronously into `exp/` (§4.3) and are delivered by presigned URL; the object is deleted after 7 days and regenerated on demand.
+Exports render asynchronously into `exp/` (§4.3) and are delivered by presigned URL. Each is stored under its own row's name, so its lifetime is its own; the bucket deletes it after 7 days, and the API stops offering it a little sooner — `expires_at` on the response, then status `expired` (also when the file is gone for any reason) — and `POST /v1/exports/{id}/regenerate` renders it again under the same id. A row whose job was never dispatched or whose worker died is recovered by a scheduled sweep (`OPERATIONS.md`), so no export waits for ever.
 
 **Bibliography extraction from an academic PDF** — turning a paper's reference list into BibTeX/RIS — uses **Grobid** (Apache-2.0), which is purpose-built for it at ~0.87–0.90 F1 on independent reference sets, also emits PDF coordinates (composing with §10.4), and is correctly scoped to scholarly-article input only, not textbooks. It runs as a small separate JVM service invoked by the ingestion worker. **[EVIDENCE + ARCHITECTURE — synthesis §2.18; §32.13]**
 
@@ -2374,11 +2374,13 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 | Deep Research | `POST /v1/threads/{id}/deep-research`, `GET /v1/deep-research/{id}`, `POST /v1/deep-research/{id}/cancel`, `GET /v1/deep-research/{id}/stream` (SSE, `Last-Event-ID`) |
 | Council | `POST /v1/council/sessions`, `GET /v1/council/sessions/{id}`, `POST /v1/council/sessions/{id}/cancel`, `GET /v1/council/sessions/{id}/stream` (SSE, `Last-Event-ID`) |
 | Memory | `GET/POST /v1/memories`, `PATCH/DELETE /v1/memories/{id}` — every fact carries `depends_on`, `university`, `major` and `applies_now` (§11.7), and `applies_to_every_answer` (§11.5's standing slot; the student may set it on create or patch) |
-| Library | `GET/POST /v1/library`, `POST /v1/library/import/{vendor}`, `DELETE /v1/library/{id}` |
+| Library | `GET /v1/library/items` (search by `query`/`tag`; cursor-paginated), `POST /v1/library/items/upload` (presigned), `POST /v1/library/items/bookmark`, `POST /v1/library/items/pin`, `GET/PATCH/DELETE /v1/library/items/{id}`, `GET /v1/library/items/{id}/references` |
+| Reference managers | `GET /v1/reference-managers` (what is offered, and each connection's status and last sync — never a token), `POST /v1/reference-managers/{zotero,mendeley}/connect` and `GET .../callback`, `POST /v1/reference-managers/{zotero,mendeley}/sync`, `DELETE /v1/reference-managers/{zotero,mendeley}` (disconnect: the stored grant is removed and Zotero is asked to delete its key), `POST /v1/reference-managers/endnote/import` (§16.1, §32.53) |
+| Flashcards & quizzes | `GET/POST /v1/card-sets` (cursor-paginated), `GET /v1/card-sets/{id}/cards`, `DELETE /v1/card-sets/{id}` |
 | Attachments | `POST /v1/attachments` (presigned upload), `GET /v1/attachments/{id}` |
-| Writer | `GET/POST /v1/documents`, `GET/PATCH /v1/documents/{id}`, `GET /v1/documents/{id}/revisions` |
+| Writer | `GET/POST /v1/documents` (the list is cursor-paginated), `GET/PATCH/DELETE /v1/documents/{id}`, `GET /v1/documents/{id}/revisions`, `POST /v1/documents/{id}/revisions/{revision_id}/revert` |
 | Diagrams | `GET /v1/capabilities/diagrams` (the rendering contract every client follows), `POST /v1/diagrams/preview` (judge a specification; draw a chart) (§16.4.1) |
-| Export | `POST /v1/exports`, `GET /v1/exports/{id}` |
+| Export | `POST /v1/exports`, `GET /v1/exports/{id}` (`pending` → `processing` → `ready` until `expires_at`, then `expired`; or `failed`), `POST /v1/exports/{id}/regenerate` (an `expired` or `failed` export, under the same id) (§16.4) |
 | Skills | `GET/POST /v1/skills`, `PATCH/DELETE /v1/skills/{id}`, `POST /v1/skills/{id}/publish`, `GET /v1/skills/community` |
 | Agent tasks | `GET/POST /v1/tasks`, `PATCH/DELETE /v1/tasks/{id}`, `GET /v1/tasks/{id}/runs` |
 | Study groups | `GET/POST /v1/study-groups`, `PATCH/DELETE /v1/study-groups/{id}`, `GET/POST /v1/study-groups/{id}/invites`, `DELETE /v1/study-groups/{id}/invites/{invite_id}` (revoke), `POST /v1/study-groups/join`, `GET /v1/study-groups/{id}/members`, `DELETE /v1/study-groups/{id}/members/{user_id}` (remove, or leave), `GET /v1/study-groups/{id}/threads`, `PUT/DELETE /v1/study-groups/{id}/threads/{thread_id}`, `GET/POST /v1/study-groups/{id}/reports`, `POST /v1/study-groups/{id}/reports/{report_id}/dismiss` (§16.5.1) |
@@ -2394,7 +2396,7 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 - **Errors are typed and honest.** Distinct codes for: not entitled, window exhausted (with binding window and reset instant), unverified email, queued, provider failure, and retrieval-source degraded. Never a generic 500 where a specific truth exists.
 - **Every list endpoint distinguishes empty, not-entitled, and error** (§17.5).
 - **Idempotency keys** are accepted on every mutating, cost-incurring endpoint.
-- **Pagination is cursor-based** everywhere; offset pagination over an append-only message DAG is incorrect as well as slow.
+- **Pagination is cursor-based** everywhere; offset pagination over an append-only message DAG is incorrect as well as slow. The Library, Writer and card-set lists page by `limit` (1–100, default 50) and an opaque `cursor` over `(timestamp, id)`; the body stays a bare array and the next page is announced on the `Link: <…>; rel="next"` and `X-Next-Cursor` headers, absent on the last page (`eulen/workspace/pagination.py`).
 - **No endpoint discloses internal mechanics** — no model name, no retrieval tier, no silo identity, no tool name — consistent with the standing no-internal-disclosure rule, which applies to API responses exactly as it applies to copy. **[DECIDED — `EULEN_VOICE.md` §2.1]**
 
 ---

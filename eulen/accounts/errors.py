@@ -20,6 +20,8 @@ would only be useful to someone probing the boundary.
 from __future__ import annotations
 
 import logging
+import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from enum import StrEnum
 from typing import Final
@@ -254,6 +256,12 @@ class ErrorCode(StrEnum):
     they had narrowed a turn to something. Distinct from `not_found` on purpose — the ids
     are not being looked up here, the *shape* of the request is wrong, and a `404` would
     send a client hunting for a missing object that may well exist."""
+
+    SCOPE_UNAVAILABLE = "scope_unavailable"
+    """§10.6's scope names Library items this student cannot use: they do not exist, were
+    deleted, are not theirs, or are not cleared for use. **One code for all four**, so the answer
+    cannot be used to learn which identifiers belong to someone else. `details.ids` is only what
+    the client sent."""
 
 
 class ErrorBody(BaseModel):
@@ -664,6 +672,20 @@ def invalid_scope(reason: str) -> ApiError:
         ErrorCode.INVALID_SCOPE,
         status.HTTP_422_UNPROCESSABLE_CONTENT,
         details={"reason": reason},
+    )
+
+
+def scope_unavailable(ids: Sequence[uuid.UUID]) -> ApiError:
+    """A turn's Library scope names items the student cannot use (`ErrorCode.SCOPE_UNAVAILABLE`).
+
+    `422`, as `invalid_scope`: the scope is the part of the request that cannot be honoured.
+    `ids` are the client's own values, echoed so it can drop them and send the rest; nothing
+    about why each is unavailable is said.
+    """
+    return ApiError(
+        ErrorCode.SCOPE_UNAVAILABLE,
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        details={"ids": [str(identifier) for identifier in ids]},
     )
 
 

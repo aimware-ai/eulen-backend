@@ -25,8 +25,9 @@ student's nothing (there is no such thing; a bookmark only ever names a document
 student can already see) — must never duplicate licensed content into a second, personally
 owned copy (`corpus_documents.licence_cleared_at`, §10.3.1). So `bookmarked_document_id`
 points at the *existing* document, `library_items.id` is its own identity, and scoping a
-turn to a bookmarked source is `scope: {kind: library_item, ids: [bookmarked_document_id]}`
-— the same document id every other rung already resolves, needing no new retrieval code.
+turn to a bookmarked source is `scope: {kind: library_item, ids: [the item's id]}`, which
+retrieval resolves to the document it points at (`knowledge/library.resolve_scope`) — the
+same identifier the student sees for every kind of item. The document's own id still works.
 
 **A pinned passage does duplicate content, deliberately narrowly.** Pinning a specific
 quoted citation out of a chat answer copies only that excerpt — never the whole source —
@@ -310,16 +311,39 @@ class ReferenceManagerConnection(Base, UserScopedMixin):
         _enum(ReferenceManagerVendor, "reference_manager_vendor"), nullable=False
     )
     access_token: Mapped[str] = mapped_column(nullable=False)
+    """**Stored encrypted** (AES-256-GCM, `eulen/security/secretbox.py`), as are the two columns
+    below, each bound to this row and column. Read and written only through
+    `reference_manager/connections.py`, which is the one place that opens or seals them; nothing
+    else may select these three columns and use the value."""
+
     access_token_secret: Mapped[str | None] = mapped_column(default=None)
     """Zotero's OAuth1 token secret, paired with `access_token` (§32.53). OAuth1 tokens
     are issued in pairs and Zotero's do not expire, so this is null for Mendeley's plain
-    OAuth2 `access_token`, which carries a `refresh_token` instead."""
+    OAuth2 `access_token`, which carries a `refresh_token` instead. Stored encrypted."""
 
     refresh_token: Mapped[str | None] = mapped_column(default=None)
+    """Mendeley's refresh token. Stored encrypted; replaced whenever Mendeley rotates it."""
+
     token_expires_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When `access_token` stops working: Mendeley's, an hour after it is issued. Null for
+    Zotero's, which do not expire."""
+
     external_account_id: Mapped[str | None] = mapped_column(default=None)
     """The vendor's own account/library identifier — Zotero's `userID`, Mendeley's
     profile id — needed to know which library an import call reads."""
+
+    status: Mapped[str] = mapped_column(server_default="connected", nullable=False)
+    """`connected`, or `reauthorization_required` once the vendor has revoked or refused the
+    grant and only the student can renew it (`connections.ConnectionStatus`)."""
+
+    last_sync_at: Mapped[datetime | None] = mapped_column(default=None)
+    last_sync_outcome: Mapped[str | None] = mapped_column(default=None)
+    """How the last sync ended: `ok`, `rate_limited`, `unauthorized` or `provider_error`
+    (`connections.SyncOutcome`). A typed code, for a client to write its own copy for (§26.3)."""
+
+    last_sync_imported: Mapped[int | None] = mapped_column(Integer, default=None)
+    last_sync_skipped: Mapped[int | None] = mapped_column(Integer, default=None)
+    """What the last successful sync wrote and what it found already there."""
 
 
 # ---------------------------------------------------------------------------- Writer ---
@@ -555,6 +579,10 @@ class ExportStatus(StrEnum):
     PROCESSING = "processing"
     READY = "ready"
     FAILED = "failed"
+    EXPIRED = "expired"
+    """Rendered, and no longer downloadable: past its retention, or its object is gone. Distinct
+    from `failed` because nothing went wrong — the artifact is regenerable and the client's
+    next move is to ask for it again (`POST /v1/exports/{id}/regenerate`)."""
 
 
 class Export(Base, UserScopedMixin):
@@ -570,6 +598,9 @@ class Export(Base, UserScopedMixin):
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_exports_user_id_users"),
         Index("ix_exports_user_id_created_at", "user_id", "created_at"),
+        # What the recovery sweep reads: the non-terminal rows that have sat too long, and the
+        # ready ones past their retention (`workspace/jobs.sweep_exports`).
+        Index("ix_exports_status_status_changed_at", "status", "status_changed_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -586,6 +617,19 @@ class Export(Base, UserScopedMixin):
     storage_key: Mapped[str | None] = mapped_column(default=None)
     error_reason: Mapped[str | None] = mapped_column(default=None)
     completed_at: Mapped[datetime | None] = mapped_column(default=None)
+
+    expires_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the rendered object stops being downloadable: set when it is stored, a little before
+    the bucket's own seven-day rule removes it (`eulen.workspace.exports.expiry_of`). What a
+    client reads to say "this link lasts until", and what the sweep expires the row by."""
+
+    status_changed_at: Mapped[datetime] = mapped_column(server_default=func.now(), nullable=False)
+    """When `status` last changed: how long a row has sat `pending` (never dispatched, or
+    dispatched and lost) or `processing` (a worker that died), which is what recovery reads."""
+
+    attempts: Mapped[int] = mapped_column(Integer, server_default=sql_text("0"), nullable=False)
+    """How many times a worker has begun rendering this row. Bounds recovery: a render that
+    keeps killing its worker is failed with a reason rather than redispatched for ever."""
 
 
 __all__ = [

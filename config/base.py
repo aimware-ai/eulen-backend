@@ -35,7 +35,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any, ClassVar
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import (
     BaseSettings,
     EnvSettingsSource,
@@ -1802,6 +1802,20 @@ class AppSettings(BaseSettings):
     mendeley_redirect_uri: str | None = None
     """Where Mendeley redirects after authorization — this backend's own callback
     route, registered with the Mendeley application (§16.1)."""
+
+    oauth_token_encryption_keys: SecretStr | None = None
+    """The keys a student's Zotero and Mendeley tokens are encrypted with at rest, as
+    `id:base64key[,id:base64key...]` — AES-256-GCM, 32 random bytes each, URL-safe base64
+    (`eulen/security/secretbox.py`). The **first** key seals; every key listed opens, so a new
+    key is added at the front and the old one removed once `python -m
+    eulen.workspace.reference_manager.rotate` reports nothing left under it.
+
+    **Absent means the vendors are unavailable, never that tokens are stored in the clear**
+    (§32.44): a connection is refused rather than written unencrypted. Production refuses to
+    boot with a vendor application configured and no key (`config/production.py`), because a
+    deployment that offers the connection and silently stores the grant in plain text is the
+    failure this setting exists to prevent. A `SecretStr`, so the settings object never prints
+    it."""
 
     reference_manager_import_max_entries: int = Field(default=2_000, gt=0)
     """Ceiling on entries imported in one sync job (§16.1).

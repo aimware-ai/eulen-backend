@@ -146,7 +146,10 @@ from eulen.workspace.jobs import (
     import_zotero,
     ingest_library_item,
     render_export,
+    sweep_exports,
+    sweep_reference_connections,
 )
+from eulen.workspace.runtime import build_secret_box
 
 logger = logging.getLogger(__name__)
 
@@ -535,6 +538,8 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         roll_usage_windows,
         sweep_superseded_chunks,
         sweep_stalled_ingestions,
+        sweep_exports,
+        sweep_reference_connections,
         sweep_stalled_turns,
         sweep_holds,
         sweep_agent_runs,
@@ -855,6 +860,8 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         zotero_client_secret=settings.zotero_client_secret,
         mendeley_client_id=settings.mendeley_client_id,
         mendeley_client_secret=settings.mendeley_client_secret,
+        mendeley_redirect_uri=settings.mendeley_redirect_uri,
+        secrets=build_secret_box(settings),
         # A reference-manager import's entries are the student's material, so their
         # embeddings are the student's cost (`eulen.workspace.indexing`).
         indexer=LibraryIndexer(

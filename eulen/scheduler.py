@@ -55,6 +55,7 @@ from eulen.observability import configure_observability
 from eulen.retention.jobs import ensure_retention_schedules
 from eulen.security.jobs import ensure_system_schedules
 from eulen.worker import JobQueue, redis_settings
+from eulen.workspace.schedules import ensure_workspace_schedules
 
 logger = logging.getLogger(__name__)
 
@@ -231,6 +232,8 @@ async def serve(settings: AppSettings) -> None:
     # The superseded-chunk retention sweep, seeded due in a day rather than immediately: a
     # fresh deployment has nothing superseded, and nothing is wrong while it has not run.
     await ensure_corpus_schedules(database, seeded_at)
+    # The export recovery sweep, due in one interval: a fresh deployment has nothing to recover.
+    await ensure_workspace_schedules(database, seeded_at)
     # §23.3's outbox drain, §25.3's metrics and §4.5's usage rollups, all due immediately:
     # an outbox holding pending rows should drain on the first poll after a deploy rather
     # than half a minute later, and a fresh deployment's first health snapshot is the one

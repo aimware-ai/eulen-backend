@@ -237,6 +237,12 @@ dependencies = [
     # Public TZif/POSIX transition enumeration for the complete recurrence-spacing proof.
     # MIT; uses the same locked tzdata package as scheduling.resolve_zone.
     "whenever==0.11.0",
+    # A reference-manager grant is a student's standing access to their library and is stored
+    # encrypted (`eulen/security/secretbox.py`): AES-256-GCM from `cryptography`'s own AEAD
+    # primitives rather than a scheme written here. Already in the tree through
+    # `pyjwt[crypto]`; declared directly because `secretbox.py` imports it directly, as
+    # `lxml` and `defusedxml` are. Licence: Apache-2.0 OR BSD-3-Clause (§28's standing check).
+    "cryptography>=46.0",
 ]
 
 [dependency-groups]

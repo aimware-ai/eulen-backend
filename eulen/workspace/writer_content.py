@@ -24,7 +24,11 @@ ten-thousand-row one.
 
 from __future__ import annotations
 
+import json
+import math
+import re
 import uuid
+from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -140,6 +144,187 @@ class SheetContent(BaseModel):
     sheets: tuple[SheetTab, ...] = Field(min_length=1, max_length=50)
 
 
+EXCEL_MAX_COLUMNS: Final = 16_384
+EXCEL_MAX_ROWS: Final = 1_048_576
+"""The grid's own bounds (`XFD`, row `1048576`): an address outside them names no cell."""
+
+EXCEL_MAX_SHEET_NAME: Final = 31
+EXCEL_MAX_CELL_TEXT: Final = 32_767
+"""What OOXML allows a tab name and a cell's text."""
+
+MAX_CELLS_PER_TAB: Final = 50_000
+"""How many cells one tab may hold. The byte bound cannot see an *address*: a sparse map is a few
+bytes a cell, and what an export expands it to depends on where the cells are, not how many."""
+
+MAX_CSV_CELLS: Final = 1_000_000
+"""The most cells a tab's CSV may lay out: the rows that hold a cell times the widest column.
+
+`{"A1": ..., "XFD2000": ...}` is a handful of bytes that CSV expands to every present row padded
+to column 16,384. Unbounded, a few kilobytes of JSON asked a shared worker for gigabytes."""
+
+_A1: Final = re.compile(r"^([A-Z]{1,3})([1-9][0-9]{0,6})$")
+_ILLEGAL_TAB_NAME: Final = re.compile(r"[\[\]:*?/\\]")
+_ILLEGAL_XML_CHARACTERS: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+"""Characters an XLSX part cannot carry; `openpyxl` refuses a cell that holds one."""
+
+_DANGEROUS_FORMULA: Final = re.compile(
+    r"(?:\b(?:WEBSERVICE|HYPERLINK|IMAGE|DDE|RTD|FILTERXML|IMPORT[A-Z]+|CALL|EXEC|"
+    r"REGISTER\.ID|FOPEN)\b|[|\[])",
+    re.IGNORECASE,
+)
+"""What a stored formula may not contain: the functions that reach the network or the shell, and
+the two characters that make a formula address something outside the workbook (`|`, the DDE
+command separator, and `[`, the external-workbook bracket). A study sheet's arithmetic needs
+none of them, and a spreadsheet opened by the student would run them."""
+
+
+def is_dangerous_formula(formula: str) -> bool:
+    """Whether `formula` would reach beyond the workbook when the file is opened.
+
+    A write refuses one; an export of a document stored before that rule writes it as **text**
+    rather than as a live formula, so the student's own words survive and nothing runs.
+    """
+    return _DANGEROUS_FORMULA.search(formula) is not None
+
+
+def column_number(letters: str) -> int:
+    """`A` is 1, `Z` 26, `AA` 27: the base-26 number a column's letters spell."""
+    number = 0
+    for letter in letters:
+        number = number * 26 + (ord(letter) - ord("A") + 1)
+    return number
+
+
+def normalise_reference(reference: str) -> tuple[str, int, int]:
+    """`(canonical A1 address, column, row)` for `reference`, or a `ValueError`.
+
+    Case-insensitive and tolerant of surrounding space, bounds-checked against the grid. The
+    one reading of a cell's address, shared by the write gate and by every export, so a
+    reference one accepts is a reference the other can turn into coordinates.
+    """
+    match = _A1.match(reference.strip().upper())
+    if match is None:
+        raise ValueError(f"{reference!r} is not an A1 cell address")
+    letters, row = match.group(1), int(match.group(2))
+    column = column_number(letters)
+    if column > EXCEL_MAX_COLUMNS or row > EXCEL_MAX_ROWS:
+        raise ValueError(f"{reference!r} is outside the spreadsheet grid")
+    return f"{letters}{row}", column, row
+
+
+def layout_of(tab: SheetTab) -> tuple[int, int]:
+    """`(rows holding a cell, widest column)` of one tab — what its CSV is laid out from."""
+    rows: set[int] = set()
+    widest = 0
+    for reference in tab.cells:
+        _, column, row = normalise_reference(reference)
+        rows.add(row)
+        widest = max(widest, column)
+    return len(rows), widest
+
+
+def tab_key(raw_tab: object) -> str:
+    """One stored tab, as the string two stored tabs are compared by: canonical JSON."""
+    return json.dumps(raw_tab, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def unchanged_tabs(stored: Mapping[str, Any] | None) -> frozenset[str]:
+    """The tabs a stored spreadsheet already has, by `tab_key` — what a write may carry over
+    without meeting rules the document was stored before."""
+    if stored is None:
+        return frozenset()
+    tabs = stored.get("sheets")
+    if not isinstance(tabs, list):
+        return frozenset()
+    return frozenset(tab_key(tab) for tab in tabs)
+
+
+def check_sheet(content: SheetContent, *, unchanged: Sequence[bool] = ()) -> None:
+    """The rules a spreadsheet must meet **to be written** (§16.2); `ContentValidationError`
+    names the first it breaks.
+
+    Applied at the write gate (`validate`) and not by the model itself, so a document stored
+    before these rules existed can still be read, reverted to and exported rather than being
+    refused by a rule it never had a chance to meet. What the exports need of such a document
+    they enforce themselves.
+
+    Each rule is one the export would otherwise have failed on afterwards, with nothing but
+    "could not be rendered" to say why: a tab name Excel rejects, an address that names no
+    cell, a character the file format cannot hold, and an extent that CSV expands past
+    `MAX_CSV_CELLS`.
+
+    **A tab the document already had is not held to rules it was stored before.** `unchanged[i]`
+    says tab `i` is byte-for-byte one the stored document (or the revision being restored) holds:
+    it is skipped, so a student editing one tab of an older spreadsheet is not refused over
+    another they never touched, and restoring an old revision is not refused over what it always
+    contained. A tab they *do* change meets every rule, and the refusal names it and the rule.
+    """
+    seen: dict[str, bool] = {}
+    for number, tab in enumerate(content.sheets, start=1):
+        carried = number <= len(unchanged) and unchanged[number - 1]
+        where = f"tab {number} ({tab.name!r})"
+        folded = tab.name.casefold()
+        if folded in seen and not (carried and seen[folded]):
+            raise ContentValidationError(f"{where}: two tabs share the name")
+        seen[folded] = carried
+        if carried:
+            continue
+        _check_tab_name(tab.name, where)
+        if len(tab.cells) > MAX_CELLS_PER_TAB:
+            raise ContentValidationError(f"{where}: at most {MAX_CELLS_PER_TAB} cells")
+        for reference, cell in tab.cells.items():
+            _check_cell(reference, cell, where)
+        rows, widest = layout_of(tab)
+        if rows * widest > MAX_CSV_CELLS:
+            raise ContentValidationError(
+                f"{where}: {rows:,} rows reaching column {widest:,} is more than the "
+                f"{MAX_CSV_CELLS:,} cells a spreadsheet may lay out"
+            )
+
+
+def _check_tab_name(name: str, where: str) -> None:
+    if not name.strip() or name != name.strip():
+        raise ContentValidationError(f"{where}: a tab name cannot be blank or padded")
+    if len(name) > EXCEL_MAX_SHEET_NAME:
+        raise ContentValidationError(
+            f"{where}: a tab name is at most {EXCEL_MAX_SHEET_NAME} characters"
+        )
+    if _ILLEGAL_TAB_NAME.search(name) or _ILLEGAL_XML_CHARACTERS.search(name):
+        raise ContentValidationError(f"{where}: a tab name cannot contain any of [ ] : * ? / \\")
+    if name.startswith("'") or name.endswith("'") or name.casefold() == "history":
+        raise ContentValidationError(f"{where}: that tab name is reserved or malformed")
+
+
+def _check_cell(reference: str, cell: SheetCell, where: str) -> None:
+    try:
+        canonical, _, _ = normalise_reference(reference)
+    except ValueError as error:
+        raise ContentValidationError(f"{where}: {error}") from error
+    if canonical != reference:
+        raise ContentValidationError(
+            f"{where}: write the address as {canonical}, not {reference!r}"
+        )
+    if isinstance(cell.value, str):
+        if len(cell.value) > EXCEL_MAX_CELL_TEXT:
+            raise ContentValidationError(
+                f"{where}: {reference} holds more than {EXCEL_MAX_CELL_TEXT} characters"
+            )
+        if _ILLEGAL_XML_CHARACTERS.search(cell.value):
+            raise ContentValidationError(f"{where}: {reference} holds a control character")
+    if isinstance(cell.value, float) and not math.isfinite(cell.value):
+        raise ContentValidationError(f"{where}: {reference} is not a finite number")
+    if cell.formula is not None:
+        if _ILLEGAL_XML_CHARACTERS.search(cell.formula):
+            raise ContentValidationError(
+                f"{where}: {reference}'s formula holds a control character"
+            )
+        if is_dangerous_formula(cell.formula):
+            raise ContentValidationError(
+                f"{where}: {reference}'s formula reaches outside the sheet, which this "
+                "spreadsheet does not allow"
+            )
+
+
 class Slide(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -176,7 +361,11 @@ class ContentValidationError(ValueError):
 
 
 def validate(
-    kind: EditorKind, content: dict[str, Any], *, diagram_max_characters: int
+    kind: EditorKind,
+    content: dict[str, Any],
+    *,
+    diagram_max_characters: int,
+    unchanged: frozenset[str] = frozenset(),
 ) -> BaseModel:
     """Parse and validate one document's content against its editor kind's schema.
 
@@ -191,12 +380,22 @@ def validate(
     `diagrams.py` refuses as untrusted content, was stored and served as written. Validating
     where every write already passes means no write can skip it. `diagram_max_characters`
     is required so each caller passes the configured bound rather than a default.
+
+    `unchanged` is `unchanged_tabs` of the stored spreadsheet being edited, or of the revision
+    being restored: those tabs are carried over without meeting rules they predate
+    (`check_sheet`).
     """
     model = CONTENT_MODEL[kind]
     try:
         parsed = model.model_validate(content)
     except Exception as error:
         raise ContentValidationError(str(error)) from error
+    if isinstance(parsed, SheetContent):
+        raw_tabs = content.get("sheets")
+        carried = (
+            [tab_key(tab) in unchanged for tab in raw_tabs] if isinstance(raw_tabs, list) else []
+        )
+        check_sheet(parsed, unchanged=carried)
     for where, block in diagram_blocks(parsed).items():
         try:
             diagrams.validate(block.format, block.spec, max_characters=diagram_max_characters)
@@ -204,6 +403,46 @@ def validate(
             unit = "slide" if isinstance(parsed, SlidesContent) else "block"
             raise ContentValidationError(f"{unit} {where + 1}: {error}") from error
     return parsed
+
+
+class ContentTooLargeError(ContentValidationError):
+    """`documents.content` is larger than the bound its kind is stored under.
+
+    A subclass, so a caller that knows only the validation failure still refuses the write; a
+    distinct class so the route can answer `context_too_large` — a size the student can act on —
+    rather than the generic invalid.
+    """
+
+
+def size_of(content: Mapping[str, Any]) -> int:
+    """The UTF-8 size of `content` as JSON — the number a bound stated in bytes is against.
+
+    Measured on the JSON, not on `len(str(content))`: that counts characters of a Python `repr`,
+    which lets Arabic text (two bytes a character) walk a byte bound at twice its size.
+    """
+    return len(json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def gate(
+    kind: EditorKind,
+    content: dict[str, Any],
+    *,
+    diagram_max_characters: int,
+    max_content_bytes: int | None = None,
+    unchanged: frozenset[str] = frozenset(),
+) -> BaseModel:
+    """Everything a write must pass before it is stored: the size bound, then `validate`.
+
+    The size first, because a document over the bound is refused as too large however it would
+    have failed the schema. **Synchronous CPU work over up to the whole bound** (serialising,
+    schema, diagram and sheet checks); `writer.py` calls it in a worker thread so a large edit
+    never holds the event loop every other request shares.
+    """
+    if max_content_bytes is not None and size_of(content) > max_content_bytes:
+        raise ContentTooLargeError(f"the content is larger than {max_content_bytes:,} bytes")
+    return validate(
+        kind, content, diagram_max_characters=diagram_max_characters, unchanged=unchanged
+    )
 
 
 def diagram_blocks(content: BaseModel) -> dict[int, DiagramBlock]:
@@ -225,21 +464,34 @@ def diagram_blocks(content: BaseModel) -> dict[int, DiagramBlock]:
     return {}
 
 
+def run_groups(content: DocContent) -> tuple[tuple[Run, ...], ...]:
+    """Every run sequence that can carry a citation: each paragraph's runs and each list
+    item's, in block order.
+
+    The one reading of "where can a citation live". Verification (`citations_in`) and the
+    exporters' numbering (`export/references.py`) share it, because they once disagreed: a
+    citation inside a list item was printed in the export as a numbered source but was never
+    checked on save.
+    """
+    groups: list[tuple[Run, ...]] = []
+    for block in content.blocks:
+        if isinstance(block, ParagraphBlock):
+            groups.append(block.runs)
+        elif isinstance(block, ListBlock):
+            groups.extend(block.items)
+    return tuple(groups)
+
+
 def citations_in(content: DocContent) -> tuple[Citation, ...]:
-    """Every citation a `doc`'s content carries, in block order.
+    """Every citation a `doc`'s content carries, in block order — paragraphs and list items.
 
     What `writer.py` verifies against the corpus before a revision is accepted — the same
     role `eulen/knowledge/citations.extract` plays for a chat answer, applied to content
     that is already structured rather than to prose a regular expression has to find.
     """
-    found: list[Citation] = []
-    for block in content.blocks:
-        if not isinstance(block, ParagraphBlock):
-            continue
-        for run in block.runs:
-            if run.citation is not None:
-                found.append(run.citation)
-    return tuple(found)
+    return tuple(
+        run.citation for runs in run_groups(content) for run in runs if run.citation is not None
+    )
 
 
 def plain_text(content: DocContent) -> str:
@@ -265,8 +517,15 @@ def plain_text(content: DocContent) -> str:
 __all__ = [
     "CONTENT_MODEL",
     "DIAGRAM_SPEC_CHARACTERS",
+    "EXCEL_MAX_CELL_TEXT",
+    "EXCEL_MAX_COLUMNS",
+    "EXCEL_MAX_ROWS",
+    "EXCEL_MAX_SHEET_NAME",
+    "MAX_CELLS_PER_TAB",
+    "MAX_CSV_CELLS",
     "Block",
     "Citation",
+    "ContentTooLargeError",
     "ContentValidationError",
     "DiagramBlock",
     "DocContent",
@@ -279,8 +538,18 @@ __all__ = [
     "SheetTab",
     "Slide",
     "SlidesContent",
+    "check_sheet",
     "citations_in",
+    "column_number",
     "diagram_blocks",
+    "gate",
+    "is_dangerous_formula",
+    "layout_of",
+    "normalise_reference",
     "plain_text",
+    "run_groups",
+    "size_of",
+    "tab_key",
+    "unchanged_tabs",
     "validate",
 ]

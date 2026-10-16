@@ -26,6 +26,7 @@ from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReas
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.knowledge.sources import SourceRequest
+from eulen.workspace.models import LibraryItem, LibraryItemKind
 from tests.eulen.knowledge.test_corpus import unit_vector
 
 PASSAGE = "Mitosis separates the chromosomes in a cell nucleus into two identical sets."
@@ -475,3 +476,307 @@ async def test_both_internal_rungs_are_always_available(database: Database, owne
     """They need nothing beyond the Postgres this backend already requires — no key, no
     contract, no third party. A rung whose availability can lapse is one of Phase 8's."""
     assert _rung(database, owned=owned).available()
+
+
+# ------------------------------- a Library item resolves to the document it stands for ---
+
+
+async def _library_item(
+    session: AsyncSession,
+    owner: uuid.UUID,
+    *,
+    kind: LibraryItemKind,
+    item_id: uuid.UUID | None = None,
+    bookmarked: uuid.UUID | None = None,
+) -> uuid.UUID:
+    item = LibraryItem(
+        id=item_id or uuid.uuid4(),
+        user_id=owner,
+        kind=kind,
+        title="An item",
+        bookmarked_document_id=bookmarked,
+    )
+    session.add(item)
+    await session.flush()
+    return item.id
+
+
+async def _student(session: AsyncSession, label: str) -> uuid.UUID:
+    user = User(email=f"{label}-{uuid.uuid4().hex[:8]}@example.edu.jo")
+    session.add(user)
+    await session.flush()
+    return user.id
+
+
+async def _document(
+    session: AsyncSession,
+    *,
+    kind: DocumentKind,
+    owner: uuid.UUID | None,
+    cleared: bool = True,
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """`(document, chunk)` holding `PASSAGE`."""
+    row = await corpus.add_document(
+        session,
+        kind=kind,
+        title="A saved source",
+        language="en",
+        licence_cleared_at=datetime.now(UTC) if cleared else None,
+        owner_user_id=owner,
+    )
+    chunk = await corpus.add_chunk(
+        session,
+        row,
+        body=PASSAGE,
+        order_index=0,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+    return row.id, chunk.id
+
+
+def _scope(*ids: uuid.UUID) -> Scope:
+    return Scope(kind=ScopeKind.LIBRARY_ITEM, ids=ids)
+
+
+async def test_a_bookmarked_book_is_read_from_the_item_the_student_sees(
+    database: Database,
+) -> None:
+    """The defect: a bookmark's item id names nothing in the corpus, and the personal rung
+    admitted only `user_upload`, so scoping a turn to a bookmark retrieved nothing at all."""
+    async with database.session() as session:
+        student = await _student(session, "bookmarker")
+        book, chunk = await _document(session, kind=DocumentKind.BOOK, owner=None)
+        item = await _library_item(session, student, kind=LibraryItemKind.BOOKMARK, bookmarked=book)
+
+    answered = await _rung(database).search(_request(user_id=student, scope=_scope(item)))
+    declined = await _rung(database, owned=True).search(
+        _request(user_id=student, scope=_scope(item))
+    )
+
+    assert answered.state is CapabilityState.OK
+    assert [passage.chunk_id for passage in answered.passages] == [chunk]
+    # The student's own rung holds none of what was named, so it steps aside rather than
+    # reporting `empty` about material it was never asked to search.
+    assert declined.state is CapabilityState.NOT_CHECKED
+    assert declined.not_checked_reason is NotCheckedReason.SCOPE_EXCLUDED
+
+
+async def test_a_bookmarks_document_id_still_scopes_the_turn(database: Database) -> None:
+    """What the API previously required of a client, and still works."""
+    async with database.session() as session:
+        student = await _student(session, "raw")
+        book, chunk = await _document(session, kind=DocumentKind.BOOK, owner=None)
+
+    outcome = await _rung(database).search(_request(user_id=student, scope=_scope(book)))
+
+    assert [passage.chunk_id for passage in outcome.passages] == [chunk]
+
+
+async def test_an_imported_reference_is_read_when_the_turn_names_it(database: Database) -> None:
+    async with database.session() as session:
+        student = await _student(session, "importer")
+        paper, chunk = await _document(session, kind=DocumentKind.PAPER, owner=student)
+        item = await _library_item(
+            session, student, kind=LibraryItemKind.REFERENCE_IMPORT, item_id=paper
+        )
+
+    outcome = await _rung(database, owned=True).search(
+        _request(user_id=student, scope=_scope(item))
+    )
+
+    assert outcome.state is CapabilityState.OK
+    assert [passage.chunk_id for passage in outcome.passages] == [chunk]
+
+
+async def test_an_imported_reference_is_never_read_by_an_unscoped_turn(
+    database: Database,
+) -> None:
+    """Its one chunk is a title, authors and a DOI. Competing with the student's uploads for
+    every question would be noise, so it is read only when asked for."""
+    async with database.session() as session:
+        student = await _student(session, "noise")
+        await _document(session, kind=DocumentKind.PAPER, owner=student)
+
+    outcome = await _rung(database, owned=True).search(_request(user_id=student))
+
+    assert outcome.passages == ()
+
+
+async def test_another_students_imported_reference_cannot_be_named(database: Database) -> None:
+    async with database.session() as session:
+        mine = await _student(session, "mine")
+        theirs = await _student(session, "theirs")
+        paper, _ = await _document(session, kind=DocumentKind.PAPER, owner=theirs)
+        their_item = await _library_item(
+            session, theirs, kind=LibraryItemKind.REFERENCE_IMPORT, item_id=paper
+        )
+
+    by_item = await _rung(database, owned=True).search(
+        _request(user_id=mine, scope=_scope(their_item))
+    )
+    by_document = await _rung(database, owned=True).search(
+        _request(user_id=mine, scope=_scope(paper))
+    )
+
+    assert by_item.passages == () and by_document.passages == ()
+
+
+async def test_a_corpus_paper_is_not_the_students_own_material(database: Database) -> None:
+    """Cached papers are `paper` too, and ownerless. Naming one by id must not make the
+    student's own rung serve it as if it were theirs."""
+    async with database.session() as session:
+        student = await _student(session, "cached")
+        cached, _ = await _document(session, kind=DocumentKind.PAPER, owner=None)
+
+    outcome = await _rung(database, owned=True).search(
+        _request(user_id=student, scope=_scope(cached))
+    )
+
+    assert outcome.passages == ()
+    assert outcome.state is CapabilityState.NOT_CHECKED
+
+
+async def test_a_bookmarked_book_without_a_licence_is_never_read(database: Database) -> None:
+    async with database.session() as session:
+        student = await _student(session, "uncleared")
+        book, _ = await _document(session, kind=DocumentKind.BOOK, owner=None, cleared=False)
+        item = await _library_item(session, student, kind=LibraryItemKind.BOOKMARK, bookmarked=book)
+
+    outcome = await _rung(database).search(_request(user_id=student, scope=_scope(item)))
+
+    assert outcome.passages == ()
+    assert outcome.state is CapabilityState.NOT_CHECKED
+
+
+async def test_a_bookmark_of_another_students_upload_reads_nothing(database: Database) -> None:
+    async with database.session() as session:
+        student = await _student(session, "snoop")
+        owner = await _student(session, "owner")
+        upload, _ = await _document(session, kind=DocumentKind.USER_UPLOAD, owner=owner)
+        item = await _library_item(
+            session, student, kind=LibraryItemKind.BOOKMARK, bookmarked=upload
+        )
+
+    outcome = await _rung(database, owned=True).search(
+        _request(user_id=student, scope=_scope(item))
+    )
+
+    assert outcome.passages == ()
+
+
+# ------------------------------- which rung a scope excludes, decided without a database ---
+
+
+def test_an_attachment_scope_excludes_the_book_library_before_any_query() -> None:
+    scope = Scope(kind=ScopeKind.ATTACHMENT, ids=(uuid.uuid4(),))
+
+    assert library._scope_exclusion(scope, owned=False) is NotCheckedReason.SCOPE_EXCLUDED
+    assert library._scope_exclusion(scope, owned=True) is None
+
+
+def test_a_library_item_scope_is_not_excluded_up_front_from_either_rung() -> None:
+    """It may be an upload (the student's rung) or a bookmarked book (the library's); each
+    rung resolves the item and steps aside if it holds none of what was named."""
+    scope = _scope(uuid.uuid4())
+
+    assert library._scope_exclusion(scope, owned=False) is None
+    assert library._scope_exclusion(scope, owned=True) is None
+
+
+# ---------------------------------- a Library scope is checked before a turn is submitted ---
+
+
+async def _new_document(
+    session: AsyncSession, *, owner: uuid.UUID | None, kind: DocumentKind, cleared: bool = True
+) -> uuid.UUID:
+    document = await corpus.add_document(
+        session,
+        kind=kind,
+        title="A document",
+        language="en",
+        licence_cleared_at=datetime.now(UTC) if cleared else None,
+        owner_user_id=owner,
+    )
+    return document.id
+
+
+async def _new_student(session: AsyncSession) -> uuid.UUID:
+    user = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
+    session.add(user)
+    await session.flush()
+    return user.id
+
+
+async def test_a_scope_naming_only_what_the_student_can_read_is_available(
+    database: Database,
+) -> None:
+    async with database.session() as session:
+        student = await _new_student(session)
+        upload = await _new_document(session, owner=student, kind=DocumentKind.USER_UPLOAD)
+        await _library_item(session, student, kind=LibraryItemKind.UPLOAD, item_id=upload)
+        book = await _new_document(session, owner=None, kind=DocumentKind.BOOK)
+        bookmark = await _library_item(
+            session, student, kind=LibraryItemKind.BOOKMARK, bookmarked=book
+        )
+
+        unavailable = await library.unavailable_scope_ids(
+            session,
+            Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(upload, bookmark, book)),
+            user_id=student,
+        )
+
+    assert unavailable == ()
+
+
+async def test_every_unreadable_item_is_unavailable_whatever_the_reason(
+    database: Database,
+) -> None:
+    """Nonexistent, another student's (an upload or a bookmark), and a bookmark whose book is not
+    cleared are all just unavailable — the result cannot tell them apart."""
+    async with database.session() as session:
+        student = await _new_student(session)
+        stranger = await _new_student(session)
+        theirs = await _new_document(session, owner=stranger, kind=DocumentKind.USER_UPLOAD)
+        await _library_item(session, stranger, kind=LibraryItemKind.UPLOAD, item_id=theirs)
+        their_book = await _new_document(session, owner=None, kind=DocumentKind.BOOK)
+        their_bookmark = await _library_item(
+            session, stranger, kind=LibraryItemKind.BOOKMARK, bookmarked=their_book
+        )
+        uncleared = await _new_document(session, owner=None, kind=DocumentKind.BOOK, cleared=False)
+        own_uncleared = await _library_item(
+            session, student, kind=LibraryItemKind.BOOKMARK, bookmarked=uncleared
+        )
+        wanted = (theirs, their_bookmark, own_uncleared, uuid.uuid4())
+
+        unavailable = await library.unavailable_scope_ids(
+            session, Scope(kind=ScopeKind.LIBRARY_ITEM, ids=wanted), user_id=student
+        )
+
+    assert unavailable == wanted
+
+
+async def test_only_the_unreadable_ids_are_named_in_the_order_given(database: Database) -> None:
+    async with database.session() as session:
+        student = await _new_student(session)
+        upload = await _new_document(session, owner=student, kind=DocumentKind.USER_UPLOAD)
+        await _library_item(session, student, kind=LibraryItemKind.UPLOAD, item_id=upload)
+        missing = uuid.uuid4()
+
+        unavailable = await library.unavailable_scope_ids(
+            session, Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(missing, upload)), user_id=student
+        )
+
+    assert unavailable == (missing,)
+
+
+@pytest.mark.parametrize("kind", [ScopeKind.ATTACHMENT, ScopeKind.COURSE_CONTEXT, None])
+async def test_only_a_library_scope_is_checked_here(
+    database: Database, kind: ScopeKind | None
+) -> None:
+    ids = () if kind is ScopeKind.COURSE_CONTEXT else (uuid.uuid4(),)
+    scope = None if kind is None else Scope(kind=kind, ids=ids)
+    async with database.session() as session:
+        student = await _new_student(session)
+
+        assert await library.unavailable_scope_ids(session, scope, user_id=student) == ()

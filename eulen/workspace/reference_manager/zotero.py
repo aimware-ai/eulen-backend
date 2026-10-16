@@ -66,6 +66,11 @@ class ZoteroError(RuntimeError):
     """A Zotero API or OAuth call did not succeed."""
 
 
+class ZoteroUnauthorizedError(ZoteroError):
+    """Zotero refused the key (`401`, `403`): the student revoked it, or it was deleted. Nothing
+    this backend does renews it — only the student connecting again."""
+
+
 class ZoteroRateLimitedError(ZoteroError):
     """Zotero asked Eulen to stay away for longer than a sync may sleep.
 
@@ -276,6 +281,8 @@ async def _get_signed(
         response = await http.get(url)
         if response.status_code == httpx2.codes.OK:
             return response
+        if response.status_code in (httpx2.codes.UNAUTHORIZED, httpx2.codes.FORBIDDEN):
+            raise ZoteroUnauthorizedError("Zotero refused the key")
         if response.status_code not in (
             httpx2.codes.TOO_MANY_REQUESTS,
             httpx2.codes.SERVICE_UNAVAILABLE,
@@ -291,6 +298,46 @@ async def _get_signed(
         if refusals > MAX_RATE_LIMIT_RETRIES:
             raise ZoteroRateLimitedError(wait)
         await waits.wait(wait)
+
+
+async def revoke_key(
+    http: httpx2.AsyncClient,
+    *,
+    client_id: str,
+    client_secret: str,
+    credentials: ZoteroCredentials,
+) -> bool:
+    """Delete the API key this connection was issued, at Zotero, and say whether Zotero did.
+
+    Zotero documents `DELETE /keys/<key>` for "a client that created the key originally using
+    OAuth", which is this one. Signed like every other call here. A key already gone is a
+    disconnection that has happened (`404`, `403`): reported as revoked. Any other failure is
+    `False` and the caller still removes the connection — the student asked to disconnect, and
+    a vendor that cannot be reached must not keep the grant alive on our side.
+    """
+    client = _client(
+        client_id,
+        client_secret,
+        resource_owner_key=credentials.access_token,
+        resource_owner_secret=credentials.access_token_secret,
+    )
+    url, _headers, _body = client.sign(
+        f"{API_BASE_URL}/keys/{credentials.access_token}", http_method="DELETE"
+    )
+    try:
+        response = await http.delete(url)
+    except httpx2.HTTPError:
+        logger.warning("Zotero key could not be revoked: no answer", exc_info=True)
+        return False
+    if response.status_code in (
+        httpx2.codes.OK,
+        httpx2.codes.NO_CONTENT,
+        httpx2.codes.FORBIDDEN,
+        httpx2.codes.NOT_FOUND,
+    ):
+        return True
+    logger.warning("Zotero key could not be revoked", extra={"zotero_status": response.status_code})
+    return False
 
 
 def _from_zotero_item(item: dict[str, object]) -> ImportedEntry:
@@ -340,7 +387,9 @@ __all__ = [
     "ZoteroCredentials",
     "ZoteroError",
     "ZoteroRateLimitedError",
+    "ZoteroUnauthorizedError",
     "exchange_verifier",
     "fetch_items",
     "request_authorization",
+    "revoke_key",
 ]

@@ -40,7 +40,9 @@ below implements; there is no separate runtime check that could disagree with it
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import ClassVar, Self
+
+from pydantic import model_validator
 
 from config.base import AppSettings, Environment
 
@@ -58,6 +60,32 @@ class ProductionSettings(AppSettings):
     track_a_shared_secret: str
     ingestion_ocr_endpoint: str
     ingestion_ocr_api_key: str
+
+    @model_validator(mode="after")
+    def _vendor_tokens_are_never_stored_in_the_clear(self) -> Self:
+        """A deployment that offers Zotero or Mendeley must hold the key their tokens are
+        encrypted with.
+
+        Not narrowed to required like the fields above, because a deployment with neither vendor
+        needs no key and must not be forced to invent one; but the combination "a vendor
+        application configured, no key" would accept a student's grant and have nowhere safe to
+        put it, so it is refused at boot rather than discovered at the first connection.
+        """
+        offers_a_vendor = any(
+            value is not None
+            for value in (
+                self.zotero_client_id,
+                self.zotero_client_secret,
+                self.mendeley_client_id,
+                self.mendeley_client_secret,
+            )
+        )
+        if offers_a_vendor and self.oauth_token_encryption_keys is None:
+            raise ValueError(
+                "OAUTH_TOKEN_ENCRYPTION_KEYS is required when a Zotero or Mendeley application "
+                "is configured: a student's token is never stored unencrypted"
+            )
+        return self
 
 
 REQUIRED_IN_PRODUCTION: tuple[str, ...] = (

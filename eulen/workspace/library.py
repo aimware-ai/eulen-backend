@@ -33,6 +33,7 @@ from eulen.knowledge.models import (
     CorpusDocument,
     DocumentKind,
 )
+from eulen.workspace import pagination
 from eulen.workspace.indexing import Indexing
 from eulen.workspace.models import LibraryItem, LibraryItemKind
 
@@ -43,25 +44,32 @@ async def list_items(
     *,
     query: str | None = None,
     tag: str | None = None,
-    limit: int = 50,
-    before: datetime | None = None,
-) -> tuple[LibraryItem, ...]:
-    """A flat, newest-first page of this student's Library (§16.1).
+    limit: int = pagination.DEFAULT_PAGE_SIZE,
+    cursor: pagination.Cursor | None = None,
+) -> pagination.Page[LibraryItem]:
+    """A flat, newest-first page of this student's Library (§16.1), and where the next starts.
 
     `query` matches the denormalised `title` alone — a Library item's title is what a
     student searches by, and the corpus text behind it is retrieval's own concern, not
-    a second search surface duplicating it.
+    a second search surface duplicating it. Ordered `(created_at, id)` descending so a page
+    boundary never falls through the rows an import wrote in one instant
+    (`workspace/pagination.py`); the filters apply to every page alike.
     """
-    statement = select(LibraryItem).where(LibraryItem.user_id == owner_user_id)
+    statement = select(LibraryItem).where(
+        LibraryItem.user_id == owner_user_id,
+        *pagination.after(LibraryItem.created_at, LibraryItem.id, cursor),
+    )
     if query:
         statement = statement.where(LibraryItem.title.ilike(f"%{query}%"))
     if tag:
         statement = statement.where(LibraryItem.tags.contains([tag]))
-    if before is not None:
-        statement = statement.where(LibraryItem.created_at < before)
-    statement = statement.order_by(LibraryItem.created_at.desc()).limit(limit)
+    statement = statement.order_by(LibraryItem.created_at.desc(), LibraryItem.id.desc()).limit(
+        limit + 1
+    )
     found = await session.execute(statement)
-    return tuple(found.scalars().all())
+    return pagination.paged(
+        found.scalars().all(), limit, lambda item: pagination.Cursor(item.created_at, item.id)
+    )
 
 
 async def get_item(
@@ -137,6 +145,11 @@ async def _bookmarkable(
 ) -> CorpusDocument:
     document = await session.get(CorpusDocument, document_id)
     if document is None:
+        raise errors.not_found()
+    if document.licence_cleared_at is None:
+        # Not cleared for a student's eyes, so not theirs to point at: a bookmark would show its
+        # title, and retrieval would never serve it (`ranking.eligible`). Answered as an id that
+        # names nothing, which it is, as far as any student is concerned.
         raise errors.not_found()
     if document.owner_user_id is not None and document.owner_user_id != owner_user_id:
         raise NotBookmarkableError(str(document_id))

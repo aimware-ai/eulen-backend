@@ -332,3 +332,81 @@ async def test_any_other_failure_is_still_a_plain_error_with_no_retry(
 
     assert not isinstance(failed.value, zotero.ZoteroRateLimitedError)
     assert slept == []
+
+
+# ----------------------------------------------------- a refused key, and revocation ---
+
+
+CREDENTIALS = zotero.ZoteroCredentials(
+    access_token="the-key", access_token_secret="the-secret", user_id="4242", username=""
+)
+
+
+@pytest.mark.parametrize("refused", [401, 403])
+async def test_a_refused_key_is_reported_as_one_only_the_student_can_renew(refused: int) -> None:
+    """Revoked in Zotero's settings, or deleted: retrying cannot help."""
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(refused)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        with pytest.raises(zotero.ZoteroUnauthorizedError):
+            await zotero.fetch_items(
+                http,
+                client_id="c",
+                client_secret="s",
+                credentials=CREDENTIALS,
+                max_entries=10,
+            )
+
+
+async def test_revoking_deletes_the_key_with_a_signed_request() -> None:
+    seen: list[httpx2.Request] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(204)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        revoked = await zotero.revoke_key(
+            http, client_id="c", client_secret="s", credentials=CREDENTIALS
+        )
+
+    assert revoked is True
+    (request,) = seen
+    assert request.method == "DELETE"
+    assert request.url.host == "api.zotero.org"
+    assert request.url.path == "/keys/the-key"
+    assert "oauth_signature" in request.url.params
+    assert request.url.params["oauth_token"] == "the-key"
+
+
+@pytest.mark.parametrize("already_gone", [403, 404])
+async def test_a_key_already_gone_is_a_revocation_that_has_happened(already_gone: int) -> None:
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(already_gone)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        assert await zotero.revoke_key(
+            http, client_id="c", client_secret="s", credentials=CREDENTIALS
+        )
+
+
+async def test_a_failing_zotero_is_not_reported_as_a_revocation() -> None:
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(500)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        assert not await zotero.revoke_key(
+            http, client_id="c", client_secret="s", credentials=CREDENTIALS
+        )
+
+
+async def test_an_unreachable_zotero_does_not_stop_a_disconnection() -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("no route", request=request)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        assert not await zotero.revoke_key(
+            http, client_id="c", client_secret="s", credentials=CREDENTIALS
+        )

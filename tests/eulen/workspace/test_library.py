@@ -113,6 +113,24 @@ async def test_bookmarking_an_unowned_document_points_at_it_without_copying(
     assert item.id != chunk.document_id
 
 
+async def test_bookmarking_a_document_not_cleared_for_students_is_refused(
+    session: AsyncSession,
+) -> None:
+    """Answered as an id that names nothing: a bookmark would show its title, and retrieval
+    would never serve it."""
+    user = await _user(session)
+    document = await corpus_service.add_document(
+        session,
+        kind=DocumentKind.BOOK,
+        title="Not yet cleared",
+        language="en",
+        licence_cleared_at=None,
+    )
+
+    with pytest.raises(ApiError):
+        await library.create_bookmark(session, user.id, document_id=document.id)
+
+
 async def test_bookmarking_another_students_upload_is_refused(session: AsyncSession) -> None:
     owner = await _user(session)
     other_student = await _user(session)
@@ -179,9 +197,9 @@ async def test_list_items_filters_by_title_and_tag(session: AsyncSession) -> Non
     matched_by_tag = await library.list_items(session, user.id, tag="cs")
     unmatched = await library.list_items(session, user.id, tag="biology")
 
-    assert len(matched_by_title) == 1
-    assert len(matched_by_tag) == 1
-    assert len(unmatched) == 0
+    assert len(matched_by_title.items) == 1
+    assert len(matched_by_tag.items) == 1
+    assert len(unmatched.items) == 0
 
 
 async def test_deleting_a_bookmark_leaves_the_shared_document_untouched(

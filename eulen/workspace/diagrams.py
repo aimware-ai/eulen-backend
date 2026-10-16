@@ -88,14 +88,16 @@ MERMAID_DIRECTIVES: Final[tuple[str, ...]] = (
 these is not one of the diagrams this phase supports, whatever else it might parse as."""
 
 _DISALLOWED_PATTERN: Final = re.compile(
-    r"\bclick\b|\bhref\b|</?script|javascript:|%%\{\s*init\b", re.IGNORECASE
+    r"\bclick\b|\bhref\b|</?script|javascript:|%%\s*\{", re.IGNORECASE
 )
-"""Mermaid's own interactivity and init-directive surface, refused outright.
+"""Mermaid's own interactivity and directive surface, refused outright.
 
-`click` and `href` attach a URL or a callback to a node; `%%{init: ...}%%` can override
-the renderer's own configuration, including the security level this module sets
-explicitly below. None of §16.4.1's four families needs any of this to be a correct
-diagram, so refusing it costs nothing a real diagram wants.
+`click` and `href` attach a URL or a callback to a node. **Any `%%{ ... }%%` directive** is
+refused, not only `init`: Mermaid accepts `init` and its alias `initialize` (and `wrap`), all of
+which reconfigure the renderer, and a pattern naming only `init` was walked straight past by
+`%%{initialize: ...}%%`. The `securityLevel` this module sets explicitly below cannot be
+overridden by a directive, but a diagram that carries one is not one a student wrote, and
+nothing in §16.4.1's four families needs it, so refusing it costs a real diagram nothing.
 
 `</?script` catches both directions of the tag, not only `<script`. A specification is
 rendered by a client's own Mermaid as well as by `MermaidRenderer`, and markup that can

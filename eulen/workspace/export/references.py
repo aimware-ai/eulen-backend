@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 from eulen.accounts.copy import EXPORT_PAGE
 from eulen.accounts.models import Language
-from eulen.workspace.writer_content import Citation, DocContent, ListBlock, ParagraphBlock, Run
+from eulen.workspace.writer_content import Citation, DocContent, citations_in
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,10 +48,8 @@ def collect(
 ) -> References:
     """Number every cited passage by first appearance and describe each one."""
     first: dict[uuid.UUID, Citation] = {}
-    for runs in _cited_runs(content):
-        for run in runs:
-            if run.citation is not None:
-                first.setdefault(run.citation.chunk_id, run.citation)
+    for citation in citations_in(content):
+        first.setdefault(citation.chunk_id, citation)
 
     numbers = {chunk_id: index for index, chunk_id in enumerate(first, start=1)}
     lines = tuple(
@@ -59,17 +57,6 @@ def collect(
         for chunk_id, citation in first.items()
     )
     return References(numbers=numbers, lines=lines)
-
-
-def _cited_runs(content: DocContent) -> list[tuple[Run, ...]]:
-    """Every run sequence that can carry a citation: paragraphs and list items alike."""
-    found: list[tuple[Run, ...]] = []
-    for block in content.blocks:
-        if isinstance(block, ParagraphBlock):
-            found.append(block.runs)
-        elif isinstance(block, ListBlock):
-            found.extend(block.items)
-    return found
 
 
 def describe(citation: Citation, source: Source | None, language: Language) -> str:

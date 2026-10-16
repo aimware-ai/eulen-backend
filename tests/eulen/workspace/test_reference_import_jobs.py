@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx2
@@ -20,6 +21,7 @@ from sqlalchemy import select
 
 from eulen.accounts.models import User
 from eulen.data.objects import StoragePrefix, content_addressed_key, sha256_digest
+from eulen.security.secretbox import SecretBox
 from eulen.workspace import jobs as workspace_jobs
 from eulen.workspace.jobs import WorkspaceJobs
 from eulen.workspace.models import (
@@ -78,12 +80,23 @@ async def owner(workspace: WorkspaceRuntime) -> uuid.UUID:
         return user.id
 
 
+BOX = SecretBox(keys={"k1": b"\x01" * 32}, primary="k1")
+
+
 def _jobs(api_app: FastAPI, runtime: WorkspaceRuntime, **overrides: Any) -> WorkspaceJobs:
-    return replace(
-        jobs_for(api_app, runtime),
-        http=httpx2.AsyncClient(transport=httpx2.MockTransport(_vendors)),
-        **overrides,
-    )
+    """Jobs as the worker assembles them: the key, and Mendeley's application, configured.
+
+    The rows these tests write are **plain** (`_connect`), as every row written before
+    encryption is — the jobs must read them, and seal them as they do."""
+    configured: dict[str, Any] = {
+        "http": httpx2.AsyncClient(transport=httpx2.MockTransport(_vendors)),
+        "secrets": BOX,
+        "mendeley_client_id": "m-id",
+        "mendeley_client_secret": "m-secret",
+        "mendeley_redirect_uri": "https://eulen.test/callback",
+    }
+    configured.update(overrides)
+    return replace(jobs_for(api_app, runtime), **configured)
 
 
 async def _connect(runtime: WorkspaceRuntime, owner: uuid.UUID, vendor: str) -> None:
@@ -97,6 +110,9 @@ async def _connect(runtime: WorkspaceRuntime, owner: uuid.UUID, vendor: str) -> 
                 access_token_secret="z-secret" if vendor == "zotero" else None,
                 refresh_token=None if vendor == "zotero" else "m-refresh",
                 external_account_id="4242" if vendor == "zotero" else None,
+                token_expires_at=None
+                if vendor == "zotero"
+                else datetime.now(UTC) + timedelta(hours=1),
             )
         )
 

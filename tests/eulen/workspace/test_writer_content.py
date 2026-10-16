@@ -228,3 +228,38 @@ def test_every_documents_diagrams_are_found_by_position() -> None:
 def test_a_bullet_list_requires_at_least_one_item() -> None:
     with pytest.raises(content.ContentValidationError):
         _validate(EditorKind.DOC, {"blocks": [{"type": "bullet_list", "items": []}]})
+
+
+def _cited_run(chunk_id: uuid.UUID, text: str) -> dict[str, object]:
+    return {"text": text, "citation": {"chunk_id": str(chunk_id), "quote": text}}
+
+
+def test_a_citation_inside_a_list_item_is_found_like_one_in_a_paragraph() -> None:
+    """The verifier and the exporters share one reading of where a citation can live: a list
+    item's citation was printed in an export as a numbered source and never verified."""
+    first, second = uuid.uuid4(), uuid.uuid4()
+    parsed = _validate(
+        EditorKind.DOC,
+        {
+            "blocks": [
+                {"type": "paragraph", "runs": [_cited_run(first, "in a paragraph")]},
+                {"type": "bullet_list", "items": [[_cited_run(second, "in a list")]]},
+                {"type": "numbered_list", "items": [[{"text": "no citation here"}]]},
+            ]
+        },
+    )
+    assert isinstance(parsed, content.DocContent)
+
+    assert [citation.chunk_id for citation in content.citations_in(parsed)] == [first, second]
+
+
+def test_a_document_with_only_list_citations_still_reports_them() -> None:
+    chunk_id = uuid.uuid4()
+    parsed = _validate(
+        EditorKind.DOC,
+        {"blocks": [{"type": "numbered_list", "items": [[_cited_run(chunk_id, "only here")]]}]},
+    )
+    assert isinstance(parsed, content.DocContent)
+
+    assert len(content.run_groups(parsed)) == 1
+    assert [citation.chunk_id for citation in content.citations_in(parsed)] == [chunk_id]

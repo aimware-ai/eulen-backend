@@ -7,16 +7,16 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from fastapi import APIRouter, Request, status
+from fastapi import APIRouter, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep
 from eulen.accounts.entitlements import WriterAccess
-from eulen.workspace import writer
+from eulen.workspace import pagination, writer
 from eulen.workspace.models import Document, EditorKind, RevisionOrigin
 from eulen.workspace.runtime import runtime_of
-from eulen.workspace.writer_content import ContentValidationError
+from eulen.workspace.writer_content import ContentTooLargeError, ContentValidationError
 
 router = APIRouter(prefix="/v1", tags=["writer"])
 
@@ -57,14 +57,24 @@ class DocumentSummary(BaseModel):
 
 
 @router.get("/documents", summary="List Writer documents")
-async def list_documents(request: Request, principal: PrincipalDep) -> list[DocumentSummary]:
+async def list_documents(
+    request: Request,
+    response: Response,
+    principal: PrincipalDep,
+    limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
+    cursor: pagination.CursorParameter = None,
+) -> list[DocumentSummary]:
+    """A page of documents, most recently edited first. The next page, if there is one, is
+    announced on the `Link` and `X-Next-Cursor` headers (`workspace/pagination.py`)."""
+    position = pagination.parse(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        documents = await writer.list_documents(session, principal.user_id)
+        page = await writer.list_documents(session, principal.user_id, limit=limit, cursor=position)
         session.expunge_all()
+    pagination.announce(request, response, page.next)
     return [
         DocumentSummary(id=doc.id, kind=doc.kind, title=doc.title, updated_at=doc.updated_at)
-        for doc in documents
+        for doc in page.items
     ]
 
 
@@ -82,8 +92,6 @@ async def create_document(
 ) -> DocumentResponse:
     runtime = runtime_of(request)
     _require_editor_entitlement(principal.entitlements.capabilities.writer, body.kind)
-    if len(str(body.content)) > runtime.document_content_max_bytes:
-        raise errors.context_too_large()
     try:
         async with runtime.database.session() as session:
             document = await writer.create_document(
@@ -93,8 +101,11 @@ async def create_document(
                 title=body.title,
                 content=body.content,
                 diagram_max_characters=runtime.diagram_max_characters,
+                max_content_bytes=runtime.document_content_max_bytes,
             )
             session.expunge_all()
+    except ContentTooLargeError as error:
+        raise errors.context_too_large() from error
     except (ContentValidationError, writer.CitationVerificationError) as error:
         raise errors.invalid_scope(str(error)) from error
     return _response(document)
@@ -127,8 +138,6 @@ async def update_document(
     on an account that has since dropped to Idle is dormant (§10.8), readable and exportable
     but not editable until the student is back on a tier that includes it."""
     runtime = runtime_of(request)
-    if body.content is not None and len(str(body.content)) > runtime.document_content_max_bytes:
-        raise errors.context_too_large()
     try:
         async with runtime.database.session() as session:
             existing = await writer.get_document(session, principal.user_id, document_id)
@@ -141,8 +150,11 @@ async def update_document(
                 content=body.content,
                 origin=RevisionOrigin.USER,
                 diagram_max_characters=runtime.diagram_max_characters,
+                max_content_bytes=runtime.document_content_max_bytes,
             )
             session.expunge_all()
+    except ContentTooLargeError as error:
+        raise errors.context_too_large() from error
     except (ContentValidationError, writer.CitationVerificationError) as error:
         raise errors.invalid_scope(str(error)) from error
     return _response(document)
@@ -206,9 +218,10 @@ async def revert_document(
                 diagram_max_characters=runtime.diagram_max_characters,
             )
             session.expunge_all()
-    except ContentValidationError as error:
+    except (ContentValidationError, writer.CitationVerificationError) as error:
         # A revision stored before a rule it now fails — a diagram written before diagrams
-        # were validated — is refused as the edit it would be, never served back unchecked.
+        # were validated, a list citation nothing verified — is refused as the edit it would
+        # be, never served back unchecked.
         raise errors.invalid_scope(str(error)) from error
     return _response(document)
 
