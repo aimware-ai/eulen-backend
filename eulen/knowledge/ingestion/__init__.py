@@ -30,7 +30,7 @@ unreachable by a student.
 
 from typing import Final
 
-INGESTION_VERSION: Final = 2
+INGESTION_VERSION: Final = 3
 """The version of the pipeline whose output a `corpus_documents` row records
 (`corpus_documents.ingestion_version`).
 
@@ -47,4 +47,11 @@ retry policy, a log line, a limit) leaves it alone.
   instead of vanishing; and a document's language is what its text says, not its owner's
   interface language. A book already ingested is read again once, on the first run after this
   ships, and then not again.
+- `3` — the repetition gate (§10.3.3 gate 2) flags a loop whose only change from one repeat to
+  the next is a number, which it used to score as no repetition at all; and it runs on the
+  pages an OCR engine read rather than on every page of a document any of whose pages were
+  scanned, so a born-digital page of a mixed document is no longer flagged for the
+  repetition its text layer legitimately carries. Both change which chunks carry
+  `repetition_collapse`. A scanned page is read again from its checkpoint, not from the
+  vendor.
 """
