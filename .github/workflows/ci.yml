@@ -346,6 +346,9 @@ jobs:
       - name: Model Experience declarations
         run: uv run --frozen python -m tools.model_experience
 
+      - name: Agent instruction files
+        run: uv run --frozen python -m tools.agent_instructions
+
   type-check:
     name: Type check
     needs: lint

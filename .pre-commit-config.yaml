@@ -81,3 +81,10 @@ repos:
         language: system
         types: [python]
         pass_filenames: false
+
+      - id: agent-instructions
+        name: CLAUDE.md and AGENTS.md are one document
+        entry: uv run --frozen python -m tools.agent_instructions
+        language: system
+        files: ^(CLAUDE|AGENTS)\.md$
+        pass_filenames: false

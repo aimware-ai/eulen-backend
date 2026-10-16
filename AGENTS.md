@@ -1,4 +1,4 @@
-# CLAUDE.md
+# CLAUDE.md / AGENTS.md — eulen-backend
 
 Governing instructions for how an agent works on Eulen — Aimware Labs' bilingual (English/Arabic) AI study/research assistant (Track B). This document merges four sources into one: engineering-behavior discipline, product/design philosophy, growth/retention psychology, and pricing psychology. Where they pull in different directions, §1 states which one governs.
 
