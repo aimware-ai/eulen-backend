@@ -9,7 +9,7 @@
 
 | Document | Remains authoritative for |
 |---|---|
-| `../aimware-backend/AIMWARE_CONCEPT.md` §4 | Every `[DECIDED]` product/architecture constraint it carries, until a newer founder decision supersedes one. Never relitigated here. |
+| `AIMWARE_CONCEPT.md` §4 — repo `aimware-ai/aimware-backend`, path `AIMWARE_CONCEPT.md` | Every `[DECIDED]` product/architecture constraint it carries, until a newer founder decision supersedes one. Never relitigated here. |
 | `EULEN_UX_BLUEPRINT.md` | Product/UX behaviour, surfaces, journeys, entitlement *shape* |
 | `EULEN_MEMORY_ARCHITECTURE.md` | The memory layer's storage model and lifecycle (§11 restates and never supersedes it; a newer founder decision may) |
 | `EULEN_UNIT_ECONOMICS.md` + `economics/` | Every credit value, cost figure, margin and discount number (§18, §19 read from them) |
@@ -18,7 +18,7 @@
 | `doc/INFERENCE_PROVIDER_COMPARISON.md` | Provider pricing, uptime telemetry, and the model recommendation |
 | `doc/USAGE_LIMIT_RESEARCH.md` | The dual rolling-window enforcement algorithm's derivation |
 | `EULEN_VOICE.md` | Every user-visible string this backend emits |
-| `../aimware-backend/docs/integration-eulen.md` | The v1 webhook contract §23 implements against — owned by Track A, not by this document |
+| `docs/integration-eulen.md` in repo `aimware-ai/aimware-backend` | The v1 webhook contract §23 implements against — owned by Track A, not by this document |
 
 ---
 
@@ -453,7 +453,7 @@ Generation streams to the client over **SSE**. Every emitted chunk is also appen
 
 Three independently sufficient reasons: a Deep Research run takes minutes (§12) and a student will change tabs; a queued turn (§20) must report a genuine queued state over a connection that may outlive a proxy timeout; and agent tasks (§14) produce results with no client attached at all. **[ARCHITECTURE — §32.27]**
 
-**SSE, not WebSocket, for everything.** A single authenticated `GET /v1/events` SSE stream also carries asynchronous notifications (agent-task results, Council progress, recap ready, usage-window warnings). A WebSocket layer would add a second connection lifecycle, a second auth path, and a second set of proxy considerations for a product whose realtime needs are entirely server→client. **[ARCHITECTURE — §32.27]**
+**SSE, not WebSocket, for everything.** A single authenticated `GET /v1/events` SSE stream also carries asynchronous notifications (agent-task results, Council progress, recap ready, usage-window warnings). It is followed the way every other stream here is — what was published since `Last-Event-ID`, then what arrives while the connection is open, with keep-alives through the quiet stretches — because a progress event a client only receives on its next reconnect is not progress. A WebSocket layer would add a second connection lifecycle, a second auth path, and a second set of proxy considerations for a product whose realtime needs are entirely server→client. **[ARCHITECTURE — §32.27; revised 2026-10-16]**
 
 ### 7.6 Attachments
 
@@ -1351,7 +1351,7 @@ An **independent, top-level surface** — not a mode inside Chat and not a behav
 
 The independent takes and the cross-review are **visibly shown** — a deliberate exception to the usual invisible-routing posture, because *seeing the deliberation* is the feature. Nothing about how the underlying model works is ever named: no model identity, no architecture, only the outcome. **[DECIDED]**
 
-Persistence: `council_sessions` (one per question) and `council_takes` (one row per agent take and per cross-review, with `stage`, `agent_role`, `content`, `generation_id`), so the whole deliberation is durable, reattachable and exportable (§16.4).
+Persistence: `council_sessions` (one per question) and `council_takes` (one row per agent take and per cross-review, with `stage`, `position`, `agent_role`, `content`), so the whole deliberation is durable, reattachable and exportable (§16.4).
 
 **`agent_role` is a posture's label, never its prompt** — `precision`, `lateral`, `practical` or `skeptic` (`council.PANELIST_LABELS`). Storing and returning the take prompt put Eulen's own instruction to the model in front of the student, which §26.3's no-internal-disclosure rule forbids; migration 0026 rewrote stored rows to their labels. A call's provider request id is kept on its ledger line (`ledger_lines.provider_request_id`) — the one place an operator correlating a disputed call with the provider's records needs it. `council_takes.generation_id` is no longer written; the column stays mapped so this release remains expand-only (§30.4), and a later contract migration drops it.
 
@@ -1374,6 +1374,8 @@ Council has **its own Low/Medium/High dial, independent of the Chat dial** — a
 Its Escape-exclusivity is **confirmed to be a product/positioning choice, not an economic necessity** — simulated margin impact is negligible (within ±0.1 percentage points) on both Mach and Escape. That is worth recording precisely so it is never later defended on cost grounds it does not have. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §10.2]**
 
 **A deliberation is a durable, resumable, cancellable job, by the rules of §12.3.** It takes the same fenced lease, stores each take and review the moment it completes (`council_takes.position` gives a panelist's call its identity and the deliberation a stable order, and makes a resumed call idempotent), and a retried or recovered job makes only the calls it still owes. The calls of a stage run in a task group, so one failing cancels its siblings instead of leaving them spending after the session was released. It runs at the reasoning setting its hold was sized for (stored on the session), not at whatever the student's dial reads when a worker gets to it. `POST /v1/council/sessions/{id}/cancel` and `GET /v1/council/sessions/{id}/stream` behave as their Deep Research counterparts; "your session is ready" is raised on completion only. **[ARCHITECTURE — 2026-10-13; `eulen/agent/council.py`]**
+
+**A deliberation is watched unfolding, not polled.** Each stage's completion is announced on §7.5's per-student channel as it happens — the stage and the session, never what the stage produced, which stays where it is read from (`GET /v1/council/sessions/{id}`) — so a client following §7.5's one authenticated stream receives the deliberation as it builds. `GET /v1/council/sessions` lists a student's own sessions newest first, cursor-paginated over `(created_at, id)` and returned as metadata only, so a past deliberation can be found again; it is deliberately **not** gated on the Council entitlement, for §19.5's reason — the gate is on *starting* a deliberation, and a downgraded student's access being dormant never hides their own record from them — which is also why its empty state is an empty list rather than a refusal. **[ARCHITECTURE — 2026-10-16; `eulen/agent/council.py`, `eulen/agent/router.py`]**
 
 **One hold for the whole session, at every call's hard bound; an exact charge at the end.** A Council session holds its panelists' takes at their prompts' bounds, each review at the other takes' output caps, and the synthesis at every call's cap — all of it before the first call — and is charged the exact catalogued cost of the calls it made (§18.5, §18.6). The panelist count is `council_panelist_count` (4), and the same setting sizes both the hold and the economics simulator, so the two cannot diverge. **[DECIDED — founder, 2026-09-27; `eulen/agent/council.py`]**
 
@@ -2429,7 +2431,7 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 | Turn queue | `GET/PATCH/DELETE /v1/turn-requests/{id}` (read, reword or withdraw a waiting submission), `GET /v1/threads/{id}/activity` (SSE: what runs and what waits, §7.9) |
 | Generations | `GET /v1/generations/{id}/stream` (reattach and follow live, `Last-Event-ID`), `POST /v1/generations/{id}/cancel` (Stop, §7.9) |
 | Deep Research | `POST /v1/threads/{id}/deep-research` (`Idempotency-Key`), `GET /v1/deep-research/{id}`, `POST /v1/deep-research/{id}/cancel`, `GET /v1/deep-research/{id}/stream` (SSE, `Last-Event-ID`) |
-| Council | `POST /v1/council/sessions` (`Idempotency-Key`), `GET /v1/council/sessions/{id}`, `POST /v1/council/sessions/{id}/cancel`, `GET /v1/council/sessions/{id}/stream` (SSE, `Last-Event-ID`) |
+| Council | `POST /v1/council/sessions` (`Idempotency-Key`), `GET /v1/council/sessions` (the caller's own, cursor-paginated), `GET /v1/council/sessions/{id}`, `POST /v1/council/sessions/{id}/cancel`, `GET /v1/council/sessions/{id}/stream` (SSE, `Last-Event-ID`) |
 | Memory | `GET/POST /v1/memories`, `PATCH/DELETE /v1/memories/{id}` — every fact carries `depends_on`, `university`, `major` and `applies_now` (§11.7), and `applies_to_every_answer` (§11.5's standing slot; the student may set it on create or patch) |
 | Library | `GET /v1/library/items` (search by `query`/`tag`; cursor-paginated), `POST /v1/library/items/upload` (presigned), `POST /v1/library/items/bookmark`, `POST /v1/library/items/pin`, `GET/PATCH/DELETE /v1/library/items/{id}`, `GET /v1/library/items/{id}/references` |
 | Reference managers | `GET /v1/reference-managers` (what is offered, and each connection's status and last sync — never a token), `POST /v1/reference-managers/{zotero,mendeley}/connect` and `GET .../callback`, `POST /v1/reference-managers/{zotero,mendeley}/sync`, `DELETE /v1/reference-managers/{zotero,mendeley}` (disconnect: the stored grant is removed and Zotero is asked to delete its key), `POST /v1/reference-managers/endnote/import` (§16.1, §32.53) |
@@ -2453,7 +2455,7 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 - **Errors are typed and honest.** Distinct codes for: not entitled, window exhausted (with binding window and reset instant), unverified email, queued, provider failure, and retrieval-source degraded. Never a generic 500 where a specific truth exists.
 - **Every list endpoint distinguishes empty, not-entitled, and error** (§17.5).
 - **Idempotency keys** are accepted on every mutating, cost-incurring endpoint.
-- **Pagination is cursor-based** everywhere; offset pagination over an append-only message DAG is incorrect as well as slow. The Library, Writer and card-set lists page by `limit` (1–100, default 50) and an opaque `cursor` over `(timestamp, id)`; the body stays a bare array and the next page is announced on the `Link: <…>; rel="next"` and `X-Next-Cursor` headers, absent on the last page (`eulen/workspace/pagination.py`).
+- **Pagination is cursor-based** everywhere; offset pagination over an append-only message DAG is incorrect as well as slow. The Library, Writer, card-set and Council-session lists page by `limit` (1–100, default 50) and an opaque `cursor` over `(timestamp, id)`; the body stays a bare array and the next page is announced on the `Link: <…>; rel="next"` and `X-Next-Cursor` headers, absent on the last page (`eulen/workspace/pagination.py`).
 - **No endpoint discloses internal mechanics** — no model name, no retrieval tier, no silo identity, no tool name — consistent with the standing no-internal-disclosure rule, which applies to API responses exactly as it applies to copy. **[DECIDED — `EULEN_VOICE.md` §2.1]**
 
 ---

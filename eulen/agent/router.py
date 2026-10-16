@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Header, Query, Request, status
+from fastapi import APIRouter, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -54,6 +54,7 @@ from eulen.agent.schemas import (
     PREPARATION_LEAD_MINUTES,
     CouncilRequest,
     CouncilResponse,
+    CouncilSessionSummary,
     CouncilTakeResponse,
     DeepResearchRequest,
     DeepResearchResponse,
@@ -93,6 +94,7 @@ from eulen.chat.streaming import (
     stopped,
 )
 from eulen.data.engine import Database
+from eulen.workspace import pagination
 from eulen.workspace.diagrams import inline_diagrams
 
 logger = logging.getLogger(__name__)
@@ -423,6 +425,68 @@ async def _abandon_council(
             await session.flush()
 
 
+@router.get("/council/sessions", summary="List Council sessions")
+async def list_council(
+    request: Request,
+    response: Response,
+    principal: PrincipalDep,
+    limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
+    cursor: pagination.CursorParameter = None,
+) -> list[CouncilSessionSummary]:
+    """The caller's own deliberations, newest first, cursor-paginated (§13.2, §26.3).
+
+    The list a student opens a past session from. A session's id reaches them through the start
+    response or a `COUNCIL_READY` notification (`council.py`), and neither is a way to find one
+    again — so before this the only index of their own questions was their memory of them.
+
+    **Not gated on the Council entitlement.** §13.5 makes the *surface* Escape-exclusive and §19.5
+    makes a downgraded student's access dormant rather than destructive — "nothing is lost" — and
+    `GET /v1/council/sessions/{id}` already lets them read a session they posed. A list that
+    answered `not entitled` to the student who asked the questions would be the one reading of
+    Council that hides their own record from them, so the entitlement decides nothing here.
+
+    **Empty is therefore an empty list, not a refusal.** §26.3's rule is that a client can tell
+    "no data", "not entitled" and "an error" apart; where the entitlement never decides whether
+    the caller may see their own rows, there is no second state to distinguish.
+
+    Ordered by `(created_at, id)` descending — the existing
+    `ix_council_sessions_user_id_created_at` index, with `id` breaking a tie the timestamp alone
+    cannot, because a cursor has to fall between two rows and never through one
+    (`workspace/pagination.py`). The next page, if there is one, is announced on the `Link` and
+    `X-Next-Cursor` headers.
+    """
+    position = pagination.parse(cursor)
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        found = await session.execute(
+            select(CouncilSession)
+            .where(
+                CouncilSession.user_id == principal.user_id,
+                *pagination.after(CouncilSession.created_at, CouncilSession.id, position),
+            )
+            .order_by(CouncilSession.created_at.desc(), CouncilSession.id.desc())
+            # One row more than the page asks for: the row that is not returned is what tells
+            # the last page from one with more behind it.
+            .limit(limit + 1)
+        )
+        rows = list(found.scalars().all())
+        session.expunge_all()
+    page = pagination.paged(
+        rows, limit, lambda row: pagination.Cursor(at=row.created_at, id=row.id)
+    )
+    pagination.announce(request, response, page.next)
+    return [
+        CouncilSessionSummary(
+            id=row.id,
+            question=row.question,
+            status=row.status,
+            created_at=row.created_at,
+            finished_at=row.finished_at,
+        )
+        for row in page.items
+    ]
+
+
 @router.get("/council/sessions/{session_id}", summary="Read a Council session")
 async def get_council(
     request: Request, principal: PrincipalDep, session_id: uuid.UUID
@@ -450,7 +514,9 @@ async def _council_response(
         # Ordered by stage then position, not by `created_at`: a stage's rows are written in
         # one transaction and share its `now()`, so `created_at` alone left the display order
         # to the database. `position` is each row's panelist within the stage, the order the
-        # reviews' "Take N" refers to and the order a reader should see (§13.2).
+        # reviews' "Take N" refers to and the order a reader should see (§13.2) — and it is
+        # returned as well as ordered by, so a client resolves a review's "Take N" from the row
+        # rather than from where it happens to sit in the list.
         takes = await session.execute(
             select(CouncilTake)
             .where(CouncilTake.session_id == session_id)
@@ -463,6 +529,7 @@ async def _council_response(
             takes=[
                 CouncilTakeResponse(
                     stage=take.stage.value,
+                    position=take.position,
                     agent_role=take.agent_role,
                     content=take.content,
                     diagrams=inline_diagrams(take.content, max_characters=diagram_max_characters),
