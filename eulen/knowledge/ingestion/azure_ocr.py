@@ -41,9 +41,11 @@ whole document. A bounded pool (`INGESTION_OCR_CONCURRENCY`, default 4, under th
 default quota of 15 submissions a second) reads pages; each page makes up to `PAGE_ATTEMPTS`
 tries, waiting as long as the service asks (`Retry-After`) or backing off exponentially, and only
 for what waiting can fix — throttling, a 5xx, a transport error. A refusal waiting cannot fix
-(a bad key, a malformed request) ends at once. The first page to fail for good stops any page not
-yet started, and the error carries `billed_units`: the pages the service had already analysed,
-which it bills whether or not the document later fails.
+(a bad key, a malformed request) ends at once. The pool is fed a stream of pages and takes the
+next only when a worker is free, so it is as wide as the setting says whatever the caller's
+batch size and never waits on the slowest page of a group (`recognise_stream`). The first page
+to fail for good stops any page not yet started, and the error carries `billed_units`: the pages
+the service had already analysed, which it bills whether or not the document later fails.
 
 **Geometry is the reason this engine is adoptable at all** (§10.4). The most accurate engine
 of the earlier rounds returned text without detections, and `EULEN_UX_BLUEPRINT.md` §6.2's
@@ -85,8 +87,8 @@ from __future__ import annotations
 import io
 import logging
 import threading
-from collections.abc import Sequence
-from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
+from collections.abc import Iterable, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import quote
@@ -398,27 +400,30 @@ class AzureDocumentIntelligenceEngine:
     ) -> ParsedDocument:
         """Read rendered pages into §10.4's schema, one analysis per page, a pool at a time.
 
-        Nothing is remembered between calls; `recognise_resumable` is the same read with a
-        checkpoint behind it.
+        Nothing is remembered between calls; `recognise_stream` with `hooks` is the same read
+        with a checkpoint behind it.
         """
-        return self._recognise(images, None)
+        return self.recognise_stream(images, language=language)
 
-    def recognise_resumable(
+    def recognise_stream(
         self,
-        images: Sequence[PageImage],
+        images: Iterable[PageImage],
         *,
         language: str | None = None,
-        hooks: RecognitionHooks,
+        hooks: RecognitionHooks | None = None,
     ) -> ParsedDocument:
-        """`recognise`, recording each page's analysis as it is submitted and as it completes,
-        and collecting an analysis an earlier, interrupted run had already started rather than
-        buying the page again (`checkpoint.py`)."""
-        return self._recognise(images, hooks)
+        """One analysis per page, the pool kept full from a stream of pages.
 
-    def _recognise(
-        self, images: Sequence[PageImage], hooks: RecognitionHooks | None
-    ) -> ParsedDocument:
-        """One analysis per page, a pool at a time.
+        **A page is taken from `images` only when a worker is free to read it.** That is the
+        backpressure, and it is what bounds memory: the caller's iterator decides how much it
+        renders ahead, and this method never holds more pages than the pool has workers. It is
+        also why the pool is as wide as `INGESTION_OCR_CONCURRENCY` says — a caller that handed
+        over eight pages at a time capped the pool at eight whatever the setting, and left every
+        worker idle behind the slowest page of each group.
+
+        `hooks` records each page's analysis as it is submitted and as it completes, and
+        collects an analysis an earlier, interrupted run had already started rather than
+        buying the page again (`checkpoint.py`).
 
         `language` is accepted and deliberately not forwarded. The service takes a `locale`
         hint, and the published measurement was taken without one — the 0.931 Arabic fidelity
@@ -434,51 +439,64 @@ class AzureDocumentIntelligenceEngine:
         **When a page fails, the pages that succeeded were still billed**, and the error says
         how many (`billed_units`): a hosted service does not refund the pages it read before
         the one that failed, and the caller records that spend whether or not the document
-        survived. Pages not yet started are cancelled; those already running finish and are
-        counted.
+        survived. No further page is taken; those already running finish and are counted. The
+        same holds when `images` itself fails — a cancelled job, a page that would not render:
+        that error is raised, carrying the pages billed up to it.
         """
         if not self._endpoint:
             raise DocumentParseError(self.name, "INGESTION_OCR_ENDPOINT is not set")
 
         completed: dict[int, tuple[ParsedPage, tuple[str, ...]]] = {}
-        failure: DocumentParseError | None = None
+        order: list[int] = []
+        failure: Exception | None = None
         stop = threading.Event()
-        if images:
-            with ThreadPoolExecutor(
-                max_workers=min(self._concurrency, len(images)), thread_name_prefix="ocr-page"
-            ) as pool:
-                futures = {
-                    pool.submit(self._analyse, image, stop, hooks): image for image in images
-                }
-                for future in as_completed(futures):
+        source = iter(images)
+        exhausted = False
+        running: dict[Future[tuple[ParsedPage, tuple[str, ...]] | None], int] = {}
+        with ThreadPoolExecutor(
+            max_workers=self._concurrency, thread_name_prefix="ocr-page"
+        ) as pool:
+            while True:
+                while not exhausted and not stop.is_set() and len(running) < self._concurrency:
+                    try:
+                        image = next(source)
+                    except StopIteration:
+                        exhausted = True
+                    except Exception as error:
+                        failure = error
+                        stop.set()
+                    else:
+                        order.append(image.number)
+                        running[pool.submit(self._analyse, image, stop, hooks)] = image.number
+                if not running:
+                    break
+                finished, _ = wait(running, return_when=FIRST_COMPLETED)
+                for future in finished:
+                    number = running.pop(future)
                     try:
                         read = future.result()
-                    except CancelledError:
-                        continue
-                    except DocumentParseError as error:
+                    except Exception as error:
                         if failure is None:
                             failure = error
                             # No page that has not started will: a document that has already
                             # failed is not worth another billed page, and a worker that has
                             # picked one up checks this before it submits.
                             stop.set()
-                            for pending in futures:
-                                pending.cancel()
                     else:
                         if read is not None:
-                            completed[futures[future].number] = read
+                            completed[number] = read
         if failure is not None:
-            raise DocumentParseError(
-                failure.engine, failure.reason, billed_units=len(completed)
-            ) from failure
+            if isinstance(failure, DocumentParseError):
+                failure.billed_units += len(completed)
+            raise failure
 
-        ordered = [completed[image.number] for image in images]
+        ordered = [completed[number] for number in order]
         warnings = [warning for _, notes in ordered for warning in notes]
         return ParsedDocument(
             pages=tuple(page for page, _ in ordered),
             engine=self.name,
             born_digital=False,
-            page_count=len(images),
+            page_count=len(order),
             # Deduplicated, order preserved: a warning the service raises on every page of a
             # three-hundred-page scan is one fact about the document, not three hundred lines
             # of ingestion log.

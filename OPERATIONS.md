@@ -392,10 +392,10 @@ closed it, so none is rediscovered as a defect.
   a recovery hint with a safe failure: a lookup that finds nothing or errors re-reads the page. The
   durable per-page checkpoint, which is what makes a failed scan resume, does not depend on it. To
   verify it when a valid key is available: analyse one page, record `poller.details["operation_id"]`,
-  then call `AzureDocumentIntelligenceEngine.recognise_resumable` with a hook whose `resume` returns
+  then call `AzureDocumentIntelligenceEngine.recognise_stream` with a hook whose `resume` returns
   that id, and confirm no second submission is made and the page equals the first reading.
 - **A worker that dies after Azure accepts a page and before its operation id is stored re-reads, and
-  re-bills, that page.** At most `INGESTION_OCR_CONCURRENCY` (4) pages, about four cents at the
+  re-bills, that page.** At most `INGESTION_OCR_CONCURRENCY` (default 4) pages, about four cents at the
   layout model's list price, per such crash. Accepted.
 
 ### A legitimate deletion request (takedown, unlawful content, a verified request)

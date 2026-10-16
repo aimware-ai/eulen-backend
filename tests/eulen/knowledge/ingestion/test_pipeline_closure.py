@@ -264,6 +264,32 @@ def test_a_page_that_cannot_be_rendered_enters_the_document_empty_not_missing(
     assert any("page 2" in warning for warning in extraction.document.warnings)
 
 
+def test_a_batch_that_will_not_render_still_reports_the_pages_read_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The renderer failing on a later batch used to raise outside the place the billed count
+    is added, so the pages the vendor had already read in earlier batches were lost to the
+    ledger along with the document."""
+    real = ocr_module.render_pages
+    calls = 0
+
+    def failing_second(
+        data: bytes, *, pages: Sequence[int] | None = None, dpi: int = 200
+    ) -> tuple[PageImage, ...]:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise ocr_module.PageRenderError("the document could not be opened")
+        return real(data, pages=pages, dpi=dpi)
+
+    monkeypatch.setattr(pipeline_module, "render_pages", failing_second)
+
+    with pytest.raises(DocumentParseError) as failure:
+        _pipeline(Ocr(), batch=2).extract(imageless_pdf(6), declared_mime=PDF)
+
+    assert failure.value.billed_units == 2
+
+
 # ---------------------------------------------------- what is handed to the readers ---
 
 

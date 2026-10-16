@@ -1064,7 +1064,7 @@ def test_a_page_is_recorded_as_submitted_and_then_as_completed(collecting: _Coll
     collecting.results = [_analysis()]
     hooks = _Hooks()
 
-    _engine().recognise_resumable((_page(1),), hooks=hooks)
+    _engine().recognise_stream((_page(1),), hooks=hooks)
 
     assert hooks.order == ["submitted:1", "completed:1"]
     assert hooks.submitted_ids == [(1, "op-1")]
@@ -1078,7 +1078,7 @@ def test_a_poller_that_names_no_analysis_still_reads_and_checkpoints_the_page(
     service.results = [_analysis()]
     hooks = _Hooks()
 
-    document = _engine().recognise_resumable((_page(1),), hooks=hooks)
+    document = _engine().recognise_stream((_page(1),), hooks=hooks)
 
     assert hooks.submitted_ids == []
     assert [number for number, _ in hooks.completed_pages] == [1]
@@ -1094,7 +1094,7 @@ def test_a_page_with_a_recorded_analysis_is_collected_and_not_submitted_again(
     collecting.replies = [_Reply(200, {"status": "succeeded", "analyzeResult": dict(_analysis())})]
     hooks = _Hooks(resume={1: "op-previous"})
 
-    document = _engine().recognise_resumable((_page(1),), hooks=hooks)
+    document = _engine().recognise_stream((_page(1),), hooks=hooks)
 
     assert collecting.calls == []  # nothing was submitted
     assert len(collecting.lookups) == 1
@@ -1113,7 +1113,7 @@ def test_an_analysis_still_running_is_waited_for_within_the_pages_deadline(
         _Reply(200, {"status": "succeeded", "analyzeResult": dict(_analysis())}),
     ]
 
-    _engine().recognise_resumable((_page(1),), hooks=_Hooks(resume={1: "op-previous"}))
+    _engine().recognise_stream((_page(1),), hooks=_Hooks(resume={1: "op-previous"}))
 
     assert collecting.calls == []
     assert clock.slept == [azure_ocr.RESULT_POLL_SECONDS] * 2
@@ -1138,7 +1138,7 @@ def test_an_analysis_that_cannot_be_collected_is_read_again_as_if_nothing_was_re
     collecting.results = [_analysis()]
     hooks = _Hooks(resume={1: "op-previous"})
 
-    document = _engine().recognise_resumable((_page(1),), hooks=hooks)
+    document = _engine().recognise_stream((_page(1),), hooks=hooks)
 
     assert len(collecting.calls) == 1
     assert document.pages[0].number == 1
@@ -1151,7 +1151,7 @@ def test_an_analysis_that_never_finishes_is_not_waited_for_past_the_deadline(
     collecting.replies = [_Reply(200, {"status": "running"}) for _ in range(500)]
     collecting.results = [_analysis()]
 
-    _engine(timeout_seconds=10).recognise_resumable(
+    _engine(timeout_seconds=10).recognise_stream(
         (_page(1),), hooks=_Hooks(resume={1: "op-previous"})
     )
 
@@ -1176,7 +1176,7 @@ def test_a_recovered_page_counts_as_billed_when_a_later_page_fails(
     collecting.results = [_refused(401)]
 
     with pytest.raises(DocumentParseError) as failure:
-        _engine(concurrency=1).recognise_resumable(
+        _engine(concurrency=1).recognise_stream(
             (_page(1), _page(2)), hooks=_Hooks(resume={1: "op-previous"})
         )
 
