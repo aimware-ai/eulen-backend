@@ -12,6 +12,14 @@ ranks it. **The full evidence — file paths, line numbers, quoted source, API
 responses — lives in the four sub-reports in `doc/repo-research/`.** Treat
 this document as the entry point and those as the record.
 
+> **Corrected 2026-10-17.** Three statements about `baidu/Unlimited-OCR` here and in
+> `GROUP3_PIXELRAG_UNLIMITEDOCR.md` were wrong and are fixed in place. It was **never
+> benchmarked** (the OCR bake-off did not score it, so nothing here was "corroborated" by the
+> bake-off); issues #3 and #25 **did** receive maintainer answers ("mainly English and
+> Chinese"), and #89 and #95 are the ones without one; and the ~7 GB VRAM figure is a memory
+> number, not a hardware-compatibility claim — SGLang's documentation lists H100-class GPUs
+> for the model's recommended serving path.
+
 | Sub-report | Repositories covered |
 |---|---|
 | [`doc/repo-research/GROUP1_QUANTMIND_DEEPSEEK_HARNESS.md`](doc/repo-research/GROUP1_QUANTMIND_DEEPSEEK_HARNESS.md) | `LLMQuant/quant-mind`, `deepseek-ai/deepseek-harness` |
@@ -53,7 +61,7 @@ sources.
 | `D4Vinci/Scrapling` | Real, serious, BSD-3, four-layer scraping framework (parser / fetchers / spider engine / MCP server); headline "adaptive element relocation" feature verified in full | **Adopt selectively** | Lift `_sanitize_for_ai`, `AutoThrottle`; the headline feature fits recurring agent-task monitoring only, not Deep Research |
 | `Panniantong/Agent-Reach` | **Not an agentic framework** — an installer/health-doctor CLI + a markdown Skill routing table; MCP server exposes one tool (`get_status`); web reading is `curl https://r.jina.ai/URL` | **Do not integrate** | Retain three *patterns*: SSRF guard, credential scrubbing, four-state capability honesty |
 | `StarTrail-org/PixelRAG` | A serious, peer-reviewed (Berkeley-authored) production pipeline proving page-image retrieval beats text-chunk retrieval on table/figure-heavy content, at token parity — but its cost lever (LoRA compression) requires training | **Retain as reference; document the alternative, don't switch** | Lift the provenance/address schema and lazy-reconstruction pattern as ideas; the pipeline itself doesn't fit Eulen's scanned-book, no-training constraints |
-| `baidu/Unlimited-OCR` | A genuinely SOTA (English/Chinese) long-horizon document-parsing VLM (R-SWA constant-KV-cache decoding) — with **zero documented Arabic support** and a verified RTL failure report on a sibling script (Hebrew) | **Do not adopt on current evidence; test if curious** | A Baidu sibling (PaddleOCR-VL) has the Arabic evidence this repo lacks |
+| `baidu/Unlimited-OCR` | A genuinely SOTA (English/Chinese) long-horizon document-parsing VLM (R-SWA constant-KV-cache decoding) — with **zero documented Arabic support**, a verified RTL failure report on a sibling script (Hebrew), and **no benchmark by Eulen** (it is not among the engines the OCR acceptance gate scored) | **Do not adopt on current evidence; test if curious** (its documented SGLang serving path targets H100-class GPUs, not a ~7 GB card) | A Baidu sibling (PaddleOCR-VL) has the Arabic evidence this repo lacks |
 | `shadcn-labs/pdfcn` | **A PDF generator** (React → PDF via Takumi/Forme WASM), not a viewer/parser/annotator as the assignment's premise assumed; 9 days old, zero RTL/Arabic code, inline docs describe a renderer (`@react-pdf/renderer`) it doesn't actually use | **Do not adopt yet; three ideas are portable now** | `inspect-pdf.ts` triage function, the point↔pixel unit-boundary discipline, the renderer-agnostic dual-base pattern |
 | `opendataloader-project/opendataloader-pdf` | A real, substantial (Hancom-backed, open-core) PDF→structured-data pipeline built on veraPDF's WCAG accessibility engine; bounding box + page number on every element; **zero bidi/RTL in its deterministic Java core**, Arabic support exists only as a transitive OCR-extra dependency | **Test the Arabic path before any adoption decision; several ideas are portable regardless** | The bounding-box output contract, the per-page extraction-confidence gate, and the triage-with-published-precision discipline are the durable value |
 
@@ -305,9 +313,10 @@ across both document-processing groups:**
 
 - **Neither `Unlimited-OCR` nor `opendataloader-pdf`'s deterministic core has
   any demonstrated Arabic competence.** Unlimited-OCR publishes no language
-  list at all, has four separate open GitHub issues asking about language
-  support with no maintainer response, and has a **verified RTL failure
-  report on a sibling script** (issue #90: Hebrew text produces a
+  list at all, has four open GitHub issues asking about language support
+  (the maintainer answered two of them, #3 and #25, with "mainly English and
+  Chinese"; the other two, #89 and #95, have no response), and has a
+  **verified RTL failure report on a sibling script** (issue #90: Hebrew text produces a
   hallucinated token while Latin text on the same image reads correctly — the
   signature of a script the decoder was never trained on).
   `opendataloader-pdf`'s Java core has **zero bidi handling**; every grep hit

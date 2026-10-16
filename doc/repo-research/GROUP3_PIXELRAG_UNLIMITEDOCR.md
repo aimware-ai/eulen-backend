@@ -6,8 +6,12 @@
 > 2026-09-17 **adopted `visual+text`** — page images embedded for ranking, OCR text for quoting —
 > and it shipped as `library.VisualPageSource` over `corpus_page_embeddings`
 > (`EULEN_BACKEND_ARCHITECTURE.md` §33.1 item 5, §28; `eval/pixel/confirmatory-v1/`). Its
-> Unlimited-OCR conclusion stands and was corroborated by the OCR bake-off: not adopted. The
-> technical findings below remain the evidence base and are unchanged.
+> Unlimited-OCR conclusion stands — not adopted — but the OCR bake-off did **not** corroborate
+> it: Unlimited-OCR was **never benchmarked** there (it is not among the engines
+> `eval/ocr/README.md` scores), and no Arabic measurement of it exists in this repository. The
+> conclusion rests on §2.4's evidence, not on a measurement of the model. The technical
+> findings below remain the evidence base, except where the 2026-10-17 corrections in §2.3
+> (hardware), §2.4 (issues #3 and #25), §2.8 and §4.1 say otherwise.
 
 **Scope.** Deep technical due-diligence on two repositories assigned as Group 3, plus the
 complementary OCR / document-layout / visual-retrieval package landscape, evaluated
@@ -518,10 +522,19 @@ Third-party benchmark on the HF card **[VERIFIED, but note it is unflattering]**
 formatting score is near-zero, which is a strong hint that raw output needs the documented
 detection-marker post-processing before it is usable as Markdown.
 
-Hardware **[INFERRED, secondary source]**: ~**7 GB VRAM for FP16/BF16 inference**, single GPU
-≥8 GB sufficient (Spheron's GPU recommender page — a third-party tool, not Baidu docs). SGLang
-is "highly recommended" over transformers for speed and cache handling. I found **no
-first-party pages/second figure**.
+Hardware **[INFERRED, secondary source — corrected 2026-10-17]**: ~**7 GB VRAM for FP16/BF16
+inference** (Spheron's GPU recommender page — a third-party tool, not Baidu docs). That is a
+memory figure for the weights. It says nothing about which GPUs the recommended serving path
+runs on, and this paragraph used to read it as "a single GPU ≥8 GB is sufficient", which the
+serving documentation contradicts. **[VERIFIED 2026-10-17]** The README's SGLang command
+selects `--attention-backend fa3`, and SGLang's own cookbook entry for the model
+(`unlimited-ocr.jsx`, `supportedHardware`) lists **H100, H200, B200, B300, GB200 and GB300**
+as merged (`sgl-project/sglang` commit `1589603114`, 2026-06-27, under `docs_new/`) and
+**H100 only** at the current head (`aaf5f397a5`, 2026-10-16, under `docs/`). A small card is
+therefore not a documented SGLang target. The one third-party timing on a Tesla T4 (issue
+#100, bfloat16: 14.6, 30.9 and 20.6 s per page against Tesseract's 0.78–1.79 s) does not say
+which inference path it used. SGLang is "highly recommended" over transformers for speed and
+cache handling. I found **no first-party pages/second figure**.
 
 Stated limitation, verbatim **[VERIFIED]**: "Unlimited OCR cannot achieve truly unlimited
 parsing under a finite context length (e.g., 32K), as it is also constrained by the prefill
@@ -539,18 +552,26 @@ This is the section the assignment flagged as first-order, so the labelling is s
   language.
 - **[VERIFIED] The HF card carries a `multilingual` tag with nothing behind it.** A tag is not
   evidence of Arabic competence.
-- **[VERIFIED] Four separate open issues ask for language information, and none has a
-  maintainer answer** as of my reading:
+- **[VERIFIED, corrected 2026-10-17] Four open issues ask for language information. Two have a
+  maintainer answer, and it confirms the gap; two have none** (each issue and its comments read
+  with `gh api` on 2026-10-17):
   - **#3 "Language Support"** — opened by `Obeidat98`, 22 Jun 2026: "What languages does this
-    tool currently support?" — open, unanswered.
-  - **#25 "Language support list"** — `maifeeulasad`, 25 Jun 2026 — open.
+    tool currently support?" — open, **answered by a maintainer** (`MurphyYin`, repository
+    contributor) on 23 Jun 2026: "In this version, we mainly support English and Chinese.", and
+    on 25 Jun 2026: "We are currently collecting more multilingual training data and plan to
+    release a future version of the model with language coverage aligned as closely as
+    possible with the Deepseek-OCR supported language list."
+  - **#25 "Language support list"** — `maifeeulasad`, 25 Jun 2026 — open, **answered by the same
+    maintainer** on 25 Jun 2026: "We currently mainly support Chinese and English. We are
+    collecting more multilingual datasets for training, and plan to release a future version
+    of the model with broader language support."
   - **#89 "Enhancement / Discussion: Benchmark and Support for Arabic Language Parsing via
     arafix"** — `bio-colab`, 3 Aug 2026 — an offer to benchmark Arabic and contribute Arabic
     native-PDF samples, naming exactly Eulen's problem set: "right-to-left layout, complex
     ligatures, letter-joining rules, and encoding/stream issues in native PDFs." **Open, no
-    assignee, no label, no maintainer response.**
+    assignee, no label, no comments.**
   - **#95 "ArabicOCR"** — `BizMapper`, 12 Aug 2026: "When are we expecting the support for
-    Arabic OCR?" — open, unanswered.
+    Arabic OCR?" — open, no comments.
 - **[VERIFIED] There is a reported RTL failure mode on a sibling script.** Issue **#90**
   (`aseel1`, 4 Aug 2026): "Hebrew text: model outputs a hallucinated token while Latin text on
   the same image is read correctly." Hebrew is not Arabic, but it is RTL, and the failure is
@@ -647,8 +668,8 @@ nothing. **[INFERRED]** Retain as reading, not as an option.
 
 | # | Opportunity | Disposition | Effort | Impact | Cost-efficiency read |
 |---|---|---|---|---|---|
-| 1 | Adopt Unlimited-OCR as Eulen's primary book-library OCR | **Do not — not on current evidence** | — | — | Undocumented Arabic + verified RTL failure on Hebrew (#90) + four unanswered language issues. Would need Eulen to fund the benchmark Baidu hasn't published |
-| 2 | Test it on a 200-page Arabic/English Jordanian textbook sample alongside PaddleOCR-VL and Qari-OCR | **Test experimentally** | Low (MIT license, SGLang server, ~7 GB VRAM, `infer.py` runs as-is) | High — settles the question with data instead of inference | Excellent ratio; this is a 1–2 day experiment that de-risks a foundational choice |
+| 1 | Adopt Unlimited-OCR as Eulen's primary book-library OCR | **Do not — not on current evidence** | — | — | Undocumented Arabic + verified RTL failure on Hebrew (#90) + maintainers answering that the model "mainly" supports English and Chinese (#3, #25) + two language issues with no response (#89, #95). Would need Eulen to fund the benchmark Baidu hasn't published |
+| 2 | Test it on a 200-page Arabic/English Jordanian textbook sample alongside PaddleOCR-VL and Qari-OCR | **Test experimentally** | Low to medium (MIT license; `infer.py` needs the SGLang build with `fa3`, whose documented hardware is H100-class — not a ~7 GB card; see §2.3) | High — settles the question with data instead of inference | Excellent ratio; this is a 1–2 day experiment that de-risks a foundational choice |
 | 3 | Require bounding-box output from whatever OCR engine is chosen | **Adopt as a hard requirement** | Trivial to state, medium to honour downstream | High — §6.2 depends on it | Strong |
 | 4 | Add repetition/degeneracy detection to the "text cleaning" stage | **Adapt as idea, adopt** | Low | Medium-high — prevents silent index poisoning | Strong |
 | 5 | Chapter-sized (≤20 page) OCR batching rather than whole-book | **Adapt as idea** | Low | Medium — quality/throughput tradeoff, verified by the long-horizon table | Good |
@@ -842,9 +863,10 @@ Ranked by practical value × impact ÷ effort.
 
 ### 4.1 — Neither assigned repo has demonstrated Arabic competence, and a Baidu sibling does. **[VERIFIED]**
 
-Unlimited-OCR publishes **no language list**, has **four open unanswered language issues** (#3,
-#25, #89, #95), and has a **verified RTL failure report on Hebrew** (#90) where Latin text on
-the same image read correctly. PixelRAG's paper contains **no multilingual statement at all**
+Unlimited-OCR publishes **no language list**, has **four open language issues** (#3, #25, #89,
+#95) — the maintainer answered #3 and #25 with "mainly English and Chinese", and #89 and #95
+have no response — and has a **verified RTL failure report on Hebrew** (#90) where Latin text
+on the same image read correctly. PixelRAG's paper contains **no multilingual statement at all**
 and its adapter is verified to be domain-brittle even within English. Meanwhile
 **PaddleOCR-VL** — also Baidu, Apache-2.0, 0.9B — publishes an **Arabic edit distance of 0.122**
 against MinerU2.5's 0.978 and Qwen2.5-VL-72B's 0.405.
@@ -937,7 +959,10 @@ Stated explicitly rather than glossed, per `CLAUDE.md` §6.6:
   exists; Qwen3-VL-Embedding's "30+ languages including Arabic" is a model-card claim, not a
   document-retrieval measurement.
 - **Unlimited-OCR first-party throughput (pages/s) and official VRAM figures.** The ~7 GB figure
-  is from a third-party GPU-recommender page, not Baidu documentation.
+  is from a third-party GPU-recommender page, not Baidu documentation, and is a memory figure
+  only: it is not evidence of which GPUs the SGLang serving path supports (§2.3).
+- **Any benchmark of Unlimited-OCR by Eulen.** None was run: it is not among the engines the
+  OCR acceptance gate scored (`eval/ocr/README.md`).
 - **The language composition of `llamaindex/vdr-multilingual-train`**, and therefore the real
   Arabic capability of the multilingual ColQwen2.5 variants.
 - **Arabic performance of Marker 2, docTR, dots.ocr (per-language), and Surya 2.** Only
