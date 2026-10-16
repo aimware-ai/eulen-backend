@@ -30,7 +30,7 @@ unreachable by a student.
 
 from typing import Final
 
-INGESTION_VERSION: Final = 2
+INGESTION_VERSION: Final = 3
 """The version of the pipeline whose output a `corpus_documents` row records
 (`corpus_documents.ingestion_version`).
 
@@ -47,4 +47,11 @@ retry policy, a log line, a limit) leaves it alone.
   instead of vanishing; and a document's language is what its text says, not its owner's
   interface language. A book already ingested is read again once, on the first run after this
   ships, and then not again.
+- `3` — a page the structural parser failed on is read by OCR instead of dropped, or the file is
+  refused (§32.85); a page set in a font that maps to no Unicode is routed to OCR instead of
+  indexed as wrong letters (§32.85); and a footnote is chunked as content instead of discarded
+  as furniture (§32.86). A book already ingested is read again once, on the first run after this
+  ships (approved with the change, 2026-10-17): its scanned pages come from the OCR checkpoint
+  and are not billed again, so what it costs is Docling's time, re-embedding its chunks, and OCR
+  for the born-digital pages this version newly sends there — once.
 """
