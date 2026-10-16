@@ -55,6 +55,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Final
 
 from sqlalchemy import ColumnElement, Select, and_, false, func, literal, or_, select
+from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge import text as text_tools
@@ -110,6 +111,27 @@ A document the parser was not confident about is a document whose chunks may not
 they appear to say — which matters more here than anywhere else, because §10.12 verifies a
 quotation against exactly these bytes. A chunk from a badly-extracted page can still be
 quoted correctly; it is simply less likely to be worth quoting.
+"""
+
+ITERATIVE_SCAN_MODE: Final = "relaxed_order"
+"""How the two ANN arms keep the candidate count they ask for when a predicate filters rows.
+
+**`hnsw.ef_search` defaults to 40, and both arms ask for `retrieval_candidate_limit` = 50**
+(`config/base.py`). With an approximate index, a query that filters returns fewer rows than
+requested, because the filter is applied *after* the index scan: measured, the page arm
+returned 40 of 50 rows at full clearance and 38.1 at half, with recall@50 0.7195 against
+exact search (`tessera/EVALUATION.md` E1–E3, the repository's own two statements). pgvector's
+own remedy is the per-transaction iterative scan, which keeps scanning until the requested
+number of *eligible* rows exists (0.8.0+; the deployment, the CI image and the README's
+development instance all carry 0.8.1 or later — `0013_visual_page_embeddings.py` records the
+deployed version).
+
+**`relaxed_order` rather than `strict_order`**, both of which fill the limit: relaxed measured
+higher recall@50 in every corpus it was measured on — 0.8871 against 0.8772 at 60,000 pages,
+0.9815 against 0.9773 at 12,000, 0.8922 against 0.8832 at 100,600 chunks — at the same
+latency. What this setting makes approximate is the *order*, not the membership: both arms'
+orders are re-derived downstream (`blend`, `blend_pages`), and the count is what the arm
+promises §10.5's pipeline.
 """
 
 
@@ -263,6 +285,24 @@ async def lexical_arm(
     return [_candidate(row, lexical=float(row.score)) for row in rows]
 
 
+async def _scan_until_the_limit(session: AsyncSession) -> None:
+    """Ask pgvector's index scan to keep going until the statement's own `LIMIT` is filled.
+
+    `set_config(..., true)` is `SET LOCAL`, and that scope is the point: it lives exactly as
+    long as the transaction `Database.session()` opened around this arm's statement
+    (`eulen/data/engine.py` commits one transaction per block), so it cannot reach the next
+    query that borrows the pooled connection. Both arms' callers run their statement inside
+    such a block — `CorpusSource._consult` and `VisualPageSource._search_visual`.
+
+    Called by the two ANN arms and nothing else: the lexical arm scans no index that filters,
+    and `eulen/memory/service.py` does not order by distance at all.
+    """
+    await session.execute(
+        sql_text("SELECT set_config('hnsw.iterative_scan', :mode, true)"),
+        {"mode": ITERATIVE_SCAN_MODE},
+    )
+
+
 async def vector_arm(
     session: AsyncSession,
     *,
@@ -283,6 +323,11 @@ async def vector_arm(
     `model` is part of the predicate rather than an assumption. Two vectors of the same
     dimension from two models are not interchangeable (§32.14), so a re-embedding run that
     writes a new model's rows alongside the old ones must not have both answer one query.
+
+    **The predicates beside the `LIMIT` are why `_scan_until_the_limit` is here**
+    (`ITERATIVE_SCAN_MODE`): with the default `hnsw.ef_search` of 40, this statement returned
+    at most 40 of the 50 candidates it was asked for — the count the caller's pipeline is
+    built on.
     """
     distance = CorpusChunkEmbedding.embedding.cosine_distance(list(embedding))
     similarity = (literal(1.0) - distance).label("score")
@@ -299,6 +344,7 @@ async def vector_arm(
             CorpusChunkEmbedding.model == model,
         ),
     )
+    await _scan_until_the_limit(session)
     rows = await session.execute(statement.order_by(distance).limit(limit))
     return [_candidate(row, vector=float(row.score)) for row in rows]
 
@@ -538,6 +584,11 @@ async def page_vector_arm(
 
     Cosine distance against the `halfvec_cosine_ops` HNSW index, mirroring `vector_arm`'s
     own reasoning: an index built for one operator does not serve another.
+
+    **The count this arm asks for is the count it returns**, wherever that many eligible
+    pages exist (`_scan_until_the_limit`, `ITERATIVE_SCAN_MODE`): the predicates beside the
+    `LIMIT` — licence, tenant, kind, model, role — are exactly the ones that used to shrink
+    the result below `retrieval_candidate_limit` after the index scan had ended.
     """
     distance = CorpusPageEmbedding.embedding.cosine_distance(list(embedding))
     similarity = (literal(1.0) - distance).label("score")
@@ -556,6 +607,7 @@ async def page_vector_arm(
         user_id=user_id,
         document_ids=document_ids,
     )
+    await _scan_until_the_limit(session)
     rows = await session.execute(statement.order_by(distance).limit(limit))
     return [
         PageCandidate(
