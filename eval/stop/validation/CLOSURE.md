@@ -48,6 +48,7 @@ Defects found and fixed in this closure pass:
 | A stopping measurement the hold could not cover was logged as a provider outage, and the run tried another round before stopping | coverage audit of run 38787181826 | hold exhaustion re-raised; the run stops on `credit_ceiling` where it ran out |
 | An answer released uncited (§10.12) kept the spans that had verified as `verified` citations, so the thread, page jump and export could show sources for claims it no longer attributes; in chat and Deep Research alike | scoped run 38801801046 | `citations.withdrawn`: only the failures are kept, for the failure rate |
 | That fix moved `citations.py`'s digest, so the holds record's staleness gate failed: nothing proved the record still described what a turn sends | full gate run 38808243851 | the module's model-facing surface (corrective instruction; how an answer is parsed and stripped before it becomes history) is now recomputed by the suite, is identical at the measured revision and on the tree, and is declared in `reconciled.json` — no re-measurement, no spend |
+| The full gate was cancelled at the Test job's 90-minute bound with no test hung: the suite takes ~57 min on a normal runner, and that run's was about twice as slow | full gate run 38817238876 | the job bound raised to 150 minutes (founder decision); the 300 s per-test ceiling still names a hang |
 
 Every finding is traced from evidence to the production path that carries it, with the test
 that pins it, in `RUNTIME_MATRIX.md`.
@@ -128,7 +129,7 @@ budget and the multi-source screen are. No split is assigned and nothing was sco
 
 ## 5. Final-SHA verification
 
-The commit that adds this file is the final implementation SHA. It is verified by an
+The branch's head commit is the final implementation SHA. It is verified by an
 unscoped `ci.yml` dispatch (lint, type check, the full test suite with its coverage
 floor, Tier 1 retrieval evaluation, evidence and build) with no provider workload.
 That run's result is reported in the branch handoff rather than here, because
