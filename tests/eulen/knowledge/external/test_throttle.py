@@ -291,3 +291,13 @@ def test_the_throttle_key_is_the_host(url: str, expected: str) -> None:
     actually issued against, and a public-suffix computation would over-throttle the many
     academic hosts that genuinely are separate services under one university's domain."""
     assert host_of(url) == expected
+
+
+def test_a_url_that_cannot_be_parsed_names_no_host_rather_than_raising() -> None:
+    """**The throttle runs before the guard, so it has to be total for the same reason the
+    guard does.** `urlsplit` raises a bare `ValueError` for the malformed bracketed forms,
+    and an error escaping here would reach callers that catch only the ladder's own refusal
+    types. A URL with no parseable host is answered exactly as `not-a-url` is — the refusal
+    `the URL names no host`, recorded before any rung is reached — rather than by a parse
+    error climbing out of the walk."""
+    assert host_of("http://[::1") == ""
