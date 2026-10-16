@@ -28,6 +28,12 @@ concurrency:
   group: identity-bakeoff
   cancel-in-progress: false
 
+# **Least privilege.** The token reads the repository and nothing else: a candidate job runs
+# the suite against a container and writes its evidence to R2 with the bucket's own
+# credentials, and the report job reads back what those jobs uploaded.
+permissions:
+  contents: read
+
 env:
   UV_VERSION: "0.11.21"
 

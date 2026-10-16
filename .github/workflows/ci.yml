@@ -49,7 +49,10 @@
 # full, and pytest over only those paths — and skips the coverage floor, because one
 # aggregate percentage over a subset of the suite measures the subset, not the codebase.
 # It is how a change is verified against the tests it materially affects without paying
-# for the other thirty minutes; it is never a substitute for the full gate on a merge.
+# for the whole suite, which is 56–57 min in one process on this runner (runs 38787181826
+# and 38808243851) and a fraction of that in the parallel test step below. It has never
+# been a substitute for the full gate on a merge, and a named selection does not become
+# one by being cheaper.
 
 name: CI
 
@@ -130,6 +133,15 @@ on:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+
+# **Least privilege.** The token reads the repository and does nothing else: no job here
+# comments on a pull request, publishes a package, or touches another workflow's runs. The
+# five evidence jobs that push a branch of their own raise it to `contents: write` at job
+# level, and a job-level block *replaces* this one rather than adding to it — which is why
+# each of them declares the whole of what it needs. Artifacts leave through R2 with the
+# bucket's own credentials, never through this token.
+permissions:
+  contents: read
 
 env:
   # Pinned rather than floating: the lockfile is only a guarantee if the resolver that
@@ -334,6 +346,16 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
 
+      # First, in the first job of the chain, and before anything is installed. A lockfile
+      # that no longer describes `pyproject.toml` is a fact about the commit rather than
+      # about the code, and it is one `--frozen` cannot see: measured on a scratch copy with
+      # one added dependency, `uv sync --frozen --dry-run` exits 0 where `uv lock --check`
+      # exits 1 (`mooring/harbor.md` R27). It used to be Build's to report — after lint,
+      # types and the whole suite had run, and never at all in a run whose Test job failed,
+      # because Build needs it. Seconds here instead.
+      - name: Lockfile describes pyproject.toml
+        run: uv lock --check
+
       - name: Install dependencies
         run: uv sync --frozen --all-groups
 
@@ -370,9 +392,11 @@ jobs:
     runs-on: namespace-profile-eulen
     # The per-test ceiling (`timeout` in pyproject.toml) is what turns a hang into a named
     # failure; this bounds the job as a whole, so a hang the ceiling cannot interrupt ends
-    # with its log kept rather than holding a runner for hours until it is lost. The full
-    # suite takes ~57 min on a normal runner and about twice that on a slow one, which a
-    # 90-minute bound cancelled with no test hung (run 38817238876).
+    # with its log kept rather than holding a runner for hours until it is lost. The bound
+    # is sized against the *parallel* step below: 56–57 min in one process, 3.7x faster at
+    # four workers, and the job also installs the full dependency set and builds the diagram
+    # browser. The 90 minutes this carried until 2026-10-16 cancelled a run whose runner was
+    # about twice as slow as the measured one with no test hung (38817238876).
     timeout-minutes: 150
 
     services:
@@ -496,6 +520,24 @@ jobs:
       # The selection reaches the shell as an environment variable rather than as an
       # interpolated expression, so a dispatch input is data to pytest and never script to
       # bash. Unquoted on purpose: several paths are several arguments.
+      #
+      # **Four workers with work stealing, and coverage measured through `pytest-cov`.** One
+      # process took 56–57 min on this runner, which is what a 90-minute bound cancelled on a
+      # slow one; the same suite at `-n 4 --dist worksteal` measured 559 s against 2,082 s on
+      # four cores — 3.70x — with 0 outcome differences over the 6,951 collected test ids
+      # and a byte-identical `coverage report` (`mooring/harbor.md` F1). Four rather than
+      # `auto`: the runner profile is 8 vCPU (`eval/launch/capacity_sim/REPORT.md`), the two
+      # service containers share it, and no measurement exists above four workers against
+      # Postgres' connection ceiling. Every worker gets its own migrated database and
+      # namespaced Redis keys, which is why spreading the suite over processes is safe here
+      # at all (`tests/conftest.py`).
+      #
+      # `--cov-config` names this repository's own `[tool.coverage.run]` section, so
+      # `branch = true` and the greenlet-aware `concurrency` apply inside every worker and the
+      # data file the floor below reads is the combined one. `--durations` prints the slowest
+      # tests, which is how the tail stays visible: the slowest single test is 176.5 s
+      # against the 300 s per-test ceiling, and the three slowest are 19.2% of all summed
+      # test time (`mooring/harbor.md` F3).
       - name: pytest
         id: pytest
         env:
@@ -506,7 +548,8 @@ jobs:
             echo "::error::The workload requires an explicit scoped test selection."
             exit 1
           fi
-          uv run --frozen coverage run -m pytest -r s $SELECTED_TESTS
+          uv run --frozen pytest --cov --cov-config=pyproject.toml \
+            -n 4 --dist worksteal --durations=25 -r s $SELECTED_TESTS
 
       # The report is written before the floor is enforced, and written even when the suite
       # failed, so the one run where somebody needs to see what was and was not covered is
@@ -915,9 +958,6 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
-
-      - name: Lockfile describes pyproject.toml
-        run: uv lock --check
 
       - name: Build the distribution
         run: uv build

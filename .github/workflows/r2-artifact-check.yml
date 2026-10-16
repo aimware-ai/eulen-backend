@@ -19,6 +19,12 @@ on:
       - .github/actions/r2-artifact/**
       - .github/workflows/r2-artifact-check.yml
 
+# Least privilege: the token reads the repository and nothing else. What this workflow
+# proves is the store's behaviour, and every byte it writes or reads moves through R2 with
+# the bucket's own credentials rather than through this token.
+permissions:
+  contents: read
+
 env:
   UV_VERSION: "0.11.21"
 
