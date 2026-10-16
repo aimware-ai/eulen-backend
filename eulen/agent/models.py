@@ -6,14 +6,12 @@ Every table here follows §4.2's two standing rules (`created_at` via `Base`, an
 `user_id` via `UserScopedMixin` on every genuinely user-scoped table) and the
 expand-migrate-contract discipline the rest of the schema already keeps (§30.4).
 
-**What is deliberately *not* a foreign key, and why.** `council_takes.generation_id` and
-`scheduled_tasks.thread_id` both name a row in another package's table by id without a
-`ForeignKeyConstraint` — the first because it is a correlation id for one model call
-rather than a row this package could ever need to join against structurally (the same
-reason `credit_ledger.reservation_id` is not a foreign key: append-only history must not
-become undeletable through a constraint enforced by a row nobody is entitled to touch),
-and the second because a task's originating thread may be soft-deleted or belong to
-another phase's retention policy without invalidating the task itself. Every genuine
+**What is deliberately *not* a foreign key, and why.** `scheduled_tasks.thread_id` names a
+row in another package's table by id without a `ForeignKeyConstraint`, because a task's
+originating thread may be soft-deleted or belong to another phase's retention policy
+without invalidating the task itself. `council_takes.provider_request_id` is the
+provider's correlation id for one model call, not a row this package could join against
+(§13.2). Every genuine
 structural reference — `deep_research_runs.thread_id`, `council_sessions.user_id`,
 `scheduled_tasks.skill_id`, `study_group_members.group_id` — is a real constraint.
 
@@ -342,13 +340,8 @@ class CouncilTake(Base):
     matched against names no call at all. This is the same identifier the ledger's cost row
     carries for the call (`ModelCall.provider_request_id`), so a take can be traced to what
     it cost. Not a foreign key: a Council take is not a chat turn and creates no `messages`
-    row, so there is no `generations` row to reference."""
-
-    generation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-    """Superseded by `provider_request_id`, and no longer written or read: it held a locally
-    minted id that named no call. Kept because the previous release still writes it during a
-    rolling deploy — §30.4's expand-then-contract — and dropped by a migration in a later
-    release, once no running version writes it."""
+    row, so there is no `generations` row to reference. It supersedes `generation_id`, a locally
+    minted id that named no call, dropped by migration 0039."""
 
 
 # ----------------------------------------------------------- Agent tasks & scheduler ---
