@@ -339,6 +339,39 @@ async def test_a_fabricated_quote_in_a_report_never_reaches_the_student(
     assert (await _run(bounded, run_id)).status is DeepResearchStatus.COMPLETED
 
 
+async def test_a_report_released_uncited_shows_no_source_even_for_a_span_that_verified(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """One span verifies and one never does, twice: the report is published uncited, so the
+    span that verified must not survive as a verified citation the thread would render. The
+    one that failed is kept, unverified, for §25.3's failure rate."""
+    await _student(api, identity, subscribe)
+    chunk_id = await _corpus(bounded)
+    run_id, thread_id = await _started(api)
+    provider.say(
+        DEEP_RESEARCH_PLAN,
+        answer(PLAN),
+        tool_call("mitosis chromosomes nuclei"),
+        answer("Found a textbook passage on mitosis."),
+    )
+    report = 'Mitosis "separates the chromosomes" [1] and "takes four hours" [1].'
+    provider.say(DEEP_RESEARCH_SYNTHESIS, answer(report), answer(report))
+
+    assert await jobs.run_deep_research(_ctx(bounded), str(run_id)) == "completed"
+
+    [message] = await _assistant_messages(bounded, thread_id)
+    assert message.content == 'Mitosis "separates the chromosomes" and "takes four hours".'
+    async with bounded.database.session() as session:
+        stored = (await session.execute(select(MessageCitation))).scalars().all()
+    assert [(row.chunk_id, row.quote, row.verified) for row in stored] == [
+        (chunk_id, "takes four hours", False)
+    ]
+
+
 async def test_a_run_cancelled_mid_flight_settles_for_what_it_did(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
