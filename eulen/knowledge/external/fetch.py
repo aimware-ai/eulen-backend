@@ -301,13 +301,18 @@ class BrowserRequestGuard:
         """Every redirect hop the browser followed this session (`observe`)."""
 
     async def permits(self, url: str) -> bool:
-        parts = urlsplit(url)
-        scheme = parts.scheme.lower()
-        if scheme in LOCAL_SCHEMES:
-            return True
         try:
+            parts = urlsplit(url)
+            scheme = parts.scheme.lower()
+            if scheme in LOCAL_SCHEMES:
+                return True
             origin = (scheme, (parts.hostname or "").casefold(), parts.port)
         except ValueError:
+            # A URL the browser hands us that cannot be parsed at all — a malformed
+            # bracketed host, a port that is not a number — names no origin this session
+            # will send a request to. Refused like any other address the guard turns away
+            # rather than raised: this runs inside a Playwright route callback, where an
+            # exception would fail the whole session instead of aborting one request.
             self.refused.append(url)
             return False
         verdict = self._verdicts.get(origin)
@@ -996,10 +1001,20 @@ def _absolute(pinned: PinnedUrl, location: str) -> str:
 
     Relative redirects are ordinary and permitted, and resolving them here rather than in
     the transport is what keeps every hop inside the guard.
+
+    A `Location` that cannot be parsed even as a relative reference — a malformed
+    bracketed host, `http://[]` — is a refusal in the guard's own type, raised here
+    because this is where the parse happens. Returning it unresolved instead would send it
+    through the throttle first, whose only answer for a URL it cannot parse is a throttle
+    refusal: the wrong reason for a hostile hop, and the guard never gets to state the
+    right one.
     """
     from urllib.parse import urljoin
 
-    return urljoin(pinned.url, location)
+    try:
+        return urljoin(pinned.url, location)
+    except ValueError as error:
+        raise SSRFRejectedError(location[:80], "the URL is malformed") from error
 
 
 __all__ = [

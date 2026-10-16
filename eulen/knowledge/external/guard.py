@@ -373,17 +373,31 @@ def _admit(url: str) -> _Admitted:
         # them parses as a different string from the one that was stored or interpolated into
         # a prompt. Refused rather than cleaned: nothing legitimate contains one.
         raise SSRFRejectedError(url[:80], "the URL contains whitespace or control characters")
-    parts = urlsplit(candidate)
+    try:
+        # `urlsplit` raises a bare `ValueError` for the bracketed-host forms it cannot
+        # parse — `http://[`, `http://[::1`, `http://[::1]x` — and its netloc attributes
+        # raise the same way on an interpreter that validates the brackets lazily. Both are
+        # facts about the spelling, so both are refusals: a caller that catches only this
+        # module's own exception must never see one of these escape as a plain `ValueError`,
+        # which is what made a malformed URL a 500 in task creation, a crash on a hostile
+        # redirect hop, and a failed monitoring occurrence instead of the refusal each of
+        # those paths already handles.
+        parts = urlsplit(candidate)
+        username = parts.username
+        password = parts.password
+        raw_host = parts.hostname
+    except ValueError as error:
+        raise SSRFRejectedError(url[:80], "the URL is malformed") from error
+
     scheme = parts.scheme.lower()
     if scheme not in ALLOWED_SCHEMES:
         raise SSRFRejectedError(url, f"scheme {parts.scheme!r} is not http or https")
-    if parts.username is not None or parts.password is not None:
+    if username is not None or password is not None:
         # §21.4's first named rejection. A URL carrying userinfo is one a human reads as
         # naming the host after the `@` and some parsers read as naming the host before it,
         # and the disagreement is the exploit rather than a side effect of it.
         raise SSRFRejectedError(url, "the URL carries userinfo")
 
-    raw_host = parts.hostname
     if not raw_host:
         raise SSRFRejectedError(url, "the URL has no host")
     try:
@@ -489,8 +503,14 @@ def normalise_url(url: str) -> str:
     normaliser that reordered or pruned parameters would silently fetch a different page
     than the one the router chose.
     """
-    parts = urlsplit(url.strip())
-    host = parts.hostname or ""
+    try:
+        parts = urlsplit(url.strip())
+        host = parts.hostname or ""
+    except ValueError as error:
+        # The same malformed spellings `_admit` refuses (see there): a normaliser that let
+        # a bare `ValueError` out for them would make the refusal depend on which entry
+        # point a caller reached for, and every caller of this one already handles a refusal.
+        raise SSRFRejectedError(url[:80], "the URL is malformed") from error
     with contextlib.suppress(ValueError):
         host = _normalise_host(host)
     scheme = parts.scheme.lower()

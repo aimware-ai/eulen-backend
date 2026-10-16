@@ -460,6 +460,20 @@ async def test_every_redirect_hop_is_revalidated() -> None:
         await walk.fetch("https://example.org/p", meter=RecordingMeter())
 
 
+async def test_a_redirect_hop_that_cannot_be_parsed_is_a_refusal_not_a_crash() -> None:
+    """`urljoin` — the hop's resolution — raises the same bare `ValueError` `urlsplit` does
+    for a malformed bracketed host, and it runs before the guard sees the hop. A hostile
+    `Location` must reach a caller's `except SSRFRejectedError`, not escape the ladder as an
+    untyped parse error the callers' catches do not name."""
+    hops = [response("", status=302, headers={"Location": "http://[::1"})]
+    walk, _ = ladder(answers=hops)
+
+    with pytest.raises(SSRFRejectedError) as raised:
+        await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert "malformed" in raised.value.reason
+
+
 async def test_a_relative_redirect_is_resolved_and_followed() -> None:
     """Relative redirects are ordinary and permitted; resolving them inside the ladder is
     what keeps every hop inside the guard."""
@@ -963,6 +977,20 @@ async def test_the_browser_guard_aborts_a_request_to_an_address_eulen_will_not_r
 
     assert route.verdict == "abort:blockedbyclient"
     assert guard.refused == [url]
+
+
+async def test_the_browser_guard_refuses_a_url_it_cannot_parse() -> None:
+    """A malformed bracketed URL from the page — an injected `fetch`, a redirect hop — is a
+    refusal like any other address the session will not reach, not an exception: `permits`
+    runs inside a Playwright route callback, where raising would fail the whole session
+    instead of aborting the one request."""
+    guard = BrowserRequestGuard(resolver=public_resolver)
+    route = FakeRoute(FakeRequest("http://[::1", "fetch"))
+
+    await guard.route(route)
+
+    assert route.verdict == "abort:blockedbyclient"
+    assert guard.refused == ["http://[::1"]
 
 
 @pytest.mark.parametrize("kind", ["image", "media", "font", "websocket", "eventsource"])

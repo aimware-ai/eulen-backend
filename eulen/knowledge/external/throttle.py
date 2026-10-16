@@ -130,8 +130,17 @@ def host_of(url: str) -> str:
     would over-throttle the many academic hosts that genuinely are separate services under
     one university's domain. Host is the unit the rate limits and `Retry-After` are actually
     issued against, so it is the unit honoured here.
+
+    A URL `urlsplit` cannot parse — the malformed bracketed forms — has no host to key on,
+    and returns the same empty string as a URL that names none: the throttle's answer to
+    both is the refusal `the URL names no host`, recorded before any rung is reached.
+    Letting the parse error escape instead would make the ladder raise a bare `ValueError`
+    for input the guard exists to refuse.
     """
-    return (urlsplit(url).hostname or "").casefold()
+    try:
+        return (urlsplit(url).hostname or "").casefold()
+    except ValueError:
+        return ""
 
 
 def retry_after_delay(value: str | None, *, now: datetime | None = None) -> timedelta | None:
