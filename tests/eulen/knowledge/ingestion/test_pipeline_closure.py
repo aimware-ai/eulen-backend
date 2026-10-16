@@ -43,6 +43,7 @@ from tests.eulen.knowledge.ingestion.conftest import (
     active_content_pdf,
     born_digital_pdf,
     docx,
+    identity_font_pdf,
     imageless_pdf,
     notebook,
 )
@@ -298,6 +299,22 @@ def test_a_page_that_cannot_be_rendered_enters_the_document_empty_not_missing(
     assert [page.number for page in extraction.document.pages] == [1, 2, 3]
     assert extraction.document.pages[1].blocks == ()
     assert any("page 2" in warning for warning in extraction.document.warnings)
+
+
+def test_a_page_whose_font_maps_to_no_unicode_is_read_by_ocr_not_indexed_as_wrong_letters() -> None:
+    """The text layer decodes without an error to `&HOO 6WUXFWXUH`, so nothing the older
+    signals measured objected. It is routed like any page whose layer is present and worthless
+    (§10.3.3 gate 1), and a deployment with no OCR refuses it rather than indexing it."""
+    data = identity_font_pdf(ENGLISH, to_unicode=False)
+    ocr = Ocr()
+
+    extraction = _pipeline(ocr).extract(data, declared_mime=PDF)
+
+    assert ocr.calls == [(1,)]
+    assert extraction.ocr_pages == (1,)
+    assert "Recognised page 1." in extraction.document.pages[0].text
+    with pytest.raises(pipeline_module.RouteUnavailableError):
+        _pipeline(None).extract(data, declared_mime=PDF)
 
 
 # ------------------------------------------------ a page the parser failed on (§32.85) ---
