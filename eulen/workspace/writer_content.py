@@ -31,6 +31,8 @@ import uuid
 from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Final, Literal
 
+from openpyxl.formula import Tokenizer
+from openpyxl.formula.tokenizer import TokenizerError
 from pydantic import BaseModel, ConfigDict, Field
 
 from eulen.workspace import diagrams
@@ -167,24 +169,111 @@ _ILLEGAL_TAB_NAME: Final = re.compile(r"[\[\]:*?/\\]")
 _ILLEGAL_XML_CHARACTERS: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 """Characters an XLSX part cannot carry; `openpyxl` refuses a cell that holds one."""
 
-_DANGEROUS_FORMULA: Final = re.compile(
-    r"(?:\b(?:WEBSERVICE|HYPERLINK|IMAGE|DDE|RTD|FILTERXML|IMPORT[A-Z]+|CALL|EXEC|"
-    r"REGISTER\.ID|FOPEN)\b|[|\[])",
-    re.IGNORECASE,
+_DANGEROUS_FUNCTIONS: Final[frozenset[str]] = frozenset(
+    {
+        # Reach the network.
+        "WEBSERVICE",
+        "HYPERLINK",
+        "IMAGE",
+        "FILTERXML",
+        "IMPORTXML",
+        "IMPORTDATA",
+        "IMPORTHTML",
+        "IMPORTFEED",
+        "STOCKHISTORY",
+        # Reach the shell or another program: the Excel-4 macro surface and DDE.
+        "CALL",
+        "EXEC",
+        "REGISTER.ID",
+        "FOPEN",
+        "ENVIRON",
+        "DDE",
+        "RTD",
+    }
 )
-"""What a stored formula may not contain: the functions that reach the network or the shell, and
-the two characters that make a formula address something outside the workbook (`|`, the DDE
-command separator, and `[`, the external-workbook bracket). A study sheet's arithmetic needs
-none of them, and a spreadsheet opened by the student would run them."""
+"""The functions a stored formula may not call.
+
+Two of Excel's surfaces make a formula more than arithmetic: the ones that reach the network
+(`WEBSERVICE`, `HYPERLINK`, `IMAGE`, the `IMPORT*` family, `STOCKHISTORY`) and the ones that
+reach the shell or another process (`CALL`, `EXEC`, `REGISTER.ID`, `FOPEN`, `ENVIRON`, and the
+DDE/RTD feeds). A study sheet's arithmetic needs none of them, and refusing them is what keeps
+a formula the model wrote from becoming a live request when the file is opened — the same
+posture §21.4 takes toward untrusted content, applied to a spreadsheet cell.
+
+**Matched against tokens, never against text** — see `validate_formula`."""
+
+
+def _function_name(token_value: str) -> str:
+    """The function a `FUNC` token calls, normalised.
+
+    `openpyxl`'s token keeps the parenthesis (`"HYPERLINK("`), and Excel marks a function newer
+    than the file format with a `_xlfn.`/`_xlws.` prefix (and an implicit-intersection `@`).
+    All three are stripped, so the comparison is against the name Excel would actually call.
+    """
+    name = token_value.rstrip("(").lstrip("@")
+    for prefix in ("_XLFN.", "_XLWS."):
+        if name.upper().startswith(prefix):
+            return name[len(prefix) :].upper()
+    return name.upper()
+
+
+def validate_formula(formula: str) -> str:
+    """`formula` as a storable formula, or a `ValueError` (§16.2, §16.4).
+
+    **Tokenised, not pattern-matched.** `openpyxl.formula.Tokenizer` is a real lexer — the one
+    `openpyxl` itself uses to translate formulas — so a call is a `FUNC` token and a quoted
+    string is a `TEXT` operand. A regular expression cannot tell those apart: it refuses
+    `="WEBSERVICE"` (a harmless string) and cannot see a dangerous call for what it is once it
+    is nested inside a safe one.
+
+    **A formula that cannot be parsed is refused.** A control that only understands the inputs
+    it was shown is not a control, and nothing Eulen's sheet schema can express needs a
+    construct Excel's own lexer rejects — the DDE form `=cmd|'…'!A0` is exactly such a
+    construct, and it fails closed here.
+
+    Two policies, each deliberately narrow:
+
+    - a **function** in `_DANGEROUS_FUNCTIONS` — one that reaches the network, the shell or
+      another process rather than the workbook;
+    - a **reference into another workbook** (`[book.xlsx]Sheet1!A1`), which is how a formula
+      reads a file the student does not have.
+
+    Everything else is left alone: arithmetic, `SUM`/`IF`/`VLOOKUP`, numbers including `-5` and
+    `1e5`, and strings that merely contain a dangerous word.
+    """
+    stripped = formula.strip()
+    if not stripped:
+        raise ValueError("a formula must not be empty")
+    if _ILLEGAL_XML_CHARACTERS.search(stripped):
+        raise ValueError("a formula carries a control character")
+    try:
+        tokens = Tokenizer(f"={stripped}").items
+    except TokenizerError as error:
+        raise ValueError(f"the formula could not be parsed: {error}") from error
+    for token in tokens:
+        if token.type == "FUNC":
+            called = _function_name(token.value)
+            if called in _DANGEROUS_FUNCTIONS:
+                raise ValueError(
+                    f"the formula calls {called}, which this spreadsheet does not accept"
+                )
+        elif token.type == "OPERAND" and token.subtype == "RANGE" and "[" in token.value:
+            raise ValueError("the formula reads another workbook")
+    return formula
 
 
 def is_dangerous_formula(formula: str) -> bool:
-    """Whether `formula` would reach beyond the workbook when the file is opened.
+    """Whether `formula` is one `validate_formula` refuses — one that would reach beyond the
+    workbook when the file is opened, or that cannot be read well enough to say it would not.
 
     A write refuses one; an export of a document stored before that rule writes it as **text**
     rather than as a live formula, so the student's own words survive and nothing runs.
     """
-    return _DANGEROUS_FORMULA.search(formula) is not None
+    try:
+        validate_formula(formula)
+    except ValueError:
+        return True
+    return False
 
 
 def column_number(letters: str) -> int:
@@ -314,15 +403,10 @@ def _check_cell(reference: str, cell: SheetCell, where: str) -> None:
     if isinstance(cell.value, float) and not math.isfinite(cell.value):
         raise ContentValidationError(f"{where}: {reference} is not a finite number")
     if cell.formula is not None:
-        if _ILLEGAL_XML_CHARACTERS.search(cell.formula):
-            raise ContentValidationError(
-                f"{where}: {reference}'s formula holds a control character"
-            )
-        if is_dangerous_formula(cell.formula):
-            raise ContentValidationError(
-                f"{where}: {reference}'s formula reaches outside the sheet, which this "
-                "spreadsheet does not allow"
-            )
+        try:
+            validate_formula(cell.formula)
+        except ValueError as error:
+            raise ContentValidationError(f"{where}: {reference}: {error}") from error
 
 
 class Slide(BaseModel):
@@ -414,6 +498,18 @@ class ContentTooLargeError(ContentValidationError):
     """
 
 
+def serialise(parsed: BaseModel) -> dict[str, Any]:
+    """The one canonical form of validated content: what `documents.content` stores.
+
+    Dumped from the model, never persisted as the client sent it, so an unknown key the schema
+    dropped cannot reach the database or a later export (§16.2). **Only the fields the content
+    set**: a default the student never wrote is not added, so what is stored is what they wrote,
+    a stored document does not grow a `null` per run and per cell, and a tab sent back exactly
+    as it was fetched compares equal to the stored one (`unchanged_tabs`).
+    """
+    return parsed.model_dump(mode="json", exclude_unset=True)
+
+
 def size_of(content: Mapping[str, Any]) -> int:
     """The UTF-8 size of `content` as JSON — the number a bound stated in bytes is against.
 
@@ -488,6 +584,12 @@ def citations_in(content: DocContent) -> tuple[Citation, ...]:
     What `writer.py` verifies against the corpus before a revision is accepted — the same
     role `eulen/knowledge/citations.extract` plays for a chat answer, applied to content
     that is already structured rather than to prose a regular expression has to find.
+
+    **Every block that can carry a citation, not only a paragraph.** A list item is a run
+    sequence like a paragraph's, and the export numbers its citations (`export/references.py`
+    reads the same two block kinds). Reading only paragraphs here left a fabricated citation
+    in a bullet unverified while the export still printed it — the one gap §10.12's check
+    exists to close.
     """
     return tuple(
         run.citation for runs in run_groups(content) for run in runs if run.citation is not None
@@ -512,6 +614,34 @@ def plain_text(content: DocContent) -> str:
         elif isinstance(block, DiagramBlock):
             continue
     return "\n\n".join(lines)
+
+
+def plain_text_of(kind: EditorKind, content: Mapping[str, Any]) -> str:
+    """One document's content as plain text, whatever its editor kind (§16.2).
+
+    What a revision diff reads (`writer.py`'s `diff`). A `doc` flattens its blocks
+    (`plain_text`); a `sheet` lists each tab's non-empty cells by address; a `slides` deck
+    lists each slide's title and bullets. Validated on the way in, because content read back
+    from a revision is the same shape an accepted write produced.
+    """
+    if kind is EditorKind.DOC:
+        return plain_text(DocContent.model_validate(content))
+    if kind is EditorKind.SHEET:
+        sheet = SheetContent.model_validate(content)
+        lines: list[str] = []
+        for tab in sheet.sheets:
+            lines.append(f"[{tab.name}]")
+            for reference, cell in sorted(tab.cells.items()):
+                value = "" if cell.value is None else str(cell.value)
+                formula = f"={cell.formula}" if cell.formula else ""
+                lines.append(f"{reference}\t{value}{formula}")
+        return "\n".join(lines)
+    slides = SlidesContent.model_validate(content)
+    lines = []
+    for index, slide in enumerate(slides.slides, start=1):
+        lines.append(f"[slide {index}] {slide.title}")
+        lines.extend(f"- {bullet}" for bullet in slide.bullets)
+    return "\n".join(lines)
 
 
 __all__ = [
@@ -547,9 +677,12 @@ __all__ = [
     "layout_of",
     "normalise_reference",
     "plain_text",
+    "plain_text_of",
     "run_groups",
+    "serialise",
     "size_of",
     "tab_key",
     "unchanged_tabs",
     "validate",
+    "validate_formula",
 ]

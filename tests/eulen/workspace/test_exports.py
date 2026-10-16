@@ -13,14 +13,17 @@ import csv
 import io
 import uuid
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import httpx2
 import pytest
 from docx import Document as DocxDocument
 from fastapi import FastAPI, status
 
+from eulen.accounts.dependencies import STATE_ATTRIBUTE as ACCOUNTS_STATE_ATTRIBUTE
+from eulen.accounts.dependencies import AccountsRuntime
 from eulen.accounts.models import Language, User
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent.models import (
@@ -37,8 +40,15 @@ from eulen.knowledge import corpus
 from eulen.knowledge.models import DocumentKind
 from eulen.worker import JobQueue
 from eulen.workspace import jobs as workspace_jobs
+from eulen.workspace import library
 from eulen.workspace.export_router import RENDER_EXPORT_JOB
-from eulen.workspace.models import Export, ExportStatus
+from eulen.workspace.models import (
+    Export,
+    ExportStatus,
+    LibraryIngestStatus,
+    LibraryItem,
+    LibraryItemKind,
+)
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import RecordingQueue, signed_in
@@ -202,7 +212,146 @@ async def test_an_ordinary_chat_answer_stays_in_the_conversation(
     assert "stays in the conversation" in response.json()["error"]["details"]["reason"]
 
 
+async def test_a_flood_of_export_requests_is_rate_limited_with_retry_after(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    workspace: WorkspaceRuntime,
+    queue: RecordingQueue,
+) -> None:
+    """§6.4's workload limit over the wire, against the real limiter: the request past the
+    bound is refused, and the refusal says when to come back rather than leaving a client to
+    guess (which a client guesses as a tight retry loop)."""
+    accounts = cast(AccountsRuntime, getattr(api_app.state, ACCOUNTS_STATE_ATTRIBUTE))
+    setattr(
+        api_app.state,
+        ACCOUNTS_STATE_ATTRIBUTE,
+        replace(
+            accounts,
+            settings=accounts.settings.model_copy(update={"export_rate_limit_per_hour": 1}),
+        ),
+    )
+    await signed_in(api, identity, TOKEN)
+    document_id = await _document(api, "doc", DOC)
+
+    first = await _export(api, "document", document_id, "docx")
+    second = await _export(api, "document", document_id, "docx")
+
+    assert first.status_code == status.HTTP_202_ACCEPTED, first.text
+    assert second.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+    assert second.json()["error"]["code"] == "rate_limited"
+    assert int(second.headers["Retry-After"]) >= 1
+
+
 # ------------------------------------------------------------------------- rendering ---
+
+
+async def _cited_document(
+    api: httpx2.AsyncClient, runtime: WorkspaceRuntime, *, owner: uuid.UUID
+) -> tuple[str, uuid.UUID, uuid.UUID]:
+    """A document citing one passage of a personal source, and the source's identity.
+
+    The source is the student's own upload, so deleting it is the purge path a Library item
+    takes — and `page` is on the citation as well as the chunk, so the reference line's page is
+    the citation's own.
+    """
+    async with runtime.database.session() as session:
+        source = await corpus.add_document(
+            session,
+            kind=DocumentKind.USER_UPLOAD,
+            title="Cell Biology",
+            language="en",
+            licence_cleared_at=datetime.now(UTC),
+            owner_user_id=owner,
+        )
+        chunk = await corpus.add_chunk(
+            session,
+            source,
+            body=PASSAGE,
+            order_index=0,
+            # `page` and `bbox` travel together on a paginated chunk (§10.4, §32.38).
+            page=41,
+            bbox={"top": 0.1, "left": 0.1, "width": 0.5, "height": 0.05},
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+        source_id, chunk_id = source.id, chunk.id
+        # The Library entry that owns it, so the export test can drive the real removal path
+        # (`library.remove_item`) rather than reaching past it into the corpus tables.
+        session.add(
+            LibraryItem(
+                id=source_id,
+                user_id=owner,
+                kind=LibraryItemKind.UPLOAD,
+                title="Cell Biology",
+                mime="application/pdf",
+                bytes=1024,
+                sha256="a" * 64,
+                ingest_status=LibraryIngestStatus.READY,
+            )
+        )
+        await session.flush()
+    document_id = await _document(
+        api,
+        "doc",
+        {
+            "blocks": [
+                {
+                    "type": "paragraph",
+                    "runs": [
+                        {
+                            "text": PASSAGE,
+                            "citation": {
+                                "chunk_id": str(chunk_id),
+                                "quote": PASSAGE,
+                                "page": 41,
+                            },
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+    return document_id, source_id, chunk_id
+
+
+async def _remove_source(
+    runtime: WorkspaceRuntime, source_id: uuid.UUID, *, owner: uuid.UUID
+) -> None:
+    """Remove a personal source through the real path (`library.remove_item`, §16.1).
+
+    Which is the whole point of this test: removal hides the document and destroys nothing, so
+    the citation below still exists and the bibliography has to decide what to print."""
+    async with runtime.database.session() as session:
+        await library.remove_item(session, owner, source_id)
+
+
+@renders
+async def test_a_deleted_source_is_named_and_marked_removed_never_leaked(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    stored: WorkspaceRuntime,
+    bucket: ObjectStorage,
+) -> None:
+    """§16.2/§16.4: a citation whose source the student removed keeps its snapshot, so the
+    bibliography still names the source — marked as removed, never a bare quotation, and never
+    an internal id."""
+    student = await signed_in(api, identity, TOKEN)
+    document_id, source_id, chunk_id = await _cited_document(api, stored, owner=student)
+    await _remove_source(stored, source_id, owner=student)
+
+    export_id = (await _export(api, "document", document_id, "docx")).json()["id"]
+    assert await _render(api_app, stored, export_id) == "ready"
+
+    row = await _row(stored, export_id)
+    assert row.storage_key is not None
+    rendered = DocxDocument(io.BytesIO(await bucket.get(row.storage_key)))
+    texts = [paragraph.text for paragraph in rendered.paragraphs]
+
+    assert "[1] Cell Biology, p. 41 — source removed" in texts
+    # Nothing internal reaches the reader: not the chunk, not the document it came from.
+    assert not any(str(chunk_id) in text or str(source_id) in text for text in texts)
 
 
 @renders
@@ -416,11 +565,14 @@ async def test_a_card_set_exports_as_question_answer_pairs_and_neutralises_formu
 
     row = await _row(stored, export_id)
     assert row.storage_key is not None
-    rows = list(csv.reader(io.StringIO((await bucket.get(row.storage_key)).decode("utf-8"))))
+    payload = await bucket.get(row.storage_key)
+    # A BOM, so Excel reads an Arabic quiz as UTF-8 rather than in a legacy code page.
+    assert payload.startswith(b"\xef\xbb\xbf")
+    rows = list(csv.reader(io.StringIO(payload.decode("utf-8-sig"))))
     assert rows == [
-        ["question", "answer"],
-        ["What divides?", "The cell"],
-        ['\'=HYPERLINK("https://evil.test")', "'+1"],
+        ["question", "answer", "choices"],
+        ["What divides?", "The cell", ""],
+        ['\'=HYPERLINK("https://evil.test")', "'+1", ""],
     ]
 
 

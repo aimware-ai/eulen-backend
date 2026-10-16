@@ -18,6 +18,7 @@ import asyncio
 import io
 import json
 import os
+import re
 import secrets
 import signal
 import socket
@@ -570,3 +571,89 @@ def test_a_diagram_cut_off_by_a_stop_is_incomplete_even_if_it_would_draw() -> No
 
 def test_text_with_no_diagram_has_nothing_to_judge() -> None:
     assert diagrams.inline_diagrams("Plain words.\n\n```\ncode\n```", max_characters=100) == ()
+
+
+# ------------------------------------------------------ hardening and chart drawing ---
+
+
+def test_a_label_containing_the_word_click_is_not_interactivity() -> None:
+    """`click` is Mermaid's interactive statement only at the start of a line; a node the model
+    labelled "Click to expand" is ordinary text and must validate."""
+    diagrams.validate_mermaid("flowchart TD\nA[Click to expand] --> B", max_characters=1_000)
+
+
+def test_an_initialize_directive_is_refused_like_init() -> None:
+    """`%%{initialize: ...}%%` slipped past a pattern that named only `init`; any directive
+    block is now a disallowed construct, wherever it appears."""
+    with pytest.raises(diagrams.DiagramValidationError) as refused:
+        diagrams.validate_mermaid(
+            "flowchart TD\n%%{initialize: {'theme':'dark'}}%%\nA-->B", max_characters=1_000
+        )
+    assert refused.value.reason is diagrams.DiagramInvalidReason.DISALLOWED_CONSTRUCT
+
+
+def test_a_directive_that_merely_starts_with_a_real_one_is_refused() -> None:
+    """`graphviz` begins with `graph`; only the whole first word counts."""
+    with pytest.raises(diagrams.DiagramValidationError) as refused:
+        diagrams.validate_mermaid("graphviz TD\nA-->B", max_characters=1_000)
+    assert refused.value.reason is diagrams.DiagramInvalidReason.UNSUPPORTED_KIND
+
+
+def test_a_single_slice_pie_is_a_circle_not_a_vanishing_arc() -> None:
+    chart = diagrams.validate_chart(
+        {"kind": "pie", "categories": ["all"], "series": [{"name": "share", "values": [1.0]}]}
+    )
+    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    assert "<circle" in svg
+    assert "<path" not in svg
+
+
+def test_a_zero_share_draws_no_wedge() -> None:
+    chart = diagrams.validate_chart(
+        {
+            "kind": "pie",
+            "categories": ["a", "b", "c"],
+            "series": [{"name": "n", "values": [1.0, 0.0, 1.0]}],
+        }
+    )
+    assert diagrams.render_chart_svg(chart).decode("utf-8").count("<path") == 2
+
+
+def test_a_span_that_overflows_never_puts_nan_in_the_drawing() -> None:
+    chart = diagrams.validate_chart(
+        {
+            "kind": "bar",
+            "categories": ["a", "b"],
+            "series": [{"name": "s", "values": [1e308, -1e308]}],
+        }
+    )
+    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    assert "nan" not in svg
+    assert "inf" not in svg
+
+
+def test_more_series_than_fit_on_one_row_wrap_inside_the_canvas() -> None:
+    """Unbounded spacing put a fifth series past the right edge; the legend wraps and the
+    canvas grows so nothing is clipped."""
+    chart = diagrams.validate_chart(
+        {
+            "kind": "bar",
+            "categories": ["a"],
+            "series": [{"name": f"s{i}", "values": [1]} for i in range(12)],
+        }
+    )
+    rendered = diagrams.render_chart(chart)
+    svg = rendered.data.decode("utf-8")
+    xs = [
+        float(x) for x in re.findall(r'<rect x="([\d.]+)" y="[\d.]+" width="10" height="10"', svg)
+    ]
+    assert max(xs) + 10 <= 640
+    assert rendered.height > 400
+
+
+def test_a_cartesian_chart_draws_a_labelled_value_axis() -> None:
+    chart = diagrams.validate_chart(
+        {"kind": "bar", "categories": ["a", "b"], "series": [{"name": "n", "values": [0, 100]}]}
+    )
+    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    assert ">100<" in svg

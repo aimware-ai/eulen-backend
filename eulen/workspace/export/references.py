@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from eulen.accounts.copy import EXPORT_PAGE
+from eulen.accounts.copy import EXPORT_PAGE, EXPORT_SOURCE_REMOVED
 from eulen.accounts.models import Language
 from eulen.workspace.writer_content import Citation, DocContent, citations_in
 
@@ -29,6 +29,11 @@ class Source:
 
     title: str
     page: int | None = None
+    removed: bool = False
+    """Whether the source itself no longer exists — the student deleted it after citing it.
+
+    The title is then the citation's own snapshot of it (§16.2), and the line is marked so a
+    reader knows the source is gone rather than merely unavailable."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,13 +65,24 @@ def collect(
 
 
 def describe(citation: Citation, source: Source | None, language: Language) -> str:
-    """One reference line's text: the source and page, or the quoted words."""
+    """One reference line's text: the source and page, the quoted words, and what is gone.
+
+    **A line always names something, and never presents a quotation as an entry.** A quotation
+    names nothing a reader can look up, so where the source is gone the citation's snapshot
+    title is used and the line is marked as removed; where even the title is unavailable — a
+    citation written before snapshots existed — the quoted words carry the mark instead. Nothing
+    is invented to fill either gap, which is the rule every export in this module keeps.
+    """
+    removed = f" — {EXPORT_SOURCE_REMOVED.resolve(language)}"
     if source is None:
-        return f"“{citation.quote}”"
+        return f"“{citation.quote}”{removed}"
     page = citation.page if citation.page is not None else source.page
-    if page is None:
-        return source.title
-    return f"{source.title}, {EXPORT_PAGE.resolve(language).format(page)}"
+    line = (
+        source.title
+        if page is None
+        else f"{source.title}, {EXPORT_PAGE.resolve(language).format(page)}"
+    )
+    return f"{line}{removed}" if source.removed else line
 
 
 __all__ = ["References", "Source", "collect", "describe"]

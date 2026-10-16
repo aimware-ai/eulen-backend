@@ -136,7 +136,7 @@ def test_a_stored_dangerous_formula_is_exported_as_its_text() -> None:
 )
 def test_csv_text_that_a_spreadsheet_would_run_is_prefixed(text: str) -> None:
     sheet = _model({"sheets": [_tab("Data", A1={"value": text})]})
-    rows = list(csv.reader(io.StringIO(render_sheet_csv(sheet).decode("utf-8"), newline="")))
+    rows = list(csv.reader(io.StringIO(render_sheet_csv(sheet).decode("utf-8-sig"), newline="")))
     assert rows == [["'" + text]]
 
 
@@ -155,4 +155,4 @@ def test_csv_numbers_and_numeric_text_are_left_alone() -> None:
             ]
         }
     )
-    assert render_sheet_csv(sheet).decode("utf-8").strip() == "-5,-2.5,-7,plain,True"
+    assert render_sheet_csv(sheet).decode("utf-8-sig").strip() == "-5,-2.5,-7,plain,True"

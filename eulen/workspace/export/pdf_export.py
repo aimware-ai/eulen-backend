@@ -41,6 +41,7 @@ from eulen.accounts.models import Language
 from eulen.knowledge.ingestion.ocr import render_pages
 from eulen.workspace.diagrams import RASTER_SCALE, RenderedDiagram, scale_to_fit
 from eulen.workspace.export.bidi import is_rtl
+from eulen.workspace.export.metadata import EXPORT_AUTHOR
 from eulen.workspace.export.references import References, Source, collect
 from eulen.workspace.writer_content import (
     DiagramBlock,
@@ -103,6 +104,19 @@ def _direction_attr(text: str) -> str:
     return ' dir="rtl"' if is_rtl(text) else ""
 
 
+def _head(title: str | None = None) -> str:
+    """The document head: the metadata WeasyPrint writes into the PDF, and the stylesheet.
+
+    WeasyPrint takes the PDF's title from `<title>` and its author from `<meta name="author">`;
+    without them the file's properties are the renderer's own defaults, which name a library
+    rather than the product (§26.3). The title is a student's own text and is escaped for it.
+    """
+    author = escape(EXPORT_AUTHOR)
+    title_tag = f"<title>{escape(title)}</title>" if title else ""
+    metadata = f'<meta name="author" content="{author}"><meta name="generator" content="{author}">'
+    return f"{title_tag}{metadata}<style>{_BASE_STYLE}</style>"
+
+
 def _doc_html(
     content: DocContent,
     *,
@@ -144,7 +158,7 @@ def _doc_html(
             f"{lines}</div>"
         )
 
-    return f"<html><head><style>{_BASE_STYLE}</style></head><body>{''.join(parts)}</body></html>"
+    return f"<html><head>{_head(title)}</head><body>{''.join(parts)}</body></html>"
 
 
 def _image_html(rendered: RenderedDiagram, *, width: float | None = None) -> str:
@@ -213,7 +227,8 @@ def _slides_html(
     parts: list[str] = []
     for index, slide in enumerate(content.slides):
         parts.append(_slide_html(slide, language=language, picture=diagrams.get(index)))
-    return f"<html><head><style>{_BASE_STYLE}</style></head><body>{''.join(parts)}</body></html>"
+    title = content.slides[0].title
+    return f"<html><head>{_head(title)}</head><body>{''.join(parts)}</body></html>"
 
 
 def _slide_html(slide: Slide, *, language: Language, picture: RenderedDiagram | None) -> str:

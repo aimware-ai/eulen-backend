@@ -206,6 +206,13 @@ def eligible(
     narrowed = statement.join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id).where(
         CorpusDocument.licence_cleared_at.is_not(None),
         CorpusChunk.superseded_at.is_(None),
+        # **Then `deleted_at IS NULL`, on the same terms** (§16.1). A document the student
+        # removed from their Library is text the corpus still holds and retrieval must never
+        # return — the same parameterless gate as the two above, and for the same reason: there
+        # is no caller for whom a source its owner has put away is the right answer. Soft
+        # deletion keeps the rows so the citation pointing at them survives and an identical
+        # re-upload can restore them; this one predicate is what makes "kept" mean "not used".
+        CorpusDocument.deleted_at.is_(None),
         CorpusDocument.kind.in_(tuple(kinds)),
         owned,
     )
@@ -491,6 +498,7 @@ def page_eligible(
         CorpusDocument, CorpusDocument.id == CorpusPageEmbedding.document_id
     ).where(
         CorpusDocument.licence_cleared_at.is_not(None),
+        CorpusDocument.deleted_at.is_(None),
         CorpusDocument.kind.in_(tuple(kinds)),
         owned,
         CorpusPageEmbedding.model == model,
@@ -605,6 +613,10 @@ async def resolve_page_passages(
             # than about its document — a re-ingested document holds retired and current
             # chunks at once, and both answer to the same `(document_id, page)`.
             CorpusChunk.superseded_at.is_(None),
+            # `deleted_at IS NULL` for the same reason, and here it *is* a document fact: a
+            # page ranked a moment ago can have been removed since, and resolving it would
+            # hand the turn text the student has just put away.
+            CorpusDocument.deleted_at.is_(None),
             or_(
                 *(
                     and_(CorpusChunk.document_id == document_id, CorpusChunk.page == page)

@@ -3,24 +3,38 @@ controlled field set (§16.1, §16.4).
 
 **Writing, not a library's writer.** `reference_manager/file_import.py` reads BibTeX and
 RIS because a student's upload is untrusted input a real parser should own; writing is
-the opposite problem; the field set is `ReferenceImportRecord`'s own five or six columns,
+the opposite problem; the field set is `ReferenceImportRecord`'s own few columns,
 and there is nothing on this side of the boundary that benefits from a general-purpose
 library's escaping and formatting choices over doing it directly.
 
+**One canonical type, whatever the vendor called it.** The raw type a vendor gave is kept on
+the record (`item_type`, `raw_metadata`), and `canonical_type` reduces it to Eulen's own
+vocabulary so a Mendeley, RIS, BibTeX or EndNote article exports as `@article`/`JOUR` rather
+than the `@misc`/`GEN` every non-Zotero source used to fall through to — and so the venue is
+written to the field its entry type expects (`journal`, `booktitle`, `publisher`, `school`),
+not always to `publisher`.
+
 **Two inputs, both defensible degradations of the same shape.** A `reference_import`
-Library item has a real `ReferenceImportRecord` behind it — full author/year/venue/DOI —
-and exports as a complete entry. Every other kind (`upload`, `pinned_passage`,
+Library item has a real `ReferenceImportRecord` behind it — full author/year/venue/DOI/abstract
+— and exports as a complete entry. Every other kind (`upload`, `pinned_passage`,
 `bookmark`) exports as a minimal `@misc`/`GEN` entry carrying only a title, because
 that is honestly all Eulen knows about it — no author or year is fabricated to fill a
 field a citation manager would otherwise expect.
+
+**LaTeX specials are escaped.** A generated `.bib` is LaTeX source: an unescaped `&`, `%`, `_`,
+`$`, `#`, `~`, `^` or `\\` in a title breaks the file or silently mangles it, so every field
+value is escaped on the way out (`_escape`). Importing the LaTeX that was in a `.bib` is not
+the goal; emitting LaTeX that compiles is.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Final
 
 from eulen.workspace.models import LibraryItem, ReferenceImportRecord
+from eulen.workspace.reference_manager.entries import canonical_type
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,25 +49,74 @@ class Citable:
     venue: str | None = None
     doi: str | None = None
     url: str | None = None
+    abstract: str | None = None
     item_type: str = "misc"
+    """A canonical `ItemType` value (`entries.canonical_type`), whatever the vendor called it."""
 
 
-_BIBTEX_TYPE_MAP: dict[str, str] = {
-    "journalArticle": "article",
+_BIBTEX_TYPES: Final[dict[str, str]] = {
+    "article": "article",
     "book": "book",
-    "bookSection": "incollection",
-    "conferencePaper": "inproceedings",
+    "chapter": "incollection",
+    "conference": "inproceedings",
     "thesis": "phdthesis",
     "report": "techreport",
+    "dataset": "misc",
+    "misc": "misc",
 }
-_RIS_TYPE_MAP: dict[str, str] = {
-    "journalArticle": "JOUR",
+"""`ItemType` value → BibTeX entry type."""
+
+_RIS_TYPES: Final[dict[str, str]] = {
+    "article": "JOUR",
     "book": "BOOK",
-    "bookSection": "CHAP",
-    "conferencePaper": "CONF",
+    "chapter": "CHAP",
+    "conference": "CONF",
     "thesis": "THES",
     "report": "RPRT",
+    "dataset": "DATA",
+    "misc": "GEN",
 }
+"""`ItemType` value → RIS `TY` tag."""
+
+_BIBTEX_VENUE_FIELD: Final[dict[str, str]] = {
+    "article": "journal",
+    "incollection": "booktitle",
+    "inproceedings": "booktitle",
+    "book": "publisher",
+    "phdthesis": "school",
+    "mastersthesis": "school",
+    "techreport": "institution",
+}
+"""Which BibTeX field a venue belongs in, by entry type; `howpublished` where none fits."""
+
+_RIS_VENUE_TAG: Final[dict[str, str]] = {
+    "JOUR": "JO",
+    "BOOK": "PB",
+    "CHAP": "T2",
+    "CONF": "T2",
+    "THES": "PB",
+    "RPRT": "PB",
+}
+"""Which RIS tag a venue belongs in, by record type; `T2` (secondary title) where none fits."""
+
+_BIBTEX_ESCAPES: Final[dict[str, str]] = {
+    "\\": r"\textbackslash{}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "{": r"\{",
+    "}": r"\}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+}
+"""The characters that break or corrupt LaTeX, and what each becomes.
+
+Applied in one pass over the value, so an escape this module introduces is never escaped
+again — `\textbackslash{}`'s own braces are the reason a `str.replace` chain would be wrong
+here.
+"""
 
 _KEY_SAFE_PATTERN = re.compile(r"[^A-Za-z0-9]+")
 
@@ -74,7 +137,8 @@ def citable_from(item: LibraryItem, record: ReferenceImportRecord | None) -> Cit
             venue=record.venue,
             doi=record.doi,
             url=record.url,
-            item_type=record.item_type or "misc",
+            abstract=record.abstract,
+            item_type=canonical_type(record.item_type).value,
         )
     return Citable(key=key_for(item.id.hex, item.title), title=item.title)
 
@@ -94,24 +158,27 @@ def key_for(identifier: str, title: str) -> str:
 
 
 def to_bibtex(citable: Citable) -> str:
-    entry_type = _BIBTEX_TYPE_MAP.get(citable.item_type, "misc")
+    entry_type = _BIBTEX_TYPES.get(citable.item_type, "misc")
     fields: list[tuple[str, str]] = [("title", citable.title)]
     if citable.authors:
         fields.append(("author", " and ".join(citable.authors)))
     if citable.year is not None:
         fields.append(("year", str(citable.year)))
     if citable.venue:
-        fields.append(("journal" if entry_type == "article" else "publisher", citable.venue))
+        fields.append((_BIBTEX_VENUE_FIELD.get(entry_type, "howpublished"), citable.venue))
+    if citable.abstract:
+        fields.append(("abstract", citable.abstract))
     if citable.doi:
         fields.append(("doi", citable.doi))
     if citable.url:
         fields.append(("url", citable.url))
-    body = ",\n".join(f"  {name} = {{{_escape_braces(value)}}}" for name, value in fields)
+    body = ",\n".join(f"  {name} = {{{_escape(value)}}}" for name, value in fields)
     return f"@{entry_type}{{{citable.key},\n{body}\n}}\n"
 
 
-def _escape_braces(value: str) -> str:
-    return value.replace("{", r"\{").replace("}", r"\}")
+def _escape(value: str) -> str:
+    """`value`, safe to sit inside a BibTeX field's braces."""
+    return "".join(_BIBTEX_ESCAPES.get(character, character) for character in value)
 
 
 def _single_line(value: str) -> str:
@@ -127,14 +194,16 @@ def _single_line(value: str) -> str:
 
 
 def to_ris(citable: Citable) -> str:
-    ris_type = _RIS_TYPE_MAP.get(citable.item_type, "GEN")
+    ris_type = _RIS_TYPES.get(citable.item_type, "GEN")
     lines = [f"TY  - {ris_type}"]
     lines.extend(f"AU  - {_single_line(author)}" for author in citable.authors)
     lines.append(f"TI  - {_single_line(citable.title)}")
     if citable.year is not None:
         lines.append(f"PY  - {citable.year}")
     if citable.venue:
-        lines.append(f"JO  - {_single_line(citable.venue)}")
+        lines.append(f"{_RIS_VENUE_TAG.get(ris_type, 'T2')}  - {_single_line(citable.venue)}")
+    if citable.abstract:
+        lines.append(f"AB  - {_single_line(citable.abstract)}")
     if citable.doi:
         lines.append(f"DO  - {_single_line(citable.doi)}")
     if citable.url:

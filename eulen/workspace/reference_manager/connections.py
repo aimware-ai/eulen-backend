@@ -65,6 +65,11 @@ class SyncOutcome(StrEnum):
     """How the last sync ended — a closed set a client writes its own copy for (§26.3)."""
 
     OK = "ok"
+    TRUNCATED = "truncated"
+    """The sync wrote what it read, but stopped at `reference_manager_import_max_entries`: more
+    entries remain than one run imports. Said so, rather than showing a short library as if it
+    were the whole of the student's own (§16.1)."""
+
     RATE_LIMITED = "rate_limited"
     """The vendor asked us to wait. The sync is retried; this is what the student sees meanwhile."""
 
@@ -291,7 +296,7 @@ async def record_sync(
         return
     connection.last_sync_at = now
     connection.last_sync_outcome = outcome.value
-    if outcome is SyncOutcome.OK:
+    if outcome in (SyncOutcome.OK, SyncOutcome.TRUNCATED):
         connection.last_sync_imported = imported
         connection.last_sync_skipped = skipped
         connection.status = ConnectionStatus.CONNECTED.value

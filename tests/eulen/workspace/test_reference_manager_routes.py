@@ -8,7 +8,6 @@ dispatch and every refusal are the application's own.
 
 from __future__ import annotations
 
-import types
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -19,6 +18,7 @@ import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select
 
+from eulen.accounts.models import User
 from eulen.security import secretbox
 from eulen.security.secretbox import SecretBox
 from eulen.workspace import reference_manager_router as routes
@@ -54,13 +54,18 @@ def _vendors(request: httpx2.Request) -> httpx2.Response:
 
 
 @pytest.fixture
-def configured(
-    api_app: FastAPI, workspace: WorkspaceRuntime, monkeypatch: pytest.MonkeyPatch
-) -> WorkspaceRuntime:
+def configured(api_app: FastAPI, workspace: WorkspaceRuntime) -> WorkspaceRuntime:
+    """A configured runtime whose shared HTTP client answers as the vendors do.
+
+    The routes reach the vendors through `runtime.http` — the process's own client, not a
+    fresh one per request — so the mock transport goes on that client rather than on a
+    module attribute the router no longer has.
+    """
     ASKED.clear()
     runtime = replace(
         workspace,
         secrets=BOX,
+        http=httpx2.AsyncClient(transport=httpx2.MockTransport(_vendors)),
         zotero_client_id="z-id",
         zotero_client_secret="z-secret",
         zotero_redirect_uri="https://eulen.test/v1/reference-managers/zotero/callback",
@@ -69,11 +74,6 @@ def configured(
         mendeley_redirect_uri="https://eulen.test/v1/reference-managers/mendeley/callback",
     )
     setattr(api_app.state, STATE_ATTRIBUTE, runtime)
-    vendor = types.SimpleNamespace(
-        AsyncClient=lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(_vendors)),
-        HTTPError=httpx2.HTTPError,
-    )
-    monkeypatch.setattr(routes, "httpx2", vendor)
     return runtime
 
 
@@ -327,6 +327,52 @@ async def test_the_list_shows_what_is_offered_and_how_each_connection_is_doing(
     assert secretbox.PREFIX not in listed.text
 
 
+async def test_a_sync_that_stopped_at_the_entry_cap_says_so_and_only_to_its_own_account(
+    api: httpx2.AsyncClient, student: uuid.UUID, configured: WorkspaceRuntime
+) -> None:
+    """§16.1: a sync runs on a worker, so its outcome — including one that stopped at the entry
+    cap — is readable afterwards, and only for its own account."""
+    other = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
+    async with configured.database.session() as session:
+        session.add(other)
+        await session.flush()
+        other_id = other.id
+    await _connect_directly(configured, student, ReferenceManagerVendor.ZOTERO)
+    await _connect_directly(configured, other_id, ReferenceManagerVendor.MENDELEY)
+    async with configured.database.session() as session:
+        await connections.record_sync(
+            session,
+            student,
+            ReferenceManagerVendor.ZOTERO,
+            connections.SyncOutcome.TRUNCATED,
+            now=datetime.now(UTC),
+            imported=1,
+            skipped=0,
+        )
+        await connections.record_sync(
+            session,
+            other_id,
+            ReferenceManagerVendor.MENDELEY,
+            connections.SyncOutcome.PROVIDER_ERROR,
+            now=datetime.now(UTC),
+        )
+
+    listed = await api.get("/v1/reference-managers", headers=bearer(TOKEN))
+
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    by_vendor = {entry["vendor"]: entry for entry in listed.json()}
+    zotero_connection = by_vendor["zotero"]["connection"]
+    assert zotero_connection["last_sync_outcome"] == "truncated"
+    assert zotero_connection["status"] == "connected"
+    assert zotero_connection["last_sync_at"] is not None
+    assert (
+        zotero_connection["last_sync_imported"],
+        zotero_connection["last_sync_skipped"],
+    ) == (1, 0)
+    # Another student's connection, and how its sync went, is theirs alone.
+    assert by_vendor["mendeley"]["connection"] is None
+
+
 async def test_a_vendor_the_deployment_cannot_protect_tokens_for_is_not_offered(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
@@ -440,20 +486,18 @@ async def test_syncing_a_vendor_that_is_not_connected_is_not_found(
 
 async def test_a_vendor_failing_during_authorization_is_unavailable_not_a_500(
     api: httpx2.AsyncClient,
+    api_app: FastAPI,
     student: uuid.UUID,
     configured: WorkspaceRuntime,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def down(_request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(500)
 
-    monkeypatch.setattr(
-        routes,
-        "httpx2",
-        types.SimpleNamespace(
-            AsyncClient=lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(down)),
-            HTTPError=httpx2.HTTPError,
-        ),
+    # The routes reach the vendor through the process's shared client (`runtime.http`).
+    setattr(
+        api_app.state,
+        STATE_ATTRIBUTE,
+        replace(configured, http=httpx2.AsyncClient(transport=httpx2.MockTransport(down))),
     )
     started = await api.post("/v1/reference-managers/mendeley/connect", headers=bearer(TOKEN))
     state = _state(started, routes._MENDELEY_STATE_COOKIE)

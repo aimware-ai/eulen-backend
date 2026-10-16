@@ -81,7 +81,9 @@ async def test_a_spreadsheet_exports_as_xlsx_and_csv(
 
     sheet = load_workbook(io.BytesIO(xlsx))["Grades"]
     assert (sheet["A1"].value, sheet["B1"].value) == ("Mitosis", 3)
-    assert csv.decode("utf-8").splitlines()[0].startswith("Mitosis")
+    # A BOM, so Excel reads an Arabic sheet as UTF-8 rather than in a legacy code page.
+    assert csv.startswith(b"\xef\xbb\xbf")
+    assert csv.decode("utf-8-sig").splitlines()[0].startswith("Mitosis")
 
 
 async def test_a_deck_exports_as_pptx(

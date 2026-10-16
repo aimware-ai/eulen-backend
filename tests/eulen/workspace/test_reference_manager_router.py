@@ -71,6 +71,16 @@ def test_a_mismatched_cookie_is_refused() -> None:
         )
 
 
+def test_a_non_ascii_state_is_a_mismatch_not_a_type_error() -> None:
+    """`state` comes from a query parameter, so it need not be ASCII. `secrets.compare_digest`
+    refuses a non-ASCII `str`, and the `TypeError` it raised was not an `ApiError`, so a
+    forged state answered an unauthenticated `500` instead of the refusal it earns — the
+    comparison is over UTF-8 bytes now (§21.2)."""
+    request = _request_with_cookie(_ZOTERO_STATE_COOKIE, "abc123")
+    with pytest.raises(StateMismatchError):
+        _verify_state_cookie(request, _ZOTERO_STATE_COOKIE, "état")
+
+
 def test_the_cookie_is_set_http_only_secure_and_samesite_lax() -> None:
     """`SameSite=Lax` (not `Strict`) is load-bearing: the vendor's own redirect back to
     our callback is a cross-site top-level `GET`, which `Strict` would drop the cookie

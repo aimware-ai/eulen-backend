@@ -35,7 +35,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any, ClassVar
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import (
     BaseSettings,
     EnvSettingsSource,
@@ -1868,6 +1868,52 @@ class AppSettings(BaseSettings):
     single sitting produces — and the bound exists for the reason `fetch_max_bytes` does:
     an unbounded write is an unbounded allocation and an unbounded row, whichever student
     or assistant edit happens to produce it."""
+
+    # ------------------------------------------- workspace workload limits (§6.4) ---
+    #
+    # §6.4's global per-minute limiter is a general abuse control; it does not bound how much
+    # *work* one account can queue, and these routes each cost orders of magnitude more than a
+    # read — an export render is CPU-bound work on a shared worker, a reference sync reads a
+    # whole external library, an upload holds credits and hands a file to the pipeline. Each
+    # gets its own hourly window so one account cannot make the shared workers do an hour's
+    # work in a minute. They are infrastructure controls, not metering: over one is a bare
+    # `429` with no copy, because no honest student reaches it (§6.4, §18).
+
+    export_rate_limit_per_hour: int = Field(default=60, gt=0)
+    """Export renders one account may request per hour (§16.4)."""
+
+    reference_import_rate_limit_per_hour: int = Field(default=30, gt=0)
+    """Reference-manager syncs and file imports one account may start per hour (§16.1)."""
+
+    library_upload_rate_limit_per_hour: int = Field(default=120, gt=0)
+    """Library uploads one account may open per hour (§16.1)."""
+
+    @model_validator(mode="after")
+    def _workload_limits_can_bind(self) -> AppSettings:
+        """Refuse a workload limit the global limiter would always answer first (§6.4).
+
+        **A limit that cannot be reached is not a limit.** `rate_limit_per_user_per_minute`
+        admits at most that many requests a minute, so an hourly workload limit above sixty
+        times it could never fire: the generic limiter would refuse every request long before
+        the workload's own window filled. An operator who set one would believe they had a bound
+        they did not, and nothing else in the system would tell them.
+
+        Checked here rather than left to a comment, because a number in a deployment's
+        environment is exactly the kind of value nobody re-derives.
+        """
+        ceiling = self.rate_limit_per_user_per_minute * 60
+        for name in (
+            "export_rate_limit_per_hour",
+            "reference_import_rate_limit_per_hour",
+            "library_upload_rate_limit_per_hour",
+        ):
+            limit = getattr(self, name)
+            if limit > ceiling:
+                raise ValueError(
+                    f"{name} is {limit}, above the {ceiling} requests an hour the per-minute "
+                    "limit already admits — the global limiter would refuse first"
+                )
+        return self
 
     # ------------------------------------------------------ analytics (§23) — P12 ---
 

@@ -7,6 +7,7 @@ Pure — no database, no worker.
 
 from __future__ import annotations
 
+import codecs
 import inspect
 import io
 import tracemalloc
@@ -218,7 +219,7 @@ def test_one_cell_given_twice_under_two_spellings_is_refused_not_overwritten() -
 def test_the_csv_of_an_ordinary_sheet_is_its_rows() -> None:
     sheet = _model(_sheet(_tab("S", A1="Name", C1="Score", A3="Alice, B.", C3='say "hi"')))
 
-    rows = render_sheet_csv(sheet).decode().splitlines()
+    rows = render_sheet_csv(sheet).decode("utf-8-sig").splitlines()
 
     assert rows == ["Name,,Score", '"Alice, B.",,"say ""hi"""']
 
@@ -226,11 +227,15 @@ def test_the_csv_of_an_ordinary_sheet_is_its_rows() -> None:
 def test_the_csv_carries_arabic_as_utf_8() -> None:
     sheet = _model(_sheet(_tab("S", A1="المجموع", B1="٩٥")))
 
-    assert render_sheet_csv(sheet).decode("utf-8").strip() == "المجموع,٩٥"
+    csv_bytes = render_sheet_csv(sheet)
+
+    # A BOM, so Excel reads it as UTF-8 rather than in the machine's legacy code page.
+    assert csv_bytes.startswith(codecs.BOM_UTF8)
+    assert csv_bytes.decode("utf-8-sig").strip() == "المجموع,٩٥"
 
 
-def test_an_empty_sheet_is_an_empty_csv() -> None:
-    assert render_sheet_csv(_model(_sheet(_tab("S")))) == b""
+def test_an_empty_sheet_is_a_csv_of_its_bom_alone() -> None:
+    assert render_sheet_csv(_model(_sheet(_tab("S")))) == codecs.BOM_UTF8
 
 
 def test_the_csv_is_produced_one_row_at_a_time() -> None:
@@ -239,6 +244,7 @@ def test_the_csv_is_produced_one_row_at_a_time() -> None:
     rows = iter_sheet_csv(sheet)
 
     assert inspect.isgenerator(rows)
+    assert next(rows) == codecs.BOM_UTF8
     assert next(rows) == b"1,,\r\n"
     assert next(rows) == b"2,,\r\n"
     assert next(rows) == b"3,,4\r\n"
@@ -249,7 +255,7 @@ def test_the_csv_is_produced_one_row_at_a_time() -> None:
 def test_the_first_tab_only_is_exported() -> None:
     sheet = _model(_sheet(_tab("One", A1="first"), _tab("Two", A1="second")))
 
-    assert render_sheet_csv(sheet) == b"first\r\n"
+    assert render_sheet_csv(sheet) == codecs.BOM_UTF8 + b"first\r\n"
 
 
 def _attack(rows: int) -> content.SheetContent:

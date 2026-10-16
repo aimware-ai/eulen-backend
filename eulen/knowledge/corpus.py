@@ -30,7 +30,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import literal, or_, select, update
+from sqlalchemy import ColumnElement, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import ModelCall
@@ -283,6 +283,11 @@ async def coverage(
         .select_from(CorpusDocument)
         .where(
             CorpusDocument.licence_cleared_at.is_not(None),
+            # A removed document is not material this rung holds (§16.1). Without this, a
+            # student whose only upload they had just removed would be told their personal
+            # material exists and matched nothing — `empty` — when the honest answer is
+            # `absent`: there is nothing there.
+            CorpusDocument.deleted_at.is_(None),
             CorpusDocument.kind.in_(tuple(kinds)),
         )
     )
@@ -327,39 +332,79 @@ async def chunk_texts(
     return {row.id: (row.text, row.page) for row in rows}
 
 
-async def citable_chunk_texts(
-    session: AsyncSession, chunk_ids: Sequence[uuid.UUID], *, user_id: uuid.UUID
-) -> dict[uuid.UUID, tuple[str, int | None]]:
-    """`chunk_texts`, restricted to the chunks `user_id` is allowed to cite.
+@dataclass(frozen=True, slots=True)
+class CitableChunk:
+    """A passage a Writer document may cite, with the source it belongs to (§10.12, §16.2).
 
-    **For a citation being *introduced*, as opposed to one being resolved.** `chunk_texts`
-    answers "what did this citation point at" and applies no filter, because a released
-    answer's citation must keep resolving. A student writing a *new* citation into a
-    document is making a claim about a source, and that claim must be about a source they
-    may read: the document is licence-cleared (`eligible()`'s unconditional gate, §10.3.1)
-    and is either the corpus's or their own. Another student's private upload is absent from
-    the result exactly as a chunk that does not exist is, so the caller cannot tell the two
-    apart — checking a quotation against text one may not read would otherwise be an oracle
-    for it.
+    The source's id and title travel with the text because a citation keeps a **snapshot** of
+    them: when the source is later deleted its chunks are purged and the citation's pointer to
+    them goes with it, and what keeps the bibliography honest afterwards is the title captured
+    at the moment the citation was verified.
+    """
 
-    Superseded chunks stay citable: they are text a source once contained, and a document
-    quoting an earlier edition is quoting something real.
+    text: str
+    page: int | None
+    document_id: uuid.UUID
+    document_title: str
+
+
+async def chunk_texts_readable(
+    session: AsyncSession, *, user_id: uuid.UUID | None, chunk_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, CitableChunk]:
+    """Every named chunk **this caller may cite**, with its source (§10.12, §32.21).
+
+    `chunk_texts` resolves a citation already written — a released answer whose footnote must
+    keep pointing at what it pointed at, so it applies no filter at all. A *new* citation is
+    a different question: it asserts a source the student can stand behind, and §32.21 puts
+    the tenant filter in application code, so the predicates retrieval already applies are
+    applied here too — the document is ownerless or the student's own, it is licence-cleared
+    (§10.3.1), and it has not been removed from the student's Library (§16.1). A chunk that
+    fails any of them is absent from the result, which the caller reads as "no such source"
+    exactly as it reads a chunk that never existed.
+
+    Supersession is deliberately not filtered: a passage the corpus has since re-ingested is
+    still what the answer quoted, and refusing it would make an old document uneditable for a
+    reason the student cannot see. This mirrors `chunk_texts`'s resolution semantics while
+    adding the authorization `chunk_texts` never needed.
     """
     if not chunk_ids:
         return {}
+    owned: ColumnElement[bool] = CorpusDocument.owner_user_id.is_(None)
+    if user_id is not None:
+        owned = or_(owned, CorpusDocument.owner_user_id == user_id)
     rows = await session.execute(
-        select(CorpusChunk.id, CorpusChunk.text, CorpusChunk.page)
+        select(
+            CorpusChunk.id.label("chunk_id"),
+            CorpusChunk.text,
+            CorpusChunk.page,
+            CorpusDocument.id.label("document_id"),
+            CorpusDocument.title,
+        )
         .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
         .where(
             CorpusChunk.id.in_(tuple(chunk_ids)),
+            owned,
             CorpusDocument.licence_cleared_at.is_not(None),
-            or_(CorpusDocument.owner_user_id.is_(None), CorpusDocument.owner_user_id == user_id),
+            # A third predicate, on the same terms as the other two: a source the student has
+            # removed from their Library is not one a *new* citation may point at (§16.1). Its
+            # row is still here — that is what lets the removal be undone — so nothing but this
+            # filter stands between a removed document and a fresh claim about it.
+            CorpusDocument.deleted_at.is_(None),
         )
     )
-    return {row.id: (row.text, row.page) for row in rows}
+    return {
+        row.chunk_id: CitableChunk(
+            text=row.text,
+            page=row.page,
+            document_id=row.document_id,
+            document_title=row.title,
+        )
+        for row in rows
+    }
 
 
 __all__ = [
+    "CitableChunk",
     "EmbedManyFn",
     "Embedded",
     "PageEmbedFn",
@@ -369,6 +414,6 @@ __all__ = [
     "add_embedding",
     "add_page_embedding",
     "chunk_texts",
-    "citable_chunk_texts",
+    "chunk_texts_readable",
     "coverage",
 ]

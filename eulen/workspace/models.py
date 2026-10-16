@@ -169,6 +169,30 @@ class LibraryItem(Base, UserScopedMixin):
         UniqueConstraint("source_record_id", name="uq_library_items_source_record_id"),
         Index("ix_library_items_user_id_created_at", "user_id", "created_at"),
         Index("ix_library_items_tags", "tags", postgresql_using="gin"),
+        # **One Library entry per student per file, enforced by the database** (§16.1, §32.22).
+        # This is the invariant the upload path reads for, so it is also the index that serves
+        # that read. Partial, because only an upload has a digest — a bookmark, a pinned passage
+        # and an imported entry have none, and "the same bytes twice" is a statement about
+        # uploads alone.
+        #
+        # A constraint rather than a lookup because a lookup is a read followed by a write: two
+        # simultaneous uploads of one file both read "no" and both insert, which is two
+        # ingestions, two OCR bills and two embedding runs for bytes the student already has.
+        # `data/locks.py` serialises the race so the loser takes the ordinary path; this is what
+        # makes the duplicate impossible for a writer that never takes that lock.
+        Index(
+            "uq_library_items_user_upload_sha256",
+            "user_id",
+            "sha256",
+            unique=True,
+            postgresql_where=sql_text("sha256 IS NOT NULL"),
+        ),
+        # Soft deletion's small side, on `corpus_documents.deleted_at`'s reasoning.
+        Index(
+            "ix_library_items_deleted_at",
+            "deleted_at",
+            postgresql_where=sql_text("deleted_at IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -205,6 +229,21 @@ class LibraryItem(Base, UserScopedMixin):
     source_record_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The bibliographic record backing a `reference_import`. Unique where set, because
     one imported record is one Library entry (§16.1's dedup)."""
+
+    deleted_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the student removed this item from their Library, or null while it is there (§16.1).
+
+    **Removal is not destruction** (`corpus_documents.deleted_at` carries the argument in full).
+    What this column is, specifically, is the *visibility* bit: a non-null value keeps the item
+    out of `list_items`, out of `get_item`, and — through `corpus_documents.deleted_at` — out of
+    retrieval and out of anything a new citation may point at. Nothing is dropped, so a re-upload
+    of the identical bytes restores this row and its ids rather than replacing them.
+
+    **Paired with the document's own column rather than a join.** A bookmark owns no document
+    and is still an item a student may remove, so the item needs the bit regardless; and the
+    corpus layer must never read `library_items` to decide what retrieval may return (§1's
+    dependency direction), so the document carries its own copy of the same fact.
+    """
 
     # ------------------------------------------------------------- upload ingestion ---
     # Mirrors `chat/attachments.py`'s `Attachment` columns, for the `upload` kind only.
@@ -279,6 +318,10 @@ class ReferenceImportRecord(Base, UserScopedMixin):
     )
     venue: Mapped[str | None] = mapped_column(default=None)
     url: Mapped[str | None] = mapped_column(default=None)
+    abstract: Mapped[str | None] = mapped_column(default=None)
+    """The record's abstract, where the vendor supplied one. Carried to BibTeX/RIS export and
+    into the item's metadata chunk, so an imported paper is retrievable by what it is about
+    (§16.1, §16.4)."""
     item_type: Mapped[str | None] = mapped_column(default=None)
     """The vendor's own item-type string (`journalArticle`, `book`, ...), kept as text
     rather than an enum for the reason `corpus_documents.parse_engine` is: three vendors
@@ -386,6 +429,13 @@ class Document(Base, UserScopedMixin):
     """The current, structured content — never HTML, never a rendered blob (§16.2,
     §32.54). Its shape is `eulen/workspace/writer_content.py`'s, keyed by `kind`."""
 
+    version: Mapped[int] = mapped_column(
+        Integer, default=1, server_default=sql_text("1"), nullable=False
+    )
+    """The document's revision counter, incremented on every write that changes content
+    (§16.2). A client sends the version it loaded as `If-Match`; a save against a version
+    another device has moved past is refused (`409`) rather than silently overwriting it."""
+
     updated_at: Mapped[datetime] = mapped_column(
         server_default=func.now(), onupdate=func.now(), nullable=False
     )
@@ -413,6 +463,10 @@ class DocumentRevision(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     document_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     content: Mapped[dict[str, Any]] = mapped_column(JSONB(none_as_null=True), nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    """The document's `version` at the moment of this write — a total order for the history
+    (§16.2). `created_at` alone cannot order it: two revisions written in one transaction
+    share that transaction's instant exactly, which leaves "the one before this" to chance."""
     origin: Mapped[RevisionOrigin] = mapped_column(
         _enum(RevisionOrigin, "revision_origin"), nullable=False
     )
@@ -442,6 +496,12 @@ class DocumentCitation(Base):
             ["document_revisions.id"],
             name="fk_document_citations_revision_id_document_revisions",
         ),
+        ForeignKeyConstraint(
+            ["chunk_id"],
+            ["corpus_chunks.id"],
+            name="fk_document_citations_chunk_id_corpus_chunks",
+            ondelete="SET NULL",
+        ),
         Index("ix_document_citations_revision_id", "revision_id"),
     )
 
@@ -451,7 +511,23 @@ class DocumentCitation(Base):
     chunk_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """References `corpus_chunks` by name rather than by import, exactly as
     `message_citations.chunk_id` does — the direction of the dependency stays the one §1
-    draws. Null for a citation whose verification failed to resolve a chunk at all."""
+    draws. `ON DELETE SET NULL` (migration 0029), so a source a student deletes purges its
+    chunks and this row keeps the quoted words with only its pointer cleared
+    (`knowledge/lifecycle.purge`) — the guarantee `message_citations` gives a released
+    answer, made declarative here. Also null for a citation whose verification never
+    resolved a chunk."""
+
+    source_chunk_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The chunk the citation named **as written**, which outlives the pointer above
+    (migration 0032). A deleted source nulls `chunk_id` through the foreign key; this keeps the
+    identity the snapshot belongs to, so the export can tell "the source is gone" from "there
+    never was one"."""
+    source_document_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The corpus document the passage came from, as written — the snapshot's provenance."""
+    source_title: Mapped[str | None] = mapped_column(default=None)
+    """The source's title at the moment the citation was verified (§16.2). It is what a
+    bibliography line names once the source itself is gone, so a removed source is *marked*
+    rather than silently rendered as a bare quotation."""
 
     quote: Mapped[str] = mapped_column(nullable=False)
     page: Mapped[int | None] = mapped_column(Integer, default=None)

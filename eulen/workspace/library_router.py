@@ -13,15 +13,21 @@ from typing import Annotated
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.credits import refusal_error
-from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
+from eulen.accounts.dependencies import (
+    ConsumingPrincipalDep,
+    PrincipalDep,
+    enforce_workload_limit,
+)
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
 from eulen.accounts.storage import require_room
 from eulen.accounts.subscriptions import Subscription
+from eulen.data.locks import lock_content_address
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.knowledge.ingestion.metering import one_page_hold
@@ -120,6 +126,12 @@ async def create_upload(
     `POST /v1/attachments` uses (§7.6, §16.1, §18.5)."""
     runtime = runtime_of(request)
     accounts = accounts_runtime_of(request)
+    await enforce_workload_limit(
+        request,
+        principal,
+        action="library_upload",
+        setting="library_upload_rate_limit_per_hour",
+    )
 
     # The same two refusals a chat attachment gets, from the same registry: a type this
     # deployment cannot read is not offered, and the cap is the row's own. A Library door that
@@ -134,19 +146,13 @@ async def create_upload(
     digest = body.sha256.casefold()
     retrying: uuid.UUID | None = None
     async with runtime.database.session() as session:
-        existing = await _existing_upload(session, principal.user_id, digest)
-        if existing is not None and existing.ingest_status is LibraryIngestStatus.FAILED:
-            # A failed upload is retried by uploading it again (see `POST /v1/attachments`).
-            retrying = existing.id
-        elif existing is not None:
-            session.expunge_all()
-            stored = (
-                await runtime.storage.exists(existing.storage_key)
-                if runtime.storage.is_configured() and existing.storage_key is not None
-                else False
-            )
-            upload = None if stored else await _upload_for(request, existing)
-            return _response(existing, upload=upload)
+        # Serialised here as well as at the insert, so two simultaneous requests for one file
+        # cannot both find a removed item and both restore it, and so the answer a client gets is
+        # decided by the order the locks were taken rather than by the order the reads ran.
+        await lock_content_address(session, str(principal.user_id), digest)
+        answered, retrying = await _settle_existing(request, session, principal, digest)
+    if answered is not None:
+        return answered
 
     async with runtime.database.session() as session:
         await require_room(
@@ -174,30 +180,55 @@ async def create_upload(
     key = content_addressed_key(StoragePrefix.ATTACHMENT, digest)
     already_stored = await runtime.storage.exists(key) if runtime.storage.is_configured() else False
 
-    async with runtime.database.session() as session:
-        item = await session.get(LibraryItem, retrying) if retrying is not None else None
-        if item is None:
-            item = LibraryItem(
-                id=uuid.uuid4(),
-                user_id=principal.user_id,
-                kind=LibraryItemKind.UPLOAD,
-                title=body.filename.strip()[:200] or "Untitled upload",
-                tags=list(body.tags),
-                mime=entry.mime,
-                bytes=body.bytes,
-                sha256=digest,
-                storage_key=key,
-                ingest_status=LibraryIngestStatus.PENDING,
-            )
-            session.add(item)
-        else:
-            item.mime = entry.mime
-            item.ingest_status = LibraryIngestStatus.PENDING
-            item.ingest_status_changed_at = datetime.now(UTC)
-            item.error_reason = None
-        await session.flush()
-        upload = None if already_stored else await _upload_for(request, item)
-        created = _response(item, upload=upload)
+    try:
+        async with runtime.database.session() as session:
+            # **Serialised on the content address before deciding to insert** (`data/locks.py`).
+            # The read above and this write are separate transactions, so a request for the same
+            # bytes may have committed in between — and the answer then is that request's entry,
+            # not a second ingestion of a file the student already has.
+            await lock_content_address(session, str(principal.user_id), digest)
+            # Re-applied under the lock, through the *same* function the read above used: between
+            # that read and here the request this one is racing may have committed, and the answer
+            # is then its entry — or its row to retry, where that is what its state means. A second
+            # copy of that rule is how the retry stopped working.
+            answered, discovered = await _settle_existing(request, session, principal, digest)
+            if answered is not None:
+                await _return_reservation(request, principal, admission.reservation.id)
+                return answered
+            retrying = discovered if discovered is not None else retrying
+
+            item = await session.get(LibraryItem, retrying) if retrying is not None else None
+            if item is None:
+                item = LibraryItem(
+                    id=uuid.uuid4(),
+                    user_id=principal.user_id,
+                    kind=LibraryItemKind.UPLOAD,
+                    title=body.filename.strip()[:200] or "Untitled upload",
+                    tags=list(body.tags),
+                    mime=entry.mime,
+                    bytes=body.bytes,
+                    sha256=digest,
+                    storage_key=key,
+                    ingest_status=LibraryIngestStatus.PENDING,
+                )
+                session.add(item)
+            else:
+                item.mime = entry.mime
+                item.ingest_status = LibraryIngestStatus.PENDING
+                item.ingest_status_changed_at = datetime.now(UTC)
+                item.error_reason = None
+            await session.flush()
+            upload = None if already_stored else await _upload_for(request, item)
+            created = _response(item, upload=upload)
+    except IntegrityError:
+        # The unique index is the invariant, and this is its one legitimate refusal: a writer that
+        # did not take the lock above — another process, an older deploy mid-rollout — inserted
+        # the row first. It is not an error to report: the reservation is returned in full
+        # (nothing was ingested) and the answer is the entry that won.
+        settled = await _after_duplicate(request, principal, digest, admission.reservation.id)
+        if settled is None:
+            raise  # a constraint violation with no competing row: a real defect, not this race
+        return settled
 
     dispatched = await _enqueue(
         request,
@@ -218,9 +249,106 @@ async def create_upload(
     )
 
 
+async def _answered(request: Request, item: LibraryItem) -> LibraryItemResponse:
+    """The answer for an entry this student already holds (§32.22).
+
+    The row itself, and an upload URL **only** where the object is still missing: a re-`POST` after
+    a completed upload is a client that lost the response, not one that needs to send the bytes
+    again.
+    """
+    runtime = runtime_of(request)
+    stored = (
+        await runtime.storage.exists(item.storage_key)
+        if runtime.storage.is_configured() and item.storage_key is not None
+        else False
+    )
+    return _response(item, upload=None if stored else await _upload_for(request, item))
+
+
+async def _settle_existing(
+    request: Request, session: AsyncSession, principal: ConsumingPrincipalDep, digest: str
+) -> tuple[LibraryItemResponse | None, uuid.UUID | None]:
+    """What this student's existing entry for these bytes means for *this* request (§16.1).
+
+    Reads the row under the caller's lock and applies the one policy both reads need — which is why
+    it is a function rather than a block. The read before the reservation and the re-read under the
+    lock have to reach the same conclusion, and a second copy of this rule is exactly how the retry
+    below stops working.
+
+    - a **removed** entry is restored and then answered: identical bytes are how a student undoes a
+      removal, and nothing is charged for it — the chunks, vectors and page renders are all still
+      there and the entry never left `ready`;
+    - a **failed** one is not answered at all; it is the id to retry, because returning a dead row
+      makes every transient failure permanent (`POST /v1/attachments` makes the same call);
+    - anything else is answered exactly as a repeat `POST` of the same file would be.
+
+    `(None, None)` means there is no entry, and the caller creates one.
+    """
+    existing = await _existing_upload(session, principal.user_id, digest)
+    if existing is None:
+        return None, None
+    if existing.deleted_at is not None:
+        existing = await library.restore_item(session, principal.user_id, existing.id)
+    if existing.ingest_status is LibraryIngestStatus.FAILED:
+        return None, existing.id
+    session.expunge_all()
+    return await _answered(request, existing), None
+
+
+async def _return_reservation(
+    request: Request, principal: ConsumingPrincipalDep, reservation_id: uuid.UUID
+) -> None:
+    """Give back a hold nothing was ingested against (§18.5).
+
+    The mirror of `_enqueue`'s failure path: a request that ends without dispatching a job has read
+    no bytes and written no vectors, so the reservation goes back in full rather than expiring as a
+    charge for work nobody did. A student who double-taps upload must not pay for two ingestions
+    of one file — and must not pay for the one that never happened either.
+    """
+    accounts = accounts_runtime_of(request)
+    async with accounts.database.session() as session:
+        await accounts.credits.release_by_id(
+            session,
+            principal.entitlements.subscription,
+            reservation_id=reservation_id,
+            at=datetime.now(UTC),
+        )
+
+
+async def _after_duplicate(
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    digest: str,
+    reservation_id: uuid.UUID,
+) -> LibraryItemResponse | None:
+    """What a request that lost the race for its own content address answers with (§32.22).
+
+    The reservation is returned first and unconditionally: nothing was ingested either way. Then
+    the entry that won is read back through the same policy a repeat `POST` gets — the same id, and
+    an upload URL only where the bytes are still missing.
+
+    `None` where no competing row exists, which is not this race at all but a genuine constraint
+    violation; the caller re-raises rather than disguising a defect as a success.
+    """
+    await _return_reservation(request, principal, reservation_id)
+    async with runtime_of(request).database.session() as session:
+        answered, _ = await _settle_existing(request, session, principal, digest)
+    return answered
+
+
 async def _existing_upload(
     session: AsyncSession, user_id: uuid.UUID, digest: str
 ) -> LibraryItem | None:
+    """This student's item for these exact bytes, live or removed, **taken with a write lock**.
+
+    The lock is what makes the upload path concurrency-safe against itself: two requests for the
+    same file serialise here, so the second observes the first's outcome — a restored item reads
+    as a live one and is answered as "already stored" — rather than both deciding to restore, or
+    one restoring while the other starts a second ingestion of the same bytes.
+
+    Removed items are *included* deliberately: skipping them was what made a re-upload create a
+    second, freshly-billed ingestion of a file the corpus already held.
+    """
     found = await session.execute(
         select(LibraryItem)
         .where(
@@ -230,6 +358,7 @@ async def _existing_upload(
         )
         .order_by(LibraryItem.created_at.desc())
         .limit(1)
+        .with_for_update()
     )
     return found.scalars().first()
 
@@ -322,19 +451,49 @@ async def update_library_item(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Remove a Library item",
 )
-async def delete_library_item(
+async def remove_library_item(
     request: Request, principal: PrincipalDep, item_id: uuid.UUID
 ) -> None:
+    """Take an item out of the Library, reversibly (§16.1).
+
+    Nothing is destroyed and nothing is deleted from storage, so there is nothing to clean up
+    after the commit — the item's own row, its document's chunks and vectors and the citations
+    pointing at them all stay where they are, and stop being used. An identical re-upload
+    (`POST /v1/library/items/upload`, same `sha256`) restores it with the same ids; a student who
+    wants it gone for good asks for that explicitly, at `DELETE .../permanent`."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        orphaned = await library.delete_item(session, principal.user_id, item_id)
-    # After the commit, so a rolled-back removal never loses a render it kept. A failure here is
-    # logged and the removal still stands: the rows are gone and nothing names the object.
+        await library.remove_item(session, principal.user_id, item_id)
+
+
+@router.delete(
+    "/library/items/{item_id}/permanent",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Erase a Library item permanently",
+)
+async def erase_library_item(request: Request, principal: PrincipalDep, item_id: uuid.UUID) -> None:
+    """Remove a Library item and its data for good — the explicit, irreversible act (§16.1).
+
+    A separate route rather than a parameter, so a client that meant the reversible removal
+    cannot reach this one by sending the wrong flag: `DELETE /library/items/{id}` never destroys
+    anything, and this never has a partial mode.
+
+    What it deletes is what the item owns — its document, chunks, vectors, page addresses, OCR
+    checkpoint, bibliographic record and the item row — plus the stored bytes **only where no
+    other row names them**, because user uploads are content-addressed and two students who
+    uploaded the same file share one object (`library.erase_item`). Citation rows survive with
+    their pointers nulled: a quotation in a student's own document is their content, not the
+    removed source's."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        orphaned = await library.erase_item(session, principal.user_id, item_id)
+    # After the commit, so a rolled-back erasure never destroys an object the database still
+    # names. A failure here is logged and the erasure still stands: the rows are gone.
     for key in orphaned:
         try:
             await runtime.storage.delete(key)
         except Exception:
-            logger.warning("A removed item's page render could not be deleted", exc_info=True)
+            logger.warning("An erased item's stored object could not be deleted", exc_info=True)
 
 
 @router.get(

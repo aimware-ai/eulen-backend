@@ -415,6 +415,142 @@ async def _item(runtime: WorkspaceRuntime, item_id: str) -> LibraryItem:
         return item
 
 
+class TestSimultaneousUploads:
+    """§32.22's content address, under the one condition a lookup cannot survive on its own."""
+
+    async def test_two_at_once_become_one_entry_one_job_and_one_open_hold(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        stored: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        """Two simultaneous `POST`s for one file must not be two uploads.
+
+        Both requests read "no entry yet" before either writes, which is the race the constraint
+        cannot avoid on its own. The advisory lock makes the second wait for the first, find its
+        entry and take the ordinary "already uploaded" path — having returned the hold it took in
+        the meantime — and the unique index makes that outcome the only possible one.
+        """
+        data = NOTES + f"\n<!-- {uuid.uuid4()} -->\n".encode()
+
+        first, second = await asyncio.gather(
+            api.post("/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN)),
+            api.post("/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN)),
+        )
+
+        assert {first.status_code, second.status_code} == {status.HTTP_201_CREATED}, (
+            first.text,
+            second.text,
+        )
+        # One entry: the same id from both, not two rows for one file.
+        assert first.json()["id"] == second.json()["id"]
+        # One ingestion: a second job would be a second OCR bill and a second embedding run.
+        assert len(queue.jobs) == 1
+        # And exactly one hold still open — the loser's was returned in full rather than expiring
+        # as a charge for an ingestion nobody ran (§18.5).
+        entries = await _ledger(stored)
+        open_holds = [entry for entry in entries if entry.status is not LedgerStatus.RELEASED]
+        assert len(open_holds) == 1
+
+        listed = (await api.get("/v1/library/items", headers=bearer(TOKEN))).json()
+        assert len(listed) == 1
+
+
+class TestRemovalRestorationAndErasure:
+    """§16.1's two-step lifecycle over the wire: removal is reversible, erasure is not."""
+
+    async def _ingested(
+        self,
+        api: httpx2.AsyncClient,
+        api_app: FastAPI,
+        stored: WorkspaceRuntime,
+        queue: RecordingQueue,
+        data: bytes,
+    ) -> str:
+        """A Library upload that has been ingested and is `ready`, and its item id."""
+        await api.post("/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN))
+        [(_, (item_id, reservation_id))] = queue.jobs
+        await stored.storage.put(StoragePrefix.ATTACHMENT, data, content_type=MARKDOWN)
+        assert (
+            await workspace_jobs.ingest_library_item(
+                ctx(jobs_for(api_app, stored)), item_id, reservation_id
+            )
+            == "ready"
+        )
+        return item_id
+
+    async def test_removing_hides_the_item_and_the_identical_bytes_restore_it_for_free(
+        self,
+        api_app: FastAPI,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        stored: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        """The whole point of soft deletion, end to end: the item comes back as *itself* — the
+        same id, still `ready` — with no second ingestion and nothing charged (§16.1, §18.5)."""
+        data = NOTES + f"\n<!-- {uuid.uuid4()} -->\n".encode()
+        item_id = await self._ingested(api, api_app, stored, queue, data)
+        charged = await _charged(stored)
+        dispatched = list(queue.jobs)
+
+        removed = await api.delete(f"/v1/library/items/{item_id}", headers=bearer(TOKEN))
+        assert removed.status_code == status.HTTP_204_NO_CONTENT
+        assert (await api.get("/v1/library/items", headers=bearer(TOKEN))).json() == []
+
+        again = await api.post(
+            "/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN)
+        )
+
+        assert again.status_code == status.HTTP_201_CREATED, again.text
+        body = again.json()
+        assert body["id"] == item_id  # the same item, not a second one for the same file
+        assert body["ingest_status"] == "ready"  # it never left `ready`: nothing to redo
+        assert body["upload"] is None  # the bytes are still stored, so no URL is handed out
+        assert queue.jobs == dispatched  # no job: nothing was re-ingested
+        assert await _charged(stored) == charged  # and nothing was charged again
+        listed = (await api.get("/v1/library/items", headers=bearer(TOKEN))).json()
+        assert [item["id"] for item in listed] == [item_id]
+
+    async def test_removal_alone_destroys_nothing_and_erasure_drops_the_rows(
+        self,
+        api_app: FastAPI,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        stored: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        """The two routes are different acts: the plain `DELETE` keeps every row, and only the
+        explicitly named erasure removes them (§16.1)."""
+        data = NOTES + f"\n<!-- {uuid.uuid4()} -->\n".encode()
+        item_id = uuid.UUID(await self._ingested(api, api_app, stored, queue, data))
+
+        removed = await api.delete(f"/v1/library/items/{item_id}", headers=bearer(TOKEN))
+        assert removed.status_code == status.HTTP_204_NO_CONTENT
+        async with stored.database.session() as session:
+            kept = await session.get(LibraryItem, item_id)
+            document = await session.get(CorpusDocument, item_id)
+            assert kept is not None and kept.deleted_at is not None
+            # The ingested document is kept — hidden rather than deleted — which is the row an
+            # identical re-upload needs to hand back what the student already paid for.
+            assert document is not None and document.deleted_at is not None
+            chunks = (
+                await session.execute(select(CorpusChunk).where(CorpusChunk.document_id == item_id))
+            ).scalars()
+            assert chunks.all() != []
+
+        erased = await api.delete(f"/v1/library/items/{item_id}/permanent", headers=bearer(TOKEN))
+
+        assert erased.status_code == status.HTTP_204_NO_CONTENT
+        async with stored.database.session() as session:
+            assert await session.get(LibraryItem, item_id) is None
+            assert await session.get(CorpusDocument, item_id) is None
+        # Gone is gone: the resource no longer exists, so a second call is a `not_found`.
+        again = await api.delete(f"/v1/library/items/{item_id}/permanent", headers=bearer(TOKEN))
+        assert again.status_code == status.HTTP_404_NOT_FOUND
+
+
 class TestTheLibrary:
     async def test_items_are_listed_searched_edited_and_removed(
         self,

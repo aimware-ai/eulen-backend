@@ -326,6 +326,15 @@ class CorpusDocument(Base):
         # §32.21 puts in application code — which makes this the most-used predicate on
         # the table for that rung.
         Index("ix_corpus_documents_owner_user_id", "owner_user_id"),
+        # Soft deletion's small side, indexed on `CorpusChunk.superseded_at`'s own reasoning:
+        # retrieval asks `deleted_at IS NULL`, which nearly every row satisfies and which
+        # rides the indexes above as a cheap filter, while "what is removed" is the fraction
+        # worth an index of its own.
+        Index(
+            "ix_corpus_documents_deleted_at",
+            "deleted_at",
+            postgresql_where=sql_text("deleted_at IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -413,6 +422,32 @@ class CorpusDocument(Base):
     Null where nothing has measured it. It is a ranking input rather than a gate —
     §10.3.3's standing discipline is **flag rather than delete**, resolved at the
     retrieval boundary where context exists.
+    """
+
+    deleted_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the student removed this document from their Library, or null while it is there
+    (§16.1, §16.2).
+
+    **Removal hides; it does not destroy.** A student taking a source out of their Library is
+    asking for it to stop being *used*, not for the ingestion they paid for to be thrown away:
+    the file, its chunks, its vectors and every citation that points at them stay exactly where
+    they are, and this single nullable instant is what takes them out of retrieval
+    (`ranking.eligible`), out of the Library listing, and out of what a *new* citation may
+    point at (`corpus.chunk_texts_readable`).
+
+    **The alternative was the destructive path this replaces**, and it was wrong on two counts.
+    It answered a request to stop *using* something by deleting a hosted-OCR bill and a paid
+    embedding run, so re-adding the same file meant paying for both again; and it cascaded into
+    `document_citations`, leaving a Writer document's citations pointing at chunks that no
+    longer existed. Soft deletion keeps the identity, so an identical re-upload restores the
+    *same* rows and ids and reconnects those citations by construction.
+
+    **Genuine erasure is a separate, explicit act** (`library.erase_item`): it is the only
+    thing that deletes these rows, and it is deliberately never what a plain removal does.
+
+    Deliberately *not* `corpus_chunks.superseded_at`, which means something else and drives the
+    retention sweep (`knowledge/lifecycle.py`): a superseded chunk is retired text awaiting
+    deletion, a removed document is live text awaiting a possible restore.
     """
 
     ingestion_version: Mapped[int] = mapped_column(

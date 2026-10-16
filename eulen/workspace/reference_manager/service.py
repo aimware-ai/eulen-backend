@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge import corpus
 from eulen.knowledge.models import CorpusChunk, DocumentKind
+from eulen.workspace import library
 from eulen.workspace.indexing import Indexing
 from eulen.workspace.models import (
     LibraryItem,
@@ -72,6 +73,19 @@ async def _existing(
     return found.scalars().first()
 
 
+async def _item_for_record(session: AsyncSession, record_id: uuid.UUID) -> LibraryItem | None:
+    """The Library entry this bibliographic record backs, live or removed.
+
+    Read without a `deleted_at` filter on purpose: the caller has to be able to tell "already
+    imported and still here" (a duplicate) from "imported and since removed" (an entry to bring
+    back), and those are the same row.
+    """
+    found = await session.execute(
+        select(LibraryItem).where(LibraryItem.source_record_id == record_id)
+    )
+    return found.scalars().first()
+
+
 def _metadata_text(entry: ImportedEntry) -> str:
     lines = [entry.title]
     if entry.authors:
@@ -81,6 +95,10 @@ def _metadata_text(entry: ImportedEntry) -> str:
         venue_line = f"{venue_line} ({entry.year})".strip()
     if venue_line:
         lines.append(venue_line)
+    if entry.abstract:
+        # The abstract is the richest retrieval text an import has: a metadata-only chunk is
+        # what makes a paper findable by what it is about, not only by its title (§16.1).
+        lines.append(entry.abstract)
     if entry.doi:
         lines.append(f"DOI: {entry.doi}")
     return "\n".join(line for line in lines if line)
@@ -115,6 +133,17 @@ async def import_entries(
             session, owner_user_id=owner_user_id, doi=doi, title=normalised, year=entry.year
         )
         if existing is not None:
+            item = await _item_for_record(session, existing.id)
+            if item is not None and item.deleted_at is not None:
+                # **Removed, then synced again: it comes back as the same rows and ids** (§16.1).
+                # Not a duplicate, and not a second copy either —
+                # `uq_library_items_source_record_id` makes one imported record one Library entry,
+                # so restoring that entry is the only correct answer. Counted as imported, because
+                # the Library gained it back; nothing is re-embedded, since its chunks and vectors
+                # never went anywhere.
+                await library.restore_item(session, owner_user_id, item.id)
+                imported += 1
+                continue
             skipped += 1
             continue
 
@@ -133,6 +162,7 @@ async def import_entries(
             ],
             venue=entry.venue,
             url=entry.url,
+            abstract=entry.abstract,
             item_type=entry.item_type,
             raw_metadata=entry.raw,
         )

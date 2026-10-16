@@ -115,12 +115,18 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/library/items",
         "/v1/library/items/upload",
         "/v1/library/items/{item_id}",
+        # §16.1's two-step removal: the reversible `DELETE` above, and the irreversible erasure
+        # a client has to name explicitly (`library.remove_item`, `library.erase_item`).
+        "/v1/library/items/{item_id}/permanent",
         "/v1/library/items/{item_id}/references",
         "/v1/library/items/bookmark",
         "/v1/library/items/pin",
         "/v1/documents",
         "/v1/documents/{document_id}",
         "/v1/documents/{document_id}/revisions",
+        # §16.2's optimistic concurrency and history inspection: one revision, and its diff.
+        "/v1/documents/{document_id}/revisions/{revision_id}",
+        "/v1/documents/{document_id}/revisions/{revision_id}/diff",
         "/v1/documents/{document_id}/revisions/{revision_id}/revert",
         # §16.4.1's diagram contract and preview — every client's Mermaid and every chart.
         "/v1/capabilities/diagrams",
@@ -130,6 +136,8 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/card-sets/{card_set_id}/cards",
         "/v1/exports",
         "/v1/exports/{export_id}",
+        # §16.1's sync-status surface: a sync runs on a worker, so what it last did is a read.
+        "/v1/reference-managers",
         "/v1/reference-managers/zotero/connect",
         "/v1/reference-managers/zotero/callback",
         "/v1/reference-managers/mendeley/connect",

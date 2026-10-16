@@ -18,16 +18,19 @@ shortened, de-duplicated) rather than failing the whole workbook. An address tha
 cell cannot be exported at all, and says so (`SheetInvalidError`) instead of "could not be
 rendered".
 
-**A cell is data, never an instruction.** Text that begins like a formula is written as text
-(an XLSX string cell; a CSV field with a leading apostrophe), because a spreadsheet opened by
-the student would otherwise evaluate what a classmate, an import or an assistant put in it. A
-formula that reaches outside the workbook (`is_dangerous_formula`) is exported as the text of
-that formula, so a document stored before the write gate refused one is still exportable and
-nothing in it runs.
+**A cell is data, never an instruction.** `openpyxl` types any string beginning with `=` as a
+formula, which a spreadsheet evaluates when the file is opened — so a value the model wrote
+would become a live `=HYPERLINK(...)` the student never typed. Text that a spreadsheet would
+read as a formula is therefore written as text: in XLSX a string cell flagged `quotePrefix`,
+and in CSV a field neutralised with a leading apostrophe (`eulen.workspace.csv_safety`). Only
+the `formula` field is written as a formula, and only when `writer_content.validate_formula`
+accepts it; one it refuses — a document stored before the write gate refused it — is exported
+as the text of that formula, so the student's own words survive and nothing in it runs.
 """
 
 from __future__ import annotations
 
+import codecs
 import csv
 import io
 import re
@@ -36,7 +39,9 @@ from typing import Final
 
 from openpyxl import Workbook
 
+from eulen.workspace.csv_safety import looks_like_formula, neutralise
 from eulen.workspace.export.bidi import is_rtl
+from eulen.workspace.export.metadata import rewrite_application, stamp_xlsx
 from eulen.workspace.writer_content import (
     EXCEL_MAX_SHEET_NAME,
     MAX_CSV_CELLS,
@@ -48,8 +53,6 @@ from eulen.workspace.writer_content import (
 )
 
 _ILLEGAL_TAB_CHARACTERS: Final = re.compile(r"[\[\]:*?/\\\x00-\x1f]")
-_FORMULA_TRIGGERS: Final = ("=", "+", "-", "@", "\t", "\r")
-"""What a spreadsheet application takes as the start of a formula when it opens a text field."""
 
 
 class SheetExportError(ValueError):
@@ -85,21 +88,8 @@ def _tab_name(name: str, taken: set[str]) -> str:
 
 
 def _csv_field(value: str | float | int | bool | None) -> str:
-    """One cell as CSV text, with a leading apostrophe on text a spreadsheet would run.
-
-    Only text is guarded: a number the student typed (`-5`) is a number, and so is a text that
-    reads as one.
-    """
-    if value is None:
-        return ""
-    text = str(value)
-    if not isinstance(value, str) or not text.startswith(_FORMULA_TRIGGERS):
-        return text
-    try:
-        float(text)
-    except ValueError:
-        return f"'{text}"
-    return text
+    """One cell as CSV text, neutralised where a spreadsheet would otherwise evaluate it."""
+    return "" if value is None else neutralise(str(value))
 
 
 def _locate(reference: str) -> tuple[str, int, int]:
@@ -113,6 +103,7 @@ def _locate(reference: str) -> tuple[str, int, int]:
 
 def render_sheet_xlsx(content: SheetContent) -> bytes:
     workbook = Workbook()
+    stamp_xlsx(workbook)
     if workbook.active is not None:
         workbook.remove(workbook.active)
 
@@ -130,14 +121,23 @@ def render_sheet_xlsx(content: SheetContent) -> bytes:
             target = worksheet[canonical]
             if cell.formula and not is_dangerous_formula(cell.formula):
                 target.value = f"={cell.formula}"
-            else:
-                target.value = f"={cell.formula}" if cell.formula else cell.value
-                if isinstance(target.value, str):
-                    target.data_type = "s"
+                continue
+            target.value = f"={cell.formula}" if cell.formula else cell.value
+            if isinstance(target.value, str):
+                # The stored type is forced to a string, so the writer emits no `<f>` element
+                # for a spreadsheet to evaluate; and where the text reads as a formula,
+                # `quotePrefix` — Excel's own "this cell is text" flag — shows it as written
+                # without an apostrophe in the formula bar. Two independent guarantees, because
+                # either one alone has failed in the wild (§16.4).
+                target.data_type = "s"
+                if looks_like_formula(target.value):
+                    target.quotePrefix = True
 
     buffer = io.BytesIO()
     workbook.save(buffer)
-    return buffer.getvalue()
+    # `openpyxl` names itself in `docProps/app.xml` and exposes no property for it; the package
+    # is rewritten to say Eulen wrote it instead (§26.3).
+    return rewrite_application(buffer.getvalue())
 
 
 def iter_sheet_csv(content: SheetContent) -> Iterator[bytes]:
@@ -146,16 +146,23 @@ def iter_sheet_csv(content: SheetContent) -> Iterator[bytes]:
     Memory is the cells that exist plus **one** row of padding, never the grid they imply. The
     extent is checked first, so a tab that is too large yields nothing rather than a partial
     file.
+
+    **UTF-8 with a BOM**, written first: Excel on Windows reads a BOM-less UTF-8 CSV in the
+    machine's legacy code page and mangles every Arabic cell, and a BOM is the one marker that
+    makes it read the file as UTF-8 (§22.1).
     """
-    if not content.sheets:
+    tab = content.sheets[0] if content.sheets else None
+    widest = 0
+    if tab is not None:
+        rows, widest = _extent(tab)
+        if rows * widest > MAX_CSV_CELLS:
+            raise SheetTooLargeError(
+                f"this tab lays out {rows:,} rows to column {widest:,}, over the "
+                f"{MAX_CSV_CELLS:,} cells a CSV export writes"
+            )
+    yield codecs.BOM_UTF8
+    if tab is None:
         return
-    tab = content.sheets[0]
-    rows, widest = _extent(tab)
-    if rows * widest > MAX_CSV_CELLS:
-        raise SheetTooLargeError(
-            f"this tab lays out {rows:,} rows to column {widest:,}, over the "
-            f"{MAX_CSV_CELLS:,} cells a CSV export writes"
-        )
     by_row: dict[int, dict[int, str]] = {}
     for reference, cell in tab.cells.items():
         _, column, row = _locate(reference)

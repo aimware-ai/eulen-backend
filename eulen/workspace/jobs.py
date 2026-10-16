@@ -49,6 +49,7 @@ from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor
 from eulen.workspace.models import (
     Document,
+    DocumentCitation,
     EditorKind,
     Export,
     ExportFormat,
@@ -133,6 +134,19 @@ def _jobs(ctx: dict[str, Any]) -> WorkspaceJobs:
     if not isinstance(jobs, WorkspaceJobs):  # pragma: no cover — wiring defect
         raise RuntimeError("The worker context carries no workspace jobs collaborators.")
     return jobs
+
+
+async def _offload[Result](function: Callable[..., Result], *args: Any, **kwargs: Any) -> Result:
+    """Run a synchronous renderer on a thread, keeping the worker's event loop free.
+
+    WeasyPrint, `python-docx`, `openpyxl` and `python-pptx` are synchronous CPU work, and the
+    job that calls them runs on the one event loop the process has. `worker.py`'s claim
+    renewal (`claimed`) — a 60-second TTL renewed every 15 — runs on that same loop, so a
+    render that blocked it for longer than the TTL would lapse *every* concurrent job's claim,
+    not just this one's (`CLAIM_TTL`). A thread hop is what a synchronous renderer costs to
+    keep that from happening.
+    """
+    return await asyncio.to_thread(function, *args, **kwargs)
 
 
 # ------------------------------------------------------------------- Library upload ---
@@ -242,8 +256,6 @@ async def import_zotero(ctx: dict[str, Any], user_id: str) -> str:
         )
     except zotero.ZoteroRateLimitedError as asked:
         await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.RATE_LIMITED)
-        if _last_attempt(ctx, jobs):
-            raise
         # Zotero said how long to stay away, and a worker asleep for that long is a worker
         # nobody else can use: hand the job back, deferred by exactly the instruction.
         logger.warning(
@@ -257,7 +269,13 @@ async def import_zotero(ctx: dict[str, Any], user_id: str) -> str:
     except (zotero.ZoteroError, httpx2.HTTPError):
         await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.PROVIDER_ERROR)
         raise
-    return await _import_and_record(jobs, owner_id, vendor, entries)
+    return await _import_and_record(
+        jobs,
+        owner_id,
+        vendor,
+        entries,
+        truncated=len(entries) >= jobs.reference_manager_import_max_entries,
+    )
 
 
 class _ReauthorizationRequiredError(Exception):
@@ -378,7 +396,13 @@ async def import_mendeley(ctx: dict[str, Any], user_id: str) -> str:
         await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.PROVIDER_ERROR)
         raise
     assert entries is not None
-    return await _import_and_record(jobs, owner_id, vendor, entries)
+    return await _import_and_record(
+        jobs,
+        owner_id,
+        vendor,
+        entries,
+        truncated=len(entries) >= jobs.reference_manager_import_max_entries,
+    )
 
 
 async def _import_and_record(
@@ -386,13 +410,18 @@ async def _import_and_record(
     owner_id: uuid.UUID,
     vendor: ReferenceManagerVendor,
     entries: tuple[ImportedEntry, ...],
+    *,
+    truncated: bool,
 ) -> str:
+    """Write a vendor sync's entries and record how it ended — `truncated` where the run
+    stopped at `reference_manager_import_max_entries`, so the student is told more remain
+    rather than shown a short library as if it were the whole of theirs (§16.1)."""
     result = await _write_entries(jobs, owner_id, vendor, entries)
     await _record_sync(
         jobs,
         owner_id,
         vendor,
-        connections.SyncOutcome.OK,
+        connections.SyncOutcome.TRUNCATED if truncated else connections.SyncOutcome.OK,
         imported=result.imported,
         skipped=result.skipped_duplicates,
     )
@@ -831,7 +860,11 @@ async def _language(session: AsyncSession, owner_id: uuid.UUID) -> Language:
 
 
 async def _sources(
-    session: AsyncSession, content: DocContent, *, owner_id: uuid.UUID | None
+    session: AsyncSession,
+    content: DocContent,
+    *,
+    owner_id: uuid.UUID | None,
+    document_id: uuid.UUID | None = None,
 ) -> dict[uuid.UUID, references.Source]:
     """The document and page each cited passage came from, for its reference line.
 
@@ -839,6 +872,18 @@ async def _sources(
     the student's own claims, so a title is never looked up for a document they could not
     read. A report's citations were verified for the thread it was written in, which may be a
     group's, so those are looked up as they always were (`owner_id=None`).
+
+    **A source that is gone is still named.** Where a cited chunk no longer exists, or its
+    document has been removed from the student's Library, the citation's own snapshot supplies
+    the title it had when the citation was verified (`document_citations`, §16.2), and the line
+    is marked as removed. The snapshot is the student's own record, written when the citation
+    was verified against what they could read, so it names nothing they could not. A citation
+    with no snapshot title is left out of the map on purpose, so its line falls back to the
+    quoted words plus the same mark rather than to an empty title.
+
+    **The `deleted_at` filter is what makes reconnection automatic.** A removed document is
+    excluded here, so its citations render as removed; a restored one is included again, so the
+    very same citations render normally without anything being rewired (§16.1).
     """
     chunk_ids = {citation.chunk_id for citation in citations_in(content)}
     if not chunk_ids:
@@ -846,16 +891,35 @@ async def _sources(
     statement = (
         select(CorpusChunk.id, CorpusChunk.page, CorpusDocument.title)
         .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
-        .where(CorpusChunk.id.in_(chunk_ids))
+        .where(CorpusChunk.id.in_(chunk_ids), CorpusDocument.deleted_at.is_(None))
     )
     if owner_id is not None:
         statement = statement.where(
             or_(CorpusDocument.owner_user_id.is_(None), CorpusDocument.owner_user_id == owner_id)
         )
     found = await session.execute(statement)
-    return {
+    sources = {
         chunk_id: references.Source(title=title, page=page) for chunk_id, page, title in found.all()
     }
+    missing = chunk_ids - sources.keys()
+    if not missing or document_id is None:
+        return sources
+    snapshots = await session.execute(
+        select(
+            DocumentCitation.source_chunk_id,
+            DocumentCitation.source_title,
+            DocumentCitation.page,
+        ).where(
+            DocumentCitation.document_id == document_id,
+            DocumentCitation.source_chunk_id.in_(missing),
+        )
+    )
+    for source_chunk_id, source_title, page in snapshots.all():
+        if source_chunk_id in missing and source_title:
+            sources[source_chunk_id] = references.Source(
+                title=source_title, page=page, removed=True
+            )
+    return sources
 
 
 async def _render_doc(
@@ -879,21 +943,24 @@ async def _render_doc(
                 ) from error
         language = await _language(session, owner_id)
         sources = await _sources(
-            session, content, owner_id=owner_id if writer_document_id is not None else None
+            session,
+            content,
+            owner_id=owner_id if writer_document_id is not None else None,
+            document_id=writer_document_id,
         )
     rendered = await _rendered_diagrams(jobs, diagram_blocks(content))
     # Typesetting is CPU work over the whole document: in a worker thread, so the loop that
     # holds this worker's heartbeat and every other job's I/O is not stalled behind it.
     if export_format is ExportFormat.DOCX:
-        return await asyncio.to_thread(
+        return await _offload(
             render_doc_docx,
             content,
             title=title,
             language=language,
             sources=sources,
-            diagrams=await asyncio.to_thread(_rasterised, rendered),
+            diagrams=await _offload(_rasterised, rendered),
         )
-    return await asyncio.to_thread(
+    return await _offload(
         render_doc_pdf, content, title=title, language=language, sources=sources, diagrams=rendered
     )
 
@@ -901,7 +968,8 @@ async def _render_doc(
 def _rasterised(
     rendered: dict[int, diagrams.RenderedDiagram],
 ) -> dict[int, diagrams.RenderedDiagram]:
-    """Every picture as PNG, for DOCX and PPTX, which cannot hold SVG."""
+    """Every picture as PNG, for DOCX and PPTX, which cannot hold SVG — each drawn by
+    WeasyPrint, so the whole set is offloaded to a thread together."""
     return {index: rasterise(diagram) for index, diagram in rendered.items()}
 
 
@@ -928,7 +996,7 @@ async def _rendered_diagrams(
         except diagrams.DiagramValidationError:
             continue
         if isinstance(spec, diagrams.ChartSpec):
-            rendered[index] = diagrams.render_chart(spec)
+            rendered[index] = await _offload(diagrams.render_chart, spec)
         else:
             mermaid[index] = spec
     if mermaid and jobs.diagrams is not None:
@@ -965,20 +1033,20 @@ async def _render_document(
     if kind is EditorKind.SHEET:
         sheet = SheetContent.model_validate(content)
         if export_format is ExportFormat.XLSX:
-            return await asyncio.to_thread(render_sheet_xlsx, sheet)
-        return await asyncio.to_thread(render_sheet_csv, sheet)
+            return await _offload(render_sheet_xlsx, sheet)
+        return await _offload(render_sheet_csv, sheet)
     slides = SlidesContent.model_validate(content)
     async with jobs.database.session() as session:
         language = await _language(session, owner_id)
     rendered = await _rendered_diagrams(jobs, diagram_blocks(slides))
     if export_format is ExportFormat.PPTX:
-        return await asyncio.to_thread(
+        return await _offload(
             render_slides_pptx,
             slides,
             language=language,
-            diagrams=await asyncio.to_thread(_rasterised, rendered),
+            diagrams=await _offload(_rasterised, rendered),
         )
-    return await asyncio.to_thread(render_slides_pdf, slides, language=language, diagrams=rendered)
+    return await _offload(render_slides_pdf, slides, language=language, diagrams=rendered)
 
 
 async def _render_report(
@@ -1005,9 +1073,12 @@ async def _render_report(
                 StoredCitation(quote=row.quote, chunk_id=row.chunk_id, page=row.page)
                 for row in rows.scalars().all()
             ]
+    # Markdown parsing is CPU on a report that can be long, so it is offloaded with the
+    # renderers rather than run on the job's loop.
+    document = await _offload(document_from, found.text, stored)
     return await _render_doc(
         jobs,
-        document_from(found.text, stored),
+        document,
         title=found.title,
         owner_id=owner_id,
         export_format=export_format,
@@ -1038,7 +1109,9 @@ async def _render_card_set(
 ) -> bytes:
     async with jobs.database.session() as session:
         rows = await cards.list_cards(session, owner_id, card_set_id)
-    return cards.to_csv(rows).encode("utf-8")
+    # UTF-8 with a BOM, so Excel reads an Arabic quiz as UTF-8 rather than in a legacy code
+    # page — the same reason the sheet CSV carries one (§22.1).
+    return cards.to_csv(rows).encode("utf-8-sig")
 
 
 __all__ = [

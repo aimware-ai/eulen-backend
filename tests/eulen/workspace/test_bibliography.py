@@ -93,6 +93,47 @@ def test_braces_in_a_title_are_escaped_in_bibtex() -> None:
     assert r"\{Special\}" in bibtex
 
 
+def test_a_mendeley_or_ris_journal_article_exports_as_an_article() -> None:
+    """The defect: only Zotero's `journalArticle` was mapped, so every Mendeley, RIS, BibTeX
+    and EndNote article exported as `@misc`/`GEN` (§32.53)."""
+    item = _library_item(kind=LibraryItemKind.REFERENCE_IMPORT)
+    record = _record(item_type="journal", venue="Journal of Stuff")
+    citable = bibliography.citable_from(item, record)
+
+    bibtex = bibliography.to_bibtex(citable)
+    assert bibtex.startswith("@article{")
+    assert "journal = {Journal of Stuff}" in bibtex
+    assert bibliography.to_ris(citable).startswith("TY  - JOUR")
+
+
+def test_a_thesis_writes_its_venue_to_school() -> None:
+    citable = bibliography.citable_from(
+        _library_item(kind=LibraryItemKind.REFERENCE_IMPORT),
+        _record(item_type="phdthesis", venue="MIT"),
+    )
+
+    bibtex = bibliography.to_bibtex(citable)
+    assert bibtex.startswith("@phdthesis{")
+    assert "school = {MIT}" in bibtex
+
+
+def test_an_abstract_is_exported_to_bibtex_and_ris() -> None:
+    citable = bibliography.citable_from(
+        _library_item(kind=LibraryItemKind.REFERENCE_IMPORT),
+        _record(abstract="A short abstract of the work."),
+    )
+
+    assert "abstract = {A short abstract of the work.}" in bibliography.to_bibtex(citable)
+    assert "AB  - A short abstract of the work." in bibliography.to_ris(citable)
+
+
+def test_latex_specials_in_a_field_are_escaped() -> None:
+    citable = bibliography.citable_from(_library_item(title="A & B: 50% of R_t"), None)
+
+    bibtex = bibliography.to_bibtex(citable)
+    assert r"A \& B: 50\% of R\_t" in bibtex
+
+
 def test_an_embedded_newline_cannot_forge_a_ris_tag_line() -> None:
     """RIS is line-oriented — one `TAG  - value` per line — so a title carrying its own
     newline followed by something that looks like a tag must not become a second, real

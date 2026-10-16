@@ -20,6 +20,7 @@ would only be useful to someone probing the boundary.
 from __future__ import annotations
 
 import logging
+import math
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
@@ -61,6 +62,7 @@ from eulen.accounts.copy import (
     TOO_MANY_ACTIONS,
     TURN_ALREADY_STARTED,
     UNAUTHENTICATED,
+    VERSION_CONFLICT,
     WINDOW_EXHAUSTED_GENERAL,
     WINDOW_EXHAUSTED_GENERAL_WITH_OVERAGE,
     WINDOW_EXHAUSTED_WEB_SEARCH,
@@ -160,6 +162,15 @@ class ErrorCode(StrEnum):
 
     NOT_EDITABLE = "not_editable"
     """§7.3's edit was aimed at something other than the student's own turn."""
+
+    VERSION_CONFLICT = "version_conflict"
+    """§16.2's optimistic concurrency: a Writer save carried a version the document has
+    moved past, because another device or tab saved first.
+
+    Distinct from `not_editable`, which refuses the wrong *target* and has nothing to do
+    with concurrency, and from `not_entitled`: no plan changes it. `409`, for the same
+    reason `queue_full` and `turn_already_started` use it — the request is well-formed and
+    the resource's current state is what refuses it."""
 
     READ_ONLY = "read_only"
     """§16.5's `reader` tried to post in a shared thread they can read.
@@ -430,15 +441,28 @@ def account_deleted() -> ApiError:
     )
 
 
-def rate_limited() -> ApiError:
-    """§6.4's bare `429`.
+def rate_limited(retry_after_seconds: float | None = None) -> ApiError:
+    """§6.4's bare `429`, carrying `Retry-After` where the window's life is known.
 
-    No copy, by decision. Rate limiting is an infrastructure control and is never
+    **No copy, by decision.** Rate limiting is an infrastructure control and is never
     conflated with credit metering, which has honest user-visible exhaustion copy naming
     the binding window and its reset instant (§18.8). A message here would be the first
     step toward a student reading an infrastructure hiccup as a billing wall.
+
+    **A header is not copy.** `Retry-After` is the standard way a `429` says when to come back,
+    and without it a client's only honest option is to guess — which is a tight retry loop, the
+    thing a limiter exists to prevent. It is emitted only where the caller knows the remaining
+    window (both limiters do), and only as a whole number of seconds, which is what the header's
+    delta form requires; a sub-second remainder is reported as `1`, never `0`.
     """
-    return ApiError(ErrorCode.RATE_LIMITED, status.HTTP_429_TOO_MANY_REQUESTS)
+    headers: dict[str, str] | None = None
+    if retry_after_seconds is not None:
+        headers = {"Retry-After": str(max(1, math.ceil(retry_after_seconds)))}
+    return ApiError(
+        ErrorCode.RATE_LIMITED,
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        headers=headers,
+    )
 
 
 def not_entitled() -> ApiError:
@@ -604,6 +628,17 @@ def not_found() -> ApiError:
 def not_editable() -> ApiError:
     """§7.3's edit aimed at something other than a student's own turn."""
     return ApiError(ErrorCode.NOT_EDITABLE, status.HTTP_409_CONFLICT, copy=NOT_EDITABLE)
+
+
+def version_conflict() -> ApiError:
+    """§16.2's optimistic concurrency: the save's version is behind the document's.
+
+    `409` rather than `400` or `412`: the request is well-formed and current, and the
+    document's own state is what refuses it — precisely the status a client's generic HTTP
+    layer treats as "rebase and retry" rather than as a bug. Nothing was written, so the
+    copy's remedy (reload, then save again) loses none of the student's edit.
+    """
+    return ApiError(ErrorCode.VERSION_CONFLICT, status.HTTP_409_CONFLICT, copy=VERSION_CONFLICT)
 
 
 def read_only() -> ApiError:

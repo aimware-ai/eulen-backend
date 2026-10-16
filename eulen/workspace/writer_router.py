@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Annotated
 
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from eulen.accounts import errors
@@ -27,6 +28,22 @@ def _require_editor_entitlement(access: WriterAccess, kind: EditorKind) -> None:
         raise errors.not_entitled()
 
 
+def _expected_version(if_match: str | None) -> int | None:
+    """The version an `If-Match` header names, or `None` where the client sent none.
+
+    `If-Match` carries an ETag; this API's ETags are the document's own integer version, sent
+    bare or quoted. A header that is not an integer is a client mistake the request model
+    cannot catch, so it is refused rather than ignored — silently dropping it would turn the
+    concurrency check the client believes it has into one it does not.
+    """
+    if if_match is None or if_match.strip() in ("", "*"):
+        return None
+    stripped = if_match.strip().strip('"')
+    if not stripped.isdigit():
+        raise errors.invalid_scope(f"the If-Match header {if_match!r} is not a document version")
+    return int(stripped)
+
+
 class DocumentResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -34,6 +51,8 @@ class DocumentResponse(BaseModel):
     kind: EditorKind
     title: str
     content: dict[str, object]
+    version: int
+    """The optimistic-concurrency version, sent back on the next save as `If-Match`."""
     updated_at: datetime
 
 
@@ -43,6 +62,7 @@ def _response(document: Document) -> DocumentResponse:
         kind=document.kind,
         title=document.title,
         content=document.content,
+        version=document.version,
         updated_at=document.updated_at,
     )
 
@@ -131,13 +151,24 @@ class UpdateDocumentRequest(BaseModel):
 
 @router.patch("/documents/{document_id}", summary="Edit a Writer document")
 async def update_document(
-    request: Request, principal: PrincipalDep, document_id: uuid.UUID, body: UpdateDocumentRequest
+    request: Request,
+    principal: PrincipalDep,
+    document_id: uuid.UUID,
+    body: UpdateDocumentRequest,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> DocumentResponse:
     """The same gates `POST` applies, applied to an edit too: the size bound, which a
     `PATCH` could otherwise walk straight past, and the editor's tier — a spreadsheet or deck
     on an account that has since dropped to Idle is dormant (§10.8), readable and exportable
-    but not editable until the student is back on a tier that includes it."""
+    but not editable until the student is back on a tier that includes it.
+
+    **`If-Match` is the optimistic-concurrency check** (§16.2): the version read from the
+    document's last response, sent back on the save. A version the document has moved past is
+    a `409` the client recovers from by reloading, rather than a silent overwrite of whatever
+    the other device wrote.
+    """
     runtime = runtime_of(request)
+    expected_version = _expected_version(if_match)
     try:
         async with runtime.database.session() as session:
             existing = await writer.get_document(session, principal.user_id, document_id)
@@ -151,8 +182,11 @@ async def update_document(
                 origin=RevisionOrigin.USER,
                 diagram_max_characters=runtime.diagram_max_characters,
                 max_content_bytes=runtime.document_content_max_bytes,
+                expected_version=expected_version,
             )
             session.expunge_all()
+    except writer.VersionConflictError as error:
+        raise errors.version_conflict() from error
     except ContentTooLargeError as error:
         raise errors.context_too_large() from error
     except (ContentValidationError, writer.CitationVerificationError) as error:
@@ -224,6 +258,65 @@ async def revert_document(
         # be, never served back unchecked.
         raise errors.invalid_scope(str(error)) from error
     return _response(document)
+
+
+class RevisionDetail(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    origin: RevisionOrigin
+    created_at: datetime
+    content: dict[str, object]
+
+
+@router.get(
+    "/documents/{document_id}/revisions/{revision_id}",
+    summary="One revision's content",
+)
+async def read_revision(
+    request: Request, principal: PrincipalDep, document_id: uuid.UUID, revision_id: uuid.UUID
+) -> RevisionDetail:
+    """One revision in full — what a client inspects a state with before reverting to it
+    (§16.2), rather than only the id and origin the list gives."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        revision = await writer.get_revision(session, principal.user_id, document_id, revision_id)
+        session.expunge_all()
+    return RevisionDetail(
+        id=revision.id,
+        origin=revision.origin,
+        created_at=revision.created_at,
+        content=revision.content,
+    )
+
+
+class RevisionDiff(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    diff: str
+
+
+@router.get(
+    "/documents/{document_id}/revisions/{revision_id}/diff",
+    summary="A unified diff between two revisions",
+)
+async def read_revision_diff(
+    request: Request,
+    principal: PrincipalDep,
+    document_id: uuid.UUID,
+    revision_id: uuid.UUID,
+    against: Annotated[uuid.UUID, Query()],
+) -> RevisionDiff:
+    """The text that changed between two revisions (§16.2).
+
+    `against` names the revision to compare with — usually the one that preceded
+    `revision_id`, but either order works. The same diff answers "what changed in this edit"
+    and "what did this revert actually do", because a revert is a revision like any other.
+    """
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        text = await writer.diff(session, principal.user_id, document_id, revision_id, against)
+    return RevisionDiff(diff=text)
 
 
 __all__ = ["router"]

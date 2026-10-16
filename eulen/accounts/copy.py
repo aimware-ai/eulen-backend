@@ -372,6 +372,25 @@ conversation, and the product has no such operation — asking for another answe
 (§7.3's alternative response), which is a different route.
 """
 
+VERSION_CONFLICT: Final = LocalisedText(
+    en=(
+        "This document changed somewhere else since you opened it. "
+        "Reload to get the latest version, then save your change again."
+    ),
+    ar=(
+        "تغيّر هذا المستند في مكان آخر بعد فتحه. "
+        "أعِد التحميل للحصول على أحدث نسخة، ثم احفظ تغييرك مرة أخرى."
+    ),
+)
+"""§16.2's optimistic concurrency: a save aimed at a version another device has moved past.
+
+**Honest about what happened and never blaming the student.** Two devices — or two tabs —
+is the ordinary case rather than a mistake, so it says the document moved and what to do
+next. It does not claim the save was wrong, and it does not promise the student's edit was
+stored: nothing was written, and reloading is what gets them back to a state they can save
+from.
+"""
+
 READ_ONLY: Final = LocalisedText(
     en="Your role in this group is to read, so you can see this conversation but not post in it.",
     ar="دورك في هذه المجموعة هو القراءة، لذا يمكنك الاطلاع على هذه المحادثة دون المشاركة فيها.",
@@ -584,6 +603,18 @@ afterthought" §22.1 rules out, in the one artifact a student hands in."""
 
 EXPORT_PAGE: Final = LocalisedText(en="p. {0}", ar="ص. {0}")
 """The page a cited passage came from, in a reference line — `{0}` is the page number."""
+
+EXPORT_SOURCE_REMOVED: Final = LocalisedText(
+    en="source removed",
+    ar="المصدر محذوف",
+)
+"""Beside a reference line whose source the student has since deleted (§16.4, §16.2).
+
+A bibliography must not present a quotation as though it were an entry: a quote names nothing
+a reader can look up. The citation's own snapshot supplies the title the source had when it was
+verified, and this marks that the source itself is gone — plainly, without inventing an author
+or a year to fill the gap, and without hiding that something was removed. Where even the title
+is unavailable, this is what keeps a bare quotation from reading as a valid entry."""
 
 EXPORT_DIAGRAM_SOURCE: Final = LocalisedText(
     en="Diagram, as its source text:",

@@ -19,7 +19,12 @@ from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.knowledge import corpus as corpus_service
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 from eulen.workspace import library
-from eulen.workspace.models import LibraryItemKind
+from eulen.workspace.models import (
+    LibraryItem,
+    LibraryItemKind,
+    ReferenceImportRecord,
+    ReferenceManagerVendor,
+)
 
 pytestmark = pytest.mark.usefixtures("database")
 
@@ -202,18 +207,137 @@ async def test_list_items_filters_by_title_and_tag(session: AsyncSession) -> Non
     assert len(unmatched.items) == 0
 
 
-async def test_deleting_a_bookmark_leaves_the_shared_document_untouched(
+async def test_removing_a_bookmark_leaves_the_shared_document_untouched(
     session: AsyncSession,
 ) -> None:
+    """A bookmark owns nothing, so removing it takes the pointer out of the Library and
+    touches nothing else — the shared, unowned document is not the student's to remove
+    (§16.1)."""
     user = await _user(session)
     chunk = await _book_document_with_chunk(session)
     item = await library.create_bookmark(session, user.id, document_id=chunk.document_id)
 
-    await library.delete_item(session, user.id, item.id)
+    await library.remove_item(session, user.id, item.id)
 
-    assert await session.get(CorpusDocument, chunk.document_id) is not None
+    document = await session.get(CorpusDocument, chunk.document_id)
+    assert document is not None
+    assert document.deleted_at is None  # the shared document stays live for everyone
     with pytest.raises(ApiError):
         await library.get_item(session, user.id, item.id)
+    # The row is kept, which is what lets the same bookmark come back.
+    kept = await session.get(LibraryItem, item.id)
+    assert kept is not None
+    assert kept.deleted_at is not None
+
+
+async def test_removing_a_reference_import_keeps_its_record(session: AsyncSession) -> None:
+    """Removal is reversible, so the record stays with the entry: the next sync restores that
+    same row rather than importing a second copy of the entry (§16.1).
+
+    Erasure is the act that drops the record — and with it the `raw_metadata` the student asked
+    to be rid of and the duplicate that stopped the entry being imported again."""
+    user = await _user(session)
+    record = ReferenceImportRecord(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        vendor=ReferenceManagerVendor.ZOTERO,
+        normalised_title="a study",
+        year=2020,
+        title="A Study",
+        raw_metadata={"abstract": "the abstract"},
+    )
+    session.add(record)
+    await session.flush()
+    document_id = uuid.uuid4()
+    document = await corpus_service.add_document(
+        session,
+        kind=DocumentKind.PAPER,
+        title="A Study",
+        language="",
+        licence_cleared_at=datetime.now(UTC),
+        owner_user_id=user.id,
+        document_id=document_id,
+    )
+    await corpus_service.add_chunk(
+        session,
+        document,
+        body="A Study\n(2020)",
+        order_index=0,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+    item = LibraryItem(
+        id=document_id,
+        user_id=user.id,
+        kind=LibraryItemKind.REFERENCE_IMPORT,
+        title="A Study",
+        source_record_id=record.id,
+    )
+    session.add(item)
+    await session.flush()
+    record_id = record.id
+
+    await library.remove_item(session, user.id, item.id)
+
+    kept = await session.get(ReferenceImportRecord, record_id)
+    assert kept is not None
+    assert kept.raw_metadata == {"abstract": "the abstract"}
+    hidden_document = await session.get(CorpusDocument, document_id)
+    hidden_item = await session.get(LibraryItem, item.id)
+    assert hidden_document is not None and hidden_document.deleted_at is not None
+    assert hidden_item is not None and hidden_item.deleted_at is not None
+
+
+async def test_erasing_a_reference_import_drops_its_record(session: AsyncSession) -> None:
+    """Erasure is the irreversible act, and it is the one that takes the record with it — so
+    the entry can be imported freshly afterwards rather than counted a duplicate (§16.1)."""
+    user = await _user(session)
+    record = ReferenceImportRecord(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        vendor=ReferenceManagerVendor.ZOTERO,
+        normalised_title="a study",
+        year=2020,
+        title="A Study",
+        raw_metadata={"abstract": "the abstract"},
+    )
+    session.add(record)
+    await session.flush()
+    document_id = uuid.uuid4()
+    document = await corpus_service.add_document(
+        session,
+        kind=DocumentKind.PAPER,
+        title="A Study",
+        language="",
+        licence_cleared_at=datetime.now(UTC),
+        owner_user_id=user.id,
+        document_id=document_id,
+    )
+    await corpus_service.add_chunk(
+        session,
+        document,
+        body="A Study\n(2020)",
+        order_index=0,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+    item = LibraryItem(
+        id=document_id,
+        user_id=user.id,
+        kind=LibraryItemKind.REFERENCE_IMPORT,
+        title="A Study",
+        source_record_id=record.id,
+    )
+    session.add(item)
+    await session.flush()
+    record_id = record.id
+
+    orphaned = await library.erase_item(session, user.id, item.id)
+
+    assert orphaned == ()
+    assert await session.get(ReferenceImportRecord, record_id) is None
+    assert await session.get(CorpusDocument, document_id) is None
+    assert await session.get(LibraryItem, item.id) is None
 
 
 # ---------------------------------------------------------------- shared threads ---

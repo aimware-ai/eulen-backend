@@ -29,7 +29,7 @@ from fastapi import APIRouter, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from eulen.accounts import errors
-from eulen.accounts.dependencies import PrincipalDep
+from eulen.accounts.dependencies import PrincipalDep, enforce_workload_limit
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.security.secretbox import SecretBoxError
@@ -69,6 +69,14 @@ class StateMismatchError(ValueError):
 
 
 def _verify_state_cookie(request: Request, cookie_name: str, state: str) -> None:
+    """Refuse unless this browser's cookie equals the callback's `state`, in constant time.
+
+    Compared as **bytes**: `secrets.compare_digest` refuses a `str` carrying a non-ASCII
+    character, and `state` arrives from a query parameter — so `?state=é` raised a `TypeError`
+    the exception handler did not catch, answering an unauthenticated `500` instead of the
+    `not_found` a mismatched state earns (§21.2). `Token.urlsafe` state is ASCII, which is why
+    the defect hid until someone sent one that was not.
+    """
     cookie_value = request.cookies.get(cookie_name)
     # Compared as bytes: `compare_digest` refuses a non-ASCII `str`, and both values are
     # attacker-controlled, so a stray character must be a mismatch and not an unhandled error.
@@ -121,7 +129,8 @@ class ConnectionView(BaseModel):
     connected_at: datetime
     last_sync_at: datetime | None = None
     last_sync_outcome: str | None = None
-    """`ok`, `rate_limited`, `unauthorized` or `provider_error` (`connections.SyncOutcome`)."""
+    """`ok`, `truncated`, `rate_limited`, `unauthorized` or `provider_error`
+    (`connections.SyncOutcome`)."""
 
     last_sync_imported: int | None = None
     last_sync_skipped: int | None = None
@@ -222,14 +231,14 @@ async def connect_zotero(
     ):
         _unconfigured()
 
+    # The process's shared client, not a fresh connection pool per connect request (§21.4).
     try:
-        async with httpx2.AsyncClient() as http:
-            token = await zotero.request_authorization(
-                http,
-                client_id=runtime.zotero_client_id,
-                client_secret=runtime.zotero_client_secret,
-                redirect_uri=runtime.zotero_redirect_uri,
-            )
+        token = await zotero.request_authorization(
+            runtime.http,
+            client_id=runtime.zotero_client_id,
+            client_secret=runtime.zotero_client_secret,
+            redirect_uri=runtime.zotero_redirect_uri,
+        )
     except (zotero.ZoteroError, httpx2.HTTPError) as error:
         logger.warning("Zotero authorization could not be started", exc_info=True)
         raise errors.provider_unavailable() from error
@@ -283,15 +292,15 @@ async def zotero_callback(
         raise errors.not_found()
     token, secret = opened.split(":", 1)
 
+    # The process's shared client, not a fresh connection pool per connect request (§21.4).
     try:
-        async with httpx2.AsyncClient() as http:
-            credentials = await zotero.exchange_verifier(
-                http,
-                client_id=runtime.zotero_client_id,
-                client_secret=runtime.zotero_client_secret,
-                request_token=zotero.RequestToken(token=token, secret=secret),
-                verifier=oauth_verifier,
-            )
+        credentials = await zotero.exchange_verifier(
+            runtime.http,
+            client_id=runtime.zotero_client_id,
+            client_secret=runtime.zotero_client_secret,
+            request_token=zotero.RequestToken(token=token, secret=secret),
+            verifier=oauth_verifier,
+        )
     except (zotero.ZoteroError, httpx2.HTTPError) as error:
         logger.warning("Zotero authorization could not be completed", exc_info=True)
         raise errors.provider_unavailable() from error
@@ -364,15 +373,15 @@ async def mendeley_callback(
     if owner is None:
         raise errors.not_found()
 
+    # The process's shared client, not a fresh connection pool per connect request (§21.4).
     try:
-        async with httpx2.AsyncClient() as http:
-            credentials = await mendeley.exchange_code(
-                http,
-                client_id=runtime.mendeley_client_id,
-                client_secret=runtime.mendeley_client_secret,
-                redirect_uri=runtime.mendeley_redirect_uri,
-                code=code,
-            )
+        credentials = await mendeley.exchange_code(
+            runtime.http,
+            client_id=runtime.mendeley_client_id,
+            client_secret=runtime.mendeley_client_secret,
+            redirect_uri=runtime.mendeley_redirect_uri,
+            code=code,
+        )
     except (mendeley.MendeleyError, httpx2.HTTPError) as error:
         logger.warning("Mendeley authorization could not be completed", exc_info=True)
         raise errors.provider_unavailable() from error
@@ -428,6 +437,12 @@ async def _dispatch_import(request: Request, job: str, owner: str) -> bool:
 async def sync_reference_manager(
     request: Request, principal: PrincipalDep, vendor: ReferenceManagerVendor
 ) -> dict[str, str]:
+    await enforce_workload_limit(
+        request,
+        principal,
+        action="reference_import",
+        setting="reference_import_rate_limit_per_hour",
+    )
     if vendor is ReferenceManagerVendor.ENDNOTE:
         raise errors.not_found()
     runtime = runtime_of(request)
@@ -477,6 +492,12 @@ async def import_endnote_file(
     request: Request, principal: PrincipalDep, body: FileImportRequest
 ) -> FileImportResponse:
     runtime = runtime_of(request)
+    await enforce_workload_limit(
+        request,
+        principal,
+        action="reference_import",
+        setting="reference_import_rate_limit_per_hour",
+    )
     if body.bytes > _MAX_FILE_BYTES:
         raise errors.attachment_too_large(_MAX_FILE_BYTES)
     if not runtime.storage.is_configured():

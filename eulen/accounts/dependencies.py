@@ -416,9 +416,10 @@ async def require_principal(
         identity.subject,
         limit=runtime.rate_limit_per_minute,
         window=RATE_LIMIT_WINDOW,
+        label="principal",
     )
     if not decision.allowed:
-        raise errors.rate_limited()
+        raise errors.rate_limited(decision.retry_after_seconds)
 
     now = datetime.now(UTC)
     async with runtime.database.session() as session:
@@ -485,3 +486,34 @@ async def require_credit_consumption(principal: PrincipalDep) -> Principal:
 
 ConsumingPrincipalDep = Annotated[Principal, Depends(require_credit_consumption)]
 """The annotation a cost-incurring route parameter uses, from Phase 5 onward."""
+
+
+async def enforce_workload_limit(
+    request: Request, principal: Principal, *, action: str, setting: str
+) -> None:
+    """Count one costly action against its own hourly, per-account limit (§6.4).
+
+    §6.4's per-minute limiter is a general abuse control; it does not bound how much *work*
+    one account can queue. The expensive routes — an export render, a reference sync, an
+    upload — each cost orders of magnitude more than a read, so each gets its own window and a
+    single account cannot make the shared workers do an hour's work in a minute.
+
+    **An infrastructure control, not metering.** Over it is a bare `429` with no copy
+    (`rate_limited`), because it is sized so that no honest student reaches it — the failure
+    mode of the two being conflated is a student reading a hiccup as a billing wall (§6.4,
+    §18). The limit is read from `action`'s configured setting rather than passed in, so the
+    number lives in one place (`config.base`).
+    """
+    runtime = runtime_of(request)
+    decision = await runtime.limiter.check(
+        "workload",
+        action,
+        str(principal.user_id),
+        limit=getattr(runtime.settings, setting),
+        window=timedelta(hours=1),
+        # The action is what an operator needs; the account id is not logged with it, so the
+        # line stays about *which* workload is being hammered rather than *who* is hammering it.
+        label=f"workload:{action}",
+    )
+    if not decision.allowed:
+        raise errors.rate_limited(decision.retry_after_seconds)

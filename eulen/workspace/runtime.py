@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
+import httpx2
 from arq import ArqRedis
 from fastapi import Request
 
@@ -48,6 +49,11 @@ class WorkspaceRuntime:
     authorize redirect and its callback (§16.1) — the one piece of state a stateless
     request/callback pair needs, and the same `Cache` role every other short-lived value
     in this backend uses (§4.4)."""
+
+    http: httpx2.AsyncClient
+    """The process's shared outbound client, for the three OAuth token calls the
+    reference-manager connect routes make (§21.4). The same client every other runtime holds,
+    not a fresh connection pool built per connect request."""
 
     queue: ArqRedis | None = None
     """Where Library ingestion, reference-manager import and export-render jobs are
@@ -102,6 +108,7 @@ def build_workspace_runtime(
     redis: RedisConnection,
     queue: ArqRedis | None,
     metering: CreditService,
+    http: httpx2.AsyncClient,
 ) -> WorkspaceRuntime:
     """Assemble §16's workspace layer.
 
@@ -141,6 +148,7 @@ def build_workspace_runtime(
             embed=embed,
         ),
         oauth_state=Cache(redis),
+        http=http,
         queue=queue,
         zotero_client_id=settings.zotero_client_id,
         zotero_client_secret=settings.zotero_client_secret,

@@ -174,6 +174,7 @@ class TestDocumentsAndCardSets:
                 title=f"Essay {index}",
                 content={"blocks": [{"type": "paragraph", "runs": [{"text": "x"}]}]},
                 diagram_max_characters=DIAGRAM_BOUND,
+                max_content_bytes=2_000_000,
             )
             for index in range(5)
         ]
@@ -199,6 +200,7 @@ class TestDocumentsAndCardSets:
             title="Kept",
             content={"blocks": [{"type": "paragraph", "runs": [{"text": "x"}]}]},
             diagram_max_characters=DIAGRAM_BOUND,
+            max_content_bytes=2_000_000,
         )
         gone = await writer.create_document(
             session,
@@ -207,6 +209,7 @@ class TestDocumentsAndCardSets:
             title="Gone",
             content={"blocks": [{"type": "paragraph", "runs": [{"text": "x"}]}]},
             diagram_max_characters=DIAGRAM_BOUND,
+            max_content_bytes=2_000_000,
         )
         await writer.delete_document(session, user.id, gone.id)
 

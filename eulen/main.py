@@ -266,7 +266,7 @@ def _build_lifespan(
             app.state,
             WORKSPACE_STATE_ATTRIBUTE,
             build_workspace_runtime(
-                settings, database, storage, inference, ingestion, redis, queue, metering
+                settings, database, storage, inference, ingestion, redis, queue, metering, http
             ),
         )
 

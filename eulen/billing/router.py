@@ -271,10 +271,14 @@ async def redeem_key(
 
     address = client_address(dict(request.headers), request.client.host if request.client else None)
     decision = await accounts.limiter.check(
-        "redeem", address, limit=REDEEM_LIMIT_PER_HOUR, window=REDEEM_WINDOW
+        "redeem",
+        address,
+        limit=REDEEM_LIMIT_PER_HOUR,
+        window=REDEEM_WINDOW,
+        label="activation_key_redeem",
     )
     if not decision.allowed:
-        raise errors.rate_limited()
+        raise errors.rate_limited(decision.retry_after_seconds)
 
     now = datetime.now(UTC)
     async with accounts.database.session() as session:

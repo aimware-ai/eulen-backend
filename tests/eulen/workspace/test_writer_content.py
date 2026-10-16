@@ -6,6 +6,7 @@ Every property here is checked against `writer_content.validate`, the same bound
 
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
@@ -263,3 +264,152 @@ def test_a_document_with_only_list_citations_still_reports_them() -> None:
 
     assert len(content.run_groups(parsed)) == 1
     assert [citation.chunk_id for citation in content.citations_in(parsed)] == [chunk_id]
+
+
+def test_validation_stores_only_what_the_schema_knows() -> None:
+    """An unknown key the model dropped must not reach the database or a later export."""
+    parsed = _validate(
+        EditorKind.DOC,
+        {"blocks": [{"type": "paragraph", "runs": [{"text": "x"}], "zzz": 1}], "top": 2},
+    )
+    stored = content.serialise(parsed)
+    assert "top" not in stored
+    assert "zzz" not in stored["blocks"][0]
+
+
+def test_serialise_keeps_what_the_schema_accepted_and_size_is_utf8_bytes() -> None:
+    parsed = _validate(
+        EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {"A1": {"value": "مرحبا"}}}]}
+    )
+    stored = content.serialise(parsed)
+    assert stored["sheets"][0]["cells"]["A1"]["value"] == "مرحبا"
+    assert content.size_of(stored) == len(
+        json.dumps(stored, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Q1/Q2", "a:b", "a[b]", "a*b", "a?b", "a\\b", "x" * 32, " leading", "trailing ", "'quote"],
+)
+def test_a_tab_name_office_forbids_is_refused(name: str) -> None:
+    with pytest.raises(content.ContentValidationError):
+        _validate(EditorKind.SHEET, {"sheets": [{"name": name, "cells": {}}]})
+
+
+def test_two_tabs_may_not_share_a_name() -> None:
+    with pytest.raises(content.ContentValidationError):
+        _validate(
+            EditorKind.SHEET,
+            {"sheets": [{"name": "Data", "cells": {}}, {"name": "data", "cells": {}}]},
+        )
+
+
+def test_a_cell_reference_is_written_canonically() -> None:
+    """The stored key is the key every export turns into coordinates, so a write names it in its
+    canonical form — and a refusal says which form that is."""
+    parsed = _validate(EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {"B2": {"value": 1}}}]})
+    assert isinstance(parsed, content.SheetContent)
+    assert "B2" in parsed.sheets[0].cells
+
+    with pytest.raises(content.ContentValidationError, match="B2"):
+        _validate(EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {"b2": {"value": 1}}}]})
+
+
+@pytest.mark.parametrize("reference", ["foo", "A0", "XFE1", "A1048577", "1A", "", "A"])
+def test_a_cell_reference_outside_the_grid_is_refused(reference: str) -> None:
+    with pytest.raises(content.ContentValidationError):
+        _validate(EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {reference: {"value": 1}}}]})
+
+
+def test_a_cell_value_may_not_carry_a_control_character() -> None:
+    with pytest.raises(content.ContentValidationError):
+        _validate(
+            EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {"A1": {"value": "a\x00b"}}}]}
+        )
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        # Reach the network.
+        'WEBSERVICE("http://evil.test")',
+        'HYPERLINK("http://evil.test","x")',
+        'IMAGE("http://evil.test")',
+        'FILTERXML("<a/>","//a")',
+        'IMPORTXML("http://evil.test","//a")',
+        'IMPORTDATA("http://evil.test")',
+        'IMPORTHTML("http://evil.test","table",1)',
+        'IMPORTFEED("http://evil.test")',
+        'STOCKHISTORY("MSFT",1,2)',
+        # Reach the shell or another process.
+        'CALL("kernel32","x")',
+        'EXEC("cmd")',
+        'REGISTER.ID("x","y")',
+        "cmd|' /C calc'!A0",
+        'DDE("cmd","x")',
+        'RTD("prog","srv","topic")',
+        # Read another workbook.
+        "[book.xlsx]Sheet1!A1",
+        "'[book.xlsx]Sheet 1'!$A$1",
+        # Nested inside a safe call, and behind the prefixes Excel adds itself.
+        'SUM(A1,HYPERLINK("http://evil.test"))',
+        'IF(A1>0,WEBSERVICE("http://x"),0)',
+        '_xlfn.WEBSERVICE("http://evil.test")',
+        '_xlws.DDE("cmd")',
+        '@HYPERLINK("http://evil.test")',
+        # Nothing to vet.
+        "",
+        "   ",
+    ],
+)
+def test_a_formula_that_reaches_out_or_cannot_be_parsed_is_refused(formula: str) -> None:
+    """A control that only understands the inputs it was shown is not a control: an
+    unparseable formula fails closed (§16.2, §16.4)."""
+    with pytest.raises(content.ContentValidationError):
+        _validate(
+            EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {"A1": {"formula": formula}}}]}
+        )
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        # Ordinary arithmetic and the functions a study sheet actually uses.
+        "SUM(B1:B9)",
+        "SUM(A1,MAX(B1,C1))",
+        'IF(A1>0,"yes","no")',
+        "VLOOKUP(A1,B1:C9,2,FALSE)",
+        "AVERAGE(B2:B10)",
+        "ROUND(A1,2)",
+        "A1+B1*2",
+        "100*(1+0.15)",
+        'A1&" x"',
+        'CONCATENATE("a","b")',
+        'TEXT(A1,"0.00")',
+        # Numbers, including the negative and exponent forms a CSV or a paste produces.
+        "-5",
+        "1e5",
+        # Text that merely *contains* something dangerous is text, not a call — the reason this
+        # is tokenised rather than pattern-matched.
+        '="WEBSERVICE and [brackets] and | pipes"',
+        '="=HYPERLINK(x)"',
+    ],
+)
+def test_a_legitimate_formula_is_accepted_and_preserved(formula: str) -> None:
+    parsed = _validate(
+        EditorKind.SHEET, {"sheets": [{"name": "S", "cells": {"A1": {"formula": formula}}}]}
+    )
+    assert isinstance(parsed, content.SheetContent)
+    assert parsed.sheets[0].cells["A1"].formula == formula
+
+
+def test_the_validator_is_the_one_the_gate_uses() -> None:
+    """The write gate's cell check (`check_sheet`) delegates to it, and the export's
+    `is_dangerous_formula` is its refusal — one rule, so a formula the gate would refuse is one
+    the export writes as text rather than a second, weaker reading of the same question."""
+    assert content.validate_formula("SUM(A1:A9)") == "SUM(A1:A9)"
+    with pytest.raises(ValueError):
+        content.validate_formula('WEBSERVICE("http://evil.test")')
+    assert content.is_dangerous_formula('WEBSERVICE("http://evil.test")') is True
+    assert content.is_dangerous_formula("SUM(A1:A9)") is False

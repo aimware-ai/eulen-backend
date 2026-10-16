@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.workspace import pagination
+from eulen.workspace.csv_safety import neutralise
 from eulen.workspace.models import Card, CardKind, CardSet, CardSetCreator, CardSetKind
 
 
@@ -128,29 +129,21 @@ async def delete_set(
     await session.flush()
 
 
-_FORMULA_LEADS: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
-"""What makes a spreadsheet read a cell as a formula rather than as text (OWASP's list)."""
-
-
-def _cell(text: str) -> str:
-    """`text` as a CSV cell no spreadsheet will evaluate.
-
-    A card's prompt and answer are text, and can be written by a model reading retrieved
-    pages (an agent task's practice questions), so a card opening with `=` is untrusted
-    content — opened in a spreadsheet, `=HYPERLINK(...)` would be a live link the student
-    never wrote. A leading apostrophe is the standard neutraliser: spreadsheets show the text
-    as written and evaluate nothing.
-    """
-    return f"'{text}" if text.startswith(_FORMULA_LEADS) else text
-
-
 def to_csv(cards: tuple[Card, ...]) -> str:
-    """Question/answer pairs, per §16.3's export row and §16.4's table."""
+    """Question/answer pairs, with a multiple-choice card's options (§16.3's export row).
+
+    A card's prompt and answer are untrusted text — a model can write them from retrieved
+    pages — so every field is neutralised before it is written (`eulen.workspace.csv_safety`),
+    which is what stops `=HYPERLINK(...)` becoming a live link the student never wrote. A
+    multiple-choice card's `choices` ride in a third column: dropping them left the exported
+    quiz impossible to sit, and the options are as much the card's content as its answer.
+    """
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(["question", "answer"])
+    writer.writerow(["question", "answer", "choices"])
     for card in cards:
-        writer.writerow([_cell(card.prompt), _cell(card.answer)])
+        choices = " | ".join(neutralise(choice) for choice in card.choices) if card.choices else ""
+        writer.writerow([neutralise(card.prompt), neutralise(card.answer), choices])
     return buffer.getvalue()
 
 
