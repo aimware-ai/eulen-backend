@@ -158,6 +158,58 @@ def test_the_pdf_pipeline_bounds_what_it_holds_between_stages() -> None:
     assert PIPELINE_QUEUE_MAX_SIZE < 4
 
 
+def test_the_converter_is_built_to_refuse_every_format_the_registry_does_not_route_to_it() -> None:
+    """Read back from the converter the parser actually builds. `format_options` configures a
+    format and restricts nothing, so a converter built without `allowed_formats` enables all 31
+    of Docling's input formats (§7.6, §21.6: no parser touches bytes that failed registry
+    validation)."""
+    from docling.datamodel.base_models import InputFormat
+
+    converter = DoclingParser()._build()
+
+    assert set(converter.allowed_formats) == {
+        InputFormat.PDF,
+        InputFormat.DOCX,
+        InputFormat.PPTX,
+    }
+    assert len(list(InputFormat)) > len(converter.allowed_formats)
+
+
+def test_a_container_that_passes_the_docx_sniff_but_reads_as_another_format_is_refused(
+    parser: DoclingParser,
+) -> None:
+    """The registry's DOCX row checks member names only, so an OpenDocument package that also
+    carries `word/document.xml` is a DOCX to the sniffer and an ODT to Docling's own content
+    guess. Unrestricted, that reached the OpenDocument backend (an `ImportError` here, a real
+    parse wherever `odfdo` is installed); now it ends as a refusal naming the status."""
+    import io
+    import zipfile
+
+    from eulen.knowledge.ingestion.parsers import DocumentParseError
+    from eulen.knowledge.ingestion.sniff import sniff
+
+    docx_mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(
+            "mimetype", "application/vnd.oasis.opendocument.text", compress_type=zipfile.ZIP_STORED
+        )
+        archive.writestr(
+            "content.xml",
+            '<?xml version="1.0"?><office:document-content '
+            'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+            'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">'
+            "<office:body><office:text><text:p>Hello</text:p></office:text></office:body>"
+            "</office:document-content>",
+        )
+        archive.writestr("word/document.xml", "<w:document/>")
+    package = buffer.getvalue()
+
+    assert sniff(package, declared=docx_mime).entry.mime == docx_mime
+    with pytest.raises(DocumentParseError, match="skipped"):
+        parser.parse(package)
+
+
 # ------------------------------------------------------------------ Office formats ---
 
 

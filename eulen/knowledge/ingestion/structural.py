@@ -112,9 +112,10 @@ def _kind(label: str) -> BlockKind:
 class DoclingParser:
     """§32.12's structural parser, behind §10.3.4's protocol.
 
-    Serves three of §7.7's routes — `PAGED` for a born-digital PDF, `STRUCTURAL` for DOCX
-    and PPTX, and the XLSX half of `SPREADSHEET` — because they are one capability in one
-    library and splitting them would be three adapters over one converter.
+    Serves two of §7.7's routes — `PAGED` for a born-digital PDF and `STRUCTURAL` for DOCX
+    and PPTX — because they are one capability in one library and splitting them would be two
+    adapters over one converter. Spreadsheets are `openpyxl`'s (`plain.SpreadsheetParser`), and
+    the converter is built to refuse every other format (`_build`).
     """
 
     def __init__(self, *, ocr: bool = False, table_structure: bool = True) -> None:
@@ -163,7 +164,14 @@ class DoclingParser:
         options.queue_max_size = PIPELINE_QUEUE_MAX_SIZE
 
         return DocumentConverter(
-            format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
+            # `format_options` configures a format and restricts none: left alone, the converter
+            # enables every one of Docling's 31 input formats and picks a backend from the
+            # bytes' own content, whatever the registry said they were. §7.6 refuses a parser
+            # touching bytes that failed registry validation, and a ZIP that carries
+            # `word/document.xml` passes the DOCX row's member-name check while Docling reads it
+            # as OpenDocument.
+            allowed_formats=[InputFormat.PDF, InputFormat.DOCX, InputFormat.PPTX],
+            format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)},
         )
 
     def _converter_for_process(self) -> DocumentConverter:
