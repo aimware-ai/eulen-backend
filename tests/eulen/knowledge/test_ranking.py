@@ -15,6 +15,7 @@ from collections.abc import Sequence
 import pytest
 
 from eulen.knowledge import ranking
+from eulen.knowledge.models import DocumentKind
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Charge, NoReranker
 from eulen.knowledge.silos import (
@@ -39,8 +40,10 @@ def candidate(
     major: uuid.UUID | None = None,
     flags: tuple[str, ...] = (),
     confidence: float | None = None,
+    kind: DocumentKind = DocumentKind.BOOK,
 ) -> ranking.Candidate:
     return ranking.Candidate(
+        document_kind=kind,
         chunk_id=uuid.uuid4(),
         document_id=uuid.uuid4(),
         document_title="A textbook",
@@ -278,20 +281,41 @@ async def test_the_rerank_ceiling_bounds_what_the_model_is_asked_to_score() -> N
     assert len(ranked) == 8
 
 
-async def test_a_ranked_passage_carries_its_sources_disclosure() -> None:
+async def test_a_ranked_passage_carries_its_documents_disclosure() -> None:
     """§22.4's rule as text: a passage cannot be rendered without saying what kind of source
-    it is."""
+    it is — and what kind it is is a fact about the *document*, not about the rung that found
+    it (`sources.disclosure_for`).
+
+    The rung's own words are passed here and must not win: §10.6's scope lets the personal
+    rung answer for a saved source of any kind, so a bookmarked web page retrieved through it
+    would otherwise be described as the student's own material.
+    """
     ranked = await ranking.rank(
-        [candidate(lexical=1.0)],
+        [candidate(lexical=1.0, kind=DocumentKind.WEB)],
         query="anything",
         silo=Silo(),
         reranker=NoReranker(),
-        disclosure="a general web page, not an academic source",
+        disclosure="course material",
         top_k=8,
         floor=0.0,
     )
 
     assert ranked[0].disclosure == "a general web page, not an academic source"
+
+
+async def test_a_ranked_book_is_described_as_course_material() -> None:
+    """The other direction, and the one every rung's own description already agreed with."""
+    ranked = await ranking.rank(
+        [candidate(lexical=1.0, kind=DocumentKind.BOOK)],
+        query="anything",
+        silo=Silo(),
+        reranker=NoReranker(),
+        disclosure="the student's own material",
+        top_k=8,
+        floor=0.0,
+    )
+
+    assert ranked[0].disclosure == "course material"
 
 
 # ---------------------------------------------------------- absent versus empty ---

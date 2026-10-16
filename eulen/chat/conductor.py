@@ -416,8 +416,17 @@ async def submit(
     ever fit (`context_too_large`).
 
     A retried submission with the same `Idempotency-Key` is the same submission (§26.3).
+
+    **A blank key is not a key, and the difference is a student's message.** `(author_user_id,
+    idempotency_key)` is unique and an empty string is not null, so storing one would make every
+    keyless turn a student submits collide with their first: the second message they wrote would
+    be answered as a retry of the first — silently, since that is exactly what a retry looks
+    like. It is what a client sends when it builds the header from an unset variable, so it is
+    normalised to "no key" once, at the top of the submission, which is where every read and
+    every write of it below passes through.
     """
     settings = runtime.settings
+    idempotency_key = idempotency_key or None
     steer_target: uuid.UUID | None = None
     started: Started | None = None
     async with runtime.database.session() as session:

@@ -750,6 +750,57 @@ async def test_a_stranded_hold_is_released_after_its_lease(
     assert (too_soon, released, again) == (0, 1, 0)
     entry = await _entry(database, admission.reservation.id)
     assert entry.status is LedgerStatus.RELEASED
+    assert entry.charged_credits == Decimal(0)
+    # **The one thing a hard kill leaves behind, and it is durable.** The process that took this
+    # hold died mid-action, so a call it made could never report — the provider may have billed
+    # for one and no line can say so. The hold itself was written before any work started, which
+    # is why the row can carry the bound now: what it may have spent, on the row, where the
+    # ledger would otherwise have read `absorbed_usd = 0` and claimed a cost of nothing.
+    assert entry.unaccounted_credits == admission.reservation.credits
+    assert await _lines(database, admission.reservation.id) == []
+
+
+async def test_work_that_reports_after_a_swept_hold_resolves_its_unaccounted_bound(
+    metering: CreditService, database: Database, student: uuid.UUID, api_settings: AppSettings
+) -> None:
+    """**The bound has a lifecycle: it goes when the unknown is answered.**
+
+    A swept hold carries what its action may have cost (§24.3.1) — and where the work was not
+    dead after all and reports in, the cost becomes *measured*. The bound is cleared then, because
+    a bound beside real lines would double-count Eulen's exposure — and the student's charge
+    stays at zero, because their refund never depended on any of this.
+    """
+    subscription = plan(student, Tier.IDLE)
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        admission = await metering.reserve(
+            session, subscription, action=Action.LOW_REASONING_MESSAGE, now=now
+        )
+    assert admission.reservation is not None
+    lease = timedelta(seconds=api_settings.metering_concurrency_lease_seconds + 60)
+    assert await metering.release_stranded(datetime.now(UTC) + lease) == 1
+    swept = await _entry(database, admission.reservation.id)
+    assert swept.unaccounted_credits == admission.reservation.credits
+
+    late = call(1_000, 500, at=now)
+    async with database.session() as session:
+        assert (
+            await metering.settle(
+                session,
+                subscription,
+                reservation=admission.reservation,
+                calls=(Recorded(call=late),),
+                at=now,
+            )
+            is None
+        )
+
+    resolved = await _entry(database, admission.reservation.id)
+    assert resolved.unaccounted_credits is None
+    assert resolved.charged_credits == Decimal(0)
+    [line] = await _lines(database, admission.reservation.id)
+    assert line.attribution is Attribution.PLATFORM
+    assert line.cause is AbsorbedCause.FAILED_ACTION
 
 
 # ------------------------------------------------------------- late-landing uses ---

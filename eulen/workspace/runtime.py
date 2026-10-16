@@ -19,7 +19,8 @@ from config.base import AppSettings
 from eulen.accounts.credits import CreditService
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
-from eulen.data.redis import Cache, RedisConnection
+from eulen.data.redis import Cache, Claims, RedisConnection
+from eulen.inference.metered import MeteredInference
 from eulen.inference.runtime import InferenceRuntime
 from eulen.knowledge import ingest as batch_embed
 from eulen.knowledge.corpus import EmbedManyFn
@@ -44,6 +45,15 @@ class WorkspaceRuntime:
     indexer: LibraryIndexer
     """Embeds a pinned passage and charges the student for it (`eulen.workspace.indexing`)."""
 
+    metered: MeteredInference
+    """§18's metering and §20's admission, over the process's one provider client.
+
+    What §16.2's assistant drafting and §16.3's card generation need: both make exactly one
+    model call on a student's behalf, and both go through the same credit service and the same
+    admission semaphore every other provider call does (§0.3 — nothing reaches a provider
+    except through it). Shared rather than built here, so a draft contends for provider
+    capacity with the chat turns and Deep Research runs it is competing against."""
+
     oauth_state: Cache
     """Short-lived storage for a pending OAuth1 request token between Zotero's
     authorize redirect and its callback (§16.1) — the one piece of state a stateless
@@ -54,6 +64,15 @@ class WorkspaceRuntime:
     """The process's shared outbound client, for the three OAuth token calls the
     reference-manager connect routes make (§21.4). The same client every other runtime holds,
     not a fresh connection pool built per connect request."""
+
+    claims: Claims
+    """The leases that make a retryable model call happen once (§16.3, §18.5).
+
+    A second `Cache` wrapper over the same connection, deliberately rather than reusing
+    `oauth_state`: that field is named for the one thing it holds, a pending OAuth1 request
+    token, and a claim is a different kind of short-lived value with a different rule — a lease
+    nobody may read, only hold. Both are stateless wrappers over one pool, so the second costs
+    nothing but a name that tells the truth."""
 
     queue: ArqRedis | None = None
     """Where Library ingestion, reference-manager import and export-render jobs are
@@ -141,6 +160,7 @@ def build_workspace_runtime(
         database=database,
         storage=storage,
         ingestor=ingestor,
+        metered=inference.metered,
         indexer=LibraryIndexer(
             credits=metering,
             database=database,
@@ -149,6 +169,7 @@ def build_workspace_runtime(
         ),
         oauth_state=Cache(redis),
         http=http,
+        claims=Claims(redis),
         queue=queue,
         zotero_client_id=settings.zotero_client_id,
         zotero_client_secret=settings.zotero_client_secret,

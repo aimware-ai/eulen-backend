@@ -708,6 +708,7 @@ class CreditService:
         audio: Sequence[AudioUse] = (),
         at: datetime,
         dimensions: TurnDimensions | None = None,
+        unaccounted: bool = False,
     ) -> Decimal:
         """Return the whole hold of an action that failed on Eulen's or the provider's side,
         or never started, and record what it had cost as Eulen's (§18.5, §20.5, §18.9).
@@ -716,6 +717,11 @@ class CreditService:
         `FAILED_ACTION` platform lines and those already Eulen's keep their own cause, so the
         failure's cost is in the register rather than lost from it. Idempotent: a release
         delivered twice refunds once.
+
+        `unaccounted` says the work **never reported** — a hold swept from a process that died
+        mid-action, where a call may have been billed with nothing left to price it from. The
+        ledger then records the hold as the bound on what it could have cost, rather than letting
+        the row assert a cost of zero (`ledger.release`).
         """
         lines = self.price_calls(
             reservation,
@@ -745,7 +751,9 @@ class CreditService:
             await self._stream_lines(late, reservation.action, dimensions)
             return Decimal(0)
         written = await ledger.write_lines(session, lines)
-        returned = await ledger.release(session, reservation=reservation, at=at)
+        returned = await ledger.release(
+            session, reservation=reservation, at=at, unaccounted=unaccounted
+        )
         if returned > 0:
             await self._move(
                 session, subscription, reservation.pool, returned, reservation.from_overage, at
@@ -824,6 +832,14 @@ class CreditService:
             ]
         written = await ledger.write_lines(session, lines)
         fresh = [line for line in lines if line.step_key in written]
+        if entry.status is LedgerStatus.RELEASED and fresh:
+            # **The unknown resolves.** Work that reports in after its action was swept for being
+            # dead is now *measured*, so the bound the sweep recorded (`release`'s `unaccounted`)
+            # would sit beside the real lines and double-count Eulen's exposure. Cleared only
+            # where a line was actually new: a redelivery of work already recorded resolves
+            # nothing it did not resolve the first time.
+            entry.unaccounted_credits = None
+            await session.flush()
         if entry.status is not LedgerStatus.SETTLED:
             return fresh
         student = sum(
@@ -870,10 +886,29 @@ class CreditService:
                     extra={
                         "reservation_id": str(reservation_id),
                         "credit_action": entry.action.value,
+                        "held_credits": str(entry.held_credits),
                     },
                 )
+                # **`unaccounted=True`, because nobody knows what this action spent.** The work
+                # died with its process, so its calls were never in a position to be recorded,
+                # and the provider may still have billed for one — the same ambiguity a
+                # timed-out call has, one process further away. The release records the hold as
+                # an upper bound rather than asserting a cost of zero
+                # (`CreditLedgerEntry.unaccounted_credits`); the student is refunded either way.
                 await self.release(
-                    session, subscription, reservation=ledger.reservation_of(entry), at=now
+                    session,
+                    subscription,
+                    reservation=ledger.reservation_of(entry),
+                    at=now,
+                    unaccounted=True,
+                )
+                logger.warning(
+                    "Unaccounted spend carried on a swept hold",
+                    extra={
+                        "reservation_id": str(reservation_id),
+                        "credit_action": entry.action.value,
+                        "unaccounted_credits": str(entry.unaccounted_credits),
+                    },
                 )
                 released += 1
         return released

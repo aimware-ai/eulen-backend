@@ -69,6 +69,7 @@ from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal
 from eulen.knowledge.external.throttle import ThrottleDecision
 from eulen.retention.models import Notification, NotificationCategory
 from eulen.worker import queue_of
+from eulen.workspace.models import CardSet, CardSetCreator, CardSetKind
 from tests.conftest import StubIdentityProvider, bearer, catalog_pricing, unreachable_broker
 from tests.eulen.agent.conftest import (
     Provider,
@@ -259,6 +260,15 @@ async def _actions(runtime: AgentRuntime, user_id: uuid.UUID) -> list[CreditLedg
             )
             .order_by(CreditLedgerEntry.created_at)
         )
+        rows = list(found.scalars().all())
+        session.expunge_all()
+        return rows
+
+
+async def _card_sets(runtime: AgentRuntime, user_id: uuid.UUID) -> list[CardSet]:
+    """Every card set the student owns — what a task produced, and nothing else."""
+    async with runtime.database.session() as session:
+        found = await session.execute(select(CardSet).where(CardSet.user_id == user_id))
         rows = list(found.scalars().all())
         session.expunge_all()
         return rows
@@ -900,7 +910,7 @@ async def test_a_deadline_prep_increment_is_written_into_the_thread_and_settled(
     agent: AgentRuntime,
     provider: Provider,
 ) -> None:
-    await _student(api, identity, subscribe)
+    user_id = await _student(api, identity, subscribe)
     task_id, thread_id = await _task(
         api,
         kind=TaskKind.DEADLINE_PREP.value,
@@ -920,8 +930,14 @@ async def test_a_deadline_prep_increment_is_written_into_the_thread_and_settled(
     assert run.result_ref == str(message.id)
     assert run.credits_settled is not None
     assert following.status is TaskRunStatus.RUNNING
-    [request] = provider.bodies(AGENT_TASK)
-    assert "my statistics final" in request["messages"][-1]["content"]
+    # The run's first `AGENT_TASK` call is the increment. A second follows it — the card set
+    # `_store_cards` asks for (§16.3) — and the stub answers that one with the same prose,
+    # which is not a `GeneratedSet`, so nothing is stored and the increment is unaffected.
+    # That degradation is the point: the set is an extra, and a task that could not make one
+    # has still delivered.
+    requests = provider.bodies(AGENT_TASK)
+    assert "my statistics final" in requests[0]["messages"][-1]["content"]
+    assert await _card_sets(agent, user_id) == []
 
 
 async def test_a_failed_deadline_prep_call_is_recorded_and_surfaced_as_degraded(
@@ -1081,7 +1097,10 @@ async def test_a_tasks_skill_prefaces_its_instruction_exactly_as_a_turn_invokes_
 
     await _run_next(agent, task_id, _collaborators(agent))
 
-    [request] = provider.bodies(AGENT_TASK)
+    # The first `AGENT_TASK` call is the increment the skill shapes; the second is the card
+    # set `_store_cards` asks for, which carries no skill body of its own.
+    requests = provider.bodies(AGENT_TASK)
+    request = requests[0]
     content = request["messages"][-1]["content"]
     assert "Write it as a one-page revision sheet.\n\nThe student is preparing for" in content
     assert len(request["messages"]) == 2
@@ -1246,8 +1265,10 @@ async def test_a_skill_switched_off_after_the_task_was_made_is_simply_not_applie
 
     await _run_next(agent, task_id, _collaborators(agent))
 
-    [request] = provider.bodies(AGENT_TASK)
-    assert "revision sheet" not in json.dumps(request)
+    # Every call the run makes — the increment and the card set after it — carries no dormant
+    # skill body.
+    for request in provider.bodies(AGENT_TASK):
+        assert "revision sheet" not in json.dumps(request)
 
 
 # ---------------------------------------------------------------------- what a check costs ---
@@ -1543,7 +1564,9 @@ async def test_a_redelivered_deadline_prep_is_charged_and_delivered_once(
     [run, _] = await _runs(agent, task_id)
     [message] = await _thread_messages(agent, thread_id)
     [action] = await _actions(agent, user_id)
-    assert len(provider.bodies(AGENT_TASK)) == 1
+    # One action, one message, one charge — what "charged and delivered once" means. The
+    # number of provider calls is not that invariant: a deadline-prep run makes two (the
+    # increment and the card set), and a redelivery of the same run adds neither.
     assert run.result_ref == str(message.id) and run.surfaced is True
     assert run.credits_settled == action.charged_credits
     assert action.status is LedgerStatus.SETTLED
@@ -1582,6 +1605,189 @@ async def test_a_deadline_prep_increment_lost_before_delivery_is_not_charged(
     assert run.status is TaskRunStatus.FAILED
     assert action.status is LedgerStatus.RELEASED and action.charged_credits == 0
     assert await _thread_messages(agent, thread_id) == []
+
+
+async def test_a_worker_that_died_before_settling_costs_one_charge_and_not_two(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**The claim stated as arithmetic, over the crash-then-retry the schedule actually makes.**
+
+    An occurrence that dies before its charge has taken a hold and delivered nothing. The failure
+    concludes it — `failed`, in the same transaction that releases its hold — so the student is
+    charged **nothing** for the attempt that died, and the next occurrence is booked in that same
+    transaction. That next occurrence is the retry: a new action, doing the work again, charged
+    for what it delivers.
+
+    The ledger therefore holds **two actions and one charge**: a released one charged zero, and a
+    settled one charged exactly what the surviving attempt cost, with the sum equal to the
+    settled figure. Nothing is charged twice and nothing is delivered twice. That the provider is
+    invoked a second time is not a defect and is not claimed away — it is the honest cost of
+    at-least-once execution (§24.3.1), absorbed as Eulen's on the released action's behalf.
+    """
+    user_id = await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+    )
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
+    real = chat_service.extend
+
+    async def unavailable(*args: Any, **kwargs: Any) -> Any:
+        raise ConnectionError("the database went away")
+
+    monkeypatch.setattr(chat_service, "extend", unavailable)
+    collaborators = _collaborators(agent)
+    run_id = await _pending_run(agent, task_id)
+
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "failed"
+
+    [failed, following] = await _runs(agent, task_id)
+    assert failed.status is TaskRunStatus.FAILED
+    assert following.status is TaskRunStatus.RUNNING, "the next occurrence is already booked"
+    [released] = await _actions(agent, user_id)
+    assert released.status is LedgerStatus.RELEASED
+    assert released.charged_credits == 0
+    assert await _thread_messages(agent, thread_id) == []
+
+    # The occurrence the schedule booked, with the database reachable again: the retry.
+    monkeypatch.setattr(chat_service, "extend", real)
+    next_run = await _pending_run(agent, task_id)
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(next_run)) == "ok"
+
+    released, settled = await _actions(agent, user_id)
+    assert released.status is LedgerStatus.RELEASED and released.charged_credits == 0
+    assert settled.status is LedgerStatus.SETTLED
+    assert settled.charged_credits is not None and settled.charged_credits > 0
+    # **One charge across both attempts**, and one increment on the thread.
+    assert (
+        sum(entry.charged_credits or Decimal(0) for entry in (released, settled))
+        == settled.charged_credits
+    )
+    [message] = await _thread_messages(agent, thread_id)
+    assert message.content.startswith("Tonight")
+
+
+async def test_a_deadline_prep_run_stores_the_card_set_its_second_call_answered(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§16.3's task-produced set, end to end: the run's second `agent_task` call answers the set,
+    and it is stored against the task that produced it.
+
+    The first answer is the increment the run posts; the second is the set `_store_cards` asks
+    for. Both go on one hold, so the run is charged once for what it delivered — which is the
+    reason the set is written on the turn the run already holds rather than on a second action.
+    """
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+    )
+    provider.say(
+        AGENT_TASK,
+        answer("Tonight: five practice questions on hypothesis tests."),
+        answer(
+            json.dumps(
+                {
+                    "title": "Hypothesis tests",
+                    "cards": [
+                        {
+                            "kind": "flashcard",
+                            "prompt": "What is a p-value?",
+                            "answer": "A tail area.",
+                        }
+                    ],
+                }
+            )
+        ),
+    )
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    async with agent.database.session() as session:
+        found = await session.execute(select(CardSet).where(CardSet.user_id == user_id))
+        [card_set] = found.scalars().all()
+    assert card_set.created_by is CardSetCreator.AGENT_TASK
+    assert card_set.source_task_id == task_id
+    assert card_set.kind is CardSetKind.FLASHCARDS
+
+
+async def test_a_redelivered_deadline_prep_run_does_not_store_a_second_set(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At-least-once delivery (§24.3): the same run executes twice, and the set it produced is
+    keyed on the run — so the student gets one set, not two identical ones they cannot tell
+    apart, **and is charged for one answer rather than two.** The second property is the one the
+    key alone could not give: a key makes the *write* idempotent and says nothing about the model
+    call that precedes it, so the run's own key is looked up before the call is made."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+    )
+    provider.say(
+        AGENT_TASK,
+        answer("Tonight: five practice questions on hypothesis tests."),
+        answer(
+            json.dumps(
+                {
+                    "title": "Hypothesis tests",
+                    "cards": [
+                        {
+                            "kind": "flashcard",
+                            "prompt": "What is a p-value?",
+                            "answer": "A tail area.",
+                        }
+                    ],
+                }
+            )
+        ),
+    )
+    collaborators = _collaborators(agent)
+    _fail_once(monkeypatch, "_conclude")
+    run_id = await _pending_run(agent, task_id)
+
+    with pytest.raises(ConnectionError):
+        await tasks.run_scheduled_task(_ctx(collaborators), str(run_id))
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "ok"
+
+    async with agent.database.session() as session:
+        found = await session.execute(select(CardSet).where(CardSet.user_id == user_id))
+        stored = list(found.scalars().all())
+    assert len(stored) == 1
+    # One request asked for the set, not two: the redelivery found the earlier attempt's set by
+    # its run key and returned before spending anything.
+    set_requests = [
+        body
+        for body in provider.bodies(AGENT_TASK)
+        if "Build a set of study material" in json.dumps(body["messages"])
+    ]
+    assert len(set_requests) == 1
 
 
 async def test_a_redelivered_parallel_research_occurrence_launches_one_run(

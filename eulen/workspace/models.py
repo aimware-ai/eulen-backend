@@ -534,6 +534,77 @@ class DocumentCitation(Base):
     verified: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
 
+class EditRequestStatus(StrEnum):
+    """Where one assistant edit stands (§16.2, §32.54)."""
+
+    PENDING = "pending"
+    """Accepted, and the assistant is answering. A row in this state exists so a retry of the
+    same request cannot buy a second model call."""
+    APPLIED = "applied"
+    """The revision was written. `revision_id` names it."""
+    REFUSED = "refused"
+    """The assistant's answer could not be used, and nothing was written. `error_reason` says
+    why, and it is the same reason a retry returns."""
+
+
+class DocumentEditRequest(Base, UserScopedMixin):
+    """One ask the assistant answered into a document (§16.2, §32.54).
+
+    **What makes an assistant-authored revision attributable.** `document_revisions.origin`
+    says *that* the assistant wrote a change; this says *what was asked for*, in the student's
+    own words, and which revision carried it out. §16.2's "suggestions and edits appear in the
+    document, attributable and reversible" needs the first half to be legible somewhere other
+    than the revision's content, which is the result and not the request.
+
+    **And what makes the request idempotent, which is a billing property.** Answering one costs
+    a model call, so a client that retries after a dropped connection must not be charged
+    twice; `(user_id, idempotency_key)` is unique, and a retry finds this row instead of making
+    a second call. The key is the client's, so it is null for a request that carried none —
+    and every such request is its own edit, which is what the student asked for.
+
+    **A refused request is a row, not an absence.** The refusal is what a retry must be told,
+    and it is also the record that the student asked and got nothing.
+    """
+
+    __tablename__ = "document_edit_requests"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id"], ["users.id"], name="fk_document_edit_requests_user_id_users"
+        ),
+        ForeignKeyConstraint(
+            ["document_id"],
+            ["documents.id"],
+            name="fk_document_edit_requests_document_id_documents",
+        ),
+        UniqueConstraint(
+            "user_id", "idempotency_key", name="uq_document_edit_requests_user_id_idempotency_key"
+        ),
+        Index("ix_document_edit_requests_document_id_created_at", "document_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    document_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    instruction: Mapped[str] = mapped_column(nullable=False)
+    """What the student asked for, as they wrote it."""
+
+    target: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), default=None)
+    """Which part of the document the edit was scoped to, or null for a whole-document draft
+    (`writer_content.EditTarget`). Stored as the request carried it, so the record says what was
+    asked rather than what a later version of the target schema means."""
+
+    status: Mapped[EditRequestStatus] = mapped_column(
+        _enum(EditRequestStatus, "edit_request_status"), nullable=False
+    )
+    revision_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The revision this request produced. **Not a foreign key**, for the same reason
+    `document_revisions.generation_id` is not: history here outlives nothing, but a cascade
+    from a revision back onto the request that caused it would make the request's own record
+    disappear with an edit the student may revert."""
+
+    error_reason: Mapped[str | None] = mapped_column(default=None)
+    idempotency_key: Mapped[str | None] = mapped_column(default=None)
+
+
 # --------------------------------------------------------------- Flashcards & quizzes ---
 
 
@@ -565,6 +636,9 @@ class CardSet(Base, UserScopedMixin):
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_card_sets_user_id_users"),
         Index("ix_card_sets_user_id_created_at", "user_id", "created_at"),
+        # Governing the idempotency key, and Postgres ignores nulls in a unique constraint, so
+        # a set a student made by hand (no key) does not collide with another.
+        UniqueConstraint("user_id", "idempotency_key", name="uq_card_sets_user_id_idempotency_key"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -578,6 +652,15 @@ class CardSet(Base, UserScopedMixin):
     """Which agent task or skill produced this set, or null for one the student wrote
     directly. Not foreign keys, for the same cross-package reason `deep_research_runs.
     message_id` is not one — `workspace` does not depend on `agent`."""
+
+    idempotency_key: Mapped[str | None] = mapped_column(default=None)
+    """What makes generating this set once mean once (§16.3, §24.3).
+
+    **Generation costs a model call, so a retry must not buy a second one.** The route takes
+    the key from the client's `Idempotency-Key`; an agent task derives one from the run it
+    belongs to, which is what stops a redelivered run producing the same set twice. Unique
+    per student, so one student's key can never collide with another's — and null for a set
+    the student typed, which is not something a retry can duplicate."""
 
 
 class Card(Base):
@@ -603,6 +686,78 @@ class Card(Base):
     choices: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True), default=None)
     """Multiple-choice options, in order. Non-null exactly when `kind` is
     `multiple_choice`."""
+
+
+class CardSetAttempt(Base, UserScopedMixin):
+    """One pass through a card set — what a student got right, and when (§16.3).
+
+    **The review surface's own record, and the reason it is two tables rather than a JSONB
+    blob.** A quiz result is per card: which ones were right is the whole of it, and a
+    document of answers would make "how am I doing on this set" a parse rather than a query.
+    `score` and `total` are denormalised beside the rows because the history surface reads
+    them and nothing else, and recomputing a score from its own rows to list ten of them is
+    ten aggregates for one screen.
+
+    **User-scoped, unlike `cards`.** A card belongs to a set and is read through it; an attempt
+    is the student's own act and is read directly by the student it belongs to."""
+
+    __tablename__ = "card_set_attempts"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_card_set_attempts_user_id_users"),
+        ForeignKeyConstraint(
+            ["card_set_id"],
+            ["card_sets.id"],
+            name="fk_card_set_attempts_card_set_id_card_sets",
+        ),
+        # The history surface: one student's attempts at one set, newest first.
+        Index(
+            "ix_card_set_attempts_user_id_card_set_id_created_at",
+            "user_id",
+            "card_set_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    card_set_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    score: Mapped[int] = mapped_column(Integer, nullable=False)
+    """How many cards were answered correctly."""
+    total: Mapped[int] = mapped_column(Integer, nullable=False)
+    """How many the set held when the attempt was made. Recorded rather than counted later,
+    because a set can grow: an old attempt's score out of a *new* total would be a different
+    fact from the one the student was shown."""
+
+
+class CardAttempt(Base):
+    """One card's result within an attempt (§16.3).
+
+    Not user-scoped: read through its attempt, whose ownership is checked once — the same
+    asymmetry `cards` has with its set.
+
+    **`answer` is the student's own text and nothing checks it against the card's stored
+    answer at read time.** The verdict is computed once, when the attempt is made, and stored
+    as `correct`; a card the student later edits must not retroactively change what they
+    scored on an attempt that has already happened.
+    """
+
+    __tablename__ = "card_attempts"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["attempt_id"],
+            ["card_set_attempts.id"],
+            name="fk_card_attempts_attempt_id_card_set_attempts",
+        ),
+        ForeignKeyConstraint(["card_id"], ["cards.id"], name="fk_card_attempts_card_id_cards"),
+        UniqueConstraint("attempt_id", "card_id", name="uq_card_attempts_attempt_id_card_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    attempt_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    card_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    answer: Mapped[str | None] = mapped_column(default=None)
+    """What the student answered, or null where the card is a flashcard and the verdict is
+    their own self-report rather than a string to compare."""
+    correct: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
 
 # ---------------------------------------------------------------------------- Export ---
@@ -643,12 +798,11 @@ class ExportFormat(StrEnum):
 
 
 class ExportStatus(StrEnum):
-    """Where one export is in its asynchronous render (§16.4).
+    """Where one export is in its lifecycle (§16.4).
 
-    The same four-state shape ingestion and Deep Research already use: `ready` is the
-    only state that may be downloaded, and `failed` carries a reason rather than a
-    generic error — a render that could not complete is not the same fact as one still
-    in flight.
+    The same four-state shape ingestion and Deep Research already use — `ready` is the only
+    state that may be downloaded, and `failed` carries a reason rather than a generic error —
+    plus `expired`, which is a fifth state for a reason the others cannot express.
     """
 
     PENDING = "pending"
@@ -665,9 +819,14 @@ class Export(Base, UserScopedMixin):
     """§4.2's `exports`: one rendered artifact, regenerable and short-lived (§16.4,
     §4.3).
 
-    `storage_key` points into `exp/`, which the bucket's own lifecycle rule expires
-    after seven days (`eulen/data/objects.py`) — this row is not what deletes the
-    object, it is what a client re-requests a render from once it has.
+    `storage_key` points into `exp/`, which the bucket's own lifecycle rule expires after
+    seven days (`eulen/data/objects.py`) — the object goes on the bucket's schedule, and this
+    row is what tells a client when, and how to ask for another.
+
+    **`storage_key` is this row's own object, not a content address.** See
+    `eulen/data/objects.py`'s `named_key`: an expired object's clock is per-row, which a
+    shared content address cannot express. That is what makes `expires_at` below a fact
+    rather than an estimate.
     """
 
     __tablename__ = "exports"
@@ -693,7 +852,6 @@ class Export(Base, UserScopedMixin):
     storage_key: Mapped[str | None] = mapped_column(default=None)
     error_reason: Mapped[str | None] = mapped_column(default=None)
     completed_at: Mapped[datetime | None] = mapped_column(default=None)
-
     expires_at: Mapped[datetime | None] = mapped_column(default=None)
     """When the rendered object stops being downloadable: set when it is stored, a little before
     the bucket's own seven-day rule removes it (`eulen.workspace.exports.expiry_of`). What a
@@ -710,13 +868,17 @@ class Export(Base, UserScopedMixin):
 
 __all__ = [
     "Card",
+    "CardAttempt",
     "CardKind",
     "CardSet",
+    "CardSetAttempt",
     "CardSetCreator",
     "CardSetKind",
     "Document",
     "DocumentCitation",
+    "DocumentEditRequest",
     "DocumentRevision",
+    "EditRequestStatus",
     "EditorKind",
     "Export",
     "ExportFormat",

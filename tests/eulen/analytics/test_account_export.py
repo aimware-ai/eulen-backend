@@ -24,6 +24,7 @@ import zipfile
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
@@ -49,6 +50,7 @@ from eulen.chat.models import (
     TurnRequestStatus,
 )
 from eulen.data.objects import RETENTION, ObjectStorage, StoragePrefix
+from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 from eulen.memory.models import (
     EMBEDDING_DIMENSIONS,
     MemoryCategory,
@@ -59,30 +61,60 @@ from eulen.observability.redaction import REDACTED
 from eulen.retention.models import Notification, NotificationCategory
 from eulen.workspace.models import (
     Card,
+    CardAttempt,
     CardKind,
     CardSet,
+    CardSetAttempt,
     CardSetCreator,
     CardSetKind,
+    Document,
+    DocumentEditRequest,
+    EditorKind,
+    EditRequestStatus,
+    ReferenceImportRecord,
     ReferenceManagerConnection,
     ReferenceManagerVendor,
 )
 
 EXPECTED_TABLES = {
+    # The account itself: who it is, how it signs in, and what it is on.
     "users",
+    "user_identities",
+    "subscriptions",
+    "entitlement_snapshots",
+    "institution_seats",
+    "credit_buckets",
+    "web_search_quota",
+    "overage_balances",
+    "overage_purchases",
+    # What it said, and what the assistant said back.
     "threads",
     "messages",
     "turn_requests",
     "generations",
     "message_citations",
+    "retrieval_events",
+    "attachments",
+    "message_attachments",
+    # What it knows about itself, and what it put in the Library.
     "user_memories",
     "library_items",
+    "corpus_documents",
+    "corpus_chunks",
+    "corpus_document_references",
+    "reference_import_records",
+    "reference_manager_connections",
+    # What it wrote.
     "documents",
     "document_revisions",
     "document_citations",
-    "reference_import_records",
-    "reference_manager_connections",
+    "document_edit_requests",
     "card_sets",
     "cards",
+    "card_set_attempts",
+    "card_attempts",
+    "exports",
+    # What it set running, and what those ran.
     "scheduled_tasks",
     "task_runs",
     "deep_research_runs",
@@ -90,29 +122,37 @@ EXPECTED_TABLES = {
     "council_takes",
     "skills",
     "skill_publications",
+    # What it was charged, and what it was told.
     "credit_ledger",
     "ledger_lines",
     "notifications",
+    "notification_preferences",
+    "daily_activity",
+    "recaps",
+    # What it did with other people.
     "study_groups",
     "study_group_members",
     "study_group_invites",
     "study_group_reports",
     "study_group_events",
+    # Who assembled this record.
+    "account_exports",
 }
-"""§25.4's own list plus §16's Workspace records, restated as the assertion it is.
+"""§25.4's list **plus every table the phases after it added**, restated as the assertion it is.
 
-"`users` minus credentials, `threads`, `messages` including soft-deleted rows,
-`turn_requests` (every submission, including those withdrawn or refused), `generations`,
-`message_citations`, `user_memories` including superseded rows,
-`library_items`, `documents` with revisions and their `document_citations`, the imported
-`reference_import_records` and the `reference_manager_connections` behind them,
-`card_sets` with their `cards`, `scheduled_tasks` and runs, `credit_ledger` with its
-`ledger_lines`, `notifications`, and the account's part in its study groups."
+"`users` minus credentials, `threads`, `messages` including soft-deleted rows, `turn_requests`
+(every submission, including those withdrawn or refused), `generations`, `message_citations`,
+`user_memories` including superseded rows, `library_items`, `documents` with revisions,
+`scheduled_tasks` and runs, `credit_ledger` with its `ledger_lines`, `notifications`, and the
+account's part in its study groups" — the sentence that capability was specified with, when the
+schema had twenty tables and now has fifty-two.
 
-Plus §12–§15's agentic records, which the first cut of this archive omitted: a student's
-Deep Research runs, their Council sessions and takes, and the skills they authored with
-their publication rows. The record is incomplete without them — "what a turn actually saw"
-is the archive's whole purpose, and a research run is a turn's worth of it.
+§25.4's opening line is what governs: "a **full** per-account dataset". A capability that is only
+worth its access controls because it is complete cannot be complete over the schema as it was on
+the day it was described, so the tables a later phase added are here — cards, their reviews, the
+assistant's edit requests, imported references, the Library's own documents and passages,
+retrieval events, identities, plans and seats, activity and recaps, the agentic surfaces, and the
+export audit itself.
 """
 
 
@@ -427,6 +467,213 @@ async def test_embeddings_are_replaced_by_the_fact_that_there_was_one(
 
     assert "embedding" not in memory
     assert memory["has_embedding"] is True
+
+
+def test_the_archive_names_every_table_the_schema_has() -> None:
+    """**The guard against the defect this whole file just had.**
+
+    The archive's table list was hand-kept, so it silently omitted every table a later phase
+    added — eight of them by the time anyone looked, including the cards, the reviews and the
+    references this module's own docstring now names. Nothing failed; the archive was simply
+    incomplete, and an investigation would have discovered that the hard way.
+
+    So the two halves are required to partition the schema: every table is either carried by
+    `extracts` or excluded by `OUT_OF_SCOPE` **with a reason written down**. A phase that adds a
+    table now fails this test until somebody decides which it is — which is the same rule `row_of`
+    applies to a table's columns, one level up, and it is checkable without a database.
+    """
+    import eulen.main  # noqa: F401 — registers every mapped table, as the app does
+    from eulen.data.base import Base
+
+    carried = {name for name, _ in account_export.extracts(uuid.uuid4())}
+    decided = carried | set(account_export.OUT_OF_SCOPE)
+
+    assert carried == set(EXPECTED_TABLES)
+    assert set(Base.metadata.tables) - decided == set(), (
+        "every table must be carried by `extracts` or named in `OUT_OF_SCOPE` with a reason"
+    )
+    assert carried & set(account_export.OUT_OF_SCOPE) == set(), (
+        "a table cannot be both carried and excluded"
+    )
+    assert all(reason.strip() for reason in account_export.OUT_OF_SCOPE.values())
+
+
+async def test_a_connection_secret_never_reaches_the_archive(session: AsyncSession) -> None:
+    """§25.4's fourth control, on the table that made it necessary to check: a reference-manager
+    connection is the one row in a person's record that *is* a credential.
+
+    The token is redacted by §21.1's predicate rather than by a list here, and the assertion is
+    the one that matters — the secret's own bytes appear nowhere in the archive — rather than a
+    column name being present with a placeholder in it.
+    """
+    user_id = await seed(session)
+    secret = "mendeley-token-that-must-not-travel"
+    session.add(
+        ReferenceManagerConnection(
+            user_id=user_id,
+            vendor=ReferenceManagerVendor.MENDELEY,
+            access_token=secret,
+            refresh_token=f"{secret}-refresh",
+            external_account_id="acct-4471",
+        )
+    )
+    await session.commit()
+
+    files = entries((await account_export.assemble(session, user_id)).as_zip())
+    [connection] = rows(files["reference_manager_connections.jsonl"])
+    whole_archive = b"".join(files.values())
+
+    assert connection["access_token"] == REDACTED
+    assert connection["refresh_token"] == REDACTED
+    # What is left is the part a complaint needs: which vendor, and whose account.
+    assert connection["vendor"] == "mendeley"
+    assert connection["external_account_id"] == "acct-4471"
+    assert secret.encode() not in whole_archive
+
+
+async def test_the_card_reference_and_writer_tables_are_the_subjects_own(
+    session: AsyncSession,
+) -> None:
+    """Ownership, on the tables this line added (§16.2, §16.3).
+
+    An archive is a bulk read of one person's record, so its leak is a leak of everything; each
+    of these tables is reached through the subject rather than by a column it may not have, and
+    a second account's rows — the same shapes, one id apart — must not appear.
+    """
+    subject_id = await seed(session)
+    other = User(email="other@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(other)
+    await session.flush()
+    document = Document(
+        user_id=subject_id, kind=EditorKind.DOC, title="Essay", content={"blocks": []}
+    )
+    session.add(document)
+    await session.flush()
+
+    for owner, marker in ((subject_id, "mine"), (other.id, "theirs")):
+        card_set = CardSet(
+            user_id=owner,
+            title=f"{marker} set",
+            kind=CardSetKind.FLASHCARDS,
+            created_by=CardSetCreator.SKILL,
+        )
+        session.add(card_set)
+        await session.flush()
+        card = Card(
+            card_set_id=card_set.id,
+            order_index=0,
+            kind=CardKind.FLASHCARD,
+            prompt=f"{marker} prompt",
+            answer=f"{marker} answer",
+        )
+        session.add(card)
+        await session.flush()
+        attempt = CardSetAttempt(user_id=owner, card_set_id=card_set.id, score=1, total=1)
+        session.add(attempt)
+        await session.flush()
+        session.add(CardAttempt(attempt_id=attempt.id, card_id=card.id, answer=None, correct=True))
+        session.add(
+            ReferenceImportRecord(
+                user_id=owner,
+                vendor=ReferenceManagerVendor.ZOTERO,
+                normalised_title=f"{marker} reference",
+                title=f"{marker} reference",
+                authors=[f"{marker} author"],
+            )
+        )
+    session.add(
+        DocumentEditRequest(
+            user_id=subject_id,
+            document_id=document.id,
+            instruction="says it in one sentence",
+            status=EditRequestStatus.APPLIED,
+        )
+    )
+    # `other`'s document, to prove the edit requests are not reached through documents.
+    their_document = Document(
+        user_id=other.id, kind=EditorKind.DOC, title="Theirs", content={"blocks": []}
+    )
+    session.add(their_document)
+    await session.flush()
+    session.add(
+        DocumentEditRequest(
+            user_id=other.id,
+            document_id=their_document.id,
+            instruction="theirs",
+            status=EditRequestStatus.APPLIED,
+        )
+    )
+    await session.commit()
+
+    files = entries((await account_export.assemble(session, subject_id)).as_zip())
+
+    assert [row["title"] for row in rows(files["card_sets.jsonl"])] == ["mine set"]
+    assert [row["prompt"] for row in rows(files["cards.jsonl"])] == ["mine prompt"]
+    assert [row["score"] for row in rows(files["card_set_attempts.jsonl"])] == [1]
+    assert [row["correct"] for row in rows(files["card_attempts.jsonl"])] == [True]
+    assert [row["normalised_title"] for row in rows(files["reference_import_records.jsonl"])] == [
+        "mine reference"
+    ]
+    assert [row["instruction"] for row in rows(files["document_edit_requests.jsonl"])] == [
+        "says it in one sentence"
+    ]
+    # And the authorship that the credential predicate used to swallow is legible again.
+    assert [row["authors"] for row in rows(files["reference_import_records.jsonl"])] == [
+        ["mine author"]
+    ]
+
+
+async def test_a_librarys_passages_are_exported_without_the_text_index(
+    session: AsyncSession,
+) -> None:
+    """The Library's own material: the document a Library item points at, and the passages a turn
+    could ground on.
+
+    `corpus_chunks.search_vector` is a `tsvector` — the archive's one column that is not JSON at
+    all — so it is carried as the fact that it exists, exactly as an embedding is. Without that
+    the export would raise `TypeError` on the first account whose Library had been indexed, which
+    is every account that has ever asked a grounded question.
+    """
+    subject_id = await seed(session)
+    document = CorpusDocument(
+        kind=DocumentKind.USER_UPLOAD,
+        title="Lecture 4",
+        language="en",
+        owner_user_id=subject_id,
+    )
+    session.add(document)
+    await session.flush()
+    stored = CorpusChunk(
+        document_id=document.id,
+        text="Enthalpy is the heat content of a system.",
+        token_count=9,
+        order_index=0,
+    )
+    session.add(stored)
+    await session.flush()
+    # A real `tsvector`, not a null one: the column is written by whatever inserts a chunk rather
+    # than generated, so a row inserted without one would leave the very value this test exists to
+    # check absent, and the export would pass for the wrong reason.
+    await session.execute(
+        text(
+            "UPDATE corpus_chunks SET search_vector = to_tsvector('english', :text) WHERE id = :id"
+        ),
+        {"text": stored.text, "id": stored.id},
+    )
+    # The row is in this session's identity map, and a later select hands back the instance it
+    # already has rather than refreshing it — so without this the archive would be assembled from
+    # the stale in-memory row, with a null `search_vector`, and the assertion below would pass for
+    # the wrong reason.
+    await session.refresh(stored, ["search_vector"])
+    await session.commit()
+
+    files = entries((await account_export.assemble(session, subject_id)).as_zip())
+
+    assert [row["title"] for row in rows(files["corpus_documents.jsonl"])] == ["Lecture 4"]
+    [chunk] = rows(files["corpus_chunks.jsonl"])
+    assert chunk["text"] == "Enthalpy is the heat content of a system."
+    assert "search_vector" not in chunk
+    assert chunk["has_search_vector"] is True
 
 
 # ------------------------------------------------------------- audit before execution ---

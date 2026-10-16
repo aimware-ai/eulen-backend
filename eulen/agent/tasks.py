@@ -84,6 +84,8 @@ from eulen.knowledge.sources import SourceRequest
 from eulen.retention import recap
 from eulen.retention.models import NotificationCategory
 from eulen.retention.notifications import Notifier
+from eulen.workspace import card_generation, cards
+from eulen.workspace.models import CardSetKind
 
 logger = logging.getLogger(__name__)
 
@@ -591,6 +593,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
                 outcome = await _run_deadline_prep(
                     collaborators,
                     run_id=run_id,
+                    task_id=task_id,
                     thread_id=thread_id,
                     author=user.id,
                     instruction=instruction,
@@ -1005,6 +1008,7 @@ async def _run_deadline_prep(
     collaborators: TaskCollaborators,
     *,
     run_id: uuid.UUID,
+    task_id: uuid.UUID,
     thread_id: uuid.UUID | None,
     author: uuid.UUID,
     instruction: str,
@@ -1121,6 +1125,17 @@ async def _run_deadline_prep(
                     private=shared,
                 )
                 result_ref = str(message.id)
+
+        if text and turn is not None:
+            await _store_cards(
+                collaborators,
+                turn=turn,
+                task_id=task_id,
+                run_id=run_id,
+                author=author,
+                source=body,
+                language=language,
+            )
     except BaseException:
         await _close(collaborators, subscription, reservation, turn=turn, vendor=(), failed=True)
         raise
@@ -1140,6 +1155,80 @@ async def _run_deadline_prep(
         credits_settled=_charged(settlement),
         failure_reason=failure_reason,
     )
+
+
+CARD_COUNT: Final = 10
+"""How many flashcards one deadline-prep run asks for (§16.3).
+
+Modest on purpose. The set is an artifact alongside the increment the task posts, not a
+replacement for it, so the second model call it costs is bounded both in output tokens and in
+how much of the run's hold it can consume (`card_generation.MAX_CARDS` is the ceiling)."""
+
+
+async def _store_cards(
+    collaborators: TaskCollaborators,
+    *,
+    turn: MeteredTurn,
+    task_id: uuid.UUID,
+    run_id: uuid.UUID,
+    author: uuid.UUID,
+    source: str,
+    language: Language,
+) -> None:
+    """Store the flashcards a deadline-prep run also produced (§16.3, §14).
+
+    **A second structured call, on the run's own hold.** The task has already made the call
+    that wrote its increment and holds the reservation for it; this runs on the same `turn`, so
+    the set's cost is topped up and settled with the rest of the run rather than by a second
+    action, and a run that fails part-way releases one hold rather than stranding two.
+
+    **Never fails the run, and that is a billing decision as much as a product one.** A task
+    whose increment was written has succeeded and the student has been given what they were
+    charged for; a set it could not make is a missing extra, so the run settles normally rather
+    than releasing the hold and giving the delivered increment away. The route makes the
+    opposite trade for the same reason — there the set *is* what was asked for, so a refusal
+    there releases it (`card_generation.generate`).
+
+    The set is tagged `created_by=agent_task` with this task's id and keyed on the run, so a
+    redelivery stores one set rather than two.
+
+    **And a redelivery does not buy a second answer either.** The run key is deterministic, so
+    the set an earlier attempt stored is looked up *before* the call is made: a run that died
+    between storing its set and its checkpoint re-runs, and the second attempt finds the set and
+    returns rather than paying for the same cards again — which is what the key alone could not
+    prevent, since a key makes the *write* idempotent and says nothing about the spend that
+    precedes it. The lookup is a read of a row on the run's own key, so the common case, where
+    there is nothing to find, costs one indexed select.
+    """
+    key = card_generation.task_set_key(task_id, run_id)
+    async with collaborators.database.session() as session:
+        existing = await cards.by_idempotency_key(session, author, key)
+    if existing is not None:
+        logger.info(
+            "A redelivered run found the card set its earlier attempt stored",
+            extra={"task_id": str(task_id), "task_run_id": str(run_id)},
+        )
+        return
+    try:
+        generated = await card_generation.generate_on_turn(
+            turn,
+            source_text=source,
+            kind=CardSetKind.FLASHCARDS,
+            count=CARD_COUNT,
+            language=language,
+        )
+    except Exception:
+        logger.warning("Deadline-prep cards could not be generated", exc_info=True)
+        return
+    async with collaborators.database.session() as session:
+        await card_generation.store_task_set(
+            session,
+            owner_user_id=author,
+            task_id=task_id,
+            run_id=run_id,
+            title=generated.title,
+            generated=generated,
+        )
 
 
 MINIMUM_HOLD: Final = Decimal(1)

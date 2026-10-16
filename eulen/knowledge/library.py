@@ -37,7 +37,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Final
 
-from sqlalchemy import column, or_, select, table
+from sqlalchemy import ColumnElement, column, or_, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.credits import CreditService
@@ -64,17 +64,49 @@ from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
 logger = logging.getLogger(__name__)
 
 BOOK_KINDS: Final[tuple[DocumentKind, ...]] = (DocumentKind.BOOK,)
-PERSONAL_KINDS: Final[tuple[DocumentKind, ...]] = (DocumentKind.USER_UPLOAD,)
-SAVED_KINDS: Final[tuple[DocumentKind, ...]] = (DocumentKind.PAPER,)
-"""What the student's own rung additionally serves **when a turn names it**: a reference
-imported from Zotero, Mendeley or EndNote (`workspace/reference_manager/service.py`), stored as a
-`PAPER` the student owns, whose one chunk is its bibliographic metadata.
+"""What the book-library rung reads: Eulen's licensed course material, unowned (§10.3)."""
 
-Never in an unscoped turn. That chunk is a title, authors and a DOI, not course material, and
-letting it compete with the student's uploads for every question would be noise; the student
-asks for it by scoping the turn to the item (§10.6, §16.1). Owner-only whenever it is served
-(`ranking.eligible(owned_only=True)`): the corpus's own cached papers are also `PAPER`, and none
-of them is the student's.
+PERSONAL_KINDS: Final[tuple[DocumentKind, ...]] = (DocumentKind.USER_UPLOAD, DocumentKind.PAPER)
+"""What the personal-material rung reads *automatically*: the student's own material (§16.1;
+founder decision 2026-10-13).
+
+Two kinds, not one. A student's Library holds their uploads and pinned passages
+(`user_upload`) **and** the bibliographic records they imported from a reference manager
+(`paper`), and both are theirs. `paper` is also the kind an *externally* retrieved work is
+stored under, which is why this rung insists on ownership for automatic retrieval
+(`ranking.eligible`'s `owned_only`): the shared academic corpus is not "the student's own
+material", and a rung that returned it here would describe someone else's paper as theirs.
+
+Tuples rather than single values because a rung is defined by what it *serves*, not by one
+enum member: a later phase that adds a kind a student can own adds it here rather than
+needing a new rung.
+"""
+
+SAVED_KINDS: Final[tuple[DocumentKind, ...]] = (DocumentKind.PAPER, DocumentKind.WEB)
+"""What the student's own rung additionally serves **when a turn names it**: a saved source
+nobody owns — a bookmarked web page, an externally retrieved paper — that no other rung holds
+(§10.6, §16.1; founder decision 2026-10-13).
+
+Never in an unscoped turn, where this rung insists on ownership. When a turn names such a
+document the named id is the authority, so ownership stops being a requirement for it; the
+licence gate and the tenant predicate in `ranking.eligible` still hold, which is what keeps a
+named id belonging to another student a document that does not exist for this one. A bookmarked
+**book** is not here: the book-library rung holds it, so a scope naming one is answered there
+(`_holds_any`), and no document is served by two rungs. Its §22.4 description follows the
+document's kind whichever rung finds it (`sources.disclosure_for`).
+"""
+
+RETRIEVABLE_KINDS: Final[tuple[DocumentKind, ...]] = (
+    DocumentKind.BOOK,
+    DocumentKind.USER_UPLOAD,
+    DocumentKind.PAPER,
+    DocumentKind.WEB,
+)
+"""Every kind a saved Library item can stand for: a book-library chapter, the student's own
+upload or imported reference, a retrieved paper, a cached page. What a caller that reads one
+named item directly — card generation from a Library item — admits; retrieval itself reads
+each through the rung that holds it. A fixed tuple rather than "all kinds", so a kind added
+later is a deliberate decision to make it readable this way, not a silent widening.
 """
 
 _LIBRARY_ITEMS = table(
@@ -93,13 +125,6 @@ no real question is cut. A turn that carries a pasted document is: lexed whole, 
 paste made `plainto_tsquery` exceed Postgres's stack depth, so the rung failed on every such
 turn after a wasted round trip (`eval/launch/capacity_sim/REPORT.md` §11). The document is
 in the turn's context already; what retrieval needs from the turn is its question."""
-"""Which document kinds each rung admits.
-
-Tuples rather than single values because a rung is defined by what it *serves*, not by one
-enum member: Phase 9's saved papers and Phase 11's Library items land as `PAPER` and
-`USER_UPLOAD` documents, and a rung that could only ever name one kind would need a new
-rung rather than a new entry here.
-"""
 
 
 class CorpusSource:
@@ -224,6 +249,13 @@ class CorpusSource:
 
         The coverage check runs **only** when ranking returned nothing, so the ordinary
         path — a rung that found something — pays for it never.
+
+        **An explicit scope skips the coverage check and reports `empty`.** Coverage asks
+        whether there was anything to match across the whole rung, which is the right
+        question for automatic retrieval and the wrong one here: the turn named particular
+        documents, so "the corpus has material but none of it is about this" would be a
+        statement about documents the turn excluded. Within a named set, nothing matching is
+        simply `empty`.
         """
         silo = Silo(
             university_id=_as_uuid(request.university_id),
@@ -235,9 +267,9 @@ class CorpusSource:
             documents = await resolve_scope(
                 session, request.scope, user_id=_as_uuid(request.user_id)
             )
-            # A scope that names documents also admits this rung's saved kinds, so a turn scoped
-            # to an imported reference can read it; an unscoped turn never does.
-            kinds = self._document_kinds + (self._scoped_kinds if documents is not None else ())
+            # A scope that names documents also admits this rung's saved kinds — a saved source
+            # nobody owns, for the student's own rung — and an unscoped turn never does.
+            kinds, _ = self._retrieval_scope(documents)
             if _names_library_items(request.scope) and not await self._holds_any(
                 session, documents or (), kinds=kinds, owner=owner
             ):
@@ -260,7 +292,7 @@ class CorpusSource:
                 rerank_ceiling=self._rerank_ceiling,
                 charge=(charger(self._metering, request) if self._metering is not None else None),
             )
-            if passages:
+            if passages or documents is not None:
                 return passages, False
             found = await corpus.coverage(
                 session,
@@ -289,6 +321,7 @@ class CorpusSource:
         configuration = text_config.configuration(
             request.language, english=self._english, arabic=self._arabic, sample=lexical_text
         )
+        _, owned_only = self._retrieval_scope(document_ids)
         lexical = await ranking.lexical_arm(
             session,
             query=lexical_text,
@@ -297,7 +330,7 @@ class CorpusSource:
             user_id=owner,
             document_ids=document_ids,
             limit=self._candidate_limit,
-            owned_only=self._owned,
+            owned_only=owned_only,
         )
         vector: list[ranking.Candidate] = []
         if request.embedding is not None and self._embedding_model is not None:
@@ -309,7 +342,7 @@ class CorpusSource:
                 user_id=owner,
                 document_ids=document_ids,
                 limit=self._candidate_limit,
-                owned_only=self._owned,
+                owned_only=owned_only,
             )
         return ranking.merge(lexical, vector)
 
@@ -330,11 +363,16 @@ class CorpusSource:
         """
         if not documents:
             return False
-        ownership = (
-            CorpusDocument.owner_user_id == owner
-            if self._owned
-            else CorpusDocument.owner_user_id.is_(None)
-        )
+        ownership: ColumnElement[bool]
+        if not self._owned:
+            ownership = CorpusDocument.owner_user_id.is_(None)
+        elif self._scoped_kinds:
+            # The student's own documents, and a named saved source nobody owns (`SAVED_KINDS`).
+            ownership = or_(
+                CorpusDocument.owner_user_id == owner, CorpusDocument.owner_user_id.is_(None)
+            )
+        else:
+            ownership = CorpusDocument.owner_user_id == owner
         found = await session.scalar(
             select(
                 select(CorpusDocument.id)
@@ -348,6 +386,22 @@ class CorpusSource:
             )
         )
         return bool(found)
+
+    def _retrieval_scope(
+        self, document_ids: Sequence[uuid.UUID] | None
+    ) -> tuple[tuple[DocumentKind, ...], bool]:
+        """Which kinds this rung reads, and whether it insists on ownership.
+
+        Automatic retrieval reads the rung's own kinds, and the personal-material rung insists
+        on ownership, so the shared external corpus is never returned as the student's own
+        material. **A scope that names documents** adds the rung's `scoped_kinds` and, where it
+        has any, lifts the ownership requirement for them: the ids the turn named are the
+        authority (`SAVED_KINDS`).
+        """
+        if document_ids is None:
+            return self._document_kinds, self._owned
+        kinds = tuple(dict.fromkeys(self._document_kinds + self._scoped_kinds))
+        return kinds, self._owned and not self._scoped_kinds
 
 
 def _scope_exclusion(
@@ -744,11 +798,15 @@ def personal_material(
     metering: CreditService | None,
     rerank_ceiling: int = 0,
 ) -> CorpusSource:
-    """Rung 2: the student's own uploads and Library items (§16.1, §32.21).
+    """Rung 2: the student's own material — uploads, pinned passages and imported references —
+    and, when §10.6's scope names one, any saved source of theirs (§16.1, §32.21).
 
     Silo-blind by construction — a student's own file is theirs whatever university it
     came from, so the boost that ranks course material has nothing to say about it, and
     applying one would rank a document by metadata it does not carry.
+
+    `scoped_kinds=SAVED_KINDS` is what makes a bookmarked web page or retrieved paper
+    scopeable: a turn that names one is answered here, because no other rung holds it.
     """
     return CorpusSource(
         kind=SourceKind.PERSONAL_MATERIAL,
@@ -821,6 +879,7 @@ def book_library_visual(
 __all__ = [
     "BOOK_KINDS",
     "PERSONAL_KINDS",
+    "RETRIEVABLE_KINDS",
     "SAVED_KINDS",
     "CorpusSource",
     "VisualPageSource",

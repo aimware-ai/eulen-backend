@@ -69,6 +69,7 @@ from eulen.knowledge.models import (
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Charge, Reranker
 from eulen.knowledge.silos import Silo
+from eulen.knowledge.sources import disclosure_for
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +133,10 @@ class Candidate:
     university_id: uuid.UUID | None
     major_id: uuid.UUID | None
     parse_confidence: float | None
+    document_kind: DocumentKind
+    """What the document is, so its §22.4 disclosure follows the document rather than the
+    rung that happened to find it. A bookmarked web page served by the personal-material
+    rung must still be described as a web page."""
     lexical_score: float = 0.0
     vector_score: float = 0.0
 
@@ -155,6 +160,7 @@ def _columns() -> tuple[Any, ...]:
         CorpusDocument.university_id,
         CorpusDocument.major_id,
         CorpusDocument.parse_confidence,
+        CorpusDocument.kind,
     )
 
 
@@ -310,6 +316,7 @@ def _candidate(row: Any, *, lexical: float = 0.0, vector: float = 0.0) -> Candid
         university_id=row.university_id,
         major_id=row.major_id,
         parse_confidence=row.parse_confidence,
+        document_kind=DocumentKind(row.kind),
         lexical_score=lexical,
         vector_score=vector,
     )
@@ -385,13 +392,19 @@ def blend(candidates: Sequence[Candidate], *, silo: Silo) -> list[tuple[Candidat
 
 
 def as_passage(candidate: Candidate, score: float, *, disclosure: str) -> Passage:
-    """One ranked candidate, as everything downstream of ranking sees it."""
+    """One ranked candidate, as everything downstream of ranking sees it.
+
+    `disclosure` is the rung's own, and is overridden by the document's kind where §22.4 has
+    words for it (`sources.disclosure_for`). The override is what keeps §10.6's explicit
+    scope honest: a bookmarked web page answered by the personal-material rung is described
+    as a web page, never as the student's own material.
+    """
     return Passage(
         chunk_id=candidate.chunk_id,
         document_id=candidate.document_id,
         document_title=candidate.document_title,
         text=candidate.text,
-        disclosure=disclosure,
+        disclosure=disclosure_for(candidate.document_kind, default=disclosure),
         score=score,
         page=candidate.page,
         bbox=dict(candidate.bbox) if candidate.bbox is not None else None,

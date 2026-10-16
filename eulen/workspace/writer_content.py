@@ -429,6 +429,97 @@ class SlidesContent(BaseModel):
     slides: tuple[Slide, ...] = Field(min_length=1, max_length=300)
 
 
+REGION_LIMIT: Final = 400
+"""The most a targeted edit may return, in whatever unit its region counts.
+
+One number for three units — blocks, slides, cells — because it bounds the same thing in each:
+how much one assistant edit may write. A block is a paragraph, a slide is a title and some
+bullets, a cell is a value, so the units are not the same size; what they share is that an
+answer past this is not an edit to the thing the student named, and a bound keeps one bad answer
+from writing a document's worth of content into a revision nobody can review.
+"""
+
+
+class BlockTarget(BaseModel):
+    """One block of a `doc`, by position — what a targeted edit rewrites."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    type: Literal["block"] = "block"
+    index: int = Field(ge=0)
+
+
+class SlideTarget(BaseModel):
+    """One slide of a deck, by position."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    type: Literal["slide"] = "slide"
+    index: int = Field(ge=0)
+
+
+class SheetTarget(BaseModel):
+    """An `A1:C10`-addressed rectangle of one tab — what a targeted edit rewrites."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    type: Literal["sheet_range"] = "sheet_range"
+    tab: str = Field(min_length=1, max_length=100)
+    range: str = Field(min_length=2, max_length=50)
+
+
+EditTarget = Annotated[
+    BlockTarget | SlideTarget | SheetTarget,
+    Field(discriminator="type"),
+]
+"""Which part of a document one assistant edit is scoped to (§16.2).
+
+**The whole point is that an edit is a change, not a replacement.** §16.2's interaction model is
+that Eulen drafts *with* the student, so a suggestion has to be legible as a change to something
+— and asking a model to re-emit a 200-slide deck to change one bullet is both unreliable (the
+answer must fit the output cap) and unreadable in the revision history. Naming a region means
+the answer is only that region, and the revision that results is the region's worth of
+difference.
+
+Absent, an edit is a whole-document draft, which stays the default for a document small enough
+to re-emit in one answer (`drafting.WHOLE_DOCUMENT_CHARACTERS`).
+"""
+
+
+class BlockRegion(BaseModel):
+    """What the assistant returns for a `BlockTarget`: the blocks that replace it.
+
+    More than one, so "split this paragraph into a paragraph and a list" is one edit; fewer than
+    the target held is not expressible, because removing content is a different ask the student
+    makes by editing the block.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    blocks: tuple[Block, ...] = Field(min_length=1, max_length=REGION_LIMIT)
+
+
+class SlideRegion(BaseModel):
+    """What the assistant returns for a `SlideTarget`: the slides that replace it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    slides: tuple[Slide, ...] = Field(min_length=1, max_length=REGION_LIMIT)
+
+
+class SheetRegion(BaseModel):
+    """What the assistant returns for a `SheetTarget`: the addressed cells, rewritten.
+
+    Addressed by `A1` reference like the tab it belongs to, and **bounded**, so a model cannot
+    answer with a cell map larger than the rectangle it was given (`merge_region` refuses one
+    that names a cell outside it).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    cells: dict[str, SheetCell] = Field(default_factory=dict, max_length=REGION_LIMIT)
+
+
 CONTENT_MODEL: dict[EditorKind, type[BaseModel]] = {
     EditorKind.DOC: DocContent,
     EditorKind.SHEET: SheetContent,
@@ -644,6 +735,227 @@ def plain_text_of(kind: EditorKind, content: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+# ----------------------------------------------------------------- targeted editing ---
+
+
+TARGET_MODEL: dict[EditorKind, type[BaseModel]] = {
+    EditorKind.DOC: BlockTarget,
+    EditorKind.SHEET: SheetTarget,
+    EditorKind.SLIDES: SlideTarget,
+}
+"""Which target a document's editor kind accepts. A `block` target on a deck, or a `slide`
+target on a sheet, is a request the student could not have meant."""
+
+
+class TargetMismatchError(ValueError):
+    """A target names a region the document does not have.
+
+    An index past the end, a tab that is not there, a range that is not `A1` notation, or a
+    target kind the document's editor does not accept. All four are the same fact — the address
+    does not resolve — and all four are requests the student can fix.
+    """
+
+
+def sheet_range_cells(range_: str, *, limit: int = REGION_LIMIT) -> tuple[str, ...]:
+    """Every `A1` reference a range names, in reading order, or a refusal.
+
+    Parsed with `openpyxl.utils.cell` rather than by hand: `A1:C10` has to survive absolute
+    references (`$A$1`), a whole-column range (`A:C`), and the column-name arithmetic past `Z`
+    that would otherwise be this module's own bug. Bounded before it is expanded, so an
+    unbounded range is refused rather than materialised.
+    """
+    from openpyxl.utils.cell import get_column_letter, range_boundaries
+
+    try:
+        min_col, min_row, max_col, max_row = range_boundaries(range_)
+    except ValueError as error:
+        raise TargetMismatchError(f"{range_!r} is not an A1 cell or range.") from error
+    if min_col is None or min_row is None or max_col is None or max_row is None:
+        raise TargetMismatchError(f"{range_!r} is not an A1 cell or range.")
+    if min_col > max_col or min_row > max_row:
+        raise TargetMismatchError(f"{range_!r} is inside out.")
+    if (max_col - min_col + 1) * (max_row - min_row + 1) > limit:
+        raise TargetMismatchError(f"{range_!r} names more than {limit} cells.")
+    return tuple(
+        f"{get_column_letter(column)}{row}"
+        for row in range(min_row, max_row + 1)
+        for column in range(min_col, max_col + 1)
+    )
+
+
+def check_target(content: BaseModel, target: EditTarget) -> None:
+    """Refuse a target this document cannot address, before anything is asked for."""
+    expected = TARGET_MODEL[EditorKind(_kind_of(content))]
+    if not isinstance(target, expected):
+        raise TargetMismatchError(
+            f"a {_kind_of(content).value} document is edited by {expected.__name__}."
+        )
+    if isinstance(target, BlockTarget):
+        assert isinstance(content, DocContent)
+        if target.index >= len(content.blocks):
+            raise TargetMismatchError(
+                f"the document has {len(content.blocks)} blocks; there is no block {target.index}."
+            )
+    elif isinstance(target, SlideTarget):
+        assert isinstance(content, SlidesContent)
+        if target.index >= len(content.slides):
+            raise TargetMismatchError(
+                f"the deck has {len(content.slides)} slides; there is no slide {target.index}."
+            )
+    else:
+        assert isinstance(target, SheetTarget)
+        assert isinstance(content, SheetContent)
+        if not any(tab.name == target.tab for tab in content.sheets):
+            raise TargetMismatchError(f"the spreadsheet has no tab named {target.tab!r}.")
+        sheet_range_cells(target.range)
+
+
+def _kind_of(content: BaseModel) -> EditorKind:
+    if isinstance(content, DocContent):
+        return EditorKind.DOC
+    if isinstance(content, SlidesContent):
+        return EditorKind.SLIDES
+    return EditorKind.SHEET
+
+
+def region_schema(target: EditTarget) -> type[BaseModel]:
+    """What the assistant is asked to return for this target — the region, not the document."""
+    if isinstance(target, BlockTarget):
+        return BlockRegion
+    if isinstance(target, SlideTarget):
+        return SlideRegion
+    return SheetRegion
+
+
+def region_source(content: BaseModel, target: EditTarget) -> dict[str, Any]:
+    """The addressed region's current content, as the JSON to show the assistant.
+
+    Only the region, plus the outline the caller adds: a targeted edit exists so the answer need
+    not carry the whole document, and a prompt that carried it anyway would give up the reason
+    for the target.
+    """
+    if isinstance(target, BlockTarget):
+        assert isinstance(content, DocContent)
+        return content.blocks[target.index].model_dump(mode="json")
+    if isinstance(target, SlideTarget):
+        assert isinstance(content, SlidesContent)
+        return content.slides[target.index].model_dump(mode="json")
+    assert isinstance(content, SheetContent)
+    tab = next(tab for tab in content.sheets if tab.name == target.tab)
+    return {
+        reference: tab.cells[reference].model_dump(mode="json")
+        for reference in sheet_range_cells(target.range)
+        if reference in tab.cells
+    }
+
+
+def merge_region(content: BaseModel, target: EditTarget, region: BaseModel) -> dict[str, Any]:
+    """The whole document with the addressed region replaced by what the assistant returned.
+
+    **A region that names anything outside its own address is refused.** The address is the
+    authorization for the edit: a student who asked for one paragraph did not ask for the model
+    to also rewrite the conclusion, and a `SheetRegion` naming `Z99` while the target was `A1:B2`
+    is exactly that — so the keys are checked against the range rather than trusted.
+    """
+    # The stored form (`serialise`), not a full dump: a tab or block the edit does not address
+    # stays byte-for-byte what was stored, so a spreadsheet's other tabs are still carried over
+    # by `unchanged_tabs` rather than held to write rules they predate.
+    document = serialise(content)
+    if isinstance(target, BlockTarget):
+        assert isinstance(region, BlockRegion)
+        blocks = document["blocks"]
+        document["blocks"] = [
+            *blocks[: target.index],
+            *region_dump(region, "blocks"),
+            *blocks[target.index + 1 :],
+        ]
+        return document
+    if isinstance(target, SlideTarget) and isinstance(region, SlideRegion):
+        slides = document["slides"]
+        document["slides"] = [
+            *slides[: target.index],
+            *region_dump(region, "slides"),
+            *slides[target.index + 1 :],
+        ]
+        return document
+
+    assert isinstance(target, SheetTarget) and isinstance(region, SheetRegion)
+    addressed = set(sheet_range_cells(target.range))
+    outside = set(region.cells) - addressed
+    if outside:
+        raise TargetMismatchError(
+            f"{sorted(outside)[0]} is outside the addressed range {target.range}."
+        )
+    for tab in document["sheets"]:
+        if tab["name"] == target.tab:
+            tab["cells"] = {**tab["cells"], **region_dump(region, "cells")}
+            return document
+    raise TargetMismatchError(  # pragma: no cover — `check_target` found the tab
+        f"the spreadsheet has no tab named {target.tab!r}."
+    )
+
+
+def region_dump(region: BaseModel, field: str) -> Any:
+    """One field of a parsed region as JSON, in the shape the document stores."""
+    return region.model_dump(mode="json", exclude_unset=True)[field]
+
+
+OUTLINE_LIMIT: Final = 300
+"""The most lines of outline a targeted prompt carries.
+
+An outline exists to let the assistant place the region it is editing. Three hundred lines of
+"which headings does this document have" is enough for that on any real document, and past it
+the prompt is paying for a table of contents.
+"""
+
+
+def outline(content: BaseModel, *, limit: int = OUTLINE_LIMIT) -> tuple[str, ...]:
+    """One line per addressable unit, for the prompt to place the target in (§16.2).
+
+    Deliberately structural rather than textual: a heading's own words, a slide's own title, and
+    for everything else what kind of thing it is. The assistant is editing *a* region and needs
+    to know what comes before and after it, not to read the document again — that is the whole
+    reason a target was named.
+    """
+    if isinstance(content, DocContent):
+        return tuple(_block_line(index, block) for index, block in enumerate(content.blocks))[
+            :limit
+        ]
+    if isinstance(content, SlidesContent):
+        return tuple(f"{index}: {slide.title!r}" for index, slide in enumerate(content.slides))[
+            :limit
+        ]
+    assert isinstance(content, SheetContent)
+    return tuple(_tab_line(tab) for tab in content.sheets)[:limit]
+
+
+def _block_line(index: int, block: Block) -> str:
+    if isinstance(block, HeadingBlock):
+        return f"{index}: heading({block.level}) {block.text[:80]!r}"
+    if isinstance(block, ParagraphBlock):
+        return f"{index}: paragraph, {len(block.runs)} runs"
+    if isinstance(block, ListBlock):
+        return f"{index}: {block.type}, {len(block.items)} items"
+    return f"{index}: diagram({block.format}), {len(block.spec)} characters"
+
+
+def _tab_line(tab: SheetTab) -> str:
+    if not tab.cells:
+        return f"{tab.name!r}: empty"
+    from openpyxl.utils.cell import column_index_from_string, coordinate_from_string
+
+    columns: list[int] = []
+    rows: list[int] = []
+    for reference in tab.cells:
+        column, row = coordinate_from_string(reference)
+        columns.append(column_index_from_string(column))
+        rows.append(row)
+    return (
+        f"{tab.name!r}: {len(tab.cells)} cells, "
+        f"{min(columns)}-{max(columns)} columns by {min(rows)}-{max(rows)} rows used"
+    )
+
+
 __all__ = [
     "CONTENT_MODEL",
     "DIAGRAM_SPEC_CHARACTERS",
@@ -653,33 +965,50 @@ __all__ = [
     "EXCEL_MAX_SHEET_NAME",
     "MAX_CELLS_PER_TAB",
     "MAX_CSV_CELLS",
+    "OUTLINE_LIMIT",
+    "REGION_LIMIT",
+    "TARGET_MODEL",
     "Block",
+    "BlockRegion",
+    "BlockTarget",
     "Citation",
     "ContentTooLargeError",
     "ContentValidationError",
     "DiagramBlock",
     "DocContent",
+    "EditTarget",
     "HeadingBlock",
     "ListBlock",
     "ParagraphBlock",
     "Run",
     "SheetCell",
     "SheetContent",
+    "SheetRegion",
     "SheetTab",
+    "SheetTarget",
     "Slide",
+    "SlideRegion",
+    "SlideTarget",
     "SlidesContent",
+    "TargetMismatchError",
     "check_sheet",
+    "check_target",
     "citations_in",
     "column_number",
     "diagram_blocks",
     "gate",
     "is_dangerous_formula",
     "layout_of",
+    "merge_region",
     "normalise_reference",
+    "outline",
     "plain_text",
     "plain_text_of",
+    "region_schema",
+    "region_source",
     "run_groups",
     "serialise",
+    "sheet_range_cells",
     "size_of",
     "tab_key",
     "unchanged_tabs",

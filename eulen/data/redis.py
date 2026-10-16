@@ -27,13 +27,16 @@ founder's direction, and a shared instance with unnamespaced keys is two product
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from enum import StrEnum
 from typing import Final
 from urllib.parse import urlsplit
 
 from redis.asyncio import Redis
-from redis.exceptions import RedisError
+from redis.asyncio.lock import Lock
+from redis.exceptions import LockError, RedisError
 
 from config.base import AppSettings, Environment
 
@@ -250,3 +253,61 @@ class Cache:
         """Drop a cached value ahead of its expiry."""
         key = namespaced_key(KeyRole.CACHE, *parts)
         await self._connection.client.delete(key)
+
+
+class Claims:
+    """Short-lived distributed claims over §4.4's cache keyspace (§16.2, §16.3, §20.2).
+
+    **What this is for.** Work a client can retry has to happen *once*: two requests that share
+    an idempotency key must produce one model call, one charge and one artifact. The durable half
+    of that is a unique constraint — the artifact itself carries the key, so a second write is
+    impossible. The half a constraint cannot do is stop the second caller *before* it spends
+    anything, because the artifact does not exist until the call has already been made. This is
+    that half: a lease one caller holds for as long as the work lasts, so the other is told the
+    work is in flight rather than buying a second answer.
+
+    **Why Redis rather than a row.** A row inserted before the call would have to be committed
+    before it, which leaves a stuck row behind every process that died mid-call and puts a
+    migration, a table and a stale-recovery path behind what is a ten-minute lease. Redis already
+    holds the metering buckets a call cannot proceed without (§18.4), so a Redis outage refuses
+    the call before this is reached rather than after; a claim adds no dependency that was not
+    already on the critical path.
+
+    **A lease is not a lock, and the difference is deliberate.** The lease expires on its own, so
+    a killed worker cannot leave work claimed for ever — the worst case is that the claim lapses
+    and a retry runs, which is exactly what would have happened without it. And the release is
+    ownership-checked: a caller whose lease already lapsed does not free the claim whoever holds
+    it now, which is what `redis-py`'s `Lock` does with its own token.
+    """
+
+    def __init__(self, connection: RedisConnection) -> None:
+        self._connection = connection
+
+    @asynccontextmanager
+    async def hold(self, *parts: str, ttl: timedelta) -> AsyncIterator[bool]:
+        """Try to take the claim, yield whether this caller got it, and release it after.
+
+        Yields `False` to a caller that did not get it — never blocks and never waits, because a
+        waiting request holds a worker slot for as long as another request's model call takes,
+        and the caller has a better answer available: the artifact, if the holder finished
+        between the two, or "a running action" if it has not (§18.5's own refusal).
+
+        `ttl` is keyword-only and required, for the reason `Cache.set`'s is: a claim with no
+        expiry is work nobody can ever pick up again.
+        """
+        key = namespaced_key(KeyRole.CACHE, *parts)
+        if ttl <= timedelta(0):
+            raise MissingTtlError(key)
+        lock = Lock(self._connection.client, key, timeout=ttl.total_seconds(), thread_local=False)
+        held = bool(await lock.acquire(blocking=False))
+        try:
+            yield held
+        finally:
+            if held:
+                try:
+                    await lock.release()
+                except LockError:
+                    # The lease lapsed while the work ran, and it is no longer ours to release.
+                    # Warning rather than raising: the work succeeded, and whoever holds the
+                    # claim now is running against the same key and will store the same artifact.
+                    logger.warning("A claim outlived its lease", extra={"claim_key": key})

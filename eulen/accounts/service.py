@@ -346,7 +346,8 @@ Aftermath = Callable[[], Awaitable[None]]
 
 AccountDeparture = Callable[[AsyncSession, uuid.UUID, datetime], Awaitable[Aftermath]]
 """What a package that depends on `accounts` does when an account is deleted: work done in
-the deletion's own transaction, and the `Aftermath` to run after it commits."""
+    the deletion's own transaction, and the `Aftermath` to run after it commits."""
+
 
 _departure: AccountDeparture | None = None
 

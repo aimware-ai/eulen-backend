@@ -12,12 +12,16 @@ from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from eulen.accounts import errors
-from eulen.accounts.dependencies import PrincipalDep
+from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.accounts.entitlements import WriterAccess
-from eulen.workspace import pagination, writer
+from eulen.workspace import drafting, pagination, writer, writer_content
 from eulen.workspace.models import Document, EditorKind, RevisionOrigin
 from eulen.workspace.runtime import runtime_of
-from eulen.workspace.writer_content import ContentTooLargeError, ContentValidationError
+from eulen.workspace.writer_content import (
+    ContentTooLargeError,
+    ContentValidationError,
+    EditTarget,
+)
 
 router = APIRouter(prefix="/v1", tags=["writer"])
 
@@ -205,6 +209,84 @@ async def delete_document(
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         await writer.delete_document(session, principal.user_id, document_id)
+
+
+class DraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    instruction: str = Field(min_length=1, max_length=drafting.MAX_INSTRUCTION_CHARACTERS)
+    target: EditTarget | None = None
+    """Which part of the document to change, or null to rewrite the whole thing (§16.2).
+
+    A block of a `doc`, a slide of a deck, or an `A1:C10` rectangle of a tab. Naming one keeps
+    the answer inside the model's output cap and makes the resulting revision a legible change;
+    omitting it is a whole-document draft, which is refused for a document too large to re-emit
+    in one answer (`drafting.WHOLE_DOCUMENT_CHARACTERS`)."""
+
+
+@router.post(
+    "/documents/{document_id}/drafts",
+    summary="Ask Eulen to draft a change into a document",
+)
+async def draft_into_document(
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    document_id: uuid.UUID,
+    body: DraftRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> DocumentResponse:
+    """§16.2's drafting: the assistant edits the document, as one more revision.
+
+    **Gated exactly as editing is.** The editor's tier is checked first, so a spreadsheet or
+    deck on an account that has dropped to Idle is refused here for the same reason `PATCH`
+    refuses it — a draft is an edit (§10.8). And the principal must be able to consume credits,
+    because this is a model call: an account that may not spend does not get one.
+
+    **The result is a revision, not a message.** It carries `origin=assistant`, so it appears in
+    the same history a student's own edits do, and reverting is the same revert — which is what
+    makes §16.2's "attributable and reversible" true of an assistant's draft and a student's edit
+    alike. What was *asked for* is recorded beside it (`document_edit_requests`), because a
+    revision says what changed and never why.
+
+    **`Idempotency-Key` makes a retry free.** Answering costs a model call, so a retry after a
+    dropped connection must not buy a second one; with a key the retry is handed the revision the
+    first attempt wrote. A key still being answered is `too_many_actions` — two requests under one
+    key are one request, and a running action is exactly what that answer already means (§18.5).
+    """
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            existing = await writer.get_document(session, principal.user_id, document_id)
+            _require_editor_entitlement(principal.entitlements.capabilities.writer, existing.kind)
+            document = await drafting.draft_document(
+                runtime.database,
+                session,
+                metered=runtime.metered,
+                subscription=principal.entitlements.subscription,
+                owner_user_id=principal.user_id,
+                document_id=document_id,
+                instruction=body.instruction,
+                language=principal.user.preferred_language,
+                diagram_max_characters=runtime.diagram_max_characters,
+                max_content_bytes=runtime.document_content_max_bytes,
+                target=body.target,
+                idempotency_key=idempotency_key,
+            )
+            session.expunge_all()
+    except drafting.DraftInFlightError as error:
+        raise errors.too_many_actions() from error
+    except (
+        ContentValidationError,
+        writer.CitationVerificationError,
+        writer_content.TargetMismatchError,
+    ) as error:
+        raise errors.invalid_scope(str(error)) from error
+    except drafting.DraftRefusedError as error:
+        # The assistant's answer could not be used — it did not parse, or it failed the same
+        # validation a student's own edit would. The document is untouched, the charge released,
+        # and the refusal names the reason because the student can act on it.
+        raise errors.invalid_scope(error.reason) from error
+    return _response(document)
 
 
 class RevisionResponse(BaseModel):

@@ -475,6 +475,25 @@ async def list_revisions(
     return tuple(found.scalars().all())
 
 
+async def latest_revision_id(session: AsyncSession, document_id: uuid.UUID) -> uuid.UUID | None:
+    """The newest revision of a document, or `None` where it has none.
+
+    Read after an assistant edit to name the revision it produced (`drafting.draft_document`
+    records it as the outcome of the request that caused it). An edit that changed nothing
+    writes no revision, so this then names the revision the document already stood at — which
+    is the document the request left behind. Ordered by `sequence`, the per-document counter
+    every revision is numbered by, so two revisions written in one transaction still have one
+    newest.
+    """
+    found = await session.execute(
+        select(DocumentRevision.id)
+        .where(DocumentRevision.document_id == document_id)
+        .order_by(DocumentRevision.sequence.desc())
+        .limit(1)
+    )
+    return found.scalars().first()
+
+
 async def _revision_of(
     session: AsyncSession, document_id: uuid.UUID, revision_id: uuid.UUID
 ) -> DocumentRevision:
@@ -621,6 +640,7 @@ __all__ = [
     "diff",
     "get_document",
     "get_revision",
+    "latest_revision_id",
     "list_documents",
     "list_revisions",
     "revert_to",

@@ -8,15 +8,26 @@ other lacks, the tolerance, and the refusal to report agreement when nothing cou
 from __future__ import annotations
 
 import argparse
-from datetime import date
+import uuid
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
 import pytest
 
+from eulen.accounts import ledger
+from eulen.accounts.metering import (
+    AbsorbedCause,
+    Action,
+    Attribution,
+    LineKind,
+)
+from eulen.accounts.models import User
+from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.analytics.activity import Activity
 from eulen.analytics.tinybird import ModelTotals, VendorTotals
 from eulen.analytics.vendors import Vendor, VendorUnit
+from eulen.data.engine import Database
 from tools import reconcile_invoice as tool
 
 
@@ -121,6 +132,126 @@ def test_a_vendors_invoice_is_compared_with_every_row_on_its_account() -> None:
     )
     assert not agreed
     assert Decimal(rows[0]["difference_usd"]) == Decimal("-15")
+
+
+async def test_the_lines_that_are_estimates_are_reported_beside_the_divergence(
+    database: Database,
+) -> None:
+    """**The half of the comparison that cannot be checked by adding up.**
+
+    A call abandoned in flight — a timeout, a shutdown, a stream that broke mid-answer — is
+    filed at its own bound and flagged, because the provider may have billed it in full and
+    there is no usage block to price it from (`metered.Turn.record_abandoned`). It is real cost
+    and belongs in the recorded total; what it is not is measured, so a divergence has to be
+    readable *against* it: "$4 over, $3 of it estimated" is a finding an operator can act on,
+    and the same $4 alone is a guess.
+
+    A number the provider reported is **not** reported here, which is the whole point of the
+    section: only the unmeasurable part is itemised.
+    """
+    async with database.session() as session:
+        user = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
+        session.add(user)
+        await session.flush()
+        reservation_id = uuid.uuid4()
+        await ledger.open_reservation(
+            session,
+            reservation_id=reservation_id,
+            user_id=user.id,
+            action=Action.HIGH_REASONING_MESSAGE,
+            held_credits=Decimal("5"),
+            from_overage=False,
+        )
+        await ledger.write_lines(
+            session,
+            [
+                ledger.Line(
+                    reservation_id=reservation_id,
+                    user_id=user.id,
+                    step_key=uuid.uuid4().hex,
+                    kind=LineKind.MODEL_CALL,
+                    attribution=Attribution.PLATFORM,
+                    cause=AbsorbedCause.FAILED_ACTION,
+                    purpose=ledger.Purpose.CHAT.value,
+                    price_version="test-1",
+                    usd=Decimal("0.003"),
+                    credits=Decimal("3"),
+                    occurred_at=datetime.now(UTC),
+                    estimated=True,
+                ),
+                ledger.Line(
+                    reservation_id=reservation_id,
+                    user_id=user.id,
+                    step_key=uuid.uuid4().hex,
+                    kind=LineKind.MODEL_CALL,
+                    attribution=Attribution.STUDENT,
+                    cause=None,
+                    purpose=ledger.Purpose.CHAT.value,
+                    price_version="test-1",
+                    usd=Decimal("0.002"),
+                    credits=Decimal("2"),
+                    occurred_at=datetime.now(UTC),
+                ),
+            ],
+        )
+        await session.commit()
+
+    today = datetime.now(UTC).date()
+    [row] = await tool.estimated(database, today, today)
+
+    assert (row["purpose"], row["cause"], row["lines"]) == ("chat", "failed_action", 1)
+    # Compared as a decimal rather than as a string: the column carries the ledger's own scale,
+    # so the rendering is `0.0030000000` and pinning the text would pin the column's typmod.
+    assert Decimal(str(row["estimated_usd"])) == Decimal("0.003")
+
+
+async def test_the_actions_that_died_mid_flight_are_reported_as_a_bound(
+    database: Database,
+) -> None:
+    """**The class of spend with no line that could ever have carried it.**
+
+    A hold swept from a worker killed mid-action may have paid for a call that never reported —
+    and no usage block exists to price one from, so the ledger cannot say what it cost. What the
+    row *can* say is durable, though: the hold, written before the work started, less whatever the
+    action managed to record. The report names it by action, as an upper bound, so a month's
+    divergence can be read against it rather than left unexplained.
+
+    A released action whose caller knew what it spent carries no bound, and must not be reported —
+    that half is what makes this a statement about *unknowns* rather than about releases.
+    """
+    async with database.session() as session:
+        user = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
+        session.add(user)
+        await session.flush()
+        for held, swept in (
+            (Decimal("9"), True),
+            (Decimal("4"), True),
+            (Decimal("9"), False),
+        ):
+            reservation = await ledger.open_reservation(
+                session,
+                reservation_id=uuid.uuid4(),
+                user_id=user.id,
+                action=Action.HIGH_REASONING_MESSAGE,
+                held_credits=held,
+                from_overage=False,
+            )
+            # Two swept holds, each carrying the bound `release` derives from its hold, and one
+            # ordinary release — which knows what it spent and therefore carries no bound.
+            await ledger.release(
+                session,
+                reservation=reservation,
+                at=datetime.now(UTC),
+                unaccounted=swept,
+            )
+        await session.commit()
+
+    today = datetime.now(UTC).date()
+    [row] = await tool.unaccounted(database, today, today)
+
+    assert row["action"] == "high_reasoning_message"
+    assert row["actions"] == 2, "only the two swept actions, not the measured release"
+    assert Decimal(str(row["bound_usd"])) == Decimal("13") * CREDIT_USD
 
 
 async def test_an_unreadable_stream_is_unmeasured_not_agreed(

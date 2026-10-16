@@ -291,13 +291,17 @@ async def erase_item(
         orphaned.extend(await lifecycle.forget_pages(session, item.id))
         await lifecycle.purge(session, item.id)
         await session.execute(delete(CorpusDocument).where(CorpusDocument.id == item.id))
-    if item.source_record_id is not None:
-        record = await session.get(ReferenceImportRecord, item.source_record_id)
-        if record is not None:
-            await session.delete(record)
+    record_id = item.source_record_id
     upload_key = item.storage_key
     await session.delete(item)
+    # The item row goes first: `library_items.source_record_id` is the foreign key onto the
+    # record, so deleting the record first would violate it.
     await session.flush()
+    if record_id is not None:
+        await session.execute(
+            delete(ReferenceImportRecord).where(ReferenceImportRecord.id == record_id)
+        )
+        await session.flush()
     if upload_key is not None and not await _still_named(session, upload_key):
         orphaned.append(upload_key)
     return tuple(orphaned)

@@ -256,6 +256,10 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "card_set_kind",
         "card_set_creator",
         "card_kind",
+        # Where one assistant edit stands (§16.2, §32.54) — added with
+        # `document_edit_requests`, which is what makes an assistant-authored revision
+        # attributable to the request that caused it.
+        "edit_request_status",
         "export_subject_kind",
         "export_format",
         "export_status",
@@ -375,6 +379,13 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "card_sets",
         "cards",
         "exports",
+        # The workspace line (0035): what was asked of the assistant and which revision
+        # answered it (§16.2, §32.54) — the *request*, where `document_revisions.origin` is
+        # only the fact that the assistant wrote a change — and §16.3's own record of a pass
+        # through a set, which is what makes "which ones did I get right" a query.
+        "document_edit_requests",
+        "card_set_attempts",
+        "card_attempts",
         # Phase 12 — §17's retention surfaces, and §25.4's audit table.
         #
         # `outbound_events` is deliberately absent from this group: migration 0003 created

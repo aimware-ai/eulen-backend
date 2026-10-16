@@ -123,6 +123,7 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/library/items/pin",
         "/v1/documents",
         "/v1/documents/{document_id}",
+        "/v1/documents/{document_id}/drafts",
         "/v1/documents/{document_id}/revisions",
         # §16.2's optimistic concurrency and history inspection: one revision, and its diff.
         "/v1/documents/{document_id}/revisions/{revision_id}",
@@ -132,10 +133,15 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/capabilities/diagrams",
         "/v1/diagrams/preview",
         "/v1/card-sets",
+        "/v1/card-sets/generate",
         "/v1/card-sets/{card_set_id}",
         "/v1/card-sets/{card_set_id}/cards",
+        # §16.3's review surface: one pass through a set, and the history of passes.
+        "/v1/card-sets/{card_set_id}/attempts",
+        "/v1/card-sets/{card_set_id}/attempts/{attempt_id}",
         "/v1/exports",
         "/v1/exports/{export_id}",
+        "/v1/exports/{export_id}/regenerate",
         # §16.1's sync-status surface: a sync runs on a worker, so what it last did is a read.
         "/v1/reference-managers",
         "/v1/reference-managers/zotero/connect",
@@ -144,6 +150,7 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/reference-managers/mendeley/callback",
         "/v1/reference-managers/{vendor}/sync",
         "/v1/reference-managers/endnote/import",
+        "/v1/reference-managers/{vendor}",
         # Phase 12 — §26.2's Dashboard and Notifications areas (§17.1, §17.4). The
         # notification-preference routes have no row of their own in §26.2's table; they
         # are what §17.4's "each category independently toggleable" needs, mounted inside

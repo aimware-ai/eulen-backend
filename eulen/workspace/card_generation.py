@@ -1,0 +1,405 @@
+"""Generating flashcards and quizzes from the student's own material (§16.3, §18.5).
+
+**One model call, one typed set.** §16.3 requires "a typed shape per card kind", so the call
+is structured rather than prose: the model answers with the set and its cards, `Turn.parse`
+validates that answer against `GeneratedSet` before anything is stored, and `cards.create_set`
+applies the same shape rules a student's own hand-written set passes. A generation that does
+not satisfy either is refused with a reason rather than stored half-valid.
+
+**The source is read through the retrieval gates, not around them.** A Library item may be a
+bookmark pointing at a document the student did not create, or their own upload, or an
+imported record; the text behind it is read with `ranking.eligible`'s predicates — the licence
+gate, the tenant filter, current chunks only — so a generation can no more quote an uncleared
+or another student's document than a turn can. Reusing that function rather than restating its
+predicates is the point: a second copy of the gate is a second place for it to be got wrong.
+
+**A set is `created_by=skill`.** Generation is a platform capability rather than a student's own
+typing and rather than an agent task's output, and §16.3's `CardSetCreator` exists precisely so
+a client can say which of the three produced a set. A set an agent task produces carries its
+`source_task_id`; one a skill produces carries no task.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Final, Literal
+
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts.credits import refusal_error
+from eulen.accounts.ledger import Purpose
+from eulen.accounts.metering import Action
+from eulen.accounts.models import Language, ReasoningTemperature
+from eulen.accounts.pricing.units import hold_credits, usd_of
+from eulen.accounts.subscriptions import Subscription
+from eulen.data.engine import Database
+from eulen.inference.client import InferenceRequest
+from eulen.inference.metered import MeteredInference, request_bound
+from eulen.inference.metered import Turn as MeteredTurn
+from eulen.inference.prompt import region_a
+from eulen.inference.reasoning import effort_for
+from eulen.inference.wire import Message as WireMessage
+from eulen.knowledge import library as rungs
+from eulen.knowledge import ranking
+from eulen.knowledge.models import CorpusChunk
+from eulen.workspace import cards, writer_content
+from eulen.workspace.models import (
+    CardKind,
+    CardSet,
+    CardSetCreator,
+    CardSetKind,
+    Document,
+    EditorKind,
+)
+
+logger = logging.getLogger(__name__)
+
+GENERATION_TEMPERATURE: Final = ReasoningTemperature.LOW
+"""Fixed low, as every task-shaped call here is; `Purpose.AGENT_TASK` requires one."""
+
+MAX_SOURCE_CHARACTERS: Final = 40_000
+"""The most source text one generation is given.
+
+Bounded because the prompt's cost is held before the call (`request_bound`), and because a
+source longer than this is a whole book, which is a summarisation problem rather than a
+flashcard one."""
+
+MAX_CARDS: Final = 50
+"""The most cards one generation may produce, matching the route's own bound."""
+
+CLAIM_LEASE: Final = timedelta(minutes=15)
+"""How long one generation may hold its claim before the lease lapses (§16.3, §18.5).
+
+**Derived from the longest call this backend allows, with room to write afterwards.** A
+structured call is bounded by `inference_request_timeout_seconds` — ten minutes by default — and
+the set is written inside the same hold, so a quarter of an hour covers a call that ran to its
+own timeout plus the write that follows. Sizing it longer would not make the claim stronger, only
+slower to recover from a worker that died holding it; sizing it shorter would let a live attempt
+be duplicated, which is the one thing the claim exists to prevent. The route and the task path
+read this one number, so a deployment that lengthens the call timeout has one place to move."""
+
+
+class GenerationRefusedError(ValueError):
+    """The generated set could not be used — it did not parse, or a card failed the same shape
+    rules a student's own set passes."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
+
+
+class GeneratedCard(BaseModel):
+    """One card the model produced, in §16.3's typed shape."""
+
+    kind: Literal["flashcard", "multiple_choice", "short_answer"]
+    prompt: str = Field(min_length=1, max_length=2_000)
+    answer: str = Field(min_length=1, max_length=2_000)
+    choices: list[str] | None = Field(default=None, max_length=10)
+
+
+class GeneratedSet(BaseModel):
+    """The whole answer: a title and the cards."""
+
+    title: str = Field(min_length=1, max_length=300)
+    cards: list[GeneratedCard] = Field(min_length=1, max_length=MAX_CARDS)
+
+
+def document_text(document: Document, *, diagram_max_characters: int) -> str:
+    """A Writer document's prose, or a refusal for an editor that has none.
+
+    Only `doc` carries prose a question can be asked about. A spreadsheet's cells and a deck's
+    bullets are not a passage, and generating questions from them would be inventing a text
+    the student never wrote.
+    """
+    if document.kind is not EditorKind.DOC:
+        raise GenerationRefusedError(
+            "cards are generated from a document, not a spreadsheet or a slide deck."
+        )
+    parsed = writer_content.validate(
+        document.kind, document.content, diagram_max_characters=diagram_max_characters
+    )
+    assert isinstance(parsed, writer_content.DocContent)
+    return writer_content.plain_text(parsed)
+
+
+async def library_item_text(
+    session: AsyncSession, owner_user_id: uuid.UUID, document_id: uuid.UUID
+) -> str:
+    """The retrievable text behind a Library item, through §10.3.1's gates and §32.21's.
+
+    The caller resolves a bookmark to the document it points at before this — §10.6's scope
+    already treats a Library item as the document it names (`knowledge/library.py`), and this
+    is the same resolution for the same reason.
+
+    Read with `ranking.eligible` rather than with a fresh predicate, so what a generation may
+    quote is exactly what a turn may ground on: licence-cleared, the student's own or the
+    corpus's, and not superseded.
+    """
+    statement = ranking.eligible(
+        select(CorpusChunk.text).order_by(CorpusChunk.order_index),
+        kinds=rungs.RETRIEVABLE_KINDS,
+        user_id=owner_user_id,
+        document_ids=(document_id,),
+    )
+    rows = await session.execute(statement)
+    text = "\n\n".join(rows.scalars())
+    if not text.strip():
+        raise GenerationRefusedError(
+            "there is no readable text behind that item to make cards from."
+        )
+    return text
+
+
+async def generate(
+    database: Database,
+    session: AsyncSession,
+    *,
+    metered: MeteredInference,
+    subscription: Subscription,
+    owner_user_id: uuid.UUID,
+    source_text: str,
+    title: str,
+    kind: CardSetKind,
+    count: int,
+    language: Language,
+    idempotency_key: str | None = None,
+) -> CardSet:
+    """One structured call, and the set it produced (§16.3, §18.5).
+
+    Held before the call and charged exactly after it, through `Action.WRITER_DRAFT` and the same
+    admission every other model call uses. `WRITER_DRAFT` rather than `AGENT_TASK` because
+    `agent_tasks` is Escape's alone (§14.1), and a set is a workspace artifact a student asks
+    for: §16.3 has sets produced by *skills*, which Idle has.
+
+    **The write happens inside the hold**, so a set Eulen could not store is a set the student
+    was not charged for: a refusal inside the block releases the reservation whole and records
+    what the provider billed as Eulen's (`AbsorbedCause.FAILED_ACTION`). Writing after the block
+    would charge for an answer nothing came of — the failure mode this module's first version
+    had.
+
+    `idempotency_key` makes a retry return the set the first attempt wrote rather than buying a
+    second answer (`cards.create_set`).
+    """
+    source = source_text[:MAX_SOURCE_CHARACTERS]
+    if not source.strip():
+        raise GenerationRefusedError("there is nothing to make cards from.")
+    request = _request(source=source, kind=kind, count=count, language=language)
+
+    now = datetime.now(UTC)
+    async with database.session() as hold_session:
+        admission = await metered.credits.reserve(
+            hold_session,
+            subscription,
+            action=Action.WRITER_DRAFT,
+            now=now,
+            hold=hold_credits(usd_of(request_bound(metered.credits, metered.client, request, now))),
+        )
+    if admission.reservation is None:
+        raise refusal_error(admission)
+
+    try:
+        async with metered.adopt(subscription, admission.reservation) as turn:
+            result = await turn.parse(request, GeneratedSet)
+            generated = result.value
+            rows, set_kind = rows_for(generated)
+            return await cards.create_set(
+                session,
+                owner_user_id,
+                title=generated.title.strip()[:300] or title[:300],
+                kind=set_kind,
+                created_by=CardSetCreator.SKILL,
+                cards=rows,
+                idempotency_key=idempotency_key,
+            )
+    except cards.DuplicateSetError as lost:
+        # **The lease lapsed and someone else wrote the set under this key.** The write raised
+        # *inside* the hold, so `adopt` has already released it: the student is charged nothing
+        # for an artifact that was discarded, and the redundant call is recorded as Eulen's.
+        #
+        # That is the right way round, and it is the whole reason this is not a silent return:
+        # the student asked once and has their set, and the second call exists only because
+        # Eulen's lease — sized to fifteen minutes, released in a `finally` — did not survive a
+        # failover or a clock jump. A spend nobody's result reaches is Eulen's, by the same rule
+        # that gives away a released action. The alternative, charging it, is what the
+        # overlapping case did before this: one artifact, two charges, and no record saying so.
+        logger.warning(
+            "A generation lost the write race for its key; its call is Eulen's",
+            extra={"card_set_id": str(lost.existing.id)},
+        )
+        return lost.existing
+    except (cards.CardShapeError, GenerationRefusedError) as error:
+        raise GenerationRefusedError(str(error)) from error
+
+
+async def generate_on_turn(
+    turn: MeteredTurn,
+    *,
+    source_text: str,
+    kind: CardSetKind,
+    count: int,
+    language: Language,
+) -> GeneratedSet:
+    """One structured call for a set, on a metered turn the caller already holds (§16.3).
+
+    The seam an **agent task** uses (`agent/tasks.py`): a task that has already made its own
+    call and holds its own reservation runs this on the *same* turn, so the set's cost is
+    settled with the rest of the run rather than by a second action, and a task that fails
+    part-way releases one hold rather than stranding two.
+    """
+    request = _request(
+        source=source_text[:MAX_SOURCE_CHARACTERS], kind=kind, count=count, language=language
+    )
+    result = await turn.parse(request, GeneratedSet)
+    return result.value
+
+
+async def store_task_set(
+    session: AsyncSession,
+    *,
+    owner_user_id: uuid.UUID,
+    task_id: uuid.UUID,
+    run_id: uuid.UUID,
+    title: str,
+    generated: GeneratedSet,
+) -> CardSet | None:
+    """Write the set an agent task produced, tagged with the task it came from (§16.3, §14).
+
+    **Keyed on the run, so a redelivered run cannot produce it twice.** At-least-once delivery
+    (§24.3) means the same run can execute again — a worker that died between the model call and
+    the checkpoint — and without a key the second attempt would store a second, identical set
+    the student never asked for and cannot tell apart from the first.
+
+    Returns `None` when the cards do not satisfy the shape rules: the task's message was already
+    posted, and a card set is an extra, so a malformed one is dropped rather than failing a run
+    that delivered. The run's own billing is unaffected — see `tasks._store_cards`.
+    """
+    try:
+        rows, set_kind = rows_for(generated)
+        return await cards.create_set(
+            session,
+            owner_user_id,
+            title=title[:300],
+            kind=set_kind,
+            created_by=CardSetCreator.AGENT_TASK,
+            source_task_id=task_id,
+            cards=rows,
+            idempotency_key=task_set_key(task_id, run_id),
+        )
+    except cards.DuplicateSetError as lost:
+        # **The other side of `generate`'s decision, and it is the opposite one on purpose.** A
+        # run that reaches here already stored this set — the lookup above is what usually
+        # catches that, so this is a redelivery that raced itself — and the run's hold covers the
+        # increment it delivered as well as the cards. Releasing it here would give away an
+        # increment the student has already read, so the set is returned and the run settles as
+        # it would have: what the run cost, once.
+        logger.info(
+            "A run's second attempt found the set its first attempt stored",
+            extra={"task_id": str(task_id), "task_run_id": str(run_id)},
+        )
+        return lost.existing
+    except (cards.CardShapeError, GenerationRefusedError):
+        logger.warning(
+            "An agent task produced a card set that failed the shape rules; it was not stored",
+            extra={"task_id": str(task_id), "task_run_id": str(run_id)},
+        )
+        return None
+
+
+def task_set_key(task_id: uuid.UUID, run_id: uuid.UUID) -> str:
+    """The idempotency key of the set one task *run* produces (§16.3, §24.3).
+
+    **The run, not the task.** A daily task is supposed to produce a new set each time it runs,
+    so keying on the task would make every run after the first a no-op; keying on the run makes
+    the same run's second attempt — the redelivery §24.3's at-least-once delivery allows — the
+    same set.
+
+    One function rather than an f-string at each end, because two ends read it: `store_task_set`
+    writes under it, and `tasks._store_cards` *looks the set up* under it before spending a call.
+    A drift between the two would not fail loudly — it would quietly turn the lookup into a
+    no-op and buy a second answer on every redelivery.
+    """
+    return f"agent_task:{task_id}:{run_id}"
+
+
+def set_kind_of(generated: GeneratedSet) -> CardSetKind:
+    """Which kind of set these cards are, from the cards themselves (§16.3).
+
+    **Derived rather than dictated, which removes a whole class of refusal.** A set's `kind` is
+    what a client renders the review surface from — a quiz is answerable, a flashcard set is
+    flipped — so it has to be true of the cards it holds. Asking the model for a kind and then
+    rejecting its answer when the two disagreed made an unusable set out of an otherwise good
+    answer, and charged for it. Reading the kind off the cards cannot disagree with them.
+    """
+    if all(CardKind(card.kind) is CardKind.FLASHCARD for card in generated.cards):
+        return CardSetKind.FLASHCARDS
+    if all(CardKind(card.kind) is not CardKind.FLASHCARD for card in generated.cards):
+        return CardSetKind.QUIZ
+    # A mixed answer is neither: a flashcard set with a checkable question in it would render a
+    # surface that cannot present it, and a quiz whose cards have no answers to check is not a
+    # quiz. Refused rather than coerced, and the prompt asks for one or the other.
+    raise GenerationRefusedError("the assistant mixed flashcard and quiz cards in one set.")
+
+
+def rows_for(
+    generated: GeneratedSet,
+) -> tuple[list[tuple[CardKind, str, str, list[str] | None]], CardSetKind]:
+    """A generated set as `create_set`'s rows and the kind those rows make it."""
+    kind = set_kind_of(generated)
+    rows: list[tuple[CardKind, str, str, list[str] | None]] = [
+        (CardKind(card.kind), card.prompt, card.answer, card.choices) for card in generated.cards
+    ]
+    if not rows:  # pragma: no cover — `GeneratedSet` requires at least one card
+        raise GenerationRefusedError("the assistant produced no cards.")
+    return rows, kind
+
+
+def _request(*, source: str, kind: CardSetKind, count: int, language: Language) -> InferenceRequest:
+    """One structured call asking for a set in §16.3's shape.
+
+    The schema is not restated: `Turn.parse` appends `GeneratedSet`'s own JSON schema, so what
+    the model is asked for and what this module validates are one object.
+    """
+    expected = (
+        "flashcard cards (kind `flashcard`)"
+        if kind is CardSetKind.FLASHCARDS
+        else "quiz cards (kind `multiple_choice` or `short_answer`)"
+    )
+    return InferenceRequest(
+        messages=(
+            region_a(language),
+            WireMessage.user(
+                "Build a set of study material from the passages below.\n\n"
+                f"```\n{source}\n```\n\n"
+                f"Write at most {count} {expected}, each testing one thing the passages "
+                "actually say. Give the set a short, specific title. Ask about what matters "
+                "rather than about trivia, and never ask about something the passages do not "
+                "state. For a multiple-choice card, give at least two plausible choices with "
+                "exactly one of them correct."
+            ),
+        ),
+        purpose=Purpose.AGENT_TASK,
+        effort=effort_for(Purpose.AGENT_TASK, GENERATION_TEMPERATURE),
+    )
+
+
+__all__ = [
+    "CLAIM_LEASE",
+    "GENERATION_TEMPERATURE",
+    "MAX_CARDS",
+    "MAX_SOURCE_CHARACTERS",
+    "GeneratedCard",
+    "GeneratedSet",
+    "GenerationRefusedError",
+    "document_text",
+    "generate",
+    "generate_on_turn",
+    "library_item_text",
+    "rows_for",
+    "set_kind_of",
+    "store_task_set",
+    "task_set_key",
+]
