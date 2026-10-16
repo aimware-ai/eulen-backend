@@ -145,6 +145,32 @@ uv sync --frozen                     # scheduler, worker-interactive, worker-pos
 the process that answers it, and `api` is what answers `GET /v1/capabilities/attachments`.
 An `api` image without the group publishes a product with no attachments.
 
+**Docling's models are fetched at build, not at the first upload** (§32.88). The structural
+parser loads a layout model and a table model on its first document. Measured: with the models
+on disk the first parse in a process is 5.8 s and every later one 1.4 s; with an empty cache it
+is 59.9 s and a 506 MB download from huggingface.co, at the moment a student's file arrives, on
+every fresh container — and a Hugging Face outage fails every PDF, DOCX and PPTX until it ends.
+The build step of `worker-long-running` and `ingest` (the images that parse; `api` only probes
+for the library) runs, after `uv sync --frozen --group ingest`:
+
+```
+DOCLING_ARTIFACTS_PATH=/app/docling-models python -m eulen.knowledge.ingestion.structural
+```
+
+and the same variable is set on those two services at run time, because it is where Docling
+looks. The step downloads the layout and table models and nothing else (669 MB; the layout
+model ships an ONNX variant too) and refuses to run with the variable unset, so it cannot fill
+the Hugging Face cache while the running process looks elsewhere. **This is a setting in each
+Railway service, not a file in this repository** (`nixpacks.toml` is shared by every service).
+Verify it took: with `HF_HUB_OFFLINE=1` the worker still ingests a PDF. Without the step
+nothing breaks — the models download on first use, as before.
+
+`worker-long-running` also loads the models when it boots, on a background thread
+(`jobs.warm_up`): the first upload does not wait for them, and a failed load is a warning in the
+log (`The structural parser could not be warmed`) rather than a worker that stops serving Deep
+Research and exports. The other workers do not (~1.3 GB resident for work they never receive),
+and nor does the `ingest` batch, whose empty run must not need the network (§10.1.1).
+
 **System packages, not only Python ones.** PDF export (§16.4) renders on
 `worker-long-running` through WeasyPrint, which shapes text with Pango and HarfBuzz and needs
 a font carrying Arabic. `nixpacks.toml` installs `libpango-1.0-0`, `libpangoft2-1.0-0`,
@@ -1651,6 +1677,18 @@ that fails part-way resumes at the page it stopped on and the next version bump 
 re-billing; run it deliberately, with the budget alert (§7) in view. A manifest-only change (title,
 silo, language, licence) is applied without re-extraction. The same migration creates
 `ocr_page_results`, which the previous version never reads.
+
+**Ingestion version 3** (no migration; `knowledge.ingestion.INGESTION_VERSION` 2 to 3, approved
+2026-10-17) changes what the same bytes ingest to: a page the structural parser failed on is read
+by OCR instead of dropped, a page set in a font that maps to no Unicode goes to OCR instead of
+being indexed as wrong letters (§32.85), and footnotes are kept (§32.86). **Running the
+book-library batch after this release re-reads every existing book once.** The scanned pages come
+from the OCR checkpoint and are not billed again; what is spent is Docling's time, re-embedding
+the chunks, and OCR for the born-digital pages this version newly sends there — once, and bounded
+by the page count of the books. Run it deliberately, with the budget alert (§7) in view. A student
+upload is not re-read; it is ingested under the current version when it is uploaded. A refusal
+for pages nothing could read is `parse_failed` to the student, and the log line
+`An upload could not be read` carries `ingestion_failure` naming the pages.
 
 **0021 (study-group history and invite revocation)** adds `study_group_events`, a nullable
 `study_group_invites.revoked_at` and two indexes. Rolling back leaves the history written but

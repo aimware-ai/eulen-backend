@@ -500,3 +500,18 @@ Java: 101 files under `java/opendataloader-pdf-core/src/main`, 1 under `java/ope
 | ODL 2.5.14-SNAPSHOT runtime behaviour | executed jar is 2.5.13 |
 | Prevalence of undecodable CID fonts, render-mode-3 text and optional-content groups in Eulen uploads | no upload corpus available; measured only on the 11 sample documents |
 | `pnpm-lock.yaml`, the two `uv.lock` files, licence texts, binary samples | not read line by line (hashes recorded) |
+
+## 4. Disposition
+
+Written after the findings were implemented on `fix/opendataloader-findings` (decisions taken with the evidence in each record; every behaviour below was reproduced on the real files first).
+
+| Item | Outcome |
+|---|---|
+| F1 — failed Docling pages | Reproduced against the real pipeline (one stage made to raise; pages batched with the target are lost with it). Pages are named in `ParsedDocument.unread_pages`, read by OCR, or the file is refused with the pages named. §32.85 |
+| F2 — CID font with no `/ToUnicode` | Reproduced with a Chrome-printed PDF, Latin and Arabic. A character in a Type0 font that maps to no Unicode counts toward the existing 0.3 replacement threshold. PDFium and `pypdf` decode it as wrongly as `docling-parse`. Correction to this document: the two OpenStax textbooks cited in `branch.py` carry `/ToUnicode` on all their composite fonts. §32.85 |
+| F3 — 31 input formats | Reproduced; `allowed_formats` is PDF, DOCX, PPTX, and the ODT-in-DOCX package is refused. |
+| R1 — hidden content | Founder decision: uploads keep it. Reproduced end to end on all five kinds; pinned by a test. §32.84 |
+| R12 — warm-up | Measured, no longer "not proven": 5.8 s first parse against 1.4 s, 59.9 s and 506 MB with an empty cache. Models fetched at build, loaded at worker start. §32.88 |
+| R17 — footnotes | Footnotes were discarded by Eulen's own label set, not by §10.3.1. They are content. §32.86 |
+| `bakeoff.py` truth | Reproduced: `pdfplumber` inverts an Arabic ranking. Arabic cases carry a transcription. §32.87 |
+| `_page_geometry` | The premise holds: at all four rotations and with an inset `CropBox`, Docling's boxes land on PDFium's rendering within 0.002. Now pinned by a test, which fails if rotation is applied twice. |
