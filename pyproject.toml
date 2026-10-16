@@ -487,6 +487,14 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["eulen", "config"]
 
+# The sdist carries what the wheel is built from and nothing else. Left to its default,
+# hatchling packs every file git does not ignore -- `eval/`'s evidence, the research folders,
+# the tests -- into a 174 MB archive nothing installs from, which CI's Build job uploads on
+# every run. `eval/` stays in the repository; the tools read it from a checkout, never from a
+# distribution.
+[tool.hatch.build.targets.sdist]
+only-include = ["eulen", "config"]
+
 # `economics/` is a separate, pre-existing project with its own pyproject.toml.
 # It is deliberately outside this project's package set, lint scope, type scope
 # and test scope; it is not backend application code.
