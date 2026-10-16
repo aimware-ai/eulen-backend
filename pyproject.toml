@@ -389,6 +389,12 @@ dev = [
     # turn is followed over a stream that ends only when the turn does (§7.9), so a defect
     # that loses a turn's last event would otherwise wait forever.
     "pytest-timeout>=2.3",
+    # §21.4's guard contract as a property (numbat F2): for any string, the SSRF guard either
+    # answers or refuses in its own exception type, checked over generated URL-shaped input
+    # with a bounded example budget, so the gate's duration is a function of the budget rather
+    # than of the machine. A dev dependency: nothing on the request path imports it.
+    # Licence: MPL-2.0 (§28's standing check).
+    "hypothesis>=6.169",
     "factory-boy>=3.3",
     "coverage>=7.6",
     "pre-commit>=4.0",

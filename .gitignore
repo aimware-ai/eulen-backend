@@ -2,6 +2,9 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+# The property gate's (`hypothesis`, §21.4's guard contract) example database: failing inputs
+# recorded per run, replayed next time, and never anything to commit.
+.hypothesis/
 *.egg-info/
 .claude/
 # `command-code`'s per-checkout state — permission settings and anything it learns locally.
