@@ -334,6 +334,17 @@ def test_every_item_keeps_its_text_and_loses_only_what_cannot_be_addressed() -> 
     assert blocks[-1][1].bbox is not None
 
 
+def test_a_footnote_is_content_and_a_running_head_or_footer_is_furniture() -> None:
+    """§32.86. A footnote carries what a student asks about (a derivation, a figure's hardware,
+    a hyperparameter, a source), so it chunks like text; running heads and footers are what
+    §10.3.1's cleaning stage discards."""
+    from eulen.knowledge.ingestion import structural
+
+    assert structural._kind("footnote") is BlockKind.TEXT
+    assert structural._kind("page_header") is BlockKind.FURNITURE
+    assert structural._kind("page_footer") is BlockKind.FURNITURE
+
+
 def test_a_converter_that_raises_is_a_parse_error_naming_the_engine(
     parser: DoclingParser, monkeypatch: pytest.MonkeyPatch
 ) -> None:

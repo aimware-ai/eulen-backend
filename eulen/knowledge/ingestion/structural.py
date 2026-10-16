@@ -83,13 +83,20 @@ version belongs in the deployment's own record. A re-parse under a new version w
 same value, which is correct — it is still Docling that read it.
 """
 
-_FURNITURE_LABELS: Final = frozenset({"page_header", "page_footer", "footnote"})
+_FURNITURE_LABELS: Final = frozenset({"page_header", "page_footer"})
 """Docling labels that §10.3.1's cleaning stage treats as page furniture.
 
-Running heads, footers and footnotes are what §10.3.1 discards along with front matter and
-indices. They are **labelled** rather than dropped here, because the discard is a chunking
-decision taken where the whole document is visible — and a parser that dropped them itself
-would also drop the evidence that it did.
+Running heads and footers are what §10.3.1 discards along with front matter and indices. They
+are **labelled** rather than dropped here, because the discard is a chunking decision taken
+where the whole document is visible — and a parser that dropped them itself would also drop
+the evidence that it did.
+
+**A footnote is not furniture** (§32.86). §10.3.1 names "page furniture" and says to retain
+"core academic content", and a footnote is the second: a derivation, the hardware a figure was
+measured on, a hyperparameter, a source. Four arXiv papers read through Docling labelled 24
+footnotes, most of them quotable facts, and a discarded one can be neither retrieved nor cited
+(§10.12). The Azure path has always kept them (`azure_ocr._kind`), so one corpus no longer
+treats the same content two ways depending on which engine read the page.
 """
 
 _HEADING_LABELS: Final = frozenset({"section_header", "title"})
