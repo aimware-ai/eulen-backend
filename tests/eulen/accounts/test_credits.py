@@ -26,7 +26,7 @@ from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService, Recorded, Refusal, refusal_error
 from eulen.accounts.errors import ErrorCode
-from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.accounts.ledger import CallPurpose, ComputePurpose, ModelCall, Purpose
 from eulen.accounts.metering import (
     AbsorbedCause,
     Action,
@@ -112,7 +112,7 @@ def call(
     output_tokens: int,
     *,
     at: datetime,
-    purpose: Purpose = Purpose.CHAT,
+    purpose: CallPurpose = Purpose.CHAT,
 ) -> ModelCall:
     return ModelCall(
         purpose=purpose,
@@ -760,7 +760,7 @@ async def test_a_rung_call_on_an_open_action_is_charged_at_settlement(
 ) -> None:
     subscription = plan(student)
     now = datetime.now(UTC)
-    rung = call(3_000, 0, at=now, purpose=Purpose.EMBEDDING)
+    rung = call(3_000, 0, at=now, purpose=ComputePurpose.EMBEDDING)
     async with database.session() as session:
         admission = await metering.reserve(
             session, subscription, action=Action.LOW_REASONING_MESSAGE, now=now
@@ -781,7 +781,7 @@ async def test_a_rung_call_after_settlement_is_charged_at_once(
 ) -> None:
     subscription = plan(student, Tier.IDLE)  # the plan the late charge resolves
     now = datetime.now(UTC)
-    rung = call(3_000, 0, at=now, purpose=Purpose.EMBEDDING)
+    rung = call(3_000, 0, at=now, purpose=ComputePurpose.EMBEDDING)
     async with database.session() as session:
         admission = await metering.reserve(
             session, subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(2)
@@ -852,15 +852,24 @@ async def test_an_overage_funded_action_returns_its_refund_to_overage(
 # ------------------------------------------------------------ platform-borne cost ---
 
 
+@pytest.mark.parametrize("reranking", [False, True])
 async def test_a_platform_call_touches_no_bucket_and_no_ledger_row(
-    metering: CreditService, database: Database, student: uuid.UUID
+    metering: CreditService, database: Database, student: uuid.UUID, reranking: bool
 ) -> None:
     subscription = plan(student)
     now = datetime.now(UTC)
     before = await _remaining_5h(metering, database, subscription, now)
-    await metering.record_platform_call(
-        purpose=Purpose.CHAT, call=call(5_000, 5_000, at=now), at=now
+    measured = (
+        ModelCall(
+            purpose=ComputePurpose.RERANKING,
+            model_requested="Qwen/Qwen3-Reranker-0.6B",
+            occurred_at=now,
+            input_tokens=217,
+        )
+        if reranking
+        else call(5_000, 5_000, at=now)
     )
+    await metering.record_platform_call(purpose=measured.purpose, call=measured, at=now)
 
     assert await _remaining_5h(metering, database, subscription, now) == before
     async with database.session() as session:

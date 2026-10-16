@@ -16,7 +16,7 @@ import pytest
 
 from eulen.knowledge import ranking
 from eulen.knowledge.passages import Passage
-from eulen.knowledge.rerank import NoReranker
+from eulen.knowledge.rerank import Charge, NoReranker
 from eulen.knowledge.silos import (
     GLOBAL_BOOST,
     MAJOR_BOOST,
@@ -251,7 +251,9 @@ class _RecordingReranker:
     def is_configured(self) -> bool:
         return True
 
-    async def rerank(self, query: str, passages: Sequence[Passage]) -> tuple[Passage, ...]:
+    async def rerank(
+        self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
+    ) -> tuple[Passage, ...]:
         self.seen = len(passages)
         return tuple(passages)
 

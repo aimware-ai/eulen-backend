@@ -151,7 +151,9 @@ class EventKind(StrEnum):
     mechanics of the kind §26.3 forbids disclosing. Published on the run's own stream,
     keyed by its id exactly as `generation_id` keys a chat turn's (§7.5's third
     reason for this mechanism to exist: "agent tasks produce results with no client
-    attached at all", of which a Deep Research run is the first concrete case)."""
+    attached at all", of which a Deep Research run is the first concrete case), and on
+    the thread's activity stream, which is how a study group watching a shared thread sees a
+    member's run (`GET /v1/threads/{id}/activity`)."""
 
     NOTIFICATION = "notification"
     """One of §17.4's notifications, on the per-user channel (Phase 12).
@@ -604,12 +606,31 @@ def usage(*, input_tokens: int, cached_input_tokens: int, output_tokens: int) ->
     )
 
 
-def research_progress(*, batches_completed: int, confidence: float) -> Event:
-    """One Deep Research batch's own progress (§12.3, Phase 10)."""
-    return Event(
-        kind=EventKind.RESEARCH_PROGRESS,
-        data={"batches_completed": batches_completed, "confidence": confidence},
-    )
+def research_progress(
+    *,
+    batches_completed: int,
+    confidence: float,
+    run_id: str | None = None,
+    status: str = "running",
+    message_id: str | None = None,
+) -> Event:
+    """One Deep Research run's progress (§12.3, Phase 10).
+
+    `run_id` names the run when the event travels on a channel that is not the run's own — the
+    thread's activity stream, where every participant of a shared thread sees it — and `status`
+    is `running` while it works, then `completed` (with the report's `message_id`), `cancelled`
+    or `failed` once it has ended, so a watcher that only follows the thread learns the outcome
+    too."""
+    data: dict[str, Any] = {
+        "batches_completed": batches_completed,
+        "confidence": confidence,
+        "status": status,
+    }
+    if run_id is not None:
+        data["run_id"] = run_id
+    if message_id is not None:
+        data["message_id"] = message_id
+    return Event(kind=EventKind.RESEARCH_PROGRESS, data=data)
 
 
 def notification_event(*, notification_id: str, category: str, payload: Mapping[str, Any]) -> Event:

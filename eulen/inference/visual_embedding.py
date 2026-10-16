@@ -1,32 +1,17 @@
-"""The vision-language document embedder's own route — a second transport beside
-`client.py`'s, over the same provider account (§33.1 item 5, §9.1, §9.3).
+"""Visual document/query embeddings over the configured provider account.
 
-**A second file, not a method on `InferenceClient`.** `client.py` is built entirely around
-the OpenAI-compatible route through the `openai` SDK — chat completions and text
-embeddings alike. The confirmed visual model answers on DeepInfra's *native*
-`/v1/inference/{model}` route instead, with a request shape (`multimodal_inputs`) the SDK
-has no vocabulary for: the OpenAI-compatible embeddings route was tried against this model
-and refused the request (`eval/launch/pixel_retrieval.json`'s `model_capability_verified`
-— a base64 data URI sent through `/v1/openai/embeddings` tokenises as ~10,241 text tokens
-against a 10,240-token context and the model never sees an image). Bolting a second wire
-protocol onto a class whose every method assumes the SDK would make `client.py` describe
-two providers under one name; this module describes the one route that is genuinely
-different, and reuses `client.py`'s credential and error-taxonomy machinery rather than
-inventing a second copy of either.
+DeepInfra uses its current OpenAI-compatible multimodal contract: one list of
+content parts per input, with input_type=query or passage to preserve retrieval
+roles. The model vendor accepts images only as passages ("Use input_type: passage
+or omit input_type"); DeepInfra answered an image sent as input_type=document with
+HTTP 405 "does not accept image input" (CI run 38653681585). The earlier native
+multimodal_inputs contract now returns HTTP 422. Sending an image data URI as an
+ordinary string is never an equivalent image request.
+See https://docs.deepinfra.com/api-reference/embeddings/openai-embeddings and
+https://docs.nvidia.com/nim/nemo-retriever/embedding/2.0/reference.html .
 
-**The request contract is not guessed.** It is exactly what
-`eval/launch/pixel_retrieval.json`'s `model_capability_verified.request_contract` recorded
-from the provider's own validator, and exactly what both experimental runs
-(`eval/pixel/books-v1/report.json`, `eval/pixel/confirmatory-v1/report.json`) sent —
-`{"multimodal_inputs": [{"role": "document" | "query", "content": [...]}]}`, `image_url`
-for the page, `text` for the page's own extracted text where the confirmed `visual_text`
-formulation includes it.
-
-**§9.3's ordering still holds**: capability, then credential, then payload, then network.
-Retried on the same transient statuses `tools/pixel_retrieval.py:VisualClient` measured
-under (429, 500, 502, 503, 504) with the same exponential backoff, because that retry
-behaviour is part of what the confirmatory run's latency numbers actually reflect — not
-a new policy invented for production.
+Other configured hosts retain the native contract. Credential resolution, bounded
+transient retries and caller-owned HTTP clients are shared across both transports.
 """
 
 from __future__ import annotations
@@ -35,9 +20,11 @@ import asyncio
 import base64
 import io
 import logging
+import math
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Final, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 import httpx2
 
@@ -113,6 +100,17 @@ def _document_message(
     return {"role": EmbedRole.DOCUMENT.value, "content": content}
 
 
+def provider_input_type(role: str) -> str:
+    """A retrieval role as DeepInfra's OpenAI-compatible route names it.
+
+    The model vendor accepts images only as passages, and `passage` carries the measured
+    `passage: ` prefix; DeepInfra refused page images sent as `document` (HTTP 405, CI run
+    38653681585). Shared with `tools/pixel_retrieval.py` so evaluation and production send
+    the same request.
+    """
+    return "passage" if role == EmbedRole.DOCUMENT.value else role
+
+
 def _query_message(text: str) -> dict[str, Any]:
     return {"role": EmbedRole.QUERY.value, "content": [{"type": "text", "text": text}]}
 
@@ -138,7 +136,7 @@ class VisualEmbedder(Protocol):
 
 @dataclass(slots=True)
 class VisualEmbeddingClient:
-    """The confirmed vision-language document embedder, over its own native route.
+    """The configured vision-language document embedder and its provider transport.
 
     One instance per process, holding the shared `httpx2.AsyncClient` every other rung's
     HTTP traffic uses where one is supplied — the same seam `InferenceClient` accepts one
@@ -199,7 +197,24 @@ class VisualEmbeddingClient:
             raise VisualEmbeddingNotConfiguredError
         key = self.credential.resolve()
         assert self.http_client is not None  # narrowed by __post_init__
-        route = f"{self.base_url.rstrip('/')}/{self.model}"
+        endpoint = urlsplit(self.base_url)
+        deepinfra = endpoint.hostname == "api.deepinfra.com"
+        if deepinfra:
+            # DeepInfra's current OpenAPI contract accepts content parts and an
+            # explicit retrieval role; `passage` is the document role the vendor
+            # accepts images under, and it carries the same `passage: ` prefix.
+            # The former native multimodal_inputs field is now rejected (HTTP 422);
+            # a data URI as plain text is not an image.
+            route = "https://api.deepinfra.com/v1/openai/embeddings"
+            payload = {
+                "model": self.model,
+                "input": [message["content"]],
+                "input_type": provider_input_type(message["role"]),
+                "encoding_format": "float",
+            }
+        else:
+            route = f"{self.base_url.rstrip('/')}/{self.model}"
+            payload = {"multimodal_inputs": [message]}
 
         last_status: int | None = None
         last_body = ""
@@ -208,7 +223,8 @@ class VisualEmbeddingClient:
                 response = await self.http_client.post(
                     route,
                     headers={"Authorization": f"Bearer {key}"},
-                    json={"multimodal_inputs": [message]},
+                    json=payload,
+                    timeout=self.timeout_seconds,
                 )
             except httpx2.TimeoutException as error:
                 raise ProviderTimeoutError(
@@ -219,19 +235,51 @@ class VisualEmbeddingClient:
 
             if response.status_code == 200:
                 body = response.json()
-                embeddings = body.get("embeddings")
-                if not embeddings or not isinstance(embeddings, list):
+                if not isinstance(body, dict):
+                    raise WireContractViolationError("The visual embedding response is invalid.")
+                embeddings: Any
+                if deepinfra:
+                    data = body.get("data")
+                    if (
+                        body.get("model") != self.model
+                        or not isinstance(data, list)
+                        or len(data) != 1
+                        or not isinstance(data[0], dict)
+                        or type(data[0].get("index")) is not int
+                        or data[0].get("index") != 0
+                    ):
+                        raise WireContractViolationError(
+                            "The visual embedding response is invalid."
+                        )
+                    embeddings = [data[0].get("embedding")]
+                    usage = body.get("usage")
+                    reported = usage.get("prompt_tokens") if isinstance(usage, dict) else None
+                else:
+                    embeddings = body.get("embeddings")
+                    reported = body.get("input_tokens")
+                if (
+                    not isinstance(embeddings, list)
+                    or len(embeddings) != 1
+                    or not isinstance(embeddings[0], list)
+                    or not embeddings[0]
+                ):
                     raise WireContractViolationError(
                         "The visual embedder returned no embedding, so this call cannot "
                         "be used for ranking."
                     )
-                reported = body.get("input_tokens")
-                if not isinstance(reported, int) or reported < 0:
+                if type(reported) is not int or reported < 0:
                     # A billed call whose cost cannot be stated: charging nothing would make it
                     # free by accident, and every caller already degrades on this (§11.6).
                     raise WireContractViolationError(
                         "The visual embedder reported no input token count, so this call "
                         "cannot be charged (§18.9)."
+                    )
+                if any(
+                    type(value) not in (int, float) or not math.isfinite(value)
+                    for value in embeddings[0]
+                ) or not any(embeddings[0]):
+                    raise WireContractViolationError(
+                        "The visual embedder returned an invalid vector."
                     )
                 return PageEmbeddingResult(
                     vector=tuple(float(value) for value in embeddings[0]),
@@ -284,4 +332,5 @@ __all__ = [
     "VisualEmbedder",
     "VisualEmbeddingClient",
     "VisualEmbeddingNotConfiguredError",
+    "provider_input_type",
 ]

@@ -11,11 +11,16 @@ until somebody releases them.
 
 from __future__ import annotations
 
+import asyncio
+import json
+import re
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import httpx2
+import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select
 
@@ -30,6 +35,7 @@ from eulen.agent.models import (
     DeepResearchStopReason,
 )
 from eulen.agent.runtime import AgentRuntime
+from eulen.chat import streaming
 from eulen.worker import JobQueue
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 from tests.eulen.agent.conftest import (
@@ -38,6 +44,7 @@ from tests.eulen.agent.conftest import (
     install,
     open_thread,
     signed_in,
+    signed_in_fresh,
 )
 
 Subscribe = Callable[..., Awaitable[Subscription]]
@@ -52,7 +59,7 @@ async def _escape(
     subscribe: Subscribe,
     token: str = TOKEN,
 ) -> uuid.UUID:
-    user_id = await signed_in(api, identity, token)
+    user_id = await signed_in_fresh(api, identity, token)
     await subscribe(user_id, Tier.ESCAPE)
     return user_id
 
@@ -111,6 +118,8 @@ async def test_a_confirmed_run_is_reserved_and_dispatched_to_the_long_running_qu
     assert body["thread_id"] == str(thread_id)
     assert queue.jobs == [(RUN_DEEP_RESEARCH, (body["id"],))]
     assert queue.queues == [JobQueue.LONG_RUNNING_AGENT.value]
+    # Named by the run and its dispatch number: a retried dispatch is the same job.
+    assert queue.ids == [f"{RUN_DEEP_RESEARCH}:{body['id']}:0"]
 
     run = await _run(agent, uuid.UUID(body["id"]))
     assert run.reservation_id is not None
@@ -284,28 +293,87 @@ async def test_cancelling_a_queued_run_returns_its_whole_reservation(
     assert await _remaining(api) == before
 
 
-async def test_cancelling_a_running_run_leaves_its_settlement_to_the_worker(
+async def _running(agent: AgentRuntime, run_id: uuid.UUID, *, lease_seconds: float | None) -> None:
+    """Put a started run into `running`, held by a worker whose lease lasts `lease_seconds`
+    from now (negative: a worker that died and let it lapse), or by none."""
+    async with agent.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        assert run is not None
+        run.status = DeepResearchStatus.RUNNING
+        if lease_seconds is not None:
+            run.lease_token = uuid.uuid4()
+            run.lease_expires_at = datetime.now(UTC) + timedelta(seconds=lease_seconds)
+
+
+async def test_cancelling_a_run_a_worker_holds_records_the_request_and_leaves_the_ending_to_it(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
     """A running job settles against the work it actually did (§12.3), so the route only
-    flags the run; releasing here too would refund work that was performed."""
+    records the request; releasing here too would refund work that was performed, and a
+    status written here would be one the worker then has to overwrite — the race that let a
+    cancelled run be completed and delivered."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    run_id = uuid.UUID((await _start(api, thread_id, confirmed=True)).json()["id"])
+    await _running(agent, run_id, lease_seconds=60)
+
+    cancelled = await api.post(f"/v1/deep-research/{run_id}/cancel", headers=bearer(TOKEN))
+
+    assert cancelled.json()["status"] == DeepResearchStatus.RUNNING.value
+    assert cancelled.json()["cancel_requested"] is True
+    run = await _run(agent, run_id)
+    assert run.status is DeepResearchStatus.RUNNING
+    assert run.cancel_requested_at is not None
+    assert run.reservation_id is not None
+    assert (await _ledger(agent, run.reservation_id)).status is LedgerStatus.RESERVED
+
+
+async def test_cancelling_a_run_no_worker_holds_closes_it_here(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """A worker that died has no one to see the request, and the next job may be minutes
+    away: the route closes the run itself, under the same lock, and the hold goes back."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    before = await _remaining(api)
+    run_id = uuid.UUID((await _start(api, thread_id, confirmed=True)).json()["id"])
+    await _running(agent, run_id, lease_seconds=-5)
+
+    cancelled = await api.post(f"/v1/deep-research/{run_id}/cancel", headers=bearer(TOKEN))
+
+    assert cancelled.json()["status"] == DeepResearchStatus.CANCELLED.value
+    run = await _run(agent, run_id)
+    assert run.lease_token is None
+    assert run.reservation_id is not None
+    assert (await _ledger(agent, run.reservation_id)).status is LedgerStatus.RELEASED
+    assert await _remaining(api) == before
+
+
+async def test_cancelling_a_finished_run_changes_nothing(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
     await _escape(api, identity, subscribe)
     thread_id = await open_thread(api, TOKEN)
     run_id = uuid.UUID((await _start(api, thread_id, confirmed=True)).json()["id"])
     async with agent.database.session() as session:
         run = await session.get(DeepResearchRun, run_id)
         assert run is not None
-        run.status = DeepResearchStatus.RUNNING
+        run.status = DeepResearchStatus.COMPLETED
 
     cancelled = await api.post(f"/v1/deep-research/{run_id}/cancel", headers=bearer(TOKEN))
 
-    assert cancelled.json()["status"] == DeepResearchStatus.CANCELLED.value
-    run = await _run(agent, run_id)
-    assert run.reservation_id is not None
-    assert (await _ledger(agent, run.reservation_id)).status is LedgerStatus.RESERVED
+    assert cancelled.json()["status"] == DeepResearchStatus.COMPLETED.value
+    assert cancelled.json()["cancel_requested"] is False
+    assert (await _run(agent, run_id)).cancel_requested_at is None
 
 
 async def test_an_unreachable_broker_fails_the_run_and_charges_nothing(
@@ -440,3 +508,253 @@ async def test_a_council_session_no_worker_receives_charges_nothing(
     assert [found.status for found in sessions] == [CouncilStatus.FAILED]
     assert sessions[0].reservation_id is not None
     assert (await _ledger(runtime, sessions[0].reservation_id)).status is LedgerStatus.RELEASED
+
+
+# ------------------------------------------------------------- progress and cancel ---
+
+
+def _frames(body: str) -> list[tuple[str, str | None, dict[str, object]]]:
+    """An SSE body as `(event, id, data)` triples."""
+    frames: list[tuple[str, str | None, dict[str, object]]] = []
+    for block in re.split(r"\n\n", body.strip()):
+        fields = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
+        if "event" in fields:
+            frames.append((fields["event"], fields.get("id"), json.loads(fields["data"])))
+    return frames
+
+
+async def test_a_runs_progress_is_followed_live_and_resumed_from_the_last_event_seen(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """The audit's finding: `research_progress` was defined and never emitted to anything a
+    client could follow. The run publishes under its own id; this is the route that serves it."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    run_id = uuid.UUID((await _start(api, thread_id, confirmed=True)).json()["id"])
+    published = [
+        await agent.stream.publish(
+            str(run_id), streaming.research_progress(batches_completed=1, confidence=0.4)
+        ),
+        await agent.stream.publish(
+            str(run_id), streaming.research_progress(batches_completed=2, confidence=0.7)
+        ),
+        await agent.stream.publish(str(run_id), streaming.done(message_id="m-1")),
+    ]
+
+    whole = await api.get(f"/v1/deep-research/{run_id}/stream", headers=bearer(TOKEN))
+
+    assert whole.status_code == status.HTTP_200_OK
+    assert whole.headers["content-type"].startswith("text/event-stream")
+    assert [frame[0] for frame in _frames(whole.text)] == [
+        streaming.EventKind.RESEARCH_PROGRESS.value,
+        streaming.EventKind.RESEARCH_PROGRESS.value,
+        streaming.EventKind.DONE.value,
+    ]
+    resumed = await api.get(
+        f"/v1/deep-research/{run_id}/stream",
+        headers={**bearer(TOKEN), "Last-Event-ID": str(published[0].id)},
+    )
+    assert [frame[2].get("batches_completed") for frame in _frames(resumed.text)] == [2, None]
+
+
+async def test_a_runs_stream_is_its_students_alone(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    run_id = (await _start(api, thread_id, confirmed=True)).json()["id"]
+    await signed_in(api, identity, OTHER)
+
+    theirs = await api.get(f"/v1/deep-research/{run_id}/stream", headers=bearer(OTHER))
+    nobody = await api.get(f"/v1/deep-research/{uuid.uuid4()}/stream", headers=bearer(TOKEN))
+
+    assert theirs.status_code == status.HTTP_404_NOT_FOUND
+    assert nobody.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_a_run_whose_buffer_expired_is_still_told_how_it_ended(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    run_id = uuid.UUID((await _start(api, thread_id, confirmed=True)).json()["id"])
+    async with agent.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        assert run is not None
+        run.status = DeepResearchStatus.CANCELLED
+
+    response = await api.get(f"/v1/deep-research/{run_id}/stream", headers=bearer(TOKEN))
+
+    assert [frame[0] for frame in _frames(response.text)] == [streaming.EventKind.STOPPED.value]
+
+
+async def test_a_progress_buffer_without_terminal_publish_ends_from_the_durable_outcome(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    run_id = uuid.UUID((await _start(api, thread_id, confirmed=True)).json()["id"])
+    await agent.stream.publish(
+        str(run_id), streaming.research_progress(batches_completed=1, confidence=0.4)
+    )
+    async with agent.database.session() as session:
+        run = await session.get(DeepResearchRun, run_id)
+        assert run is not None
+        run.status = DeepResearchStatus.CANCELLED
+    monkeypatch.setattr(streaming, "KEEP_ALIVE_SECONDS", 0.1)
+    async with asyncio.timeout(5):
+        response = await api.get(f"/v1/deep-research/{run_id}/stream", headers=bearer(TOKEN))
+    assert [frame[0] for frame in _frames(response.text)] == [
+        streaming.EventKind.RESEARCH_PROGRESS.value,
+        streaming.EventKind.STOPPED.value,
+    ]
+
+
+async def _council(api: httpx2.AsyncClient) -> uuid.UUID:
+    created = await api.post(
+        "/v1/council/sessions", json={"question": "Is P equal to NP?"}, headers=bearer(TOKEN)
+    )
+    assert created.status_code == status.HTTP_200_OK, created.text
+    return uuid.UUID(created.json()["id"])
+
+
+async def test_cancelling_a_council_session_no_worker_holds_closes_it_and_returns_the_hold(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """The audit's finding: Council had no cancel at all, so a deliberation ran, and charged,
+    to the end however the student felt about it."""
+    await _escape(api, identity, subscribe)
+    before = await _remaining(api)
+    session_id = await _council(api)
+
+    cancelled = await api.post(f"/v1/council/sessions/{session_id}/cancel", headers=bearer(TOKEN))
+
+    assert cancelled.status_code == status.HTTP_200_OK, cancelled.text
+    assert cancelled.json()["status"] == CouncilStatus.CANCELLED.value
+    async with agent.database.session() as session:
+        row = await session.get(CouncilSession, session_id)
+    assert row is not None and row.reservation_id is not None
+    assert (await _ledger(agent, row.reservation_id)).status is LedgerStatus.RELEASED
+    assert await _remaining(api) == before
+    followed = await api.get(f"/v1/council/sessions/{session_id}/stream", headers=bearer(TOKEN))
+    assert [frame[0] for frame in _frames(followed.text)] == [streaming.EventKind.STOPPED.value]
+
+
+async def test_cancelling_a_council_session_a_worker_holds_records_the_request(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _escape(api, identity, subscribe)
+    session_id = await _council(api)
+    async with agent.database.session() as session:
+        row = await session.get(CouncilSession, session_id)
+        assert row is not None
+        row.status = CouncilStatus.RUNNING
+        row.lease_token = uuid.uuid4()
+        row.lease_expires_at = datetime.now(UTC) + timedelta(seconds=60)
+
+    cancelled = await api.post(f"/v1/council/sessions/{session_id}/cancel", headers=bearer(TOKEN))
+
+    assert cancelled.json()["status"] == CouncilStatus.RUNNING.value
+    assert cancelled.json()["cancel_requested"] is True
+    async with agent.database.session() as session:
+        row = await session.get(CouncilSession, session_id)
+    assert row is not None and row.cancel_requested_at is not None
+    assert row.reservation_id is not None
+    assert (await _ledger(agent, row.reservation_id)).status is LedgerStatus.RESERVED
+
+
+async def test_another_students_council_session_cannot_be_cancelled_or_followed(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _escape(api, identity, subscribe)
+    session_id = await _council(api)
+    await signed_in(api, identity, OTHER)
+
+    cancel = await api.post(f"/v1/council/sessions/{session_id}/cancel", headers=bearer(OTHER))
+    follow = await api.get(f"/v1/council/sessions/{session_id}/stream", headers=bearer(OTHER))
+
+    assert cancel.status_code == status.HTTP_404_NOT_FOUND
+    assert follow.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_a_follower_of_a_working_run_with_no_buffer_is_kept_alive_until_it_ends(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing published yet and the run still working: the follower is kept alive rather
+    than told an ending that has not happened, and is told the real one when it comes."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    run_id = uuid.UUID((await _start(api, thread_id, confirmed=True)).json()["id"])
+    monkeypatch.setattr(streaming, "KEEP_ALIVE_SECONDS", 0.1)
+
+    async def fail_later() -> None:
+        await asyncio.sleep(0.5)
+        async with agent.database.session() as session:
+            run = await session.get(DeepResearchRun, run_id)
+            assert run is not None
+            run.status = DeepResearchStatus.FAILED
+
+    ending = asyncio.create_task(fail_later())
+    async with asyncio.timeout(10):
+        response = await api.get(f"/v1/deep-research/{run_id}/stream", headers=bearer(TOKEN))
+    await ending
+
+    assert response.text.startswith(":")  # at least one keep-alive comment came first
+    assert [frame[0] for frame in _frames(response.text)] == [streaming.EventKind.ERROR.value]
+
+
+@pytest.mark.parametrize(
+    ("ended", "kind"),
+    [
+        (CouncilStatus.COMPLETED, streaming.EventKind.DONE),
+        (CouncilStatus.CANCELLED, streaming.EventKind.STOPPED),
+        (CouncilStatus.FAILED, streaming.EventKind.ERROR),
+    ],
+)
+async def test_a_council_session_whose_buffer_expired_is_still_told_how_it_ended(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    ended: CouncilStatus,
+    kind: streaming.EventKind,
+) -> None:
+    await _escape(api, identity, subscribe)
+    session_id = await _council(api)
+    async with agent.database.session() as session:
+        row = await session.get(CouncilSession, session_id)
+        assert row is not None
+        row.status = ended
+
+    response = await api.get(f"/v1/council/sessions/{session_id}/stream", headers=bearer(TOKEN))
+
+    frames = _frames(response.text)
+    assert [frame[0] for frame in frames] == [kind.value]
+    if kind is streaming.EventKind.DONE:
+        assert frames[0][2]["message_id"] == str(session_id)

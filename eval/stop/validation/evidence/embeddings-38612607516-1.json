@@ -1,0 +1,32 @@
+{
+  "count": 636,
+  "maximum_self_cosine_quantisation_error": 0.002855014836273373,
+  "model": "Qwen/Qwen3-Embedding-0.6B",
+  "provider": "deepinfra",
+  "registration": {
+    "calls": 20,
+    "context_tokens_per_text": 32768,
+    "count": 636,
+    "input_usd_per_million": "0.01",
+    "maximum_provider_usd": "0.20840448",
+    "model": "Qwen/Qwen3-Embedding-0.6B",
+    "model_evidence": "https://deepinfra.com/Qwen/Qwen3-Embedding-0.6B",
+    "price_version": "31df1d08766d",
+    "texts_sha256": "00f0f85bee8630f21a2084389d5b49f0a92a764afbc2db0a95526cb72d410194",
+    "validity": "Development only; no acceptance labels or quality inference"
+  },
+  "spend": {
+    "activity": "retrieval_eval_tier2",
+    "cached_input_tokens": 0,
+    "calls": 20,
+    "input_tokens": 100680,
+    "output_tokens": 0,
+    "real_cost_usd": "0.00100680",
+    "recorded_to_stream": false,
+    "vendor_calls": 0,
+    "vendor_cost_usd": "0",
+    "vendors": []
+  },
+  "tokens": 100680,
+  "what": "L2-normalised int8-quantised embeddings of the gold corpus's documents and the curated multi-source queries, for the stop calibration's semantic comparison (\u00a712.3). Derived by `tools/stop_embeddings.py emit`; the calibration reads it."
+}

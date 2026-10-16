@@ -7,6 +7,7 @@ inference client or an admission semaphore per request.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
@@ -15,7 +16,13 @@ from fastapi import Request
 
 from config.base import AppSettings
 from eulen.accounts.credits import CreditService
-from eulen.chat.streaming import GenerationStream, NotificationStream, ThreadActivity
+from eulen.agent.research_tools import EmbedFn
+from eulen.chat.streaming import (
+    GenerationStream,
+    NotificationStream,
+    StreamHub,
+    ThreadActivity,
+)
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient
@@ -65,6 +72,25 @@ class AgentRuntime:
 
     settings: AppSettings
     queue: ArqRedis | None = None
+    queue_of: Callable[[str], str] | None = None
+    """Which queue a job is dispatched onto (`eulen.worker.queue_of`), injected rather than
+    imported because the worker imports this package."""
+
+    hub: StreamHub | None = None
+    """What a route follows a run's stream through (`GET /v1/deep-research/{id}/stream`).
+    Absent in a worker, which publishes to streams and never follows one."""
+
+    max_tries: int = 5
+    """How many attempts a job gets before it is abandoned (`eulen.worker.MAX_TRIES`): what a
+    run's executor needs to know to recognise its last attempt, on which a failure ends the
+    run instead of being retried."""
+
+    embed: EmbedFn | None = None
+    """How a Deep Research search query becomes a vector (`chat.runtime.build_embedder`) -- the
+    same capability a chat turn's retrieval ranks with, so a run's searches have the vector arm
+    a turn's do (§10.5). Absent where no embedding model is configured, and then a search ranks
+    lexically, as a turn does (§11.6). Held by the worker, which executes runs; the API process
+    only reserves and dispatches them."""
 
 
 def runtime_of(request: Request) -> AgentRuntime:
@@ -88,6 +114,11 @@ def build_agent_runtime(
     notifier: Notifier,
     activity: ThreadActivity,
     queue: ArqRedis | None,
+    *,
+    queue_of: Callable[[str], str] | None = None,
+    hub: StreamHub | None = None,
+    max_tries: int = 5,
+    embed: EmbedFn | None = None,
 ) -> AgentRuntime:
     """Assemble Phase 10's collaborators from the settings surface and the runtimes
     Phases 4/5/7/8 already built — nothing here duplicates a provider client, an
@@ -107,6 +138,10 @@ def build_agent_runtime(
         activity=activity,
         settings=settings,
         queue=queue,
+        queue_of=queue_of,
+        hub=hub,
+        max_tries=max_tries,
+        embed=embed,
     )
 
 

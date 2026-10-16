@@ -584,8 +584,8 @@ class AppSettings(BaseSettings):
     Arabic pairs would score noise, which is worse than the fused order it replaced because it
     would look like a ranking.
 
-    Reranking is platform-borne compute rather than a student's token cost (§18.9 Group C): it
-    takes no `purpose`, opens no reservation, and is not charged to any student action."""
+    A billed rerank is charged to the action that asked for it, with the `reranking` compute
+    purpose; one with no triggering action is Eulen's (§18.9, §32.83)."""
 
     retrieval_reranker_base_url: str | None = None
     """The hosted reranker's own route root, or absent (§9.1, §30.3).
@@ -688,16 +688,6 @@ class AppSettings(BaseSettings):
     2026-09-17) — every other embeddings-type model on DeepInfra is either text-only, a
     general-photo CLIP encoder, or a reranker rather than an embedder. §28's licensing
     register carries this model's terms."""
-
-    visual_embedding_dimensions: int = Field(default=2048, gt=0, le=4000)
-    """The configured model's native output width — `halfvec`-indexable to 4000
-    dimensions rather than `vector`'s 2000 (§32.14 governs `EMBEDDING_DIMENSIONS`, not
-    this column). 2048 for the confirmed model, verified against real API responses from
-    two independent runs rather than the vendor's claim alone
-    (`eulen/knowledge/models.py`'s `VISUAL_EMBEDDING_DIMENSIONS`). Configuration rather
-    than a bare constant because a future model change moves this and the migration's own
-    `halfvec(N)` together, deliberately — changing it without a new migration would be
-    exactly the drift `tests/eulen/data/test_migrations.py` exists to catch."""
 
     visual_embedding_image_long_side: int = Field(default=1536, gt=0)
     """The largest side a rendered page is sent at, in pixels — unchanged from the
@@ -1498,28 +1488,34 @@ class AppSettings(BaseSettings):
     saturation on an ordinary query and a firm backstop against one that never will."""
 
     deep_research_tool_call_ceiling: int = Field(default=20, gt=0)
-    """The hard ceiling on tool calls across one Deep Research run (§14.4).
+    """The hard ceiling on tool calls across one whole Deep Research run (§14.4).
 
-    The backstop behind the repeat-tool-reminder: a model that ignores the reminder and
-    keeps calling tools must still stop, because a runaway loop spends the student's
-    credits directly."""
+    **Per run, shared by every batch** — a run's batches draw down one allowance, so six batches
+    are not six allowances. The backstop behind the repeat-tool-reminder: a model that ignores
+    the reminder and keeps calling tools must still stop, because a runaway loop spends the
+    student's credits directly."""
 
     deep_research_search_result_budget: int = Field(default=30, gt=0)
-    """Hidden, non-model-facing cap on search results merged into one run (§14.4).
+    """Hidden, non-model-facing cap on the passages shown to one run (§14.4), counted **per
+    run** and paced across its rounds: a round may use at most `ceil(remaining / rounds_left)`
+    of it, so the first cannot spend what the last needs.
 
-    Round-robin merged across queries rather than concatenated and truncated, which is
-    what makes this a coverage bound rather than a first-queries-win bound. Not
+    Round-robin merged across the queries of a round rather than concatenated and truncated,
+    which is what makes this a coverage bound rather than a first-queries-win bound. Not
     disclosed to the model: the tool schema stays stable regardless of what this value
     is tuned to."""
 
     deep_research_query_budget: int = Field(default=8, gt=0)
-    """Hidden, non-model-facing cap on distinct search queries per run (§14.4)."""
+    """Hidden, non-model-facing cap on distinct search queries per **run** (§14.4), paced
+    across its rounds exactly as the result budget is."""
 
     deep_research_output_character_budget: int = Field(default=20_000, gt=0)
-    """Hidden, non-model-facing cap on merged tool-result characters per round (§14.4).
+    """Hidden, non-model-facing cap on tool-result characters per **round** (§14.4) — it
+    refills for each round.
 
     Bounds how much a single round of tool results can grow the run's own context,
-    independent of the model's own context budget (§8)."""
+    independent of the model's own context budget (§8). A passage is shown whole or not at
+    all: nothing is cut to fit, and a query that gets no room is told so."""
 
     tool_call_timeout_seconds: float = Field(default=25.0, gt=0.0)
     """Cooperative per-tool-call timeout, where a tool does not declare its own (§14.4).
@@ -1527,20 +1523,37 @@ class AppSettings(BaseSettings):
     §14.4 makes per-tool timeouts something "declared by the tool itself rather than
     imposed uniformly"; this is the fallback for a tool that declares none."""
 
-    deep_research_stop_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
-    """The confidence threshold a Deep Research run stops at (§12.3, §32.47).
-
-    "Unvalidated defaults, not laws" — calibrated against Eulen's own corpora before
-    being trusted, separately per language (§12.3). This is the English default; see
-    `deep_research_stop_threshold_ar` for Arabic's."""
+    deep_research_stop_threshold: float = Field(default=0.55, ge=0.0, le=1.0)
+    """English's hybrid confidence threshold (§12.3, §32.47). The current value is from development
+    calibration, not an independent held-out proof of the ≤0.25% safety target. A missing
+    semantic measurement cannot fall back to lexical coverage at this threshold."""
 
     deep_research_stop_threshold_ar: float = Field(default=0.7, ge=0.0, le=1.0)
-    """Arabic's stop threshold, held separately from English's (§12.3).
+    """Arabic's development hybrid threshold, held separately from English's. Provider-matched
+    calibration, independently adjudicated clause sufficiency and held-out stopping/efficiency
+    validation remain required before claiming the requested safety guarantee (§32.47)."""
 
-    §12.3 requires calibration "separately per language, because the coverage term is
-    purely lexical and surface term-frequency is a poor coverage proxy under Arabic
-    morphology" — a single shared threshold would silently assume the two calibrate
-    alike."""
+    deep_research_stop_semantic: bool = Field(default=True)
+    """Whether to measure semantic coverage from embeddings. The thresholds always require a valid
+    current semantic score. With measurement disabled or unavailable, research continues to its
+    normal ceilings; semantic thresholds are never transferred to lexical coverage."""
+
+    deep_research_stop_min_sources: int = Field(default=3, gt=0)
+    """The fewest distinct sources an English run reads before it may be judged saturated
+    (§12.3, `eulen.agent.stopcondition`): a signal computed from fewer is an artefact of how
+    little was read, not of the question. Held at 3 so that agreement is never judged on a
+    single pair of sources. The record carries the premature count at every value from 2 to 5 at
+    the threshold it chose, so the knob's effect is visible rather than assumed."""
+
+    deep_research_stop_min_sources_ar: int = Field(default=3, gt=0)
+    """Arabic's minimum sources, held apart from English's for the reason the threshold is —
+    the two term units are not comparable. Held at 3 for the same reason, with the same count
+    for every value recorded for Arabic (`eval/launch/stop_calibration.json`)."""
+
+    deep_research_stop_min_batches: int = Field(default=2, gt=0)
+    """The fewest searched batches before a run may be judged saturated: saturation is a
+    comparison of a later batch with the first, and one batch has nothing to be compared
+    with."""
 
     deep_research_stop_weight_coverage: float = Field(default=0.4, ge=0.0, le=1.0)
     """The coverage term's weight in §12.3's stop-condition formula."""
@@ -1570,10 +1583,22 @@ class AppSettings(BaseSettings):
     (`eulen.agent.council`), so changing this changes the hold with it rather than drifting
     from a weight."""
 
-    scheduled_task_min_interval_minutes: int = Field(default=5, gt=0)
-    """The floor on a recurring task's interval, in minutes (§14.2). [DECIDED]
+    agent_run_lease_seconds: int = Field(default=60, gt=0)
+    """How long a Deep Research or Council executor's claim on a run lasts without being
+    renewed.
 
-    Prevents a runaway schedule from becoming a self-inflicted denial of service."""
+    One executor works a run at a time, and every write it makes about the run is fenced by
+    the token of this lease: an executor that stalled past it, and found the run taken over,
+    can no longer change it. Renewed every `agent_run_heartbeat_seconds`, so a live executor
+    keeps it and a dead one's run is taken over within about this long — the same horizon
+    as the job's own ARQ claim (`eulen.worker.CLAIM_TTL`)."""
+
+    agent_run_heartbeat_seconds: float = Field(default=15.0, gt=0.0)
+    """How often a running executor renews its lease — four times inside one lease."""
+
+    agent_run_redispatch_seconds: int = Field(default=120, gt=0)
+    """How long a run may sit with no executor and no job in the queue before the recovery
+    sweep (`eulen.agent.recovery`) dispatches it again."""
 
     monitoring_max_consecutive_failures: int = Field(default=3, gt=0)
     """How many consecutive failures a recurring-monitoring task tolerates before it

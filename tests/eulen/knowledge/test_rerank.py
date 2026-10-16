@@ -1,9 +1,10 @@
 """§10.5's rerank stage: the hosted GPU route, the local cross-encoder, and the honest
-absence of one (§18.9 Group C, §32.44).
+absence of one (§18.9, §32.44).
 
-**The stage is a "better results at fewer tokens" move, not a capability.** It reaches no
-student credit, opens no reservation and is platform-borne compute — so every failure path
-here returns the input order rather than raising. §10.5 places it last precisely because
+**The stage is a "better results at fewer tokens" move, not a capability**, so every failure
+path here returns the input order rather than raising. Its billed receipts are charged once,
+to the action that asked through the caller's `charge`, or to Eulen's own record when no
+action did. §10.5 places it last precisely because
 everything before it has already ranked, and a reranker that raised would turn a quality
 improvement into an outage on the busiest path in the product.
 
@@ -17,6 +18,7 @@ cross-encoder would download half a gigabyte of weights to assert the same thing
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import time
 import uuid
@@ -26,6 +28,7 @@ from typing import Any
 import httpx2
 import pytest
 
+from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.inference.client import CredentialReference
 from eulen.knowledge import rerank
 from eulen.knowledge.passages import Passage
@@ -47,6 +50,133 @@ def credential() -> CredentialReference:
     return CredentialReference(entry_point="RETRIEVAL_RERANKER_API_KEY", read=lambda: "k" * 24)
 
 
+@pytest.mark.parametrize("status,scores", [(200, [0.1, 0.9]), (200, []), (503, [])])
+async def test_a_billed_receipt_is_recorded_even_when_scoring_degrades(
+    status: int, scores: list[float]
+) -> None:
+    stage = hosted(lambda _: httpx2.Response(status, json={"scores": scores, "input_tokens": 217}))
+    recorded: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        recorded.append(call)
+
+    stage.record = record
+    await stage.rerank("query", [passage("a"), passage("b")])
+    assert len(recorded) == 1
+    assert recorded[0].purpose is ComputePurpose.RERANKING
+    assert recorded[0].input_tokens == 217
+    assert not recorded[0].estimated
+
+
+async def test_a_requesting_actions_charge_takes_the_receipt_instead_of_the_platform() -> None:
+    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.1, 0.9], "input_tokens": 217}))
+    platform: list[ModelCall] = []
+    charged: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        platform.append(call)
+
+    async def charge(call: ModelCall) -> None:
+        charged.append(call)
+
+    stage.record = record
+    await stage.rerank("query", [passage("a"), passage("b")], charge=charge)
+    assert platform == []
+    assert [(call.purpose, call.input_tokens) for call in charged] == [
+        (ComputePurpose.RERANKING, 217)
+    ]
+
+
+async def test_an_unbilled_route_charges_nobody_even_when_an_action_asks() -> None:
+    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.4], "input_tokens": 217}))
+    charged: list[ModelCall] = []
+
+    async def charge(call: ModelCall) -> None:
+        charged.append(call)
+
+    assert stage.record is None
+    await stage.rerank("query", [passage("a")], charge=charge)
+    assert charged == []
+
+
+async def test_each_billed_attempt_of_a_retried_call_is_charged_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def instant(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", instant)
+    answers = [
+        httpx2.Response(503, json={"input_tokens": 100}),
+        httpx2.Response(200, json={"scores": [0.2, 0.8], "input_tokens": 120}),
+    ]
+    stage = hosted(lambda _: answers.pop(0), retries=1)
+    platform: list[ModelCall] = []
+    charged: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        platform.append(call)
+
+    async def charge(call: ModelCall) -> None:
+        charged.append(call)
+
+    stage.record = record
+    await stage.rerank("query", [passage("a"), passage("b")], charge=charge)
+    assert platform == []
+    assert [call.input_tokens for call in charged] == [100, 120]
+
+
+@pytest.mark.parametrize("tokens", [None, True, -1, "217"])
+async def test_an_unverified_receipt_is_not_recorded_as_measured_or_free(
+    tokens: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.1], "input_tokens": tokens}))
+    recorded: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        recorded.append(call)
+
+    stage.record = record
+    await stage.rerank("query", [passage("a")])
+    assert not recorded
+    assert "cost unverified" in caplog.text
+
+
+async def test_a_closed_account_never_reaches_the_hosted_provider() -> None:
+    def unexpected(_: httpx2.Request) -> httpx2.Response:
+        raise AssertionError("A closed account cannot spend.")
+
+    stage = hosted(unexpected)
+
+    async def closed() -> bool:
+        return False
+
+    stage.allowed = closed
+    candidates = [passage("a")]
+    assert await stage.rerank("query", candidates) == tuple(candidates)
+
+
+async def test_cancellation_records_the_received_usage_before_leaving() -> None:
+    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.1], "input_tokens": 217}))
+    entered = asyncio.Event()
+    finish = asyncio.Event()
+    recorded: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        entered.set()
+        await finish.wait()
+        recorded.append(call)
+
+    stage.record = record
+    pending = asyncio.create_task(stage.rerank("query", [passage("a")]))
+    await entered.wait()
+    pending.cancel()
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert len(recorded) == 1
+
+
 def hosted(handler: Any, *, timeout: float = 1.0, retries: int = 0) -> HostedReranker:
     return HostedReranker(
         base_url="https://rerank.example/v1/inference",
@@ -56,6 +186,18 @@ def hosted(handler: Any, *, timeout: float = 1.0, retries: int = 0) -> HostedRer
         max_retries=retries,
         http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
     )
+
+
+@pytest.mark.parametrize("indices", [[0, 0], [True, 0], [0, 2], [-1, 0]])
+async def test_indexed_scores_cannot_duplicate_or_replace_candidates(indices: list[object]) -> None:
+    candidates = [passage("a"), passage("b")]
+    stage = hosted(
+        lambda _: httpx2.Response(
+            200,
+            json={"results": [{"index": index, "relevance_score": 0.9} for index in indices]},
+        )
+    )
+    assert await stage.rerank("query", candidates) == tuple(candidates)
 
 
 # ------------------------------------------------------------------ no model at all ---
@@ -542,3 +684,55 @@ async def test_an_empty_candidate_set_never_loads_a_model(
     _install(monkeypatch, factory)
 
     assert await CrossEncoderReranker("m").rerank("q", []) == ()
+
+
+async def test_an_account_closed_between_attempts_is_not_retried_and_keeps_its_charge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first, billed attempt is charged; the account closes before the retry, so the
+    retry is never sent and the candidates keep their order."""
+    monkeypatch.setattr(rerank, "BACKOFF_BASE_SECONDS", 0.0)
+    sent: list[httpx2.Request] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request)
+        return httpx2.Response(503, json={"input_tokens": 90})
+
+    stage = hosted(answer, retries=2)
+    checks = iter([True, False])
+
+    async def allowed() -> bool:
+        return next(checks)
+
+    charged: list[ModelCall] = []
+
+    async def charge(call: ModelCall) -> None:
+        charged.append(call)
+
+    async def platform(call: ModelCall) -> None:
+        raise AssertionError("A charged action's receipt never reaches the platform.")
+
+    stage.allowed = allowed
+    stage.record = platform
+    candidates = [passage("a"), passage("b")]
+
+    assert await stage.rerank("query", candidates, charge=charge) == tuple(candidates)
+    assert len(sent) == 1
+    assert [call.input_tokens for call in charged] == [90]
+
+
+async def test_a_failure_without_a_json_receipt_is_logged_as_unverified_not_charged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    stage = hosted(lambda _: httpx2.Response(502, text="<html>bad gateway</html>"))
+    recorded: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        recorded.append(call)
+
+    stage.record = record
+    candidates = [passage("a"), passage("b")]
+
+    assert await stage.rerank("query", candidates) == tuple(candidates)
+    assert recorded == []
+    assert "cost unverified" in caplog.text

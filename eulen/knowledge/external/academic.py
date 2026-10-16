@@ -113,7 +113,7 @@ from enum import StrEnum
 from eulen.accounts.credits import CreditService
 from eulen.analytics.vendors import billed_as
 from eulen.data.engine import Database
-from eulen.knowledge.charging import charge_vendor
+from eulen.knowledge.charging import charge_vendor, charger
 from eulen.knowledge.external import candidate_ranking, plans, query
 from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.external.fusion import fuse
@@ -888,6 +888,7 @@ class AcademicSource:
             english_configuration=self._english,
             arabic_configuration=self._arabic,
             rerank_ceiling=self._ceiling_for(request.language),
+            charge=charger(self._credits, request),
         )
 
     def _ceiling_for(self, language: str) -> int:

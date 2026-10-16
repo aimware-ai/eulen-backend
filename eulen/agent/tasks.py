@@ -26,11 +26,13 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Final
 
+from arq import ArqRedis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,7 +47,8 @@ from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.agent import deep_research, monitoring, scheduling, skills
+from eulen.agent import deep_research, monitoring, runs, scheduling, skills
+from eulen.agent.jobs import RUN_DEEP_RESEARCH
 from eulen.agent.models import (
     ScheduledTask,
     ScheduleKind,
@@ -54,6 +57,7 @@ from eulen.agent.models import (
     TaskRunStatus,
     TaskStatus,
 )
+from eulen.agent.research_tools import EmbedFn
 from eulen.analytics.vendors import Vendor
 from eulen.chat import service as chat_service
 from eulen.chat.models import MessageRole, Thread
@@ -281,7 +285,14 @@ async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -
     """Resume a paused task from now, computing a fresh next occurrence (§14.1)."""
     if task.status is not TaskStatus.PAUSED:
         return
-    next_run = _next_for(task, after=now)
+    try:
+        next_run = _next_for(task, after=now)
+    except (
+        scheduling.InvalidRecurrenceError,
+        scheduling.InvalidTimezoneError,
+        scheduling.IntervalTooShortError,
+    ) as error:
+        raise TaskValidationError(str(error)) from error
     if next_run is None:
         task.status = TaskStatus.COMPLETED
         await session.flush()
@@ -328,6 +339,7 @@ def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
     first occurrence from the rule and every later one from the deadline.
     """
     if task.rrule:
+        scheduling.validate_recurrence(task.rrule, timezone_name=task.timezone, now=task.created_at)
         return scheduling.next_occurrence(
             task.rrule,
             timezone_name=task.timezone,
@@ -360,6 +372,14 @@ class TaskCollaborators:
 
     settings: AppSettings
     credits: CreditService
+    queue: ArqRedis | None = None
+    queue_of: Callable[[str], str] | None = None
+    """Where a task that launches a Deep Research run hands it to the queue
+    (`_run_parallel_research`). Absent, the run is left for the recovery sweep to dispatch."""
+
+    embed: EmbedFn | None = None
+    """How a deadline-prep task's search query becomes a vector (`chat.runtime.build_embedder`),
+    so its retrieval ranks as a turn's does. Absent where no embedding model is configured."""
 
 
 CONTEXT_TASKS: Final = "agent_tasks"
@@ -442,7 +462,9 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
             extra={"scheduled_task_id": str(task_id), "task_run_id": str(run_id)},
         )
         outcome = _RunOutcome(
-            surfaced=checkpoint.result_ref is not None,
+            # A parallel-research occurrence launched a run and has nothing to show
+            # until that run ends; every other kind's record of a result is the result.
+            surfaced=checkpoint.result_ref is not None and kind is not TaskKind.PARALLEL_RESEARCH,
             result_ref=checkpoint.result_ref,
             credits_settled=checkpoint.credits_settled,
             failure_reason=checkpoint.failure_reason,
@@ -488,8 +510,11 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
                 outcome = await _run_parallel_research(
                     collaborators,
                     run_id=run_id,
+                    task_id=task_id,
                     thread_id=thread_id,
-                    instruction=_with_skill(skill_body, instruction),
+                    instruction=instruction,
+                    skill_body=skill_body,
+                    label=recap.label(instruction),
                     user=user,
                     subscription=subscription,
                 )
@@ -506,7 +531,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
             )
             return "failed"
 
-    await _conclude(
+    schedule_failure = await _conclude(
         collaborators,
         run_id,
         task_id,
@@ -518,7 +543,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
         credits_settled=outcome.credits_settled,
         failure_reason=outcome.failure_reason,
     )
-    if outcome.surfaced or outcome.failure_reason is not None:
+    if outcome.surfaced or outcome.failure_reason is not None or schedule_failure is not None:
         # §14.3's honest failure state reaches the student as a notification of its own
         # rather than as silence: "a task that cannot locate its target records the reason
         # and surfaces a degraded state — never 'nothing new'". A run that genuinely found
@@ -530,7 +555,7 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
                 "task_id": str(task_id),
                 "task": recap.label(instruction),
                 "result_ref": outcome.result_ref,
-                "degraded": outcome.failure_reason is not None,
+                "degraded": outcome.failure_reason is not None or schedule_failure is not None,
             },
             at=datetime.now(UTC),
         )
@@ -864,7 +889,7 @@ async def _run_deadline_prep(
     if admission.reservation is None:
         raise refusal_error(admission)
     reservation = admission.reservation
-    turn: MeteredTurn | None = None
+    turn = _turn(collaborators, subscription, reservation)
     text = ""
     failed = False
     result_ref: str | None = None
@@ -872,10 +897,18 @@ async def _run_deadline_prep(
     # before that releases the hold rather than stranding it: a student is charged for an
     # increment they were given, never for one that was lost between the model and the thread.
     try:
+        vector: tuple[float, ...] | None = None
+        if collaborators.embed is not None:
+            # The vector arm a chat turn's retrieval ranks with (§10.5); what it cost is this
+            # action's, and no vector is a lexical search, not a failed one (§11.6).
+            embedded = await collaborators.embed(instruction)
+            for call in embedded.calls:
+                turn.record_call(call)
+            vector = tuple(embedded.vectors[0]) if embedded.vectors else None
         request = SourceRequest(
-            query=_with_skill(skill_body, instruction),
+            query=instruction,
             language=language.value,
-            embedding=None,
+            embedding=vector,
             wanted=knowledge.top_k,
             deadline_seconds=knowledge.descent_seconds,
             reservation_id=reservation.id,
@@ -890,7 +923,6 @@ async def _run_deadline_prep(
         )
         body = passages.block(grounding.passages, grounding.states()) or ""
 
-        turn = _turn(collaborators, subscription, reservation)
         request_msg = InferenceRequest(
             messages=(region_a(language), WireMessage.user(f"{body}\n\n{prompt}")),
             purpose=Purpose.AGENT_TASK,
@@ -1031,8 +1063,11 @@ async def _run_parallel_research(
     collaborators: TaskCollaborators,
     *,
     run_id: uuid.UUID,
+    task_id: uuid.UUID,
     thread_id: uuid.UUID | None,
     instruction: str,
+    skill_body: str | None,
+    label: str,
     user: User,
     subscription: Subscription,
 ) -> _RunOutcome:
@@ -1041,27 +1076,56 @@ async def _run_parallel_research(
     `Action.AGENT_TASK` — this is not a second charge for the same shape of work, it is the
     charge for the shape this task actually performs.
 
-    The launched run's id is written to the occurrence's row in the transaction that holds its
-    credits, so a redelivered occurrence finds it (`_Checkpoint`) rather than launching, and
-    holding for, a second run.
+    **Launching is the occurrence; the research is the run's.** The run is committed with its
+    hold, and the launched run's id is written to the occurrence's row in that same transaction,
+    so a redelivered occurrence finds it (`_Checkpoint`) rather than launching, and holding for,
+    a second run. The run is then handed to the queue under a name fixed by its id
+    (`runs.dispatch`), so a retried dispatch is one job. **If that hand-off fails** — a broker
+    that is down, a worker that dies between the commit and the enqueue — the run stays queued
+    and the recovery sweep (`eulen/agent/recovery.py`) dispatches it: its hold is not stranded
+    and its work is not lost.
+
+    The occurrence therefore surfaces nothing at launch: there is nothing yet to show. The run
+    knows which occurrence launched it (`origin`), and when it ends it reports back — the
+    occurrence's row gains its result, and the student gets §17.4's task notification with the
+    report, or with the honest degraded state if it failed (`deep_research._report_origin`).
     """
     if thread_id is None:
         return _RunOutcome(surfaced=False, failure_reason="No thread to research into.")
-    async with collaborators.database.session() as session:
-        research = await deep_research.start(
-            session,
-            user=user,
-            subscription=subscription,
-            thread_id=thread_id,
-            query=instruction,
-            confirmed=True,
-            credit_service=collaborators.credits,
-            client=collaborators.client,
-            settings=collaborators.settings,
+    try:
+        async with collaborators.database.session() as session:
+            research = await deep_research.start(
+                session,
+                user=user,
+                subscription=subscription,
+                thread_id=thread_id,
+                query=instruction,
+                confirmed=True,
+                credit_service=collaborators.credits,
+                client=collaborators.client,
+                settings=collaborators.settings,
+                origin={"task_id": str(task_id), "task_run_id": str(run_id), "label": label},
+                skill_body=skill_body,
+            )
+            research_id = research.id
+            await _checkpoint(session, _Record(run_id=run_id, result_ref=str(research_id)), None)
+    except errors.ApiError as refused:
+        # The account cannot run one right now — its plan, or what its windows can hold. The
+        # student's task is fine; this occurrence could not start, and says so.
+        logger.info(
+            "A scheduled research run could not be started",
+            extra={"scheduled_task_id": str(task_id), "refusal": refused.code.value},
         )
-        research_id = research.id
-        await _checkpoint(session, _Record(run_id=run_id, result_ref=str(research_id)), None)
-    return _RunOutcome(surfaced=True, result_ref=str(research_id))
+        return _RunOutcome(
+            surfaced=False,
+            failure_reason="This occurrence could not start its research run: the account "
+            "cannot run one right now.",
+        )
+    if collaborators.queue_of is not None:
+        await runs.dispatch(
+            collaborators.queue, collaborators.queue_of, RUN_DEEP_RESEARCH, research_id
+        )
+    return _RunOutcome(surfaced=False, result_ref=str(research_id))
 
 
 async def _conclude(
@@ -1076,7 +1140,7 @@ async def _conclude(
     surfaced: bool = False,
     credits_settled: Decimal | None = None,
     failure_reason: str | None = None,
-) -> None:
+) -> str | None:
     """Record how an occurrence ended and book the next one, as one transaction.
 
     Two transactions left a window between them: an occurrence recorded as finished whose
@@ -1092,13 +1156,18 @@ async def _conclude(
             credits_settled=credits_settled,
             failure_reason=failure_reason,
         )
-        await _advance(
+        schedule_failure = await _advance(
             session,
             task_id,
             occurred=occurred,
             max_monitoring_failures=collaborators.settings.monitoring_max_consecutive_failures,
             failed=failed,
         )
+        if schedule_failure is not None:
+            run = await session.get(TaskRun, run_id)
+            if run is not None:
+                run.failure_reason = schedule_failure
+        return schedule_failure
 
 
 async def _finish_run(
@@ -1129,7 +1198,8 @@ async def _advance(
     occurred: datetime,
     max_monitoring_failures: int,
     failed: bool = False,
-) -> None:
+    now: datetime | None = None,
+) -> str | None:
     """Schedule this task's next occurrence, or complete it (§14.2, §14.3's self-pause).
 
     The next occurrence follows **both** the one that just ran and the present: the present
@@ -1137,11 +1207,15 @@ async def _advance(
     and `occurred` so a run can never book itself again — a job that ran before its own
     instant (a redelivery, a clock a few seconds apart from the dispatcher's) would
     otherwise find that same instant still ahead and re-open it, failing on
-    `task_runs`' unique `(task_id, scheduled_instant)`.
+    `task_runs`' unique `(task_id, scheduled_instant)`. `scheduling.next_occurrence` guarantees
+    its answer is strictly later than the instant asked after, which is what keeps that true
+    across a DST fall-back, where a late job's wall clock reads an hour it has already been
+    through.
     """
+    moment = now if now is not None else datetime.now(UTC)
     task = await session.get(ScheduledTask, task_id)
     if task is None or task.status is not TaskStatus.ACTIVE:
-        return
+        return None
     if failed:
         task.consecutive_failures += 1
     else:
@@ -1153,17 +1227,29 @@ async def _advance(
     ):
         task.status = TaskStatus.PAUSED
         await session.flush()
-        return
+        return None
 
-    next_run = _next_for(task, after=max(datetime.now(UTC), occurred))
+    try:
+        next_run = _next_for(task, after=max(moment, occurred))
+    except (
+        scheduling.InvalidRecurrenceError,
+        scheduling.InvalidTimezoneError,
+        scheduling.IntervalTooShortError,
+    ):
+        # Revalidate older rows against the current proof and locked timezone data.
+        # Preserve the completed work; an unsafe next occurrence is never queued.
+        task.status = TaskStatus.PAUSED
+        await session.flush()
+        return "The schedule cannot continue safely. Update it before resuming."
     if next_run is None:
         task.status = TaskStatus.COMPLETED
         await session.flush()
-        return
+        return None
     task.next_run_at = next_run
-    task.last_run_at = datetime.now(UTC)
+    task.last_run_at = moment
     await session.flush()
     await _schedule_run(session, task, at=next_run)
+    return None
 
 
 __all__ = [

@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
+import httpx
+
 from config.base import AppSettings
 from eulen.accounts.credits import CreditService
 from eulen.accounts.pricing.bounds import output_cap
@@ -71,9 +73,15 @@ class InferenceRuntime:
 
 
 def build_inference_client(
-    settings: AppSettings, *, max_output_tokens: Mapping[str, int] | None = None
+    settings: AppSettings,
+    *,
+    max_output_tokens: Mapping[str, int] | None = None,
+    http_client: httpx.AsyncClient | None = None,
 ) -> InferenceClient:
     """§9's provider client alone, without §20's admission layer or §18's metering.
+
+    `http_client` is the recorded-request seam used by the paid Deep Research
+    measurement harness; the ordinary provider client still performs every call.
 
     Extracted because the `ingest` image needs one and has neither of the others: corpus
     embedding is §18.9 Group C — platform-borne compute with no student, no reservation and no
@@ -100,6 +108,7 @@ def build_inference_client(
         max_output_tokens=(
             max_output_tokens if max_output_tokens is not None else output_caps(settings)
         ),
+        http_client=http_client,
     )
 
 
@@ -117,6 +126,7 @@ def build_inference_runtime(
     *,
     namespace: str = DEFAULT_NAMESPACE,
     max_output_tokens: Mapping[str, int] | None = None,
+    http_client: httpx.AsyncClient | None = None,
 ) -> InferenceRuntime:
     """Assemble §9's client and §20's admission layer from the settings surface.
 
@@ -134,7 +144,9 @@ def build_inference_runtime(
     efforts the product never emits (`tools.thinking_effort`); it must still cap every one
     the product does.
     """
-    client = build_inference_client(settings, max_output_tokens=max_output_tokens)
+    client = build_inference_client(
+        settings, max_output_tokens=max_output_tokens, http_client=http_client
+    )
     admission = AdmissionController(
         redis,
         capacity=settings.inference_max_concurrency,

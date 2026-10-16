@@ -37,17 +37,19 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Final
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.data.engine import Database
 from eulen.inference.visual_embedding import VisualEmbedder
 from eulen.knowledge import corpus, ranking
 from eulen.knowledge import text as text_config
-from eulen.knowledge.charging import charge_call
+from eulen.knowledge.charging import charge_call, charger
 from eulen.knowledge.models import (
     CapabilityState,
+    CorpusPageEmbedding,
     DocumentKind,
     NotCheckedReason,
     PageEmbeddingRole,
@@ -107,6 +109,7 @@ class CorpusSource:
         candidate_limit: int,
         relevance_floor: float,
         owned: bool,
+        metering: CreditService | None,
         rerank_ceiling: int = 0,
     ) -> None:
         self._kind = kind
@@ -120,6 +123,9 @@ class CorpusSource:
         self._floor = relevance_floor
         self._rerank_ceiling = rerank_ceiling
         self._owned = owned
+        # Where a billed rerank is charged: the request's action. `None` only outside
+        # production (an evaluation tool), where the reranker's own record applies.
+        self._metering = metering
 
     @property
     def kind(self) -> SourceKind:
@@ -214,6 +220,7 @@ class CorpusSource:
                 top_k=request.wanted,
                 floor=self._floor,
                 rerank_ceiling=self._rerank_ceiling,
+                charge=(charger(self._metering, request) if self._metering is not None else None),
             )
             if passages:
                 return passages, False
@@ -366,6 +373,7 @@ def book_library(
     arabic_configuration: str,
     candidate_limit: int,
     relevance_floor: float,
+    metering: CreditService | None,
     rerank_ceiling: int = 0,
 ) -> CorpusSource:
     """Rung 1: the book library's three silos, as one index (§10.5, §32.39)."""
@@ -381,6 +389,7 @@ def book_library(
         relevance_floor=relevance_floor,
         rerank_ceiling=rerank_ceiling,
         owned=False,
+        metering=metering,
     )
 
 
@@ -523,6 +532,20 @@ class VisualPageSource:
         # is exactly the condition under which `self._model` (the same setting that
         # configures the embedder) is non-None — see `book_library_visual`.
         assert self._model is not None
+        # A query vector cannot rank an empty eligible page set. Use the ranking
+        # predicates so private, uncleared or differently embedded pages cannot
+        # trigger an otherwise useless paid request.
+        async with self._database.session() as session:
+            candidates = ranking.page_eligible(
+                select(CorpusPageEmbedding.document_id),
+                role=self._role,
+                model=self._model,
+                kinds=BOOK_KINDS,
+                user_id=None,
+                document_ids=_scoped_documents(request.scope),
+            )
+            if (await session.execute(candidates.limit(1))).first() is None:
+                return ()
         started = datetime.now(UTC)
         result = await self._embedder.embed_query(request.query)
         # The query's embedding is the student's cost — this rung runs because their turn
@@ -531,7 +554,7 @@ class VisualPageSource:
             self._metering,
             request,
             call=ModelCall(
-                purpose=Purpose.EMBEDDING,
+                purpose=ComputePurpose.EMBEDDING,
                 model_requested=self._model,
                 model_served=self._model,
                 occurred_at=started,
@@ -568,6 +591,7 @@ def personal_material(
     arabic_configuration: str,
     candidate_limit: int,
     relevance_floor: float,
+    metering: CreditService | None,
     rerank_ceiling: int = 0,
 ) -> CorpusSource:
     """Rung 2: the student's own uploads and Library items (§16.1, §32.21).
@@ -588,6 +612,7 @@ def personal_material(
         relevance_floor=relevance_floor,
         rerank_ceiling=rerank_ceiling,
         owned=True,
+        metering=metering,
     )
 
 
@@ -628,6 +653,7 @@ def book_library_visual(
             arabic_configuration=arabic_configuration,
             candidate_limit=candidate_limit,
             relevance_floor=relevance_floor,
+            metering=metering,
             rerank_ceiling=rerank_ceiling,
         ),
         database=database,

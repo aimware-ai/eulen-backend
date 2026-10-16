@@ -57,7 +57,7 @@ from sqlalchemy import func, select, text
 
 from config import Environment, load_settings
 from config.base import AppSettings
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.ledger import ComputePurpose, Purpose
 from eulen.accounts.models import User
 from eulen.accounts.pricing.catalog import UnpricedModelError
 from eulen.analytics.activity import Activity
@@ -95,7 +95,7 @@ from eulen.memory.models import (
 )
 from tools import clients
 from tools.free_stack_stats import BOOTSTRAP, Paired, holm, paired_bootstrap, quantile_interval
-from tools.paths import REPOSITORY_ROOT
+from tools.paths import REPOSITORY_ROOT, text_bytes
 from tools.scratch import ScratchDatabase
 from tools.spend import DevelopmentSpend, recorder
 from tools.spend import Usage as SpendUsage
@@ -701,7 +701,7 @@ def _digest(paths: Iterable[Path]) -> str:
     hasher = hashlib.sha256()
     for path in sorted(paths):
         hasher.update(path.name.encode())
-        hasher.update(path.read_bytes())
+        hasher.update(text_bytes(path))
     return hasher.hexdigest()
 
 
@@ -761,7 +761,7 @@ async def _embed_texts(
             try:
                 await spend.record(
                     SpendUsage(input_tokens=embedded.usage.input_tokens),
-                    purpose=Purpose.EMBEDDING,
+                    purpose=ComputePurpose.EMBEDDING,
                     model=candidate.model,
                 )
             except UnpricedModelError:

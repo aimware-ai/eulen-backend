@@ -1,0 +1,905 @@
+{
+ "cases": {
+  "ar-stop-001": {
+   "clauses": [
+    {
+     "clause": "فاعلية نموذج الاستقصاء القائم على الجدل في تدريس العلوم في تنمية التحصيل المعرفي ومهارات التفكير التفاعلي",
+     "curated": "ar-doc-030",
+     "satisfied_by": [
+      "ar-doc-030"
+     ]
+    },
+    {
+     "clause": "أثر بيئات التعلم الإلكترونية القائمة على نظرية التعلم المستند إلى الدماغ في مهارات حل المسائل الرياضية",
+     "curated": "ar-doc-059",
+     "satisfied_by": [
+      "ar-doc-059"
+     ]
+    },
+    {
+     "clause": "أثر الخرائط الذهنية الإلكترونية في إكساب مهارات الحياة لأطفال الروضة",
+     "curated": "ar-doc-096",
+     "satisfied_by": [
+      "ar-doc-096"
+     ]
+    }
+   ],
+   "language": "ar",
+   "neighbourhood": [
+    "ar-doc-005",
+    "ar-doc-016",
+    "ar-doc-019",
+    "ar-doc-027",
+    "ar-doc-028",
+    "ar-doc-030",
+    "ar-doc-040",
+    "ar-doc-048",
+    "ar-doc-053",
+    "ar-doc-059",
+    "ar-doc-060",
+    "ar-doc-070",
+    "ar-doc-080",
+    "ar-doc-089",
+    "ar-doc-096",
+    "ar-doc-098"
+   ],
+   "query": "ما مدى فاعلية استراتيجيات التدريس الحديثة في تنمية التحصيل المعرفي والمهارات لدى الطلاب؟"
+  },
+  "ar-stop-002": {
+   "clauses": [
+    {
+     "clause": "مراجعة منهجية وتحليل بعدي لنتائج الدراسات العربية حول فاعلية تدخلات اليقظة العقلية على المتغيرات النفسية",
+     "curated": "ar-doc-079",
+     "satisfied_by": [
+      "ar-doc-079"
+     ]
+    },
+    {
+     "clause": "برنامج قائم على مهارات تنظيم الذات لتنمية اليقظة العقلية لدى أطفال الروضة ذوي صعوبات التعلم",
+     "curated": "ar-doc-089",
+     "satisfied_by": [
+      "ar-doc-089"
+     ]
+    },
+    {
+     "clause": "فاعلية التدريب على اليقظة العقلية كمدخل سلوكي جدلي في خفض صعوبات التنظيم الانفعالي",
+     "curated": "ar-doc-106",
+     "satisfied_by": [
+      "ar-doc-106"
+     ]
+    }
+   ],
+   "language": "ar",
+   "neighbourhood": [
+    "ar-doc-000",
+    "ar-doc-014",
+    "ar-doc-016",
+    "ar-doc-017",
+    "ar-doc-019",
+    "ar-doc-030",
+    "ar-doc-033",
+    "ar-doc-037",
+    "ar-doc-040",
+    "ar-doc-059",
+    "ar-doc-060",
+    "ar-doc-069",
+    "ar-doc-079",
+    "ar-doc-089",
+    "ar-doc-100",
+    "ar-doc-106"
+   ],
+   "query": "ما فاعلية تدخلات اليقظة العقلية في تحسين المتغيرات النفسية والانفعالية لدى الطلاب؟"
+  },
+  "ar-stop-003": {
+   "clauses": [
+    {
+     "clause": "أثر الإحماء باستخدام جمباز الموانع في تحسين القدرات البدنية لناشئي الجمباز",
+     "curated": "ar-doc-021",
+     "satisfied_by": [
+      "ar-doc-021"
+     ]
+    },
+    {
+     "clause": "أثر أسلوب التطبيق الذاتي متعدد المستويات المدعم إلكترونيًا في تعلم مهارة دفع الجلة",
+     "curated": "ar-doc-043",
+     "satisfied_by": [
+      "ar-doc-043"
+     ]
+    },
+    {
+     "clause": "أثر تدريبات الاتزان في العزوم والزخوم اللحظية لخطوة الاجتياز وزمن إنجاز 110م حواجز",
+     "curated": "ar-doc-094",
+     "satisfied_by": [
+      "ar-doc-094"
+     ]
+    }
+   ],
+   "language": "ar",
+   "neighbourhood": [
+    "ar-doc-016",
+    "ar-doc-021",
+    "ar-doc-024",
+    "ar-doc-025",
+    "ar-doc-029",
+    "ar-doc-043",
+    "ar-doc-050",
+    "ar-doc-051",
+    "ar-doc-052",
+    "ar-doc-059",
+    "ar-doc-063",
+    "ar-doc-069",
+    "ar-doc-088",
+    "ar-doc-092",
+    "ar-doc-094",
+    "ar-doc-097",
+    "ar-doc-102"
+   ],
+   "query": "كيف تؤثر أساليب التدريب الرياضي المختلفة في القدرات البدنية ومستوى الأداء المهاري للرياضيين؟"
+  },
+  "ar-stop-004": {
+   "clauses": [
+    {
+     "clause": "أحكام مطالبة المساهمين بالجزء المتبقي من رأس مال الشركة المساهمة في حالة الإفلاس",
+     "curated": "ar-doc-046",
+     "satisfied_by": [
+      "ar-doc-046"
+     ]
+    },
+    {
+     "clause": "تعويض نزع الملكية بين قواعد اتفاقية التريبس واتفاقيات الاستثمار الثنائية",
+     "curated": "ar-doc-031",
+     "satisfied_by": [
+      "ar-doc-031"
+     ]
+    }
+   ],
+   "language": "ar",
+   "neighbourhood": [
+    "ar-doc-002",
+    "ar-doc-003",
+    "ar-doc-004",
+    "ar-doc-006",
+    "ar-doc-012",
+    "ar-doc-014",
+    "ar-doc-026",
+    "ar-doc-031",
+    "ar-doc-045",
+    "ar-doc-046",
+    "ar-doc-052",
+    "ar-doc-055",
+    "ar-doc-076",
+    "ar-doc-077",
+    "ar-doc-084",
+    "ar-doc-107"
+   ],
+   "query": "ما القواعد القانونية التي تحكم رأس مال الشركة ومسؤولية المساهمين والتعويض عن نزع الملكية؟"
+  },
+  "ar-stop-005": {
+   "clauses": [
+    {
+     "clause": "دور الاستشراف الاستراتيجي في تعزيز إدارة التغيير التنظيمي",
+     "curated": "ar-doc-025",
+     "satisfied_by": [
+      "ar-doc-025"
+     ]
+    },
+    {
+     "clause": "العلاقة بين التمكين النفسي والرضا الوظيفي لدى موظفي شركة صناعية",
+     "curated": "ar-doc-035",
+     "satisfied_by": [
+      "ar-doc-035"
+     ]
+    },
+    {
+     "clause": "مقترح بناء نموذج لاستراتيجيات إدارة المعرفة في التعليم العالي الأهلي",
+     "curated": "ar-doc-098",
+     "satisfied_by": [
+      "ar-doc-098"
+     ]
+    }
+   ],
+   "language": "ar",
+   "neighbourhood": [
+    "ar-doc-009",
+    "ar-doc-017",
+    "ar-doc-024",
+    "ar-doc-025",
+    "ar-doc-031",
+    "ar-doc-034",
+    "ar-doc-035",
+    "ar-doc-050",
+    "ar-doc-052",
+    "ar-doc-055",
+    "ar-doc-056",
+    "ar-doc-070",
+    "ar-doc-076",
+    "ar-doc-085",
+    "ar-doc-092",
+    "ar-doc-098",
+    "ar-doc-100",
+    "ar-doc-101"
+   ],
+   "query": "كيف تؤثر الممارسات الإدارية مثل الاستشراف الاستراتيجي والتمكين وإدارة المعرفة في أداء المنظمات؟"
+  },
+  "ar-stop-006": {
+   "clauses": [
+    {
+     "clause": "مقارنة الري الجزئي المتناوب والري الناقص من حيث كفاءة استعمال المياه لمحصول البطاطا",
+     "curated": "ar-doc-036",
+     "satisfied_by": [
+      "ar-doc-036"
+     ]
+    },
+    {
+     "clause": "أثر مصدر مياه الري والرش بالبرولين وحامض السالساليك في صفات الحاصل للكتان",
+     "curated": "ar-doc-073",
+     "satisfied_by": [
+      "ar-doc-073"
+     ]
+    },
+    {
+     "clause": "كفاءة العوامل الكيميائية والأحيائية في مكافحة تعفن جذور اللوبياء",
+     "curated": "ar-doc-105",
+     "satisfied_by": [
+      "ar-doc-105"
+     ]
+    }
+   ],
+   "language": "ar",
+   "neighbourhood": [
+    "ar-doc-000",
+    "ar-doc-001",
+    "ar-doc-002",
+    "ar-doc-003",
+    "ar-doc-004",
+    "ar-doc-036",
+    "ar-doc-045",
+    "ar-doc-050",
+    "ar-doc-052",
+    "ar-doc-054",
+    "ar-doc-066",
+    "ar-doc-070",
+    "ar-doc-073",
+    "ar-doc-075",
+    "ar-doc-077",
+    "ar-doc-083",
+    "ar-doc-105"
+   ],
+   "query": "كيف تؤثر نظم الري ومكافحة الأمراض في نمو المحاصيل وإنتاجيتها؟"
+  },
+  "ar-stop-007": {
+   "clauses": [
+    {
+     "clause": "برنامج قائم على نموذج باركلي لتثبيط الاستجابة في تحسين سرعة المعالجة المعرفية والضبط الانفعالي",
+     "curated": "ar-doc-014",
+     "satisfied_by": [
+      "ar-doc-014"
+     ]
+    },
+    {
+     "clause": "برنامج إرشادي نفسي ديني لتنشيط المناعة النفسية وتعزيز الأمن الفكري لدى الموهوبين",
+     "curated": "ar-doc-019",
+     "satisfied_by": [
+      "ar-doc-019"
+     ]
+    }
+   ],
+   "language": "ar",
+   "neighbourhood": [
+    "ar-doc-000",
+    "ar-doc-014",
+    "ar-doc-016",
+    "ar-doc-019",
+    "ar-doc-021",
+    "ar-doc-030",
+    "ar-doc-037",
+    "ar-doc-048",
+    "ar-doc-059",
+    "ar-doc-063",
+    "ar-doc-069",
+    "ar-doc-070",
+    "ar-doc-079",
+    "ar-doc-097",
+    "ar-doc-100",
+    "ar-doc-106"
+   ],
+   "query": "ما فاعلية البرامج الإرشادية والتدريبية النفسية في تحسين الأداء المعرفي والانفعالي لدى الطلاب؟"
+  },
+  "ar-stop-008": {
+   "clauses": [
+    {
+     "clause": "أثر توظيف تقنية الواقع المعزز في الصحافة المدرسية في تنمية مهارات الاتصال",
+     "curated": "ar-doc-016",
+     "satisfied_by": [
+      "ar-doc-016"
+     ]
+    },
+    {
+     "clause": "أثر مقرر إلكتروني قائم على الويب2 في تنمية مهارات القراءة الإلكترونية",
+     "curated": "ar-doc-028",
+     "satisfied_by": [
+      "ar-doc-028"
+     ]
+    },
+    {
+     "clause": "أثر نمط التلعيب التنافسي القائم على حشد المصادر في مهارات التحول الرقمي والشغف الأكاديمي",
+     "curated": "ar-doc-048",
+     "satisfied_by": [
+      "ar-doc-048"
+     ]
+    }
+   ],
+   "language": "ar",
+   "neighbourhood": [
+    "ar-doc-000",
+    "ar-doc-002",
+    "ar-doc-016",
+    "ar-doc-020",
+    "ar-doc-028",
+    "ar-doc-033",
+    "ar-doc-040",
+    "ar-doc-048",
+    "ar-doc-050",
+    "ar-doc-052",
+    "ar-doc-053",
+    "ar-doc-059",
+    "ar-doc-060",
+    "ar-doc-084",
+    "ar-doc-089",
+    "ar-doc-097"
+   ],
+   "query": "كيف تؤثر تقنيات التعليم مثل الواقع المعزز وأدوات الويب والتحفيز الرقمي في مخرجات التعلم؟"
+  },
+  "ar-stop-009": {
+   "clauses": [
+    {
+     "clause": "العلاقة بين إدارة الأرباح بالأنشطة الحقيقية ومستوى الاحتفاظ بالنقدية",
+     "curated": "ar-doc-056",
+     "satisfied_by": [
+      "ar-doc-056"
+     ]
+    },
+    {
+     "clause": "أثر هيكل رأس المال في قيمة المنشأة في شركات عراقية وأردنية",
+     "curated": "ar-doc-077",
+     "satisfied_by": [
+      "ar-doc-077"
+     ]
+    },
+    {
+     "clause": "تحليل الائتمان المصرفي ودوره في النمو الاقتصادي في العراق",
+     "curated": "ar-doc-103",
+     "satisfied_by": [
+      "ar-doc-103"
+     ]
+    }
+   ],
+   "language": "ar",
+   "neighbourhood": [
+    "ar-doc-000",
+    "ar-doc-001",
+    "ar-doc-004",
+    "ar-doc-009",
+    "ar-doc-024",
+    "ar-doc-034",
+    "ar-doc-049",
+    "ar-doc-050",
+    "ar-doc-052",
+    "ar-doc-056",
+    "ar-doc-066",
+    "ar-doc-075",
+    "ar-doc-077",
+    "ar-doc-092",
+    "ar-doc-103",
+    "ar-doc-104"
+   ],
+   "query": "كيف تؤثر البنية المالية وإدارة الأرباح والائتمان المصرفي في أداء الشركات والنمو الاقتصادي؟"
+  },
+  "ar-stop-010": {
+   "clauses": [
+    {
+     "clause": "الضمانات القانونية لحماية المستهلك من مخاطر المنتوجات المستوردة في ظل قانون حماية المستهلك وقمع الغش",
+     "curated": "ar-doc-055",
+     "satisfied_by": [
+      "ar-doc-055"
+     ]
+    },
+    {
+     "clause": "تحليل مقارن لتعديل السن القانوني لممارسة التجارة في دولة الإمارات",
+     "curated": "ar-doc-107",
+     "satisfied_by": [
+      "ar-doc-107"
+     ]
+    }
+   ],
+   "language": "ar",
+   "neighbourhood": [
+    "ar-doc-002",
+    "ar-doc-003",
+    "ar-doc-004",
+    "ar-doc-006",
+    "ar-doc-012",
+    "ar-doc-014",
+    "ar-doc-015",
+    "ar-doc-018",
+    "ar-doc-020",
+    "ar-doc-022",
+    "ar-doc-024",
+    "ar-doc-055",
+    "ar-doc-061",
+    "ar-doc-070",
+    "ar-doc-104",
+    "ar-doc-107"
+   ],
+   "query": "ما الضمانات القانونية التي تحمي المستهلك وتنظم ممارسة النشاط التجاري؟"
+  },
+  "en-stop-001": {
+   "clauses": [
+    {
+     "clause": "the molecular and cellular composition of the disc compartments, from proteomic profiling of murine discs compared with human",
+     "curated": "en-doc-027",
+     "satisfied_by": [
+      "en-doc-027"
+     ]
+    },
+    {
+     "clause": "an injectable hydrogel loaded with melatonin as a regenerative treatment for disc degeneration",
+     "curated": "en-doc-023",
+     "satisfied_by": [
+      "en-doc-023"
+     ]
+    }
+   ],
+   "language": "en",
+   "neighbourhood": [
+    "en-doc-000",
+    "en-doc-003",
+    "en-doc-005",
+    "en-doc-008",
+    "en-doc-023",
+    "en-doc-025",
+    "en-doc-027",
+    "en-doc-030",
+    "en-doc-049",
+    "en-doc-051",
+    "en-doc-057",
+    "en-doc-064",
+    "en-doc-078",
+    "en-doc-081",
+    "en-doc-083",
+    "en-doc-103"
+   ],
+   "query": "What drives intervertebral disc degeneration, and what treatments aim to regenerate the disc?"
+  },
+  "en-stop-002": {
+   "clauses": [
+    {
+     "clause": "the vaginal microbiota and Chlamydia trachomatis as co-causative factors alongside HPV in cervical cancer genesis",
+     "curated": "en-doc-057",
+     "satisfied_by": [
+      "en-doc-057"
+     ]
+    },
+    {
+     "clause": "the clinical and molecular basis of small cell neuroendocrine carcinoma of the cervix and the therapeutic options for it",
+     "curated": "en-doc-040",
+     "satisfied_by": [
+      "en-doc-040"
+     ]
+    }
+   ],
+   "language": "en",
+   "neighbourhood": [
+    "en-doc-008",
+    "en-doc-010",
+    "en-doc-012",
+    "en-doc-013",
+    "en-doc-029",
+    "en-doc-040",
+    "en-doc-041",
+    "en-doc-044",
+    "en-doc-045",
+    "en-doc-047",
+    "en-doc-057",
+    "en-doc-064",
+    "en-doc-066",
+    "en-doc-071",
+    "en-doc-075",
+    "en-doc-086"
+   ],
+   "query": "How do HPV and the vaginal microbiome contribute to cervical cancer, and how is the cancer treated?"
+  },
+  "en-stop-003": {
+   "clauses": [
+    {
+     "clause": "the redefinition of NAFLD as MAFLD, its pathophysiological basis and its cardiovascular implications",
+     "curated": "en-doc-103",
+     "satisfied_by": [
+      "en-doc-103"
+     ]
+    },
+    {
+     "clause": "a non-invasive multivariable model that predicts liver fibrosis from routine demographic and clinical data",
+     "curated": "en-doc-074",
+     "satisfied_by": [
+      "en-doc-074"
+     ]
+    }
+   ],
+   "language": "en",
+   "neighbourhood": [
+    "en-doc-000",
+    "en-doc-010",
+    "en-doc-013",
+    "en-doc-017",
+    "en-doc-039",
+    "en-doc-043",
+    "en-doc-059",
+    "en-doc-074",
+    "en-doc-082",
+    "en-doc-084",
+    "en-doc-092",
+    "en-doc-093",
+    "en-doc-100",
+    "en-doc-102",
+    "en-doc-103",
+    "en-doc-107"
+   ],
+   "query": "How is chronic liver disease defined, and how is fibrosis assessed without a biopsy?"
+  },
+  "en-stop-004": {
+   "clauses": [
+    {
+     "clause": "the structural role of N343 glycosylation in the spike receptor binding domain and how it changes across variants of concern",
+     "curated": "en-doc-021",
+     "satisfied_by": [
+      "en-doc-021"
+     ]
+    },
+    {
+     "clause": "seasonal forcing and waning immunity as the drivers of the sub-annual periodicity of COVID-19",
+     "curated": "en-doc-032",
+     "satisfied_by": [
+      "en-doc-032"
+     ]
+    }
+   ],
+   "language": "en",
+   "neighbourhood": [
+    "en-doc-003",
+    "en-doc-019",
+    "en-doc-021",
+    "en-doc-025",
+    "en-doc-027",
+    "en-doc-032",
+    "en-doc-034",
+    "en-doc-035",
+    "en-doc-037",
+    "en-doc-040",
+    "en-doc-041",
+    "en-doc-047",
+    "en-doc-058",
+    "en-doc-061",
+    "en-doc-103",
+    "en-doc-105"
+   ],
+   "query": "What shapes the molecular evolution of SARS-CoV-2, and what drives the timing of COVID-19 waves?"
+  },
+  "en-stop-005": {
+   "clauses": [
+    {
+     "clause": "genomic and metabolomic characterisation of a Streptomyces strain and the antimicrobial compounds it produces",
+     "curated": "en-doc-094",
+     "satisfied_by": [
+      "en-doc-094"
+     ]
+    },
+    {
+     "clause": "field screening of rhizosphere actinomycetes for antagonism against fungal pathogens and tolerance to fungicides",
+     "curated": "en-doc-068",
+     "satisfied_by": [
+      "en-doc-068"
+     ]
+    }
+   ],
+   "language": "en",
+   "neighbourhood": [
+    "en-doc-010",
+    "en-doc-018",
+    "en-doc-029",
+    "en-doc-031",
+    "en-doc-042",
+    "en-doc-059",
+    "en-doc-061",
+    "en-doc-064",
+    "en-doc-068",
+    "en-doc-069",
+    "en-doc-079",
+    "en-doc-082",
+    "en-doc-085",
+    "en-doc-087",
+    "en-doc-089",
+    "en-doc-094"
+   ],
+   "query": "How are soil actinomycetes characterised and screened as biological control agents against plant-pathogenic fungi?"
+  },
+  "en-stop-006": {
+   "clauses": [
+    {
+     "clause": "the TOR-S6K pathway that links nutrient signalling to plant growth and homeostasis",
+     "curated": "en-doc-096",
+     "satisfied_by": [
+      "en-doc-096"
+     ]
+    },
+    {
+     "clause": "how Phytophthora effectors disrupt post-translational regulation of plant immune signalling",
+     "curated": "en-doc-010",
+     "satisfied_by": [
+      "en-doc-010"
+     ]
+    }
+   ],
+   "language": "en",
+   "neighbourhood": [
+    "en-doc-010",
+    "en-doc-013",
+    "en-doc-015",
+    "en-doc-021",
+    "en-doc-022",
+    "en-doc-035",
+    "en-doc-041",
+    "en-doc-045",
+    "en-doc-075",
+    "en-doc-083",
+    "en-doc-085",
+    "en-doc-088",
+    "en-doc-093",
+    "en-doc-094",
+    "en-doc-096",
+    "en-doc-099"
+   ],
+   "query": "How do plant cells regulate growth and immune signalling, and how do pathogen effectors interfere with it?"
+  },
+  "en-stop-007": {
+   "clauses": [
+    {
+     "clause": "TLR3 as a cancer-selective death receptor and the rational design of an agonist for it",
+     "curated": "en-doc-013",
+     "satisfied_by": [
+      "en-doc-013"
+     ]
+    },
+    {
+     "clause": "mTOR and ERK-1/2 signalling and the racial disparities in cancer incidence and outcome",
+     "curated": "en-doc-041",
+     "satisfied_by": [
+      "en-doc-041"
+     ]
+    }
+   ],
+   "language": "en",
+   "neighbourhood": [
+    "en-doc-010",
+    "en-doc-013",
+    "en-doc-036",
+    "en-doc-040",
+    "en-doc-041",
+    "en-doc-047",
+    "en-doc-049",
+    "en-doc-051",
+    "en-doc-059",
+    "en-doc-061",
+    "en-doc-066",
+    "en-doc-070",
+    "en-doc-071",
+    "en-doc-084",
+    "en-doc-095",
+    "en-doc-099"
+   ],
+   "query": "Which signalling pathways and receptor targets are being exploited for cancer therapy?"
+  },
+  "en-stop-008": {
+   "clauses": [
+    {
+     "clause": "day-ahead electric load forecasting with a self-organising map and a stacking ensemble on a small dataset",
+     "curated": "en-doc-001",
+     "satisfied_by": [
+      "en-doc-001"
+     ]
+    },
+    {
+     "clause": "forecasting warping deformation in fused deposition modelling from multivariate thermal time series",
+     "curated": "en-doc-026",
+     "satisfied_by": [
+      "en-doc-026"
+     ]
+    },
+    {
+     "clause": "predicting movable fluid percentage in an unconventional reservoir with a deep neural network",
+     "curated": "en-doc-046",
+     "satisfied_by": [
+      "en-doc-046"
+     ]
+    }
+   ],
+   "language": "en",
+   "neighbourhood": [
+    "en-doc-001",
+    "en-doc-005",
+    "en-doc-011",
+    "en-doc-026",
+    "en-doc-030",
+    "en-doc-034",
+    "en-doc-036",
+    "en-doc-046",
+    "en-doc-050",
+    "en-doc-054",
+    "en-doc-065",
+    "en-doc-076",
+    "en-doc-081",
+    "en-doc-092",
+    "en-doc-098",
+    "en-doc-101"
+   ],
+   "query": "How is machine learning applied to forecasting and prediction across engineering and energy problems?"
+  },
+  "en-stop-009": {
+   "clauses": [
+    {
+     "clause": "formaldehyde fixation of extracellular matrix protein layers to improve primary cell growth on coated surfaces",
+     "curated": "en-doc-015",
+     "satisfied_by": [
+      "en-doc-015"
+     ]
+    },
+    {
+     "clause": "Davidson's fixative with hydrogen peroxide melanin bleaching to improve immunohistochemistry of mouse eye sections",
+     "curated": "en-doc-019",
+     "satisfied_by": [
+      "en-doc-019"
+     ]
+    }
+   ],
+   "language": "en",
+   "neighbourhood": [
+    "en-doc-003",
+    "en-doc-007",
+    "en-doc-015",
+    "en-doc-018",
+    "en-doc-019",
+    "en-doc-020",
+    "en-doc-023",
+    "en-doc-025",
+    "en-doc-030",
+    "en-doc-050",
+    "en-doc-051",
+    "en-doc-064",
+    "en-doc-068",
+    "en-doc-078",
+    "en-doc-098",
+    "en-doc-103"
+   ],
+   "query": "What fixation and staining methods improve the preparation and imaging of biological tissue for microscopy?"
+  },
+  "en-stop-010": {
+   "clauses": [
+    {
+     "clause": "comparing orthopantomography and cone-beam CT for judging the proximity of impacted third molar roots to the mandibular canal",
+     "curated": "en-doc-007",
+     "satisfied_by": [
+      "en-doc-007"
+     ]
+    },
+    {
+     "clause": "how downward load and rotational speed change the removal of gutta-percha and sealer during retreatment",
+     "curated": "en-doc-024",
+     "satisfied_by": [
+      "en-doc-024"
+     ]
+    }
+   ],
+   "language": "en",
+   "neighbourhood": [
+    "en-doc-003",
+    "en-doc-007",
+    "en-doc-008",
+    "en-doc-020",
+    "en-doc-022",
+    "en-doc-024",
+    "en-doc-025",
+    "en-doc-027",
+    "en-doc-033",
+    "en-doc-039",
+    "en-doc-050",
+    "en-doc-051",
+    "en-doc-064",
+    "en-doc-065",
+    "en-doc-079",
+    "en-doc-103"
+   ],
+   "query": "What imaging and technical factors affect the planning and outcome of endodontic and third-molar treatment?"
+  },
+  "en-stop-011": {
+   "clauses": [
+    {
+     "clause": "serum non-coding RNAs as biomarkers in diabetic patients with and without ischemic stroke",
+     "curated": "en-doc-084",
+     "satisfied_by": [
+      "en-doc-084"
+     ]
+    },
+    {
+     "clause": "transcriptome and DNA methylome changes in diet-induced obesity that predict colorectal cancer risk",
+     "curated": "en-doc-047",
+     "satisfied_by": [
+      "en-doc-047"
+     ]
+    }
+   ],
+   "language": "en",
+   "neighbourhood": [
+    "en-doc-003",
+    "en-doc-021",
+    "en-doc-025",
+    "en-doc-027",
+    "en-doc-035",
+    "en-doc-040",
+    "en-doc-047",
+    "en-doc-058",
+    "en-doc-059",
+    "en-doc-060",
+    "en-doc-065",
+    "en-doc-082",
+    "en-doc-084",
+    "en-doc-086",
+    "en-doc-093",
+    "en-doc-103"
+   ],
+   "query": "What molecular and epigenetic changes are associated with metabolic disease and its complications?"
+  },
+  "en-stop-012": {
+   "clauses": [
+    {
+     "clause": "an individual-based modelling framework for pollinator movement under habitat fragmentation and set-aside fields",
+     "curated": "en-doc-072",
+     "satisfied_by": [
+      "en-doc-072"
+     ]
+    },
+    {
+     "clause": "which bumblebee species pollinate an endemic plant, their flower constancy and how they compete for pollinators",
+     "curated": "en-doc-049",
+     "satisfied_by": [
+      "en-doc-049"
+     ]
+    }
+   ],
+   "language": "en",
+   "neighbourhood": [
+    "en-doc-003",
+    "en-doc-005",
+    "en-doc-018",
+    "en-doc-021",
+    "en-doc-023",
+    "en-doc-024",
+    "en-doc-029",
+    "en-doc-039",
+    "en-doc-049",
+    "en-doc-056",
+    "en-doc-059",
+    "en-doc-062",
+    "en-doc-072",
+    "en-doc-096",
+    "en-doc-104",
+    "en-doc-107"
+   ],
+   "query": "How do landscape structure and pollinator behaviour affect the pollination of plants?"
+  }
+ },
+ "documents_per_call": 12,
+ "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+ "neighbourhood": 16,
+ "tokens": 331269,
+ "what": "Which documents satisfy each clause of each curated question, over the documents a simulated run can reach (§32.47). The ground truth for a premature stop: a run that stopped with a clause uncovered, whatever documents it read."
+}

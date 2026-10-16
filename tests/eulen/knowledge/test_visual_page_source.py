@@ -197,6 +197,7 @@ async def test_a_visual_timeout_falls_back_to_the_existing_ranking(
     document_id = await _cleared_document(database)
     await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
     embedder = FakeEmbedder(delay_seconds=5.0)
+    await _page_embedding(database, document_id, page=1, vector=_visual_unit_vector(0))
 
     outcome = await _rung(database, metering, embedder, visual_query_timeout_seconds=0.05).search(
         _request()
@@ -204,6 +205,7 @@ async def test_a_visual_timeout_falls_back_to_the_existing_ranking(
 
     assert outcome.state is CapabilityState.OK
     assert any("Mitosis" in p.text for p in outcome.passages)
+    assert embedder.calls == 1
 
 
 async def test_a_visual_provider_error_falls_back_to_the_existing_ranking(
@@ -213,6 +215,7 @@ async def test_a_visual_provider_error_falls_back_to_the_existing_ranking(
     document_id = await _cleared_document(database)
     await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
     embedder = FakeEmbedder(raises=RuntimeError("provider unavailable"))
+    await _page_embedding(database, document_id, page=1, vector=_visual_unit_vector(0))
 
     outcome = await _rung(database, metering, embedder).search(_request())
 
@@ -235,6 +238,7 @@ async def test_a_visually_unmatched_query_falls_back_rather_than_reporting_empty
 
     assert outcome.state is CapabilityState.OK
     assert any("Mitosis" in p.text for p in outcome.passages)
+    assert embedder.calls == 0
 
 
 async def test_a_scope_excluded_query_delegates_without_attempting_a_visual_call(
@@ -250,6 +254,32 @@ async def test_a_scope_excluded_query_delegates_without_attempting_a_visual_call
 
     assert embedder.calls == 0
     assert outcome.state is CapabilityState.NOT_CHECKED
+
+
+@pytest.mark.parametrize("excluded", ["uncleared", "other_model", "other_kind"])
+async def test_ineligible_pages_do_not_trigger_paid_visual_queries(
+    database: Database, metering: CreditService, excluded: str
+) -> None:
+    from eulen.knowledge.models import CorpusDocument, CorpusPageEmbedding
+
+    document_id = await _cleared_document(database)
+    await _page_embedding(database, document_id, page=1, vector=_visual_unit_vector(0))
+    request = _request()
+    async with database.session() as session:
+        if excluded in ("uncleared", "other_kind"):
+            document = await session.get(CorpusDocument, document_id)
+            assert document is not None
+            if excluded == "uncleared":
+                document.licence_cleared_at = None
+            else:
+                document.kind = DocumentKind.USER_UPLOAD
+        else:
+            page = await session.get(CorpusPageEmbedding, (document_id, 1, VISUAL_MODEL))
+            assert page is not None
+            page.model = "another-model"
+    embedder = FakeEmbedder()
+    await _rung(database, metering, embedder).search(request)
+    assert embedder.calls == 0
 
 
 # ----------------------------------------------------------------- the visual arm hits ---
@@ -271,3 +301,98 @@ async def test_a_visual_hit_is_served_without_touching_the_delegate(
     assert outcome.state is CapabilityState.OK
     assert [p.text for p in outcome.passages] == ["The visually-ranked page."]
     assert embedder.calls == 1
+
+
+# ------------------------------------------- the Hold's fallback, charged to the student ---
+
+
+async def test_the_holds_refusal_falls_back_and_its_rerank_is_charged_to_the_student_once(
+    database: Database, metering: CreditService
+) -> None:
+    """The production path while visual ingestion is on Hold: the provider refuses the
+    visual call (the live HTTP 405), the hybrid arm answers, and the billed rerank that
+    ordered it lands on the asking student's action as exactly one reranking line, priced
+    from the provider's receipt and never also recorded as Eulen's (§32.83,
+    founder decision 2026-10-15)."""
+    from decimal import Decimal
+
+    from sqlalchemy import select
+
+    from eulen.accounts.ledger import ComputePurpose, ModelCall
+    from eulen.accounts.metering import Action, LedgerLine
+    from eulen.accounts.models import User
+    from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
+    from eulen.inference.client import CredentialReference, ProviderRejectedRequestError
+    from eulen.knowledge.rerank import HostedReranker
+
+    rerank_model = "Qwen/Qwen3-Reranker-0.6B"
+    document_id = await _cleared_document(database)
+    await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
+    await _page_embedding(database, document_id, page=1, vector=_visual_unit_vector(0))
+    embedder = FakeEmbedder(
+        raises=ProviderRejectedRequestError(
+            405,
+            "Model nvidia/llama-nemotron-embed-vl-1b-v2 does not accept image input",
+        )
+    )
+    platform: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        platform.append(call)
+
+    reranker = HostedReranker(
+        base_url="https://api.deepinfra.com/v1/inference",
+        model=rerank_model,
+        credential=CredentialReference(
+            entry_point="RETRIEVAL_RERANKER_API_KEY", read=lambda: "k" * 24
+        ),
+        timeout_seconds=5.0,
+        max_retries=0,
+        http_client=httpx2.AsyncClient(
+            transport=httpx2.MockTransport(
+                lambda request: httpx2.Response(200, json={"scores": [0.9], "input_tokens": 217})
+            )
+        ),
+        record=record,
+    )
+    async with database.session() as session:
+        student = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
+        session.add(student)
+        await session.flush()
+        subscription = Subscription(
+            user_id=student.id, tier=Tier.ESCAPE, status=SubscriptionStatus.ACTIVE
+        )
+        # A Deep Research run states its own hold, as the pilot's runs did.
+        admission = await metering.reserve(
+            session,
+            subscription,
+            action=Action.DEEP_RESEARCH,
+            now=datetime.now(UTC),
+            hold=Decimal(42),
+        )
+    assert admission.reservation is not None
+
+    outcome = await _rung(database, metering, embedder, reranker=reranker).search(
+        _request(reservation_id=admission.reservation.id)
+    )
+
+    assert outcome.state is CapabilityState.OK
+    assert any("Mitosis" in p.text for p in outcome.passages)
+    assert embedder.calls == 1
+    assert platform == []
+    async with database.session() as session:
+        lines = (
+            (
+                await session.execute(
+                    select(LedgerLine).where(LedgerLine.reservation_id == admission.reservation.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    [line] = lines
+    assert line.purpose == ComputePurpose.RERANKING.value
+    assert line.model_requested == rerank_model
+    assert line.input_tokens == 217
+    assert line.user_id == student.id
+    assert line.credits > 0

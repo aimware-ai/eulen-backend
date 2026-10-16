@@ -62,7 +62,7 @@ from eulen.knowledge.external.credibility import CredibilityStore, adjustment, e
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
 from eulen.knowledge.passages import Passage
-from eulen.knowledge.rerank import Reranker
+from eulen.knowledge.rerank import Charge, Reranker
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +80,7 @@ async def rank(
     english_configuration: str,
     arabic_configuration: str,
     rerank_ceiling: int = 0,
+    charge: Charge | None = None,
 ) -> tuple[Passage, ...]:
     """§10.5's stages 3 through 7, over one rung's candidates.
 
@@ -197,7 +198,7 @@ async def rank(
     # (`fusion.fuse`), which is a real relevance signal rather than the UUID ordering this used
     # to be, so the cut discards the candidates least likely to matter.
     shortlist = ordered[: max(1, rerank_ceiling)] if rerank_ceiling else ordered
-    reranked = await reranker.rerank(query, shortlist)
+    reranked = await reranker.rerank(query, shortlist, charge=charge)
     return tuple(reranked[: max(1, wanted)])
 
 

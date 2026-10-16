@@ -53,7 +53,7 @@ from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.completion_usage import CompletionUsage
 
-from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.accounts.ledger import CallPurpose, ComputePurpose, ModelCall, Purpose
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.tools import ToolDefinition
 from eulen.inference.wire import Message, ToolCall, serialise
@@ -256,7 +256,7 @@ class Usage:
 
     def as_model_call(
         self,
-        purpose: Purpose,
+        purpose: CallPurpose,
         *,
         model_requested: str,
         occurred_at: datetime,
@@ -348,7 +348,7 @@ class Embedding:
     model_requested: str
 
     def as_model_call(
-        self, purpose: Purpose, *, occurred_at: datetime, step_key: str | None = None
+        self, purpose: ComputePurpose, *, occurred_at: datetime, step_key: str | None = None
     ) -> ModelCall:
         """This call's ledger contribution: input tokens only, priced at `occurred_at`."""
         call = self.usage.as_model_call(

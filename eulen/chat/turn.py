@@ -1101,7 +1101,7 @@ class TurnRunner:
             "the answer is released uncited",
             extra={"generation_id": str(prepared.generation_id)},
         )
-        return citation_rules.strip_all(current), checked
+        return citation_rules.strip_all(current), citation_rules.withdrawn(checked)
 
     async def _verify(
         self, answer: str, grounding: retrieval.Grounding

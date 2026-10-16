@@ -95,6 +95,25 @@ on:
         required: false
         default: false
         type: boolean
+      stop_evaluation:
+        description: >-
+          Explicit scoped Deep Research work: refresh the exploratory calibration record,
+          collect a human-authored question pool, or run the paid independent development
+          judge panel or paired production-loop development workload. Never implied by a push.
+        required: false
+        default: none
+        type: choice
+        options: [none, refresh, collect, families, adjudicate, embed, adjudicate-embed, workload, visual]
+      stop_budget_usd:
+        description: Maximum approved aggregate provider spend for the selected development activity.
+        required: false
+        default: "3"
+        type: string
+      stop_embedding_budget_usd:
+        description: Separate approved embedding cap when running adjudicate-embed.
+        required: false
+        default: "0.25"
+        type: string
       memory_arms:
         description: The extraction arms a memory evaluation runs (tools/memory_eval.py).
         required: false
@@ -118,6 +137,192 @@ env:
   UV_VERSION: "0.11.21"
 
 jobs:
+  stop-evaluation:
+    name: Scoped stopping evaluation
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.stop_evaluation != 'none' && inputs.stop_evaluation != '' &&
+      inputs.stop_evaluation != 'workload' && inputs.stop_evaluation != 'visual'
+    needs: type-check
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - name: Require the authorized branch
+        env:
+          SOURCE_REF: ${{ github.ref }}
+        run: test "$SOURCE_REF" = 'refs/heads/fix/agentic-boundary-f1-f6'
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+      - name: Refresh exploratory stopping record
+        if: inputs.stop_evaluation == 'refresh'
+        run: |
+          uv run --frozen python -m tools.stop_calibration --out eval/launch/stop_calibration.json
+          uv run --frozen python -m tools.stop_calibration --check
+          uv run --frozen python -m pytest tests/tools/test_stop_calibration.py
+      - name: Blind independent development review
+        if: inputs.stop_evaluation == 'adjudicate' || inputs.stop_evaluation == 'adjudicate-embed'
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          APPROVED_BUDGET: ${{ inputs.stop_budget_usd }}
+        run: |
+          set -a
+          source eval/economics/calibration.env
+          set +a
+          test -n "$INFERENCE_API_KEY"
+          mkdir -p eval/stop/validation/evidence
+          uv run --frozen python -m tools.stop_adjudication prepare --out "$RUNNER_TEMP/stop-development.jsonl"
+          prior=()
+          for journal in eval/stop/validation/evidence/judges-*.jsonl; do
+            if [ -f "$journal" ]; then
+              prior+=(--prior-journal "$journal")
+            fi
+          done
+          uv run --frozen python -m tools.stop_adjudication rate \
+            --input "$RUNNER_TEMP/stop-development.jsonl" \
+            --out "eval/stop/validation/evidence/judges-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.jsonl" \
+            --budget-usd "$APPROVED_BUDGET" "${prior[@]}"
+      - name: Collect native human-authored questions
+        if: inputs.stop_evaluation == 'collect'
+        run: |
+          uv run --frozen python -m tools.stop_questions --out .stopping-question-pool
+          mkdir -p eval/stop/validation/evidence
+          cp .stopping-question-pool/collection.json \
+            "eval/stop/validation/evidence/questions-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+      - uses: ./.github/actions/r2-artifact
+        if: inputs.stop_evaluation == 'families'
+        with:
+          mode: download
+          name: stopping-question-pool
+          run-id: "38574224492"
+          run-attempt: "1"
+          dest: .
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
+      - uses: ./.github/actions/r2-artifact
+        if: inputs.stop_evaluation == 'families'
+        with:
+          mode: download
+          name: stopping-family-pool
+          run-id: "38651458089"
+          run-attempt: "1"
+          dest: .stopping-family-prior
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
+      - name: Resolve article subjects across languages
+        if: inputs.stop_evaluation == 'families'
+        run: |
+          uv run --frozen python -m tools.stop_families \
+            --pool .stopping-question-pool/questions.jsonl \
+            --out .stopping-family-pool \
+            --prior-metadata .stopping-family-prior/.stopping-family-pool/metadata.jsonl \
+            --sha "$GITHUB_SHA"
+          mkdir -p eval/stop/validation/evidence
+          cp .stopping-family-pool/summary.json \
+            "eval/stop/validation/evidence/families-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+      - uses: ./.github/actions/r2-artifact
+        if: always() && inputs.stop_evaluation == 'families'
+        with:
+          mode: upload
+          name: stopping-family-pool
+          path: .stopping-family-pool/
+          if-no-files-found: error
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
+      - name: Measure production-model development embeddings
+        if: >-
+          !cancelled() &&
+          (inputs.stop_evaluation == 'embed' || inputs.stop_evaluation == 'adjudicate-embed')
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          APPROVED_BUDGET: >-
+            ${{ inputs.stop_evaluation == 'adjudicate-embed' &&
+                inputs.stop_embedding_budget_usd || inputs.stop_budget_usd }}
+        run: |
+          set -a
+          source eval/economics/calibration.env
+          set +a
+          test -n "$INFERENCE_API_KEY"
+          mkdir -p eval/stop/validation/evidence
+          prior=()
+          for journal in eval/stop/validation/evidence/embeddings-*.jsonl; do
+            if [ -f "$journal" ]; then
+              prior+=(--prior-journal "$journal")
+            fi
+          done
+          uv run --frozen python -m tools.stop_embeddings emit \
+            --out .stopping-embedding-pool/vectors.json \
+            --journal "eval/stop/validation/evidence/embeddings-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.jsonl" \
+            --budget-usd "$APPROVED_BUDGET" "${prior[@]}"
+          cp .stopping-embedding-pool/summary.json \
+            "eval/stop/validation/evidence/embeddings-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+      - uses: ./.github/actions/r2-artifact
+        if: >-
+          always() &&
+          (inputs.stop_evaluation == 'embed' || inputs.stop_evaluation == 'adjudicate-embed')
+        with:
+          mode: upload
+          name: stopping-development-embeddings
+          path: .stopping-embedding-pool/
+          if-no-files-found: error
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
+      - uses: ./.github/actions/r2-artifact
+        if: always() && inputs.stop_evaluation == 'collect'
+        with:
+          mode: upload
+          name: stopping-question-pool
+          path: |
+            .stopping-question-pool/collection.json
+            .stopping-question-pool/questions.jsonl
+          if-no-files-found: error
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
+      - uses: ./.github/actions/r2-artifact
+        if: always()
+        with:
+          mode: upload
+          name: stopping-evidence
+          path: |
+            eval/launch/stop_calibration.json
+            eval/stop/validation/evidence/*.jsonl
+            eval/stop/validation/evidence/*.json
+          if-no-files-found: error
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
+      - name: Preserve generated evidence on the authorized branch
+        if: always()
+        run: |
+          test "$GITHUB_REF" = 'refs/heads/fix/agentic-boundary-f1-f6'
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add eval/launch/stop_calibration.json
+          if [ -d eval/stop/validation/evidence ]; then
+            git add eval/stop/validation/evidence
+          fi
+          if ! git diff --cached --quiet; then
+            git commit -m "evidence(research): scoped stopping evaluation ${GITHUB_RUN_ID} [skip ci]"
+            git push origin HEAD:refs/heads/fix/agentic-boundary-f1-f6
+          fi
+
   lint:
     name: Lint
     runs-on: namespace-profile-eulen
@@ -165,8 +370,10 @@ jobs:
     runs-on: namespace-profile-eulen
     # The per-test ceiling (`timeout` in pyproject.toml) is what turns a hang into a named
     # failure; this bounds the job as a whole, so a hang the ceiling cannot interrupt ends
-    # with its log kept rather than holding a runner for hours until it is lost.
-    timeout-minutes: 90
+    # with its log kept rather than holding a runner for hours until it is lost. The full
+    # suite takes ~57 min on a normal runner and about twice that on a slow one, which a
+    # 90-minute bound cancelled with no test hung (run 38817238876).
+    timeout-minutes: 150
 
     services:
       postgres:
@@ -293,7 +500,13 @@ jobs:
         id: pytest
         env:
           SELECTED_TESTS: ${{ inputs.tests }}
-        run: uv run --frozen coverage run -m pytest -r s $SELECTED_TESTS
+          STOP_EVALUATION: ${{ inputs.stop_evaluation }}
+        run: |
+          if { [ "$STOP_EVALUATION" = 'workload' ] || [ "$STOP_EVALUATION" = 'visual' ]; } && [ -z "$SELECTED_TESTS" ]; then
+            echo "::error::The workload requires an explicit scoped test selection."
+            exit 1
+          fi
+          uv run --frozen coverage run -m pytest -r s $SELECTED_TESTS
 
       # The report is written before the floor is enforced, and written even when the suite
       # failed, so the one run where somebody needs to see what was and was not covered is
@@ -741,3 +954,117 @@ jobs:
           bucket: ${{ secrets.R2_CI_BUCKET }}
           access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
+
+  stop-workload:
+    name: Scoped paired research workload
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.stop_evaluation == 'workload' || inputs.stop_evaluation == 'visual')
+    needs: [type-check, test]
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_USER: eulen
+          POSTGRES_PASSWORD: eulen
+          POSTGRES_DB: eulen
+          POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8"
+        options: >-
+          --health-cmd "pg_isready -U eulen"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+        ports: ["5432:5432"]
+      redis:
+        image: redis:8-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+        ports: ["6379:6379"]
+    env:
+      DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
+      REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - name: Require the authorized branch
+        env:
+          SOURCE_REF: ${{ github.ref }}
+        run: test "$SOURCE_REF" = 'refs/heads/fix/agentic-boundary-f1-f6'
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.11.21"
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+      - name: Require affected pilot mechanics to pass before spending
+        run: |
+          uv run --frozen ruff check tools/stop_workload.py eulen/inference/runtime.py
+          uv run --frozen mypy tools/stop_workload.py eulen/inference/runtime.py
+          uv run --frozen python -m pytest tests/tools/test_stop_workload.py tests/eulen/inference/test_runtime.py
+      - name: Run only the approved paired development pilot
+        if: inputs.stop_evaluation == 'workload'
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          APPROVED_BUDGET: ${{ inputs.stop_budget_usd }}
+        run: |
+          set -a
+          source eval/economics/calibration.env
+          set +a
+          test -n "$INFERENCE_API_KEY"
+          mkdir -p eval/stop/validation/evidence
+          prior=()
+          for journal in eval/stop/validation/evidence/workload-*.jsonl; do
+            if [ -f "$journal" ]; then
+              prior+=(--prior-journal "$journal")
+            fi
+          done
+          uv run --frozen python -m tools.stop_workload \
+            --out "eval/stop/validation/evidence/workload-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.jsonl" \
+            --budget-usd "$APPROVED_BUDGET" --sha "$GITHUB_SHA" "${prior[@]}"
+      - name: Verify the approved visual provider contract
+        if: inputs.stop_evaluation == 'visual'
+        env:
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          APPROVED_BUDGET: ${{ inputs.stop_budget_usd }}
+        run: |
+          set -a
+          source eval/economics/calibration.env
+          set +a
+          test -n "$INFERENCE_API_KEY"
+          mkdir -p eval/stop/validation/evidence
+          prior=()
+          for journal in eval/stop/validation/evidence/visual-*.jsonl; do
+            if [ -f "$journal" ]; then
+              prior+=(--prior-journal "$journal")
+            fi
+          done
+          uv run --frozen python -m tools.stop_visual \
+            --out "eval/stop/validation/evidence/visual-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.jsonl" \
+            --budget-usd "$APPROVED_BUDGET" --sha "$GITHUB_SHA" "${prior[@]}"
+      - uses: ./.github/actions/r2-artifact
+        if: always()
+        with:
+          mode: upload
+          name: stopping-workload
+          path: |
+            eval/stop/validation/evidence/workload-*.jsonl
+            eval/stop/validation/evidence/visual-*.jsonl
+            .stopping-workload-pool/
+          if-no-files-found: error
+          endpoint: ${{ secrets.R2_CI_ENDPOINT }}
+          bucket: ${{ secrets.R2_CI_BUCKET }}
+          access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
+      - name: Preserve receipts on the authorized branch
+        if: always()
+        run: |
+          test "$GITHUB_REF" = 'refs/heads/fix/agentic-boundary-f1-f6'
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add eval/stop/validation/evidence
+          if ! git diff --cached --quiet; then
+            git commit -m "evidence(research): paired workload ${GITHUB_RUN_ID} [skip ci]"
+            git push origin HEAD:refs/heads/fix/agentic-boundary-f1-f6
+          fi

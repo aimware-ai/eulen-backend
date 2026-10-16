@@ -34,8 +34,9 @@ per-query comparison of the recorded baseline with the replay is reported beside
 work several times; the work-level order is the first appearance of each work, which is how the
 metrics read a page.
 
-**Reranking is platform-borne compute**, not a student's cost (§18.9 Group C): no reservation, no
-purpose, nothing charged. The spend is the inference account's, at the catalogued rerank price.
+**An evaluation run has no student action**, so its rerank receipts are Eulen's (§18.9, §32.83):
+no reservation is opened and nothing is charged to a student. The spend is the inference
+account's, at the catalogued rerank price.
 """
 
 from __future__ import annotations

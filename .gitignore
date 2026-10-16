@@ -75,3 +75,10 @@ eval/launch/load_test_256k_pilot/
 
 # The v2 free-stack campaign's working texts (only the graded pool's texts are committed).
 eval/papers/free-stack-v2/scratch/
+
+# Unassigned human question pool: private CI artifact; only collection metadata is committed.
+.stopping-question-pool/
+.stopping-embedding-pool/
+.stopping-workload-pool/
+.stopping-family-pool/
+.stopping-family-prior/

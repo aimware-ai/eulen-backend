@@ -64,6 +64,7 @@ from typing import Final
 
 from eulen.accounts.credits import CreditService
 from eulen.data.engine import Database
+from eulen.knowledge.charging import charger
 from eulen.knowledge.external import candidate_ranking
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
 from eulen.knowledge.external.firecrawl import NAME as FIRECRAWL
@@ -203,6 +204,7 @@ class PaperPassageSource:
                     disclosure=SourceKind.PAPER_PASSAGES.disclosure,
                     english_configuration=self._english,
                     arabic_configuration=self._arabic,
+                    charge=charger(self._credits, request),
                 ),
                 timeout=remaining,
             )

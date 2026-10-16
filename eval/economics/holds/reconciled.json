@@ -28,6 +28,13 @@
       "commit": "4e6a40f2e1476cacff3f83006e261a8cd38785af",
       "surface": "4f672f83ef3e83d2577160ecf672c37a5b2e74d4b868aa46dbcb9e5674c31d1e",
       "reason": "The capacity hardening bounds a structured call from outside, as InferenceClient.complete is, so a timed-out request is never re-sent while the provider may still be generating it. That is transport: the request body, the response schema, the fallback instruction and its JSON-object response format are the ones the record was measured with, and the module's model-facing surface, recomputed from the measured revision and from the tree, is the same digest."
+    },
+    "eulen/knowledge/citations.py": {
+      "measured": "689e9a258745a5a2a53990cf69b4421a6cae1c7b1187d45b602fb19613be991a",
+      "current": "8aa634f3a02f54519c9fb755f31319671df8c606ce532c250d84e8c55024f867",
+      "commit": "5ceeb30de27938d16a69eeb65775e48a9412ce78",
+      "surface": "37e2a778b1daf56518538f85e9806bc7e2ba28c217a36523354d06b7fe531586",
+      "reason": "The fix for an answer released uncited adds `withdrawn`, which decides which of its citations are recorded: only the failures, so no `verified` row shows a source for a claim the answer no longer attributes. Those rows are read by the thread's sources, the exports and the metrics, never by a prompt. The corrective instruction, and how an answer's citations are parsed and stripped before it is released and becomes the history later turns send, are the ones the record was measured with, and the module's model-facing surface, recomputed from the measured revision and from the tree, is the same digest."
     }
   }
 }

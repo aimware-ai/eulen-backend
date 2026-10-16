@@ -28,7 +28,7 @@ from sqlalchemy import select
 
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import Purpose
+from eulen.accounts.ledger import ComputePurpose, Purpose
 from eulen.accounts.metering import (
     AbsorbedCause,
     Action,
@@ -38,9 +38,12 @@ from eulen.accounts.metering import (
     LedgerStatus,
 )
 from eulen.accounts.subscriptions import Subscription, Tier
-from eulen.agent import monitoring, tasks
+from eulen.agent import monitoring, recovery, runs, tasks
+from eulen.agent.checkpoint import RunCheckpoint
+from eulen.agent.jobs import RUN_DEEP_RESEARCH
 from eulen.agent.models import (
     DeepResearchRun,
+    DeepResearchStatus,
     ScheduledTask,
     ScheduleKind,
     Skill,
@@ -56,7 +59,7 @@ from eulen.analytics.vendors import Vendor
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole
 from eulen.data.redis import RedisConnection
-from eulen.knowledge import passages
+from eulen.knowledge import passages, retrieval
 from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, FetchPolicy
 from eulen.knowledge.external.firecrawl import FirecrawlClient, ScrapedPage
@@ -64,7 +67,8 @@ from eulen.knowledge.external.guard import PinnedUrl
 from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal
 from eulen.knowledge.external.throttle import ThrottleDecision
 from eulen.retention.models import Notification, NotificationCategory
-from tests.conftest import StubIdentityProvider, bearer, catalog_pricing
+from eulen.worker import queue_of
+from tests.conftest import StubIdentityProvider, bearer, catalog_pricing, unreachable_broker
 from tests.eulen.agent.conftest import (
     Provider,
     RecordingQueue,
@@ -73,6 +77,7 @@ from tests.eulen.agent.conftest import (
     open_thread,
     signed_in_fresh,
 )
+from tests.eulen.agent.harness import Embedder
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -362,6 +367,32 @@ async def _run_next(
 
 
 # -------------------------------------------------------------------------- dormancy ---
+
+
+async def test_a_legacy_unproven_rule_pauses_records_why_and_notifies_without_requeueing(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(api, timezone="UTC")
+    async with agent.database.session() as session:
+        task = await session.get(ScheduledTask, task_id)
+        assert task is not None
+        task.rrule = "FREQ=DAILY;BYMINUTE=0,10,20,30,31"
+    await _run_next(agent, task_id, _collaborators(agent, _Firecrawl(None)))
+    assert (await _task_row(agent, task_id)).status is TaskStatus.PAUSED
+    recorded = await _runs(agent, task_id)
+    assert len(recorded) == 1
+    assert recorded[0].finished_at is not None
+    assert recorded[0].failure_reason is not None and "schedule" in recorded[0].failure_reason
+    notices = await _notifications(agent, user_id)
+    assert any(row.payload.get("degraded") for row in notices)
+    resumed = await api.patch(f"/v1/tasks/{task_id}?action=resume", headers=bearer(TOKEN))
+    assert resumed.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert resumed.json()["error"]["code"] == "invalid_scope"
+    assert (await _task_row(agent, task_id)).status is TaskStatus.PAUSED
 
 
 async def test_a_dormant_owner_gets_a_skipped_run_and_the_schedule_keeps_ticking(
@@ -907,7 +938,97 @@ async def test_a_tasks_skill_prefaces_its_instruction_exactly_as_a_turn_invokes_
     assert "tools" not in request
 
 
-async def test_a_monitoring_digest_and_a_research_query_carry_the_skill_too(
+async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_it_to_the_task(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deadline-prep search was lexical-only: nothing gave the task an embedder. Now its
+    query is embedded as a turn's is, the vector ranks the search, and the embedding call is one
+    of the task's own ledger lines (§10.5, §18.9)."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+    )
+    provider.say(AGENT_TASK, answer("A revision sheet."))
+    ranked_with: list[tuple[float, ...] | None] = []
+
+    async def descend(registry: object, *, request: Any, **_: object) -> retrieval.Grounding:
+        ranked_with.append(request.embedding)
+        return retrieval.Grounding(passages=())
+
+    monkeypatch.setattr(retrieval, "descend", descend)
+    embedder = Embedder()
+
+    await _run_next(agent, task_id, replace(_collaborators(agent), embed=embedder))
+
+    assert embedder.queries == ["my statistics final"]
+    answered = await embedder("my statistics final")
+    assert answered.vectors is not None
+    assert ranked_with == [tuple(answered.vectors[0])]
+    [action] = await _actions(agent, user_id)
+    assert action.status is LedgerStatus.SETTLED
+    async with agent.database.session() as session:
+        lines = (
+            (
+                await session.execute(
+                    select(LedgerLine).where(LedgerLine.reservation_id == action.reservation_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert sorted(line.purpose for line in lines) == [AGENT_TASK, ComputePurpose.EMBEDDING.value]
+    assert action.charged_credits == sum(line.credits for line in lines)
+
+
+async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style_instruction(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A skill is an instruction about how to write, and a retrieval query is search text: put
+    in front of the subject it matched passages about revision sheets, not about statistics.
+    The model still reads the skill; the search does not."""
+    user_id = await _student(api, identity, subscribe)
+    skill_id = await _skill(agent, user_id, status=SkillStatus.ACTIVE)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+        skill_id=str(skill_id),
+    )
+    provider.say(AGENT_TASK, answer("A revision sheet."))
+    asked: list[str] = []
+
+    async def descend(registry: object, *, request: Any, **_: object) -> retrieval.Grounding:
+        asked.append(request.query)
+        return retrieval.Grounding(passages=())
+
+    monkeypatch.setattr(retrieval, "descend", descend)
+
+    await _run_next(agent, task_id, _collaborators(agent))
+
+    assert asked == ["my statistics final"]
+    [request] = provider.bodies(AGENT_TASK)
+    assert "Write it as a one-page revision sheet." in request["messages"][-1]["content"]
+
+
+async def test_a_monitoring_digest_carries_the_skill_and_a_research_run_keeps_it_out_of_its_query(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -940,9 +1061,10 @@ async def test_a_monitoring_digest_and_a_research_query_carry_the_skill_too(
     async with agent.database.session() as session:
         research = await session.get(DeepResearchRun, uuid.UUID(str(run.result_ref)))
         assert research is not None
-        assert research.query == (
-            "Write it as a one-page revision sheet.\n\nCompare three theories of motivation"
-        )
+        # What the run searches for is the question alone; the skill is kept for the report.
+        assert research.query == "Compare three theories of motivation"
+        carried = RunCheckpoint.from_json(research.checkpoint).skill
+        assert carried == "Write it as a one-page revision sheet."
 
 
 async def test_a_skill_switched_off_after_the_task_was_made_is_simply_not_applied(
@@ -1334,3 +1456,170 @@ async def test_a_redelivered_parallel_research_occurrence_launches_one_run(
             .all()
         )
     assert [str(research.id) for research in launched] == [run.result_ref]
+
+
+async def _parallel_research_task(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+) -> tuple[uuid.UUID, uuid.UUID]:
+    await _student(api, identity, subscribe)
+    return await _task(
+        api,
+        kind=TaskKind.PARALLEL_RESEARCH.value,
+        instruction="Compare three theories of motivation",
+        monitoring_target_url=None,
+    )
+
+
+async def test_a_parallel_research_occurrence_hands_its_run_to_the_research_queue(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    queue: RecordingQueue,
+) -> None:
+    """The audit's finding: the occurrence committed a run and a hold and enqueued nothing, so
+    no worker ever ran it and its hold waited for the sweeper to refund it. It is dispatched
+    now, under the name its id fixes, onto the queue Deep Research runs on."""
+    task_id, _ = await _parallel_research_task(api, identity, subscribe)
+    collaborators = replace(_collaborators(agent), queue=queue, queue_of=queue_of)  # type: ignore[arg-type]
+
+    assert await _run_next(agent, task_id, collaborators) == "ok"
+
+    [occurrence, _] = await _runs(agent, task_id)
+    assert occurrence.status is TaskRunStatus.SUCCEEDED
+    # Launched, not delivered: the report belongs to the run, which reports back when it ends.
+    assert occurrence.surfaced is False
+    research_id = uuid.UUID(str(occurrence.result_ref))
+    assert queue.jobs == [(RUN_DEEP_RESEARCH, (str(research_id),))]
+    assert queue.queues == [queue_of(RUN_DEEP_RESEARCH)]
+    assert queue.ids == [runs.job_id(RUN_DEEP_RESEARCH, research_id, 0)]
+    async with agent.database.session() as session:
+        research = await session.get(DeepResearchRun, research_id)
+        assert research is not None
+        assert research.status is DeepResearchStatus.QUEUED
+        origin = RunCheckpoint.from_json(research.checkpoint).origin
+        assert origin is not None and origin["task_run_id"] == str(occurrence.id)
+
+
+async def test_a_redelivered_occurrence_does_not_dispatch_its_run_a_second_time(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    queue: RecordingQueue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task_id, _ = await _parallel_research_task(api, identity, subscribe)
+    collaborators = replace(_collaborators(agent), queue=queue, queue_of=queue_of)  # type: ignore[arg-type]
+    _fail_once(monkeypatch, "_conclude")
+    run_id = await _pending_run(agent, task_id)
+
+    with pytest.raises(ConnectionError):
+        await tasks.run_scheduled_task(_ctx(collaborators), str(run_id))
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "ok"
+
+    assert len(queue.jobs) == 1
+
+
+async def test_a_broker_outage_leaves_the_launched_run_queued_for_the_recovery_sweep(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    queue: RecordingQueue,
+) -> None:
+    """A real pool pointed at nothing: the occurrence still succeeds, the run keeps its hold and
+    stays queued, and the sweep -- finding it old enough, with no job in the queue -- hands it
+    over once the broker is back."""
+    task_id, _ = await _parallel_research_task(api, identity, subscribe)
+    down = unreachable_broker()
+    try:
+        collaborators = replace(_collaborators(agent), queue=down, queue_of=queue_of)
+        assert await _run_next(agent, task_id, collaborators) == "ok"
+    finally:
+        await down.aclose()
+
+    [occurrence, _] = await _runs(agent, task_id)
+    research_id = uuid.UUID(str(occurrence.result_ref))
+    async with agent.database.session() as session:
+        research = await session.get(DeepResearchRun, research_id)
+        assert research is not None and research.status is DeepResearchStatus.QUEUED
+        research.created_at = datetime.now(UTC) - timedelta(hours=1)
+
+    async def nothing_alive(job_id: str, queue_name: str) -> bool:
+        return False
+
+    redispatched = await recovery.recover(
+        agent.database,
+        queue=queue,
+        queue_of=queue_of,
+        alive=nothing_alive,
+        redispatch_after=timedelta(seconds=120),
+        now=datetime.now(UTC),
+    )
+
+    assert redispatched == 1
+    assert queue.ids == [runs.job_id(RUN_DEEP_RESEARCH, research_id, 1)]
+
+
+async def _research_task(api: httpx2.AsyncClient) -> uuid.UUID:
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.PARALLEL_RESEARCH.value,
+        instruction="Compare three theories of motivation",
+        monitoring_target_url=None,
+    )
+    return task_id
+
+
+async def test_a_research_occurrence_whose_thread_is_gone_records_why_and_launches_nothing(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _student(api, identity, subscribe)
+    task_id = await _research_task(api)
+    async with agent.database.session() as session:
+        task = await session.get(ScheduledTask, task_id)
+        assert task is not None
+        task.thread_id = None
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    [occurrence, _] = await _runs(agent, task_id)
+    assert occurrence.failure_reason == "No thread to research into."
+    assert occurrence.result_ref is None
+    async with agent.database.session() as session:
+        assert (await session.execute(select(DeepResearchRun))).scalars().all() == []
+
+
+async def test_a_research_occurrence_the_account_cannot_run_records_why_and_holds_nothing(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The student's task is fine; this occurrence could not start (its plan's allowance is
+    spent), says so, and the schedule keeps going."""
+    from eulen.accounts import errors as accounts_errors
+    from eulen.agent import deep_research
+
+    user_id = await _student(api, identity, subscribe)
+    task_id = await _research_task(api)
+
+    async def refused(*_: object, **__: object) -> DeepResearchRun:
+        raise accounts_errors.deep_research_allowance_exhausted()
+
+    monkeypatch.setattr(deep_research, "start", refused)
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    [occurrence, following] = await _runs(agent, task_id)
+    assert occurrence.failure_reason is not None
+    assert "cannot run one right now" in occurrence.failure_reason
+    assert following.status is TaskRunStatus.RUNNING  # the next occurrence is booked
+    assert await _actions(agent, user_id) == []

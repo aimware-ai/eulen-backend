@@ -229,6 +229,9 @@ class Turn:
         self._vendor: list[VendorUse] = []
         self._stepped = False
         self._protected = Decimal(0)
+        self._write_ahead = False
+        self._persisted = 0
+        self._carried = Decimal(0)
         self.dimensions = TurnDimensions()
         """How this turn's cost rows are labelled in §25.2's stream (§25.3). Mutable,
         because a turn's passage count is only known once retrieval has run inside it."""
@@ -262,12 +265,35 @@ class Turn:
         )
 
     def spent_credits(self) -> Decimal:
-        """What the student's calls so far have cost, at catalogued prices."""
+        """What the student's calls so far have cost, at catalogued prices — those this
+        object made, and those an earlier one made under the same hold (`enable_write_ahead`)."""
         student = [r for r in self._recorded if r.attribution is Attribution.STUDENT]
-        return sum(
+        return self._carried + sum(
             (line.credits for line in self._credits.price_calls(self._reservation, student)),
             Decimal(0),
         )
+
+    def enable_write_ahead(self, *, carried: Decimal = Decimal(0)) -> None:
+        """Write each call to the ledger the moment it completes, rather than at the end.
+
+        For an action that can be interrupted and resumed (Deep Research, Council): the cost of
+        a call is then in the ledger whatever happens to the process afterwards, and the
+        settlement or release that closes the action sums lines that are already there.
+        `carried` is what the action had spent before this object existed — what a resumed run
+        read back from the ledger — so its step holds are sized against the whole hold, not
+        only the part this process has seen.
+        """
+        self._write_ahead = True
+        self._carried = carried
+        self._persisted = len(self._recorded)
+
+    async def persist(self) -> None:
+        """Write the calls recorded since the last write (a no-op without write-ahead)."""
+        if not self._write_ahead or self._persisted >= len(self._recorded):
+            return
+        pending = self._recorded[self._persisted :]
+        await self._credits.record_calls(self._reservation.id, pending)
+        self._persisted = len(self._recorded)
 
     # -------------------------------------------------------------- recording ---
 
@@ -351,6 +377,26 @@ class Turn:
         if not self._stepped:
             return
         bound = self._bound(request, at)
+        await self._hold_bound(bound, at)
+
+    async def hold_call(self, call: ModelCall) -> None:
+        """Reserve a conservatively bounded auxiliary call before it reaches the provider.
+
+        The actual receipt is recorded separately with `record_call`; this estimate never
+        enters the ledger. Stepped actions retain their final-step protection.
+        """
+        if not self._stepped:
+            return
+        bound = sum(
+            (
+                line.credits
+                for line in self._credits.price_calls(self._reservation, [Recorded(call)])
+            ),
+            Decimal(0),
+        )
+        await self._hold_bound(bound, call.occurred_at)
+
+    async def _hold_bound(self, bound: Decimal, at: datetime) -> None:
         available = self._reservation.credits - self._protected - self.spent_credits()
         if available >= bound:
             return
@@ -409,6 +455,7 @@ class Turn:
             provider_request_id=completion.provider_request_id,
             absorbed=absorbed,
         )
+        await self.persist()
         return completion
 
     async def stream(
@@ -499,6 +546,7 @@ class Turn:
                 provider_request_id=None,
                 absorbed=AbsorbedCause.STRUCTURED_RETRY,
             )
+        await self.persist()
         return result
 
 

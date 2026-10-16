@@ -261,6 +261,16 @@ class _Spend:
         return True
 
 
+def _answer(vector: list[float], tokens: int = 4) -> dict[str, Any]:
+    """The OpenAI-compatible route's answer: one indexed vector and the provider's usage."""
+    return {
+        "model": pixel_retrieval.VISUAL_MODEL,
+        "object": "list",
+        "data": [{"index": 0, "embedding": vector}],
+        "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
+    }
+
+
 class _Route:
     """The visual route, answered in-process, recording every request and body."""
 
@@ -285,8 +295,8 @@ class _Route:
         )
 
 
-async def test_a_page_is_embedded_on_the_native_route_in_the_document_formulation() -> None:
-    route = _Route({"embeddings": [[0.5, 0.25]], "input_tokens": 812})
+async def test_a_page_is_embedded_as_a_passage_in_the_document_formulation() -> None:
+    route = _Route(_answer([0.5, 0.25], 812))
     spend = _Spend()
 
     message = document_message("data:image/jpeg;base64,AAAA", "t")
@@ -300,7 +310,12 @@ async def test_a_page_is_embedded_on_the_native_route_in_the_document_formulatio
     [request] = route.requests
     assert str(request.url) == pixel_retrieval.VISUAL_ROUTE
     assert request.headers["Authorization"] == "Bearer visual-recorded-key"
-    assert route.bodies[0] == {"multimodal_inputs": [message]}
+    assert route.bodies[0] == {
+        "model": pixel_retrieval.VISUAL_MODEL,
+        "input": [message["content"]],
+        "input_type": "passage",
+        "encoding_format": "float",
+    }
 
 
 async def test_a_retryable_status_is_retried_and_a_rejection_is_not(
@@ -310,7 +325,7 @@ async def test_a_retryable_status_is_retried_and_a_rejection_is_not(
         """The backoff is real; waiting it out would only slow the test."""
 
     monkeypatch.setattr(asyncio, "sleep", instant)
-    retried = _Route(503, {"embeddings": [[0.1]]})
+    retried = _Route(503, _answer([0.1]))
 
     vector = await retried.client(_Spend()).embed(query_message("q"))
 
@@ -343,7 +358,7 @@ async def test_every_page_is_rendered_and_embedded_through_the_variant_cache(
 ) -> None:
     document = _document(tmp_path, pages=2)
     extraction = _extraction("page one", "page two")
-    route = _Route({"embeddings": [[0.25, 0.5, 0.75, 1.0]], "input_tokens": 4})
+    route = _Route(_answer([0.25, 0.5, 0.75, 1.0]))
     client = route.client(_Spend())
 
     vectors = await page_vectors(
@@ -353,10 +368,10 @@ async def test_every_page_is_rendered_and_embedded_through_the_variant_cache(
     assert sorted(vectors) == [(document.id, 1), (document.id, 2)]
     assert len(route.bodies) == 2
     for body in route.bodies:
-        [message] = body["multimodal_inputs"]
-        assert message["role"] == "document"
+        assert body["input_type"] == "passage"
+        [parts] = body["input"]
         # Image-only: the pages' text is not sent in this variant.
-        assert [part["type"] for part in message["content"]] == ["image_url"]
+        assert [part["type"] for part in parts] == ["image_url"]
 
     # A second call reads the cache: the route is not asked again.
     embedded = len(route.requests)
@@ -371,14 +386,14 @@ async def test_every_page_is_rendered_and_embedded_through_the_variant_cache(
 async def test_the_text_arm_sends_the_pages_own_text_beside_the_image(tmp_path: Path) -> None:
     document = _document(tmp_path, pages=1)
     extraction = _extraction("the page's own OCR text")
-    route = _Route({"embeddings": [[1.0, 0.0]], "input_tokens": 4})
+    route = _Route(_answer([1.0, 0.0]))
 
     await page_vectors(
         [document], {document.id: extraction}, tmp_path, route.client(_Spend()), with_text=True
     )
 
-    [message] = [body["multimodal_inputs"][0] for body in route.bodies]
-    assert message["content"][1] == {"type": "text", "text": "the page's own OCR text"}
+    [parts] = [body["input"][0] for body in route.bodies]
+    assert parts[1] == {"type": "text", "text": "the page's own OCR text"}
 
 
 # --------------------------------------------------------------------------- the text arm ---
@@ -624,7 +639,7 @@ def _corpus(directory_root: Path) -> Path:
 
 
 def _visual_answer(request: httpx.Request) -> httpx.Response:
-    return httpx.Response(200, json={"embeddings": [[0.1, 0.2, 0.3, 0.4]], "input_tokens": 3})
+    return httpx.Response(200, json=_answer([0.1, 0.2, 0.3, 0.4], 3))
 
 
 def _install_run(monkeypatch: pytest.MonkeyPatch, settings: Any, inference: _Inference) -> None:

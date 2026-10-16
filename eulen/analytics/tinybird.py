@@ -234,8 +234,8 @@ class CostEvent:
 
     occurred_at: datetime
     purpose: str
-    """§9.4's closed enum, as its wire value. The column every item in §18.9's register
-    is summed by."""
+    """Generation or ledger-only compute purpose, as its wire value. The column every
+    item in §18.9's register is summed by."""
 
     measure: Measure
     """What was consumed, and implicitly which of the two shapes this row is."""

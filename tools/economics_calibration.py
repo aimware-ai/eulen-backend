@@ -391,9 +391,42 @@ def _structured_sends(module: Any) -> dict[str, Any]:
     }
 
 
+_CITED_ANSWERS: Final = (
+    'Mitosis "keeps the chromosome number" [1] and meiosis "halves it" [2, p. 14].',
+    "الانقسام «يحافظ على عدد الصبغيات» [1، ص 3] و“يختزل” [2] بينما «بلا مرجع» ليس استشهادًا.",
+    'A term in "scare quotes" stays, and so does a bare [3].',
+)
+"""Answers in every citation form the module parses, and two it must leave alone."""
+
+
+def _citations_sends(module: Any) -> dict[str, Any]:
+    """What `eulen/knowledge/citations.py` puts in front of a model.
+
+    One string directly: the corrective instruction a failed verification appends. And one
+    indirectly: the answer a turn releases is the parsed and stripped text, and that text is
+    the conversation history every later turn sends, so how the module reads and removes a
+    citation is part of what a model reads. Which citations are *recorded* is not — the rows
+    are read by the thread's sources, the exports and the metrics, never by a prompt.
+    """
+    return {
+        "instruction": module.CORRECTIVE_INSTRUCTION,
+        "released": [
+            {
+                "citations": [
+                    [citation.quote, citation.index, citation.page, list(citation.span)]
+                    for citation in module.extract(answer)
+                ],
+                "uncited": module.strip_all(answer),
+            }
+            for answer in _CITED_ANSWERS
+        ],
+    }
+
+
 _MODEL_FACING: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {
     "eulen/knowledge/routing.py": _routing_sends,
     "eulen/inference/structured.py": _structured_sends,
+    "eulen/knowledge/citations.py": _citations_sends,
 }
 """What each module a reconciliation covers sends, as the proof recomputes it.
 

@@ -28,6 +28,21 @@ def recorded(path: Path) -> str:
     return resolved.as_posix()
 
 
+def text_bytes(path: Path) -> bytes:
+    """A committed text file's content with LF line endings, whatever the checkout holds.
+
+    The repository stores LF and a Windows checkout may hold CRLF, so a digest over the raw
+    bytes names the same committed file differently on two machines. Text only: a binary
+    file's bytes are its content and must never be rewritten.
+    """
+    return path.read_bytes().replace(b"\r\n", b"\n")
+
+
+def text_sha256(path: Path) -> str:
+    """A committed text file's content digest, the same on every checkout (`text_bytes`)."""
+    return hashlib.sha256(text_bytes(path)).hexdigest()
+
+
 def fingerprint(path: Path) -> dict[str, Any]:
     """An input as a record names it *and pins it*: its path, its digest and its line count.
 
@@ -39,7 +54,7 @@ def fingerprint(path: Path) -> dict[str, Any]:
     Taken over LF-normalised content, because a Windows checkout carries CRLF line endings: a
     digest of the raw bytes would name the same committed file differently on two machines.
     """
-    data = path.read_bytes().replace(b"\r\n", b"\n")
+    data = text_bytes(path)
     return {
         "path": recorded(path),
         "sha256": hashlib.sha256(data).hexdigest(),

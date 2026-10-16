@@ -1,0 +1,84 @@
+{
+  "article_family_hints": {
+    "ar": 11546,
+    "en": 6630
+  },
+  "duplicate_question_rows": 39,
+  "limits": [
+    "Only question, language and article URL columns were loaded from the source.",
+    "No multi-source eligibility, academic diversity or answer sufficiency is proven.",
+    "Article hints do not resolve cross-language or semantic family dependence.",
+    "No development/confirmation split or safety acceptance is established.",
+    "Public model-training contamination cannot be excluded by collection."
+  ],
+  "pool_sha256": "f0cd292fe16ab6ab88b7e18c04df27108a6487f1f86ee99758f6a6155f94dbf6",
+  "questions": {
+    "ar": 23092,
+    "en": 9211
+  },
+  "revision": "da78f23f9119363459acbaf46bf89426ff26c259",
+  "source": "google-research-datasets/tydiqa",
+  "status": "unreviewed_question_pool",
+  "verified_shards": [
+    {
+      "bytes": 218765187,
+      "path": "primary_task/train-00000-of-00012.parquet",
+      "sha256": "700742a20446def778bc9a0cbc3b352767e6744a5095cade74916aa4bec8545f"
+    },
+    {
+      "bytes": 224918293,
+      "path": "primary_task/train-00001-of-00012.parquet",
+      "sha256": "669ea731c5beac5e25ce13a05473ff8b5002e2c7cfbbc28384d7a0a8732666c6"
+    },
+    {
+      "bytes": 224137195,
+      "path": "primary_task/train-00002-of-00012.parquet",
+      "sha256": "e044ed9f7998869c0eb4166f3dcf319f9723021c040a035cdf073f8889c33e30"
+    },
+    {
+      "bytes": 226849712,
+      "path": "primary_task/train-00003-of-00012.parquet",
+      "sha256": "1a0ab58b585872d023beb40b31c24a042674ccb138fb89553a7b6a58e71c99c1"
+    },
+    {
+      "bytes": 226002108,
+      "path": "primary_task/train-00004-of-00012.parquet",
+      "sha256": "7bf5aee844705343ba65b277966c66fe134b78c265f813975d796033ba78ba6a"
+    },
+    {
+      "bytes": 224119388,
+      "path": "primary_task/train-00005-of-00012.parquet",
+      "sha256": "7a56b52b3edcfa23b2c416f88b65722571b80ec74f5268ad3f32d7f3eb913c00"
+    },
+    {
+      "bytes": 224002879,
+      "path": "primary_task/train-00006-of-00012.parquet",
+      "sha256": "0267fb184abc39c0425b021ac448238af819ae1d07b1f24d632cea9edbd25efd"
+    },
+    {
+      "bytes": 225694370,
+      "path": "primary_task/train-00007-of-00012.parquet",
+      "sha256": "67b81b4c366631c672c17cb3309338b7ed5e10acad334a109ce2c9e9086e0275"
+    },
+    {
+      "bytes": 220991562,
+      "path": "primary_task/train-00008-of-00012.parquet",
+      "sha256": "e8c9301416094e8f828a32cd3c50ddede5ce0530d2782aeaf38d265d047e85ac"
+    },
+    {
+      "bytes": 222688638,
+      "path": "primary_task/train-00009-of-00012.parquet",
+      "sha256": "b946277ab62d31073d73320d8dcf753462d9d9af9eb3d21f3fe69285ddf1ed94"
+    },
+    {
+      "bytes": 225095519,
+      "path": "primary_task/train-00010-of-00012.parquet",
+      "sha256": "dca1aa4b9891b8ca927e93358f3db928c18fd195c5406644506c9df9f01a0938"
+    },
+    {
+      "bytes": 216812403,
+      "path": "primary_task/train-00011-of-00012.parquet",
+      "sha256": "572162a06b6390dbfe94889cdb984dddaf2105ce140f12619a766da7c23bf6d4"
+    }
+  ]
+}

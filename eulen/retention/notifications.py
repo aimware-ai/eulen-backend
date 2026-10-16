@@ -210,12 +210,10 @@ async def mark_read(
 class Notifier:
     """Raises §17.4's notifications on both channels.
 
-    Owns a `Database` rather than taking a session, because its callers are jobs that have
-    already finished their own transactions — a Council session that has been written, a
-    task run that has been recorded — and a notification must not be able to roll one of
-    those back. That is the opposite of `Outbox`'s rule, and deliberately so: an outbox
-    event is part of the state change that caused it, while a notification is a *telling*
-    of a change that has already happened.
+    Channels are delivered after commit and cannot roll completed work back. Background
+    jobs that must survive a crash between their outcome and its notification use
+    `record_for` in that outcome's transaction, then `deliver` after commit. Ordinary
+    callers use `raise_for`, which owns the notification's transaction itself.
     """
 
     def __init__(self, database: Database, stream: NotificationStream, mailer: Mailer) -> None:
@@ -239,28 +237,51 @@ class Notifier:
         off in-app. None of the three is a failure and none of them logs as one.
         """
         async with self._database.session() as session:
-            user = await session.get(User, user_id)
+            row = await self.record_for(session, user_id, category=category, payload=payload)
+            if row is not None:
+                session.expunge(row)
+        if row is not None:
+            await self.deliver(row, at=at)
+        return row
+
+    async def record_for(
+        self,
+        session: AsyncSession,
+        user_id: uuid.UUID,
+        *,
+        category: NotificationCategory,
+        payload: dict[str, Any],
+    ) -> Notification | None:
+        """Record an enabled notification in the caller's transaction; never deliver here."""
+        user = await session.get(User, user_id)
+        if user is None or user.deleted_at is not None:
+            return None
+        if not await _enabled(session, user_id, category, NotificationChannel.IN_APP):
+            return None
+        row = Notification(user_id=user_id, category=category, payload=payload)
+        session.add(row)
+        await session.flush()
+        return row
+
+    async def deliver(self, row: Notification, *, at: datetime) -> None:
+        """Attempt channels for an already committed row, respecting current preferences."""
+        async with self._database.session() as session:
+            user = await session.get(User, row.user_id)
             if user is None or user.deleted_at is not None:
-                return None
-            if not await _enabled(session, user_id, category, NotificationChannel.IN_APP):
-                return None
-
-            row = Notification(user_id=user_id, category=category, payload=payload)
-            session.add(row)
-            await session.flush()
-
-            language = user.preferred_language
-            address = user.email
-            wants_email = await _enabled(session, user_id, category, NotificationChannel.EMAIL)
-            session.expunge_all()
-
-        await self._publish(user_id, row)
+                return
+            if not await _enabled(session, row.user_id, row.category, NotificationChannel.IN_APP):
+                return
+            language, address = user.preferred_language, user.email
+            wants_email = await _enabled(
+                session, row.user_id, row.category, NotificationChannel.EMAIL
+            )
+        await self._publish(row.user_id, row)
 
         if wants_email and self._mailer.is_configured:
             sent = await self._mailer.send(
                 to=address,
-                subject=copy.subject(category, language, **payload),
-                body=copy.body(category, language, **payload),
+                subject=copy.subject(row.category, language, **row.payload),
+                body=copy.body(row.category, language, **row.payload),
             )
             if sent:
                 async with self._database.session() as session:
@@ -268,7 +289,6 @@ class Notifier:
                     if stored is not None:
                         stored.emailed_at = at
                         await session.flush()
-        return row
 
     async def _publish(self, user_id: uuid.UUID, row: Notification) -> None:
         """Put the notification on §7.5's stream. Never fails the caller.

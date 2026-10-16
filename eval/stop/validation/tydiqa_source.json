@@ -1,0 +1,67 @@
+{
+  "repo": "google-research-datasets/tydiqa",
+  "revision": "da78f23f9119363459acbaf46bf89426ff26c259",
+  "metadata_url": "https://huggingface.co/api/datasets/google-research-datasets/tydiqa/tree/da78f23f9119363459acbaf46bf89426ff26c259/primary_task?expand=true",
+  "files": [
+    {
+      "path": "primary_task/train-00000-of-00012.parquet",
+      "bytes": 218765187,
+      "sha256": "700742a20446def778bc9a0cbc3b352767e6744a5095cade74916aa4bec8545f"
+    },
+    {
+      "path": "primary_task/train-00001-of-00012.parquet",
+      "bytes": 224918293,
+      "sha256": "669ea731c5beac5e25ce13a05473ff8b5002e2c7cfbbc28384d7a0a8732666c6"
+    },
+    {
+      "path": "primary_task/train-00002-of-00012.parquet",
+      "bytes": 224137195,
+      "sha256": "e044ed9f7998869c0eb4166f3dcf319f9723021c040a035cdf073f8889c33e30"
+    },
+    {
+      "path": "primary_task/train-00003-of-00012.parquet",
+      "bytes": 226849712,
+      "sha256": "1a0ab58b585872d023beb40b31c24a042674ccb138fb89553a7b6a58e71c99c1"
+    },
+    {
+      "path": "primary_task/train-00004-of-00012.parquet",
+      "bytes": 226002108,
+      "sha256": "7bf5aee844705343ba65b277966c66fe134b78c265f813975d796033ba78ba6a"
+    },
+    {
+      "path": "primary_task/train-00005-of-00012.parquet",
+      "bytes": 224119388,
+      "sha256": "7a56b52b3edcfa23b2c416f88b65722571b80ec74f5268ad3f32d7f3eb913c00"
+    },
+    {
+      "path": "primary_task/train-00006-of-00012.parquet",
+      "bytes": 224002879,
+      "sha256": "0267fb184abc39c0425b021ac448238af819ae1d07b1f24d632cea9edbd25efd"
+    },
+    {
+      "path": "primary_task/train-00007-of-00012.parquet",
+      "bytes": 225694370,
+      "sha256": "67b81b4c366631c672c17cb3309338b7ed5e10acad334a109ce2c9e9086e0275"
+    },
+    {
+      "path": "primary_task/train-00008-of-00012.parquet",
+      "bytes": 220991562,
+      "sha256": "e8c9301416094e8f828a32cd3c50ddede5ce0530d2782aeaf38d265d047e85ac"
+    },
+    {
+      "path": "primary_task/train-00009-of-00012.parquet",
+      "bytes": 222688638,
+      "sha256": "b946277ab62d31073d73320d8dcf753462d9d9af9eb3d21f3fe69285ddf1ed94"
+    },
+    {
+      "path": "primary_task/train-00010-of-00012.parquet",
+      "bytes": 225095519,
+      "sha256": "dca1aa4b9891b8ca927e93358f3db928c18fd195c5406644506c9df9f01a0938"
+    },
+    {
+      "path": "primary_task/train-00011-of-00012.parquet",
+      "bytes": 216812403,
+      "sha256": "572162a06b6390dbfe94889cdb984dddaf2105ce140f12619a766da7c23bf6d4"
+    }
+  ]
+}

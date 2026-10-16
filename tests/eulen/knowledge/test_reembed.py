@@ -11,7 +11,7 @@ from typing import Any, ClassVar
 import pytest
 from sqlalchemy import select
 
-from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.accounts.ledger import CallPurpose, ComputePurpose, ModelCall
 from eulen.accounts.models import User
 from eulen.data.engine import Database
 from eulen.knowledge import corpus, reembed
@@ -28,7 +28,7 @@ NEW = "new/embedding-model"
 
 def _call() -> ModelCall:
     return ModelCall(
-        purpose=Purpose.EMBEDDING,
+        purpose=ComputePurpose.EMBEDDING,
         model_requested=NEW,
         occurred_at=datetime.now(UTC),
         input_tokens=3,
@@ -207,8 +207,8 @@ class _Metering:
 
     last: ClassVar[_Metering]
 
-    async def record_platform_call(self, *, purpose: Purpose, call: ModelCall, at: Any) -> None:
-        assert purpose is Purpose.EMBEDDING
+    async def record_platform_call(self, *, purpose: CallPurpose, call: ModelCall, at: Any) -> None:
+        assert purpose is ComputePurpose.EMBEDDING
         if not self.calls:
             self.calls.append(call)
             raise RuntimeError("the cost stream is unavailable")

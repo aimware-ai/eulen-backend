@@ -27,24 +27,26 @@ PEP 495's "the first, earlier occurrence" by definition.
 
 from __future__ import annotations
 
-import itertools
+import math
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
+from importlib.resources import files
 from typing import Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from dateutil.rrule import rrulestr
+import whenever
+from dateutil.rrule import rrule, rrulestr
 
 MINIMUM_RECURRING_INTERVAL: Final = timedelta(minutes=5)
 """§14.2's floor. [DECIDED]"""
 
-_PROBE_COUNT: Final = 3
-"""How many of a rule's own occurrences are compared to check the minimum interval.
-
-One gap is not enough to trust — a rule with an irregular `BYDAY` set can produce one
-short gap between two otherwise-spaced days — so this checks every consecutive pair
-across a small run of real occurrences rather than the first two alone.
-"""
+MAX_COUNT: Final = 4096
+MAX_TRANSITIONS: Final = 20_000
+# Both readers use the declared, locked tzdata package, independent of the host image.
+whenever.reset_tzpath([])
+_IANA_ZONES: Final = frozenset(files("tzdata").joinpath("zones").read_text().splitlines())
 
 
 class InvalidTimezoneError(ValueError):
@@ -74,12 +76,79 @@ class IntervalTooShortError(ValueError):
         )
 
 
+@lru_cache(maxsize=256)
 def resolve_zone(timezone_name: str) -> ZoneInfo:
     """The IANA zone a task is evaluated in, or an honest refusal (§14.2)."""
     try:
-        return ZoneInfo(timezone_name)
-    except ZoneInfoNotFoundError as error:
+        if timezone_name not in _IANA_ZONES:
+            raise ZoneInfoNotFoundError(timezone_name)
+        with files("tzdata.zoneinfo").joinpath(timezone_name).open("rb") as source:
+            return ZoneInfo.from_file(source, key=timezone_name)
+    except (ZoneInfoNotFoundError, FileNotFoundError, IsADirectoryError) as error:
         raise InvalidTimezoneError(timezone_name) from error
+
+
+@lru_cache(maxsize=256)
+def _offset_quantum(timezone_name: str, year: int) -> int:
+    """GCD of all remaining UTC-offset changes in the locked TZif/POSIX definition.
+
+    Whenever enumerates actual transitions through year 9999 using its public API.
+    A bounded failure rejects the rule rather than treating uninspected years as safe.
+    Calendar sampling and private dateutil/zoneinfo internals are not involved.
+    """
+    cursor = whenever.ZonedDateTime(
+        datetime(year, 1, 1, tzinfo=UTC).astimezone(resolve_zone(timezone_name))
+    )
+    quantum = 0
+    for _ in range(MAX_TRANSITIONS):
+        following = cursor.next_transition()
+        if following is None:
+            return quantum
+        quantum = math.gcd(quantum, int((following.offset - cursor.offset).total("seconds")))
+        cursor = following
+    raise InvalidRecurrenceError("Choose a simpler recurrence that can be scheduled safely.")
+
+
+def _prove_interval(rule: rrule, zone: ZoneInfo, now: datetime) -> None:
+    """Prove a lower bound for every occurrence, including after DST changes.
+
+    All naive occurrences lie on one time grid: the frequency interval, reduced by
+    differences in expanding BYHOUR/BYMINUTE/BYSECOND values. Calendar filters and
+    BYSETPOS only remove points. Reducing that grid by every UTC-offset change gives
+    a grid for valid UTC occurrences too. Distinct points cannot be closer than its
+    quantum. A quantum below the floor is unproven and is refused, even if a filter
+    might make that particular rule safe. This is the founder's bounded policy.
+    """
+    fields = dict(part.split("=", 1) for part in str(rule).split("RRULE:", 1)[1].split(";"))
+    frequency = fields["FREQ"]
+    interval = int(fields.get("INTERVAL", "1"))
+    count = int(fields.get("COUNT", "0"))
+    if interval <= 0 or count < 0 or count > MAX_COUNT:
+        raise InvalidRecurrenceError("Use a positive interval and at most 4096 occurrences.")
+    if (
+        frequency == "MINUTELY"
+        and interval < 5
+        and not fields.keys() - {"FREQ", "INTERVAL", "COUNT"}
+        and count != 1
+    ):
+        raise IntervalTooShortError(timedelta(minutes=interval))
+    expansions: tuple[tuple[str, int], ...]
+    if frequency == "SECONDLY":
+        quantum, expansions = interval, ()
+    elif frequency == "MINUTELY":
+        quantum, expansions = interval * 60, (("BYSECOND", 1),)
+    elif frequency == "HOURLY":
+        quantum, expansions = interval * 3600, (("BYMINUTE", 60), ("BYSECOND", 1))
+    else:
+        quantum, expansions = 86400, (("BYHOUR", 3600), ("BYMINUTE", 60), ("BYSECOND", 1))
+    for name, multiplier in expansions:
+        values = [int(value) for value in fields.get(name, "0").split(",")]
+        for value in values[1:]:
+            quantum = math.gcd(quantum, (value - values[0]) * multiplier)
+    assert zone.key is not None
+    quantum = math.gcd(quantum, _offset_quantum(zone.key, now.year))
+    if quantum < MINIMUM_RECURRING_INTERVAL.total_seconds():
+        raise InvalidRecurrenceError("Choose scheduled times at least five minutes apart.")
 
 
 def _exists(candidate: datetime, zone: ZoneInfo) -> bool:
@@ -119,6 +188,48 @@ def _anchor(anchor: datetime, zone: ZoneInfo) -> datetime:
     return anchor.astimezone(zone).replace(tzinfo=None, second=0, microsecond=0)
 
 
+_FREQ: Final = re.compile(r"(?:^|;)FREQ=(MINUTELY|HOURLY)(?:;|$)", re.IGNORECASE)
+_INTERVAL: Final = re.compile(r"(?:^|;)INTERVAL=(\d+)(?:;|$)", re.IGNORECASE)
+_COUNT: Final = re.compile(r"(?:^|;)COUNT=", re.IGNORECASE)
+_STEPS: Final = {"MINUTELY": timedelta(minutes=1), "HOURLY": timedelta(hours=1)}
+
+
+def _walk_start(rrule_text: str, anchor: datetime, local_after: datetime) -> datetime:
+    """Where to start walking a rule so a lookup costs the occurrences near `local_after`,
+    not every one since the task was made.
+
+    `dateutil` generates a rule from its `DTSTART` forward and has no way to jump, so a
+    five-minute task a year old walked ~105,000 occurrences to find the next, on every advance
+    -- a cost that grows without bound for exactly the long-lived, dense tasks that advance most
+    often. A minutely or hourly rule's occurrences are the lattice `DTSTART + k * INTERVAL` (its
+    `BY*` parts only filter that lattice, and the defaults it takes from `DTSTART` -- the minute
+    and second -- are unchanged by a shift of whole intervals), so the same series is produced by
+    starting at the last lattice point before `local_after`.
+
+    Only those two frequencies, and only a rule without `COUNT` (which counts from `DTSTART`, so
+    moving it changes the answer): a daily, weekly, monthly or yearly rule walks a few hundred
+    steps a year at most, and its `BY*` defaults come from `DTSTART`'s weekday and day of
+    month, which a shift would have to preserve. Anything the pattern does not plainly
+    recognise (a multi-line rule, a `DTSTART` line of its own) walks from the anchor, as before.
+    """
+    text = rrule_text.strip()
+    if text.upper().startswith("RRULE:"):
+        text = text[6:]
+    frequency = _FREQ.search(text)
+    if frequency is None or len(text.splitlines()) > 1 or "DTSTART" in text.upper():
+        return anchor
+    if _COUNT.search(text):
+        return anchor
+    interval = _INTERVAL.search(text)
+    step = _STEPS[frequency.group(1).upper()] * (int(interval.group(1)) if interval else 1)
+    if step <= timedelta(0) or local_after <= anchor + step:
+        return anchor
+    # One lattice point back from the nearest, so the walk's first candidate is never skipped by
+    # an off-by-one at the boundary.
+    lattice = (local_after - anchor) // step - 1
+    return anchor + step * max(0, lattice)
+
+
 def next_occurrence(
     rrule_text: str,
     *,
@@ -135,53 +246,63 @@ def next_occurrence(
     — "every Tuesday at 9pm" is a statement about a clock face, not an offset from UTC.
     `anchor` is the task's fixed `DTSTART` (see `_anchor`): the same value on every lookup,
     so every lookup walks the same series.
+
+    **The result is strictly later than `after` in UTC, whatever the clock did in between.**
+    The rule is walked in naive local time, and local time is not monotonic across a DST
+    fall-back: a lookup made during the *second* pass of the repeated hour starts its walk at
+    a wall-clock reading that the *first* pass already went through, so the first candidate can
+    map (at `fold=0`, the earlier instant §14.2 requires) to an instant that is already in the
+    past — in the worst case the very occurrence that is being advanced from, which `task_runs`
+    would then refuse as a duplicate `(task_id, scheduled_instant)` and strand the task. A
+    candidate at or before `after` is therefore skipped, never returned; the series stays
+    strictly increasing and no instant is produced twice.
     """
     zone = resolve_zone(timezone_name)
-    local_after = after.astimezone(zone).replace(tzinfo=None)
+    after_utc = after.astimezone(UTC)
+    local_after = after_utc.astimezone(zone).replace(tzinfo=None)
+    fixed = _anchor(anchor, zone)
     try:
-        rule = rrulestr(rrule_text, dtstart=_anchor(anchor, zone))
+        rule = rrulestr(rrule_text, dtstart=_walk_start(rrule_text, fixed, local_after))
     except (ValueError, TypeError) as error:
         raise InvalidRecurrenceError(f"'{rrule_text}' could not be parsed: {error}") from error
 
     for candidate in rule.xafter(local_after, inc=False):
-        if deadline is not None and _to_utc(candidate, zone) > deadline:
+        instant = _to_utc(candidate, zone)
+        if deadline is not None and instant > deadline:
             return None
         if not _exists(candidate, zone):
             # A DST gap: this exact wall-clock time never happens. Skipped rather
             # than nudged forward, since dateutil's own iterator already knows the
             # next real occurrence the rule intends.
             continue
-        return _to_utc(candidate, zone)
+        if instant <= after_utc:
+            # The repeated hour's second pass: this reading already happened, at its
+            # earlier instant, before `after`.
+            continue
+        return instant
     return None
 
 
 def validate_recurrence(rrule_text: str, *, timezone_name: str, now: datetime) -> None:
     """Refuse a recurrence whose own occurrences would violate §14.2's floor.
 
-    Probes a handful of real occurrences rather than trusting the rule's `FREQ` alone,
-    because an hourly rule with a narrow `BYDAY`/`BYHOUR` filter can still be
-    well-spaced in practice, and a rule that merely *looks* dense on paper should not
-    be refused for a floor it never actually crosses.
+    Proves the complete UTC time grid rather than trusting a short prefix. Rules
+    outside the bounded proof are refused; no occurrence is silently skipped to
+    compensate for a rule whose interval has not been established.
     """
     zone = resolve_zone(timezone_name)
     try:
         # The anchor a task created `now` walks its series from (`_anchor`), so the
         # occurrences probed here are the ones it will actually fire on.
+        if len(rrule_text.splitlines()) != 1 or "DTSTART" in rrule_text.upper():
+            raise ValueError("Use a single recurrence rule.")
         rule = rrulestr(rrule_text, dtstart=_anchor(now, zone))
+        if not isinstance(rule, rrule):
+            raise ValueError("Use a single recurrence rule.")
     except (ValueError, TypeError) as error:
         raise InvalidRecurrenceError(f"'{rrule_text}' could not be parsed: {error}") from error
 
-    occurrences: list[datetime] = []
-    for candidate in rule:
-        if len(occurrences) >= _PROBE_COUNT + 1:
-            break
-        if _exists(candidate, zone):
-            occurrences.append(_to_utc(candidate, zone))
-
-    for earlier, later in itertools.pairwise(occurrences):
-        gap = later - earlier
-        if gap < MINIMUM_RECURRING_INTERVAL:
-            raise IntervalTooShortError(gap)
+    _prove_interval(rule, zone, now)
 
 
 @dataclass(frozen=True, slots=True)

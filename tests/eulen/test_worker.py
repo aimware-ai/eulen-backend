@@ -39,6 +39,7 @@ from eulen import worker as worker_module
 from eulen.accounts.credits import admitted_work_ceiling
 from eulen.accounts.jobs import sweep_holds, watch_identity_provider
 from eulen.agent.jobs import run_council, run_deep_research
+from eulen.agent.recovery import sweep_agent_runs
 from eulen.agent.tasks import run_scheduled_task
 from eulen.analytics.jobs import (
     deliver_outbound_events,
@@ -209,7 +210,9 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
 
     §18.5's hold sweep returns what metered work left open — a settled turn's retention, a
     hold a dead process stranded — and §25.2's nightly reconciliation compares the cost
-    ledger with its analytical copy. The identity watch inspects the key set the provider
+    ledger with its analytical copy. The agent-run recovery sweep dispatches again the Deep
+    Research runs and Council sessions that no worker holds and no job in the queue will pick
+    up (`eulen/agent/recovery.py`). The identity watch inspects the key set the provider
     publishes (§5.2), because the provider rotates inside its own container and that document
     is the one thing a student's sign-in depends on that this deployment can observe.
     """
@@ -226,6 +229,7 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         sweep_stalled_ingestions,
         sweep_stalled_turns,
         sweep_holds,
+        sweep_agent_runs,
         reconcile_cost_ledger,
         watch_identity_provider,
     )
@@ -949,7 +953,7 @@ def test_every_dispatch_in_the_application_names_its_queue() -> None:
 
 DISPATCHING_MODULES: frozenset[str] = frozenset(
     {
-        "eulen/agent/router.py",
+        "eulen/agent/runs.py",
         "eulen/analytics/router.py",
         "eulen/billing/router.py",
         "eulen/chat/attachment_router.py",

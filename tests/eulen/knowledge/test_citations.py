@@ -229,3 +229,18 @@ def test_an_answer_with_no_citations_passes() -> None:
     """Not a loophole: §10.12's terminal degradation *is* an explicitly uncited answer, so
     treating "no citations" as a failure would make the fallback unreachable."""
     assert citations.verify("Nothing is quoted here.", [passage()], chunks()).passed
+
+
+def test_an_answer_released_uncited_keeps_only_its_failed_citations() -> None:
+    """The failures stay for the failure rate; a span that verified goes with its marker, so
+    no source is shown for a claim the answer no longer attributes."""
+    passed = citations.Citation(quote="separates", index=1, page=None, span=(0, 10))
+    failed = citations.Citation(
+        quote="invented", index=2, page=None, span=(11, 20), verdict=Verdict.QUOTE_NOT_FOUND
+    )
+    unknown = citations.Citation(
+        quote="", index=9, page=None, span=(21, 24), verdict=Verdict.UNKNOWN_PASSAGE
+    )
+
+    assert citations.withdrawn((passed, failed, unknown)) == (failed, unknown)
+    assert citations.withdrawn(()) == ()

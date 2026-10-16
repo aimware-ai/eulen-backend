@@ -672,6 +672,14 @@ evaluation and calibration spend (§18.9 Group D) is not a kind of request-path 
 tracked on a **separate `activity` dimension** rather than by adding members here — see
 §32.72, which also records why extending this enum would be the wrong instrument.
 
+**Generation and compute purposes are separate. [DECIDED — founder, 2026-10-14]**
+PostgreSQL's `model_purpose` and `Purpose` retain the twelve generation values above.
+Ledger-only calls use `ComputePurpose`: `embedding` preserves the existing cost value;
+`reranking` identifies hosted cross-encoder compute. Neither creates a generation row.
+Query embeddings and hosted reranking are attributed to the request that caused them
+(hosted reranking since §32.83); corpus embeddings follow §18.9 Group C. Development
+activity remains orthogonal.
+
 Two rules attach to this and both are architectural, not conventional:
 
 1. **Auxiliary calls append, never prepend.** Compaction, memory extraction, title generation, Deep Research planning and Council cross-review each replay the unchanged system prompt + tools + history and add **one trailing user message**. Prepending or introducing a distinct system prompt invalidates the provider's prefix cache before the shared content, which is the single largest identified input-token lever in the product. **[EVIDENCE + ARCHITECTURE — synthesis §2.2; §32.32]**
@@ -1269,7 +1277,16 @@ deep_research_runs
   credits_reserved, credits_settled, started_at, finished_at
 ```
 
-The run executes on the worker (§24), streams progress into the thread's SSE channel (§7.5), and survives a client disconnect. Cancellation is a first-class operation and settles the ledger against work actually done.
+The run executes on the worker (§24) and survives a client disconnect and a worker restart. The rules that make that true, all in `eulen/agent/runs.py` and `eulen/agent/deep_research.py`:
+
+- **One executor at a time, fenced.** An executor claims the run under its row lock with a `lease_token` and `lease_expires_at`, renews the lease in the background (`agent_run_lease_seconds` 60, `agent_run_heartbeat_seconds` 15), and every write it makes about the run is conditional on holding that token. An executor that stalled and was replaced finds it is no longer the holder before it writes anything.
+- **Durable checkpoints.** `deep_research_runs.checkpoint` (jsonb) holds the dial and language the hold was sized for, the plan, every finished round with its transcript, the evidence gathered, the remaining search allowance, the stop reading and, once written, the report draft. A round is committed together with its checkpoint, so a retried or redelivered job continues from the last finished round: it does not plan again, repeat a search or write the report twice. A non-final failure hands the lease back and retries; only the final attempt fails the run.
+- **Every call is on the ledger when it completes.** The write-ahead lines (`Turn.enable_write_ahead`) are persisted per call, so work done before a crash is never lost and, being `step_key`-idempotent, never charged twice; a resumed executor reads what the run has already spent (`student_spend`) and sizes its next step holds against it.
+- **Exactly-once settlement.** Delivering the report, settling the hold and ending the run are one transaction under the row lock; `settle` and `release` are idempotent by status. A redelivered job finds a terminal run and does nothing.
+- **Recovery.** `sweep_agent_runs` (every 60 s, §24.4) re-dispatches a run that has no live lease, is older than `agent_run_redispatch_seconds` (120) and has no job of its latest dispatch still in the queue, under a fresh deterministic job name `run_deep_research:{id}:{dispatch#}`. It covers a run no one ever dispatched (a scheduled task's run, a broker that was down at that moment) as well as one the queue gave up on.
+- **Searches rank with the query vector.** Each search embeds its query with the same embedder a chat turn's retrieval uses (`ChatRuntime.embed`, held by the worker as `AgentRuntime.embed`) and ranks with the vector arm; the embedding call is a ledger line of the run's own, written with its round, and where no embedding model is configured or the provider cannot answer the search ranks lexically, as a turn does (§11.6). A deadline-prep task's search is embedded and charged the same way, to the task's own action.
+- **A skill shapes the report, never the search.** A scheduled research task's skill body is kept on the run's checkpoint and prefaces only the report-writing call (ordinary user-role content, as a turn folds a skill, §15.2); the question the run plans and searches from is the instruction alone. The same holds for a deadline-prep task's retrieval query.
+- **Progress and Cancel.** Each finished round publishes `research_progress` (with `run_id`) to the run's own stream, `GET /v1/deep-research/{id}/stream` (resumable with `Last-Event-ID`), and to the thread's activity stream, so every participant of a shared thread sees it. `POST /v1/deep-research/{id}/cancel` records `cancel_requested_at` under the row lock: a run no executor holds is closed there and its hold released; a held run's executor sees the request before its next provider call, stops, and settles what it performed. Cancellation and the delivery of a report are decided under the same lock, so a cancelled run is never delivered; a report already written is still charged, because it was written.
 
 **Stop condition.** The hardest engineering question in the feature is *when to stop*, and the naive answer — asking the model after every batch "do we have enough yet?" — is exactly the token-burning pattern the economic discipline exists to prevent, scaling linearly with crawl depth. Eulen uses a **statistical stop signal computed from term statistics alone, with no LLM and no embeddings**:
 
@@ -1278,9 +1295,11 @@ confidence = 0.4·coverage + 0.3·consistency + 0.3·saturation
 saturation = 1 − (recent_new_term_rate / initial_new_term_rate)
 ```
 
-Saturation is the diminishing-returns signal that most directly answers "are we still learning anything new." **The weights and the 0.7 default threshold are unvalidated defaults, not laws** — they are calibrated against Eulen's own corpora before shipping, **separately per language**, because the coverage term is purely lexical and surface term-frequency is a poor coverage proxy under Arabic morphology (lemmatization, or a fallback to an embedding-based strategy, is required on the Arabic side). The implementation ports the small (~120-line) strategy rather than vendoring a 1,900-line module. **[EVIDENCE + ARCHITECTURE — synthesis §2.10; §32.47]**
+Saturation measures diminishing new-term rates over searched source evidence. The hybrid policy uses semantic coverage with lexical consistency and saturation, thresholds 0.55 for English and 0.70 for Arabic, and explicit source/batch minimums. These remain development thresholds: the existing calibration is not independent held-out evidence and does not demonstrate the requested ≤0.25% premature-stop bound. Provider-matched calibration and independent multi-source validation are required (§32.47).
 
-A **hard batch ceiling and a hard credit ceiling** bound every run regardless of what the confidence signal says, so a pathological query cannot consume an entire window.
+**The signal reads substance, not packaging.** Term statistics are taken over the evidence text of each *distinct source* only; the citation wrapper, source headers and disclosure boilerplate Eulen adds around a passage are not evidence and are excluded, so they cannot register as agreement or as "nothing new". A reading is only trusted once it rests on `deep_research_stop_min_sources` (3; `_ar` for Arabic) distinct sources and `deep_research_stop_min_batches` (2) searched rounds: a run that has seen one source repeated, or whose searches were refused, is not saturated, it is under-informed. A round that could not search (allowance spent, search failure) is not a "nothing new" batch and does not advance saturation. Arabic terms are within-word character trigrams over letters folded for the common orthographic variants, with the definite article and clitic prefixes removed and a stop-word list, so the signal does not depend on a lemmatiser.
+
+A **hard batch ceiling and a hard credit ceiling** bound every run regardless of what the confidence signal says, so a pathological query cannot consume an entire window. A run that ends because its search allowance was spent says so (`stop_reason = search_ceiling`) rather than claiming saturation.
 
 ### 12.4 Tier gate
 
@@ -1343,6 +1362,8 @@ Council has **its own Low/Medium/High dial, independent of the Chat dial** — a
 
 Its Escape-exclusivity is **confirmed to be a product/positioning choice, not an economic necessity** — simulated margin impact is negligible (within ±0.1 percentage points) on both Mach and Escape. That is worth recording precisely so it is never later defended on cost grounds it does not have. **[EVIDENCE — `EULEN_UNIT_ECONOMICS.md` §10.2]**
 
+**A deliberation is a durable, resumable, cancellable job, by the rules of §12.3.** It takes the same fenced lease, stores each take and review the moment it completes (`council_takes.position` gives a panelist's call its identity and the deliberation a stable order, and makes a resumed call idempotent), and a retried or recovered job makes only the calls it still owes. The calls of a stage run in a task group, so one failing cancels its siblings instead of leaving them spending after the session was released. It runs at the reasoning setting its hold was sized for (stored on the session), not at whatever the student's dial reads when a worker gets to it. `POST /v1/council/sessions/{id}/cancel` and `GET /v1/council/sessions/{id}/stream` behave as their Deep Research counterparts; "your session is ready" is raised on completion only. **[ARCHITECTURE — 2026-10-13; `eulen/agent/council.py`]**
+
 **One hold for the whole session, at every call's hard bound; an exact charge at the end.** A Council session holds its panelists' takes at their prompts' bounds, each review at the other takes' output caps, and the synthesis at every call's cap — all of it before the first call — and is charged the exact catalogued cost of the calls it made (§18.5, §18.6). The panelist count is `council_panelist_count` (4), and the same setting sizes both the hold and the economics simulator, so the two cannot diverge. **[DECIDED — founder, 2026-09-27; `eulen/agent/council.py`]**
 
 ---
@@ -1381,9 +1402,10 @@ Semantics, each closing a real bug class documented in `deepseek-harness`'s own 
 
 | Rule | Why |
 |---|---|
-| **Minimum recurring interval: 5 minutes** | A floor that prevents a runaway schedule from becoming a self-inflicted denial of service |
+| **Occurrences are found without walking the task's whole history** | A minutely or hourly rule is generated from the last lattice point before the lookup rather than from `DTSTART` (`scheduling._walk_start`), so a five-minute task a year old costs the occurrences near now, not ~105,000 per advance; the series is the same one (checked against the full walk over seeded random cases and DST transitions), and `COUNT` and the daily-and-longer frequencies, whose series depends on where they start, still walk from the anchor. The zone database is a declared dependency (`tzdata`), not the host's |
+| **Minimum recurring interval: 5 minutes** | Admission proves the entire UTC time grid against every future offset change in the locked `tzdata` package; a short prefix cannot establish this floor. `dateutil` parses RFC rules and Whenever's public TZif/POSIX transition API supplies timezone changes. Single-rule validation is bounded to 20,000 transitions; `COUNT` is at most 4,096. Rules whose safety cannot be proved are rejected, even if additional filters might make them safe. Existing rows are revalidated when advancing or resuming; an unproven schedule pauses with a recorded reason rather than queuing an unsafe next occurrence. **[DECIDED — founder, 2026-10-14: preserve the floor and reject rules unprovable within bounded validation; never silently skip close occurrences.]** |
 | **All instants stored RFC-3339 UTC**, with an **explicit timezone required** on the task — never inferred from context | An inferred timezone silently misfires for a travelling student |
-| **DST gaps rejected; DST overlaps resolve to the earlier instant** | Both are otherwise silent, once-a-year misfires |
+| **DST gaps rejected; DST overlaps resolve to the earlier instant; occurrences strictly increase in UTC** | Both are otherwise silent, once-a-year misfires; and a repeated wall-clock hour must never hand the scheduler an instant it has already booked (`next_occurrence` returns only instants strictly after the one asked after, so a job that runs late through a fall-back cannot violate `task_runs`' unique `(task_id, scheduled_instant)`) |
 | **A fork does not inherit its parent's reminders** (§7.3) | Fork-on-edit would otherwise duplicate standing jobs |
 | **Runs are idempotent per `(task_id, scheduled_instant)`** | A dispatcher retry must never double-charge or double-notify |
 
@@ -1415,7 +1437,9 @@ Agent tasks, Deep Research and Council all issue tool calls in a loop, and a run
 - **Repeat-tool-reminder** — an advisory loop-breaker chained on canonicalized (tool name + arguments), where untracked bookkeeping calls correctly do *not* launder a detected loop.
 - **Cooperative per-tool timeouts**, declared by the tool itself rather than imposed uniformly.
 
-Plus **hidden, non-model-facing budgets** on web-search result count, query count and output characters, with **round-robin merging across multiple queries** rather than concatenate-and-truncate — which keeps the tool schema stable regardless of budget changes and gives better coverage per token. **[EVIDENCE + ARCHITECTURE — synthesis §2.19; §32.49]**
+Plus **hidden, non-model-facing budgets** on web-search result count, query count and output characters, with **round-robin merging across multiple queries** rather than concatenate-and-truncate — which keeps the tool schema stable regardless of budget changes and gives better coverage per token.
+
+**The semantics are per run unless stated.** The tool-call ceiling, the query budget and the result budget are per *run*, carried across rounds in the checkpoint; the result and query budgets are *paced* (each round may use its share of what remains of the rounds left, so the first round cannot spend the run's whole allowance); the output-character budget is per *round*. The calls of one model turn run together and are admitted call by call against the ceilings, merged round-robin across the turn's queries so no query's results are crowded out by an earlier one, and every result that is dropped, refused or already known is answered to the model in words (a notice), never silently truncated — evidence the model was not shown is never counted as seen. A repeated query is remembered across rounds (the repeat guard spans the run). **[EVIDENCE + ARCHITECTURE — synthesis §2.19; §32.49]**
 
 ### 14.5 Tier gate and downgrade
 
@@ -1828,7 +1852,7 @@ What remains here is the genuinely complete list of model-related cost Aimware a
 | **Corpus embedding generation** | §10.4, every chunk of the book library | **No** |
 | **Re-OCR and re-embedding after an engine or model change** | §33 items 1 and 12; a real, recurring possibility, not hypothetical | **No** |
 | Grobid reference extraction | §16.4, per academic PDF | **No** (CPU, not tokens) |
-| Cross-encoder reranking | §10.5, every grounded turn — a hosted GPU rerank route (`retrieval_reranker_base_url`), not in-process CPU | **No** (platform-borne compute, like the query embedding; never charged to the student) |
+| Cross-encoder reranking with no triggering action | §10.5 — an evaluation run or a background sweep; every rerank a turn or a Deep Research run asks for is charged to that action instead (§32.83) | **No** — recorded with the `reranking` compute purpose from the provider's receipt; the provider's spend fuse applies before a call or retry. Missing usage is unverified, never a measured zero. |
 
 **Memory operations are deliberately absent from Group C.** Under the attribution rule above they belong to the user's buckets in full — lifecycle judgements, embedding on write, and re-embedding after a panel edit — and are charged exactly, through the turn's retention (turn-triggered) or directly (panel-initiated). They are recorded here only to make their absence legible rather than look like an oversight.
 
@@ -2347,8 +2371,8 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 | Messages | `POST /v1/threads/{id}/messages` (SSE), `POST /v1/messages/{id}/regenerate`, `PATCH /v1/messages/{id}` (edit → fork), `DELETE /v1/messages/{id}` (soft) — each submission `mode: queue` (default) or `steer` (§7.9) |
 | Turn queue | `GET/PATCH/DELETE /v1/turn-requests/{id}` (read, reword or withdraw a waiting submission), `GET /v1/threads/{id}/activity` (SSE: what runs and what waits, §7.9) |
 | Generations | `GET /v1/generations/{id}/stream` (reattach and follow live, `Last-Event-ID`), `POST /v1/generations/{id}/cancel` (Stop, §7.9) |
-| Deep Research | `POST /v1/threads/{id}/deep-research`, `GET /v1/deep-research/{id}` |
-| Council | `POST /v1/council/sessions`, `GET /v1/council/sessions/{id}` |
+| Deep Research | `POST /v1/threads/{id}/deep-research`, `GET /v1/deep-research/{id}`, `POST /v1/deep-research/{id}/cancel`, `GET /v1/deep-research/{id}/stream` (SSE, `Last-Event-ID`) |
+| Council | `POST /v1/council/sessions`, `GET /v1/council/sessions/{id}`, `POST /v1/council/sessions/{id}/cancel`, `GET /v1/council/sessions/{id}/stream` (SSE, `Last-Event-ID`) |
 | Memory | `GET/POST /v1/memories`, `PATCH/DELETE /v1/memories/{id}` — every fact carries `depends_on`, `university`, `major` and `applies_now` (§11.7), and `applies_to_every_answer` (§11.5's standing slot; the student may set it on create or patch) |
 | Library | `GET/POST /v1/library`, `POST /v1/library/import/{vendor}`, `DELETE /v1/library/{id}` |
 | Attachments | `POST /v1/attachments` (presigned upload), `GET /v1/attachments/{id}` |
@@ -2934,9 +2958,11 @@ Each record states the decision, the constraint that determines it, the alternat
 **Governs.** §5.6, §11.2–§11.7, §26.2.
 
 ### 32.47 Deep Research stop condition
-**Decision.** A statistical confidence signal from term statistics alone, calibrated per language, with hard batch and credit ceilings.
-**Constraint.** The naive stop condition — asking the model after every batch — is the token-burning pattern the economic discipline exists to prevent, and scales linearly with depth. The chosen signal costs zero inference. Its weights and threshold are unvalidated defaults, and its coverage term is purely lexical, which is a known weakness under Arabic morphology.
-**Ruled out.** Vendoring a 1,900-line module for a ~120-line strategy; a fixed batch count (either wasteful or premature depending on the query).
+**Policy.** Hybrid semantic coverage with lexical consistency and saturation, per-language thresholds and hard batch, search and credit ceilings. Current development thresholds are 0.55 English and 0.70 Arabic. Stopping remains enabled; lowering a threshold or disabling useful stopping to pass validation is not an acceptable calibration.
+**Runtime.** Coverage embeds the question and each new passage, normalises passages before pooling per source, and averages the best `min_sources` source cosines. It costs one query embedding plus one embedding per distinct passage text, not one call per round. Every retrieval and stopping embedding is held before execution and its actual receipt is written to the run's ledger. Cancellation and lost leases stop provider work. Cached stopping vectors and recorded round coverage survive worker recovery without re-embedding completed evidence.
+**Degradation.** Missing, invalid or failed semantic measurements invalidate the earlier coverage score. Switching semantic measurement off does not apply the semantic threshold to lexical coverage. Ceilings bound the remaining research; this is failure handling, not an efficiency success.
+**Existing evidence is exploratory.** `eval/stop/v1` has only 22 authored questions. Arrival variants are correlated, the questions and sources were used in threshold selection, and clause labels automatically preserve curated sources despite judge disagreement. The recorded embedding model is BGE-M3 while the committed economics profile uses Qwen. These data cannot establish independent sufficiency, production answer quality, provider-matched thresholds, or the ≤0.25% safety guarantee. Simulated context token estimates are not measured provider bills or end-to-end latency.
+**Acceptance.** Freeze calibration, model, stopping code and thresholds before held-out scoring. Independently review clause sufficiency, evidence agreement and diversity, resolve disagreements blindly, exclude calibration overlap, and cluster related questions, translations, sources and repeated runs. Report premature stops and a valid one-sided 95% upper bound over independent clusters, plus conditional-on-stopping error rates and actual paired baseline costs, tokens, quality, coverage and latency. Unresolved labels, insufficient independent samples or a failing bound prevent closure. A zero-failure per-language exact bound needs at least 1,197 independent units; simultaneous claims for both languages need multiplicity control and more units. No held-out proof or production-efficiency closure is currently claimed.
 **Governs.** §12.3.
 
 ### 32.48 Recurring monitoring fails honestly
@@ -3000,6 +3026,7 @@ Two costs of the adopted model were examined and accepted: a member reading a lo
 ### 32.56 Notification delivery
 **Decision.** In-app via the SSE events stream plus email at MVP, with durable `notifications` rows and a transport-agnostic model.
 **Constraint.** MVP is web-only, but Stage 2/3 native clients will need push. A transport-agnostic model means adding push later adds a deliverer, not a schema migration. Durable rows matter because a student who was offline must still see an agent-task result.
+**Crash recovery.** Deep Research task results and Council-ready notices are recorded in the same transaction as the run's terminal state and settlement. Stream/email delivery follows commit; a worker lost between commit and channel delivery cannot lose the in-app row. Muted categories and deleted accounts still create no notification.
 **Governs.** §17.4.
 
 ### 32.57 Auxiliary calls are billed to their triggering turn — *this document's original decision, superseded*
@@ -3345,6 +3372,14 @@ No other document required an edit, and none was made to one.
 **That mismatch was closed on 2026-09-27.** `economics/` now models the web-search pool as its own pair of buckets beside the general pool and the overage ledger (`economics/eulen_economics/buckets.py`), at the decided caps, and §18.1's worst-case bound includes it; §33.2 item 9 is closed. The per-tier COGS ceilings were re-derived accordingly.
 
 **One further statement was too pessimistic as written**, unrelated to the pool question, and has now been corrected: `EULEN_UX_BLUEPRINT.md` §12.7's "no Arabic-language academic source with genuine public API access was found" is narrowed to the §10.7.1 position — DOAJ and OpenAlex both expose free, key-less Arabic-language filtering, so Arabic academic grounding is reachable; what remains unreachable is an Arabic-*specialist* index without a negotiated licence.
+
+### 32.83 Hosted reranking is charged to the action that asked for it — *superseding 2026-10-14's platform-borne decision*
+**Superseded decision (founder, 2026-10-14).** Hosted cross-encoder reranking was platform-borne compute in §18.9 Group C, never charged to the student.
+**Superseding decision (founder, 2026-10-15).** Reranking is metered, attributed, recorded and reconciled like every other call a student's request causes, with no missing or duplicate charge.
+**Evidence that prompted it.** The paired Deep Research pilot (run 38659510195) reconciled every generation and embedding receipt to a ledger line on the run's reservation, but its 57 hosted rerank receipts reached only the platform cost stream, with no line on any student's reservation.
+**Implementation.** `Reranker.rerank` takes the caller's `charge`; each rung that holds a request (book library, personal material, academic, paper passages, web search) binds it to the request's action through `knowledge.charging.charger`, which charges the student's reservation and falls back to Eulen's record only where the request has none. Each billed provider receipt, including each billed retry attempt, is charged exactly once, to the action or to Eulen, never both. A route with no per-token price (a self-hosted server) charges nobody. Covered by `tests/eulen/knowledge/test_rerank.py` and, against the real ledger, `tests/eulen/knowledge/test_visual_page_source.py`.
+**Recorded rather than deleted** so the reversal is legible to a later reader.
+**Governs.** §10.5, §18.9, §25.2.
 
 ---
 

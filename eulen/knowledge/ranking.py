@@ -67,7 +67,7 @@ from eulen.knowledge.models import (
     PageEmbeddingRole,
 )
 from eulen.knowledge.passages import Passage
-from eulen.knowledge.rerank import Reranker
+from eulen.knowledge.rerank import Charge, Reranker
 from eulen.knowledge.silos import Silo
 
 logger = logging.getLogger(__name__)
@@ -392,6 +392,7 @@ async def rank(
     top_k: int,
     floor: float,
     rerank_ceiling: int = 0,
+    charge: Charge | None = None,
 ) -> tuple[Passage, ...]:
     """Stages 2 through 4, and the relevance floor beneath them (§10.5, §10.11).
 
@@ -419,7 +420,7 @@ async def rank(
         return ()
     passages = [as_passage(candidate, score, disclosure=disclosure) for candidate, score in scored]
     shortlist = passages[: max(1, rerank_ceiling)] if rerank_ceiling else passages
-    reordered = await reranker.rerank(query, shortlist)
+    reordered = await reranker.rerank(query, shortlist, charge=charge)
     return tuple(reordered[:top_k])
 
 

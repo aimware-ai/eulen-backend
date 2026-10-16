@@ -10,20 +10,23 @@ carrying the run's whole deduplicated bibliography exactly as a grounded chat tu
 passage block does).
 
 **Token effect:** the largest single generation this backend produces — up to
-`deep_research_batch_ceiling` batches, each up to `deep_research_tool_call_ceiling`
-search calls, plus one synthesis pass over the accumulated bibliography. Charged exactly
-what every call it made cost at catalogued prices (§18.6), like an ordinary turn.
+`deep_research_batch_ceiling` batches, each a tool-calling loop whose searches are bounded by
+the run's hidden budgets (`research_tools.py`), plus one synthesis pass over the accumulated
+bibliography. Charged exactly what every call it made cost at catalogued prices (§18.6), like
+an ordinary turn.
 
 **KV cache effect:** each batch's own tool-calling loop appends only (§9.4,
 `toolloop.py`); across batches, each batch's instruction is itself appended to the
-growing, never-rewritten transcript.
+growing, never-rewritten transcript. A run resumed from a checkpoint replays the stored
+transcript verbatim, so the prefix a restarted worker sends is the one the run left.
 
 ---
 
 **The stop condition is computed, never asked for** (§12.3, `stopcondition.py`) — no
-model call decides when a run has read enough. **A hard batch ceiling and a hard
-tool-call ceiling bound every run regardless of what the confidence signal says**
-(§12.3).
+model call decides when a run has read enough, and what it is computed from is the passages
+the model was shown, never the scaffolding around them. **A hard batch ceiling and a hard
+search allowance bound every run regardless of what the confidence signal says** (§12.3): a
+run that cannot search any more stops with `SEARCH_CEILING`, which is not saturation.
 
 **Metered step by step, and the report is paid for first** (§12.3, §18.5, §18.6). `start`
 holds the plan, the first research round and the report's synthesis — the synthesis at
@@ -40,16 +43,37 @@ Eulen's or the provider's side is released and its calls recorded as Eulen's (§
 
 **Confirmation is a server-enforced precondition, not client courtesy** (§12.2).
 `start` refuses outright, before any reservation, when `confirmed` is not `True`.
+
+## Durable, resumable, and settled once
+
+**Every call is in the ledger when it completes** (`Turn.enable_write_ahead`), so an
+interruption loses progress and never cost. **Every finished round is a checkpoint**
+(`checkpoint.py`), written in the transaction that records it and fenced by the run's lease
+(`runs.py`), so a run that is stopped — a deploy, a crash, a lost lease — is picked up again
+by the next worker to claim it and continues from its last round, with its allowances, its
+transcript and its evidence as they were. A transient failure is retried the same way (the
+job is retried with backoff and resumes); only the **last** attempt, or running out of the
+hold's lifetime, fails the run and refunds it.
+
+**A run ends in exactly one transaction.** Delivering the report, marking the run complete and
+settling its hold are one commit that re-reads the cancellation request under the row lock: a
+run is completed *or* cancelled, never both, nothing is delivered after a Cancel was honoured,
+and a job redelivered after the commit finds a terminal run and does nothing. A failure at
+that point is not terminal: the draft is already checkpointed, so the retry delivers it
+without another provider call.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Final
+from typing import Any, Final, Protocol
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -57,26 +81,43 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
 from eulen.accounts import errors
-from eulen.accounts.credits import CreditService, refusal_error
+from eulen.accounts.credits import CreditService, Recorded, refusal_error
 from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for, permits
-from eulen.accounts.ledger import Purpose, reservation_for
+from eulen.accounts.ledger import ComputePurpose, ModelCall, Purpose, Reservation, reservation_for
 from eulen.accounts.metering import AbsorbedCause, Action
 from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.agent.models import DeepResearchRun, DeepResearchStatus, DeepResearchStopReason
-from eulen.agent.research_tools import EmbedFn, ResearchBudget, SearchContext, build_search_tool
-from eulen.agent.stopcondition import StopWeights, new_statistics
-from eulen.agent.toolloop import ToolLoopResult, ToolRunSet, run_tool_loop
+from eulen.agent import research_tools, runs
+from eulen.agent.checkpoint import RoundRecord, RunCheckpoint, UnsupportedCheckpointError
+from eulen.agent.models import (
+    DeepResearchRun,
+    DeepResearchStatus,
+    DeepResearchStopReason,
+    TaskRun,
+)
+from eulen.agent.research_tools import ResearchBudget, SearchContext, build_search_tool
+from eulen.agent.runs import Outcome
+from eulen.agent.stopcondition import (
+    Evidence,
+    RunTermStatistics,
+    StopWeights,
+    new_statistics,
+    semantic_coverage,
+    unit,
+)
+from eulen.agent.toolloop import StopRequestedError, ToolRunSet, run_tool_loop
 from eulen.chat import service as chat_service
 from eulen.chat.models import MessageCitation, Thread
 from eulen.chat.streaming import (
     GenerationStream,
     NotificationStream,
+    ThreadActivity,
     done,
     error,
     research_progress,
+    stopped,
 )
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
@@ -97,6 +138,9 @@ from eulen.knowledge import citations as citation_rules
 from eulen.knowledge import corpus, passages
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.runtime import KnowledgeRuntime
+from eulen.knowledge.text import query_language
+from eulen.retention.models import Notification, NotificationCategory
+from eulen.retention.notifications import Notifier
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +188,7 @@ grounded answer that drew on academic sources."""
 
 
 def _stop_weights(settings: AppSettings, *, arabic: bool) -> StopWeights:
-    """§12.3's weights and threshold, calibrated separately per language."""
+    """§12.3's weights and one language's calibration of them."""
     return StopWeights(
         coverage=settings.deep_research_stop_weight_coverage,
         consistency=settings.deep_research_stop_weight_consistency,
@@ -154,6 +198,15 @@ def _stop_weights(settings: AppSettings, *, arabic: bool) -> StopWeights:
             if arabic
             else settings.deep_research_stop_threshold
         ),
+        min_sources=(
+            settings.deep_research_stop_min_sources_ar
+            if arabic
+            else settings.deep_research_stop_min_sources
+        ),
+        min_batches=settings.deep_research_stop_min_batches,
+        # These thresholds belong to the semantic calibration even if its measurement
+        # is disabled. They must never be applied to lexical coverage instead.
+        semantic=True,
     )
 
 
@@ -239,6 +292,8 @@ async def start(
     client: InferenceClient,
     settings: AppSettings,
     now: datetime | None = None,
+    origin: dict[str, str] | None = None,
+    skill_body: str | None = None,
 ) -> DeepResearchRun:
     """§12.2's one entry point for both doors: refuse, hold, then open the run.
 
@@ -246,6 +301,12 @@ async def start(
     not entitled, then Mach's own rolling allowance, then the general pool's own
     admission. Nothing expensive happens before the last of these — the hold is the
     first thing that can cost anything.
+
+    The reasoning dial and language the hold was sized for are recorded on the run's
+    checkpoint, so the run executes at the setting its hold covers whatever the student
+    changes while it waits. `origin` names the scheduled-task occurrence that launched the run,
+    if one did, so the run can report back to it when it ends. `skill_body` is that task's skill,
+    if it has one: it shapes the report the run writes and nothing the run searches for.
     """
     if not confirmed:
         raise errors.confirmation_required()
@@ -287,6 +348,12 @@ async def start(
         query=query,
         reservation_id=admission.reservation.id,
         credits_reserved=admission.reservation.credits,
+        checkpoint=RunCheckpoint(
+            dial=user.reasoning_default.value,
+            language=user.preferred_language.value,
+            origin=origin,
+            skill=skill_body,
+        ).to_json(),
     )
     session.add(run)
     await session.flush()
@@ -309,8 +376,10 @@ class RunCollaborators:
         knowledge: KnowledgeRuntime,
         stream: GenerationStream,
         notifications: NotificationStream,
+        activity: ThreadActivity,
         settings: AppSettings,
-        embed: EmbedFn | None = None,
+        notifier: Notifier | None = None,
+        embed: research_tools.EmbedFn | None = None,
     ) -> None:
         self.database = database
         self.client = client
@@ -320,364 +389,981 @@ class RunCollaborators:
         self.knowledge = knowledge
         self.stream = stream
         self.notifications = notifications
+        self.activity = activity
         self.settings = settings
+        self.notifier = notifier
         self.embed = embed
 
 
-async def execute(run_id: uuid.UUID, collaborators: RunCollaborators) -> None:
-    """The worker job body: plan, batch until satisfied or bound, synthesise, settle.
+async def request_cancel(
+    metering: CreditService,
+    session: AsyncSession,
+    run: DeepResearchRun,
+    subscription: Subscription,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """A student's Cancel (§12.3). The caller holds the run's row lock.
 
-    Idempotent against a redelivery that finds the run already terminal — §24.3
-    assumes at-least-once execution, and a run that has already reached `completed`,
-    `cancelled` or `failed` is not re-run.
+    Records the request, and — when no executor is alive to see it — closes the run itself:
+    its hold is settled against the work it performed (nothing, for a run that never
+    started) and nothing is delivered. Returns whether the run was closed here; `False`
+    means a live executor will close it at its next step, or that the run had already ended.
+    """
+    moment = now if now is not None else datetime.now(UTC)
+    if run.status not in (DeepResearchStatus.QUEUED, DeepResearchStatus.RUNNING):
+        return False
+    if run.cancel_requested_at is None:
+        run.cancel_requested_at = moment
+    if runs.lease_is_live(run, moment):
+        return False
+    await _close_cancelled(metering, session, run, subscription, at=moment)
+    return True
+
+
+async def _close_cancelled(
+    metering: CreditService,
+    session: AsyncSession,
+    run: DeepResearchRun,
+    subscription: Subscription,
+    *,
+    at: datetime,
+    reservation: Reservation | None = None,
+    recorded: Sequence[Recorded] = (),
+) -> None:
+    """Finish a run as cancelled, settling what it did. The caller holds the row lock.
+
+    Settled rather than released: a run that performed work is charged for exactly that
+    (§12.3), and one that performed none is charged nothing and gets its whole hold back.
+    """
+    run.status = DeepResearchStatus.CANCELLED
+    run.stop_reason = DeepResearchStopReason.CANCELLED
+    run.finished_at = at
+    runs.surrender(run)
+    held = reservation
+    if held is None and run.reservation_id is not None:
+        held = await reservation_for(session, run.reservation_id)
+    if held is not None:
+        if recorded or await metering.student_spend(session, held.id) > 0:
+            await metering.settle(session, subscription, reservation=held, calls=recorded, at=at)
+        else:
+            # Nothing was done, so nothing is charged and the whole hold goes back — a release,
+            # as a run that never started has always been.
+            await metering.release(session, subscription, reservation=held, at=at)
+
+
+@dataclass(slots=True)
+class _Claimed:
+    """Everything an executor needs, read once under the claim's row lock."""
+
+    run_id: uuid.UUID
+    token: uuid.UUID
+    user_id: uuid.UUID
+    thread_id: uuid.UUID
+    query: str
+    plan: DeepResearchPlan | None
+    language: Language
+    university_id: uuid.UUID | None
+    major_id: uuid.UUID | None
+    dial: ReasoningTemperature
+    shared: bool
+    subscription: Subscription
+    reservation: Reservation
+    checkpoint: RunCheckpoint
+    carried: Decimal
+
+
+async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed | Outcome:
+    """Take the lease on a run, or say why there is nothing for this executor to do.
+
+    Under the row lock, in one transaction: a finished run is left alone (§24.3's at-least-once
+    delivery); a run another executor is working is left to it; a run whose hold was closed by
+    someone else is failed rather than run unpaid; a run whose student cancelled while nobody
+    was executing it is closed as cancelled; and anything else is given to this executor, with
+    the state it needs read back — the hold from the ledger (only the ledger records whether
+    purchased credits paid for it, and a refund has to return them there), what the run has
+    already spent, and its checkpoint.
     """
     settings = collaborators.settings
-
+    now = datetime.now(UTC)
+    ended: tuple[str, uuid.UUID, uuid.UUID, Notification | None] | None = None
     async with collaborators.database.session() as session:
-        # Locked for the `queued` → `running` move: the cancel route takes the same lock to
-        # decide whether a still-queued run is its to release, so exactly one side does.
         run = await session.get(DeepResearchRun, run_id, with_for_update=True)
         if run is None or run.status not in (DeepResearchStatus.QUEUED, DeepResearchStatus.RUNNING):
-            return
+            return Outcome("terminal")
+        if runs.lease_is_live(run, now):
+            assert run.lease_expires_at is not None
+            return Outcome("leased", retry_after=(run.lease_expires_at - now).total_seconds() + 1)
         user = await session.get(User, run.user_id)
         if user is None or run.reservation_id is None:  # pragma: no cover — invariant
-            return
-        # Read back from the ledger rather than rebuilt from the run row: only the ledger
-        # records whether purchased credits paid for this, and a refund has to return them
-        # there — rebuilt with `from_overage=False`, an overage-funded run's refund landed
-        # in the rolling window, a purchase silently converted into an allowance.
+            return Outcome("terminal")
+        subscription = await resolve_subscription(session, run.user_id)
         reservation = await reservation_for(session, run.reservation_id)
-        if reservation is None:
+        checkpoint: RunCheckpoint | None
+        try:
+            checkpoint = RunCheckpoint.from_json(run.checkpoint)
+        except UnsupportedCheckpointError:
+            checkpoint = None
+        if checkpoint is None:
+            # Written by a version of the code this worker is not: it cannot be resumed from, and
+            # retrying would only meet it again. Fail the run and give the hold back rather than
+            # leaving it to be dispatched, and to fail, for as long as the hold lasts.
+            logger.error(
+                "A run's checkpoint is of a version this worker cannot read; failing the run",
+                extra={"deep_research_run_id": str(run.id)},
+            )
+            run.status = DeepResearchStatus.FAILED
+            run.stop_reason = DeepResearchStopReason.FAILED
+            run.finished_at = now
+            runs.surrender(run)
+            if reservation is not None:
+                await collaborators.credits.release(
+                    session, subscription, reservation=reservation, at=now
+                )
+            ended = ("failed", run.thread_id, run.user_id, None)
+        elif reservation is None:
             # Closed already — settled or released by whoever closed it — so there is
             # nothing left to charge this run against, and running it would be unpaid work.
             run.status = DeepResearchStatus.FAILED
             run.stop_reason = DeepResearchStopReason.FAILED
-            run.finished_at = datetime.now(UTC)
-            await session.flush()
-            return
-        subscription = await resolve_subscription(session, run.user_id)
-        run.status = DeepResearchStatus.RUNNING
-        run.started_at = datetime.now(UTC)
-        await session.flush()
-        user_id = run.user_id
-        thread_id = run.thread_id
-        # Read as the run starts rather than when it was requested: a report lands where the
-        # thread is *now*, so a thread shared since the request is a group's report (§16.5).
-        thread = await session.get(Thread, thread_id)
-        shared = thread is not None and thread.shared_thread_id is not None
-        query = run.query
-        language = user.preferred_language
-        university_id = user.university_id
-        major_id = user.major_id
-        dial = user.reasoning_default
+            run.finished_at = now
+            runs.surrender(run)
+            report = await _report_origin(session, checkpoint.origin, "failed", None)
+            notice = None
+            if report is not None and collaborators.notifier is not None:
+                notice = await collaborators.notifier.record_for(
+                    session,
+                    run.user_id,
+                    category=NotificationCategory.AGENT_TASK_RESULT,
+                    payload=report,
+                )
+            ended = ("failed", run.thread_id, run.user_id, notice)
+        elif run.cancel_requested_at is not None:
+            await _close_cancelled(
+                collaborators.credits, session, run, subscription, at=now, reservation=reservation
+            )
+            ended = ("cancelled", run.thread_id, run.user_id, None)
+        else:
+            token = runs.grant(run, now, settings.agent_run_lease_seconds)
+            run.status = DeepResearchStatus.RUNNING
+            run.started_at = run.started_at or now
+            if checkpoint.dial is None:
+                checkpoint.dial = user.reasoning_default.value
+                checkpoint.language = user.preferred_language.value
+                run.checkpoint = checkpoint.to_json()
+            thread = await session.get(Thread, run.thread_id)
+            return _Claimed(
+                run_id=run.id,
+                token=token,
+                user_id=run.user_id,
+                thread_id=run.thread_id,
+                query=run.query,
+                plan=DeepResearchPlan.model_validate(run.plan) if run.plan is not None else None,
+                language=Language(checkpoint.language or user.preferred_language.value),
+                university_id=user.university_id,
+                major_id=user.major_id,
+                dial=ReasoningTemperature(checkpoint.dial),
+                # Read as the run starts rather than when it was requested: a report lands
+                # where the thread is *now*, so a thread shared since the request is a
+                # group's report (§16.5).
+                shared=thread is not None and thread.shared_thread_id is not None,
+                subscription=subscription,
+                reservation=reservation,
+                checkpoint=checkpoint,
+                carried=await collaborators.credits.student_spend(session, reservation.id),
+            )
 
-    turn = MeteredTurn(
-        client=collaborators.client,
-        structured=collaborators.structured,
-        admission=collaborators.admission,
-        metering=collaborators.credits,
-        database=collaborators.database,
-        subscription=subscription,
-        reservation=reservation,
+    assert ended is not None
+    status, thread_id, user_id, notice = ended
+    await announce(
+        collaborators,
+        run_id,
+        thread_id,
+        user_id,
+        status,
+        batches=0,
+        confidence=0.0,
+        message_id=None,
     )
-    turn.enable_steps(
-        protected=synthesis_reserve(
-            collaborators.credits, collaborators.client, dial, datetime.now(UTC)
-        )
-    )
+    await _notify_origin(collaborators, notice)
+    return Outcome(status)
 
-    stats = new_statistics(query, language=language.value)
-    weights = _stop_weights(settings, arabic=stats.arabic)
-    stop_reason = DeepResearchStopReason.BATCH_CEILING
-    plan = DeepResearchPlan(angles=[query])
-    budget = ResearchBudget(
-        queries_remaining=settings.deep_research_query_budget,
-        results_remaining=settings.deep_research_search_result_budget,
-        characters_remaining=settings.deep_research_output_character_budget,
-    )
 
+RESEARCH_FAILED_REASON: Final = "The research run could not be completed."
+
+
+async def _report_origin(
+    session: AsyncSession,
+    origin: dict[str, str] | None,
+    status: str,
+    message_id: uuid.UUID | None,
+) -> dict[str, Any] | None:
+    """Tell the scheduled-task occurrence that launched a run how it ended, in the run's own
+    ending transaction, and return the payload to record durably in that same transaction.
+
+    A completed run gives its occurrence its result; a failed one gives it the reason, so the
+    occurrence's history never reads as a launch that went nowhere. A run the student cancelled
+    reports nothing: the student's own Cancel is not news to the student.
+    """
+    if not origin or status not in ("completed", "failed"):
+        return None
+    task_run = await session.get(TaskRun, uuid.UUID(origin["task_run_id"]))
+    degraded = status == "failed"
+    if task_run is not None:
+        if degraded:
+            task_run.failure_reason = RESEARCH_FAILED_REASON
+        else:
+            task_run.surfaced = True
+            task_run.result_ref = str(message_id)
+    return {
+        "task_id": origin["task_id"],
+        "task": origin["label"],
+        "result_ref": str(message_id) if message_id is not None else None,
+        "degraded": degraded,
+    }
+
+
+async def _notify_origin(collaborators: RunCollaborators, notice: Notification | None) -> None:
+    """Deliver channels after commit; the scheduled student's notification is already durable."""
+    if notice is None or collaborators.notifier is None:
+        return
     try:
-        # No action may outlive its hold (`admitted_work_ceiling`): one still working when
-        # `release_stranded` reached it would have its credits returned under it. Running
-        # out is a provider failure like any other, closed by the handler below.
-        async with asyncio.timeout(
-            collaborators.credits.seconds_left(reservation, datetime.now(UTC))
-        ):
-            transcript: tuple[WireMessage, ...] = (region_a(language), WireMessage.user(query))
-
-            planning_request = _planning_request(language, query, dial)
-            try:
-                planned = await turn.parse(planning_request, DeepResearchPlan)
-                if planned.value.angles:
-                    plan = planned.value
-            except InferenceError:
-                logger.warning(
-                    "Deep Research planning call failed; continuing unplanned", exc_info=True
-                )
-
-            await _update_run(collaborators.database, run_id, plan=plan.model_dump(mode="json"))
-
-            search_context = SearchContext(
-                user_id=user_id,
-                shared=shared,
-                language=language.value,
-                university_id=university_id,
-                major_id=major_id,
-                rung_ceiling=collaborators.knowledge.rung_ceiling,
-                descent_seconds=collaborators.knowledge.descent_seconds,
-                embed=collaborators.embed,
-                reservation_id=reservation.id,
-                record=turn.record_call,
-            )
-            tools = ToolRunSet(
-                (build_search_tool(collaborators.knowledge, context=search_context, budget=budget),)
-            )
-
-            batch_transcript = list(transcript)
-            for batch_number in range(1, settings.deep_research_batch_ceiling + 1):
-                if await _cancelled(collaborators.database, run_id):
-                    stop_reason = DeepResearchStopReason.CANCELLED
-                    break
-
-                angles = ", ".join(plan.angles) if plan.angles else query
-                batch_transcript.append(
-                    WireMessage.user(BATCH_INSTRUCTION_TEMPLATE.format(angles=angles))
-                )
-                try:
-                    result: ToolLoopResult = await run_tool_loop(
-                        turn,
-                        messages=tuple(batch_transcript),
-                        purpose=Purpose.DEEP_RESEARCH_PLAN,
-                        effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, dial),
-                        tools=tools,
-                        call_ceiling=settings.deep_research_tool_call_ceiling,
-                        default_timeout_seconds=settings.tool_call_timeout_seconds,
-                    )
-                except HoldExhaustedError:
-                    # The student's budget cannot hold another round: the research ends here
-                    # and the report is written from what was found (§12.3, §18.5).
-                    stop_reason = DeepResearchStopReason.CREDIT_CEILING
-                    break
-                batch_transcript.extend(result.messages)
-                batch_transcript.append(WireMessage.assistant(result.final.message.content))
-
-                new_documents = [
-                    message.content
-                    for message in result.messages
-                    if message.role.value == "tool" and message.content
-                ]
-                stats.observe_batch(new_documents)
-                confidence = stats.confidence(weights)
-
-                await _update_run(
-                    collaborators.database,
-                    run_id,
-                    batches_completed=batch_number,
-                    confidence=Decimal(str(round(confidence, 5))),
-                )
-                await collaborators.stream.publish(
-                    str(run_id),
-                    research_progress(batches_completed=batch_number, confidence=confidence),
-                )
-
-                if confidence >= weights.threshold:
-                    stop_reason = DeepResearchStopReason.SATURATED
-                    break
-            else:
-                stop_reason = DeepResearchStopReason.BATCH_CEILING
-
-            if stop_reason is DeepResearchStopReason.CANCELLED:
-                await _finish(
-                    collaborators.database,
-                    run_id=run_id,
-                    status=DeepResearchStatus.CANCELLED,
-                    stop_reason=stop_reason,
-                    message_id=None,
-                )
-            else:
-                turn.release_protection()
-                message_id = await _synthesise_and_publish(
-                    turn,
-                    database=collaborators.database,
-                    transcript=transcript,
-                    passages_gathered=tuple(budget.gathered.values()),
-                    dial=dial,
-                    thread_id=thread_id,
-                    author=user_id,
-                    title=query,
-                )
-                await _finish(
-                    collaborators.database,
-                    run_id=run_id,
-                    status=DeepResearchStatus.COMPLETED,
-                    stop_reason=stop_reason,
-                    message_id=message_id,
-                )
-                await collaborators.stream.publish(str(run_id), done(message_id=str(message_id)))
-
-    except BaseException:
-        logger.exception("Deep Research run failed", extra={"deep_research_run_id": str(run_id)})
-        await _finish(
-            collaborators.database,
-            run_id=run_id,
-            status=DeepResearchStatus.FAILED,
-            stop_reason=DeepResearchStopReason.FAILED,
-            message_id=None,
+        await collaborators.notifier.deliver(notice, at=datetime.now(UTC))
+    except Exception:
+        logger.warning(
+            "A task's research result could not be notified; its row says it",
+            exc_info=True,
+            extra={"scheduled_task_id": notice.payload.get("task_id")},
         )
-        await collaborators.stream.publish(
-            str(run_id), error(errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
-        )
-        # Failed on Eulen's or the provider's side: nothing is charged, and what the run had
-        # cost is recorded as Eulen's (§20.5).
-        async with collaborators.database.session() as session:
-            await collaborators.credits.release(
-                session,
-                subscription,
-                reservation=turn.reservation,
-                calls=turn.recorded,
-                vendor=turn.vendor_uses,
-                at=datetime.now(UTC),
-            )
-        await collaborators.notifications.publish(str(user_id), done(message_id=str(run_id)))
-        raise
-    async with collaborators.database.session() as session:
-        await collaborators.credits.settle(
-            session,
-            subscription,
-            reservation=turn.reservation,
-            calls=turn.recorded,
-            vendor=turn.vendor_uses,
-            at=datetime.now(UTC),
-        )
-    await collaborators.notifications.publish(str(user_id), done(message_id=str(run_id)))
 
 
-async def _cancelled(database: Database, run_id: uuid.UUID) -> bool:
-    async with database.session() as session:
-        run = await session.get(DeepResearchRun, run_id)
-        return run is not None and run.status == DeepResearchStatus.CANCELLED
+class Channels(Protocol):
+    """The three streams a run's ending is announced on — carried by a worker's
+    `RunCollaborators` and by the API process's `AgentRuntime` alike, because a Cancel the
+    route itself carried out is announced from the route."""
+
+    @property
+    def stream(self) -> GenerationStream: ...
+
+    @property
+    def notifications(self) -> NotificationStream: ...
+
+    @property
+    def activity(self) -> ThreadActivity: ...
 
 
-async def _update_run(database: Database, run_id: uuid.UUID, **fields: object) -> None:
-    async with database.session() as session:
-        run = await session.get(DeepResearchRun, run_id)
-        if run is not None:
-            for name, value in fields.items():
-                setattr(run, name, value)
-            await session.flush()
-
-
-async def _synthesise_and_publish(
-    turn: MeteredTurn,
-    *,
-    database: Database,
-    transcript: tuple[WireMessage, ...],
-    passages_gathered: tuple[Passage, ...],
-    dial: ReasoningTemperature,
-    thread_id: uuid.UUID,
-    author: uuid.UUID,
-    title: str,
-) -> uuid.UUID:
-    """§12.3's final pass, §10.12's citation guarantee applied to the whole run's
-    report, and the report published as the thread's next assistant message — at the tip
-    of its active path, under the thread's lock, authored by the student who ran it.
-
-    **Delivered to its payer** (`chat.service.deliver`, §16.5.1): where the student has
-    lost access to the thread since starting the run, the report lands in their own copy
-    of it rather than where they can no longer read it. `title` names a thread made for it
-    only when there is no copy to land in."""
-    rendered = passages.block(list(passages_gathered))
-    body = rendered if rendered is not None else "No passages were retrieved."
-    base = (*transcript, WireMessage.user(f"{body}\n\n{SYNTHESIS_INSTRUCTION}"))
-    request = InferenceRequest(
-        messages=base,
-        purpose=Purpose.DEEP_RESEARCH_SYNTHESIS,
-        effort=effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial),
-    )
-    current = (await turn.complete(request)).message.content
-
-    cited_chunk_ids = tuple(passage.chunk_id for passage in passages_gathered)
-    async with database.session() as session:
-        chunks = await corpus.chunk_texts(session, cited_chunk_ids)
-
-    checked: tuple[citation_rules.Citation, ...] = ()
-    for attempt in range(1, MAX_CITATION_ATTEMPTS + 1):
-        verification = citation_rules.verify(current, list(passages_gathered), chunks)
-        citation_rules.log_outcome(verification, attempt=attempt)
-        checked = verification.citations
-        if verification.passed:
-            break
-        if attempt == MAX_CITATION_ATTEMPTS:
-            current = citation_rules.strip_all(current)
-            break
-        corrective = InferenceRequest(
-            messages=(
-                *base,
-                WireMessage.assistant(current),
-                WireMessage.user(citation_rules.CORRECTIVE_INSTRUCTION),
-            ),
-            purpose=Purpose.DEEP_RESEARCH_SYNTHESIS,
-            effort=effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial),
-        )
-        try:
-            # Eulen's own error to correct, so Eulen's cost (§18.9 Group B) — made only
-            # while the student's absorbed budget can cover it.
-            current = (
-                await turn.complete(corrective, absorbed=AbsorbedCause.CITATION_REGENERATION)
-            ).message.content
-        except InferenceError:
-            current = citation_rules.strip_all(current)
-            break
-
-    async with database.session() as session:
-        message = await chat_service.deliver(
-            session, thread_id, author=author, content=current, title=title
-        )
-        for citation in checked:
-            if citation.chunk_id is None:
-                continue
-            session.add(
-                MessageCitation(
-                    message_id=message.id,
-                    chunk_id=citation.chunk_id,
-                    quote=citation.quote,
-                    char_start=citation.char_start,
-                    char_end=citation.char_end,
-                    page=citation.page,
-                    verified=citation.verified,
-                )
-            )
-        await session.flush()
-        return message.id
-
-
-async def _finish(
-    database: Database,
-    *,
+async def announce(
+    collaborators: Channels,
     run_id: uuid.UUID,
-    status: DeepResearchStatus,
-    stop_reason: DeepResearchStopReason,
+    thread_id: uuid.UUID,
+    user_id: uuid.UUID,
+    status: str,
+    *,
+    batches: int,
+    confidence: float,
     message_id: uuid.UUID | None,
 ) -> None:
-    async with database.session() as session:
-        run = await session.get(DeepResearchRun, run_id)
-        if run is not None:
-            run.status = status
-            run.stop_reason = stop_reason
-            run.finished_at = datetime.now(UTC)
-            if message_id is not None:
-                run.message_id = message_id
-            await session.flush()
+    """Tell everyone watching how a run ended — on the run's own stream (for the student who
+    started it) and on its thread's activity stream (for everyone who shares the thread).
+
+    After the commit that decided it, and never able to fail the run: a stream is a courtesy
+    on top of rows that already say the same thing.
+    """
+    progress = research_progress(
+        batches_completed=batches,
+        confidence=confidence,
+        run_id=str(run_id),
+        status=status,
+        message_id=str(message_id) if message_id is not None else None,
+    )
+    if status == "completed" and message_id is not None:
+        terminal = done(message_id=str(message_id))
+    elif status == "cancelled":
+        terminal = stopped(message_id="", by=str(user_id))
+    else:
+        terminal = error(errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
+    try:
+        await collaborators.stream.publish(str(run_id), progress)
+        await collaborators.stream.publish(str(run_id), terminal)
+        await collaborators.activity.publish(str(thread_id), progress)
+        await collaborators.notifications.publish(str(user_id), done(message_id=str(run_id)))
+    except Exception:
+        logger.warning(
+            "A run's ending could not be announced; its row says it",
+            exc_info=True,
+            extra={"deep_research_run_id": str(run_id)},
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _Report:
+    text: str
+    citations: tuple[citation_rules.Citation, ...]
+
+
+class _Execution:
+    """One executor's work on one claimed run: research, then the report, then the ending."""
+
+    def __init__(self, collaborators: RunCollaborators, claimed: _Claimed) -> None:
+        self.c = collaborators
+        self.claimed = claimed
+        self.settings = collaborators.settings
+        self.checkpoint = claimed.checkpoint
+        self.dial = claimed.dial
+        self.prefix: tuple[WireMessage, ...] = (
+            region_a(claimed.language),
+            WireMessage.user(claimed.query),
+        )
+        self.plan = claimed.plan or DeepResearchPlan(angles=[claimed.query])
+        self.research_language = query_language(claimed.query, fallback=claimed.language.value)
+        self.weights = _stop_weights(self.settings, arabic=self.research_language == "ar")
+
+        self.turn = MeteredTurn(
+            client=collaborators.client,
+            structured=collaborators.structured,
+            admission=collaborators.admission,
+            metering=collaborators.credits,
+            database=collaborators.database,
+            subscription=claimed.subscription,
+            reservation=claimed.reservation,
+        )
+        self.turn.enable_steps(
+            protected=synthesis_reserve(
+                collaborators.credits, collaborators.client, self.dial, datetime.now(UTC)
+            )
+        )
+        self.turn.enable_write_ahead(carried=claimed.carried)
+
+        self.budget = ResearchBudget(
+            queries_remaining=self.settings.deep_research_query_budget,
+            results_remaining=self.settings.deep_research_search_result_budget,
+            calls_remaining=self.settings.deep_research_tool_call_ceiling,
+            round_characters=self.settings.deep_research_output_character_budget,
+        )
+        self.seen = self.checkpoint.restore(self.budget)
+
+        # The statistic is rebuilt from the evidence of the rounds already finished, in order.
+        # That needs the embedder when this calibration's coverage term is the semantic one, so it
+        # happens in `_load_statistics` at the top of the run rather than here (§32.47).
+        self.query_text = claimed.query
+        self.query_vector: tuple[float, ...] | None = None
+        self.source_sums: dict[str, list[float]] = {}
+        self._embedding_lock = asyncio.Lock()
+        self.semantic_ok = self.settings.deep_research_stop_semantic and self.c.embed is not None
+
+        context = SearchContext(
+            user_id=claimed.user_id,
+            shared=claimed.shared,
+            language=claimed.language.value,
+            university_id=claimed.university_id,
+            major_id=claimed.major_id,
+            rung_ceiling=collaborators.knowledge.rung_ceiling,
+            descent_seconds=collaborators.knowledge.descent_seconds,
+            embed=self._meter_embedding if collaborators.embed is not None else None,
+            reservation_id=claimed.reservation.id,
+            record=None,  # `_meter_embedding` writes the receipt before returning.
+        )
+        self.tools = ToolRunSet(
+            (build_search_tool(collaborators.knowledge, context=context, budget=self.budget),)
+        )
+        self.guard = runs.RunGuard(
+            collaborators.database,
+            DeepResearchRun,
+            claimed.run_id,
+            claimed.token,
+            running=DeepResearchStatus.RUNNING,
+            lease_seconds=self.settings.agent_run_lease_seconds,
+            heartbeat_seconds=self.settings.agent_run_heartbeat_seconds,
+        )
+
+    # ------------------------------------------------------------------------ running ---
+
+    async def run(self, *, final_attempt: bool) -> Outcome:
+        try:
+            async with self.guard:
+                # No action may outlive its hold (`admitted_work_ceiling`): one still
+                # working when `release_stranded` reached it would have its credits
+                # returned under it. Running out is a provider failure like any other.
+                deadline = asyncio.timeout(
+                    self.c.credits.seconds_left(self.claimed.reservation, datetime.now(UTC))
+                )
+                try:
+                    async with deadline:
+                        await self._research()
+                        report = await self._report()
+                except TimeoutError:
+                    if not deadline.expired():
+                        raise
+                    logger.warning(
+                        "Deep Research ran out of its hold's lifetime",
+                        extra={"deep_research_run_id": str(self.claimed.run_id)},
+                    )
+                    return await self._fail()
+                return await self._complete(report)
+        except runs.LeaseLostError:
+            return Outcome("lost")
+        except StopRequestedError:
+            if self.guard.lost:
+                return Outcome("lost")
+            return await self._cancel()
+        except asyncio.CancelledError:
+            # The worker is shutting down or the job was cancelled: the run is not over. Give
+            # the lease back so the redelivered job takes it at once, and let the next
+            # executor continue from the last checkpoint.
+            await asyncio.shield(self._yield_lease())
+            raise
+        except Exception:
+            logger.exception(
+                "Deep Research run failed",
+                extra={"deep_research_run_id": str(self.claimed.run_id)},
+            )
+            if not final_attempt:
+                await self._yield_lease()
+                raise
+            await self._fail()
+            raise
+
+    # ----------------------------------------------------------------------- research ---
+
+    async def _save(self, **fields: object) -> None:
+        """Write the checkpoint and the given columns, fenced by the lease.
+
+        The calls made since the last write go to the ledger first, so a round that is
+        checkpointed has every call it made on the ledger -- a search's query embedding is made
+        between provider calls and would otherwise wait for the next one to be written.
+        """
+        await self.turn.persist()
+        async with self.c.database.session() as session:
+            run = await self._lock(session)
+            run.checkpoint = self.checkpoint.to_json()
+            for name, value in fields.items():
+                setattr(run, name, value)
+
+    async def _plan_run(self) -> None:
+        await self.guard.check()
+        request = _planning_request(self.claimed.language, self.claimed.query, self.dial)
+        try:
+            planned = await self.turn.parse(request, DeepResearchPlan)
+            if planned.value.angles:
+                self.plan = planned.value
+        except InferenceError:
+            logger.warning(
+                "Deep Research planning call failed; continuing unplanned", exc_info=True
+            )
+        self.checkpoint.planned = True
+        await self._save(plan=self.plan.model_dump(mode="json"))
+
+    # ------------------------------------------------------------------- statistics ---
+
+    async def _load_statistics(self) -> RunTermStatistics:
+        """Rebuild the statistic from the checkpoint, measuring coverage semantically if this
+        language's calibration uses it (§32.47).
+
+        Finished rounds use cached vectors and their recorded coverage, without provider calls.
+        An old checkpoint without these measurements retains the research ceiling fallback.
+        Anything that goes wrong leaves `semantic_ok` false rather than substituting a signal
+        whose threshold was never calibrated.
+        """
+        statistics = new_statistics(self.query_text, language=self.research_language)
+        by_id = {passage.chunk_id: passage for passage in self.checkpoint.passages}
+        if self.semantic_ok:
+            await self._embed_query()
+        for record in self.checkpoint.rounds:
+            evidence = research_tools.evidence_of(
+                tuple(by_id[chunk_id] for chunk_id in record.passage_ids if chunk_id in by_id)
+            )
+            await self._cover(evidence, replaying=True)
+            statistics.observe_batch(evidence, searched=record.searched, coverage=record.coverage)
+        return statistics
+
+    async def _embed_query(self) -> None:
+        """The question's vector, or nothing — a failure leaves the run without a semantic term."""
+        vector = await self._stop_embedding(
+            self.query_text, cached_only=bool(self.checkpoint.rounds)
+        )
+        if vector is None:
+            self.semantic_ok = False
+            return
+        self.query_vector = tuple(vector)
+
+    async def _stop_embedding(
+        self, text: str, *, cached_only: bool = False
+    ) -> tuple[float, ...] | None:
+        """Check cancellation and durably meter a stopping measurement, including failures."""
+        await self.guard.check()
+        key = hashlib.sha256(f"{self.settings.embedding_model}\0{text}".encode()).hexdigest()
+        cached = self.checkpoint.stop_embeddings.get(key)
+        if cached is not None:
+            try:
+                vector = unit(cached)
+            except ValueError:
+                return None
+            if self.query_vector is None or len(vector) == len(self.query_vector):
+                return vector
+            return None
+        if cached_only:
+            return None
+        try:
+            answered = await self._meter_embedding(text)
+        except HoldExhaustedError:
+            # The student's hold cannot pay for the measurement: that ends the research
+            # (§12.3, §18.5), and the callers stop on it. It is not a provider outage.
+            raise
+        except InferenceError:
+            logger.warning("Stopping embedding unavailable; retaining remaining research rounds")
+            return None
+        if not answered.vectors or len(answered.vectors) != 1:
+            return None
+        try:
+            vector = unit(answered.vectors[0])
+        except ValueError:
+            logger.warning("Invalid stopping embedding; retaining remaining research rounds")
+            return None
+        if self.query_vector is not None and len(vector) != len(self.query_vector):
+            logger.warning("Stopping embedding dimension changed; retaining research rounds")
+            return None
+        self.checkpoint.stop_embeddings[key] = list(vector)
+        async with self.c.database.session() as session:
+            run = await self._lock(session)
+            # Do not checkpoint a partly finished round's transcript or budget here.
+            # Only the vector cache advances; the round still commits through `_save`.
+            stored = dict(run.checkpoint or self.claimed.checkpoint.to_json())
+            stored["stop_embeddings"] = dict(self.checkpoint.stop_embeddings)
+            run.checkpoint = stored
+        return vector
+
+    async def _meter_embedding(self, text: str) -> corpus.Embedded:
+        """Hold, cancel-check and persist every retrieval or stopping embedding receipt."""
+        # Search queries can arrive concurrently. Their bounds must not all spend the
+        # same available hold before any receipt is written.
+        async with self._embedding_lock:
+            return await self._meter_embedding_serial(text)
+
+    async def _meter_embedding_serial(self, text: str) -> corpus.Embedded:
+        await self.guard.check()
+        assert self.c.embed is not None
+        model = self.settings.embedding_model
+        if model is None:
+            raise ValueError("A research embedder requires its configured model for the hold.")
+        await self.turn.hold_call(
+            ModelCall(
+                purpose=ComputePurpose.EMBEDDING,
+                model_requested=model,
+                occurred_at=datetime.now(UTC),
+                # A byte-level tokenizer cannot consume more tokens than UTF-8 bytes.
+                # This is a hold bound only; billing uses the provider's receipt below.
+                input_tokens=len(text.encode("utf-8")),
+                estimated=True,
+            )
+        )
+        await self.guard.check()
+        answered = await self.c.embed(text)
+        for call in answered.calls:
+            self.turn.record_call(call)
+        await self.turn.persist()
+        await self.guard.check()
+        return answered
+
+    async def _cover(
+        self, evidence: Sequence[Evidence], *, replaying: bool = False
+    ) -> float | None:
+        """The semantic coverage after `evidence`, or None when it cannot be measured.
+
+        Every passage is embedded once and summed into its source, so a document that arrived in
+        two passages is one source here as it is everywhere else. A failure turns the semantic
+        term off for the rest of the run rather than freezing the last number it produced — a
+        stale coverage is a coverage that no longer describes what the run has read.
+        """
+        if not self.semantic_ok or self.query_vector is None or self.c.embed is None:
+            return None
+        for item in evidence:
+            vector = await self._stop_embedding(item.text, cached_only=replaying)
+            if vector is None:
+                self.semantic_ok = False
+                return None
+            running = self.source_sums.get(item.source)
+            if running is None:
+                self.source_sums[item.source] = list(vector)
+            else:
+                for index, value in enumerate(vector):
+                    running[index] += value
+        if not self.source_sums:
+            return None
+        try:
+            return semantic_coverage(
+                self.query_vector, tuple(self.source_sums.values()), self.weights.min_sources
+            )
+        except ValueError:
+            self.semantic_ok = False
+            logger.warning("Invalid pooled stopping vector; retaining remaining research rounds")
+            return None
+
+    async def _research(self) -> None:
+        checkpoint = self.checkpoint
+        ceiling = self.settings.deep_research_batch_ceiling
+        if checkpoint.stop is not None:
+            return
+        if not checkpoint.planned:
+            await self._plan_run()
+        try:
+            stats = await self._load_statistics()
+        except HoldExhaustedError:
+            checkpoint.stop = DeepResearchStopReason.CREDIT_CEILING.value
+            await self._save()
+            return
+
+        angles = ", ".join(self.plan.angles) if self.plan.angles else self.claimed.query
+        while checkpoint.rounds_done < ceiling and checkpoint.stop is None:
+            await self.guard.check()
+            number = checkpoint.rounds_done + 1
+            self.budget.begin_round(number, ceiling - number + 1)
+            instruction = WireMessage.user(BATCH_INSTRUCTION_TEMPLATE.format(angles=angles))
+            try:
+                result = await run_tool_loop(
+                    self.turn,
+                    messages=(*self.prefix, *checkpoint.transcript, instruction),
+                    purpose=Purpose.DEEP_RESEARCH_PLAN,
+                    effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, self.dial),
+                    tools=self.tools,
+                    call_ceiling=self.budget.calls_remaining,
+                    default_timeout_seconds=self.settings.tool_call_timeout_seconds,
+                    seen=self.seen,
+                    should_stop=self.guard.stopped,
+                )
+            except HoldExhaustedError:
+                # The student's budget cannot hold another round: the research ends here and
+                # the report is written from what was found (§12.3, §18.5).
+                checkpoint.stop = DeepResearchStopReason.CREDIT_CEILING.value
+                checkpoint.capture(self.budget, self.seen)
+                await self._save()
+                return
+
+            checkpoint.transcript.extend(
+                [instruction, *result.messages, WireMessage.assistant(result.final.message.content)]
+            )
+            self.budget.calls_remaining = max(
+                0, self.budget.calls_remaining - result.tool_calls_made
+            )
+            shown = self.budget.round_evidence()
+            searched = self.budget.searches_this_round > 0
+            evidence = research_tools.evidence_of(shown)
+            try:
+                coverage = await self._cover(evidence)
+            except HoldExhaustedError:
+                coverage = None
+                checkpoint.stop = DeepResearchStopReason.CREDIT_CEILING.value
+            stats.observe_batch(evidence, searched=searched, coverage=coverage)
+            checkpoint.rounds.append(
+                RoundRecord(
+                    number=number,
+                    searched=searched,
+                    passage_ids=tuple(passage.chunk_id for passage in shown),
+                    coverage=coverage,
+                )
+            )
+            checkpoint.capture(self.budget, self.seen)
+            confidence = stats.confidence(self.weights)
+            if checkpoint.stop is not None:
+                pass
+            elif stats.satisfied(self.weights):
+                checkpoint.stop = DeepResearchStopReason.SATURATED.value
+            elif self.budget.exhausted:
+                checkpoint.stop = DeepResearchStopReason.SEARCH_CEILING.value
+            elif number >= ceiling:
+                checkpoint.stop = DeepResearchStopReason.BATCH_CEILING.value
+
+            await self._save(
+                batches_completed=number, confidence=Decimal(str(round(confidence, 5)))
+            )
+            await self._progress(number, confidence)
+
+    async def _progress(self, batches: int, confidence: float) -> None:
+        event = research_progress(
+            batches_completed=batches,
+            confidence=confidence,
+            run_id=str(self.claimed.run_id),
+            status="running",
+        )
+        try:
+            await self.c.stream.publish(str(self.claimed.run_id), event)
+            await self.c.activity.publish(str(self.claimed.thread_id), event)
+        except Exception:
+            logger.warning("A run's progress could not be published", exc_info=True)
+
+    # ------------------------------------------------------------------ the report ---
+
+    async def _report(self) -> _Report:
+        """§12.3's final pass, §10.12's citation guarantee applied to the whole run's report.
+
+        Each draft is checkpointed the moment it exists, so a run interrupted after the report
+        was written — the most expensive call it makes — delivers that report on resumption
+        rather than writing another.
+        """
+        checkpoint = self.checkpoint
+        if checkpoint.stop is None:
+            checkpoint.stop = DeepResearchStopReason.BATCH_CEILING.value
+        self.turn.release_protection()
+        gathered: tuple[Passage, ...] = tuple(self.budget.gathered.values())
+        rendered = passages.block(list(gathered))
+        body = rendered if rendered is not None else "No passages were retrieved."
+        instruction = (
+            f"{checkpoint.skill}\n\n{SYNTHESIS_INSTRUCTION}"
+            if checkpoint.skill
+            else SYNTHESIS_INSTRUCTION
+        )
+        base = (*self.prefix, WireMessage.user(f"{body}\n\n{instruction}"))
+        effort = effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, self.dial)
+
+        if checkpoint.draft is None:
+            await self.guard.check()
+            request = InferenceRequest(
+                messages=base, purpose=Purpose.DEEP_RESEARCH_SYNTHESIS, effort=effort
+            )
+            checkpoint.draft = (await self.turn.complete(request)).message.content
+            checkpoint.draft_attempts = 1
+            await self._save()
+
+        async with self.c.database.session() as session:
+            chunks = await corpus.chunk_texts(session, tuple(p.chunk_id for p in gathered))
+
+        current = checkpoint.draft
+        while True:
+            verification = citation_rules.verify(current, list(gathered), chunks)
+            citation_rules.log_outcome(verification, attempt=checkpoint.draft_attempts)
+            checked = verification.citations
+            if verification.passed:
+                break
+            if checkpoint.draft_attempts >= MAX_CITATION_ATTEMPTS:
+                current = citation_rules.strip_all(current)
+                checked = citation_rules.withdrawn(checked)
+                break
+            await self.guard.check()
+            corrective = InferenceRequest(
+                messages=(
+                    *base,
+                    WireMessage.assistant(current),
+                    WireMessage.user(citation_rules.CORRECTIVE_INSTRUCTION),
+                ),
+                purpose=Purpose.DEEP_RESEARCH_SYNTHESIS,
+                effort=effort,
+            )
+            try:
+                # Eulen's own error to correct, so Eulen's cost (§18.9 Group B) — made only
+                # while the student's absorbed budget can cover it.
+                current = (
+                    await self.turn.complete(
+                        corrective, absorbed=AbsorbedCause.CITATION_REGENERATION
+                    )
+                ).message.content
+            except InferenceError:
+                current = citation_rules.strip_all(current)
+                checked = citation_rules.withdrawn(checked)
+                break
+            checkpoint.draft = current
+            checkpoint.draft_attempts += 1
+            await self._save()
+        return _Report(text=current, citations=checked)
+
+    # ------------------------------------------------------------------------ endings ---
+
+    async def _lock(self, session: AsyncSession) -> DeepResearchRun:
+        """The run, row-locked — or `LeaseLostError` if it is no longer this executor's."""
+        run = await session.get(DeepResearchRun, self.claimed.run_id, with_for_update=True)
+        if (
+            run is None
+            or run.status is not DeepResearchStatus.RUNNING
+            or not runs.holds(run, self.claimed.token)
+        ):
+            raise runs.LeaseLostError
+        return run
+
+    async def _complete(self, report: _Report) -> Outcome:
+        """Deliver the report, complete the run and settle its hold: one transaction.
+
+        The cancellation request is read under the same row lock the cancel route writes it
+        under, so a run is completed or cancelled and never both, and a report is never
+        delivered after a Cancel was honoured. Settlement is last, so the only failure that
+        can separate it from the delivery is the commit itself — and then neither happened.
+        """
+        now = datetime.now(UTC)
+        message_id: uuid.UUID | None = None
+        notice: Notification | None = None
+        async with self.c.database.session() as session:
+            run = await self._lock(session)
+            if run.cancel_requested_at is not None:
+                await self._finish_cancelled(session, run, now)
+            else:
+                message = await chat_service.deliver(
+                    session,
+                    run.thread_id,
+                    author=run.user_id,
+                    content=report.text,
+                    title=run.query,
+                )
+                for citation in report.citations:
+                    if citation.chunk_id is None:
+                        continue
+                    session.add(
+                        MessageCitation(
+                            message_id=message.id,
+                            chunk_id=citation.chunk_id,
+                            quote=citation.quote,
+                            char_start=citation.char_start,
+                            char_end=citation.char_end,
+                            page=citation.page,
+                            verified=citation.verified,
+                        )
+                    )
+                run.status = DeepResearchStatus.COMPLETED
+                run.stop_reason = DeepResearchStopReason(
+                    self.checkpoint.stop or DeepResearchStopReason.BATCH_CEILING.value
+                )
+                run.message_id = message.id
+                run.finished_at = now
+                run.checkpoint = self.checkpoint.to_json()
+                runs.surrender(run)
+                await self.c.credits.settle(
+                    session,
+                    self.claimed.subscription,
+                    reservation=self.turn.reservation,
+                    calls=self.turn.recorded,
+                    vendor=self.turn.vendor_uses,
+                    at=now,
+                )
+                message_id = message.id
+                report_back = await _report_origin(
+                    session, self.checkpoint.origin, "completed", message.id
+                )
+                if report_back is not None and self.c.notifier is not None:
+                    notice = await self.c.notifier.record_for(
+                        session,
+                        self.claimed.user_id,
+                        category=NotificationCategory.AGENT_TASK_RESULT,
+                        payload=report_back,
+                    )
+            batches, confidence = run.batches_completed, float(run.confidence or 0)
+        status = "completed" if message_id is not None else "cancelled"
+        await self._announce(status, batches, confidence, message_id)
+        await _notify_origin(self.c, notice)
+        return Outcome(status)
+
+    async def _finish_cancelled(
+        self, session: AsyncSession, run: DeepResearchRun, now: datetime
+    ) -> None:
+        await _close_cancelled(
+            self.c.credits,
+            session,
+            run,
+            self.claimed.subscription,
+            at=now,
+            reservation=self.turn.reservation,
+            recorded=self.turn.recorded,
+        )
+
+    async def _cancel(self) -> Outcome:
+        """The student cancelled: charge for the work done, deliver nothing."""
+        now = datetime.now(UTC)
+        async with self.c.database.session() as session:
+            run = await self._lock(session)
+            await self._finish_cancelled(session, run, now)
+            batches, confidence = run.batches_completed, float(run.confidence or 0)
+        await self._announce("cancelled", batches, confidence, None)
+        return Outcome("cancelled")
+
+    async def _fail(self) -> Outcome:
+        """The run failed on Eulen's or the provider's side: nothing is charged, and what it
+        had cost is recorded as Eulen's (§20.5)."""
+        now = datetime.now(UTC)
+        notice: Notification | None = None
+        try:
+            async with self.c.database.session() as session:
+                run = await self._lock(session)
+                run.status = DeepResearchStatus.FAILED
+                run.stop_reason = DeepResearchStopReason.FAILED
+                run.finished_at = now
+                run.checkpoint = self.checkpoint.to_json()
+                runs.surrender(run)
+                await self.c.credits.release(
+                    session,
+                    self.claimed.subscription,
+                    reservation=self.turn.reservation,
+                    calls=self.turn.recorded,
+                    vendor=self.turn.vendor_uses,
+                    at=now,
+                )
+                report_back = await _report_origin(session, self.checkpoint.origin, "failed", None)
+                if report_back is not None and self.c.notifier is not None:
+                    notice = await self.c.notifier.record_for(
+                        session,
+                        self.claimed.user_id,
+                        category=NotificationCategory.AGENT_TASK_RESULT,
+                        payload=report_back,
+                    )
+                batches, confidence = run.batches_completed, float(run.confidence or 0)
+        except runs.LeaseLostError:
+            return Outcome("lost")
+        await self._announce("failed", batches, confidence, None)
+        await _notify_origin(self.c, notice)
+        return Outcome("failed")
+
+    async def _yield_lease(self) -> None:
+        """Hand the run back, still `running`, for the next executor to continue."""
+        try:
+            async with self.c.database.session() as session:
+                run = await session.get(DeepResearchRun, self.claimed.run_id, with_for_update=True)
+                if run is not None and runs.holds(run, self.claimed.token):
+                    runs.surrender(run)
+        except Exception:
+            logger.warning(
+                "A run's lease could not be handed back; it lapses by itself",
+                exc_info=True,
+                extra={"deep_research_run_id": str(self.claimed.run_id)},
+            )
+
+    async def _announce(
+        self, status: str, batches: int, confidence: float, message_id: uuid.UUID | None
+    ) -> None:
+        await announce(
+            self.c,
+            self.claimed.run_id,
+            self.claimed.thread_id,
+            self.claimed.user_id,
+            status,
+            batches=batches,
+            confidence=confidence,
+            message_id=message_id,
+        )
+
+
+async def execute(
+    run_id: uuid.UUID, collaborators: RunCollaborators, *, final_attempt: bool = True
+) -> Outcome:
+    """The worker job body: claim the run, research, report, and end it exactly once.
+
+    Idempotent against a redelivery (§24.3): a run that is terminal is left alone, one another
+    executor holds is left to it, and one an earlier executor left part-way is continued from
+    its checkpoint. `final_attempt` is whether the job will not be retried if this raises: on
+    any attempt but the last a failure hands the lease back and re-raises, so the retry
+    resumes; on the last it fails the run and refunds it.
+    """
+    claimed = await _claim(run_id, collaborators)
+    if isinstance(claimed, Outcome):
+        return claimed
+    return await _Execution(collaborators, claimed).run(final_attempt=final_attempt)
 
 
 __all__ = [
     "BATCH_INSTRUCTION_TEMPLATE",
     "PLANNING_INSTRUCTION",
     "SYNTHESIS_INSTRUCTION",
+    "Channels",
     "DeepResearchPlan",
+    "Outcome",
     "RunCollaborators",
+    "announce",
     "execute",
     "opening_hold",
+    "request_cancel",
     "start",
     "synthesis_reserve",
 ]

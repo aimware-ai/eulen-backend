@@ -69,7 +69,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import reference
 from eulen.accounts.credits import CreditService
-from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.accounts.ledger import ComputePurpose, ModelCall, Purpose
 from eulen.accounts.models import Major, University
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
@@ -622,7 +622,7 @@ class BookLibraryIngestor:
         for call in calls:
             try:
                 await self.metering.record_platform_call(
-                    purpose=Purpose.EMBEDDING, call=call, at=call.occurred_at
+                    purpose=ComputePurpose.EMBEDDING, call=call, at=call.occurred_at
                 )
             except Exception:
                 logger.warning("Embedding spend could not be recorded", exc_info=True)

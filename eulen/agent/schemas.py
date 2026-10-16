@@ -51,6 +51,10 @@ class DeepResearchResponse(BaseModel):
     message_id: uuid.UUID | None
     started_at: datetime | None
     finished_at: datetime | None
+    cancel_requested: bool = False
+    """The student asked for this to stop and it has not finished stopping: the run is still
+    `running` until the worker that holds it closes it, which it does before its next provider
+    call."""
 
 
 # ----------------------------------------------------------------------------- Council ---
@@ -81,6 +85,7 @@ class CouncilResponse(BaseModel):
     status: CouncilStatus
     takes: list[CouncilTakeResponse] = Field(default_factory=list)
     finished_at: datetime | None
+    cancel_requested: bool = False
 
 
 # ---------------------------------------------------------------- agent tasks ---

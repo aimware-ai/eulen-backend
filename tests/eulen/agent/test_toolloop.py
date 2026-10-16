@@ -190,11 +190,13 @@ async def test_no_tool_calls_at_all_returns_the_first_answer() -> None:
 
 async def test_one_call_is_guarded_whatever_the_model_sends() -> None:
     """§14.4: every failure of one call becomes text the model reads back, never an error."""
-    from eulen.agent.toolloop import (
-        REPEAT_TOOL_REMINDER,
-        UNKNOWN_TOOL_NOTICE,
-        _execute,
-    )
+    from eulen.agent.toolloop import REPEAT_TOOL_REMINDER, UNKNOWN_TOOL_NOTICE, _admit, _run_one
+
+    async def _execute(
+        name: str, arguments: str, tools: ToolRunSet, seen: set[tuple[str, str]], timeout: float
+    ) -> str:
+        decided = _admit(name, arguments, tools, seen)
+        return decided if isinstance(decided, str) else await _run_one(decided, timeout)
 
     async def echo(arguments: dict[str, Any]) -> str:
         return f"ran with {sorted(arguments)}"

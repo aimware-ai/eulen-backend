@@ -272,14 +272,19 @@ def _credential() -> Any:
 # ------------------------------------------------------------ the page embedder ---
 
 
-def _visual(respond: Any, *, model: str | None = "vendor/visual-embedder") -> Any:
+def _visual(
+    respond: Any,
+    *,
+    model: str | None = "vendor/visual-embedder",
+    base_url: str = "https://visual.recorded/v1/inference",
+) -> Any:
     import httpx2
 
     from eulen.inference.client import CredentialReference
     from eulen.inference.visual_embedding import VisualEmbeddingClient
 
     return VisualEmbeddingClient(
-        base_url="https://visual.recorded/v1/inference",
+        base_url=base_url,
         model=model,
         credential=CredentialReference(entry_point="INFERENCE_API_KEY", read=lambda: "k" * 32),
         timeout_seconds=5.0,
@@ -327,6 +332,71 @@ async def test_a_page_is_embedded_or_left_unrankable_when_the_route_refuses() ->
     assert (refused.vector, refused.call) == (None, None)
 
 
+async def test_the_live_provider_refusal_leaves_a_page_unrankable_and_uncharged() -> None:
+    """The refusal DeepInfra returned for every page image in runs 38653681585 and
+    38657402822, replayed through the production route: the page gets no vector, no
+    call is charged, the request was the passage-role image the vendor documents, and
+    the run's later pages are not sent to a route that refuses images."""
+    import json
+
+    import httpx2
+
+    from tests.eulen.knowledge.ingestion.conftest import png
+
+    sent: list[dict[str, Any]] = []
+    refusal = {
+        "error": {
+            "message": "Model nvidia/llama-nemotron-embed-vl-1b-v2 does not accept image input",
+            "type": "invalid_request_error",
+            "param": "messages",
+            "code": None,
+        }
+    }
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        sent.append(json.loads(request.content))
+        return httpx2.Response(405, json=refusal)
+
+    model = "nvidia/llama-nemotron-embed-vl-1b-v2"
+    embed_page = ingest.build_page_embedder(
+        _visual(respond, model=model, base_url="https://api.deepinfra.com/v1/inference"), model
+    )
+    assert embed_page is not None
+
+    refused = await embed_page(png(), "a page")
+    not_sent = await embed_page(png(), "the next page")
+
+    assert (refused.vector, refused.call) == (None, None)
+    assert (not_sent.vector, not_sent.call) == (None, None)
+    # The model refuses images, not this page: the run stops sending them after the first.
+    [body] = sent
+    assert body["input_type"] == "passage"
+    assert [part["type"] for part in body["input"][0]] == ["image_url", "text"]
+
+
+async def test_a_page_specific_refusal_does_not_stop_the_runs_other_pages() -> None:
+    import httpx2
+
+    from tests.eulen.knowledge.ingestion.conftest import png
+
+    answers = [
+        httpx2.Response(400, json={"error": {"message": "image too large"}}),
+        httpx2.Response(200, json={"embeddings": [[0.5, 0.25]], "input_tokens": 812}),
+    ]
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        return answers.pop(0)
+
+    embed_page = ingest.build_page_embedder(_visual(respond), "vendor/visual-embedder")
+    assert embed_page is not None
+
+    refused = await embed_page(png(), "an oversized page")
+    embedded = await embed_page(png(), "the next page")
+
+    assert (refused.vector, refused.call) == (None, None)
+    assert embedded.vector == [0.5, 0.25]
+
+
 async def test_a_run_over_no_manifest_completes_with_nothing_ingested(
     database_settings: AppSettings,
 ) -> None:
@@ -336,3 +406,36 @@ async def test_a_run_over_no_manifest_completes_with_nothing_ingested(
 
     assert report.ingested == 0
     assert not report.failed
+
+
+async def test_an_unavailable_route_leaves_only_that_page_unrankable() -> None:
+    """A timeout or a server failure says nothing about the model's capability, so unlike a
+    405 it does not stop the run: the next page is still sent, and embedded when it answers."""
+    import httpx2
+
+    from tests.eulen.knowledge.ingestion.conftest import png
+
+    answers: list[httpx2.Response | Exception] = [
+        httpx2.ReadTimeout("the route did not answer"),
+        httpx2.Response(503, json={"error": "overloaded"}),
+        httpx2.Response(200, json={"embeddings": [[0.5, 0.25]], "input_tokens": 812}),
+    ]
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    embed_page = ingest.build_page_embedder(_visual(respond), "vendor/visual-embedder")
+    assert embed_page is not None
+
+    timed_out = await embed_page(png(), "a page")
+    failed = await embed_page(png(), "another page")
+    embedded = await embed_page(png(), "the next page")
+
+    assert (timed_out.vector, timed_out.call) == (None, None)
+    assert (failed.vector, failed.call) == (None, None)
+    assert embedded.vector == [0.5, 0.25]
+    assert embedded.call is not None
+    assert embedded.call.input_tokens == 812
