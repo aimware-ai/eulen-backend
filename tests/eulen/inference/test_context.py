@@ -10,13 +10,23 @@ That is why the adversarial cases below are not decoration. Each one is a shape 
 plausibly push an assembler into dropping the prefix — a thousand-message history, a turn
 larger than the whole budget, a budget smaller than the system prompt — and the assertion
 in every case is the same: region A is intact, or nothing was assembled at all.
+
+**The property is asserted twice, and the two halves are not the same test.** The
+enumerated cases are shapes a reader recognises and can argue about one at a time; the
+generated cases state the property over the whole space `assemble` accepts, which is the
+half a fixed list structurally cannot reach. Measured against five single-line mutants of
+`eulen/inference/context.py`: the enumeration kills three of them, and the generated
+inputs kill the two it cannot — both budget overruns, and both the kind of defect a reader
+would have to think of by name in order to enumerate (`mooring/harbor.md` F2).
 """
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from eulen.accounts.models import Language
 from eulen.inference.context import (
@@ -41,6 +51,7 @@ from eulen.inference.context import (
     Turn,
     assemble,
     attributed,
+    ensure_floor_fits,
     history,
     region_b,
 )
@@ -124,6 +135,204 @@ def test_the_current_turn_survives_every_adversarial_input(
     assembled = _assemble(**overrides)
 
     assert assembled.messages[-1].content.startswith("what is mitosis?")
+
+
+# ------------------------------------- the same property, generated (§29.2) ---
+#
+# The cases above are shapes a reader recognises and can argue about one at a time. These
+# state the same property over the space `assemble` accepts, which is the half a fixed list
+# structurally cannot reach. Neither half is decoration: against five single-line mutants of
+# `eulen/inference/context.py` the enumeration kills three and these kill the two it cannot,
+# both of them budget overruns (`mooring/harbor.md` F2).
+
+
+@dataclass(frozen=True, slots=True)
+class _Generated:
+    """One generated assembly, and the numbers its assertions are stated against.
+
+    A record rather than a dict of keyword arguments, because the budget is *derived* from
+    the turn it has to hold — see `_generated` — and a budget drawn independently of its own
+    floor would almost never land where the property is sharp.
+    """
+
+    language: Language
+    profile: Profile
+    memories: tuple[str, ...]
+    history: tuple[Message, ...]
+    summary: str | None
+    catalog: Message | None
+    turn: Turn
+    budget: int
+    grounding: GroundingFn | None
+    passage_count: int
+
+
+UNBOUNDED = 1 << 40
+"""A budget no floor can exceed: how `ensure_floor_fits` is asked what a floor *is*."""
+
+
+GENERATED_SETTINGS = settings(max_examples=200, deadline=None, derandomize=True)
+"""How the generated half is run, and why each setting is the one it is.
+
+`deadline=None`, because one case costs a `tiktoken` count over generated text and that
+count is the work the test is for rather than a hang to interrupt. `derandomize=True`,
+because a gate that draws a different set of cases on every run measures a different thing
+on every run: the seed hypothesis derives from the test's own name is fixed, so a failure
+reproduces from the committed source alone, and the counterexample is still shrunk to a
+minimal one when it is found.
+"""
+
+
+def _generated_text(max_size: int = 120) -> st.SearchStrategy[str]:
+    """Arbitrary text, bounded so that one case is a measurement rather than a crawl."""
+    return st.text(max_size=max_size)
+
+
+def _history_message() -> st.SearchStrategy[Message]:
+    """One message of a conversation, as region C carries it.
+
+    An assistant turn carries a reasoning trace half the time, because §8.7 counts every
+    field the route actually reads and `tokens.UNCOUNTED_KEYS` exists for the one it does
+    not — a generated case is where that exclusion has to keep being true.
+    """
+    return st.one_of(
+        _generated_text().map(Message.user),
+        st.builds(
+            Message.assistant,
+            content=_generated_text(),
+            reasoning_content=st.one_of(st.none(), _generated_text(40)),
+        ),
+    )
+
+
+def _renderer(bodies: tuple[str, ...], notice: str | None) -> GroundingFn:
+    """A renderer shaped like the one `chat/turn.py` passes (§8.4 priority 4).
+
+    `notice` is what a turn that consulted every rung and found nothing still carries
+    (§10.11), and `None` is "there is nothing to say" — a different answer, with a different
+    cost, which is why both are generated rather than fixed.
+    """
+
+    def render(wanted: int) -> str | None:
+        chosen = bodies[:wanted]
+        if chosen:
+            return "[retrieved]\n" + "\n\n".join(chosen) + "\n[end]"
+        return notice
+
+    return render
+
+
+@st.composite
+def _generated(draw: st.DrawFn) -> _Generated:
+    """One case: every parameter `assemble` takes, with a budget drawn around its floor.
+
+    **The budget is what makes this a test rather than a demonstration.** §8.4's refusal
+    boundary is a few tokens wide — the floor itself — and §8.1's total is a sum of small
+    parts (a skill catalog, a profile, a passage block, some history), so a budget drawn
+    from a wide range would sit far from every one of them almost every time and never ask
+    the question the property is about. Drawing a signed slack around the floor puts each
+    case at the boundary where an uncharged part or a lenient comparison shows up as an
+    overrun, and lets the negative half ask for the refusal a budget smaller than the floor
+    must produce.
+    """
+    language = draw(st.sampled_from(list(Language)))
+    turn = Turn(content=draw(_generated_text(400)))
+    floor = ensure_floor_fits(language=language, turn=turn, budget=UNBOUNDED)
+    bodies = tuple(draw(st.lists(_generated_text(), max_size=4)))
+
+    return _Generated(
+        language=language,
+        profile=draw(
+            st.builds(
+                Profile,
+                display_name=st.one_of(st.none(), _generated_text(30)),
+                role=st.one_of(st.none(), st.sampled_from(["student", "teacher", "researcher"])),
+                university=st.one_of(st.none(), _generated_text(30)),
+                major=st.one_of(st.none(), _generated_text(30)),
+                residence=st.one_of(st.none(), _generated_text(30)),
+            )
+        ),
+        memories=tuple(draw(st.lists(_generated_text(80), max_size=6))),
+        history=tuple(draw(st.lists(_history_message(), max_size=10))),
+        summary=draw(st.one_of(st.none(), _generated_text(200))),
+        catalog=draw(st.one_of(st.none(), _generated_text(60).map(Message.user))),
+        turn=turn,
+        budget=max(0, floor + draw(st.integers(min_value=-120, max_value=2_048))),
+        grounding=(
+            _renderer(bodies, draw(st.one_of(st.none(), _generated_text(80)))) if bodies else None
+        ),
+        passage_count=len(bodies),
+    )
+
+
+def _outcome(case: _Generated) -> Assembly | ContextTooLargeError:
+    """Both of §8.4's outcomes in one call: an assembly, or the refusal it is allowed.
+
+    Returned rather than raised, so that each test can say what it expects of both — and so
+    that the refusal's own numbers are asserted rather than swallowed as "it failed".
+    """
+    try:
+        return assemble(
+            language=case.language,
+            profile=case.profile,
+            memories=case.memories,
+            history_messages=case.history,
+            turn=case.turn,
+            budget=case.budget,
+            summary=case.summary,
+            grounding=case.grounding,
+            passage_count=case.passage_count,
+            catalog=case.catalog,
+        )
+    except ContextTooLargeError as refused:
+        return refused
+
+
+@GENERATED_SETTINGS
+@given(case=_generated())
+def test_no_generated_input_evicts_region_a_or_the_current_turn(case: _Generated) -> None:
+    """§8.4 priorities 1 and 2, over the space rather than over six shapes.
+
+    Region A is the bytes `system_prompt` produced — first in the list, unchanged — and the
+    student's own message is last. The only other outcome is the refusal the next test
+    asserts, and a refusal is not an assembly: there is nothing that could have been sent
+    with a clipped safety layer, which is the whole of what §4.2.3 requires.
+    """
+    outcome = _outcome(case)
+    if isinstance(outcome, ContextTooLargeError):
+        return
+
+    first = outcome.messages[0]
+    assert first.role is WireRole.SYSTEM, "the assembled context does not begin with region A"
+    assert first.content == system_prompt(case.language), "region A is not the bytes it started as"
+    assert outcome.messages[-1] == Message.user(case.turn.content, case.turn.attachments)
+
+
+@GENERATED_SETTINGS
+@given(case=_generated())
+def test_no_generated_input_assembles_over_its_budget(case: _Generated) -> None:
+    """§8.1's one shared total and §8.4's one refusal, which are one claim seen from two sides.
+
+    An assembly never costs more than the budget it was built under, and the only turn
+    refused is one whose floor — region A plus the current turn — does not fit. `required`
+    is that floor, which is what makes the refusal say what was too large rather than only
+    that something was.
+
+    An overrun here is silent in production: the eviction that follows trims the next region
+    against a number that was already wrong, and what a student sees is an answer built on
+    less context than they paid for.
+    """
+    outcome = _outcome(case)
+    if isinstance(outcome, ContextTooLargeError):
+        assert outcome.required == ensure_floor_fits(
+            language=case.language, turn=case.turn, budget=UNBOUNDED
+        ), "the refusal does not carry the floor it refused"
+        assert outcome.required > case.budget, "refused a turn whose floor fits"
+        return
+
+    assert outcome.estimated_tokens <= case.budget, (
+        f"assembled {outcome.estimated_tokens} tokens against a budget of {case.budget}"
+    )
 
 
 def test_a_turn_larger_than_the_budget_fails_explicitly() -> None:
