@@ -31,7 +31,12 @@ from eulen.data.objects import sha256_digest
 from eulen.knowledge import ranking
 from eulen.knowledge.corpus import Embedded, PageEmbedded
 from eulen.knowledge.ingestion import INGESTION_VERSION
-from eulen.knowledge.ingestion.batch import BookLibraryIngestor
+from eulen.knowledge.ingestion.batch import (
+    MAX_WARM_UP_ATTEMPTS,
+    BatchReport,
+    BookLibraryIngestor,
+    WarmUp,
+)
 from eulen.knowledge.ingestion.pipeline import Pipeline
 from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
 from eulen.knowledge.ingestion.registry import IngestionRoute
@@ -802,6 +807,7 @@ def test_the_report_summarises_a_run_in_countable_terms() -> None:
         "ingest_chunks": 4,
         "ingest_ocr_pages": 2,
         "ingest_visual_pages": 3,
+        "ingest_warm_up_failures": 0,
         "ingest_paused": 0,
     }
 
@@ -904,3 +910,139 @@ async def test_an_unexpected_failure_fails_its_own_entry_only(database: Database
     assert [outcome.reason for outcome in report.outcomes if outcome.status == "failed"] == [
         "unhandled"
     ]
+
+
+# ----------------------------------------- the parser's models are loaded once (§32.88) ---
+
+SECOND_ID = uuid.UUID("aaaaaaaa-0000-4000-8000-000000000002")
+
+
+class CountingWarmPipeline(Pipeline):
+    """A real pipeline whose `warm_up` counts, and can be made to fail."""
+
+    def __init__(self, *, failures: int = 0) -> None:
+        structural = DoclingParser()
+        super().__init__(
+            parsers={
+                IngestionRoute.PAGED: structural,
+                IngestionRoute.STRUCTURAL: structural,
+                IngestionRoute.SPREADSHEET: SpreadsheetParser(),
+                IngestionRoute.TEXT: TextParser(),
+                IngestionRoute.CITATION: CitationParser(),
+            }
+        )
+        self.warm_ups = 0
+        self._failures = failures
+
+    def warm_up(self) -> None:
+        self.warm_ups += 1
+        if self.warm_ups <= self._failures:
+            raise OSError("huggingface.co is unreachable")
+        super().warm_up()
+
+
+def _warming_ingestor(
+    database: Database, storage: FakeStorage, pipeline: CountingWarmPipeline
+) -> BookLibraryIngestor:
+    return BookLibraryIngestor(
+        database=database,
+        storage=storage,  # type: ignore[arg-type]
+        pipeline=pipeline,
+        manifest_key=MANIFEST_KEY,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+
+
+async def test_an_empty_run_loads_nothing(database: Database) -> None:
+    """The batch image's empty run (§10.1.1) must not need the network or 1.3 GB."""
+    pipeline = CountingWarmPipeline()
+
+    for storage in (FakeStorage(), FakeStorage({MANIFEST_KEY: b"# nothing yet" + bytes([10])})):
+        report = await _warming_ingestor(database, storage, pipeline).run()
+        assert report.warm_up_failures == 0
+
+    assert pipeline.warm_ups == 0
+
+
+async def test_the_models_are_loaded_once_for_a_run_that_reads_documents(
+    database: Database,
+) -> None:
+    storage = FakeStorage(
+        {
+            MANIFEST_KEY: _manifest(
+                _record(),
+                _record(document_id=str(SECOND_ID), storage_key="src/second.pdf", title="Second"),
+            ),
+            "src/uoj-bio-101.pdf": born_digital_pdf(LINES),
+            "src/second.pdf": born_digital_pdf(["A second book entirely", *LINES]),
+        }
+    )
+    pipeline = CountingWarmPipeline()
+
+    report = await _warming_ingestor(database, storage, pipeline).run()
+
+    assert report.ingested == 2
+    assert pipeline.warm_ups == 1
+
+
+async def test_a_run_that_only_skips_unchanged_documents_loads_nothing(
+    database: Database,
+) -> None:
+    """By the manifest's digest, and by the computed one when the manifest names none: both
+    skips come before the point where the models are worth loading."""
+    document = born_digital_pdf(LINES)
+    for record in (_record(content_sha256=sha256_digest(document)), _record()):
+        storage = FakeStorage({MANIFEST_KEY: _manifest(record), "src/uoj-bio-101.pdf": document})
+        await _warming_ingestor(database, storage, CountingWarmPipeline()).run()
+        pipeline = CountingWarmPipeline()
+
+        report = await _warming_ingestor(database, storage, pipeline).run()
+
+        assert report.skipped == 1
+        assert pipeline.warm_ups == 0
+
+
+async def test_a_failed_load_is_counted_and_the_document_is_still_ingested(
+    database: Database,
+) -> None:
+    """The document builds the parser itself, as it always did; the warm-up only names the
+    failure early."""
+    storage = FakeStorage(
+        {MANIFEST_KEY: _manifest(_record()), "src/uoj-bio-101.pdf": born_digital_pdf(LINES)}
+    )
+    pipeline = CountingWarmPipeline(failures=1)
+
+    report = await _warming_ingestor(database, storage, pipeline).run()
+
+    assert report.warm_up_failures == 1
+    assert report.ingested == 1
+    assert report.as_log_fields()["ingest_warm_up_failures"] == 1
+
+
+async def test_a_load_that_keeps_failing_is_attempted_a_bounded_number_of_times() -> None:
+    """Asked for with every document, a dead network would add a timeout to each of hundreds
+    of books. After the bound the run stops asking."""
+    pipeline = CountingWarmPipeline(failures=100)
+    report = BatchReport()
+    warm = WarmUp()
+
+    for _ in range(MAX_WARM_UP_ATTEMPTS + 4):
+        await warm.ensure(pipeline, report)
+
+    assert pipeline.warm_ups == MAX_WARM_UP_ATTEMPTS
+    assert report.warm_up_failures == MAX_WARM_UP_ATTEMPTS
+    assert not warm.warm
+
+
+async def test_a_load_that_recovers_stops_being_asked_for() -> None:
+    pipeline = CountingWarmPipeline(failures=1)
+    report = BatchReport()
+    warm = WarmUp()
+
+    for _ in range(5):
+        await warm.ensure(pipeline, report)
+
+    assert pipeline.warm_ups == 2
+    assert report.warm_up_failures == 1
+    assert warm.warm

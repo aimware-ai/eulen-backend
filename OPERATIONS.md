@@ -179,8 +179,15 @@ and that a PDF ingests with `HF_HUB_OFFLINE=1`.
 `worker-long-running` also loads the models when it boots, on a background thread
 (`jobs.warm_up`): the first upload does not wait for them, and a failed load is a warning in the
 log (`The structural parser could not be warmed`) rather than a worker that stops serving Deep
-Research and exports. The other workers do not (~1.3 GB resident for work they never receive),
-and nor does the `ingest` batch, whose empty run must not need the network (§10.1.1).
+Research and exports. The other workers do not (~1.3 GB resident for work they never receive).
+The `ingest` batch loads them too, but later: at the first document it has found it must read —
+after an absent or empty manifest, and after every document skipped as unchanged (by the
+manifest's digest or the computed one) — so an empty or fully incremental run needs neither the
+network nor the memory. It tries at most three times in a run (`batch.MAX_WARM_UP_ATTEMPTS`) and
+never stops the run: a failure is a warning, `ingest_warm_up_failures` in the run's report, and
+the document builds the parser itself as before. A book whose pages are all scanned does not
+touch the parser, so a run of those loads it for nothing once; that is the price of surfacing a
+missing model before the first sanitise-and-probe rather than inside it.
 
 **System packages, not only Python ones.** PDF export (§16.4) renders on
 `worker-long-running` through WeasyPrint, which shapes text with Pango and HarfBuzz and needs
