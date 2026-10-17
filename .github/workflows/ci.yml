@@ -67,6 +67,15 @@ on:
         required: false
         default: ""
         type: string
+      skip_diagram_browser:
+        description: >-
+          Skip the Diagram browser image build, for a registry that cannot serve it. Honoured
+          only on this dispatch, only with an explicit test selection, and never for a
+          selection that reaches the render tests; never on a push or a pull request. The run
+          says so in a warning and in its step summary, and can never stand in for the gate.
+        required: false
+        default: false
+        type: boolean
       calibrate:
         description: >-
           Also re-measure §18.5's hold calibration against the live provider and upload the
@@ -475,7 +484,51 @@ jobs:
       # throwaway token, and named to the tests in EULEN_TEST_DIAGRAM_BROWSER_URL. A step of its
       # own, so an image that does not build or a server that does not come up fails the build
       # by name here, instead of letting `tests/eulen/workspace/test_diagrams.py`'s renders skip.
+      #
+      # **The one step a dispatched run may skip, and only narrowly** (`skip_diagram_browser`).
+      # A registry that cannot serve the pinned Playwright image fails every push and every
+      # selection alike, and a gate that cannot start verifies nothing; the bypass exists so a
+      # scoped run can still prove the rest while that is true. It needs an explicit selection,
+      # it refuses a selection that reaches the render tests, it does not exist on a push or a
+      # pull request, and it announces itself in a warning and in the step summary — so a
+      # bypassed run can never be mistaken for the merge gate.
+      - name: Validate the Diagram-browser bypass
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_diagram_browser }}
+        env:
+          SELECTED_TESTS: ${{ inputs.tests }}
+        run: |
+          if [ -z "${SELECTED_TESTS//[[:space:]]/}" ]; then
+            echo "::error::skip_diagram_browser needs an explicit test selection; it never covers the whole suite."
+            exit 1
+          fi
+          target="tests/eulen/workspace/test_diagrams.py"
+          for selected in $SELECTED_TESTS; do
+            path="${selected%%::*}"
+            path="${path#./}"
+            path="${path%/}"
+            if [ -z "$path" ] || [ "$path" = "." ] \
+                || [ "$path" = "$target" ] || [ "${target#"$path"/}" != "$target" ]; then
+              echo "::error::The selection reaches $target, which renders through the browser. Remove it, or run without skip_diagram_browser."
+              exit 1
+            fi
+          done
+
+      - name: Disclose the Diagram-browser bypass
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_diagram_browser }}
+        run: |
+          echo "::warning::The Diagram browser image was not built. This run is not the merge gate: a push or pull request always builds it, and a selection reaching the render tests is refused."
+          {
+            echo "### Diagram-browser bypass"
+            echo ""
+            echo "This dispatched run skipped \`docker build deploy/diagram-browser\` because \`skip_diagram_browser\` was set."
+            echo ""
+            echo "- \`tests/eulen/workspace/test_diagrams.py\` renders in that browser, so a selection that reaches it is refused rather than run."
+            echo "- Lint, type check and every other selected test ran normally."
+            echo "- **This run cannot stand in for the merge gate.** A push or a pull request never takes this path."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Diagram browser
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_diagram_browser) }}
         run: |
           token="$(openssl rand -hex 24)"
           docker build --file deploy/diagram-browser/Dockerfile --tag eulen-diagram-browser .
