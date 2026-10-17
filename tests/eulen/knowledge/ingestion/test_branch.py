@@ -250,13 +250,18 @@ def _layer(data: bytes) -> str:
 def test_the_text_a_subset_font_without_a_unicode_map_decodes_to_is_printable_and_wrong() -> None:
     """The gap, pinned as a precondition rather than assumed. With `/ToUnicode` gone,
     `docling-parse` answers each glyph id as a code point, which in a Latin font is a printable
-    letter: no U+FFFD, no `GLYPH<…>`, nothing the older signals can see. If this ever starts
-    returning the real text, `_maps_to_unicode` is routing pages to OCR that the backend now
-    reads, and the rule should be revisited."""
+    letter — too few U+FFFD for the replacement-ratio signal to see. If this ever starts
+    returning the real text, or enough U+FFFD to cross `REPLACEMENT_RATIO_CEILING` on its own,
+    `_maps_to_unicode` is no longer what catches the page, and the rule should be revisited.
+
+    The ratio rather than zero, because the measurement moved: `docling-parse` 7.16 returned no
+    U+FFFD here, and 7.22.3 (the advisory upgrade, `uv.lock`) returns 39 in 290 characters —
+    0.134, under the 0.3 ceiling — while every other character is still a wrong, printable
+    letter."""
     text = _layer(identity_font_pdf(DENSE, to_unicode=False))
 
     assert "Cell Structure and Function" not in text
-    assert text.count(REPLACEMENT_CHARACTER) == 0
+    assert text.count(REPLACEMENT_CHARACTER) / len(text) < REPLACEMENT_RATIO_CEILING
     assert printable_characters(text) > MINIMUM_CHARACTERS_PER_PAGE
 
 
