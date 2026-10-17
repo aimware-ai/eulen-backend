@@ -92,6 +92,7 @@ from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import quote
 
 from eulen.inference.client import CredentialError, CredentialReference
+from eulen.knowledge.external.throttle import retry_after_delay
 from eulen.knowledge.ingestion.checkpoint import PageOutcome, RecognitionHooks
 from eulen.knowledge.ingestion.ocr import rect_from_polygon
 from eulen.knowledge.ingestion.parsers import (
@@ -276,25 +277,32 @@ def _mean(scores: Sequence[float]) -> float | None:
 def _stated_wait(error: Exception) -> float | None:
     """The wait a refusal asked for, in seconds, or `None` where it named none.
 
-    Azure states it in milliseconds (`retry-after-ms`, `x-ms-retry-after-ms`) or in seconds
-    (`Retry-After`). A `Retry-After` given as an HTTP date is read as no stated wait, which
-    falls back to backing off — a bounded wait either way.
+    Azure states it in milliseconds (`retry-after-ms`, `x-ms-retry-after-ms`) or in the
+    standard `Retry-After`. Only the millisecond pair is Azure's own; `Retry-After` is read
+    by `throttle.retry_after_delay`, which is §21.4's one parser for that header — and the
+    reason both spellings RFC 9110 permits are honoured here: a delta in seconds **and** an
+    HTTP-date. A date used to be read as no stated wait, which is the client discarding an
+    instruction the service gave correctly, and §21.4 treats that header as an instruction.
+
+    A header that is present but unreadable is skipped rather than fatal, so a malformed
+    milliseconds form beside a correct `Retry-After` still yields the wait that was named.
+    Reading both spellings through the shared parser also means the "already elapsed" case
+    resolves the same way it does everywhere else in the project: `None`, and therefore the
+    bounded exponential backoff rather than an immediate retry at a host that asked to be
+    left alone.
     """
     response = getattr(error, "response", None)
     headers = getattr(response, "headers", None) or {}
-    for name, per_second in (
-        ("retry-after-ms", 1000.0),
-        ("x-ms-retry-after-ms", 1000.0),
-        ("Retry-After", 1.0),
-    ):
+    for name in ("retry-after-ms", "x-ms-retry-after-ms"):
         value = headers.get(name)
         if value is None:
             continue
         try:
-            return max(0.0, float(value) / per_second)
+            return max(0.0, float(value) / 1000.0)
         except (TypeError, ValueError):
-            return None
-    return None
+            continue
+    delay = retry_after_delay(headers.get("Retry-After"))
+    return delay.total_seconds() if delay is not None else None
 
 
 class AzureDocumentIntelligenceEngine:

@@ -506,6 +506,7 @@ async def run_lattice(
     resume: bool,
     scope: str = "all",
     enriched: bool = False,
+    per_language: int = 0,
 ) -> int:
     """Rank named configurations of the language-agnostic family through the real ranking stage.
 
@@ -531,7 +532,11 @@ async def run_lattice(
     texts = load_scratch(split_)
     decisions = load_decisions(split_)
     covered = query_scope(split_, languages, scope)
-    queries = [row for row in load_queries(split_) if row.id in covered and row.id in calls]
+    queries = [
+        row
+        for row in load_queries(split_, per_language=per_language)
+        if row.id in covered and row.id in calls
+    ]
     done = lattice_settled(split_) if resume else set()
 
     async with clients.web(timeout=settings.retrieval_reranker_timeout_seconds) as client:
@@ -662,6 +667,7 @@ def main(argv: list[str] | None = None) -> int:
                 resume=arguments.resume,
                 scope=arguments.scope,
                 enriched=arguments.enriched,
+                per_language=arguments.limit_queries,
             )
         )
     return asyncio.run(

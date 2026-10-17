@@ -26,7 +26,10 @@ smaller term dominant.
 is one work that three independent systems agreed on, so the three contributions are summed onto
 one candidate rather than three being kept and counted as three observations. This is the
 property that stops the rung from rewarding duplicate retrieval as if it were corroboration, and
-it is why grouping happens here rather than in a separate pass.
+it is why grouping happens here rather than in a separate pass. **It holds inside one provider's
+list too**, which is the same rule rather than a second one: a provider that returns a work twice
+is corroborating itself, and self-agreement is the one thing the sum must never read as
+agreement. See `_distinct`.
 """
 
 from __future__ import annotations
@@ -61,6 +64,33 @@ def _ordered(candidates: Sequence[ExternalCandidate]) -> tuple[ExternalCandidate
     return tuple(candidate for candidate in candidates if candidate.canonical_id)
 
 
+def _distinct(candidates: Sequence[ExternalCandidate]) -> tuple[ExternalCandidate, ...]:
+    """One entry per work, holding the position the highest-ranked copy of it held.
+
+    **A provider that returns the same work twice has made one claim about it, not two.** The
+    fused score sums `weight / (k + position)` across the systems that returned a work, and a
+    system's own repeat is that system corroborating itself — the one thing the sum must not read
+    as agreement, since agreement between independent systems is the whole reason the sum exists.
+    Counting the repeat also charged the provider's *other* works for it: every work below a
+    repeat was scored one position worse than the position its own list gave it, so one duplicate
+    row quietly demoted the rest of that provider's page.
+
+    The first copy holds the position, because a provider's order is a claim about relevance and
+    its best claim about a work is the one it made first. Nothing is lost by dropping the later
+    copies here: `fuse` merges every copy a provider returned, repeats included, so the longest
+    rendering and every reported signal still reach the survivor. What is dropped is the second
+    contribution to the score, and only that.
+    """
+    seen: set[str] = set()
+    kept: list[ExternalCandidate] = []
+    for candidate in candidates:
+        if candidate.canonical_id in seen:
+            continue
+        seen.add(candidate.canonical_id)
+        kept.append(candidate)
+    return tuple(kept)
+
+
 def fuse(
     ranked: Mapping[str, Sequence[ExternalCandidate]],
     *,
@@ -73,6 +103,13 @@ def fuse(
     still contributes its results; it does so at weight 1.0, because the alternative (dropping a
     provider someone wired up but forgot to weight) fails by returning nothing, and this function
     is not allowed to be the place a provider silently disappears.
+
+    **One work is one contribution per provider.** A provider's list is scored over its distinct
+    works, so a duplicate row inside one list cannot score twice — nor push the works below it down
+    the page, which it did by occupying a position they were then ranked behind. `_distinct` is
+    where that rule lives, and it drops only the extra score: every copy a provider returned is
+    still merged into the survivor below. Across providers nothing changes, because three systems
+    agreeing is exactly what the sum is for.
 
     The returned candidates are ordered by fused score descending, ties broken by canonical
     identifier, so the result is deterministic for identical input. Each survivor carries the
@@ -92,14 +129,16 @@ def fuse(
 
     for provider, candidates in ranked.items():
         weight = weights.get(provider, 1.0)
-        for position, candidate in enumerate(_ordered(candidates)):
+        ordered = _ordered(candidates)
+        for position, candidate in enumerate(_distinct(ordered)):
             key = candidate.canonical_id
             scores[key] = scores.get(key, 0.0) + weight / (RRF_K + position)
+        # Every copy is merged, repeats included: the loop above is about what a provider's list
+        # *scores*, and says nothing about discarding what the provider reported about the work.
+        for candidate in ordered:
+            key = candidate.canonical_id
             held = best.get(key)
-            if held is None:
-                best[key] = candidate
-                continue
-            best[key] = _merge(held, candidate)
+            best[key] = candidate if held is None else _merge(held, candidate)
 
     fused = [replace(candidate, score=scores[key]) for key, candidate in best.items()]
     fused.sort(key=lambda candidate: (-candidate.score, candidate.canonical_id))

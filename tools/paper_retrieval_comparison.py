@@ -68,6 +68,7 @@ from decimal import Decimal
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
+from urllib.parse import unquote, urlsplit
 
 import httpx2
 
@@ -242,7 +243,107 @@ counts as two works, and each system is credited with a unique find neither made
 """
 
 _PMCID: Final = re.compile(r"(PMC\d+)", re.I)
-_DOI_IN_TEXT: Final = re.compile(r"10\.\d{4,9}/[^\s\"'<>)\]]+")
+_DOI: Final = re.compile(r"10\.\d{4,9}/\S+")
+"""A DOI as far as a pattern alone can take one.
+
+The prefix is the registrant's — `10.` and four to nine digits — and the tail is deliberately
+permissive, because a suffix may contain parentheses, brackets and angle brackets and it is
+which of them are the identifier's own that decides where it ends. `_trimmed` makes that
+decision; a character class cannot, and the version that tried returned a *different* DOI
+rather than none: it stopped at the first `)`, so `10.1016/S0022-1694(97)00119-4` was read as
+the well-formed, and wrong, `10.1016/S0022-1694(97`.
+"""
+
+_CLOSING: Final[Mapping[str, str]] = MappingProxyType({")": "(", "]": "[", "}": "{", ">": "<"})
+"""Characters a DOI's suffix may end with, and the opener that balances each.
+
+All four appear inside real suffixes — `10.1016/S0022-1694(97)00119-4` for the parenthesis and
+the legacy Wiley `10.1002/(SICI)…<297::AID-CBF837>…` for the angle brackets — so none of them
+can end a match unconditionally. An *unbalanced* one can, and that is the test.
+"""
+
+_TRAILING: Final = ".,;\"'"
+"""Punctuation that ends a citation rather than a DOI.
+
+`.,;` is what the previous reader already trimmed; the quotation marks are here because the
+tail is now matched with `\\S` and they used to be excluded outright, so leaving them in would
+newly swallow the closing quote of `doi "10.1234/abcd"`. Nothing else is added: a suffix may
+legitimately end in a colon, a question mark or a parenthesis, and widening this set would
+start deleting suffixes that are real.
+"""
+
+
+def _trimmed(candidate: str) -> str:
+    """`candidate` with whatever is not part of the DOI removed from its end.
+
+    A DOI ends where the next thing that is not the DOI begins, and in a locator or a citation
+    that thing is punctuation. Closers are the reason this is not an `rstrip`: the `)` in
+    `10.1016/S0022-1694(97)00119-4` is the identifier's own because its opener is inside the
+    match, while the `)` in `(see 10.1234/abcd)` is the sentence's because it is not. Only the
+    unbalanced ones go.
+    """
+    while candidate:
+        last = candidate[-1]
+        if last in _TRAILING:
+            candidate = candidate[:-1]
+            continue
+        opener = _CLOSING.get(last)
+        if opener is None or candidate.count(opener) >= candidate.count(last):
+            break
+        candidate = candidate[:-1]
+    return candidate
+
+
+def _doi_in(text: str) -> str:
+    """The first DOI in `text`, or `""` where it holds none.
+
+    `text` is one component of a locator — a path, a query string or a fragment — already
+    percent-decoded, which is the only state in which a DOI inside a link can be seen at all.
+    """
+    for found in _DOI.finditer(text):
+        candidate = _trimmed(found.group(0))
+        # A bare prefix is not a work's identity, and `normalise_doi` strips the trailing slash
+        # that would be all that separated `10.1234/` from one. An empty suffix is therefore no
+        # match rather than a DOI, and the next candidate is asked.
+        if candidate.rstrip("/").partition("/")[2]:
+            return candidate
+    return ""
+
+
+def _doi_from_url(url: str) -> str:
+    """The DOI a locator carries, or `""` where it carries none.
+
+    **The locator is separated before it is decoded, and that order is the whole of it.** RFC
+    3986 ends the path at the first `?` or `#`, so a DOI in a path is ended by them too; the
+    previous reader matched to the end of the *string*, which is how `?utm_source=…` ended up
+    inside the identifier it returned. Decoding comes second for the same rule seen from the
+    other side: `?` and `#` are legal inside a suffix, so `%3F` is a character *of the DOI*, and
+    decoding first would turn it into the delimiter that ends it. `%2F` is why decoding happens
+    at all — `10.3390%2Fnu15194279` is a DOI in a link, and read undecoded it was not an
+    identifier but a URL, which is how one work reached the pool twice under two keys and let
+    each system be credited with a unique find that neither had made.
+
+    The path is asked first because a DOI's place in a locator is the path: the resolver form is
+    `https://doi.org/<doi>`, and nothing else in a link is the work's own identity. The query is
+    asked second because a landing page may name the DOI in a parameter instead of in its path.
+    The fragment is asked last, and it has to be asked: a client-side-routed landing page carries
+    the work's identifier in the fragment — `…/thesisDetails#10.15961/…` is eight locators in the
+    recorded evidence — and a reader that refuses to look there loses the DOI for those works
+    entirely. Being *asked separately* is what keeps the old defect out: the identifier ends at
+    the `#` rather than swallowing what follows it.
+    """
+    stripped = url.strip()
+    try:
+        parts = urlsplit(stripped)
+    except ValueError:
+        # `urlsplit` raises on an authority it cannot read, and a locator arrives from a
+        # provider rather than from Eulen. The whole string is then the only part left to read.
+        return _doi_in(unquote(stripped))
+    return (
+        _doi_in(unquote(parts.path))
+        or _doi_in(unquote(parts.query))
+        or _doi_in(unquote(parts.fragment))
+    )
 
 
 def canonical_key(
@@ -283,23 +384,29 @@ def key_from_url(url: str) -> str:
     one: `https://doi.org/10.3390/nu15194279` and a Crossref record for the same DOI are the
     same work, and a comparison that treated them as two would credit both systems with a
     unique find that neither made.
+
+    **The identifiers are asked in the order §2 of the pre-registration fixes** — DOI, then
+    PMID, then PMCID, then arXiv — because that is the same rule `canonical_key` applies further
+    up this module, and two orders would make a link and a record for one work two works again.
+    It was arXiv first here, which only ever showed on a locator carrying two identifiers: that
+    work was keyed by the identifier the registered rule ranks lower.
     """
     if not url:
         return ""
-    doi = _DOI_IN_TEXT.search(url)
+    doi = _doi_from_url(url)
     if doi:
-        key = canonical_key(doi=doi.group(0).rstrip(".,;"))
+        key = canonical_key(doi=doi)
         if key:
             return key
-    arxiv = _ARXIV.search(url)
-    if arxiv:
-        return canonical_key(arxiv=arxiv.group(1))
-    pmcid = _PMCID.search(url)
-    if pmcid:
-        return canonical_key(pmcid=pmcid.group(1))
     pmid = _PMID_URL.search(url)
     if pmid:
         return canonical_key(pmid=pmid.group(1))
+    pmcid = _PMCID.search(url)
+    if pmcid:
+        return canonical_key(pmcid=pmcid.group(1))
+    arxiv = _ARXIV.search(url)
+    if arxiv:
+        return canonical_key(arxiv=arxiv.group(1))
     return canonical_key(url=url)
 
 

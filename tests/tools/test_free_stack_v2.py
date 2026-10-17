@@ -1122,3 +1122,29 @@ def test_nothing_is_redone_unless_asked_and_a_redo_of_an_unasked_cell_asks_nothi
         campaign.pending(calls, row, "after", retry_unmeasured=False, redo=frozenset({"arxiv"}))
         == frozenset()
     )
+
+
+class TestGradesDestination:
+    """Where a grade lands: the analysis that reads a pair is the one that must see the line."""
+
+    def test_the_rounds_pairs_go_to_the_rounds_file(self) -> None:
+        assert campaign.grades_destination(
+            data.Split.HELD_OUT, languages=None, enriched=False
+        ) == data.grades_path(data.Split.HELD_OUT)
+
+    def test_a_language_scoped_run_writes_the_close_outs_file(self) -> None:
+        assert campaign.grades_destination(
+            data.Split.HELD_OUT, languages=frozenset({"ar"}), enriched=False
+        ) == data.added_grades_path(data.Split.HELD_OUT)
+
+    def test_an_explicit_destination_wins_over_the_default(self) -> None:
+        """The reconciliation case: a pair pooled by a changed rule belongs to the family whose
+        pool grew, which is neither the round's file nor the language-scoped default."""
+        assert campaign.grades_destination(
+            data.Split.HELD_OUT, languages=None, enriched=False, into="close-out"
+        ) == data.close_out_grades_path(data.Split.HELD_OUT)
+
+    def test_the_enrichment_work_keeps_its_own_file(self) -> None:
+        assert campaign.grades_destination(
+            data.Split.CONFIRM, languages=None, enriched=True, into="added"
+        ) == data.enriched_grades_path(data.Split.CONFIRM)

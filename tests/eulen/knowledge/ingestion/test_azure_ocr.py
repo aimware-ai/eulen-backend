@@ -16,6 +16,8 @@ re-ingested to fix, and nothing fails while it is being written.
 from __future__ import annotations
 
 import io
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from typing import Any, cast
 
 import azure.ai.documentintelligence as sdk
@@ -815,6 +817,55 @@ def test_a_wait_in_milliseconds_is_read_as_milliseconds(service: _Service, clock
     _engine().recognise((_page(),))
 
     assert clock.slept == [2.5]
+
+
+def test_a_wait_stated_as_an_http_date_is_obeyed(service: _Service, clock: _Clock) -> None:
+    """RFC 9110 permits `Retry-After` as an HTTP-date as well as a delta, and a date used to be
+    read as no stated wait — so the service named an instant to come back and the client backed
+    off instead. It is read by the project's own parser rather than by a second one written
+    beside the millisecond headers, which is why the date form is understood here at all."""
+    when = datetime.now(UTC) + timedelta(seconds=7)
+    service.results = [
+        _refused(429, {"Retry-After": format_datetime(when, usegmt=True)}),
+        _analysis(),
+    ]
+
+    _engine().recognise((_page(),))
+
+    # An HTTP-date carries whole seconds and the clock reading it is real, so the wait taken is
+    # the named instant less the sub-second part the format cannot carry. The fact worth holding
+    # is that the date was obeyed at all, not a sub-second equality no date form can express.
+    assert 6.0 <= clock.slept[0] <= 7.0
+
+
+def test_a_malformed_millisecond_header_does_not_hide_a_stated_wait(
+    service: _Service, clock: _Clock
+) -> None:
+    """The millisecond headers are asked first because they are Azure's own and the more
+    precise. One that was present but unreadable ended the search, discarding a `Retry-After`
+    that was perfectly readable beside it."""
+    service.results = [_refused(429, {"retry-after-ms": "soon", "Retry-After": "7"}), _analysis()]
+
+    _engine().recognise((_page(),))
+
+    assert clock.slept == [7.0]
+
+
+def test_a_retry_after_date_already_elapsed_backs_off_rather_than_firing_at_once(
+    service: _Service, clock: _Clock
+) -> None:
+    """A date in the past names no wait ahead of it, and the shared parser reads it that way
+    everywhere in the project: the answer is the bounded backoff, never an immediate retry at a
+    host that asked to be left alone."""
+    when = datetime.now(UTC) - timedelta(seconds=5)
+    service.results = [
+        _refused(429, {"Retry-After": format_datetime(when, usegmt=True)}),
+        _analysis(),
+    ]
+
+    _engine().recognise((_page(),))
+
+    assert clock.slept == [1.0]
 
 
 def test_a_wait_beyond_the_deadline_fails_now_rather_than_holding_the_worker(
