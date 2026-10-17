@@ -67,6 +67,17 @@ on:
         required: false
         default: ""
         type: string
+      skip_diagram_browser:
+        description: >-
+          Skip building and starting the diagram-browser image, and ignore the one test module
+          that renders through it (tests/eulen/workspace/test_diagrams.py). For an outage of the
+          image build ("DeadlineExceeded", runs 38994434327 and others on 2026-10-17) on a
+          scoped dispatch only: refused with an empty `tests` or a selection that names that
+          module, and never read on a push or pull request, so the full gate always builds the
+          image. The exclusion is printed in the job summary.
+        required: false
+        default: false
+        type: boolean
       calibrate:
         description: >-
           Also re-measure §18.5's hold calibration against the live provider and upload the
@@ -478,7 +489,14 @@ jobs:
       # throwaway token, and named to the tests in EULEN_TEST_DIAGRAM_BROWSER_URL. A step of its
       # own, so an image that does not build or a server that does not come up fails the build
       # by name here, instead of letting `tests/eulen/workspace/test_diagrams.py`'s renders skip.
+      #
+      # **Skippable only by a scoped manual dispatch that asks** (`skip_diagram_browser`): the
+      # build's own outage (a registry or builder that times out) must not hold a scoped run to
+      # a result no test of the change depends on. Nothing else about the run is relaxed - lint,
+      # types, every other step and every selected test still run - and the exclusion is stated
+      # by the next step rather than left to look like a pass.
       - name: Diagram browser
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_diagram_browser) }}
         run: |
           token="$(openssl rand -hex 24)"
           docker build --file deploy/diagram-browser/Dockerfile --tag eulen-diagram-browser .
@@ -496,6 +514,33 @@ jobs:
           done
           echo "EULEN_TEST_DIAGRAM_BROWSER_URL=ws://127.0.0.1:3000/$token" >> "$GITHUB_ENV"
 
+      # What `skip_diagram_browser` excludes, stated and checked rather than assumed. Refused
+      # unless the dispatch names its tests, and refused if it names the module that needs the
+      # browser: a selection that includes it would otherwise see its renders skipped and read as
+      # passed.
+      - name: Diagram browser skipped (scoped dispatch)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_diagram_browser }}
+        env:
+          SELECTED_TESTS: ${{ inputs.tests }}
+        run: |
+          if [ -z "$SELECTED_TESTS" ]; then
+            echo "::error::skip_diagram_browser needs a named test selection; the full gate always builds the image."
+            exit 1
+          fi
+          case " $SELECTED_TESTS " in
+            *test_diagrams*)
+              echo "::error::The selection names tests/eulen/workspace/test_diagrams.py, which renders through the diagram browser this run does not build."
+              exit 1
+              ;;
+          esac
+          echo "::warning::The diagram-browser image was not built and tests/eulen/workspace/test_diagrams.py was ignored; every other step and selected test ran."
+          {
+            echo "### Excluded from this run"
+            echo "- Step **Diagram browser** (docker build of deploy/diagram-browser): skipped by \`skip_diagram_browser\`."
+            echo "- Test module \`tests/eulen/workspace/test_diagrams.py\`, which renders through that browser: ignored."
+            echo "- Selection that ran: \`$SELECTED_TESTS\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       # The selection reaches the shell as an environment variable rather than as an
       # interpolated expression, so a dispatch input is data to pytest and never script to
       # bash. Unquoted on purpose: several paths are several arguments.
@@ -504,12 +549,17 @@ jobs:
         env:
           SELECTED_TESTS: ${{ inputs.tests }}
           STOP_EVALUATION: ${{ inputs.stop_evaluation }}
+          SKIP_DIAGRAM_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_diagram_browser }}
         run: |
           if { [ "$STOP_EVALUATION" = 'workload' ] || [ "$STOP_EVALUATION" = 'visual' ]; } && [ -z "$SELECTED_TESTS" ]; then
             echo "::error::The workload requires an explicit scoped test selection."
             exit 1
           fi
-          uv run --frozen coverage run -m pytest -r s $SELECTED_TESTS
+          excluded=""
+          if [ "$SKIP_DIAGRAM_BROWSER" = 'true' ]; then
+            excluded="--ignore=tests/eulen/workspace/test_diagrams.py"
+          fi
+          uv run --frozen coverage run -m pytest -r s $excluded $SELECTED_TESTS
 
       # The report is written before the floor is enforced, and written even when the suite
       # failed, so the one run where somebody needs to see what was and was not covered is
