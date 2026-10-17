@@ -189,6 +189,201 @@ def embedded_cmap_pdf(lines: list[str]) -> bytes:
     return _assemble(objects)
 
 
+def identity_font_pdf(
+    lines: list[str],
+    *,
+    to_unicode: bool,
+    ordering: str = "Identity",
+    in_form: bool = False,
+    inline_font: bool = False,
+) -> bytes:
+    """A page set the way a subsetting producer sets it: an `Identity-H` Type0 font.
+
+    **The shape of the silent failure.** Skia (Chrome's "Save as PDF"), and most producers that
+    subset, write each character as a glyph id and say what the ids mean in `/ToUnicode`. The
+    subset carries no `cmap` and no glyph names, so with that one object removed nothing in the
+    file ties a code to a character — and the glyph ids of a Latin font fall on printable
+    ASCII, so `docling-parse` answers `&HOO 6WUXFWXUH` rather than U+FFFD or control codes. A
+    glyph id here is `ord(character) - 29`, which is how Arial numbers its Latin glyphs, so the
+    wrong text is exactly the text a real file of this shape produces.
+
+    `to_unicode` restores the object; `ordering` is the CIDSystemInfo ordering; `in_form` draws
+    the text through a Form XObject, which carries its own resources; `inline_font` writes the
+    font dictionary inside the resources instead of as an indirect object.
+    """
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    offset = 29
+    characters = sorted(set("".join(lines)))
+    top = ord(characters[-1]) - offset
+    names = [".notdef"] + [f"g{index}" for index in range(1, top + 1)]
+
+    pen = TTGlyphPen(None)
+    pen.moveTo((50, 0))
+    pen.lineTo((50, 700))
+    pen.lineTo((450, 700))
+    pen.lineTo((450, 0))
+    pen.closePath()
+    box = pen.glyph()
+
+    builder = FontBuilder(1000, isTTF=True)
+    builder.setupGlyphOrder(names)
+    builder.setupCharacterMap({})
+    builder.setupGlyf(dict.fromkeys(names, box))
+    builder.setupHorizontalMetrics(dict.fromkeys(names, (500, 50)))
+    builder.setupHorizontalHeader(ascent=800, descent=-200)
+    builder.setupNameTable({"familyName": "EulenSubset", "styleName": "Regular"})
+    builder.setupOS2(sTypoAscender=800, usWinAscent=800, usWinDescent=200)
+    builder.setupPost(keepGlyphNames=False)
+    program = io.BytesIO()
+    builder.save(program)
+    font = program.getvalue()
+
+    def stream(dictionary: bytes, data: bytes) -> bytes:
+        return (
+            dictionary[:-2] + f" /Length {len(data)} >>\nstream\n".encode() + data + b"\nendstream"
+        )
+
+    drawing = ["BT", f"/F1 {FONT_SIZE:g} Tf", f"{LEFT_MARGIN:g} {FIRST_LINE_BASELINE:g} Td"]
+    drawing.append(f"{LINE_LEADING:g} TL")
+    for line in lines:
+        drawing.extend([f"<{''.join(f'{ord(c) - offset:04X}' for c in line)}> Tj", "T*"])
+    drawing.append("ET")
+    text = "\n".join(drawing).encode("ascii")
+
+    information = f"<< /Registry (Adobe) /Ordering ({ordering}) /Supplement 0 >>".encode()
+    type0 = (
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /EulenSubset /Encoding /Identity-H "
+        b"/DescendantFonts [7 0 R]" + (b" /ToUnicode 6 0 R" if to_unicode else b"") + b" >>"
+    )
+    resources_font = type0 if inline_font else b"5 0 R"
+    font_resources = b"/Font << /F1 " + resources_font + b" >>"
+    cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap "
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def "
+        b"/CMapName /EulenSubset-UCS def /CMapType 2 def "
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange "
+        + f"{len(characters)} beginbfchar\n".encode()
+        + "\n".join(f"<{ord(c) - offset:04X}> <{ord(c):04X}>" for c in characters).encode()
+        + b"\nendbfchar endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+
+    page_content = b"/Fm1 Do" if in_form else text
+    page_resources = b"/XObject << /Fm1 9 0 R >>" if in_form else font_resources
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << "
+        + page_resources
+        + b" >> /Contents 4 0 R >>",
+        stream(b"<< >>", page_content),
+        type0,
+        stream(b"<< >>", cmap),
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /EulenSubset /CIDSystemInfo "
+        + information
+        + b" /FontDescriptor 8 0 R /CIDToGIDMap /Identity /DW 500 >>",
+        b"<< /Type /FontDescriptor /FontName /EulenSubset /Flags 4 /FontBBox [0 -200 1000 800] "
+        b"/ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 10 0 R >>",
+        stream(
+            b"<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << "
+            + font_resources
+            + b" >> >>",
+            text,
+        ),
+        stream(f"<< /Length1 {len(font)} >>".encode(), font),
+    ]
+    return _assemble(objects)
+
+
+HIDDEN_TEXT_LINES: dict[str, str] = {
+    "visible": "The visible sentence about the mitochondrion.",
+    "white": "The white sentence about the chloroplast.",
+    "invisible": "The invisible sentence about the ribosome.",
+    "tiny": "The tiny sentence about the lysosome.",
+    "layer": "The hidden layer sentence about the nucleus.",
+    "covered": "The covered sentence about the golgi body.",
+}
+"""What `hidden_text_pdf` draws, by the way each line is hidden."""
+
+
+def hidden_text_pdf() -> bytes:
+    """A page whose text layer carries every kind of text a reader does not see (§32.85).
+
+    One visible line and five others: white on white, text render mode 3 (invisible — how a
+    scanner's OCR layer is written), a one-point font, a line in an optional-content group that
+    the document switches off, and a line under a black rectangle. All of it is real text in
+    the layer, which is the point: this is what a PDF can carry that a viewer does not show.
+    """
+    lines = HIDDEN_TEXT_LINES
+    content = "\n".join(
+        [
+            f"BT /F1 14 Tf 72 720 Td ({lines['visible']}) Tj ET",
+            f"q 1 1 1 rg BT /F1 14 Tf 72 690 Td ({lines['white']}) Tj ET Q",
+            f"BT /F1 14 Tf 3 Tr 72 660 Td ({lines['invisible']}) Tj 0 Tr ET",
+            f"BT /F1 1 Tf 72 630 Td ({lines['tiny']}) Tj ET",
+            f"/OC /Hidden BDC BT /F1 14 Tf 72 600 Td ({lines['layer']}) Tj ET EMC",
+            f"BT /F1 14 Tf 72 570 Td ({lines['covered']}) Tj ET",
+            "q 0 g 60 565 320 24 re f Q",
+        ]
+    ).encode("ascii")
+    return _assemble(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R "
+            b"/OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 5 0 R >> /Properties << /Hidden 6 0 R >> >> "
+            b"/Contents 4 0 R >>",
+            b"<< /Length "
+            + str(len(content)).encode()
+            + b" >>\nstream\n"
+            + content
+            + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            b"<< /Type /OCG /Name (Hidden) >>",
+        ]
+    )
+
+
+PARAGRAPH_LINES: list[str] = [
+    "The mitochondrion is the site of oxidative phosphorylation in eukaryotic cells and",
+    "produces most of the chemical energy a cell requires for growth and repair, while",
+    "chloroplasts capture light energy and convert it into carbohydrate stored as starch",
+    "in the stroma, which the cell later respires when light is not available to it.",
+    "Ribosomes assemble polypeptides from messenger RNA templates in the cytoplasm and",
+    "on the rough endoplasmic reticulum, where secretory proteins fold before transport.",
+]
+"""Six lines of prose, long enough that each is judged on its own (`LAYER_LINE_MINIMUM`)."""
+
+
+def boxed_paragraph_pdf(box: str = "", *, behind: bool = False) -> bytes:
+    """`PARAGRAPH_LINES` with a filled shape drawn over them, or behind them.
+
+    `box` is PDF path-painting operators. A grey or dark rectangle on a page of prose is what a
+    textbook's callout or a redaction bar is, and Docling's layout model reads some of them as a
+    picture and keeps none of the text beneath (§32.91) - which is why this page is the fixture
+    rather than a model-dependent assertion about it.
+    """
+    body = ["BT /F1 12 Tf 72 700 Td 16 TL", *(f"({line}) Tj T*" for line in PARAGRAPH_LINES), "ET"]
+    drawing = [box, *body] if behind else [*body, box]
+    content = "\n".join(drawing).encode("ascii")
+    return _assemble(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+            b"<< /Length "
+            + str(len(content)).encode()
+            + b" >>\nstream\n"
+            + content
+            + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ]
+    )
+
+
 def imageless_pdf(page_count: int = 1) -> bytes:
     """A PDF whose pages carry no text at all — the scan case, without the pixels.
 

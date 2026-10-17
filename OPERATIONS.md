@@ -145,6 +145,50 @@ uv sync --frozen                     # scheduler, worker-interactive, worker-pos
 the process that answers it, and `api` is what answers `GET /v1/capabilities/attachments`.
 An `api` image without the group publishes a product with no attachments.
 
+**Docling's models are fetched at build, not at the first upload** (§32.89). The structural
+parser loads a layout model and a table model on its first document. Measured: with the models
+on disk the first parse in a process is 5.8 s and every later one 1.4 s; with an empty cache it
+is 59.9 s and a 506 MB download from huggingface.co, at the moment a student's file arrives, on
+every fresh container — and a Hugging Face outage fails every PDF, DOCX and PPTX until it ends.
+The build step is in the repository (`nixpacks.toml`, `[phases.build]`), and a service opts in
+with **one Railway variable**: `DOCLING_ARTIFACTS_PATH=/app/docling-models`, set on
+`worker-long-running` and `ingest` (the services that parse; `api` only probes for the library,
+and the rest never touch a document). Railway exposes a service variable to both its build and
+its running process, so the directory the models are put in is the one Docling reads them from.
+On a service without the variable the build command is a shell `if` that runs nothing. The step
+downloads the layout and table models and nothing else (669 MB; the layout model ships an ONNX
+variant too) and refuses to run with the variable unset, so it cannot fill the Hugging Face
+cache while the running process looks elsewhere.
+
+**Set the variable on both or neither, and expect a failed build to mean a failed deploy.** A
+service that has the variable and no models does not fall back to downloading them — Docling
+reads the directory it was told to — so the build step fails the build rather than ship that.
+A service without the variable behaves as before: the models download on first use.
+
+*Confirmed in the repository:* the command, the opt-in guard, and that the module is the one the
+command names (`tests/eulen/test_nixpacks.py`); that the step requests exactly the two models
+(`test_structural.py`); and, by hand on 2026-10-17 and not by a test, because it downloads 669 MB,
+that the directory it fills lets a PDF parse with `HF_HUB_OFFLINE=1` and an empty Hugging Face
+cache, and that an empty directory fails with `FileNotFoundError` rather than falling back.
+*Confirmed only by the first
+Railway build:* that `python` resolves in the build phase (Nixpacks documents its Python
+provider as putting its virtualenv on `PATH`), that huggingface.co is reachable from the builder,
+and the image size. After that build, check the worker's log for `The structural parser is warm`,
+and that a PDF ingests with `HF_HUB_OFFLINE=1`.
+
+`worker-long-running` also loads the models when it boots, on a background thread
+(`jobs.warm_up`): the first upload does not wait for them, and a failed load is a warning in the
+log (`The structural parser could not be warmed`) rather than a worker that stops serving Deep
+Research and exports. The other workers do not (~1.3 GB resident for work they never receive).
+The `ingest` batch loads them too, but later: at the first document it has found it must read —
+after an absent or empty manifest, and after every document skipped as unchanged (by the
+manifest's digest or the computed one) — so an empty or fully incremental run needs neither the
+network nor the memory. It tries at most three times in a run (`batch.MAX_WARM_UP_ATTEMPTS`) and
+never stops the run: a failure is a warning, `ingest_warm_up_failures` in the run's report, and
+the document builds the parser itself as before. A book whose pages are all scanned does not
+touch the parser, so a run of those loads it for nothing once; that is the price of surfacing a
+missing model before the first sanitise-and-probe rather than inside it.
+
 **System packages, not only Python ones.** PDF export (§16.4) renders on
 `worker-long-running` through WeasyPrint, which shapes text with Pango and HarfBuzz and needs
 a font carrying Arabic. `nixpacks.toml` installs `libpango-1.0-0`, `libpangoft2-1.0-0`,
@@ -1672,6 +1716,21 @@ that fails part-way resumes at the page it stopped on and the next version bump 
 re-billing; run it deliberately, with the budget alert (§7) in view. A manifest-only change (title,
 silo, language, licence) is applied without re-extraction. The same migration creates
 `ocr_page_results`, which the previous version never reads.
+
+**Ingestion version 3** (no migration; `knowledge.ingestion.INGESTION_VERSION` 2 to 3, approved
+2026-10-17) changes what the same bytes ingest to: a page the structural parser failed on is read
+by OCR instead of dropped, a page set in a font that maps to no Unicode goes to OCR instead of
+being indexed as wrong letters (§32.86), footnotes are kept (§32.87), the cells of tables reach
+the index and any line of the text layer the layout model drops is put back (§32.91), and every
+page of a document is recorded (§32.92). **Migration 0040 adds `corpus_document_pages`** (expand-only, one table, no backfill; a document ingested earlier has no rows, which reads as *not recorded*). **Nothing has to be
+re-read on the first deploy:** no production environment or book library existed when this
+shipped (stated by the founders, 2026-10-17), so every document is first ingested under version
+3. The bump matters from the next change that moves the version: a batch run re-reads every
+book below it, which for a scanned book is served from the OCR checkpoint and not billed again,
+and for a born-digital one is Docling's time plus re-embedding. A student upload is never
+re-read; it is ingested under the current version when it is uploaded. A refusal for pages
+nothing could read is `parse_failed` to the student, and the log line
+`An upload could not be read` carries `ingestion_failure` naming the pages.
 
 **0021 (study-group history and invite revocation)** adds `study_group_events`, a nullable
 `study_group_invites.revoked_at` and two indexes. Rolling back leaves the history written but

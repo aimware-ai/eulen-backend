@@ -296,6 +296,11 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
         "shared across every account whose upload produced the same bytes (§32.22). Its storage "
         "key is not in the manifest for the same reason."
     ),
+    "corpus_document_pages": (
+        "Derived measurements of a corpus document the archive already carries as "
+        "`corpus_chunks`: per page, a character count, the quality flags its gates gave it and "
+        "whether OCR read it (§32.92). Describes the reading, not the student's content."
+    ),
     "corpus_page_embeddings": "A vector, for the reason `EXCLUDED_COLUMNS` gives.",
     "corpus_chunk_embeddings": "A vector, for the reason `EXCLUDED_COLUMNS` gives.",
     "ocr_page_results": (

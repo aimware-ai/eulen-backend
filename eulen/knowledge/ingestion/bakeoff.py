@@ -21,6 +21,12 @@ refuses to assert on a vendor's word.
 its own text layer is the ground truth and nobody has to transcribe it; where the case is a
 scan or a photograph, the ground truth is a human transcription carried in the case file.
 
+**For left-to-right text only** (§32.88). `pdfplumber` lays characters out by their x
+position, so an Arabic line comes back in visual order and in presentation forms: a correct
+engine scored 0.073 against it and a reversed one 0.080, which inverts the ranking the gate
+exists to produce. An Arabic case therefore carries a transcription, and a set with one that
+does not is refused rather than scored.
+
 **Every score is reproducible, and the run report says how.** §10.3.4 requires the winner
 recorded *with its numbers*, so a report carries the case-set fingerprint, the engine
 identifiers, and every per-case metric — not a verdict. A verdict nobody can recompute is a
@@ -62,6 +68,7 @@ from eulen.knowledge.ingestion.parsers import (
     PageImage,
     ParsedDocument,
 )
+from eulen.knowledge.text import ARABIC_SUBTAG
 
 logger = logging.getLogger(__name__)
 
@@ -153,9 +160,10 @@ class Case:
     """The ground-truth text, where a human supplied one.
 
     Empty means the harness derives it: `pdfplumber`'s char-level output from a born-digital
-    source is exact and needs no transcription (§33.1 item 1). A scan or a photograph has no
-    text layer, so its truth has to be transcribed and carried here — and a case that is
-    neither born-digital nor transcribed cannot be scored, which `CaseSet.validate` refuses
+    left-to-right source is exact and needs no transcription (§33.1 item 1). A scan or a
+    photograph has no text layer, and an Arabic page's layer does not read back in order
+    (§32.88), so their truth has to be transcribed and carried here — and a case that is
+    neither derivable nor transcribed cannot be scored, which `CaseSet.validate` refuses
     rather than silently skipping.
     """
 
@@ -193,10 +201,12 @@ class CaseSet:
     def validate(self) -> None:
         """Refuse a set that cannot produce an honest number.
 
-        Three refusals, and each closes a way this experiment could report a figure that looks
+        Four refusals, and each closes a way this experiment could report a figure that looks
         like evidence and is not: a case with neither a text layer nor a transcription cannot
-        be scored at all; a set with no handwriting would clear an engine for a capability
-        §7.6 sells; and a set in one language would answer §22.1's question for half of it.
+        be scored at all; an Arabic case without one would be scored against a text layer that
+        reads back in visual order (§32.88); a set with no handwriting would clear an engine
+        for a capability §7.6 sells; and a set in one language would answer §22.1's question
+        for half of it.
         """
         if not self.cases:
             raise ValueError("An acceptance set with no cases scores nothing.")
@@ -210,6 +220,14 @@ class CaseSet:
             raise ValueError(
                 "These cases carry no ground truth and no text layer to derive one from: "
                 f"{', '.join(sorted(unscoreable))}."
+            )
+
+        untranscribed = [case.identifier for case in self.cases if _needs_transcription(case)]
+        if untranscribed:
+            raise ValueError(
+                "These Arabic cases carry no transcription, and their text layer cannot stand "
+                "in for one: pdfplumber reads Arabic back in visual order and in presentation "
+                f"forms (§32.88): {', '.join(sorted(untranscribed))}."
             )
 
         modalities = {case.modality for case in self.cases}
@@ -943,15 +961,27 @@ verified transcription error.
 """
 
 
+def _needs_transcription(case: Case) -> bool:
+    """Whether this case's truth cannot be derived from its own text layer (§32.88)."""
+    return not case.truth and case.language.strip().casefold().split("-")[0] == ARABIC_SUBTAG
+
+
 def ground_truth(case: Case) -> str:
     """The case's expected text — transcribed where one was supplied, derived where not.
 
     Derived with `pdfplumber`'s char-level output, which §33.1 item 1 names as the measurement
     harness: a born-digital page's own text layer is exact, so transcribing it by hand would
-    add work and error to a truth the file already contains.
+    add work and error to a truth the file already contains. Not for Arabic, whose layer
+    `pdfplumber` reads back in visual order: that case is refused, because a wrong truth scores
+    a correct engine as wrong and a reversed one as right.
     """
     if case.truth:
         return case.truth
+    if _needs_transcription(case):
+        raise ValueError(
+            f"{case.identifier} is Arabic and carries no transcription; a pdfplumber "
+            "derivation would score it in visual order (§32.88)."
+        )
 
     import pdfplumber
 

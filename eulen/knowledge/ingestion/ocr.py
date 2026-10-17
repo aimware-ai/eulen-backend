@@ -297,9 +297,9 @@ class RapidOcrEngine:
         """Read rendered pages into §10.4's schema.
 
         A page the engine returns nothing for is an empty `ParsedPage` rather than a missing
-        one, and the difference is §10.3.3 gate 1: a page with no recognised text is a
-        `sparse_page` flag on a page that exists, while dropping it would make it
-        indistinguishable from a page nobody scanned.
+        one, so the document keeps its page numbers and a page nobody scanned stays
+        distinguishable from one that read as blank. It yields no chunk, so
+        `corpus_document_pages` is what records it, flagged `sparse_page` (§32.92).
         """
         import numpy as np
         from PIL import Image

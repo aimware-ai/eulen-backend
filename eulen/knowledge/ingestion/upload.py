@@ -58,6 +58,7 @@ from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge import text as text_config
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.ingestion import INGESTION_VERSION
+from eulen.knowledge.ingestion import pages as page_log
 from eulen.knowledge.ingestion.checkpoint import DatabaseCheckpoint
 from eulen.knowledge.ingestion.grobid import GrobidClient, has_reference_section
 from eulen.knowledge.ingestion.hardening import SanitisationError
@@ -332,6 +333,7 @@ class UploadIngestor:
                     extra={
                         "upload_id": str(subject.id),
                         "ingestion_engine": failure.engine,
+                        "ingestion_failure": failure.reason,
                         "ingestion_billed_units": failure.billed_units,
                     },
                 )
@@ -499,6 +501,7 @@ class UploadIngestor:
                     )
                 )
 
+            await page_log.replace(session, document.id, extraction.pages)
             await session.execute(
                 delete(CorpusPageImage).where(CorpusPageImage.document_id == document.id)
             )

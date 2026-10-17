@@ -319,14 +319,17 @@ assets out somewhere else.
 }
 ```
 
-`truth` may be omitted **only** for a born-digital PDF, whose own text layer is the ground
-truth — `pdfplumber`'s char-level output, which §33.1 item 1 names as the measurement harness.
-A scan or a photograph has no text layer, so its truth has to be transcribed; `CaseSet.validate`
-refuses a case that is neither rather than silently skipping it.
+`truth` may be omitted **only** for a born-digital, left-to-right PDF, whose own text layer is
+the ground truth — `pdfplumber`'s char-level output, which §33.1 item 1 names as the measurement
+harness. A scan or a photograph has no text layer, so its truth has to be transcribed; and an
+Arabic page's layer does not read back in order (`pdfplumber` returns visual order and
+presentation forms, which scored a correct engine 0.073 and a reversed one 0.080), so its truth
+is transcribed too (§32.88). `CaseSet.validate` refuses a case that is none of these rather than
+silently skipping it.
 
 ## What the harness refuses
 
-Three refusals, each closing a way this experiment could report a figure that looks like
+Four refusals, each closing a way this experiment could report a figure that looks like
 evidence and is not:
 
 1. **A case with no ground truth and no text layer.** It cannot be scored at all.
@@ -335,8 +338,9 @@ evidence and is not:
    an engine for something the product sells.
 3. **A set in one language.** §22.1 makes English and MSA equal; an engine scored in one of
    them is unscored.
+4. **An Arabic case with no transcription.** Its text layer cannot stand in for one (§32.88).
 
-`tools/ocr_corpus.py` adds a fourth, upstream: a bucket is filled by **script detection over
+`tools/ocr_corpus.py` adds a fifth, upstream: a bucket is filled by **script detection over
 the row's own truth**, never by the source's language label. Both times that check was absent,
 a bucket filled with the wrong language and nothing announced it — the same lesson §10.7.1
 records for OpenAlex's and DOAJ's Arabic flags.

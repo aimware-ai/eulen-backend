@@ -319,6 +319,33 @@ async def test_an_unpaginated_upload_carries_no_page_or_rectangle(
     assert all(chunk.page is None and chunk.bbox is None for chunk in chunks)
 
 
+async def test_an_upload_records_each_of_its_pages_and_an_unpaginated_one_none(
+    database: Database, student: uuid.UUID, metering: CreditService
+) -> None:
+    """§32.92: a row per page of a paginated source, written with its chunks; a Word file has no
+    pages and no rows, which is not the same as a document nobody recorded."""
+    from eulen.knowledge.ingestion import pages
+
+    paged = born_digital_pdf(LINES, pages=2)
+    paged_id, paged_key = await _attachment(database, student, paged)
+    word = docx(["Chloroplasts capture light energy and convert it into carbohydrate."])
+    word_id, word_key = await _attachment(database, student, word, mime=DOCX, filename="notes.docx")
+    storage = FakeStorage({paged_key: paged, word_key: word})
+
+    await _ingestor(database, storage, metering).run(paged_id, language="en")
+    await _ingestor(database, storage, metering).run(word_id)
+
+    async with database.session() as session:
+        recorded = await pages.read(session, paged_id)
+        unpaginated = await pages.read(session, word_id)
+    assert [(row.page, row.from_ocr, row.quality_flags) for row in recorded] == [
+        (1, False, []),
+        (2, False, []),
+    ]
+    assert all(row.character_count > 0 for row in recorded)
+    assert unpaginated == []
+
+
 async def test_a_born_digital_upload_stores_no_page_images(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:

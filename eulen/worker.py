@@ -108,6 +108,7 @@ from eulen.knowledge.ingestion.jobs import (
     INGESTION_JOB_TIMEOUT_SECONDS,
     IngestionJobs,
     ingest_attachment,
+    warm_up,
 )
 from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
@@ -1036,7 +1037,31 @@ async def serve(queues: Sequence[JobQueue], settings: AppSettings) -> None:
         )
         for served in queues
     ]
-    await supervise(workers, pool, ctx, startup=on_startup, shutdown=on_shutdown)
+    warming: list[asyncio.Task[None]] = []
+
+    async def startup(context: dict[str, Any]) -> None:
+        await on_startup(context)
+        if (task := start_warm_up(queues, context)) is not None:
+            warming.append(task)
+
+    try:
+        await supervise(workers, pool, ctx, startup=startup, shutdown=on_shutdown)
+    finally:
+        for task in warming:
+            task.cancel()
+        await asyncio.gather(*warming, return_exceptions=True)
+
+
+def start_warm_up(queues: Sequence[JobQueue], ctx: dict[str, Any]) -> asyncio.Task[None] | None:
+    """Start loading the structural parser's models, in the process that will use them
+    (§32.89): the one serving the long-running queue, where uploads are ingested.
+
+    Not the others: a post-turn or interactive worker would hold ~1.3 GB for work it never
+    receives. The caller keeps the task, which is not awaited — see `jobs.warm_up`.
+    """
+    if JobQueue.LONG_RUNNING not in queues:
+        return None
+    return asyncio.create_task(warm_up(ctx))
 
 
 Lifecycle = Callable[[dict[str, Any]], Awaitable[None]]

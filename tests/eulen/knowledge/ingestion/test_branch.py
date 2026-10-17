@@ -19,6 +19,7 @@ import pytest
 from eulen.knowledge.ingestion.branch import (
     MAXIMUM_IMAGE_AREA_RATIO,
     MINIMUM_CHARACTERS_PER_PAGE,
+    REPLACEMENT_CHARACTER,
     REPLACEMENT_RATIO_CEILING,
     SCRIPT_COVERAGE_FLOOR,
     TAGGED_MINIMUM_CHARACTERS,
@@ -31,6 +32,7 @@ from eulen.knowledge.ingestion.quality import score_triage
 from tests.eulen.knowledge.ingestion.conftest import (
     born_digital_pdf,
     embedded_cmap_pdf,
+    identity_font_pdf,
     imageless_pdf,
 )
 
@@ -232,6 +234,90 @@ def test_a_text_layer_that_decodes_to_nothing_readable_routes_to_ocr() -> None:
 
     assert not triage.born_digital
     assert triage.scanned_pages == (1,)
+
+
+# ----------------------------------- characters in a font that maps to no Unicode ---
+
+
+def _layer(data: bytes) -> str:
+    """What `docling-parse` reads off page 1, as the branch and the parser it gates both see it."""
+    from docling_parse.pdf_parser import DoclingPdfParser
+
+    page = DoclingPdfParser().load(io.BytesIO(data), lazy=True).get_page(1)
+    return "".join(cell.text for cell in page.char_cells)
+
+
+def test_the_text_a_subset_font_without_a_unicode_map_decodes_to_is_printable_and_wrong() -> None:
+    """The gap, pinned as a precondition rather than assumed. With `/ToUnicode` gone,
+    `docling-parse` answers each glyph id as a code point, which in a Latin font is a printable
+    letter: no U+FFFD, no `GLYPH<…>`, nothing the older signals can see. If this ever starts
+    returning the real text, `_maps_to_unicode` is routing pages to OCR that the backend now
+    reads, and the rule should be revisited."""
+    text = _layer(identity_font_pdf(DENSE, to_unicode=False))
+
+    assert "Cell Structure and Function" not in text
+    assert text.count(REPLACEMENT_CHARACTER) == 0
+    assert printable_characters(text) > MINIMUM_CHARACTERS_PER_PAGE
+
+
+def test_a_page_set_in_a_font_that_maps_to_no_unicode_routes_to_ocr() -> None:
+    """The finding against a real file. Replacement ratio 0.0, script coverage 1.0 and 455
+    printable characters made this page indistinguishable from a good one."""
+    triage = probe_pdf(identity_font_pdf(DENSE, to_unicode=False), language="en")
+    page = triage.pages[0]
+
+    assert page.replacement_ratio >= REPLACEMENT_RATIO_CEILING
+    assert not page.carries_text
+    assert not triage.born_digital
+    assert triage.scanned_pages == (1,)
+
+
+def test_the_same_page_with_its_unicode_map_is_read_in_place() -> None:
+    """The control, byte for byte the same file with one object restored: the font is not what
+    is being refused, the missing map is."""
+    data = identity_font_pdf(DENSE, to_unicode=True)
+    triage = probe_pdf(data, language="en")
+
+    assert "Cell Structure and Function" in _layer(data)
+    assert triage.pages[0].replacement_ratio == 0.0
+    assert triage.pages[0].carries_text
+    assert triage.born_digital
+
+
+@pytest.mark.parametrize("inline_font", [False, True])
+def test_the_font_is_found_through_a_form_and_whether_or_not_it_is_an_indirect_object(
+    inline_font: bool,
+) -> None:
+    """Text drawn by a Form XObject uses that form's own resources, and a font dictionary may
+    be written inline instead of as an object; neither hides it."""
+    data = identity_font_pdf(DENSE, to_unicode=False, in_form=True, inline_font=inline_font)
+
+    assert probe_pdf(data, language="en").scanned_pages == (1,)
+
+
+def test_a_cjk_collection_needs_no_unicode_map_because_the_specification_defines_one() -> None:
+    """ISO 32000 §9.7.5.2 gives Adobe-Japan1, GB1, CNS1 and Korea1 published CID-to-Unicode
+    tables, so a composite font in one is mapped without `/ToUnicode`. The rule does not
+    second-guess the specification for them."""
+    data = identity_font_pdf(DENSE, to_unicode=False, ordering="Japan1")
+
+    assert probe_pdf(data, language="en").pages[0].replacement_ratio == 0.0
+
+
+def test_a_fonts_own_glyph_names_and_cmap_do_not_stand_in_for_a_unicode_map() -> None:
+    """The font program is not an alternative source. `embedded_cmap_pdf` embeds a font with a
+    real `cmap` and glyph names, an embedded CMap stream as `/Encoding` and no `/ToUnicode`;
+    the backend reads its codes as glyph ids, and the rule agrees."""
+    triage = probe_pdf(embedded_cmap_pdf(DENSE), language="en")
+
+    assert triage.pages[0].replacement_ratio >= REPLACEMENT_RATIO_CEILING
+
+
+def test_a_simple_font_is_never_counted_as_unmapped() -> None:
+    triage = probe_pdf(born_digital_pdf(DENSE), language="en")
+
+    assert triage.pages[0].replacement_ratio == 0.0
+    assert triage.born_digital
 
 
 # --------------------------------------------- the published precision and recall ---

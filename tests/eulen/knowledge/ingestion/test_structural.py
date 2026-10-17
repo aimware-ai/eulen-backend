@@ -18,6 +18,8 @@ what stops that passing silently in CI, which installs every group.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from eulen.knowledge.ingestion.parsers import BlockKind
@@ -116,6 +118,58 @@ def test_a_multi_page_pdf_reports_every_page(parser: DoclingParser) -> None:
     assert {page.number for page in document.pages} == {1, 2}
 
 
+def _drawn_text(data: bytes) -> tuple[float, float, float, float]:
+    """Where the page's text is, as a viewer draws it: `(left, top, right, bottom)` as
+    fractions of the rendered page, measured from PDFium's own picture of it.
+
+    The reference is independent of Docling and of `geometry.py` both, which is what lets it
+    check either: it honours `/Rotate` and `CropBox` the way any viewer does."""
+    import numpy
+    import pypdfium2
+
+    picture = pypdfium2.PdfDocument(data)[0].render(scale=1.0).to_numpy()
+    rows, columns = numpy.where(picture[..., :3].min(axis=2) < 160)
+    height, width = picture.shape[:2]
+    return (
+        columns.min() / width,
+        rows.min() / height,
+        (columns.max() + 1) / width,
+        (rows.max() + 1) / height,
+    )
+
+
+@pytest.mark.parametrize("crop", [None, "36 36 576 756"])
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_docling_reports_provenance_in_the_rotated_cropped_page_it_sizes(
+    parser: DoclingParser, rotate: int, crop: str | None
+) -> None:
+    """`_page_geometry` hands `normalise` the size Docling reports and a rotation of zero, on
+    the premise that Docling has already turned and trimmed the page. That premise was
+    asserted in a docstring and never measured; the older rotation test only held that boxes
+    stay inside the unit square, which a box in the wrong quadrant also does.
+
+    Measured here against where PDFium draws the same text, at all four rotations and with an
+    inset `CropBox` whose origin is not the `MediaBox`'s: the union of the rectangles lands on
+    the drawn text to within a hundredth of the page. A Docling that stopped doing this would
+    put every highlight in the wrong place by a plausible amount."""
+    import re
+
+    data = born_digital_pdf(LINES, rotate=rotate)
+    if crop is not None:
+        data = re.sub(rb"/Rotate", b"/CropBox [" + crop.encode() + b"] /Rotate", data, count=1)
+
+    rects = [block.bbox for block in parser.parse(data).all_blocks if block.bbox is not None]
+    assert rects
+    reported = (
+        min(rect.left for rect in rects),
+        min(rect.top for rect in rects),
+        max(rect.left + rect.width for rect in rects),
+        max(rect.top + rect.height for rect in rects),
+    )
+
+    assert reported == pytest.approx(_drawn_text(data), abs=0.01)
+
+
 def test_a_rotated_page_is_still_addressed_within_the_page(parser: DoclingParser) -> None:
     """`/Rotate` is one of §10.4's three named caveats.
 
@@ -156,6 +210,58 @@ def test_the_pdf_pipeline_bounds_what_it_holds_between_stages() -> None:
     assert isinstance(options, PdfPipelineOptions)
     assert options.queue_max_size == PIPELINE_QUEUE_MAX_SIZE
     assert PIPELINE_QUEUE_MAX_SIZE < 4
+
+
+def test_the_converter_is_built_to_refuse_every_format_the_registry_does_not_route_to_it() -> None:
+    """Read back from the converter the parser actually builds. `format_options` configures a
+    format and restricts nothing, so a converter built without `allowed_formats` enables all 31
+    of Docling's input formats (§7.6, §21.6: no parser touches bytes that failed registry
+    validation)."""
+    from docling.datamodel.base_models import InputFormat
+
+    converter = DoclingParser()._build()
+
+    assert set(converter.allowed_formats) == {
+        InputFormat.PDF,
+        InputFormat.DOCX,
+        InputFormat.PPTX,
+    }
+    assert len(list(InputFormat)) > len(converter.allowed_formats)
+
+
+def test_a_container_that_passes_the_docx_sniff_but_reads_as_another_format_is_refused(
+    parser: DoclingParser,
+) -> None:
+    """The registry's DOCX row checks member names only, so an OpenDocument package that also
+    carries `word/document.xml` is a DOCX to the sniffer and an ODT to Docling's own content
+    guess. Unrestricted, that reached the OpenDocument backend (an `ImportError` here, a real
+    parse wherever `odfdo` is installed); now it ends as a refusal naming the status."""
+    import io
+    import zipfile
+
+    from eulen.knowledge.ingestion.parsers import DocumentParseError
+    from eulen.knowledge.ingestion.sniff import sniff
+
+    docx_mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(
+            "mimetype", "application/vnd.oasis.opendocument.text", compress_type=zipfile.ZIP_STORED
+        )
+        archive.writestr(
+            "content.xml",
+            '<?xml version="1.0"?><office:document-content '
+            'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+            'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">'
+            "<office:body><office:text><text:p>Hello</text:p></office:text></office:body>"
+            "</office:document-content>",
+        )
+        archive.writestr("word/document.xml", "<w:document/>")
+    package = buffer.getvalue()
+
+    assert sniff(package, declared=docx_mime).entry.mime == docx_mime
+    with pytest.raises(DocumentParseError, match="skipped"):
+        parser.parse(package)
 
 
 # ------------------------------------------------------------------ Office formats ---
@@ -231,6 +337,234 @@ def _box(left: float, top: float, right: float, bottom: float) -> object:
     return SimpleNamespace(l=left, t=top, r=right, b=bottom)
 
 
+# ---------------------------------------------------- a table is its cells (§32.91) ---
+
+
+def _cell(text: str) -> object:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(text=text)
+
+
+def test_a_table_item_has_no_text_so_its_rows_are_what_reaches_the_block() -> None:
+    """A `TableItem` carries `data.grid`, not `text`, and the parser used to take only items with
+    text: a paper's captions were indexed and not one cell of its tables (measured: 2 of the first
+    30 cell strings of a BERT paper's first table). A merged cell is one object repeated through
+    the grid and is written once."""
+    from types import SimpleNamespace
+
+    from eulen.knowledge.ingestion import structural
+
+    merged = _cell("Score")
+    grid = [
+        [_cell("System"), merged, merged],
+        [_cell("BERT"), _cell("84.6"), _cell("83.4")],
+        [_cell(""), _cell(""), _cell("")],
+    ]
+    table = SimpleNamespace(
+        label=SimpleNamespace(value="table"),
+        data=SimpleNamespace(grid=grid),
+        prov=[_prov(1, _box(72, 700, 300, 600))],
+    )
+    sized = SimpleNamespace(size=SimpleNamespace(width=612.0, height=792.0))
+    document = SimpleNamespace(iterate_items=lambda: [(table, 0)], pages={1: sized})
+
+    ((number, block),) = list(structural._blocks(document))
+
+    assert number == 1
+    assert block.kind is BlockKind.TABLE
+    assert block.text == "System | Score | \nBERT | 84.6 | 83.4"
+    assert block.bbox is not None
+
+
+def test_a_docx_table_reaches_the_document_as_its_cells(parser: DoclingParser) -> None:
+    """Through the real Office backend: the cells of a table in a Word file are in the parse."""
+    import io
+
+    import docx as word
+
+    document = word.Document()
+    document.add_paragraph("Results are in the table below.")
+    table = document.add_table(rows=2, cols=2)
+    table.cell(0, 0).text = "Organelle"
+    table.cell(0, 1).text = "Function"
+    table.cell(1, 0).text = "Mitochondrion"
+    table.cell(1, 1).text = "Respiration"
+    buffer = io.BytesIO()
+    document.save(buffer)
+
+    parsed = parser.parse(buffer.getvalue())
+
+    assert any(block.kind is BlockKind.TABLE for block in parsed.all_blocks)
+    assert "Mitochondrion | Respiration" in parsed.text
+
+
+# ------------------------------------- the text layer is the guarantee (§32.91) ---
+
+
+def test_a_line_is_looked_for_by_what_it_is_made_of_not_by_how_it_was_broken() -> None:
+    """Docling rejoins hyphenated words and re-flows lines, so a layer line that was wrapped,
+    hyphenated or re-spaced is still in the parse."""
+    from eulen.knowledge.ingestion.structural import _comparable, _Line, _missing
+
+    parsed = _comparable("The mitochondrion is the site of oxidative phosphorylation in cells.")
+    lines = [
+        _Line("The mitochon-", None),
+        _Line("drion is the site of oxidative", None),
+        _Line("phosphorylation  in cells.", None),
+    ]
+
+    assert _missing(lines, parsed) == []
+
+
+def test_consecutive_absent_lines_are_one_run_and_a_present_line_ends_it() -> None:
+    from eulen.knowledge.ingestion.structural import _comparable, _Line, _missing
+
+    parsed = _comparable("This middle line is present in the parse.")
+    lines = [
+        _Line("The first line is missing from the parse entirely", None),
+        _Line("and so is the second line of the same paragraph", None),
+        _Line("This middle line is present in the parse.", None),
+        _Line("A last line that the parse does not hold either", None),
+    ]
+
+    runs = _missing(lines, parsed)
+
+    assert [[line.text[:10] for line in run] for run in runs] == [
+        ["The first ", "and so is "],
+        ["A last lin"],
+    ]
+
+
+def test_a_fragment_is_neither_judged_nor_carried_out_of_a_run() -> None:
+    """Under twelve letters or digits a line is a tick label or a superscript: its absence says
+    nothing, and it does not start a run. Inside one it is kept, so the text reads as the layer
+    does."""
+    from eulen.knowledge.ingestion.structural import _comparable, _Line, _missing
+
+    parsed = _comparable("nothing relevant")
+    lines = [
+        _Line("x2", None),
+        _Line("The only substantial line that is missing here", None),
+        _Line("tion", None),
+        _Line("", None),
+    ]
+
+    (run,) = _missing(lines, parsed)
+
+    assert [line.text for line in run] == ["The only substantial line that is missing here", "tion"]
+
+
+def _document_with_pages(pages: dict[int, float]) -> object:
+    """A parsed document with no items and pages of the given widths (US Letter tall)."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        iterate_items=lambda: [],
+        pages={
+            number: SimpleNamespace(size=SimpleNamespace(width=width, height=792.0))
+            for number, width in pages.items()
+        },
+    )
+
+
+def _lost_everything(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A layout stage that kept nothing: what a picture-classified page looks like downstream."""
+    from eulen.knowledge.ingestion import structural
+
+    monkeypatch.setattr(structural, "_blocks", lambda _document: iter(()))
+    monkeypatch.setattr(structural, "_parsed_text", lambda _document: {})
+
+
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_text_the_layout_stage_dropped_is_put_back_where_it_was_drawn(
+    parser: DoclingParser, monkeypatch: pytest.MonkeyPatch, rotate: int
+) -> None:
+    """The recovery, made deterministic: the parse keeps nothing, so every line must come from
+    the text layer - addressed by a rectangle that lands on the drawn text, at every rotation,
+    because the layer is read separately from the parse and must agree with it about the page."""
+    from tests.eulen.knowledge.ingestion.conftest import PARAGRAPH_LINES, boxed_paragraph_pdf
+
+    _lost_everything(monkeypatch)
+    data = boxed_paragraph_pdf()
+    if rotate:
+        import re
+
+        data = re.sub(rb"/MediaBox", b"/Rotate %d /MediaBox" % rotate, data, count=1)
+
+    parsed = parser.parse(data)
+
+    assert parsed.text.split() == " ".join(PARAGRAPH_LINES).split()
+    (page,) = parsed.pages
+    assert page.recovered_characters == len(parsed.text)
+    rects = [block.bbox for block in parsed.all_blocks if block.bbox is not None]
+    assert rects
+    reported = (
+        min(rect.left for rect in rects),
+        min(rect.top for rect in rects),
+        max(rect.left + rect.width for rect in rects),
+        max(rect.top + rect.height for rect in rects),
+    )
+    assert reported == pytest.approx(_drawn_text(data), abs=0.02)
+
+
+def test_a_page_docling_failed_on_is_left_to_ocr_not_recovered() -> None:
+    """§32.86 sends an unread page to OCR; recovering its layer here would index the very text
+    that policy asked a second engine to read."""
+    from eulen.knowledge.ingestion import structural
+    from tests.eulen.knowledge.ingestion.conftest import boxed_paragraph_pdf
+
+    recovered, notes = structural._recover(
+        boxed_paragraph_pdf(), _document_with_pages({1: 612.0}), skip=frozenset({1})
+    )
+
+    assert recovered == {}
+    assert notes == []
+
+
+@pytest.mark.parametrize(
+    ("box", "behind"),
+    [
+        ("q 0.9 g 66 618 470 76 re f Q", True),
+        ("q 0.5 g 66 618 470 76 re f Q", False),
+        ("q 0 g 66 600 470 108 re f Q", False),
+        ("q 0 g 66 666 470 14 re f Q", False),
+    ],
+)
+def test_a_filled_box_never_costs_a_page_its_text(
+    parser: DoclingParser, box: str, behind: bool
+) -> None:
+    """With the real layout model. Whether it calls the box a picture is its decision and
+    differs between machines; that the page's six lines are in the parse is Eulen's, and does
+    not."""
+    from tests.eulen.knowledge.ingestion.conftest import PARAGRAPH_LINES, boxed_paragraph_pdf
+
+    parsed = parser.parse(boxed_paragraph_pdf(box, behind=behind))
+
+    from eulen.knowledge.ingestion.structural import _comparable
+
+    kept = _comparable(parsed.text)
+    assert [line for line in PARAGRAPH_LINES if _comparable(line) not in kept] == []
+
+
+def test_a_layer_that_cannot_be_read_is_named_not_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from eulen.knowledge.ingestion import structural
+
+    def unreadable(_data: bytes, _numbers: object) -> object:
+        raise RuntimeError("the backend gave up")
+
+    monkeypatch.setattr(structural, "_layer_lines", unreadable)
+
+    recovered, notes = structural._recover(
+        b"%PDF-1.4", _document_with_pages({1: 612.0}), skip=frozenset()
+    )
+
+    assert recovered == {}
+    assert notes == ["text layer not reconciled: RuntimeError"]
+
+
 def test_every_item_keeps_its_text_and_loses_only_what_cannot_be_addressed() -> None:
     """The parser output a highlight cannot resolve — no provenance, no page, a page with no
     size, a box with no area — keeps its text and travels unpaginated, never dropped and
@@ -280,6 +614,236 @@ def test_every_item_keeps_its_text_and_loses_only_what_cannot_be_addressed() -> 
     ]
     assert [number for number, _ in blocks] == [1, None, None, None, None, None, None, None, 1]
     assert blocks[-1][1].bbox is not None
+
+
+def test_pages_docling_fails_on_are_reported_not_dropped(
+    parser: DoclingParser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real pipeline with one stage made to raise, rather than a hand-built document.
+
+    A stage that raises fails the pages it was given, Docling answers `PARTIAL_SUCCESS` and
+    drops them — re-adding each to `document.pages` as an empty, zero-sized entry, so a page
+    that failed and a page that was blank look alike there. They used to leave no `ParsedPage`,
+    no chunk and no flag; they are named in `unread_pages` now, and what the engine said about
+    them is a category and a page, never the text of the exception it raised.
+    """
+    from docling.datamodel.base_models import InputFormat
+
+    converter = parser._converter_for_process()
+    converter.initialize_pipeline(InputFormat.PDF)
+    pipeline: Any = next(iter(converter.initialized_pipelines.values()))
+    layout = pipeline.layout_model
+    original = type(layout).__call__
+
+    def fails_on_the_second_page(self: Any, conv_res: Any, pages: Any) -> Any:
+        batch = list(pages)
+        if any(page.page_no == 2 for page in batch):
+            raise RuntimeError("secret text of the exception")
+        return original(self, conv_res, batch)
+
+    monkeypatch.setattr(type(layout), "__call__", fails_on_the_second_page)
+
+    document = parser.parse(born_digital_pdf(LINES, pages=3))
+
+    # A stage fails the pages it was handed together, so pages batched with page 2 are lost
+    # with it; which ones depends on scheduling. What must hold is that no page of the file is
+    # neither read nor named.
+    read = {page.number for page in document.pages}
+    assert 2 in document.unread_pages
+    assert list(document.unread_pages) == sorted(document.unread_pages)
+    assert read.isdisjoint(document.unread_pages)
+    assert read | set(document.unread_pages) == {1, 2, 3}
+    assert document.page_count == 3
+    assert document.warnings
+    assert all("secret" not in warning for warning in document.warnings)
+    assert any("page 2" in warning for warning in document.warnings)
+
+
+def test_a_timeout_names_no_page_so_the_pages_that_never_completed_are_the_unread_ones() -> None:
+    from types import SimpleNamespace
+
+    from docling.datamodel.base_models import (
+        ConversionStatus,
+        DoclingComponentType,
+        ErrorItem,
+        FailureCategory,
+        InputFormat,
+    )
+
+    from eulen.knowledge.ingestion.structural import _unread_pages
+
+    timeout = ErrorItem(
+        component_type=DoclingComponentType.PIPELINE,
+        module_name="StandardPdfPipeline",
+        error_message="Pipeline stage timeout: processed 1/4 pages successfully",
+        category=FailureCategory.TIMEOUT,
+    )
+    result = SimpleNamespace(
+        status=ConversionStatus.PARTIAL_SUCCESS,
+        errors=[timeout],
+        pages=[SimpleNamespace(page_no=1)],
+        input=SimpleNamespace(format=InputFormat.PDF, page_count=4),
+    )
+
+    assert _unread_pages(result) == (2, 3, 4)
+
+
+def test_only_a_partial_success_has_unread_pages() -> None:
+    """A clean run, and a run that recorded an error no page owns (an enrichment step, say),
+    lost nothing: reading either as a failed page would send a good page to a billed engine."""
+    from types import SimpleNamespace
+
+    from docling.datamodel.base_models import (
+        ConversionStatus,
+        DoclingComponentType,
+        ErrorItem,
+        InputFormat,
+    )
+
+    from eulen.knowledge.ingestion.structural import _unread_pages
+
+    pages = [SimpleNamespace(page_no=number) for number in (1, 2, 3)]
+    pdf = SimpleNamespace(format=InputFormat.PDF, page_count=3)
+    stray = ErrorItem(
+        component_type=DoclingComponentType.MODEL,
+        module_name="picture_classifier",
+        error_message="x",
+    )
+
+    clean = SimpleNamespace(status=ConversionStatus.SUCCESS, errors=[], pages=pages, input=pdf)
+    stray_error = SimpleNamespace(
+        status=ConversionStatus.PARTIAL_SUCCESS, errors=[stray], pages=pages, input=pdf
+    )
+    office = SimpleNamespace(
+        status=ConversionStatus.PARTIAL_SUCCESS,
+        errors=[stray],
+        pages=[],
+        input=SimpleNamespace(format=InputFormat.DOCX, page_count=0),
+    )
+
+    assert _unread_pages(clean) == ()
+    assert _unread_pages(stray_error) == ()
+    assert _unread_pages(office) == ()
+
+
+def test_a_footnote_is_content_and_a_running_head_or_footer_is_furniture() -> None:
+    """§32.87. A footnote carries what a student asks about (a derivation, a figure's hardware,
+    a hyperparameter, a source), so it chunks like text; running heads and footers are what
+    §10.3.1's cleaning stage discards."""
+    from eulen.knowledge.ingestion import structural
+
+    assert structural._kind("footnote") is BlockKind.TEXT
+    assert structural._kind("page_header") is BlockKind.FURNITURE
+    assert structural._kind("page_footer") is BlockKind.FURNITURE
+
+
+def _converter_held(parser: DoclingParser) -> Any:
+    """What the parser has built so far, read without letting a type checker narrow it."""
+    return parser._converter
+
+
+def test_warming_up_builds_the_pdf_pipeline_before_any_document(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """§32.89. Docling builds the pipeline, and with it the layout and table models, on first
+    use; measured, that is 4.5 s of the first parse's 5.8 s with the models on disk. The log
+    says where the models came from, which is what an operator reads to learn whether the
+    build-time prefetch took."""
+    fresh = DoclingParser()
+    assert _converter_held(fresh) is None
+
+    with caplog.at_level("INFO", logger="eulen.knowledge.ingestion.structural"):
+        fresh.warm_up()
+
+    assert _converter_held(fresh).initialized_pipelines
+    (loaded,) = [r for r in caplog.records if "models are loaded" in r.getMessage()]
+    assert isinstance(loaded.models_prefetched, bool)  # type: ignore[attr-defined]
+    assert loaded.models_from  # type: ignore[attr-defined]
+
+
+def test_a_document_that_arrives_during_warm_up_waits_for_it_instead_of_building_a_second(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The warm-up runs on a thread while uploads may already be arriving. Both take the
+    parser's lock, so exactly one converter is ever built."""
+    import threading
+
+    fresh = DoclingParser()
+    built: list[object] = []
+    real = fresh._build
+
+    def counted() -> object:
+        built.append(object())
+        return real()
+
+    monkeypatch.setattr(fresh, "_build", counted)
+    warming = threading.Thread(target=fresh.warm_up)
+    warming.start()
+    fresh.parse(born_digital_pdf(LINES))
+    warming.join()
+
+    assert len(built) == 1
+
+
+def test_prefetch_downloads_the_two_models_the_pipeline_loads_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: object
+) -> None:
+    """§32.89. `_build` turns OCR off and Docling's enrichments are off by default, so the
+    picture classifier, the code and formula model and the OCR models the downloader fetches
+    unless told otherwise are weight in an image that never loads them."""
+    from pathlib import Path
+
+    from docling.utils import model_downloader
+
+    from eulen.knowledge.ingestion.structural import prefetch_models
+
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(model_downloader, "download_models", lambda **kwargs: seen.update(kwargs))
+
+    prefetch_models(Path(str(tmp_path)))
+
+    assert seen == {
+        "output_dir": Path(str(tmp_path)),
+        "with_layout": True,
+        "with_tableformer": True,
+        "with_code_formula": False,
+        "with_picture_classifier": False,
+        "with_rapidocr": False,
+    }
+
+
+def test_the_build_step_downloads_into_the_directory_docling_reads_from(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: object
+) -> None:
+    from pathlib import Path
+
+    from docling.datamodel.settings import settings
+
+    from eulen.knowledge.ingestion import structural
+
+    fetched: list[Path] = []
+    monkeypatch.setattr(structural, "prefetch_models", fetched.append)
+    monkeypatch.setattr(settings, "artifacts_path", Path(str(tmp_path)))
+
+    assert structural.main() == 0
+    assert fetched == [Path(str(tmp_path))]
+
+
+def test_the_build_step_refuses_where_it_would_fill_the_wrong_directory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unset, the models would land in the Hugging Face cache, which the running process is
+    not told to read from: an image that holds them and cannot find them."""
+    from docling.datamodel.settings import settings
+
+    from eulen.knowledge.ingestion import structural
+
+    monkeypatch.setattr(settings, "artifacts_path", None)
+    monkeypatch.setattr(
+        structural, "prefetch_models", lambda _directory: pytest.fail("downloaded anyway")
+    )
+
+    assert structural.main() == 2
 
 
 def test_a_converter_that_raises_is_a_parse_error_naming_the_engine(

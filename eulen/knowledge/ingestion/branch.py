@@ -12,7 +12,9 @@ layer?
 true on its own for a document that is not what it looks like:
 
 - **Replacement-character ratio.** A text layer that exists and is broken — a bad
-  `/ToUnicode` CMap decodes every glyph to U+FFFD. §10.3.3 routes at `>= 0.3`.
+  `/ToUnicode` CMap decodes every glyph to U+FFFD. §10.3.3 routes at `>= 0.3`. A character set
+  in a font that maps to no Unicode at all counts as one (`_unmapped_fonts`): the decoder does
+  not answer U+FFFD for it, it answers a wrong letter.
 - **Characters per page.** A scan with a thin OCR layer somebody else added, or a page that
   is genuinely an image.
 - **Glyph coverage against the declared script.** The Arabic case, and the reason this is
@@ -48,8 +50,9 @@ import io
 import logging
 import re
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from eulen.knowledge.text import ARABIC_LETTER, ARABIC_SUBTAG, LETTER
 
@@ -114,6 +117,90 @@ broken glyph.
 """
 
 _LATIN_LETTER: Final = re.compile(r"[A-Za-zÀ-ɏ]")
+
+_UNICODE_COLLECTIONS: Final = frozenset({"Japan1", "GB1", "CNS1", "Korea1", "KR"})
+"""The Adobe character collections whose CIDs ISO 32000 §9.7.5.2 defines Unicode for.
+
+A composite font in one of these needs no `/ToUnicode`: a reader maps its CIDs through the
+collection's published tables. Every other `/Ordering` — `Identity` above all, which is what a
+subsetting producer writes — says nothing about what a code means. (`UCS` is not here: Word and
+Skia write it beside an `Identity-H` encoding whose codes are glyph ids, and rely on
+`/ToUnicode`.)
+"""
+
+
+def _maps_to_unicode(font: Any) -> bool:
+    """Whether a Type0 font's file says what Unicode its character codes stand for.
+
+    Only a **composite** font can fail this way. A simple font names its glyphs, or sits on a
+    base encoding the specification defines, so a reader can always say what a code is; a
+    composite font's codes are CIDs, and nothing but `/ToUnicode` (or a CJK collection above)
+    ties a CID to a character. The embedded font program is no help: `docling-parse`, PDFium
+    and `pypdf` all read a CID as a glyph id here, whatever the program's own `cmap` or glyph
+    names say, which is measured in `test_branch.py`.
+    """
+    if "/ToUnicode" in font:
+        return True
+    descendant = font["/DescendantFonts"][0].get_object()
+    info = descendant.get("/CIDSystemInfo")
+    ordering = info.get_object().get("/Ordering") if info is not None else None
+    return str(ordering) in _UNICODE_COLLECTIONS
+
+
+def _fonts_of(resources: Any, seen: set[int]) -> Iterator[Any]:
+    """Every font a page can draw with: its own resources and those of any form it invokes."""
+    if resources is None:
+        return
+    resources = resources.get_object()
+    fonts = resources.get("/Font")
+    if fonts is not None:
+        for font in fonts.get_object().values():
+            yield font.get_object()
+    forms = resources.get("/XObject")
+    if forms is not None:
+        for form in forms.get_object().values():
+            form = form.get_object()
+            if form.get("/Subtype") == "/Form" and id(form) not in seen:
+                seen.add(id(form))
+                yield from _fonts_of(form.get("/Resources"), seen)
+
+
+def _unmapped_fonts(reader: Any, number: int, known: dict[int, bool]) -> frozenset[str]:
+    """The `/BaseFont` names on a page whose characters map to no Unicode (§10.3.3 gate 1).
+
+    **The failure this exists for throws nothing and trips nothing.** A subsetting producer —
+    Skia, which is Chrome's "Save as PDF", among them — writes text as an `Identity-H` Type0
+    font and relies on `/ToUnicode` to say what the glyph ids mean. Strip or omit it and
+    `docling-parse` does not answer U+FFFD or a `GLYPH<…>` placeholder, which is all the
+    signals above can see: it answers the glyph id as a code point, and in a Latin font those
+    land on printable letters. "Cell Structure and Function" reads `&HOO 6WUXFWXUH DQG )XQFWLRQ`
+    with a replacement ratio of 0.0, a script coverage of 1.0 and 455 printable characters.
+
+    A font counts only if the file offers nothing that ties its codes to characters
+    (`_maps_to_unicode`). Absence of `/ToUnicode` alone does not decide it, and the 17 composite
+    fonts in the 11 PDFs of the evaluation behind this, and the 4 in each of the two OpenStax
+    textbooks measured for it, all carry one.
+
+    `known` caches the verdict per indirect font object: a book's fonts are shared by hundreds of
+    pages. A font written inline is judged where it is found.
+    Where two fonts on a page share a name the page is given the benefit of the doubt — the
+    font is counted only if every one of them is unmapped.
+    """
+    page = reader.pages[number - 1]
+    verdicts: dict[str, list[bool]] = {}
+    for font in _fonts_of(page.get("/Resources"), set()):
+        if font.get("/Subtype") != "/Type0":
+            continue
+        reference = getattr(font, "indirect_reference", None)
+        key = reference.idnum if reference is not None else None
+        if key is None:
+            unmapped = not _maps_to_unicode(font)
+        else:
+            if key not in known:
+                known[key] = not _maps_to_unicode(font)
+            unmapped = known[key]
+        verdicts.setdefault(str(font.get("/BaseFont")), []).append(unmapped)
+    return frozenset(name for name, unmapped in verdicts.items() if all(unmapped))
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,11 +305,13 @@ def probe_pdf(data: bytes, *, language: str | None = None) -> Triage:
     **Measured through `docling-parse`, the backend Docling reads a PDF's text layer with**,
     so the branch and the parser it gates cannot disagree about whether a page has text.
     They did when this used `pdfplumber`: pdfminer cannot decode a Type0 font whose encoding
-    is an embedded CMap and which carries no `/ToUnicode` — how Prince, which typesets
-    OpenStax and a great many publishers' books, writes one — so 941 of the 945 pages of a
-    born-digital OpenStax textbook read as empty and went to OCR, pages Docling reads in full
-    (`eval/launch/pixel_retrieval.json`). A glyph the backend cannot decode arrives as a
-    `GLYPH<…>` placeholder and is counted as U+FFFD, which is what §10.3.3's first gate is.
+    is an embedded CMap stream — how Prince, which typesets OpenStax and a great many
+    publishers' books, writes one — so 941 of the 945 pages of a born-digital OpenStax textbook
+    read as empty and went to OCR, pages Docling reads in full
+    (`eval/launch/pixel_retrieval.json`). Those fonts do carry a `/ToUnicode`; the embedded
+    encoding is what pdfminer could not follow. A glyph the backend cannot decode arrives as a
+    `GLYPH<…>` placeholder and is counted as U+FFFD, which is what §10.3.3's first gate is, and
+    so is a character set in a font that maps to no Unicode at all (`_unmapped_fonts`).
 
     Never raises for a malformed page. A page that cannot be probed is recorded as carrying
     no text, which routes it to OCR — the safe direction, because the alternative is a page
@@ -233,14 +322,20 @@ def probe_pdf(data: bytes, *, language: str | None = None) -> Triage:
     from pypdf import PdfReader
 
     tagged = False
+    reader = None
     try:
-        catalogue = PdfReader(io.BytesIO(data)).trailer["/Root"]
+        reader = PdfReader(io.BytesIO(data))
+        catalogue = reader.trailer["/Root"]
         mark_info = catalogue.get("/MarkInfo") if hasattr(catalogue, "get") else None
         tagged = bool(mark_info and mark_info.get("/Marked"))
     except Exception:
         # An unreadable catalog says nothing about the text layer, and this signal is
-        # positive-only, so its absence changes no decision.
+        # positive-only, so its absence changes no decision. A file `pypdf` cannot open at all
+        # is not one the font check can read either; `Pipeline` sanitises through `pypdf`
+        # first, so this is reachable only by a caller that skipped that.
         logger.debug("The document's structure flag could not be read", exc_info=True)
+
+    known: dict[int, bool] = {}
 
     probes: list[PageProbe] = []
     document = DoclingPdfParser().load(io.BytesIO(data), lazy=True)
@@ -248,8 +343,17 @@ def probe_pdf(data: bytes, *, language: str | None = None) -> Triage:
         for number in range(1, document.number_of_pages() + 1):
             try:
                 page = document.get_page(number)
+                unmapped = (
+                    _unmapped_fonts(reader, number, known) if reader is not None else frozenset()
+                )
                 text = _GLYPH_PLACEHOLDER.sub(
-                    REPLACEMENT_CHARACTER, "".join(cell.text for cell in page.char_cells)
+                    REPLACEMENT_CHARACTER,
+                    "".join(
+                        REPLACEMENT_CHARACTER
+                        if getattr(cell, "font_name", None) in unmapped
+                        else cell.text
+                        for cell in page.char_cells
+                    ),
                 )
                 box = page.dimension.crop_bbox
                 area = abs(box.r - box.l) * abs(box.t - box.b)

@@ -770,6 +770,63 @@ class CorpusPageImage(Base):
     fetching the image first."""
 
 
+class CorpusDocumentPage(Base):
+    """`corpus_document_pages`: what is known about one page of a paginated document, whether or
+    not it yielded a chunk (§10.3.3, §32.92).
+
+    **The record `corpus_chunks.quality_flags` cannot be.** A flag rides on a chunk, and a page
+    that read as nothing - a blank scan, a page OCR returned no text for, a page the parse never
+    mentioned - has none, so the flag meant to say so (`sparse_page`) was never written and the
+    page was absent from every record the corpus keeps. This row exists for every page of a
+    paginated document, written beside its chunks by the same transaction.
+
+    It describes; it does not rank. A chunk's flags still decide how it ranks
+    (`ranking.QUALITY_FLAG_PENALTY`) and nothing reads these rows at retrieval. A document
+    ingested before the table existed has no rows, which means *not recorded*, never *no
+    pages*; a re-read (`ingestion_version`) writes them.
+
+    Keyed `(document_id, page)`, the addressing `corpus_page_images` and the chunk's own `page`
+    use. A re-read replaces the document's rows rather than adding to them.
+    """
+
+    __tablename__ = "corpus_document_pages"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id"],
+            ["corpus_documents.id"],
+            name="fk_corpus_document_pages_document_id_corpus_documents",
+        ),
+        PrimaryKeyConstraint("document_id", "page", name="pk_corpus_document_pages"),
+        CheckConstraint("page >= 1", name="page_is_one_based"),
+        CheckConstraint(
+            "character_count >= 0 AND recovered_characters >= 0", name="counts_are_not_negative"
+        ),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    page: Mapped[int] = mapped_column(Integer, nullable=False)
+    """The 1-based page, `corpus_chunks.page`'s own numbering."""
+
+    character_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    """How many characters the page yielded - zero for a page that read as nothing."""
+
+    quality_flags: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default=sql_text("'{}'"), nullable=False
+    )
+    """The flags §10.3.3's gates gave this page, computed exactly as they are for its chunks. An
+    empty page carries `sparse_page`, which is the point of the table."""
+
+    from_ocr: Mapped[bool] = mapped_column(
+        Boolean, server_default=sql_text("false"), nullable=False
+    )
+    """Whether an OCR engine read this page, including one the structural parser failed on."""
+
+    recovered_characters: Mapped[int] = mapped_column(
+        Integer, server_default=sql_text("0"), nullable=False
+    )
+    """Characters the layout stage dropped and the text layer supplied (§32.91)."""
+
+
 class CorpusDocumentReferences(Base):
     """`corpus_document_references`: the reference list Grobid read out of one scholarly PDF
     (§16.4, §32.13).
@@ -923,6 +980,7 @@ __all__ = [
     "CorpusChunk",
     "CorpusChunkEmbedding",
     "CorpusDocument",
+    "CorpusDocumentPage",
     "CorpusDocumentReferences",
     "CorpusPageEmbedding",
     "CorpusPageImage",

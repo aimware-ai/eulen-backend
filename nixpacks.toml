@@ -11,3 +11,23 @@
 # provider's own defaults rather than replacing them.
 [phases.setup]
 aptPkgs = ["...", "libpango-1.0-0", "libpangoft2-1.0-0", "libharfbuzz-subset0", "fonts-noto-core"]
+
+# Docling's layout and table models are fetched at build time, into the image, for a service that
+# asks (§32.89). A service asks by having `DOCLING_ARTIFACTS_PATH` set as a Railway variable --
+# `/app/docling-models` -- which Railway makes available both here and at run time, so the
+# directory the models are put in is the one Docling reads them from. `worker-long-running` and
+# `ingest` set it; every other service leaves it unset, and for them this command is a shell `if`
+# that runs nothing, so no service that does not parse pays for 669 MB it never loads.
+#
+# **A failure here fails the build, on purpose.** A service that has the variable and no models
+# would not fall back to downloading them: Docling reads the directory it was told to and raises
+# when it is empty. That is also why the variable is not set for every service in this file.
+#
+# What this does not prove is the invocation: `python` being on the build phase's PATH is how
+# Nixpacks documents its Python provider, and the first Railway build is where it is confirmed
+# (`OPERATIONS.md`). `tests/eulen/test_nixpacks.py` holds the rest.
+[phases.build]
+cmds = [
+  "...",
+  'if [ -n "$DOCLING_ARTIFACTS_PATH" ]; then python -m eulen.knowledge.ingestion.structural; fi',
+]

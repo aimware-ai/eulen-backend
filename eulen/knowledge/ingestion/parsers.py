@@ -130,6 +130,10 @@ class ParsedPage:
     at `>= 0.3`.
     """
 
+    recovered_characters: int = 0
+    """How many of this page's characters the layout stage dropped and the text layer supplied
+    (§32.91): zero for every page a parser read whole, which is nearly all of them."""
+
     @property
     def text(self) -> str:
         return "\n".join(block.text for block in self.blocks if block.text.strip())
@@ -188,6 +192,17 @@ class ParsedDocument:
     Never model-visible and never a quality flag: flags are `quality.py`'s, computed from
     measurements rather than from an engine's prose, so a change of engine cannot change
     what a flag means.
+    """
+
+    unread_pages: tuple[int, ...] = ()
+    """The pages the engine reported it could not read: 1-based, ascending, none of them in
+    `pages`.
+
+    **A page that is absent is not a page that was empty.** An engine that drops one in
+    silence hands the corpus a document with a hole nobody can find, and §10.3.3's discipline
+    is flag rather than delete, never dropped silently at parse time. They are named here
+    rather than left in `warnings`, which is prose for a log, so that `Pipeline` can read them
+    another way or refuse the file with the page numbers in the refusal (§32.86).
     """
 
     @property
@@ -269,6 +284,16 @@ class DocumentParser(Protocol):
 
 
 @runtime_checkable
+class Warmable(Protocol):
+    """A parser that holds something expensive it would otherwise build on its first document
+    (§32.89): the structural parser's layout and table models."""
+
+    def warm_up(self) -> None:
+        """Build it now. Safe to call once, from a worker thread, before any document."""
+        ...
+
+
+@runtime_checkable
 class OcrEngine(Protocol):
     """A parser that reads pixels, and the one extra thing §7.6 requires it to declare.
 
@@ -330,4 +355,5 @@ __all__ = [
     "ParsedBlock",
     "ParsedDocument",
     "ParsedPage",
+    "Warmable",
 ]

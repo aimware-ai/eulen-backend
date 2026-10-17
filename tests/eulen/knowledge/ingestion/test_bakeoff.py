@@ -1,11 +1,12 @@
-"""§33.1 item 1's acceptance gate: the metrics, and the three refusals that keep a run
+"""§33.1 item 1's acceptance gate: the metrics, and the four refusals that keep a run
 honest.
 
 **A number that looks like evidence and is not** is the specific failure this harness could
 produce, and `CaseSet.validate` is what stops it. A set with no handwritten cases would clear
 an engine for a capability §7.6 sells from day one; a set in one language would answer §22.1's
 question for half of it; a case with neither a text layer nor a transcription cannot be scored
-at all. All three are asserted here.
+at all; an Arabic case with no transcription would be scored against a text layer `pdfplumber`
+reads back in visual order (§32.88). All four are asserted here.
 
 The metrics are asserted against hand-computed values rather than against golden output,
 because a metric verified against its own previous answer verifies nothing.
@@ -126,7 +127,7 @@ def test_arabic_is_scored_the_same_way_as_english() -> None:
     assert text_fidelity(arabic[:-4], arabic) < 1.0
 
 
-# ------------------------------------------------------- the set's three refusals ---
+# -------------------------------------------------------- the set's four refusals ---
 
 
 def _case(identifier: str, language: str, modality: Modality, source: Path) -> Case:
@@ -243,6 +244,86 @@ def test_a_supplied_transcription_wins_over_derivation(assets: Path) -> None:
     )
 
     assert ground_truth(case) == TRUTH
+
+
+def _arabic_pdf(sentence: str, path: Path) -> bool:
+    """A real Arabic PDF, drawn with an embedded font, or `False` where this machine cannot
+    (WeasyPrint needs Pango). Arabic cannot be drawn without one."""
+    from eulen.workspace.export.pdf_export import _weasyprint_html
+
+    try:
+        html = _weasyprint_html()
+    except OSError:
+        return False
+    path.write_bytes(
+        html(
+            string=(
+                f'<html dir="rtl" lang="ar"><body style="font-size:18px"><p>{sentence}</p>'
+                "</body></html>"
+            )
+        ).write_pdf()
+    )
+    return True
+
+
+ARABIC = "الميتوكوندريا هي موقع الفسفرة التأكسدية في الخلايا حقيقية النواة."
+
+
+def test_pdfplumber_does_not_read_an_arabic_text_layer_back_in_logical_order(
+    assets: Path,
+) -> None:
+    """The measurement behind §32.88, on a real file. `pdfplumber` returns Arabic in visual
+    order and in presentation forms, so deriving truth from it scores a correct engine as wrong.
+    If a later `pdfplumber` reads Arabic correctly, this fails and the refusal below can go."""
+    import pdfplumber
+
+    path = assets / "arabic.pdf"
+    if not _arabic_pdf(ARABIC, path):
+        pytest.skip("WeasyPrint's system libraries are not installed here.")
+
+    with pdfplumber.open(path) as pdf:
+        derived = pdf.pages[0].extract_text() or ""
+
+    assert ARABIC not in derived
+    assert text_fidelity(ARABIC, derived) < 0.5
+
+
+def test_an_arabic_case_with_no_transcription_is_refused_not_derived(assets: Path) -> None:
+    """§32.88. The derivation would be a wrong truth, which ranks engines backwards."""
+    path = assets / "arabic.pdf"
+    path.write_bytes(born_digital_pdf(["Hello"]))
+    case = Case(identifier="ar-1", language="ar-JO", modality=Modality.TYPESET, source=path)
+
+    with pytest.raises(ValueError, match="Arabic and carries no transcription"):
+        ground_truth(case)
+
+
+def test_a_set_holding_an_untranscribed_arabic_case_is_refused(assets: Path, image: Path) -> None:
+    path = assets / "arabic.pdf"
+    path.write_bytes(born_digital_pdf(["Hello"]))
+    case_set = CaseSet(
+        cases=(
+            _case("ar-1", "ar", Modality.HANDWRITTEN, image),
+            _case("en-1", "en", Modality.TYPESET, image),
+            Case(identifier="ar-2", language="ar", modality=Modality.TYPESET, source=path),
+        )
+    )
+
+    with pytest.raises(ValueError, match="ar-2"):
+        case_set.validate()
+
+
+def test_a_transcribed_arabic_case_and_an_english_born_digital_one_are_still_scored(
+    assets: Path, image: Path
+) -> None:
+    path = assets / "english.pdf"
+    path.write_bytes(born_digital_pdf(["Cell Structure"]))
+    CaseSet(
+        cases=(
+            _case("ar-1", "ar", Modality.HANDWRITTEN, image),
+            Case(identifier="en-1", language="en", modality=Modality.TYPESET, source=path),
+        )
+    ).validate()
 
 
 # --------------------------------------------------------------------- the report ---

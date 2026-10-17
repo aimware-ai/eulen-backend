@@ -33,8 +33,12 @@ from __future__ import annotations
 
 import io
 import logging
+import re
+import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from eulen.knowledge.geometry import Box, DegenerateBoxError, Page, Rect, normalise
@@ -83,13 +87,20 @@ version belongs in the deployment's own record. A re-parse under a new version w
 same value, which is correct — it is still Docling that read it.
 """
 
-_FURNITURE_LABELS: Final = frozenset({"page_header", "page_footer", "footnote"})
+_FURNITURE_LABELS: Final = frozenset({"page_header", "page_footer"})
 """Docling labels that §10.3.1's cleaning stage treats as page furniture.
 
-Running heads, footers and footnotes are what §10.3.1 discards along with front matter and
-indices. They are **labelled** rather than dropped here, because the discard is a chunking
-decision taken where the whole document is visible — and a parser that dropped them itself
-would also drop the evidence that it did.
+Running heads and footers are what §10.3.1 discards along with front matter and indices. They
+are **labelled** rather than dropped here, because the discard is a chunking decision taken
+where the whole document is visible — and a parser that dropped them itself would also drop
+the evidence that it did.
+
+**A footnote is not furniture** (§32.87). §10.3.1 names "page furniture" and says to retain
+"core academic content", and a footnote is the second: a derivation, the hardware a figure was
+measured on, a hyperparameter, a source. Four arXiv papers read through Docling labelled 24
+footnotes, most of them quotable facts, and a discarded one can be neither retrieved nor cited
+(§10.12). The Azure path has always kept them (`azure_ocr._kind`), so one corpus no longer
+treats the same content two ways depending on which engine read the page.
 """
 
 _HEADING_LABELS: Final = frozenset({"section_header", "title"})
@@ -112,9 +123,10 @@ def _kind(label: str) -> BlockKind:
 class DoclingParser:
     """§32.12's structural parser, behind §10.3.4's protocol.
 
-    Serves three of §7.7's routes — `PAGED` for a born-digital PDF, `STRUCTURAL` for DOCX
-    and PPTX, and the XLSX half of `SPREADSHEET` — because they are one capability in one
-    library and splitting them would be three adapters over one converter.
+    Serves two of §7.7's routes — `PAGED` for a born-digital PDF and `STRUCTURAL` for DOCX
+    and PPTX — because they are one capability in one library and splitting them would be two
+    adapters over one converter. Spreadsheets are `openpyxl`'s (`plain.SpreadsheetParser`), and
+    the converter is built to refuse every other format (`_build`).
     """
 
     def __init__(self, *, ocr: bool = False, table_structure: bool = True) -> None:
@@ -163,13 +175,46 @@ class DoclingParser:
         options.queue_max_size = PIPELINE_QUEUE_MAX_SIZE
 
         return DocumentConverter(
-            format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
+            # `format_options` configures a format and restricts none: left alone, the converter
+            # enables every one of Docling's 31 input formats and picks a backend from the
+            # bytes' own content, whatever the registry said they were. §7.6 refuses a parser
+            # touching bytes that failed registry validation, and a ZIP that carries
+            # `word/document.xml` passes the DOCX row's member-name check while Docling reads it
+            # as OpenDocument.
+            allowed_formats=[InputFormat.PDF, InputFormat.DOCX, InputFormat.PPTX],
+            format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)},
         )
 
     def _converter_for_process(self) -> DocumentConverter:
         if self._converter is None:
             self._converter = self._build()
         return self._converter
+
+    def warm_up(self) -> None:
+        """Load the PDF pipeline's models now, so the first document does not wait for them
+        (§32.89).
+
+        Docling builds the pipeline, and with it the layout and table models, on first use.
+        Measured with the models already on disk: the first parse in a process takes 5.8 s and
+        every later one 1.4 s; with an empty cache the first takes 59.9 s and downloads 506 MB
+        from huggingface.co — on a fresh container, at the moment a student's upload arrives.
+
+        Under the lock `parse` holds, so a document that arrives while this runs waits for it
+        instead of building a second converter beside it.
+        """
+        from docling.datamodel.base_models import InputFormat
+
+        with self._lock:
+            self._converter_for_process().initialize_pipeline(InputFormat.PDF)
+        from docling.datamodel.settings import settings
+
+        logger.info(
+            "The structural parser's models are loaded",
+            extra={
+                "models_from": str(settings.artifacts_path or "the Hugging Face cache"),
+                "models_prefetched": settings.artifacts_path is not None,
+            },
+        )
 
     def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
         """Read `data` through Docling into §10.4's schema.
@@ -180,7 +225,7 @@ class DoclingParser:
         protocol that cannot be substituted — which is the whole point of §10.3.4's
         engine-agnostic pipeline.
         """
-        from docling.datamodel.base_models import ConversionStatus
+        from docling.datamodel.base_models import ConversionStatus, InputFormat
         from docling_core.types.io import DocumentStream
 
         try:
@@ -195,11 +240,51 @@ class DoclingParser:
         if result.status not in (ConversionStatus.SUCCESS, ConversionStatus.PARTIAL_SUCCESS):
             raise DocumentParseError(ENGINE_NAME, f"conversion status {result.status.value}")
 
+        unread = _unread_pages(result)
+        recovered: dict[int, list[ParsedBlock]] = {}
+        notes: list[str] = []
+        if result.input.format is InputFormat.PDF:
+            recovered, notes = _recover(data, result.document, skip=frozenset(unread))
         return _translate(
             result.document,
             engine=ENGINE_NAME,
-            warnings=tuple(str(error.error_message) for error in result.errors),
+            warnings=tuple(dict.fromkeys([*(_warning(e) for e in result.errors), *notes])),
+            unread_pages=unread,
+            recovered=recovered,
         )
+
+
+def _warning(error: Any) -> str:
+    """One Docling `ErrorItem` as a line for the ingestion log.
+
+    The failure's category and page, never its message: the message is the text of whatever
+    exception a stage raised, and a library's exception text is where a path or a fragment of
+    the document ends up in a log (§21.1).
+    """
+    where = f" on page {error.page_no}" if error.page_no is not None else ""
+    return f"{error.category.value}{where}"
+
+
+def _unread_pages(result: Any) -> tuple[int, ...]:
+    """The pages of a PDF that Docling did not finish, from its own account of the run.
+
+    **`PARTIAL_SUCCESS` drops the failed pages from the document and keeps going** — a stage
+    that raised, a page the backend could not parse, a document timeout — and re-adds each to
+    `document.pages` as an empty entry, so a page that failed and a page that was blank look
+    the same there. Two records say which it was: an `ErrorItem` that carries the page, and
+    `result.pages`, which holds only the pages that completed every stage. A timeout names no
+    page at all, which is why the second is read: whatever was expected and did not complete
+    is unread, however the failure was reported.
+    """
+    from docling.datamodel.base_models import ConversionStatus, InputFormat
+
+    if result.status is not ConversionStatus.PARTIAL_SUCCESS:
+        return ()
+    unread = {error.page_no for error in result.errors if error.page_no is not None}
+    if result.input.format is InputFormat.PDF:
+        completed = {page.page_no for page in result.pages}
+        unread |= set(range(1, result.input.page_count + 1)) - completed
+    return tuple(sorted(number for number in unread if number > 0))
 
 
 def _page_geometry(page: Any) -> Page | None:
@@ -209,6 +294,11 @@ def _page_geometry(page: Any) -> Page | None:
     the same units, so the visible area starts at the origin. Rotation is already applied to
     the reported size — Docling renders and measures the rotated page — so `Page` takes zero
     rather than re-applying a turn `geometry.normalise` would then apply twice.
+
+    Measured rather than assumed: at all four rotations, and with an inset `CropBox` whose
+    origin is not the `MediaBox`'s, the rectangles land on PDFium's own rendering of the text
+    within 0.002 of the page, and applying the rotation again moves them by tens of times that
+    (`test_docling_reports_provenance_in_the_rotated_cropped_page_it_sizes`).
     """
     size = getattr(page, "size", None)
     if size is None:
@@ -241,6 +331,43 @@ def _rect(provenance: Any, page: Page) -> Rect | None:
         return None
 
 
+def _label(item: Any) -> str:
+    return str(getattr(getattr(item, "label", ""), "value", getattr(item, "label", "")))
+
+
+def _table_text(item: Any) -> str:
+    """A Docling table as the rows it is: cells joined by ` | `, one row to a line.
+
+    **A `TableItem` has no `.text`**, so a parser that took only items with text - which this
+    one did - indexed a paper's captions and not one cell of its tables. Measured on a BERT
+    paper with eight tables: 2 of the first 30 cell strings of its first table reached the
+    blocks. A cell that spans rows or columns is one object repeated through the grid; it is
+    written where it first appears and left empty after, so a merged header is not read as
+    five copies of itself.
+    """
+    grid = getattr(getattr(item, "data", None), "grid", None) or ()
+    seen: set[int] = set()
+    rows: list[str] = []
+    for row in grid:
+        cells: list[str] = []
+        for cell in row:
+            text = str(getattr(cell, "text", "") or "").strip() if id(cell) not in seen else ""
+            seen.add(id(cell))
+            cells.append(text)
+        if any(cells):
+            rows.append(" | ".join(cells))
+    return "\n".join(rows)
+
+
+def _text(item: Any, label: str) -> str:
+    """The text an item contributes: its rows if it is a table, else its own `text`."""
+    if label in _TABLE_LABELS:
+        rendered = _table_text(item)
+        if rendered:
+            return rendered
+    return str(getattr(item, "text", "") or "").strip()
+
+
 def _blocks(document: Any) -> Iterator[tuple[int | None, ParsedBlock]]:
     """Every text-bearing item, in the reading order Docling resolved.
 
@@ -250,10 +377,10 @@ def _blocks(document: Any) -> Iterator[tuple[int | None, ParsedBlock]]:
     """
     pages: dict[int, Page | None] = {}
     for item, _level in document.iterate_items():
-        text = str(getattr(item, "text", "") or "").strip()
+        label = _label(item)
+        text = _text(item, label)
         if not text:
             continue
-        label = str(getattr(getattr(item, "label", ""), "value", getattr(item, "label", "")))
         kind = _kind(label)
 
         provenances = list(getattr(item, "prov", None) or [])
@@ -281,7 +408,179 @@ def _blocks(document: Any) -> Iterator[tuple[int | None, ParsedBlock]]:
         yield number, ParsedBlock(text=text, kind=kind, page=number, bbox=rect)
 
 
-def _translate(document: Any, *, engine: str, warnings: tuple[str, ...]) -> ParsedDocument:
+@dataclass(frozen=True, slots=True)
+class _Line:
+    """One line of a page's text layer, with where it is."""
+
+    text: str
+    box: Box | None
+
+
+LAYER_LINE_MINIMUM: Final = 12
+"""How many letters and digits a text-layer line needs before its absence from the parse counts.
+
+A line shorter than this is a fragment - a hyphenated tail, a superscript, a figure's axis tick -
+and whether Docling kept it says nothing about whether it lost something. The shortest line
+whose loss mattered in the pages measured is a clause."""
+
+_NOT_LETTERS: Final = re.compile(r"[\W_]+")
+
+
+def _comparable(text: str) -> str:
+    """Text reduced to what survives Docling's cleaning: letters and digits, case folded.
+
+    Docling rejoins hyphenated words, re-spaces and re-flows lines, so a layer line is looked
+    for in the parse by what it is made of rather than by how it is spaced or broken.
+    """
+    return _NOT_LETTERS.sub("", text).casefold()
+
+
+def _parsed_text(document: Any) -> dict[int, str]:
+    """For each page, everything the parse says on it, reduced by `_comparable`.
+
+    Every item counts - a table's cells, a caption, a heading, the furniture the chunker will
+    drop - and an item that runs across pages counts on each, so a line is "missing" only if
+    nothing Docling kept on its page contains it.
+    """
+    gathered: dict[int, list[str]] = {}
+    for item, _level in document.iterate_items():
+        text = _text(item, _label(item))
+        if not text:
+            continue
+        for provenance in getattr(item, "prov", None) or []:
+            gathered.setdefault(int(getattr(provenance, "page_no", 0) or 0), []).append(text)
+    return {number: _comparable(" ".join(parts)) for number, parts in gathered.items()}
+
+
+def _layer_lines(data: bytes, numbers: Sequence[int]) -> Iterator[tuple[int, list[_Line]]]:
+    """The text layer of the given pages, a line at a time, read the way the parse read it.
+
+    Through `docling-parse`, the backend Docling itself reads a PDF with, so a line the layout
+    stage did not keep is judged against the same cells it was given. A page is unloaded once
+    read: the backend caches every decoded page.
+    """
+    from docling_parse.pdf_parser import DoclingPdfParser
+
+    document = DoclingPdfParser().load(io.BytesIO(data), lazy=True)
+    try:
+        for number in numbers:
+            try:
+                page = document.get_page(number)
+                lines = [_Line(text=cell.text, box=_cell_box(cell)) for cell in page.textline_cells]
+            finally:
+                document.unload_pages((number, number + 1))
+            yield number, lines
+    finally:
+        document.unload()
+
+
+def _cell_box(cell: Any) -> Box | None:
+    try:
+        box = cell.rect.to_bounding_box()
+        return Box(x0=float(box.l), y0=float(box.b), x1=float(box.r), y1=float(box.t)).ordered()
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _missing(lines: Sequence[_Line], covered: str) -> list[list[_Line]]:
+    """The runs of consecutive layer lines that the parse does not contain.
+
+    A line starts a run only if it is long enough to judge (`LAYER_LINE_MINIMUM`) and absent;
+    a short line inside a run is carried with it, so the recovered text reads as the layer does.
+    """
+    runs: list[list[_Line]] = []
+    current: list[_Line] = []
+    for line in lines:
+        letters = _comparable(line.text)
+        absent = len(letters) >= LAYER_LINE_MINIMUM and letters not in covered
+        fragment = 0 < len(letters) < LAYER_LINE_MINIMUM
+        if absent or (current and fragment):
+            current.append(line)
+        elif current:
+            runs.append(current)
+            current = []
+    if current:
+        runs.append(current)
+    return runs
+
+
+def _block_of(run: Sequence[_Line], number: int, geometry: Page | None) -> ParsedBlock:
+    """One recovered run as a paragraph block, addressed like every other (§10.4)."""
+    text = " ".join(line.text.strip() for line in run if line.text.strip())
+    boxes = [line.box for line in run if line.box is not None]
+    if geometry is not None and boxes:
+        union = Box(
+            x0=min(box.x0 for box in boxes),
+            y0=min(box.y0 for box in boxes),
+            x1=max(box.x1 for box in boxes),
+            y1=max(box.y1 for box in boxes),
+        )
+        try:
+            return ParsedBlock(
+                text=text, kind=BlockKind.TEXT, page=number, bbox=normalise(union, geometry)
+            )
+        except DegenerateBoxError:
+            pass
+    return ParsedBlock(text=text, kind=BlockKind.TEXT)
+
+
+def _recover(
+    data: bytes, document: Any, *, skip: frozenset[int]
+) -> tuple[dict[int, list[ParsedBlock]], list[str]]:
+    """Text the layout stage dropped, put back from the text layer (§32.91).
+
+    **Docling's layout model decides what is text, and it can decide wrongly for a whole page.**
+    A light or dark filled box behind or over a paragraph - a textbook's callout, a shaded
+    sidebar, a redaction bar - made the model call the region a picture, and every line of the
+    page vanished from the parse: no error, no warning, a page with a text layer and nothing
+    indexed (reproduced: six lines, one grey rectangle, zero lines kept). The same page under
+    a different CPU's floating point can come out whole, which is how a test passed on one
+    machine and failed on another. A layout model is the wrong place to rest a guarantee.
+
+    So the guarantee is made from what is deterministic: the text layer. Every line of it long
+    enough to judge that the parse does not contain is kept, as a paragraph block with its own
+    rectangle, after the page's other blocks, and counted on the page
+    (`ParsedPage.recovered_characters`). Measured on four real papers this adds 0.2-0.6% of
+    their characters - margin stamps, a few reference lines, and the text inside figures, which
+    §32.85's standard (content is not discarded on a model's say-so) keeps.
+
+    **Pages Docling failed on are not touched**: they are `unread_pages`, and the pipeline reads
+    them with OCR (§32.86); recovering their layer here would index the very text that policy
+    sent for a second opinion. A page this cannot read is named in a warning, not skipped
+    silently.
+    """
+    parsed = _parsed_text(document)
+    numbers = sorted(
+        number
+        for number in (getattr(document, "pages", None) or {})
+        if number >= 1 and number not in skip
+    )
+    geometries: dict[int, Page | None] = {}
+    recovered: dict[int, list[ParsedBlock]] = {}
+    notes: list[str] = []
+    try:
+        for number, lines in _layer_lines(data, numbers):
+            runs = _missing(lines, parsed.get(number, ""))
+            if not runs:
+                continue
+            if number not in geometries:
+                geometries[number] = _page_geometry(document.pages.get(number))
+            recovered[number] = [_block_of(run, number, geometries[number]) for run in runs]
+            notes.append(f"text layer recovered on page {number}")
+    except Exception as error:
+        logger.warning("The text layer could not be reconciled with the parse", exc_info=True)
+        notes.append(f"text layer not reconciled: {type(error).__name__}")
+    return recovered, notes
+
+
+def _translate(
+    document: Any,
+    *,
+    engine: str,
+    warnings: tuple[str, ...],
+    unread_pages: tuple[int, ...] = (),
+    recovered: Mapping[int, Sequence[ParsedBlock]] | None = None,
+) -> ParsedDocument:
     """A `DoclingDocument` in §10.4's schema.
 
     Splitting paginated blocks from unpaginated ones is what makes "this document has no
@@ -297,11 +596,21 @@ def _translate(document: Any, *, engine: str, warnings: tuple[str, ...]) -> Pars
         else:
             paginated.setdefault(number, []).append(block)
 
+    supplied: dict[int, int] = {}
+    for number, blocks in (recovered or {}).items():
+        for block in blocks:
+            if block.page is None:
+                loose.append(block)
+            else:
+                paginated.setdefault(number, []).append(block)
+                supplied[number] = supplied.get(number, 0) + len(block.text)
+
     pages = tuple(
         ParsedPage(
             number=number,
             blocks=tuple(paginated[number]),
             replacement_ratio=_replacement_ratio(paginated[number]),
+            recovered_characters=supplied.get(number, 0),
         )
         for number in sorted(paginated)
     )
@@ -313,6 +622,7 @@ def _translate(document: Any, *, engine: str, warnings: tuple[str, ...]) -> Pars
         born_digital=True,
         page_count=declared or (len(pages) or None),
         warnings=warnings,
+        unread_pages=unread_pages,
     )
 
 
@@ -321,4 +631,53 @@ def _replacement_ratio(blocks: list[ParsedBlock]) -> float:
     return body.count("�") / len(body) if body else 0.0
 
 
-__all__ = ["ENGINE_NAME", "DoclingParser"]
+def prefetch_models(directory: Path) -> None:
+    """Download into `directory` the models `DoclingParser` loads and no others (§32.89).
+
+    The layout model and the table model: `_build` turns OCR off and Docling's code, formula
+    and picture enrichments are off by default, so the picture classifier, the code and formula
+    model and the OCR models the downloader fetches unless told not to are left out. The
+    layout model comes in every engine variant it ships (about 670 MB in all). Verified by
+    parsing a PDF with `HF_HUB_OFFLINE=1`, an empty Hugging Face cache and
+    `DOCLING_ARTIFACTS_PATH` pointing here: it succeeds, and the cache stays empty.
+    """
+    from docling.utils.model_downloader import download_models
+
+    download_models(
+        output_dir=directory,
+        with_layout=True,
+        with_tableformer=True,
+        with_code_formula=False,
+        with_picture_classifier=False,
+        with_rapidocr=False,
+    )
+
+
+def main() -> int:
+    """`python -m eulen.knowledge.ingestion.structural`: the image's build step (§32.89), run by
+    `nixpacks.toml` for a service that sets `DOCLING_ARTIFACTS_PATH`.
+
+    Downloads the models into `DOCLING_ARTIFACTS_PATH`, the directory Docling itself reads them
+    from at run time, so one value names where they are put and where they are found. Unset, it
+    refuses: a download into the Hugging Face cache would leave the image holding nothing the
+    running process looks at.
+    """
+    from docling.datamodel.settings import settings
+
+    logging.basicConfig(level=logging.INFO)
+    directory = settings.artifacts_path
+    if directory is None:
+        logger.error("DOCLING_ARTIFACTS_PATH is not set, so there is nowhere to put the models")
+        return 2
+    prefetch_models(directory)
+    logger.info(
+        "The structural parser's models are in place", extra={"models_directory": str(directory)}
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
+
+__all__ = ["ENGINE_NAME", "DoclingParser", "prefetch_models"]

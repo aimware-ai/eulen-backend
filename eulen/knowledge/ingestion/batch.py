@@ -78,6 +78,7 @@ from eulen.knowledge import text as text_config
 from eulen.knowledge.corpus import EmbedManyFn, PageEmbedded, PageEmbedFn
 from eulen.knowledge.ingestion import INGESTION_VERSION
 from eulen.knowledge.ingestion import manifest as manifest_reader
+from eulen.knowledge.ingestion import pages as page_log
 from eulen.knowledge.ingestion.checkpoint import DatabaseCheckpoint
 from eulen.knowledge.ingestion.hardening import SanitisationError
 from eulen.knowledge.ingestion.manifest import ManifestEntry
@@ -112,6 +113,58 @@ PAGE_BATCH: Final = 16
 Sixteen 200-DPI renders are tens of megabytes; the bound is what keeps a book's memory
 independent of its length, and it is several times the visual embedder's concurrency so the
 network, not the render, is what each batch waits on."""
+
+
+MAX_WARM_UP_ATTEMPTS: Final = 3
+"""How many times a run tries to load the structural parser's models before it stops asking.
+
+A failed load is usually the network (the models download on first use unless they were
+prefetched, §32.89), and one retry on the next document costs nothing the document would not
+have paid. Three is the point where it is no longer a blip: from then on each document builds
+the parser itself, as it always did, and fails or succeeds on its own."""
+
+
+@dataclass(slots=True)
+class WarmUp:
+    """Loads the structural parser's models once per run, at the first document that is read.
+
+    **Not before the run, and not for every document.** The batch image's empty run (§10.1.1)
+    must not need the network, and a corpus whose books are all unchanged must not load 1.3 GB
+    to skip them, so this is asked for only after a document has been found to need reading
+    (`BookLibraryIngestor._document`) and does nothing once it has succeeded. It runs after every
+    way of skipping a document (the manifest's digest and the computed one) and before the bytes
+    are sanitised and probed, so a missing or unreachable model surfaces ahead of that work.
+
+    **A failure never stops the run.** A book whose pages are all scanned does not touch the
+    parser, so losing the models costs it nothing; one that does fails on its own with a
+    `parse_failed` and the run goes on. What the warm-up adds is the early, named log line and
+    the count in the report, not a new way to stop.
+    """
+
+    attempts: int = 0
+    warm: bool = False
+
+    async def ensure(self, pipeline: Pipeline, report: BatchReport) -> None:
+        if self.warm or self.attempts >= MAX_WARM_UP_ATTEMPTS:
+            return
+        self.attempts += 1
+        try:
+            await asyncio.to_thread(pipeline.warm_up)
+        except Exception:
+            report.warm_up_failures += 1
+            logger.warning(
+                "The structural parser could not be warmed; the document builds it itself",
+                exc_info=True,
+                extra={
+                    "ingest_warm_up_attempt": self.attempts,
+                    "ingest_warm_up_attempts_left": MAX_WARM_UP_ATTEMPTS - self.attempts,
+                },
+            )
+        else:
+            self.warm = True
+            logger.info(
+                "The structural parser is warm", extra={"ingest_warm_up_attempt": self.attempts}
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +221,10 @@ class BatchReport:
     and this counter is a page tally rather than an invoice quantity. It reconstructs the
     run's shape, not its bill."""
 
+    warm_up_failures: int = 0
+    """How many times loading the structural parser's models failed (`WarmUp`). Zero on a run
+    that never needed them, which is the common case for an incremental one."""
+
     paused: bool = False
     """Whether the run stopped before the end of the manifest because an account it bills
     reached its daily spend ceiling (`eulen.accounts.fuse`). What it did not reach is
@@ -198,6 +255,7 @@ class BatchReport:
             "ingest_chunks": self.chunks,
             "ingest_ocr_pages": self.ocr_pages,
             "ingest_visual_pages": self.visual_pages,
+            "ingest_warm_up_failures": self.warm_up_failures,
             "ingest_paused": int(self.paused),
         }
 
@@ -260,6 +318,7 @@ class BookLibraryIngestor:
             logger.info("The book-library manifest is absent or empty; nothing to ingest")
             return report
 
+        warm = WarmUp()
         for entry in entries:
             if await self._paused():
                 report.paused = True
@@ -270,7 +329,7 @@ class BookLibraryIngestor:
                 )
                 break
             try:
-                report.record(await self._document(entry))
+                report.record(await self._document(entry, warm, report))
             except Exception:
                 # One book's failure never stops the corpus. The same reasoning
                 # `external/materialise.py` records for one malformed provider record vetoing
@@ -311,8 +370,15 @@ class BookLibraryIngestor:
         raw = await self.storage.get(self.manifest_key)
         return manifest_reader.read(raw.decode("utf-8"))
 
-    async def _document(self, entry: ManifestEntry) -> DocumentOutcome:
-        """One textbook, from manifest line to indexed chunks."""
+    async def _document(
+        self, entry: ManifestEntry, warm: WarmUp | None = None, report: BatchReport | None = None
+    ) -> DocumentOutcome:
+        """One textbook, from manifest line to indexed chunks.
+
+        `warm` and `report` are the run's: the first document that is actually read loads the
+        parser's models (`WarmUp`). Without them, as when a caller reads one entry alone, the
+        parser builds itself on first use exactly as before.
+        """
         stored = await self._stored(entry.document_id)
         current = stored is not None and stored.ingestion_version >= INGESTION_VERSION
 
@@ -351,6 +417,12 @@ class BookLibraryIngestor:
         # from a full recognition pass to one object read.
         if stored is not None and current and stored.content_sha256 == digest:
             return await self._unchanged(entry, stored)
+
+        # The document is now known to need reading, which is the first moment the parser's
+        # models are worth loading - after every way of skipping it, and before the bytes are
+        # sanitised and probed, so an unreachable model surfaces ahead of that work.
+        if warm is not None and report is not None:
+            await warm.ensure(self.pipeline, report)
 
         cancel = threading.Event()
         # A scanned book is a long, billed read: its finished pages are kept as they finish, so
@@ -393,6 +465,7 @@ class BookLibraryIngestor:
                 extra={
                     "document_id": str(entry.document_id),
                     "ingestion_engine": failure.engine,
+                    "ingestion_failure": failure.reason,
                     "ingestion_billed_units": failure.billed_units,
                 },
             )
@@ -590,6 +663,7 @@ class BookLibraryIngestor:
                         arabic_configuration=self.arabic_configuration,
                     )
                 )
+            await page_log.replace(session, document.id, extraction.pages)
             await self._embed(session, written)
             visual_pages = await self._retain_pages(session, document, extraction)
             return len(written), visual_pages
