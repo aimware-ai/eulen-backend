@@ -177,6 +177,22 @@ async def test_due_work_is_enqueued_and_the_row_dropped(
         assert (await session.execute(select(DueWork))).scalars().all() == []
 
 
+async def test_a_jobs_reference_travels_with_it_because_the_row_does_not(
+    database: Database, queue: ArqRedis
+) -> None:
+    """The row is dropped at dispatch (`complete`), so a reference a job needs after the
+    fact — the usage rollup's cursor between passes — can only reach it in the call."""
+    reference = f"task-{uuid.uuid4()}"
+    async with database.session() as session:
+        await DueWorkRepository(session).schedule("task.run", PAST, reference=reference)
+
+    await Dispatcher(database, queue, "dispatcher-a").poll_once(NOW)
+
+    [definition] = await queue.queued_jobs(queue_name=JobQueue.SCHEDULED.value)
+    assert definition.kwargs is not None
+    assert definition.kwargs["_due_work_reference"] == reference
+
+
 async def test_work_that_is_not_yet_due_is_left_alone(database: Database, queue: ArqRedis) -> None:
     async with database.session() as session:
         await DueWorkRepository(session).schedule("memory.consolidate", FUTURE)

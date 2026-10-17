@@ -7,8 +7,9 @@ properties §24.3 requires of all of them:
   due-work row once it has been enqueued, so a job that scheduled its next run at the end
   would lose the schedule entirely on a failure that exhausted ARQ's retries.
 - **It is idempotent.** The two rollup jobs mint their outbox events with an id derived
-  from the window, so a job that ran twice produces one event rather than two — which is
-  what `Outbox.record`'s optional `event_id` exists for.
+  from the window — and, for a continuation pass, from the cursor it started at — so a
+  job that ran twice produces one event rather than two, which is what `Outbox.record`'s
+  optional `event_id` exists for.
 """
 
 from __future__ import annotations
@@ -259,6 +260,119 @@ async def test_a_soft_deleted_account_is_left_out_of_the_rollup(
     result = await analytics_jobs.roll_usage_windows(context(collaborators(database, api_settings)))
 
     assert result == "0"
+
+
+async def test_a_full_rollup_pass_hands_its_successor_the_cursor(
+    database: Database,
+    session: AsyncSession,
+    api_settings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The batch is a chain, not a ceiling.
+
+    With `USAGE_ROLLUP_BATCH` monkeypatched to one, a two-student roster takes two passes:
+    the first writes the student it covered into a successor's reference, and the second —
+    handed that reference the way the dispatcher hands it — covers the student after it.
+    Without the chain the same first student would be rolled up every hour and the second
+    never would be.
+    """
+    monkeypatch.setattr(analytics_jobs, "USAGE_ROLLUP_BATCH", 1)
+    first = User(
+        id=uuid.UUID(int=1), email="first@example.edu.jo", email_verified_at=datetime.now(UTC)
+    )
+    second = User(
+        id=uuid.UUID(int=2), email="second@example.edu.jo", email_verified_at=datetime.now(UTC)
+    )
+    session.add_all([first, second])
+    await session.flush()
+    session.add_all(
+        [
+            Subscription(
+                user_id=student.id,
+                tier=Tier.MACH,
+                billing_interval=BillingInterval.YEAR,
+                status=SubscriptionStatus.ACTIVE,
+            )
+            for student in (first, second)
+        ]
+    )
+    await session.commit()
+
+    await analytics_jobs.roll_usage_windows(context(collaborators(database, api_settings)))
+
+    successor = f"{analytics_jobs.ROLL_USAGE_WINDOWS}:{first.id}"
+    async with database.session() as reread:
+        assert {
+            row.reference for row in await scheduled(reread, analytics_jobs.ROLL_USAGE_WINDOWS)
+        } == {analytics_jobs.ROLL_USAGE_WINDOWS, successor}
+
+    await analytics_jobs.roll_usage_windows(
+        context(collaborators(database, api_settings)), _due_work_reference=successor
+    )
+
+    async with database.session() as reread:
+        events = list(
+            (
+                await reread.execute(
+                    select(OutboundEvent)
+                    .where(OutboundEvent.event_type == EventType.USAGE_WINDOW_SUMMARY.value)
+                    .order_by(OutboundEvent.event_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        # The second pass found no third student, so the chain ends where the roster does.
+        assert len(await scheduled(reread, analytics_jobs.ROLL_USAGE_WINDOWS)) == 2
+
+    assert [
+        account["user_id"] for event in events for account in event.payload["data"]["accounts"]
+    ] == [str(first.id), str(second.id)]
+    # The continuation's id carries the cursor it started from, so a retry of either pass
+    # collides with its own row rather than the other's.
+    assert events[0].event_id.startswith("usage:")
+    assert events[1].event_id.endswith(f":{first.id}")
+
+
+async def test_a_retry_of_one_rollup_pass_does_not_duplicate_its_event(
+    database: Database, session: AsyncSession, api_settings: Any
+) -> None:
+    """The id names the window, so a second attempt inside the same hour collides with its
+    own row rather than emitting the summary twice — §24.3's at-least-once assumption, met
+    without Track A seeing a duplicate."""
+    user = User(email="student@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(user)
+    await session.flush()
+    session.add(
+        Subscription(
+            user_id=user.id,
+            tier=Tier.MACH,
+            billing_interval=BillingInterval.YEAR,
+            status=SubscriptionStatus.ACTIVE,
+        )
+    )
+    await session.commit()
+
+    await analytics_jobs.roll_usage_windows(context(collaborators(database, api_settings)))
+    # The collision on the derived id is the idempotency mechanism working, so it is
+    # suppressed rather than handled — as the health snapshot's test notes for its own id.
+    with contextlib.suppress(Exception):
+        await analytics_jobs.roll_usage_windows(context(collaborators(database, api_settings)))
+
+    async with database.session() as reread:
+        events = list(
+            (
+                await reread.execute(
+                    select(OutboundEvent).where(
+                        OutboundEvent.event_type == EventType.USAGE_WINDOW_SUMMARY.value
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    assert len(events) == 1
 
 
 # ------------------------------------------------------------- the account export ---

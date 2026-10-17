@@ -335,16 +335,23 @@ def retrying(
 def dispatched(job: Callable[[dict[str, Any]], Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
     """`job`, callable the way the due-work dispatcher calls every scheduled job.
 
-    The dispatcher enqueues each due row's job with the row's id (`eulen/scheduler.py`,
-    `Dispatcher._dispatch`), which `run_scheduled_task` reads and the recurring maintenance
-    jobs — which find their own work — do not. Those jobs took only `ctx`, so every one of
-    them raised `TypeError` on every attempt and, rescheduling itself only on success, never
-    ran again: the stalled-turn sweeper, the hold sweeper, the outbox and the webhook sweep
-    among them (`eval/launch/capacity_sim/REPORT.md` §6, F1). This accepts the id and does
-    not pass it on.
+    The dispatcher enqueues each due row's job with the row's id and its reference
+    (`eulen/scheduler.py`, `Dispatcher._dispatch`). `run_scheduled_task` reads the id; the
+    one job that reads a reference — the usage rollup, whose successor carries the cursor
+    between passes in it — is registered raw and listed in `READS_DUE_WORK_ID`. The
+    recurring maintenance jobs, which find their own work, read neither. Those jobs took
+    only `ctx`, so every one of them raised `TypeError` on every attempt and, rescheduling
+    itself only on success, never ran again: the stalled-turn sweeper, the hold sweeper,
+    the outbox and the webhook sweep among them (`eval/launch/capacity_sim/REPORT.md` §6,
+    F1). This accepts both and passes neither on.
     """
 
-    async def run(ctx: dict[str, Any], _due_work_id: str | None = None) -> Any:
+    async def run(
+        ctx: dict[str, Any],
+        _due_work_id: str | None = None,
+        *,
+        _due_work_reference: str | None = None,
+    ) -> Any:
         return await job(ctx)
 
     run.__qualname__ = job.__qualname__
@@ -583,8 +590,14 @@ Postgres connections whatever it runs, and the launch topology already uses 80 o
 there are (`OPERATIONS.md`, sizing). Its own entry point still runs a pool alone —
 `python -m eulen.worker long_running_agent` — should one ever need scaling apart."""
 
-READS_DUE_WORK_ID: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset({run_scheduled_task})
-"""The scheduled jobs that read the due row's id the dispatcher passes (`dispatched`)."""
+READS_DUE_WORK_ID: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset(
+    {run_scheduled_task, roll_usage_windows}
+)
+"""The scheduled jobs the dispatcher's injected arguments reach directly (`dispatched`).
+
+`run_scheduled_task` reads the row id; `roll_usage_windows` reads the row's reference,
+whose successor carries the cursor between rollup passes. Both are registered raw rather
+than through the adapter, so both arguments are in their signatures."""
 
 JOB_QUEUES: Final[dict[str, JobQueue]] = {
     function.__qualname__: queue
