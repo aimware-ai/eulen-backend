@@ -1160,10 +1160,16 @@ async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_i
     # `_store_cards` asks for on the same hold — and, because the provider double answers a card
     # prompt with the increment's own prose, §9.6's retry after that answer fails validation.
     # What this test is about is that the embedding is one of *this* action's ledger lines, and
-    # that the student is charged the ledger's own sum, discarded attempts included.
+    # that the student is charged for what the run delivered and nothing else: those two
+    # discarded attempts are the platform's (§9.6, `structured.py`: "platform cost, not the
+    # student's"), recorded on the same hold but attributed to Eulen, and `credits.py` sums only
+    # the student-attributed lines.
     assert set(purposes) == {AGENT_TASK, ComputePurpose.EMBEDDING.value}
     assert purposes.count(ComputePurpose.EMBEDDING.value) == 1
-    assert action.charged_credits == sum(line.credits for line in lines)
+    charged = [line for line in lines if line.attribution is Attribution.STUDENT]
+    assert action.charged_credits == sum(line.credits for line in charged)
+    assert {line.purpose for line in charged} == {AGENT_TASK, ComputePurpose.EMBEDDING.value}
+    assert any(line.attribution is Attribution.PLATFORM for line in lines)
 
 
 async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style_instruction(
