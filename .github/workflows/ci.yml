@@ -585,28 +585,17 @@ jobs:
       # a PDF is converted, and the vellum evaluation caught that as fourteen tests failing
       # inside `snapshot_download` with a traceback naming the library rather than the artifact a
       # developer has to fetch. **A model weight is a test asset**, so it is fetched in a step of
-      # its own — and cached, restored *before* that step so a warm cache skips the download
-      # entirely, because the point of the step is that the download is visible and bounded
-      # rather than happening inside whichever test runs first. The pairs come from
-      # `require_docling_models`'s own probe, so the fetch and the gate cannot disagree; a
-      # partial cache is completed rather than trusted, since the fetch has no bound on what it
-      # will add; and `HF_HOME` is exported so pytest reads the cache this step filled.
+      # its own, and the pairs come from `require_docling_models`'s own probe — so the fetch and
+      # the gate cannot disagree about which weights the suite needs.
       #
-      # **Placed after the diagram-browser build, not before it.** Both orders fetch the weights
-      # before pytest, which is the contract; the first one failed this build twice with
-      # `DeadlineExceeded: context deadline exceeded`, because a gigabyte of weights arriving
-      # immediately before `docker build` tries to pull its base image leaves the registry fetch
-      # short of its own deadline. The build ran green on every run before this step existed, so
-      # it goes first and the download follows it.
-      - uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/huggingface
-          key: huggingface-${{ runner.os }}-${{ hashFiles('uv.lock') }}
-          restore-keys: huggingface-${{ runner.os }}-
-
+      # **Into the default cache, and not into one of this workflow's own.** The first version
+      # of this step set `HF_HOME` to a `runner.temp` path and cached it here, and that relocated
+      # the directory `transformers` resolves a model's own remote code through: fifteen
+      # ingestion tests then failed with `Could not import module 'AutoImageProcessor'` against
+      # a snapshot inside that path, which the class's requirements had nothing to do with. The
+      # weight is the asset; where it is kept is Docling's and Transformers' business, and
+      # pointing a pre-fetch at the cache both of them already read is the whole of this step.
       - name: Docling's model weights
-        env:
-          HF_HOME: ${{ runner.temp }}/huggingface
         run: |
           uv run --frozen python -c "
           from huggingface_hub import snapshot_download
@@ -615,7 +604,6 @@ jobs:
               snapshot_download(repo_id=repo_id, revision=revision)
               print('fetched', repo_id, revision)
           "
-          echo "HF_HOME=$HF_HOME" >> "$GITHUB_ENV"
 
       # The selection reaches the shell as an environment variable rather than as an
       # interpolated expression, so a dispatch input is data to pytest and never script to
