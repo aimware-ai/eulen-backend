@@ -184,6 +184,36 @@ async def test_the_health_snapshot_schedules_its_successor(
 # --------------------------------------------------------------- the usage rollup ---
 
 
+def test_a_successor_reference_round_trips_the_cursor_and_nothing_else_does() -> None:
+    """`_successor_reference`'s format and `_cursor_from_reference`'s reading of it are one
+    contract between two passes. The hourly row's own reference, another job's, a
+    malformed cursor and no reference at all all read as `None` — start of the roster —
+    rather than as a guess at somebody else's string."""
+    cursor = uuid.uuid4()
+
+    assert analytics_jobs._cursor_from_reference(analytics_jobs._successor_reference(cursor)) == (
+        cursor
+    )
+    assert analytics_jobs._cursor_from_reference(analytics_jobs.ROLL_USAGE_WINDOWS) is None
+    assert analytics_jobs._cursor_from_reference(None) is None
+    assert analytics_jobs._cursor_from_reference("deliver_outbound_events:now") is None
+    assert (
+        analytics_jobs._cursor_from_reference(f"{analytics_jobs.ROLL_USAGE_WINDOWS}:not-a-uuid")
+        is None
+    )
+
+
+def test_a_pass_names_its_event_by_window_and_cursor() -> None:
+    """The first pass of a window keeps the id it has always had; a continuation adds the
+    cursor, so several passes can share a window while each still has its own idempotency
+    key."""
+    window = "2026-08-22T12:00:00+00:00"
+    cursor = uuid.uuid4()
+
+    assert analytics_jobs._summary_event_id(window, None) == f"usage:{window}"
+    assert analytics_jobs._summary_event_id(window, cursor) == f"usage:{window}:{cursor}"
+
+
 async def test_the_usage_rollup_reports_both_pools_and_no_money(
     database: Database, session: AsyncSession, api_settings: Any
 ) -> None:
