@@ -2,7 +2,8 @@
 
 ```
 uv run python -m tools.memory_eval measure --embeddings --lexemes --latency --extraction tune
-uv run python -m tools.memory_eval measure --extraction holdout --arms P0-recent,P0-similar
+uv run python -m tools.memory_eval measure --extraction holdout --arms P0-recent,P0-similar \
+    --declare-second-read      # a spent split, read only as a declared second look (D12)
 uv run python -m tools.memory_eval report            # derive the decision record
 uv run python -m tools.memory_eval report --check    # prove the committed record derives
 ```
@@ -16,6 +17,14 @@ and the gold set, applies the rules `eval/memory/PREREGISTRATION.md` fixed befor
 existed, and writes `eval/launch/memory_parameters.json`. `report --check` re-derives the
 record and fails when the committed bytes differ, so a decision cannot drift from the
 evidence it cites.
+
+**A split that has been read is refused, unless the second look is declared.** The split register
+(`eval/memory/split_register.json`, D12) records what each split's status is — tuning, spent or
+sealed — and the readings that spent it. `measure --extraction` refuses a spent split by default;
+the one explicit override, `--declare-second-read`, records the declaration in the run's own
+header, and §9 of `PREREGISTRATION.md` is where a second look is declared. The sealed split
+(`v2`) refuses outright until `eval/memory/v2.freeze.json` pins its content, and is read on its
+own; an unread sealed set stays unread. `report` never reads the register.
 
 **The judge is called the way production calls it** (`chat/jobs.extract_memory`): the case's
 turns as wire history, the student's message, and `lifecycle.instruction_message` as one
@@ -95,7 +104,7 @@ from eulen.memory.models import (
 )
 from tools import clients
 from tools.free_stack_stats import BOOTSTRAP, Paired, holm, paired_bootstrap, quantile_interval
-from tools.paths import REPOSITORY_ROOT, text_bytes
+from tools.paths import REPOSITORY_ROOT, recorded, text_bytes
 from tools.scratch import ScratchDatabase
 from tools.spend import DevelopmentSpend, recorder
 from tools.spend import Usage as SpendUsage
@@ -104,12 +113,166 @@ DIRECTORY: Final = gold_set.default_directory(REPOSITORY_ROOT)
 EVIDENCE: Final = DIRECTORY / gold_set.EVIDENCE_DIRECTORY
 RECORD: Final = REPOSITORY_ROOT / "eval" / "launch" / "memory_parameters.json"
 PREREGISTRATION: Final = "eval/memory/PREREGISTRATION.md"
+REGISTER: Final = REPOSITORY_ROOT / "eval" / "memory" / "split_register.json"
+"""The split register `PREREGISTRATION.md` D12 fixes: each split's status, the readings that
+spent it, and the digest the sealed split will be frozen by."""
+SEALED: Final = "sealed"
+"""The pre-registered confirmation split (D12). Its data (`eval/memory/v2`) is not authored, so
+the register carries no digest for it and no run may read it yet."""
+SPLIT_STATUSES: Final[tuple[str, ...]] = ("tuning", "spent", "sealed")
 
 EXIT_OK: Final = 0
 EXIT_INCOMPLETE: Final = 1
 EXIT_UNRUNNABLE: Final = 2
 
 ACTIVITY: Final = Activity.RETRIEVAL_EVAL_TIER2
+
+
+# --------------------------------------------------------------------- the split register
+
+
+class SplitRegisterError(ValueError):
+    """The split register refuses what a run asked for (`PREREGISTRATION.md` D12).
+
+    A refusal, not a defect: a spent split read again is a second look that must be declared,
+    and an unfrozen sealed split must stay unread.
+    """
+
+
+def _register_path(root: Path = REPOSITORY_ROOT) -> Path:
+    return root / REGISTER.relative_to(REPOSITORY_ROOT)
+
+
+def split_register(root: Path = REPOSITORY_ROOT) -> dict[str, Mapping[str, Any]]:
+    """The register's entries by split name (`eval/memory/split_register.json`), validated.
+
+    Every split the harness can be asked for must be registered with a known status: a register
+    that has lost one is a broken gate, not a default — the rule `tier1.Report.failures` follows
+    for a floor the manifest does not carry.
+    """
+    path = _register_path(root)
+    if not path.exists():
+        raise SplitRegisterError(f"{path} does not exist")
+    document = json.loads(path.read_text(encoding="utf-8"))
+    entries = document.get("splits")
+    if not isinstance(entries, list):
+        raise SplitRegisterError(f"{path} carries no `splits` list")
+    found: dict[str, Mapping[str, Any]] = {}
+    for entry in entries:
+        if not isinstance(entry, Mapping) or "split" not in entry:
+            raise SplitRegisterError(f"{path}: a split entry is malformed")
+        found[str(entry["split"])] = entry
+    for name in (*gold_set.CASE_SPLITS, SEALED):
+        entry = found.get(name)
+        if entry is None:
+            raise SplitRegisterError(f"{path} does not register the {name!r} split")
+        if entry.get("status") not in SPLIT_STATUSES:
+            raise SplitRegisterError(f"{path}: {name!r} has status {entry.get('status')!r}")
+    return found
+
+
+def sealed_digest(entry: Mapping[str, Any], *, root: Path = REPOSITORY_ROOT) -> str:
+    """The digest a sealed split is pinned by: the composition `gold_digest` computes.
+
+    Over the files the register names (`digest_over`), each hashed with its file name prefixed
+    and the files read in name order — the same bytes `eval/launch/memory_parameters.json`
+    records as v1's `gold.digest`, so the pin is the same on every checkout
+    (`tools.paths.text_bytes` normalises CRLF).
+    """
+    paths = [root / str(name) for name in entry["digest_over"]]
+    missing = [path for path in paths if not path.exists()]
+    if missing:
+        raise SplitRegisterError(
+            "the sealed split's data is not present: "
+            + ", ".join(recorded(path) for path in missing)
+        )
+    return _digest(paths)
+
+
+def sealed_freeze(entry: Mapping[str, Any], *, root: Path = REPOSITORY_ROOT) -> dict[str, Any]:
+    """The sealed split's freeze check: the pin exists, the data hashes to it, and the register
+    says the same. Returns what a run records about the pin it read under.
+    """
+    freeze_path = root / str(entry["digest_file"])
+    if not freeze_path.exists():
+        raise SplitRegisterError(
+            f"the {entry['split']!r} split is sealed but {recorded(freeze_path)} does not exist; "
+            f"its content must be frozen before any read ({PREREGISTRATION} D12)"
+        )
+    pinned = json.loads(freeze_path.read_text(encoding="utf-8")).get("content_sha256")
+    digest = sealed_digest(entry, root=root)
+    if pinned != digest:
+        raise SplitRegisterError(
+            f"{recorded(freeze_path)} does not match the sealed split's content: a change after "
+            f"the pin is a new sealed set, never an edit ({PREREGISTRATION} D12)"
+        )
+    if str(entry.get("digest")) != digest:
+        raise SplitRegisterError(
+            f"{REGISTER.relative_to(REPOSITORY_ROOT)} pins {entry.get('digest')!r} for the sealed "
+            f"split but its content hashes to {digest}; the register and the data disagree"
+        )
+    return {"freeze": recorded(freeze_path), "content_sha256": digest}
+
+
+def split_reads(
+    stages: Sequence[str], *, declared: bool = False, root: Path = REPOSITORY_ROOT
+) -> dict[str, Any]:
+    """The register's verdict on the stages one run asks for, as that run must record it.
+
+    A spent split refuses by default — its numbers were read, and a further read is a second
+    look, so `declared` is the one explicit override and what it declares goes into the run's
+    header. A sealed split refuses outright until its digest is frozen and verified, and is read
+    on its own, because the run loads the version the register names rather than v1.
+    """
+    entries = split_register(root)
+    register_name = recorded(_register_path(root))
+    outcome: dict[str, Any] = {"second_reads": [], "sealed": []}
+    for stage in stages:
+        entry = entries[stage]
+        status = str(entry["status"])
+        if status == "spent":
+            spent_by = [str(reason) for reason in entry.get("spent_by", ())]
+            if not declared:
+                raise SplitRegisterError(
+                    f"the {stage!r} split is spent — {'; '.join(spent_by)}. No future decision "
+                    f"may cite it as untouched. If this run is a declared second look, pass "
+                    f"--declare-second-read: the run records the declaration, and §9 of "
+                    f"{PREREGISTRATION} (D12) is where a second look is declared. The register "
+                    f"is {register_name}."
+                )
+            outcome["second_reads"].append(
+                {
+                    "split": stage,
+                    "status": status,
+                    "spent_by": spent_by,
+                    "register": register_name,
+                }
+            )
+        elif status == "sealed":
+            digest = entry.get("digest")
+            if not isinstance(digest, str) or not digest:
+                raise SplitRegisterError(
+                    f"the {stage!r} split is sealed and unfrozen: its data "
+                    f"({entry.get('directory')}) is not authored, so the digest it must be read "
+                    f"under does not exist yet — {entry.get('digest_rule')} Freeze it first "
+                    f"({entry.get('digest_file')}), then read it once; an unread sealed set stays "
+                    f"unread ({PREREGISTRATION} D12). The register is {register_name}."
+                )
+            outcome["sealed"].append(
+                {
+                    "split": stage,
+                    "status": status,
+                    "directory": str(entry["directory"]),
+                    **sealed_freeze(entry, root=root),
+                }
+            )
+    if outcome["sealed"] and len(stages) > 1:
+        raise SplitRegisterError(
+            f"the {SEALED!r} split is read on its own: the run loads "
+            f"{outcome['sealed'][0]['directory']} as the gold set, so it cannot share a run with "
+            f"v1's splits ({PREREGISTRATION} D12)"
+        )
+    return outcome
 
 
 @dataclass(frozen=True, slots=True)
@@ -705,10 +868,14 @@ def _digest(paths: Iterable[Path]) -> str:
     return hasher.hexdigest()
 
 
-def gold_digest() -> str:
-    """The content digest of the gold set's three data files."""
+def gold_digest(directory: Path = DIRECTORY) -> str:
+    """The content digest of a gold set version's three data files.
+
+    v1's is the identity `eval/launch/memory_parameters.json` records; the sealed split's freeze
+    is the same composition over `eval/memory/v2` (`sealed_digest`, D12).
+    """
     return _digest(
-        DIRECTORY / name
+        directory / name
         for name in (gold_set.PERSONAS_FILE, gold_set.QUERIES_FILE, gold_set.CASES_FILE)
     )
 
@@ -787,15 +954,20 @@ async def measure_embeddings(
     gold: MemoryGold,
     spend: DevelopmentSpend,
     candidates: Sequence[Candidate],
+    directory: Path = DIRECTORY,
 ) -> dict[str, Any]:
-    """Embed every memory text with each candidate and record the vectors (§4, D1)."""
+    """Embed every memory text with each candidate and record the vectors (§4, D1).
+
+    The vectors are recorded under the version `directory` names, so a sealed run's live half
+    writes beside the set it measures (`measure`).
+    """
     client = build_inference_client(settings)
     texts = _texts(gold)
     summary: dict[str, Any] = {}
     for candidate in candidates:
         vectors, spent = await _embed_texts(client, candidate, texts, spend)
         gold_set.write_vectors(
-            gold_set.vector_file(DIRECTORY, candidate.model, candidate.variant), vectors
+            gold_set.vector_file(directory, candidate.model, candidate.variant), vectors
         )
         summary[candidate.label] = spent
     return summary
@@ -1363,25 +1535,34 @@ async def measure_extraction(
     spend: DevelopmentSpend,
     similar: Candidate,
     inputs: ConfirmInputs | None = None,
+    directory: Path = DIRECTORY,
 ) -> list[dict[str, Any]]:
     """Put every case of `stage` to the production judge under every arm.
 
     `similar` names the recorded vectors the `similar` ordering ranks with: the model the
     product embeds with when the stage runs. `inputs` adds the vectors and lexemes of texts
     the recorded evidence predates — D10's cases, measured by `measure_confirm_inputs`.
+    `directory` is the gold set version the stage reads: v1's splits, or `v2` whole for the
+    sealed split, whose every case is the pre-registered read (D12).
     """
     if settings.inference_model is None:
         raise RuntimeError("INFERENCE_MODEL is not configured")
     vectors: dict[str, Sequence[float]] = dict(
-        gold_set.load_vectors(gold_set.vector_file(DIRECTORY, similar.model, similar.variant))
+        gold_set.load_vectors(gold_set.vector_file(directory, similar.model, similar.variant))
     )
-    lexemes: dict[str, Sequence[str]] = dict(_read_lexemes())
+    lexemes: dict[str, Sequence[str]] = dict(
+        _read_lexemes(directory / gold_set.EVIDENCE_DIRECTORY / "lexemes.json")
+    )
     if inputs is not None:
         vectors.update(inputs.vectors)
         lexemes.update(inputs.lexemes)
     ranking = production_ranking()
     structured = StructuredOutput(build_inference_client(settings))
-    cases = [case for case in gold.cases if gold_set.case_split(gold, case) == stage]
+    cases = (
+        list(gold.cases)
+        if stage == SEALED
+        else [case for case in gold.cases if gold_set.case_split(gold, case) == stage]
+    )
     gate = asyncio.Semaphore(CONCURRENCY)
     model = settings.inference_model
 
@@ -1403,8 +1584,7 @@ async def measure_extraction(
     )
 
 
-def _read_lexemes() -> dict[str, list[str]]:
-    path = EVIDENCE / "lexemes.json"
+def _read_lexemes(path: Path = EVIDENCE / "lexemes.json") -> dict[str, list[str]]:
     if not path.exists():
         raise gold_set.MemoryGoldError(f"{path} does not exist; run measure --lexemes first")
     return {
@@ -1425,20 +1605,34 @@ async def measure(
     repetitions: int,
     similar: Candidate,
     run: str,
+    declare_second_read: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """The live half: whatever was asked for, written under `evidence/` and keyed by `run`, so
-    a later measurement adds to the evidence rather than replacing it."""
-    gold = gold_set.load(DIRECTORY)
+    a later measurement adds to the evidence rather than replacing it.
+
+    The register answers first (`split_reads`): a spent split is refused unless
+    `declare_second_read` declares the second look, and the sealed split is refused until its
+    digest is frozen — the run loads the version the register names, so a declared read and a
+    sealed read are recorded for what they are.
+    """
+    reads = split_reads(stages, declared=declare_second_read)
+    sealed = reads["sealed"]
+    directory = REPOSITORY_ROOT / sealed[0]["directory"] if sealed else DIRECTORY
+    evidence = directory / gold_set.EVIDENCE_DIRECTORY
+    gold = gold_set.load(directory)
     settings = load_settings(Environment.LOCAL)
     header: dict[str, Any] = {
         "run": run,
         "commit": _commit(),
         "measured_at": datetime.now(UTC).isoformat(),
         "gold_version": gold.version,
-        "gold_digest": gold_digest(),
+        "gold_digest": gold_digest(directory),
         "inference_model": settings.inference_model,
         "embedding_model": settings.embedding_model,
+        "second_reads": reads["second_reads"],
     }
+    if sealed:
+        header["sealed"] = sealed
     needs_provider = embeddings or production_forms or corpus or bool(stages)
     if needs_provider and (
         settings.inference_base_url is None
@@ -1456,10 +1650,12 @@ async def measure(
         if needs_provider:
             header["provider_prices"] = await _provider_prices(settings)
         if embeddings:
-            header["embeddings"] = await measure_embeddings(settings, gold, spend, CANDIDATES)
+            header["embeddings"] = await measure_embeddings(
+                settings, gold, spend, CANDIDATES, directory=directory
+            )
         if production_forms:
             header["production_forms"] = await measure_embeddings(
-                settings, gold, spend, PRODUCTION_FORMS
+                settings, gold, spend, PRODUCTION_FORMS, directory=directory
             )
         if corpus:
             header["corpus"] = await measure_corpus(settings, spend)
@@ -1473,19 +1669,19 @@ async def measure(
                     confirm_inputs, confirm_evidence = await measure_confirm_inputs(
                         settings, database, gold, spend, similar
                     )
-                    _write_json(EVIDENCE / f"confirm-inputs-{run}.json", confirm_evidence)
+                    _write_json(evidence / f"confirm-inputs-{run}.json", confirm_evidence)
                 if lexemes:
                     _write_json(
-                        EVIDENCE / "lexemes.json",
+                        evidence / "lexemes.json",
                         await measure_lexemes(database, gold, settings),
                     )
                 if latency:
-                    vectors = gold_set.load_vectors(gold_set.vector_file(DIRECTORY, LATENCY_MODEL))
+                    vectors = gold_set.load_vectors(gold_set.vector_file(directory, LATENCY_MODEL))
                     timings = await measure_latency(
                         database, gold, vectors, memory_lexing(settings)
                     )
                     _write_json(
-                        EVIDENCE / "latency.json",
+                        evidence / "latency.json",
                         {
                             **{key: header[key] for key in ("run", "commit", "measured_at")},
                             **timings,
@@ -1495,30 +1691,38 @@ async def measure(
                 await database.dispose()
                 await scratch.drop()
         header["extraction"] = []
+        declared = {record["split"]: record for record in reads["second_reads"]}
         for stage in stages:
             rows = await measure_extraction(
-                settings, gold, stage, arms, repetitions, spend, similar, confirm_inputs
+                settings,
+                gold,
+                stage,
+                arms,
+                repetitions,
+                spend,
+                similar,
+                confirm_inputs,
+                directory=directory,
             )
             failed = sum(1 for row in rows if row["error"] is not None)
-            header["extraction"].append(
-                {
-                    "stage": stage,
-                    "arms": [arm.name for arm in arms],
-                    "repetitions": repetitions,
-                    "calls": len(rows),
-                    "failed": failed,
-                    "comparison_limit": lifecycle.COMPARISON_LIMIT,
-                    "ranking": production_ranking().as_json(),
-                    "similar_vectors": similar.label,
-                    "prompt_digests": {
-                        arm.prompt: hashlib.sha256(
-                            str(PROMPTS[arm.prompt]).encode("utf-8")
-                        ).hexdigest()
-                        for arm in arms
-                    },
-                }
-            )
-            path = EVIDENCE / f"extraction-{stage}-{run}.jsonl"
+            block: dict[str, Any] = {
+                "stage": stage,
+                "arms": [arm.name for arm in arms],
+                "repetitions": repetitions,
+                "calls": len(rows),
+                "failed": failed,
+                "comparison_limit": lifecycle.COMPARISON_LIMIT,
+                "ranking": production_ranking().as_json(),
+                "similar_vectors": similar.label,
+                "prompt_digests": {
+                    arm.prompt: hashlib.sha256(str(PROMPTS[arm.prompt]).encode("utf-8")).hexdigest()
+                    for arm in arms
+                },
+            }
+            if stage in declared:
+                block["second_read"] = declared[stage]
+            header["extraction"].append(block)
+            path = evidence / f"extraction-{stage}-{run}.jsonl"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(
                 "".join(
@@ -1531,14 +1735,14 @@ async def measure(
             )
             if rows and failed > len(rows) // 2:
                 header["spend"] = spend.report()
-                _write_json(EVIDENCE / f"measure-{run}.json", header)
+                _write_json(evidence / f"measure-{run}.json", header)
                 return EXIT_UNRUNNABLE, {
                     "error": f"{failed} of {len(rows)} judge calls failed; see the evidence",
                     **header,
                 }
         header["spend"] = spend.report()
 
-    _write_json(EVIDENCE / f"measure-{run}.json", header)
+    _write_json(evidence / f"measure-{run}.json", header)
     return EXIT_OK, header
 
 
@@ -2655,10 +2859,18 @@ def _parser() -> argparse.ArgumentParser:
         "--extraction",
         default="",
         help="Comma-separated splits whose cases go to the judge: "
-        + ", ".join(gold_set.CASE_SPLITS),
+        + ", ".join((*gold_set.CASE_SPLITS, SEALED))
+        + ". A spent split is refused unless --declare-second-read declares the second look; "
+        "the sealed split is refused until its digest is frozen.",
     )
     measuring.add_argument("--arms", default="P0-recent,P0-similar")
     measuring.add_argument("--repetitions", type=int, default=REPETITIONS)
+    measuring.add_argument(
+        "--declare-second-read",
+        action="store_true",
+        help="Declare the second look a spent split needs: the run records the declaration in "
+        "its header, and it is declared in §9 of eval/memory/PREREGISTRATION.md (D12).",
+    )
     measuring.add_argument(
         "--similar-vectors",
         default=INCUMBENT_MODEL,
@@ -2676,9 +2888,11 @@ def main(argv: list[str] | None = None) -> int:
         if arguments.command == "measure":
             arms = [Arm.parse(value) for value in arguments.arms.split(",") if value]
             stages = [value for value in arguments.extraction.split(",") if value]
-            unknown = sorted(set(stages) - set(gold_set.CASE_SPLITS))
+            unknown = sorted(set(stages) - {*gold_set.CASE_SPLITS, SEALED})
             if unknown:
-                raise ValueError(f"unknown splits {unknown}; choose from {gold_set.CASE_SPLITS}")
+                raise ValueError(
+                    f"unknown splits {unknown}; choose from {(*gold_set.CASE_SPLITS, SEALED)}"
+                )
             status, payload = asyncio.run(
                 measure(
                     embeddings=arguments.embeddings,
@@ -2691,6 +2905,7 @@ def main(argv: list[str] | None = None) -> int:
                     repetitions=arguments.repetitions,
                     similar=_named(arguments.similar_vectors),
                     run=arguments.run,
+                    declare_second_read=arguments.declare_second_read,
                 )
             )
         else:
@@ -2709,8 +2924,11 @@ if __name__ == "__main__":
 __all__ = [
     "CANDIDATES",
     "INCUMBENT_RANKING",
+    "REGISTER",
+    "SEALED",
     "Arm",
     "Ranking",
+    "SplitRegisterError",
     "correct",
     "derive",
     "effective_action",
@@ -2721,4 +2939,8 @@ __all__ = [
     "prepare",
     "production_ranking",
     "rank",
+    "sealed_digest",
+    "sealed_freeze",
+    "split_reads",
+    "split_register",
 ]

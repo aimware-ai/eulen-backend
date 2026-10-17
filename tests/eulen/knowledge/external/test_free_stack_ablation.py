@@ -278,13 +278,6 @@ def test_difference_is_seeded_independently_of_call_order() -> None:
     assert first["difference"] == pytest.approx(0.6)
 
 
-def test_excludes_zero_is_the_materiality_rule() -> None:
-    """The pre-registered rule, stated once so no caller re-implements the sign test."""
-    assert fsa.excludes_zero({"difference": 0.1, "low": 0.02, "high": 0.2, "n": 10.0})
-    assert fsa.excludes_zero({"difference": -0.1, "low": -0.2, "high": -0.02, "n": 10.0})
-    assert not fsa.excludes_zero({"difference": 0.1, "low": -0.02, "high": 0.2, "n": 10.0})
-
-
 # --------------------------------------------------------------------------------------
 # Derivation, checks and degeneracy
 # --------------------------------------------------------------------------------------

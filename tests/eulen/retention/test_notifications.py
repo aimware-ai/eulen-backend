@@ -19,10 +19,13 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import UTC, datetime
+from typing import Final
 
 import pytest
+from babel import Locale
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.copy import CountedText
 from eulen.accounts.models import Language, User
 from eulen.chat.streaming import EventKind, notification_event
 from eulen.retention import copy as retention_copy
@@ -33,6 +36,7 @@ from eulen.retention.models import (
     NotificationCategory,
     NotificationChannel,
 )
+from eulen.retention.streak import MILESTONES
 
 
 async def account(session: AsyncSession, *, language: Language = Language.EN) -> User:
@@ -86,6 +90,108 @@ def test_the_streak_copy_states_the_count_and_nothing_about_losing_it() -> None:
     assert "7" in english
     for forbidden in ("don't lose", "keep it", "streak alive", "!"):
         assert forbidden not in english.lower()
+
+
+# ------------------------------------------------ the rungs' count agreement (§17.2) ---
+#
+# F5: the counted noun's shape is the number's, so one fixed Arabic noun form cannot serve
+# the ladder. The category of every rung is asked of `babel` at run time — the same CLDR
+# rules `CountedText` selects with — so a rule change re-checks every rung instead of
+# leaving an expectation written under the old rules in place.
+
+ARABIC_NOUN: Final[dict[str, str]] = {"few": "أيام", "many": "يومًا", "other": "يوم"}
+"""The counted-noun form each Arabic category selects, per MSA agreement: 3–10 take the
+plural, 11–99 the singular accusative, and 100 with its multiples the singular genitive —
+after مئتان the noun is that same singular genitive; only the numeral is a dual."""
+
+ARABIC_BY_RUNG: Final[dict[int, tuple[str, str]]] = {
+    3: ("لقد درست 3 أيام على التوالي.", "3 أيام على التوالي"),
+    7: ("لقد درست 7 أيام على التوالي.", "7 أيام على التوالي"),
+    14: ("لقد درست 14 يومًا على التوالي.", "14 يومًا على التوالي"),
+    30: ("لقد درست 30 يومًا على التوالي.", "30 يومًا على التوالي"),
+    60: ("لقد درست 60 يومًا على التوالي.", "60 يومًا على التوالي"),
+    100: ("لقد درست 100 يوم على التوالي.", "100 يوم على التوالي"),
+    200: ("لقد درست 200 يوم على التوالي.", "200 يوم على التوالي"),
+    365: ("لقد درست 365 يومًا على التوالي.", "365 يومًا على التوالي"),
+}
+"""Each rung's authored Arabic, as `(body, subject)`, so the wording is pinned and not
+just the noun form the categories above name."""
+
+
+def test_the_expected_arabic_covers_the_whole_ladder() -> None:
+    """A guard on the checks below: a rung added to `MILESTONES` without an authored
+    sentence fails here rather than going unrendered."""
+    assert set(ARABIC_BY_RUNG) == set(MILESTONES)
+
+
+@pytest.mark.parametrize("days", sorted(ARABIC_BY_RUNG))
+def test_every_rung_renders_its_own_authored_arabic(days: int) -> None:
+    body_text, subject_text = ARABIC_BY_RUNG[days]
+
+    assert retention_copy.body(NotificationCategory.STREAK_MILESTONE, Language.AR, days=days) == (
+        body_text
+    )
+    assert (
+        retention_copy.subject(NotificationCategory.STREAK_MILESTONE, Language.AR, days=days)
+        == subject_text
+    )
+
+
+@pytest.mark.parametrize("days", MILESTONES)
+def test_the_arabic_agrees_with_the_category_babel_files_the_rung_under(days: int) -> None:
+    """The grammar is the category's: the noun in each rendered string is the form
+    authored for the category `babel` reports for that rung, asked at run time — so a
+    CLDR rule change fails here rather than rendering a form whose category moved under
+    it. The phrase after the noun is what makes the check exact: `يوم` is a substring of
+    `يومًا`, so only the full `{noun} على التوالي` distinguishes the two."""
+    noun = ARABIC_NOUN[Locale("ar").plural_form(days)]
+
+    body_text = retention_copy.body(NotificationCategory.STREAK_MILESTONE, Language.AR, days=days)
+    subject_text = retention_copy.subject(
+        NotificationCategory.STREAK_MILESTONE, Language.AR, days=days
+    )
+
+    assert f"{noun} على التوالي" in body_text
+    assert f"{noun} على التوالي" in subject_text
+    assert str(days) in body_text
+    assert str(days) in subject_text
+
+
+def test_the_ladder_reaches_only_categories_the_streak_copy_authors() -> None:
+    """The `KeyError` contract read from the other side: every rung lands on an authored
+    form, and every authored form is reachable — so the authored set is exactly what the
+    ladder can ask for."""
+    reached = {Locale("ar").plural_form(days) for days in MILESTONES}
+    subject_text = retention_copy._SUBJECTS[NotificationCategory.STREAK_MILESTONE]
+
+    assert isinstance(subject_text, CountedText)
+    assert reached == set(retention_copy.STREAK_MILESTONE.ar)
+    assert reached == set(subject_text.ar)
+
+
+@pytest.mark.parametrize("days", MILESTONES)
+def test_the_english_copy_is_correct_at_every_rung(days: int) -> None:
+    """English authors the one category its rules reach here (`other`), and every rung
+    renders it — the type is not Arabic-special-cased (`CountedText`)."""
+    assert (
+        retention_copy.body(NotificationCategory.STREAK_MILESTONE, Language.EN, days=days)
+        == f"You've studied {days} days in a row."
+    )
+    assert (
+        retention_copy.subject(NotificationCategory.STREAK_MILESTONE, Language.EN, days=days)
+        == f"{days} days in a row"
+    )
+
+
+@pytest.mark.parametrize("days", [1, 2])
+def test_a_count_outside_the_ladder_raises_rather_than_borrowing_a_form(days: int) -> None:
+    """CLDR's `one` and `two` are deliberately unauthored — the ladder starts at three —
+    and the failure is loud. Rendering `أيام` for a count that selected nothing is exactly
+    the defect this change removes, so it must not come back as a fallback."""
+    with pytest.raises(KeyError):
+        retention_copy.body(NotificationCategory.STREAK_MILESTONE, Language.AR, days=days)
+    with pytest.raises(KeyError):
+        retention_copy.subject(NotificationCategory.STREAK_MILESTONE, Language.AR, days=days)
 
 
 def test_a_degraded_task_reads_differently_from_one_that_found_nothing() -> None:

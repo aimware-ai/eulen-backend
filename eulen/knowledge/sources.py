@@ -525,28 +525,6 @@ class Consultation:
             gathered.extend(outcome.passages)
         return tuple(gathered)
 
-    @property
-    def answered_by(self) -> tuple[SourceKind, ...]:
-        """Which rungs actually contributed a passage.
-
-        What the response layer needs to tell the truth about where an answer came from
-        (§10.1.1's honesty constraint, §22.4). Empty is a real answer — the turn was
-        grounded in nothing, and §10.12 says so plainly rather than answering ungrounded
-        with the same confidence.
-        """
-        return tuple(
-            outcome.source
-            for outcome in self.outcomes
-            if outcome.state is CapabilityState.OK and outcome.passages
-        )
-
-    def state_of(self, kind: SourceKind) -> CapabilityState | None:
-        """What one rung reported, or `None` if it is not registered at all."""
-        for outcome in self.outcomes:
-            if outcome.source is kind:
-                return outcome.state
-        return None
-
     def errored(self) -> tuple[SourceKind, ...]:
         """The rungs that failed, kept separable from the ones that found nothing.
 

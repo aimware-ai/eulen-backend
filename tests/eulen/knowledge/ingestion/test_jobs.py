@@ -53,7 +53,7 @@ from eulen.knowledge.ingestion.upload import (
     upload_wait_delay,
 )
 from tests.eulen.chat.test_ingestion import FakeStorage
-from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf
+from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, require_docling_models
 
 MAX_TRIES = 5
 
@@ -66,6 +66,9 @@ LINES = [
 
 
 def _pipeline() -> Pipeline:
+    # An attachment job reads the same PDFs those attachment tests do, through the same
+    # parser, so it needs the same weights on disk before it can be run at all.
+    require_docling_models()
     structural = DoclingParser()
     return Pipeline(
         parsers={

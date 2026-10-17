@@ -155,10 +155,6 @@ class Container:
         )
         return completed.stdout + completed.stderr
 
-    async def is_running(self) -> bool:
-        out = await adocker("inspect", "-f", "{{.State.Running}}", self.name, check=False)
-        return out.strip() == "true"
-
     async def stop(self, *, remove: bool = True) -> None:
         await adocker("stop", "-t", "10", self.name, check=False)
         if remove:

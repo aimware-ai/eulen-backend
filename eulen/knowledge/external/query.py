@@ -401,19 +401,6 @@ class QueryPlan:
             rungs.append(Rung(name="broad", members=members, operator="OR"))
         return tuple(rungs)
 
-    def terms_in(self, language: str, *, question_language: str) -> tuple[str, ...]:
-        """The terms to use when asking a provider that works in `language`.
-
-        An Arabic question against an English-only corpus uses the translated terms; everything
-        else uses the words the student actually wrote. Where no translation exists this returns
-        the original terms rather than nothing, so a caller that cannot translate still gets a
-        searchable query — the routing decision about whether that is *worth a call* belongs to
-        `plans.py`, and keeping the two apart is what lets the routing be tested on its own.
-        """
-        if _crosses_languages(language, question_language) and self.translated:
-            return self.translated
-        return self.terms
-
     def members_for(self, language: str, *, question_language: str) -> tuple[str, ...]:
         """Every phrase and term to search for when asking a provider that works in `language`.
 

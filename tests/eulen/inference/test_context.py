@@ -21,7 +21,6 @@ import pytest
 
 from eulen.accounts.models import Language
 from eulen.inference.context import (
-    CLOCK_CLOSE,
     CLOCK_OPEN,
     COMPACTED_HISTORY,
     CONTEXT_CLOSE,

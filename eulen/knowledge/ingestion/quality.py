@@ -217,17 +217,6 @@ class TriageScore:
         """Of the pages that needed OCR, how many were sent. `1.0` where none needed it."""
         return self.correctly_routed / self.needed_ocr if self.needed_ocr else 1.0
 
-    @property
-    def wasted_calls(self) -> int:
-        """Pages sent to OCR that did not need it — the number §10.3.3's precision is about,
-        in the unit that is actually billed."""
-        return self.routed_to_ocr - self.correctly_routed
-
-    @property
-    def missed_pages(self) -> int:
-        """Pages that needed OCR and were indexed from a broken text layer instead."""
-        return self.needed_ocr - self.correctly_routed
-
 
 def score_triage(probes: Sequence[PageProbe], labels: Sequence[bool]) -> TriageScore:
     """Score the branch against a held-out labelled sample (§10.3.3).

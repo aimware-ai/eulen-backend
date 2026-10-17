@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Final
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from arq import ArqRedis
 from sqlalchemy import func, select
@@ -68,6 +69,7 @@ from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
 from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest
+from eulen.inference.context import Moment, clock_message
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.metered import ceiling_bound, request_bound
 from eulen.inference.prompt import region_a
@@ -116,6 +118,125 @@ DEADLINE_PREP_INSTRUCTION_TEMPLATE: Final = (
     "material toward it — practice questions, a plan, or a summary of what to cover "
     "next — using whatever course material is available. Be concrete and actionable."
 )
+"""What a prep run asks the model to do, with the deadline kept out of it on purpose.
+
+The date is not interpolated here: it is rendered — with the run's own instant — by
+`_prep_framing`, between delimiters that mark it as Eulen's own fact. A bare date inside the
+sentence that has the student's own words interpolated into it would read as theirs, which is
+the trust separation §21.3 asks every model-visible line in this module to keep.
+"""
+
+DEADLINE_OPEN: Final = "[the deadline this is preparing for]"
+DEADLINE_CLOSE: Final = "[end of the deadline this is preparing for]"
+"""Delimiters around a deadline-prep run's own deadline (§14.2, §21.3).
+
+Framed exactly as `inference/context.py` frames a turn's clock — a pair of named delimiters
+around one fact — and for the same reason: §21.3's trust separation rests on the model being
+able to tell a fact Eulen supplied from the student's own words. The instruction the line
+accompanies has that student's sentence interpolated into it, and a bare date hanging off
+that text reads as something the student typed; inside these, it is Eulen's arithmetic.
+"""
+
+
+def now() -> datetime:
+    """The instant a prep run's prompt reads, as itself (§14.2).
+
+    A function rather than `datetime.now(UTC)` inline, reached the way `chat/turn.py` reaches
+    its own clock, because this one rendered value is what a test cannot otherwise pin:
+    "three days from now" is a fact about a pair of instants, and proving the count without
+    recomputing it inside the renderer under test needs both halves fixed.
+
+    Only the prompt reads this. Every bookkeeping instant around it — a hold's `at`, a run's
+    `started_at`, a settlement's — reads the process clock directly, so pinning this seam in a
+    test moves what the model is told and nothing about what the student is charged.
+    """
+    return datetime.now(UTC)
+
+
+def _prep_framing(*, at: datetime, deadline_at: datetime | None, timezone_name: str) -> str:
+    """The two facts a prep call needs: the run's own instant, and the task's deadline (§14.2).
+
+    **The defect this closes.** §14.2's product requirement is `[DECIDED]` — "the student sets
+    a date; Eulen proactively assembles material, practice questions or a study plan building
+    toward it" — and the prompt carried the instruction and nothing else. The model could not
+    count the days to the deadline, could not tell one already past from one next week, and
+    could not write "your exam is on Thursday" without inventing which Thursday; the deadline
+    was on the row and in the scheduler, and reached no call at all.
+
+    The clock line is `inference/context.py`'s `clock_message` itself, not a second renderer: a
+    turn's instant and a prep run's instant are one fact in one format, and that module already
+    owns how a zone is resolved and what an unresolvable one is called. The deadline's own line
+    is rendered beside it from the same vocabulary — `<day> <weekday> <month> <year>`, the zone
+    named — because a deadline is a date being worked toward rather than a wall-clock instant
+    to do arithmetic on: the days left are counted here, so there is no offset to render and no
+    second offset renderer to keep in step with the one above.
+
+    `deadline_at` is `None` for a recurring task that is not deadline-scheduled, and then no
+    deadline line is emitted at all — never an invented one.
+    """
+    blocks = [clock_message(Moment(at=at, timezone_name=timezone_name)).content]
+    if deadline_at is not None:
+        blocks.append(_deadline_block(deadline_at, at=at, timezone_name=timezone_name))
+    return "\n\n".join(blocks)
+
+
+def _zone_for(timezone_name: str) -> ZoneInfo | None:
+    """The zone a deadline line renders in, or `None` where the name does not resolve (§14.2).
+
+    **`zoneinfo`, not `scheduling.resolve_zone`.** The scheduler *refuses* a name it cannot
+    resolve, because a task with an unresolvable zone must not be fired on a guess; a prompt
+    already being written wants the opposite property — it must go out whatever the zone says
+    — so an unknown name falls back to stating UTC, which is true, rather than to a local time
+    that is not. `clock_message` resolves the clock line this same way, for this same reason,
+    and the two must agree: they sit in one prompt and name one zone.
+    """
+    try:
+        return ZoneInfo(timezone_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        logger.warning(
+            "A task's timezone did not resolve; the deadline line states UTC",
+            extra={"timezone_name": timezone_name},
+        )
+        return None
+
+
+def _deadline_block(deadline_at: datetime, *, at: datetime, timezone_name: str) -> str:
+    """The task's deadline as one model-visible line (§14.2, §21.3).
+
+    **The count is calendar days in the task's own zone, not elapsed hours divided by 24.**
+    Across a spring-forward, the elapsed time from the run to a deadline three calendar days
+    out is 68 hours — two days and twenty hours — and `(deadline - at).days` reads that as two.
+    A student who set a deadline for "three days from now" means three days, so the local dates
+    are compared in the zone §14.2 stores the task in, which is the zone its occurrences fire
+    on and the one the deadline was read in when it was created.
+
+    **Signed, and past is never zero.** The difference is kept negative when the deadline has
+    passed — a redelivered run, or a recurring task whose deadline came and went — and rendered
+    as "N days ago", with "earlier today" for one that passed on the run's own day. Clamping at
+    zero would tell the model the deadline is due now, which is a different fact.
+
+    A naive instant would be read as the host's local time; both instants arrive from
+    `timestamptz` columns and `datetime.now(UTC)`, so both are aware, as `clock_message`
+    expects of the moment it renders.
+    """
+    zone = _zone_for(timezone_name)
+    named = timezone_name if zone is not None else "UTC"
+    local_at = at.astimezone(zone) if zone is not None else at
+    local_deadline = deadline_at.astimezone(zone) if zone is not None else deadline_at
+    remaining = (local_deadline.date() - local_at.date()).days
+    if remaining > 0:
+        left = f"{remaining} day{'s' if remaining != 1 else ''} from now"
+    elif remaining < 0:
+        left = f"{abs(remaining)} day{'s' if abs(remaining) != 1 else ''} ago"
+    elif deadline_at > at:
+        # Due later today: the calendar difference is zero, and a bare "0 days from now" would
+        # read as no deadline at all.
+        left = "later today"
+    else:
+        left = "earlier today"
+    date = f"{local_deadline.day} {local_deadline.strftime('%A %B %Y')}"
+    return "\n".join((DEADLINE_OPEN, f"{date} ({named}) — {left}.", DEADLINE_CLOSE))
+
 
 TASK_TEMPERATURE: Final = ReasoningTemperature.LOW
 """The rung a background task's own phrasing call runs at (§9.5, §14).
@@ -509,6 +630,11 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
         task_id = task.id
         kind = task.kind
         instruction = task.instruction
+        deadline_at = task.deadline_at
+        # The task's own zone, not the owner's: §14.2 reads the deadline as wall-clock time in
+        # this zone, so it is the only clock the deadline and the run's instant can honestly be
+        # rendered in for a student whose account zone has changed since the task was made.
+        timezone_name = task.timezone
         thread_id = task.thread_id
         finite = scheduling.is_finite(task.rrule, deadline_at=task.deadline_at)
         monitoring_url = task.monitoring_target_url
@@ -597,6 +723,8 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
                     thread_id=thread_id,
                     author=user.id,
                     instruction=instruction,
+                    deadline_at=deadline_at,
+                    timezone_name=timezone_name,
                     language=language,
                     subscription=subscription,
                     skill_body=skill_body,
@@ -1012,6 +1140,8 @@ async def _run_deadline_prep(
     thread_id: uuid.UUID | None,
     author: uuid.UUID,
     instruction: str,
+    deadline_at: datetime | None,
+    timezone_name: str,
     language: Language,
     subscription: Subscription,
     skill_body: str | None,
@@ -1019,9 +1149,24 @@ async def _run_deadline_prep(
     major_id: uuid.UUID | None,
     shared: bool,
 ) -> _RunOutcome:
+    """One increment toward the task's deadline, delivered to the thread and charged once.
+
+    **The prompt carries the deadline and the run's own instant** (§14.2), both reaching this
+    call from `run_scheduled_task`'s dispatch of the row: a model that is told the date, the
+    weekday and the days left toward a deadline is what makes "your exam is on Thursday" a
+    sentence this feature can write, and both are rendered between Eulen's own delimiters
+    rather than interpolated into the instruction the student's words are embedded in
+    (§21.3, `_prep_framing`).
+    """
     knowledge = collaborators.knowledge
     prompt = _with_skill(
-        skill_body, DEADLINE_PREP_INSTRUCTION_TEMPLATE.format(instruction=instruction)
+        skill_body,
+        "\n\n".join(
+            (
+                DEADLINE_PREP_INSTRUCTION_TEMPLATE.format(instruction=instruction),
+                _prep_framing(at=now(), deadline_at=deadline_at, timezone_name=timezone_name),
+            )
+        ),
     )
     # Held before retrieval, so what the retrieval rungs spend is charged to this task too
     # (§18.9). The prompt is not assembled yet, so it is bounded by what it can at most

@@ -6,13 +6,20 @@ re-ranking recorded arms in Python, because thousands of configurations cannot e
 written to a database. That is only evidence about the product if the replica orders facts
 exactly as `service.retrieve` does for the configuration the product carries — so the test
 below writes facts through the product, asks the product, and compares the order.
+
+**The split register is enforced, not remembered** (D12): a spent split refuses unless the
+second look is declared — in which case the declaration is the run's own record — the sealed
+split stays unread until `v2.freeze.json` pins its content, and `report --check` reads none of
+it.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import json
 import random
 import uuid
+from pathlib import Path
 
 import pytest
 from sqlalchemy import update
@@ -327,3 +334,171 @@ def test_the_command_line_takes_several_splits_and_refuses_an_unknown_one(
     )
     assert refused == memory_eval.EXIT_UNRUNNABLE
     assert "nowhere" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ the split register (D12) ---
+
+
+def test_the_register_names_every_split_its_status_and_its_spenders() -> None:
+    """D12: the register is the machine-readable record of what may still carry evidence."""
+    register = memory_eval.split_register()
+    assert set(register) >= {*gold_set.CASE_SPLITS, memory_eval.SEALED}
+    assert register["tune"]["status"] == "tuning"
+    assert register["holdout"]["status"] == "spent"
+    assert any("D11" in reason for reason in register["holdout"]["spent_by"])
+    assert register["confirm"]["status"] == "spent"
+    assert any("D10" in reason for reason in register["confirm"]["spent_by"])
+    sealed = register[memory_eval.SEALED]
+    assert sealed["status"] == "sealed"
+    assert sealed["digest"] is None, "the data is not authored, so there is nothing to pin"
+    assert sealed["digest_file"] == "eval/memory/v2.freeze.json"
+    assert "gold_digest" in sealed["digest_rule"]
+
+
+def test_a_spent_split_is_refused_unless_the_second_look_is_declared() -> None:
+    with pytest.raises(memory_eval.SplitRegisterError, match="is spent"):
+        memory_eval.split_reads(["holdout"])
+
+    declared = memory_eval.split_reads(["holdout"], declared=True)
+    (record,) = declared["second_reads"]
+    assert record["split"] == "holdout"
+    assert record["status"] == "spent"
+    assert any("D11" in reason for reason in record["spent_by"])
+    assert record["register"] == "eval/memory/split_register.json"
+    assert declared["sealed"] == []
+
+
+def test_a_spent_split_is_refused_by_the_command_line(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    refused = memory_eval.main(["measure", "--run", "r", "--extraction", "holdout"])
+    assert refused == memory_eval.EXIT_UNRUNNABLE
+    printed = capsys.readouterr().out
+    assert "holdout" in printed
+    assert "spent" in printed
+    assert "D11" in printed
+    assert "split_register.json" in printed
+
+
+def test_the_declared_second_read_is_what_gets_the_run_past_the_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The one explicit override: without it the register refuses, with it the run proceeds to
+    build the header that carries the declaration."""
+
+    class RunReachedError(Exception):
+        """Stand-in for the rest of a run the test does not need to spend."""
+
+    def stop(_environment: object) -> None:
+        raise RunReachedError
+
+    with pytest.raises(memory_eval.SplitRegisterError):
+        memory_eval.split_reads(["holdout"])
+    monkeypatch.setattr(memory_eval, "load_settings", stop)
+    with pytest.raises(RunReachedError):
+        memory_eval.main(
+            ["measure", "--run", "r", "--extraction", "holdout", "--declare-second-read"]
+        )
+
+
+def test_the_sealed_split_is_refused_while_its_digest_is_unfrozen(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert memory_eval.split_register()[memory_eval.SEALED]["digest"] is None
+    with pytest.raises(memory_eval.SplitRegisterError, match="unfrozen"):
+        memory_eval.split_reads([memory_eval.SEALED])
+
+    refused = memory_eval.main(["measure", "--run", "r", "--extraction", "sealed"])
+    assert refused == memory_eval.EXIT_UNRUNNABLE
+    printed = capsys.readouterr().out
+    assert "sealed" in printed
+    assert "frozen" in printed
+    assert "v2.freeze.json" in printed
+
+
+def _frozen_sealed(tmp_path: Path) -> str:
+    """The committed register, pointed at a `v2` this test writes and then freezes.
+
+    The files here are bytes, not a gold set: the freeze mechanism reads content, and this is a
+    test of the mechanism — the real `v2` is authored later against D12.
+    """
+    register = json.loads(memory_eval.REGISTER.read_text(encoding="utf-8"))
+    entry = next(item for item in register["splits"] if item["split"] == memory_eval.SEALED)
+    for relative in entry["digest_over"]:
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"the sealed set's {relative}\n", encoding="utf-8")
+    digest = memory_eval._digest([tmp_path / relative for relative in entry["digest_over"]])
+    entry["digest"] = digest
+    register_path = tmp_path / memory_eval.REGISTER.relative_to(REPOSITORY_ROOT)
+    register_path.write_text(json.dumps(register), encoding="utf-8")
+    freeze = tmp_path / entry["digest_file"]
+    freeze.write_text(
+        json.dumps({"content_sha256": digest, "note": "a test's pin"}), encoding="utf-8"
+    )
+    return digest
+
+
+def test_a_frozen_sealed_split_is_read_under_its_pin_and_a_drifted_one_is_refused(
+    tmp_path: Path,
+) -> None:
+    digest = _frozen_sealed(tmp_path)
+    (record,) = memory_eval.split_reads([memory_eval.SEALED], root=tmp_path)["sealed"]
+    assert record["directory"] == "eval/memory/v2"
+    assert record["freeze"].endswith("eval/memory/v2.freeze.json")
+    assert record["content_sha256"] == digest
+
+    with pytest.raises(memory_eval.SplitRegisterError, match="on its own"):
+        memory_eval.split_reads([memory_eval.SEALED, "tune"], root=tmp_path)
+
+    (tmp_path / "eval/memory/v2/extraction.jsonl").write_text("an edit\n", encoding="utf-8")
+    with pytest.raises(memory_eval.SplitRegisterError, match="does not match"):
+        memory_eval.split_reads([memory_eval.SEALED], root=tmp_path)
+
+
+def test_no_sealed_identifier_appears_in_a_tuning_artifact() -> None:
+    """D12's leakage rule, in the form `FREE_STACK_HELDOUT_PREREGISTRATION.md` §7 enforces:
+    no id of the sealed set appears in the evidence the decisions rest on. The check reads
+    whatever `v2` carries, so it is complete from the moment `v2` exists — and true today
+    because `v2` carries nothing.
+    """
+    eval_root = REPOSITORY_ROOT / "eval"
+    sealed = eval_root / "memory" / "v2"
+    identifiers: set[str] = set()
+    if (sealed / "personas.jsonl").exists():
+        gold = gold_set.load(sealed)
+        identifiers = (
+            {persona.id for persona in gold.personas}
+            | set(gold.facts())
+            | {query.id for query in gold.queries}
+            | {case.id for case in gold.cases}
+        )
+        assert identifiers, "a sealed set with no identifiers is not one"
+    tuning_files = [
+        *sorted((eval_root / "memory" / "v1").glob("*.jsonl")),
+        *sorted((eval_root / "memory" / "v1" / "evidence").glob("*.json")),
+        *sorted((eval_root / "memory" / "v1" / "evidence").glob("*.jsonl")),
+        eval_root / "launch" / "memory_parameters.json",
+        eval_root / "memory" / "PREREGISTRATION.md",
+    ]
+    assert all(path.exists() for path in tuning_files)
+
+    for path in tuning_files:
+        text = path.read_text(encoding="utf-8")
+        assert not any(
+            f'"{identifier}"' in text or f"`{identifier}`" in text for identifier in identifiers
+        ), path.name
+
+
+def test_report_check_still_reads_none_of_the_register(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D12's refusals live in `measure`; the deterministic half is untouched by them.
+
+    The full grid's derivation is `test_memory_record.py`'s narrowed one and CI's own
+    `report --check` step, which outruns a test timeout (`test_memory_record.py` says why);
+    here the committed record is compared the way `report` compares it.
+    """
+    record = json.loads(memory_eval.RECORD.read_text(encoding="utf-8"))
+    monkeypatch.setattr(memory_eval, "derive", lambda: record)
+    assert memory_eval.report(check=True)[0] == memory_eval.EXIT_OK

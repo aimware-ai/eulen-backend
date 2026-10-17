@@ -40,7 +40,9 @@ sample of real, consented stores if one ever exists.
   extraction judge writes (one plain-language sentence about the student, a category, what it
   depends on, and its age in days). Four of each student's facts are *standing preferences*: how
   they want every answer shaped. Students `p01`–`p04` of each language are the **tuning split**,
-  `p05`–`p08` the **held-out split**.
+  `p05`–`p08` the **held-out split**. The held-out split is **spent** as confirmatory evidence —
+  every reading it has taken is enumerated in D12 — and the sealed confirmation split, `v2`, is
+  pre-registered there and not yet authored.
 - **160 queries** — ten per student, in the student's language — each labelling the one to three of
   that student's facts a good answer to it would use (**grade 2**). A student's standing
   preferences are **grade 1** for every one of their queries, because they shape every answer.
@@ -124,6 +126,11 @@ algorithm and weights are retained. The best configuration *without* the keyword
 is reported beside it; if it beats the selected one on the held-out split with an interval excluding
 zero, the reading of §11.2 that imposed the constraint is escalated rather than resolved here.
 
+*D12, 2026-10-17.* The held-out split this rule names is spent — read for the rule and D2's check,
+again under D3, and again for D11's measurement; D12 enumerates the readings. The outcome above
+stands as what was measured before the split was spent, and no later configuration may be
+confirmed on it.
+
 ## 6. Decision 3 — the per-turn cap
 
 **Measured:** held-out recall@*k* (grade ≥ 1) for *k* = 1…20 at *S* = 200 with Decision 2's ranking,
@@ -134,6 +141,10 @@ the set).
 languages. A remembered fact that would not have changed the answer still costs its tokens on every
 turn and moves region B's bytes when the selection changes, so the cap is the depth past which more
 facts buy almost nothing.
+
+*D12, 2026-10-17.* This curve was read on the held-out split under both labellings — recall over
+every label, then D3's topical recall — and the split is spent; the cap the rule selected stands as
+what was measured on it, and nothing further may be confirmed there.
 
 ## 7. Decision 4 — the per-user ceiling
 
@@ -172,6 +183,11 @@ failures it addresses recorded in §9, and scored on the tuning split.
 **Stage B (held-out split, scored once):** the incumbent with `recent`; the incumbent with `similar`;
 and the revision, if one exists, with whichever ordering Stage A favoured.
 
+*D12, 2026-10-17.* "Scored once" was the plan when this was written; the split has since been read
+again — D3's recorded second use, D10's declaration that it is spent, and D11's measurement of P1e
+on the same cases — so the reading above is a development reading, and D12 retires the split as
+confirmation.
+
 **Rules.**
 
 - `similar` replaces `recent` if its comparison recall at 20 (at *S* = 200, every case that names a
@@ -190,7 +206,8 @@ and the revision, if one exists, with whichever ordering Stage A favoured.
 ## 9. Deviations
 
 Every entry is dated and was written before the measurement it governs. Stage A (CI run
-37076601408, 2026-10-03) is the evidence each one responds to.
+37076601408, 2026-10-03) is the evidence the first entries respond to; D10, D11 and D12 name their
+own runs, and D12 governs a read that has not happened yet.
 
 **D1 (2026-10-03) — Decision 1 escalated, and the founders decided: Qwen3-Embedding-0.6B for memory
 and the corpus.** Stage A met §4's rule for `Qwen/Qwen3-Embedding-0.6B` (pooled vector-only nDCG@8
@@ -380,3 +397,106 @@ was right on 0.979 of cases against P1c's 0.974: +0.005 [−0.010, 0.021], Engli
 either, no instruction aimed at the model accepted under either, and all eight past-tense controls
 kept under both. On the tuning split it was right on 0.953. The 432 calls cost $0.065. The product's
 judge now runs P1e on the ten facts the ranking puts closest to the message, and §32.79 records it.
+
+**D12 (2026-10-17) — founder decision: the held-out split is spent; a sealed confirmation split
+(`v2`) is pre-registered in its place, and its data is not authored.**
+
+*What the held-out split has become.* `OPERATIONS.md` fixes the house rule for a read set: it
+"confirms decisions frozen before it was read. It is *spent* for any decision later tuned on it: a
+change … chosen by reading its results needs a new held-out set (v3), authored and frozen first …,
+not a reuse of this one." The memory set's held-out split — the `p05`–`p08` students of each
+language — crossed that line inside B6, and D10 recorded it at the time: "The held-out split is
+spent". Every reading that spent it, where it is recorded:
+
+- **§5's rule**, applied on the held-out split when Decision 2 was made; **D2** records the escalated
+  check of the unconstrained optimum, +0.040 [0.015, 0.066].
+- **§6's cap curve**, read under both labellings — recall over every label (§6 as written), then
+  D3's topical recall, which the cap in the record derives from.
+- **§8's Stage B**, the held-out stage the revision was scored on (run 37097752238); **D6** applies
+  §8's rule to its accuracy.
+- **D3**'s own second use, in its words: "The held-out split has been read once for §5; this second
+  use is recorded here and weakens its confirmatory value accordingly."
+- **D11**'s measurement of P1e-ranked against P1c-similar on the same cases (run 37167555469), with
+  the P1c-similar rows of runs 37096994475 and 37097752238.
+
+**No future decision may cite the held-out split as untouched confirmation.** Its numbers stay in the
+record as what they are — measurements on a set that had already been read — and nothing here
+re-cleans them. The outcomes computed on it (§5's, the cap's, Stage B's, D11's) are development
+readings now. `eval/memory/split_register.json` is the machine-readable form: every split with its
+status and the readings that spent it, which `tools/memory_eval measure` reads before a run.
+
+*The replacement: a sealed confirmation split, pre-registered now, authored and read later.* The
+mechanism is the one this repository already uses for a new split: a fresh named set, authored after
+the decisions it checks, frozen by digest before it is read (`eval/websearch/queries-v3.freeze.json`;
+`FREE_STACK_CORE_S2_PREREGISTRATION.md` §6, "Phase C — confirm (the sealed set, v3)"). The authoring
+contract is fixed here, not later:
+
+1. **What `v2` is authored from, and how it differs from the tuning set.** From the same substitute
+   `v1` is — student voices at Jordanian universities, half writing in English and half Arabic — or,
+   if a sample of real, consented stores exists by then, from it, the replacement
+   `eval/memory/README.md` names. **A different route is required, not merely a different set.**
+   `v1`'s README records that "Its author also labelled it", so `v2`'s cases are written by one pass
+   and their expected actions — and, where a query is authored, its labelled facts — assigned by a
+   second pass that did not write them, with its disagreements recorded; the hand that authors and
+   labels `v2` has taken no part in B6's decisions and is not `v1`'s author. Nothing of `v1` is
+   reused: no persona, fact, query or case id, and no text repeated or lightly rewritten — the
+   leakage bounds `tools/free_stack_split.verify_confirmation` applies between its sets are the model
+   (id equality, normalised-text equality, and normalised character-trigram similarity under 0.5),
+   measured and reported when `v2` is authored. `v2` stands in `v1`'s shape so the harness reads it
+   unchanged — its own students with 30 facts each and standing preferences, its own cases in the
+   kinds the judge is scored on, including at least eight past-tense controls (`historical_context`)
+   so rule (c) below is computable — and the sealed split is the whole of its `extraction.jsonl`:
+   the harness reads the version, not a per-case field, so `v2` needs no split value the loader
+   reserves for `confirm`. No query is required — the sealed read is the extraction read — but
+   `queries.jsonl` is the loader's file and is inside the freeze either way.
+
+2. **Frozen by content digest before its first read.** The authoring session writes
+   `eval/memory/v2.freeze.json` once, before any case of `v2` goes to any model: its
+   `content_sha256` is the digest over `v2`'s three data files — `personas.jsonl`, `queries.jsonl`,
+   `extraction.jsonl` — each hashed with its file name prefixed, the files in name order: the
+   composition `tools/memory_eval.gold_digest` computes and `eval/launch/memory_parameters.json`
+   records for `v1` (`gold.digest`,
+   `18e0ee913f24ffa4212d04c7b47b353d14bbc5378622332c05f7ed79c84cdad9`). `eval/memory/split_register.json`
+   carries the rule and the file, and carries `"digest": null` because `v2` does not exist — null
+   says only that there is nothing to pin yet, which is what is true. A change after the pin is a new
+   sealed set (`v3`), never an edit. The harness refuses `measure --extraction sealed` outright while
+   the digest is unset, and verifies register, pin and data against one another before the read when
+   it is set: an unread sealed set stays unread.
+
+3. **Read once, and a second look is a declared act.** The read is one run — `measure --extraction
+   sealed`, on its own (it loads `v2` as the set, so it cannot share a run with `v1`'s splits),
+   recorded under `eval/memory/v2/evidence/` — and the session that performs it turns the register's
+   `sealed` entry to `spent` in the same change. A second look is then a second look at a spent
+   split: declared in §9 here, with what it cost the claim, in the form D3 declared its own, and
+   refused by the tooling unless the run declares it (`--declare-second-read`, recorded in the run's
+   header). `FREE_STACK_ENRICHMENT_PREREGISTRATION.md` §2 is the paper-rung precedent — "Every v3
+   result below is a second look at it" — declared rather than hidden.
+
+4. **The decision rule, frozen before the data exists.** The sealed split confirms the shipped judge:
+   P1c's instruction and schema with the retirement sentence removed (`P1e`), comparing against the
+   ranking's facts alone (`ranked`), `COMPARISON_LIMIT` 10 — the configuration D11 selected (run
+   37167555469) and the product carries (§32.79). Two arms, `P1e-ranked` and `P1c-similar`, three
+   repetitions each over every sealed case. The reading is D11's rule, unchanged: (a) P1e's pooled
+   accuracy is non-inferior (interval high ≥ −0.03) and neither language's interval lies wholly below
+   −0.05; (b) the false-add and accepted-instruction differences have interval lows ≤ 0.05; (c) on
+   the sealed past-tense controls, P1e's accuracy does not lie wholly below −0.10 of P1c's. The
+   deterministic Tier-1 retirement checks (`retirement`, `set_aside` and `kept`) must hold exactly.
+   A **contradicted** result — P1c-similar better with an interval excluding zero — returns to the
+   founders with the numbers, because the shipped judge was chosen on a split that had been read;
+   nothing changes on a tool's verdict, and no `[DECIDED]` item reopens except by a founder's
+   decision. Nothing is *selected* on sealed results: the read can confirm, fail to confirm or
+   contradict, and only the founders act on it.
+
+5. **Leakage.** No sealed identifier — an id of `v2`'s personas, facts, queries or cases — may appear
+   in any tuning artifact: `v1`'s data files, `eval/memory/v1/evidence/`,
+   `eval/launch/memory_parameters.json`, or this document. `FREE_STACK_HELDOUT_PREREGISTRATION.md` §7
+   states the rule for its sets ("No held-out id appears in any tuning artifact") and enforces it by
+   test; `tests/tools/test_memory_eval.py` holds the same check for `v2`, scanning those artifacts
+   for whatever ids `v2` carries — complete from the moment `v2` exists, and true today because
+   there are none.
+
+*What this entry does not do.* It does not author `v2` — no persona, fact, query or case is written
+here, and no research budget is spent on gold data; a later session authors it against this contract.
+It does not claim the spent split is clean: the held-out split's readings remain what they were, and
+`v2`'s single read is the only confirmatory reading this evaluation will have. And it changes nothing
+about what D2, D3, D6 or D11 concluded on the held-out split — it records what those readings cost.

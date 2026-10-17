@@ -243,8 +243,6 @@ def test_a_perfect_triage_publishes_perfect_numbers() -> None:
 
     assert score.precision == 1.0
     assert score.recall == 1.0
-    assert score.wasted_calls == 0
-    assert score.missed_pages == 0
 
 
 def test_a_page_sent_to_ocr_that_did_not_need_it_is_wasted_spend() -> None:
@@ -253,7 +251,6 @@ def test_a_page_sent_to_ocr_that_did_not_need_it_is_wasted_spend() -> None:
     score = score_triage(probes, [True, False])
 
     assert score.precision == 0.5
-    assert score.wasted_calls == 1
 
 
 def test_a_page_that_needed_ocr_and_did_not_get_it_is_garbage_in_the_index() -> None:
@@ -262,7 +259,6 @@ def test_a_page_that_needed_ocr_and_did_not_get_it_is_garbage_in_the_index() -> 
     score = score_triage(probes, [True, False])
 
     assert score.recall == 0.0
-    assert score.missed_pages == 1
 
 
 def test_a_triage_that_spent_nothing_wasted_nothing() -> None:

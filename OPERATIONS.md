@@ -155,6 +155,55 @@ WeasyPrint before its suite, which is where the list is verified — **it has no
 verified on a Railway build**, so the first deploy after this change should export one PDF
 and check it opens.
 
+### Test assets: the two things `uv sync` does not bring
+
+Two assets the suite needs are neither Python packages nor part of the image sync, and both are
+now preconditions with one contract: a machine that lacks one **skips, saying what to fetch**,
+and a build that lacks one **fails**, because a skip in the gate would quietly drop the proof
+rather than report a broken environment. They are `require_docling_models`
+(`tests/eulen/knowledge/ingestion/conftest.py`) and `require_arabic_font`
+(`tests/eulen/workspace/conftest.py`); each asks the local machine — no test fixture downloads
+anything, so a developer on a plane is told what is missing instead of waiting for a timeout.
+
+**Docling's model weights** are the layout and table-structure checkpoints §32.12's parser reads
+a PDF with. Nothing configures an artifacts path, so Docling resolves each one out of the Hugging
+Face cache (`HF_HUB_CACHE`, which `HF_HOME` moves) and fetches it the first time a PDF is
+converted — which is why an environment without them, or one behind an egress proxy that refuses
+`huggingface.co`, fails *inside* a parse, naming `snapshot_download` rather than an artifact.
+Fetch them once, on a machine that can reach the Hub:
+
+```
+uv run --frozen --group ingest hf download docling-project/docling-layout-heron
+uv run --frozen --group ingest hf download docling-project/docling-models --revision v2.3.0
+```
+
+`hf` is `huggingface_hub`'s own client and writes into that cache, which is what a pipeline with
+no `artifacts_path` reads. **Docling's own `docling-tools models download` is not the command for
+this**: it downloads to a `local_dir` under `~/.cache/docling/models`, which only a pipeline
+whose `artifacts_path` points there ever opens — so it would provision half a gigabyte that the
+runtime this repository configures never looks at. The revision is pinned on the table-structure
+repository because Docling pins it (`v2.3.0`); the layout repository is read at `main`, and the
+precondition names whichever half is missing.
+
+**CI fetches them in a step of its own, before `pytest`, and caches them.** The first parse
+downloading weights mid-suite is a test whose result depends on the Hub being reachable at that
+moment, and a cold cache adds minutes to a job that gates merges. The step sits after
+`uv sync --frozen --all-groups` and carries an `actions/cache` entry over the Hugging Face cache
+keyed on `uv.lock`, so a docling upgrade that needs a different repository re-fetches instead of
+failing. What the suite then proves is what it says: a born-digital PDF is read, offline, from
+weights that were already there.
+
+**The Arabic font is a system package.** `fonts-noto-core` supplies `Noto Naskh Arabic` and
+`Noto Sans`, the two faces `eulen/workspace/export/pdf_export.py`'s stylesheet names (and the
+chart SVG and Mermaid configuration name with it). Pango still lays Arabic text out without such
+a face, so the letters survive in the text layer and every other PDF assertion passes — the file
+simply embeds a Latin face and the student is shown missing-glyph boxes, which is what the two
+tests that read the embedded font names exist to catch. Install it locally the same way CI and
+`nixpacks.toml` do: `apt-get install fonts-noto-core` on Debian and Ubuntu, or the distribution's
+package of the same Noto faces elsewhere. CI installs it in the PDF-export step above, where a
+missing package fails the build before the suite; a developer who skips it gets a named skip on
+those two tests rather than an assertion about font names.
+
 ---
 
 ## 2. Health, readiness, and what each state means

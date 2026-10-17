@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx2
 
@@ -364,9 +364,3 @@ class MockControl:
 
     async def log_length(self) -> int:
         return len(await self.log())
-
-
-def with_query(url: str, **params: str) -> str:
-    parts = urlsplit(url)
-    joined = (parts.query + "&" if parts.query else "") + urlencode(params)
-    return parts._replace(query=joined).geturl()

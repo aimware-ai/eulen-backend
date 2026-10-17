@@ -36,7 +36,7 @@ from eulen.knowledge.ingestion.pipeline import Pipeline
 from eulen.knowledge.ingestion.registry import ACCEPTED_TYPES, AcceptedType, IngestionRoute
 from eulen.knowledge.ingestion.runtime import build_parsers
 from eulen.knowledge.ingestion.sniff import sniff
-from tests.eulen.knowledge.ingestion.conftest import require_module
+from tests.eulen.knowledge.ingestion.conftest import require_docling_models, require_module
 from tests.eulen.knowledge.ingestion.samples import MARKER, sample_for
 
 
@@ -102,6 +102,10 @@ def test_a_real_file_of_every_offered_type_is_read(
 ) -> None:
     for module in entry.requires:
         require_module(module)
+    if entry.route is IngestionRoute.PAGED:
+        # The one row whose parse resolves model weights: Docling reads a born-digital page
+        # through its PDF pipeline, where every other route's backend has no model to load.
+        require_docling_models()
     data = sample_for(entry.mime)
 
     assert entry.decodable(), f"{entry.mime} is not decodable here, so it would not be offered"

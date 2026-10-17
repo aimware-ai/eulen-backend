@@ -37,7 +37,7 @@ from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, T
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.structural import DoclingParser
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, CorpusPageImage, DocumentKind
-from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf
+from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, require_docling_models
 
 MANIFEST_KEY = "ingest/manifest.jsonl"
 
@@ -82,6 +82,9 @@ class FakeStorage:
 
 
 def _pipeline() -> Pipeline:
+    # Every book this module ingests is a PDF, and a PDF is what makes Docling resolve its
+    # weights — so the asset is asked for once, here, before the parser the ingestor holds.
+    require_docling_models()
     structural = DoclingParser()
     return Pipeline(
         parsers={

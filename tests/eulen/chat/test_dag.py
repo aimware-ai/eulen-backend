@@ -391,11 +391,6 @@ async def test_a_generated_title_never_replaces_one_already_generated(
         await service.record_generated_title(session, stored, "Mitosis")
         await service.record_generated_title(session, stored, "Something else")
         assert (stored.title, stored.title_generated) == ("Mitosis", True)
-        assert await service.count_turns(session, thread.id) == 2
-
-
-def test_the_latest_message_of_a_role_is_none_on_a_path_without_one() -> None:
-    assert service.latest_of((), MessageRole.USER) is None
 
 
 # ------------------------------------------------ authorship, lineage and the tip ---

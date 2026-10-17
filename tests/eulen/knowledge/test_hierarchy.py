@@ -165,8 +165,10 @@ async def test_an_absent_top_rung_falls_through_and_records_why() -> None:
 
     grounding = await walk(registry)
 
-    assert grounding.consultation.state_of(SourceKind.BOOK_LIBRARY) is CapabilityState.ABSENT
-    assert grounding.consultation.answered_by == (SourceKind.PERSONAL_MATERIAL,)
+    assert [(outcome.source, outcome.state) for outcome in grounding.consultation.outcomes] == [
+        (SourceKind.BOOK_LIBRARY, CapabilityState.ABSENT),
+        (SourceKind.PERSONAL_MATERIAL, CapabilityState.OK),
+    ]
     assert len(grounding.passages) == 2
 
 
@@ -181,8 +183,10 @@ async def test_a_forced_error_is_never_reported_as_empty() -> None:
     grounding = await walk(registry)
 
     assert grounding.consultation.errored() == (SourceKind.BOOK_LIBRARY,)
-    assert grounding.consultation.state_of(SourceKind.BOOK_LIBRARY) is CapabilityState.ERROR
-    assert grounding.consultation.state_of(SourceKind.PERSONAL_MATERIAL) is CapabilityState.EMPTY
+    assert [(outcome.source, outcome.state) for outcome in grounding.consultation.outcomes] == [
+        (SourceKind.BOOK_LIBRARY, CapabilityState.ERROR),
+        (SourceKind.PERSONAL_MATERIAL, CapabilityState.EMPTY),
+    ]
 
 
 async def test_a_rung_that_raises_does_not_fail_the_turn() -> None:

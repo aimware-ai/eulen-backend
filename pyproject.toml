@@ -243,6 +243,55 @@ dependencies = [
     # `pyjwt[crypto]`; declared directly because `secretbox.py` imports it directly, as
     # `lxml` and `defusedxml` are. Licence: Apache-2.0 OR BSD-3-Clause (§28's standing check).
     "cryptography>=46.0",
+    # ---------------------------------------------------------------------------
+    # **Imported directly, and previously present only transitively.** Four
+    # packages this application's own modules `import` by name, none of which
+    # appears in this list until now — so each was a dependency the lockfile
+    # happened to supply rather than one this project declared. §27's manifest is
+    # what §28's licence register reads and what a deployment installs, and a
+    # package that reaches the tree by accident is a package nobody agreed to
+    # ship. `deptry` reports exactly this class as DEP003, and the policy stated
+    # further up this file applies: *a direct import is a direct dependency
+    # whatever the transitive graph happens to supply today.*
+    #
+    # **None of the four adds a package.** Each is already in the base closure —
+    # `httpx` through `openai`, `pillow` through `weasyprint` and `python-pptx`,
+    # `starlette` through `fastapi`, `botocore` through `boto3` — so declaring
+    # them pins nothing new and pulls nothing new; what changes is that the
+    # dependency is visible to the licence check and to a reader.
+    #
+    # `httpx` is the SDK's own transport, distinct from the `httpx2` client every
+    # Eulen-owned outbound call uses (§21.4): `inference/client.py` imports it for
+    # the exception types the SDK raises and does not wrap, `knowledge/external/`
+    # for the same, and `tools/capacity_sim/` drives the shipped application over
+    # it. Licence: BSD-3-Clause (§28's standing check).
+    "httpx>=0.28",
+    # `pillow` decodes and re-encodes every page image the ingestion pipeline
+    # renders (§10.3.2) and every chart a PDF or DOCX export draws (§16.4.1). It
+    # arrives with `weasyprint`, which is why it was never declared; the modules
+    # that import it are Eulen's own. Licence: MIT-CMU.
+    "pillow>=12.3",
+    # `botocore` is `boto3`'s own core, imported directly by `data/objects.py` for
+    # the SigV4 `Config` and for `ClientError`, which is how a storage call's
+    # failure is told apart from a transport's. Licence: Apache-2.0.
+    "botocore>=1.43",
+    # `starlette` is FastAPI's ASGI layer, imported directly by
+    # `security/headers.py` for the header constants and by
+    # `observability/middleware.py` for `Request`/`Response` in the raw
+    # correlation middleware. Licence: BSD-3-Clause.
+    "starlette>=1.6",
+    # ---------------------------------------------------------------------------
+    # `babel` selects the CLDR plural category a count-bearing Arabic string is
+    # authored for (`eulen/accounts/copy.py`'s `CountedText`, `eulen/retention/copy.py`'s
+    # streak milestone). Arabic has six categories and MSA number–noun agreement
+    # follows them, so a single fixed noun form is grammatically wrong for six of
+    # the streak ladder's eight rungs — the defect the vellum evaluation measured.
+    # Adopted rather than hand-rolled for §21's core-component reason: the plural
+    # rules are a published, versioned standard with per-locale exceptions, and a
+    # table written here would be a second, unreviewed copy of Unicode's own.
+    # Already in the tree through `trafilatura` -> `courlan`; declared because this
+    # module imports it directly. Licence: BSD-3-Clause (§28's standing check).
+    "babel>=2.18",
 ]
 
 [dependency-groups]
@@ -324,6 +373,32 @@ ingest = [
     # what refuses an entity-expansion ("billion laughs") bomb inside a workbook. It is
     # optional to openpyxl, so it is declared here, where the reader runs.
     "defusedxml>=0.7.1",
+    # `numpy` is imported by three modules of this group — `ingestion/candidates.py`
+    # (the OCR bake-off's engine adapters) and `ingestion/ocr.py` (the page-image
+    # path) — and it belongs here rather than at top level for the same reason
+    # `torch` is pinned to a CPU index and `docling` is a group at all: it arrives
+    # with the ingestion stack, and the `scheduler`, `worker-interactive` and
+    # `worker-post-turn` processes never import it (`Procfile`). Declaring it at
+    # top level would put a scientific stack into every always-on image to serve a
+    # workload that does not run there. Already present through `docling`.
+    # Licence: BSD-3-Clause (§28's standing check).
+    "numpy>=2.3",
+    # `docling-core` is a distribution of its own, not part of `docling`, and
+    # `structural.py` imports it directly — `docling_core.types.doc.DoclingDocument` is
+    # the type the whole parse tree is cast through, so it is the one docling-internal
+    # import this repository makes by name rather than reaching through the pipeline.
+    # Already installed by `docling`; declared because the import is direct.
+    # Licence: MIT, same as `docling`.
+    "docling-core>=2.92",
+    # **Declared here so the CPU index applies.** `torch` was reaching this group only
+    # as `docling-ibm-models`' requirement, and `[tool.uv.sources]`'s
+    # `torch = [{ index = "pytorch-cpu" }]` is inert for a package nothing declares —
+    # so the wheel that installed was PyPI's default, which carries the CUDA runtime
+    # on Linux and is the roughly 2.5 GB of `nvidia-*` packages the comment above
+    # `[tool.uv.sources]` says the pin exists to avoid. Declaring it activates the pin;
+    # it adds no package, and `tools/free_stack_rerank_bounded.py`, the cross-encoder
+    # harness, is the name that imports it. Licence: BSD-3-Clause.
+    "torch>=2.13",
 ]
 # §10.3.4's bake-off candidates, and **only** the candidates (§33.1 item 1).
 #
@@ -442,6 +517,33 @@ dev = [
     "types-psutil>=7.0",
     "pyarrow>=25.0.1",
     "huggingface-hub>=1.0",
+    # `scipy` is the statistics half of §33.1's evaluation reporting — Wilcoxon and
+    # Spearman in `tools/thinking_report.py`, the paired bootstrap in
+    # `tools/layout_ab.py` and `tools/stop_safety.py`. A **development** dependency
+    # and not a runtime one: nothing under `eulen/` or `config/` imports it, and
+    # declaring it at top level would add a scientific stack to every image to
+    # serve a harness. Its `mypy` boundary is already recorded at
+    # `[[tool.mypy.overrides]]` below. Licence: BSD-3-Clause.
+    "scipy>=1.18",
+    # `fontTools` builds a Type0 font with an embedded CMap and no `/ToUnicode`
+    # (`tests/eulen/knowledge/ingestion/conftest.py`), which is §10.3.3 gate 1's
+    # fixture — a real parse-tree input no bundled font can be, and one a machine's
+    # installed fonts cannot supply. It is also read by `tests/eulen/workspace/conftest.py`
+    # to answer, offline, whether this machine carries an Arabic face. Already in
+    # the tree through `weasyprint`'s `fonttools[woff]`; declared because those two
+    # test modules import it directly. Licence: MIT.
+    "fonttools>=4.64",
+    # §8.9's mechanical gate (`tools/unused_code.py`), invoked in CI's lint job beside
+    # `tools.model_experience`. Nothing else in this repository reports a definition no
+    # caller reaches: `ruff`'s `F` covers unused imports and locals only. Licence: MIT.
+    "vulture>=2.16",
+    # `deptry` answers the question §27's manifest cannot answer about itself: which
+    # declared dependency nothing imports, and which import no declaration covers. It is
+    # **not** a CI gate — `vellum/EVALUATION.md` measured it and kept it out of the
+    # pipeline, and this repository's own gate for a new dependency is review — but the
+    # configuration below is what makes its answer reproducible on any machine.
+    # Licence: MIT.
+    "deptry>=0.24",
 ]
 
 # The CPU-only PyTorch wheel index (§10.3, §30.1). `explicit = true` means nothing is
@@ -827,4 +929,90 @@ paths = [
     # is §18.9 Group A: platform cost, one per eligible student per week, with no student
     # to charge it to, so nobody's credit balance would ever surface a regression in it.
     "eulen/retention/recap.py",
+]
+
+# ---------------------------------------------------------------------------
+# `deptry`'s configuration (§27, §28). **Not a CI gate.** The vellum evaluation
+# measured it and kept it out of the pipeline, and this repository's gate for a
+# new dependency is review — but review needs the answer to be reproducible and
+# every silence to be a written reason, which is what this block adds. The run it
+# was written against: `uv run --frozen deptry .` reported **117** issues before
+# the dependency work of this sync and **0** after, with the corrections made in
+# `[project].dependencies`, `[dependency-groups]`'s `ingest` and `bakeoff`, and
+# the keys below. Each key states which finding it answers and why.
+[tool.deptry]
+# `economics/` is a pre-existing, self-contained project with its own
+# `pyproject.toml`, so `eulen_economics` is first-party *to it* and unimportable
+# from here. Its 15 DEP001 sites are all `import eulen_economics` inside
+# `economics/` itself, which is not a dependency question about this project at
+# all. `ruff`, `mypy` and the coverage gate all exclude the directory; this is the
+# same exclusion, drawn for the same reason.
+extend_exclude = ["economics"]
+# The four import roots that are this repository's own code — the same boundary
+# `[tool.ruff.lint.isort]`'s `known-first-party` and `[tool.ruff]`'s `src` list
+# draw. `vendors/scrapling` is vendored source rather than an installed
+# distribution, and `tools` is the harness tree.
+known_first_party = ["eulen", "config", "tools", "vendors"]
+# **`ingest` and `bakeoff` are deployment groups, not development ones.** Neither
+# is installed by a developer's `uv sync`, and both are installed into images that
+# `Procfile` and `OPERATIONS.md` select by process — `ingest` into the API and the
+# long-running worker, `bakeoff`'s OCR engines into the ingestion worker — so
+# every module they carry is imported by shipped code. Without this key deptry
+# reads all 40 of their sites as "production code importing a dev dependency",
+# which is the one finding class here that is an artefact of the tool's model
+# rather than of the manifest.
+non_dev_dependency_groups = ["ingest", "bakeoff"]
+# `azure-ai-documentintelligence` installs under the `azure` namespace root it
+# shares with `azure-core`, and deptry's distribution-to-module map cannot infer
+# that from the wheel's name, so `azure_ocr.py`'s 9 direct `azure.*` imports read
+# as undeclared. The package *is* declared, in `ingest`.
+package_module_name_map = { "azure-ai-documentintelligence" = ["azure"] }
+
+[tool.deptry.per_rule_ignores]
+# Declared, deliberately, and imported by nothing.
+DEP002 = [
+    # `asyncpg` is the driver named in a connection *string*: `config/base.py`'s
+    # `database_url` defaults to `postgresql+asyncpg://…`, which SQLAlchemy
+    # resolves at connect time, so the only reference to this package is text the
+    # database layer never imports. Removing it because nothing imports it would
+    # make every process fail to connect — the clearest case in this repository of
+    # why deptry's output is review input and not a gate.
+    "asyncpg",
+    # `paddlepaddle` is `paddleocr`'s runtime backend, in the same position as `asyncpg`:
+    # the engine is imported (`candidates.py`), the framework it executes on is not, and
+    # `paddleocr` imports it itself on the way up. Nothing in this repository names it,
+    # and the declaration exists because a distribution's *declared* dependencies are
+    # what a licence register reads — it is listed with its licence beside the other
+    # bake-off engines above. Removing it would leave `paddleocr` unable to start.
+    "paddlepaddle",
+    # `tzdata` is a data-only distribution with no importable module: it ships the
+    # IANA database `zoneinfo` reads, and `agents/scheduling/zones.py` names it as
+    # what makes a zone resolve identically on an image whose system tzdata is
+    # absent. A distribution with nothing to import is invisible to any
+    # import-based check by construction.
+    "tzdata",
+]
+# Dev-only by decision, imported from a tree deptry reads as production.
+DEP004 = [
+    # `scipy`, `psutil`, `datasets`, `pyarrow` and `huggingface_hub` are imported
+    # only by `tools/` and by `tests/` — the evaluation harnesses, the capacity
+    # simulator and the corpus builders — and never from `eulen/` or `config/`.
+    # deptry cannot know that `tools/` is not shipped, because it is a
+    # first-party module like any other: the boundary is drawn in
+    # `[dependency-groups]` and in `Procfile`, and this is where it is written
+    # down for the checker that cannot see it.
+    "scipy",
+    "psutil",
+    "datasets",
+    "pyarrow",
+    "huggingface_hub",
+    # `ragas` is the one member of this list that *is* imported by shipped code —
+    # `eulen/knowledge/evaluation/relevancy.py` and `tier2.py`. It stays in `dev`
+    # because those modules are §10.4's offline quality harness: they score a
+    # retrieval arm against a labelled case set, no request path imports them, and
+    # only `tools/` and `tests/` reach them. Declaring it in a deployment group
+    # would install a metrics framework into an image that never runs it. The
+    # alternative — relocating the modules under `tools/` — is a move of
+    # shipped-shaped code that this change has no reason to make.
+    "ragas",
 ]
