@@ -518,11 +518,15 @@ class AppSettings(BaseSettings):
     retrieval_candidate_limit: int = Field(default=50, ge=1)
     """How many candidates the hybrid arms produce before the cross-encoder (§10.5).
 
-    §10.5's pipeline names "top ~50 → top k" explicitly. The reranker is the stage that
-    earns its cost by *removing* passages, so the number in front of it is what decides
-    how much it has to work with — too few and the rerank cannot recover a passage the
-    lexical and vector arms ranked badly, too many and CPU milliseconds become CPU
-    seconds on every grounded turn."""
+    Fifty, against §10.5's diagram of the rerank stage as "top ~40 → top k": the forty there is
+    `retrieval_rerank_candidates`, the bound on what the model is asked to score, and this is
+    the number each arm is asked for *before* that bound is applied (`ranking.rank`). The
+    reranker is the stage that earns its cost by *removing* passages, so the number in front of
+    it is what decides how much it has to work with — too few and the rerank cannot recover a
+    passage the lexical and vector arms ranked badly, too many and CPU milliseconds become CPU
+    seconds on every grounded turn. **Each arm returns the count it is asked for**:
+    `ranking._scan_until_the_limit` exists because the filtered HNSW scan answered forty of the
+    fifty for it (`tessera/EVALUATION.md` F1)."""
 
     retrieval_rung_ceiling: int = Field(default=3, ge=1)
     """How many of §10.1.1's rungs one turn may actually consult.
