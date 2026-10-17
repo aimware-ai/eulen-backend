@@ -300,15 +300,22 @@ async def run_tool_loop(
             raise StopRequestedError
         answers: list[str | None] = []
         runnable: list[_Runnable] = []
+        claimed: set[tuple[str, str]] = set()
         for call in completion.message.tool_calls:
             if calls_made >= call_ceiling:
                 answers.append(TOOL_CALL_CEILING_NOTICE)
                 continue
             calls_made += 1
-            decided = _admit(call.name, call.arguments, tools, made)
+            # `made | claimed`: the guard as it will read once this turn's calls have run.
+            # A model that names the same call twice in one message gets the reminder for the
+            # second, because the first is about to answer it — and that is a repeat whether or
+            # not the first succeeded, so `claimed` is per-pass and never outlives it.
+            decided = _admit(call.name, call.arguments, tools, made | claimed)
             if isinstance(decided, str):
                 answers.append(decided)
                 continue
+            if decided.key is not None:
+                claimed.add(decided.key)
             runnable.append(_Runnable(len(answers), decided))
             answers.append(None)
 

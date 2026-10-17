@@ -1,0 +1,14 @@
+fix(agent): a duplicate within one message is still a repeat
+
+The delivered-only repeat guard read `seen` as it stood *before* this turn's calls had
+run, so a model naming the same call twice in one message had both executed — the exact
+thing §14.4's reminder exists to stop, and a regression the group-tool suite caught
+(`test_the_calls_of_one_turn_reach_a_group_tool_together_and_are_answered_in_order`).
+
+Admission now reads `seen | claimed`, where `claimed` is the identities admitted in the
+pass being built: the second mention of a call is answered with the reminder, because the
+first is about to answer it. `claimed` is per pass and never outlives it, so a call that
+produced no result is still retryable on the next round — which is the half that was
+wrong before.
+
+Co-authored-by: CommandCodeBot <noreply@commandcode.ai>

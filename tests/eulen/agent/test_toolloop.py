@@ -301,6 +301,50 @@ async def test_a_delivered_result_is_still_a_repeat_on_a_second_ask() -> None:
     assert results == ["the answer", REPEAT_TOOL_REMINDER]
 
 
+async def test_a_duplicate_within_one_message_is_reminded_rather_than_run_twice() -> None:
+    """The guard reads as it will once this turn's calls have run, not as it did before them.
+
+    A model that names the same call twice in one message is asking one question twice, and
+    the second is answered with the reminder rather than paid for again — which is only true
+    if the first call counts as seen *within* the pass it was admitted in. Remembering it only
+    after execution would let every duplicate inside one turn through.
+    """
+    runs = 0
+
+    async def once(_args: dict[str, Any]) -> str:
+        nonlocal runs
+        runs += 1
+        return "the answer"
+
+    tools = ToolRunSet((ToolExecution(definition=TOOL_DEFINITION, run=once),))
+    turn = _ScriptedTurn(
+        [
+            _completion(
+                content="",
+                tool_calls=(
+                    _call("search", '{"query": "x"}', "1"),
+                    _call("search", '{"query": "x"}', "2"),
+                ),
+            ),
+            _completion(content="done"),
+        ]
+    )
+
+    result = await run_tool_loop(
+        turn,  # type: ignore[arg-type]
+        messages=(Message.user("go"),),
+        purpose=Purpose.DEEP_RESEARCH_PLAN,
+        effort=ReasoningEffort.MEDIUM,
+        tools=tools,
+        call_ceiling=10,
+        default_timeout_seconds=5.0,
+    )
+
+    results = [m.content for m in result.messages if m.role == WireRole.TOOL]
+    assert runs == 1
+    assert results == ["the answer", REPEAT_TOOL_REMINDER]
+
+
 async def test_no_tool_calls_at_all_returns_the_first_answer() -> None:
     turn = _ScriptedTurn([_completion(content="a plain answer")])
     tools = ToolRunSet(())
