@@ -1157,16 +1157,20 @@ async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_i
             .scalars()
             .all()
         )
-    # One action, four lines: the increment, the card set §16.3 asks for, the structured retry
-    # that set costs — the stub answers it with prose rather than a `GeneratedSet`, so the
-    # retry is a second billed call — and the query vector that ranked the search.
+    # One action, four lines: the increment and the query vector the student pays for, plus the
+    # card set §16.3 asks for and the structured retry that set costs (§9.6) — the retry because
+    # the stub's answer is not a `GeneratedSet`, and both absorbed rather than charged, since the
+    # set they were bought for was never delivered (§18.9). So the charge is the sum over the
+    # student's own lines: an action that charged less than its lines say would be the defect
+    # this assertion exists to catch.
     assert sorted(line.purpose for line in lines) == [
         AGENT_TASK,
         AGENT_TASK,
         AGENT_TASK,
         ComputePurpose.EMBEDDING.value,
     ]
-    assert action.charged_credits == sum(line.credits for line in lines)
+    student_lines = [line for line in lines if line.attribution is Attribution.STUDENT]
+    assert action.charged_credits == sum(line.credits for line in student_lines)
 
 
 async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style_instruction(
