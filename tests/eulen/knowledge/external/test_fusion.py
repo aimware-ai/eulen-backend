@@ -48,6 +48,68 @@ def test_agreement_across_providers_outranks_a_single_first_place() -> None:
     assert fused[2].score == 1.0 / RRF_K
 
 
+def test_a_providers_own_repeat_scores_once_and_holds_no_position() -> None:
+    """A provider that returns one work twice has made one claim about it, not two.
+
+    Both halves matter and they are one rule: the repeat must not be counted as a second
+    contribution (that is the provider corroborating itself, which the cross-provider sum exists
+    to distinguish from agreement), and it must not occupy a position either — every work ranked
+    below it was scored one place worse than its own list placed it, so one duplicate row
+    demoted the rest of that provider's page. The fused result is therefore identical to the
+    same list with the repeat removed, which is asserted rather than described.
+    """
+    repeated = fuse(
+        {"openalex": (_candidate("doi:a"), _candidate("doi:a"), _candidate("doi:b"))},
+        weights={},
+    )
+    distinct = fuse({"openalex": (_candidate("doi:a"), _candidate("doi:b"))}, weights={})
+
+    assert [candidate.canonical_id for candidate in repeated] == ["doi:a", "doi:b"]
+    assert [candidate.score for candidate in repeated] == [
+        candidate.score for candidate in distinct
+    ]
+
+
+def test_a_repeat_within_one_list_still_merges_what_it_reported() -> None:
+    """Only the score contribution is dropped, never the content.
+
+    The same work reaches one list twice with two renderings often enough — a provider's own
+    record and a variant of it — and the rule that the longest text survives is what keeps the
+    span a student may be shown. De-duplicating the list before the merge would have thrown it
+    away, which is why the two are separate loops in `fuse`.
+    """
+    short = _candidate("doi:a", "short", url="https://a.example/one")
+    long = _candidate("doi:a", "a much longer abstract")
+
+    [merged] = fuse({"openalex": (short, long)}, weights={})
+
+    assert merged.text == "a much longer abstract"
+    assert merged.url == "https://a.example/one"
+    assert merged.score == 1.0 / RRF_K
+
+
+def test_repeats_do_not_change_what_agreement_across_providers_is_worth() -> None:
+    """The fix is about one provider's list, and must leave the cross-provider sum alone.
+
+    Three providers returning one work is three independent systems agreeing and scores three
+    times; one provider returning it three times is one system and scores once. Those are the two
+    facts the fused score has to keep apart, and they are asserted together so that a change
+    flattening either is a failure rather than a preference.
+    """
+    [agreed] = fuse(
+        {
+            "one": (_candidate("doi:a"),),
+            "two": (_candidate("doi:a"),),
+            "three": (_candidate("doi:a"),),
+        },
+        weights={},
+    )
+    [alone] = fuse({"one": (_candidate("doi:a"),) * 3}, weights={})
+
+    assert agreed.score == 3.0 / RRF_K
+    assert alone.score == 1.0 / RRF_K
+
+
 def test_a_merge_keeps_the_longest_text_and_every_reported_signal() -> None:
     sparse = _candidate(
         "doi:a",
