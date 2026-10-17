@@ -209,6 +209,39 @@ async def test_a_validation_failure_records_the_discarded_attempt_as_platform_co
     assert len(attempts) == 2
 
 
+async def test_a_retry_that_answers_nothing_still_returns_both_discarded_attempts() -> None:
+    """Both calls were billed, so both reach the ledger as Eulen's (§18.9 `structured_retry`).
+
+    The client refuses an answer of nothing (`EmptyResponseError`) for every caller, and
+    `metered.parse` files only what a `StructuredOutputError` carries: an empty retry escaping
+    as itself would take the first, invalid attempt's cost off the ledger with it.
+    """
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content).get("response_format", {}).get("type") == "json_schema":
+            return httpx.Response(
+                200,
+                json=completion_payload(
+                    content='{"needs_grounding": "not a boolean at all"}',
+                    prompt_tokens=120,
+                    completion_tokens=30,
+                ),
+            )
+        return httpx.Response(
+            200, json=completion_payload(content="  \n", prompt_tokens=150, completion_tokens=4)
+        )
+
+    client = build_client(respond)
+
+    with pytest.raises(StructuredOutputError) as failed:
+        await StructuredOutput(client).parse(router_request(), GroundingDecision)
+
+    assert [(usage.input_tokens, usage.output_tokens) for usage in failed.value.discarded] == [
+        (120, 30),
+        (150, 4),
+    ]
+
+
 async def test_a_response_cut_off_at_its_output_bound_is_a_typed_failure_with_its_cost() -> None:
     """`max_tokens` counts reasoning, so a structured call can spend its whole bound and
     return nothing complete. The library raises its own exception for that; it must reach

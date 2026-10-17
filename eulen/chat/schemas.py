@@ -25,8 +25,16 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Final
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
+from eulen.chat import titles
 from eulen.chat.models import (
     GenerationStatus,
     MessageRole,
@@ -67,7 +75,25 @@ a real over-budget message meets, at every door this alias guards — sending a 
 a message, and rewording a queued one.
 """
 
-ThreadTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+def _one_line_of_text(title: str) -> str:
+    """A student's title, normalised as a generated one is (`titles.safe`), or refused.
+
+    Refused rather than stored blank when nothing visible survives: a rename made only of
+    control and invisible characters is not a name, and storing `""` would show the thread
+    as untitled while recording that its owner chose that.
+    """
+    normalised = titles.safe(title)
+    if not normalised:
+        raise ValueError("A title needs at least one visible character.")
+    return normalised
+
+
+ThreadTitle = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=80),
+    AfterValidator(_one_line_of_text),
+]
 
 
 class CitationResponse(BaseModel):

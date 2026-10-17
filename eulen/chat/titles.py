@@ -76,6 +76,41 @@ def request_messages(history: Sequence[Message]) -> tuple[Message, ...]:
     return (*history, Message.user(TITLE_INSTRUCTION))
 
 
+TITLE_PREFIXES: Final = ("title:", "عنوان:")
+"""The prefix the instruction forbids, in both languages this product writes in.
+
+Case-folded before the comparison, so one entry covers every spelling of it. `عنوان` is here
+for §22.3's reason read the other way round: the instruction says "in the language the
+student is writing in", so an Arabic answer prefixes it in Arabic, and a rule that only knew
+the English spelling would store the one thing the instruction asked the model not to write.
+"""
+
+TRAILING_PUNCTUATION: Final = ".!?،؛؟"
+"""What a one-line title never ends with, in either script.
+
+`؟` (`U+061F`) is the Arabic question mark, the counterpart of the `?`: without it every
+Arabic title the model punctuated as a question kept its question mark.
+"""
+
+
+def safe(raw: str) -> str:
+    """`raw` as one line of plain text: what any title is stored as, whoever wrote it.
+
+    Escape sequences go whole (`_ESCAPE_SEQUENCE`), then every character §21.4's policy
+    removes from fetched text (`strip_invisible_characters`) — controls by category, format
+    characters by category except the orthographic ones Arabic needs — and whitespace
+    collapses to single spaces, because the column is rendered on one line. Tab, newline and
+    carriage return survive the character rule as whitespace, so the words either side of a
+    line break stay two words.
+
+    **A student's own rename goes through this too** (`schemas.ThreadTitle`): a title renders
+    inside the client's own chrome, and in a shared thread (§16.5) one participant's title
+    renders for everybody, so a bidi override typed into a rename is the same hazard as one a
+    model wrote.
+    """
+    return " ".join(strip_invisible_characters(_ESCAPE_SEQUENCE.sub("", raw)).split())
+
+
 def clean(raw: str) -> str | None:
     """The model's answer as a storable title, or `None` if it produced nothing usable.
 
@@ -102,12 +137,12 @@ def clean(raw: str) -> str | None:
     untitled, which is honest, while a fabricated one would be Eulen naming a conversation
     after nothing.
     """
-    title = " ".join(strip_invisible_characters(_ESCAPE_SEQUENCE.sub("", raw)).split())
-    title = title.strip("\"'").strip()
-    for prefix in ("title:", "Title:", "TITLE:"):
-        if title.startswith(prefix):
+    title = safe(raw).strip("\"'").strip()
+    for prefix in TITLE_PREFIXES:
+        if title.casefold().startswith(prefix):
             title = title[len(prefix) :].strip()
-    title = title.rstrip(".!?،؛").strip().strip("\"'").strip()
+            break
+    title = title.rstrip(TRAILING_PUNCTUATION).strip().strip("\"'").strip()
     if not title:
         return None
     return title[:MAX_TITLE_LENGTH].strip()

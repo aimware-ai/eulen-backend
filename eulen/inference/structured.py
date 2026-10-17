@@ -63,6 +63,7 @@ from instructor.core.exceptions import IncompleteOutputException, InstructorRetr
 from pydantic import BaseModel, ValidationError
 
 from eulen.inference.client import (
+    EmptyResponseError,
     InferenceClient,
     InferenceError,
     InferenceRequest,
@@ -265,13 +266,22 @@ class StructuredOutput:
                 schema=json.dumps(response_model.model_json_schema(), ensure_ascii=False)
             )
         )
-        completion = await self._client.complete(
-            replace(
-                request,
-                messages=(*request.messages, instruction),
-                response_format=JSON_OBJECT_FORMAT,
+        try:
+            completion = await self._client.complete(
+                replace(
+                    request,
+                    messages=(*request.messages, instruction),
+                    response_format=JSON_OBJECT_FORMAT,
+                )
             )
-        )
+        except EmptyResponseError as empty:
+            # Discarded like an invalid answer, and for the same reason: the provider billed
+            # it, and `metered.parse` files only what a `StructuredOutputError` carries — an
+            # empty response escaping as itself would take the first attempt's cost with it.
+            raise StructuredOutputError(
+                f"The retry produced no {response_model.__name__}.",
+                discarded=(*discarded, empty.usage),
+            ) from empty
         repaired = json_repair.repair_json(completion.message.content)
         try:
             # `repair_json` is typed as returning any JSON value because it can be asked

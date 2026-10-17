@@ -445,6 +445,39 @@ async def test_a_thread_can_be_renamed_and_archived(
     assert detail.json()["thread"]["archived_at"] is not None, "retained, not removed"
 
 
+async def test_a_renamed_title_is_stored_as_one_line_of_plain_text(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """A student's own title is normalised as a generated one is (`titles.safe`): in a shared
+    thread it renders for everybody, so a bidi override typed into a rename would reorder what
+    the other participants read. The response returns exactly what was stored."""
+    thread_id = await _thread(api)
+
+    renamed = await api.patch(
+        f"/v1/threads/{thread_id}",
+        json={"title": "Mitosis\u202e revision\nnotes"},
+        headers=bearer(TOKEN),
+    )
+
+    assert renamed.status_code == status.HTTP_200_OK
+    assert renamed.json()["title"] == "Mitosis revision notes"
+    detail = await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))
+    assert detail.json()["thread"]["title"] == "Mitosis revision notes"
+
+
+async def test_a_rename_with_nothing_visible_in_it_is_refused(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """Not stored blank: a thread shown untitled while recording that its owner named it."""
+    thread_id = await _thread(api)
+
+    refused = await api.patch(
+        f"/v1/threads/{thread_id}", json={"title": "\u202e\u200b"}, headers=bearer(TOKEN)
+    )
+
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
 async def test_the_thread_list_is_cursor_paginated(
     api: httpx2.AsyncClient, student: uuid.UUID
 ) -> None:
