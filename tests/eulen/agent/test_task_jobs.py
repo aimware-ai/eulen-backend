@@ -1117,8 +1117,9 @@ async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_i
 ) -> None:
     """The deadline-prep search was lexical-only: nothing gave the task an embedder. Now its
     query is embedded as a turn's is, the vector ranks the search, and the embedding call is one
-    of the task's own ledger lines (§10.5, §18.9) — beside the two `agent_task` lines the run
-    writes on that one action: the increment, and the card set §16.3 asks for."""
+    of the task's own ledger lines (§10.5, §18.9) — beside the `agent_task` lines the run writes
+    on that one action: the increment, the card set §16.3 asks for, and the structured retry the
+    set costs when its answer is not a `GeneratedSet` (§9.6)."""
     user_id = await _student(api, identity, subscribe)
     task_id, _ = await _task(
         api,
@@ -1156,9 +1157,11 @@ async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_i
             .scalars()
             .all()
         )
-    # One action, three lines: the increment, the card set §16.3 asks for on the run's own
-    # hold, and the query vector that ranked the search.
+    # One action, four lines: the increment, the card set §16.3 asks for, the structured retry
+    # that set costs — the stub answers it with prose rather than a `GeneratedSet`, so the
+    # retry is a second billed call — and the query vector that ranked the search.
     assert sorted(line.purpose for line in lines) == [
+        AGENT_TASK,
         AGENT_TASK,
         AGENT_TASK,
         ComputePurpose.EMBEDDING.value,
@@ -1200,9 +1203,9 @@ async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style
     await _run_next(agent, task_id, _collaborators(agent))
 
     assert asked == ["my statistics final"]
-    # The run's first `AGENT_TASK` call is the increment the skill shapes; the second is the
-    # card set `_store_cards` asks for (§16.3), which carries no skill body of its own and
-    # searches for nothing.
+    # The run's first `AGENT_TASK` call is the increment the skill shapes; what follows it is
+    # the card set `_store_cards` asks for (§16.3) and the structured retry that set costs,
+    # neither of which carries a skill body of its own or searches for anything.
     request = provider.bodies(AGENT_TASK)[0]
     assert "Write it as a one-page revision sheet." in request["messages"][-1]["content"]
 
