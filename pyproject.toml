@@ -404,6 +404,15 @@ ingest = [
     # it adds no package, and `tools/free_stack_rerank_bounded.py`, the cross-encoder
     # harness, is the name that imports it. Licence: BSD-3-Clause.
     "torch>=2.13",
+    # **And `torchvision` beside it, because the two are one build.** `torchvision` ships
+    # compiled operators linked against one `torch`: PyPI's Linux wheel against PyPI's CUDA
+    # `torch`. With `torch` declared and so taken from the CPU index, `torchvision` still
+    # reached this group only transitively, `[tool.uv.sources]`'s pin for it stayed inert, and
+    # the pair no longer matched: every Docling parse in CI failed with `RuntimeError: operator
+    # torchvision::nms does not exist` (runs 38995934166, 38997597606 and 39000708855).
+    # Declared so the pin applies to both. Nothing here imports it by name — `transformers`
+    # does, for `docling-ibm-models`' image processors. Licence: BSD-3-Clause.
+    "torchvision>=0.28",
 ]
 # §10.3.4's bake-off candidates, and **only** the candidates (§33.1 item 1).
 #
@@ -1035,6 +1044,10 @@ DEP002 = [
     # absent. A distribution with nothing to import is invisible to any
     # import-based check by construction.
     "tzdata",
+    # `torchvision` is declared only so `[tool.uv.sources]` builds it from the same CPU index
+    # as `torch` (see the declaration's comment): `transformers` imports it for Docling's image
+    # processors, and nothing in this repository names it.
+    "torchvision",
 ]
 # Dev-only by decision, imported from a tree deptry reads as production.
 DEP004 = [
