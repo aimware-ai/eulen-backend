@@ -3,9 +3,14 @@
 
 **The regression this file exists for.** A Library holds four kinds of entry, and two of them
 were unreachable: an imported reference is a `paper` document (which the rung did not read at
-all), and a bookmark points at a document the student did not create (which the rung could not
-reach once a scope excluded the book library). Scoping a turn to either returned nothing while
-the UI offered it.
+all), and a bookmark points at a document the student did not create (which no rung reached once
+an object scope had excluded the other). Scoping a turn to either returned nothing while the UI
+offered it.
+
+**Which rung answers is not the student's side of it.** An object scope names documents, and the
+rung that holds the named document is the one that answers — the personal-material rung for an
+upload, an imported reference or a saved page; the book library for a book — while the rungs that
+hold none of them step aside with `scope_excluded`. No document is served by two rungs.
 
 **And the boundary that must not move.** The `paper` kind is also how an *externally retrieved*
 work is stored, so a rung that read every `paper` document would hand a student someone else's
@@ -25,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.models import User
 from eulen.data.engine import Database
 from eulen.knowledge import corpus, library
-from eulen.knowledge.models import CapabilityState, DocumentKind
+from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.knowledge.sources import SourceRequest
@@ -145,22 +150,29 @@ async def test_an_externally_retrieved_paper_is_not_the_students_own_material(
 # ------------------------------------------------------------ §10.6's explicit scope ---
 
 
-async def test_a_scoped_turn_reaches_a_bookmarked_book(database: Database) -> None:
-    """A bookmark points at a document the student did not create, so a turn scoped to it is
-    the one way to retrieve it — and the book library rung is still excluded for that scope
-    (`test_library.py`), which is why the personal rung must reach it."""
+async def test_a_scoped_turn_reaches_a_bookmarked_book_through_the_book_library(
+    database: Database,
+) -> None:
+    """A bookmark points at a document the student did not create, so a turn scoped to it is the
+    one way to retrieve it. *Which* rung answers is a separate question, and no document is
+    served by two: a book is the book library's (§10.3), so the rung that holds it answers, and
+    the personal-material rung steps aside with `scope_excluded` rather than reporting `empty`
+    about a document it never searched."""
     async with database.session() as session:
         owner = await _user(session)
         bookmarked = await _document(session, kind=DocumentKind.BOOK, owner=None, title="A book")
+    scope = Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(bookmarked,))
 
-    outcome = await _rung(database, owned=True).search(
-        _request(user_id=owner, scope=Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(bookmarked,)))
-    )
+    outcome = await _rung(database).search(_request(user_id=owner, scope=scope))
+    personal = await _rung(database, owned=True).search(_request(user_id=owner, scope=scope))
 
     assert outcome.state is CapabilityState.OK
     assert outcome.passages[0].document_title == "A book"
     # §22.4: a book is course material, whichever rung answered for it.
     assert outcome.passages[0].disclosure == "course material"
+    assert personal.passages == ()
+    assert personal.state is CapabilityState.NOT_CHECKED
+    assert personal.not_checked_reason is NotCheckedReason.SCOPE_EXCLUDED
 
 
 async def test_a_scoped_turn_reaches_a_bookmarked_web_page_with_its_own_disclosure(
@@ -197,7 +209,11 @@ async def test_a_scope_naming_another_students_document_returns_nothing(
     )
 
     assert outcome.passages == ()
-    assert outcome.state is CapabilityState.EMPTY
+    # The rung holds none of what was named, so it steps aside with the same `scope_excluded` a
+    # book gets from this rung: the answer says nothing about whether the document exists, and
+    # nothing about whose it is.
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.SCOPE_EXCLUDED
 
 
 async def test_a_scope_narrowing_to_a_document_with_no_match_is_empty_not_absent(

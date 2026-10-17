@@ -40,13 +40,13 @@ from eulen.workspace.writer_content import (
 
 
 def _paragraph(text: str) -> ParagraphBlock:
-    return ParagraphBlock(runs=(Run(text=text),))
+    return ParagraphBlock(type="paragraph", runs=(Run(text=text),))
 
 
 def _doc() -> DocContent:
     return DocContent(
         blocks=(
-            HeadingBlock(level=1, text="Cells"),
+            HeadingBlock(type="heading", level=1, text="Cells"),
             _paragraph("Cells divide."),
             ListBlock(type="bullet_list", items=((Run(text="one"),), (Run(text="two"),))),
         )
@@ -62,7 +62,10 @@ def _deck() -> SlidesContent:
 def _sheet() -> SheetContent:
     return SheetContent(
         sheets=(
-            SheetTab(name="Sheet1", cells={"A1": SheetCell(value="x"), "B2": SheetCell(value=1)}),
+            SheetTab(
+                name="Sheet1",
+                cells={"A1": SheetCell(value="x"), "B2": SheetCell(value=1, formula="=1+1")},
+            ),
             SheetTab(name="Sheet2", cells={}),
         )
     )
@@ -195,7 +198,10 @@ def test_a_sheet_region_merges_into_the_tab() -> None:
         SheetRegion(cells={"B2": SheetCell(value="replaced"), "C2": SheetCell(value=7)}),
     )
 
-    assert merged["sheets"][0]["cells"]["B2"] == {"value": "replaced", "formula": None}
+    # The region's cell replaces the tab's, so the formula B2 held is gone. What is stored is
+    # only what the writer set — `serialise`'s own rule (§16.2) — which is why the replaced cell
+    # carries no `formula` key rather than an explicit null; a later parse reads it as `None`.
+    assert merged["sheets"][0]["cells"]["B2"] == {"value": "replaced"}
     assert merged["sheets"][0]["cells"]["C2"]["value"] == 7
     # An addressed cell the assistant said nothing about is left as it was.
     assert merged["sheets"][0]["cells"]["A1"]["value"] == "x"

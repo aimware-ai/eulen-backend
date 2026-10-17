@@ -212,8 +212,10 @@ async def disconnect_reference_manager(
     application = connections.VendorApplication(
         zotero_client_id=runtime.zotero_client_id, zotero_client_secret=runtime.zotero_client_secret
     )
-    async with httpx2.AsyncClient() as http:
-        revoked = await connections.revoke(http, vendor, tokens, application)
+    # The process's shared client, as every other vendor call in this module uses (§21.4). A
+    # fresh client here was one connection lifecycle per disconnect, and put the revocation
+    # outside the transport the rest of the deployment's outbound calls are configured with.
+    revoked = await connections.revoke(runtime.http, vendor, tokens, application)
     return DisconnectResponse(revoked=revoked)
 
 

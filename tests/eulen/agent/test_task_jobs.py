@@ -1174,6 +1174,8 @@ async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_i
     ]
     student_lines = [line for line in lines if line.attribution is Attribution.STUDENT]
     assert action.charged_credits == sum(line.credits for line in student_lines)
+    assert {line.purpose for line in student_lines} == {AGENT_TASK, ComputePurpose.EMBEDDING.value}
+    assert any(line.attribution is Attribution.PLATFORM for line in lines)
 
 
 async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style_instruction(
@@ -1210,11 +1212,16 @@ async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style
     await _run_next(agent, task_id, _collaborators(agent))
 
     assert asked == ["my statistics final"]
-    # The run's first `AGENT_TASK` call is the increment the skill shapes; what follows it is
-    # the card set `_store_cards` asks for (§16.3) and the structured retry that set costs,
-    # neither of which carries a skill body of its own or searches for anything.
-    request = provider.bodies(AGENT_TASK)[0]
-    assert "Write it as a one-page revision sheet." in request["messages"][-1]["content"]
+    # The run makes more than a single call — the increment, then the card set `_store_cards`
+    # asks for on the same hold, and §9.6's retry after that one fails validation against the
+    # provider double's prose. The skill is what the *increment* carries, and exactly one of the
+    # bodies does: the search never sees it, and neither does the cards prompt.
+    carrying_the_skill = [
+        body
+        for body in provider.bodies(AGENT_TASK)
+        if "Write it as a one-page revision sheet." in body["messages"][-1]["content"]
+    ]
+    assert len(carrying_the_skill) == 1
 
 
 async def test_a_monitoring_digest_carries_the_skill_and_a_research_run_keeps_it_out_of_its_query(
