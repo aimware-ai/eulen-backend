@@ -1,7 +1,7 @@
 """Give a generation a shape that says how it ended, why it failed, and where its time went
 
-Revision ID: 0038
-Revises: 0037
+Revision ID: 0041
+Revises: 0040
 Created: 2026-10-16
 
 **Expand-only** (§30.4). One new enum type, one new value on an existing one, and ten
@@ -52,8 +52,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0038"
-down_revision: str | None = "0037"
+revision: str = "0041"
+down_revision: str | None = "0040"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
