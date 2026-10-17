@@ -52,7 +52,7 @@ PUBLISHED: dict[str, str] = {
     "router-heldout.jsonl": "59b810bd3e9c4a5a5eac6b30feb6d28859e5adb47eded2a3030ec346eff0dec0",
     "works-heldout.jsonl.gz": "ee11d8898576cb81ba56427fd5caa93e550169f5b5a9c64c50f220868e1c1130",
     "grades-heldout-close-out.jsonl": (
-        "fea1ece1f66c92af4d550579e806a402752daa2b57b96d95bc6625c7244ba097"
+        "84f1da181ed33439769daf5785fb7d4dbcac84387efcfaee75ba08e606e1e346"
     ),
     "ranked-lattice-heldout.jsonl": (
         "777fb23b369a492b543d50a5c5e80172192745d996a875d15bcfe352733ce7ce"
@@ -61,10 +61,21 @@ PUBLISHED: dict[str, str] = {
 """The held-out round's evidence files as they were published (commit `1da6b30`), and the C4
 close-out's grades and ranked pages as they were when it closed (commit `7db663c`). Later work adds
 to them in files of its own (`*-added.jsonl`) and never rewrites them: the C4 decision is computed
-from the pool it was published with, and these digests are what hold it to that."""
+from the pool it was published with, and these digests are what hold it to that.
+
+One amendment is pinned here rather than in a file of its own: the held-out pre-registration's D9
+(2026-10-17) re-derived the pool under the corrected fusion rule, and the one pair the language-
+agnostic family's pool newly required was graded into the close-out's file, where that family's
+decision reads it. `test_the_close_outs_grades_were_only_appended_to` holds what it had already
+graded to the bytes it closed with."""
 
 PUBLISHED_CALLS_LINES = 3132
 PUBLISHED_CALLS_SHA256 = "6715eaad84aba97e1710ddfb4759cfc4e7d9fd0e073fa568452c13f28c12fd7c"
+
+CLOSE_OUT_PUBLISHED_LINES = 10217
+CLOSE_OUT_PUBLISHED_SHA256 = "fea1ece1f66c92af4d550579e806a402752daa2b57b96d95bc6625c7244ba097"
+CLOSE_OUT_D9_PAIRS = {("ho-ar-082", "doi:10.1111/jcc4.12030")}
+"""The close-out's grades as it closed (commit `7db663c`), and the pairs D9 appended to them."""
 
 
 def test_the_evidence_directory_is_not_empty() -> None:
@@ -96,6 +107,19 @@ def test_the_rounds_calls_file_was_only_appended_to() -> None:
     for line in lines[PUBLISHED_CALLS_LINES:]:
         # The only things appended: the close-out's English arm and the CORE / S2 arms.
         assert json.loads(line)["arm"] in {"english", "added-en", "added-ar"}
+
+
+def test_the_close_outs_grades_were_only_appended_to() -> None:
+    """D9's re-derivation added a grade; it did not change one the close-out had made."""
+    lines = data.close_out_grades_path(HELD_OUT).read_bytes().splitlines(keepends=True)
+
+    published = b"".join(lines[:CLOSE_OUT_PUBLISHED_LINES])
+    assert hashlib.sha256(published).hexdigest() == CLOSE_OUT_PUBLISHED_SHA256
+    appended = {
+        (str(row["query_id"]), str(row["key"]))
+        for row in map(json.loads, lines[CLOSE_OUT_PUBLISHED_LINES:])
+    }
+    assert appended == CLOSE_OUT_D9_PAIRS
 
 
 @pytest.mark.parametrize("path", TEXT_EVIDENCE, ids=lambda path: path.name)
