@@ -585,7 +585,10 @@ collected across all four by `pytest-cov`: `--cov-config` names this repository'
 `[tool.coverage.run]`, so `branch = true` and the greenlet-aware `concurrency` apply inside
 every worker and the combined data file is what the floor reads. Four is what the gate's 8-vCPU
 runner has been measured at, with the two service containers sharing it; a machine with fewer
-cores drops `-n 4` and gets the serial suite.
+cores drops `-n 4` and gets the serial suite. On Windows — which has no `SIGALRM` for
+`pytest-timeout` to raise into — a test that outlives its ceiling is reported as a crashed
+worker as well as a failing test; every test in this suite stays under it, and the serial run
+names such a breach directly.
 
 The gates, each of which also runs in CI:
 
