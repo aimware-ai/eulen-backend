@@ -505,11 +505,11 @@ def test_storable_embedding_states_each_columns_own_bound() -> None:
 async def test_the_ceilings_are_the_databases_own(session: AsyncSession) -> None:
     """The constants are pinned to pgvector's behaviour, not to what the format claims.
 
-    At the representable maximum the database stores the value; `NaN`, infinities, one step
-    past the half-precision boundary, and a width the column was not declared with are each
-    refused by the database *and* by the predicate — which is the whole point of checking
-    before the statement, because the database's refusal arrives inside the transaction that
-    also holds a document's chunks (`tessera/EVALUATION.md` problem 4).
+    At the representable maximum the database stores the value; a magnitude it cannot represent
+    (70000), a `NaN` and a `halfvec` column asked for the wrong width are each refused by the
+    database *and* by the predicate — which is the whole point of checking before the statement,
+    because the database's refusal arrives inside the transaction that also holds a document's
+    chunks (`tessera/EVALUATION.md` problem 4).
     """
     from sqlalchemy import text
     from sqlalchemy.exc import DBAPIError

@@ -51,12 +51,19 @@ from eulen.knowledge.models import (
 from eulen.knowledge.silos import Coverage, Silo
 
 HALF_PRECISION_MAXIMUM: Final = 65504.0
-"""The largest magnitude a `halfvec` column holds — IEEE 754 binary16's largest finite value.
+"""The largest magnitude a `halfvec` column holds *exactly* — binary16's largest finite value.
 
-pgvector refuses anything larger on the way in ("value out of range: overflow"), and refuses
-`NaN` and infinities besides. `corpus_page_embeddings.embedding` is `halfvec(2048)`, so one
-such element aborts the statement that carries it — inside the transaction that also carries
-a document's chunks (`tessera/EVALUATION.md` problem 4)."""
+pgvector refuses what the format cannot represent: 70000 raises `value out of range: overflow`,
+and `NaN` and infinities are refused outright — both measured against the deployed 0.8.1 in
+`tests/eulen/knowledge/test_corpus.py`. A magnitude between this and the format's rounding
+boundary is instead stored *rounded down* to it (65505 arrives as 65504), and this constant
+deliberately does not lean on that: it is what the column represents exactly, so the predicate
+and the write boundaries round in the safe direction — they drop the vector rather than sending
+the database something whose value depends on its rounding rule.
+
+`corpus_page_embeddings.embedding` is `halfvec(2048)`, so one element past this aborts the
+statement that carries it — inside the transaction that also carries a document's chunks
+(`tessera/EVALUATION.md` problem 4)."""
 
 FLOAT4_MAXIMUM: Final = 3.4028234663852886e38
 """The same bound for `vector` columns, whose elements are 32-bit.
