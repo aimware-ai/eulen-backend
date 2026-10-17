@@ -45,7 +45,7 @@ RUN set -eux; \
 # its virtualenv, so the only thing keeping the two in step is pinning the same numbers:
 # `test_image_pins.py` holds each of these to `uv.lock`. `--break-system-packages` because Alpine
 # marks its interpreter as externally managed; nothing else in this image uses it.
-ARG PYJWT_VERSION=2.13.0
+ARG PYJWT_VERSION=2.15.1
 ARG CRYPTOGRAPHY_VERSION=50.0.0
 ARG HTTPX2_VERSION=2.12.0
 ARG SENTRY_SDK_VERSION=2.68.0
