@@ -346,6 +346,44 @@ def hidden_text_pdf() -> bytes:
     )
 
 
+PARAGRAPH_LINES: list[str] = [
+    "The mitochondrion is the site of oxidative phosphorylation in eukaryotic cells and",
+    "produces most of the chemical energy a cell requires for growth and repair, while",
+    "chloroplasts capture light energy and convert it into carbohydrate stored as starch",
+    "in the stroma, which the cell later respires when light is not available to it.",
+    "Ribosomes assemble polypeptides from messenger RNA templates in the cytoplasm and",
+    "on the rough endoplasmic reticulum, where secretory proteins fold before transport.",
+]
+"""Six lines of prose, long enough that each is judged on its own (`LAYER_LINE_MINIMUM`)."""
+
+
+def boxed_paragraph_pdf(box: str = "", *, behind: bool = False) -> bytes:
+    """`PARAGRAPH_LINES` with a filled shape drawn over them, or behind them.
+
+    `box` is PDF path-painting operators. A grey or dark rectangle on a page of prose is what a
+    textbook's callout or a redaction bar is, and Docling's layout model reads some of them as a
+    picture and keeps none of the text beneath (§32.90) - which is why this page is the fixture
+    rather than a model-dependent assertion about it.
+    """
+    body = ["BT /F1 12 Tf 72 700 Td 16 TL", *(f"({line}) Tj T*" for line in PARAGRAPH_LINES), "ET"]
+    drawing = [box, *body] if behind else [*body, box]
+    content = "\n".join(drawing).encode("ascii")
+    return _assemble(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+            b"<< /Length "
+            + str(len(content)).encode()
+            + b" >>\nstream\n"
+            + content
+            + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ]
+    )
+
+
 def imageless_pdf(page_count: int = 1) -> bytes:
     """A PDF whose pages carry no text at all — the scan case, without the pixels.
 

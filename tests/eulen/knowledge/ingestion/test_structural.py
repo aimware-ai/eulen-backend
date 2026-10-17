@@ -399,6 +399,172 @@ def test_a_docx_table_reaches_the_document_as_its_cells(parser: DoclingParser) -
     assert "Mitochondrion | Respiration" in parsed.text
 
 
+# ------------------------------------- the text layer is the guarantee (§32.90) ---
+
+
+def test_a_line_is_looked_for_by_what_it_is_made_of_not_by_how_it_was_broken() -> None:
+    """Docling rejoins hyphenated words and re-flows lines, so a layer line that was wrapped,
+    hyphenated or re-spaced is still in the parse."""
+    from eulen.knowledge.ingestion.structural import _comparable, _Line, _missing
+
+    parsed = _comparable("The mitochondrion is the site of oxidative phosphorylation in cells.")
+    lines = [
+        _Line("The mitochon-", None),
+        _Line("drion is the site of oxidative", None),
+        _Line("phosphorylation  in cells.", None),
+    ]
+
+    assert _missing(lines, parsed) == []
+
+
+def test_consecutive_absent_lines_are_one_run_and_a_present_line_ends_it() -> None:
+    from eulen.knowledge.ingestion.structural import _comparable, _Line, _missing
+
+    parsed = _comparable("This middle line is present in the parse.")
+    lines = [
+        _Line("The first line is missing from the parse entirely", None),
+        _Line("and so is the second line of the same paragraph", None),
+        _Line("This middle line is present in the parse.", None),
+        _Line("A last line that the parse does not hold either", None),
+    ]
+
+    runs = _missing(lines, parsed)
+
+    assert [[line.text[:10] for line in run] for run in runs] == [
+        ["The first ", "and so is "],
+        ["A last lin"],
+    ]
+
+
+def test_a_fragment_is_neither_judged_nor_carried_out_of_a_run() -> None:
+    """Under twelve letters or digits a line is a tick label or a superscript: its absence says
+    nothing, and it does not start a run. Inside one it is kept, so the text reads as the layer
+    does."""
+    from eulen.knowledge.ingestion.structural import _comparable, _Line, _missing
+
+    parsed = _comparable("nothing relevant")
+    lines = [
+        _Line("x2", None),
+        _Line("The only substantial line that is missing here", None),
+        _Line("tion", None),
+        _Line("", None),
+    ]
+
+    (run,) = _missing(lines, parsed)
+
+    assert [line.text for line in run] == ["The only substantial line that is missing here", "tion"]
+
+
+def _document_with_pages(pages: dict[int, float]) -> object:
+    """A parsed document with no items and pages of the given widths (US Letter tall)."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        iterate_items=lambda: [],
+        pages={
+            number: SimpleNamespace(size=SimpleNamespace(width=width, height=792.0))
+            for number, width in pages.items()
+        },
+    )
+
+
+def _lost_everything(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A layout stage that kept nothing: what a picture-classified page looks like downstream."""
+    from eulen.knowledge.ingestion import structural
+
+    monkeypatch.setattr(structural, "_blocks", lambda _document: iter(()))
+    monkeypatch.setattr(structural, "_parsed_text", lambda _document: {})
+
+
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_text_the_layout_stage_dropped_is_put_back_where_it_was_drawn(
+    parser: DoclingParser, monkeypatch: pytest.MonkeyPatch, rotate: int
+) -> None:
+    """The recovery, made deterministic: the parse keeps nothing, so every line must come from
+    the text layer - addressed by a rectangle that lands on the drawn text, at every rotation,
+    because the layer is read separately from the parse and must agree with it about the page."""
+    from tests.eulen.knowledge.ingestion.conftest import PARAGRAPH_LINES, boxed_paragraph_pdf
+
+    _lost_everything(monkeypatch)
+    data = boxed_paragraph_pdf()
+    if rotate:
+        import re
+
+        data = re.sub(rb"/MediaBox", b"/Rotate %d /MediaBox" % rotate, data, count=1)
+
+    parsed = parser.parse(data)
+
+    assert parsed.text.split() == " ".join(PARAGRAPH_LINES).split()
+    (page,) = parsed.pages
+    assert page.recovered_characters == len(parsed.text)
+    rects = [block.bbox for block in parsed.all_blocks if block.bbox is not None]
+    assert rects
+    reported = (
+        min(rect.left for rect in rects),
+        min(rect.top for rect in rects),
+        max(rect.left + rect.width for rect in rects),
+        max(rect.top + rect.height for rect in rects),
+    )
+    assert reported == pytest.approx(_drawn_text(data), abs=0.02)
+
+
+def test_a_page_docling_failed_on_is_left_to_ocr_not_recovered() -> None:
+    """§32.85 sends an unread page to OCR; recovering its layer here would index the very text
+    that policy asked a second engine to read."""
+    from eulen.knowledge.ingestion import structural
+    from tests.eulen.knowledge.ingestion.conftest import boxed_paragraph_pdf
+
+    recovered, notes = structural._recover(
+        boxed_paragraph_pdf(), _document_with_pages({1: 612.0}), skip=frozenset({1})
+    )
+
+    assert recovered == {}
+    assert notes == []
+
+
+@pytest.mark.parametrize(
+    ("box", "behind"),
+    [
+        ("q 0.9 g 66 618 470 76 re f Q", True),
+        ("q 0.5 g 66 618 470 76 re f Q", False),
+        ("q 0 g 66 600 470 108 re f Q", False),
+        ("q 0 g 66 666 470 14 re f Q", False),
+    ],
+)
+def test_a_filled_box_never_costs_a_page_its_text(
+    parser: DoclingParser, box: str, behind: bool
+) -> None:
+    """With the real layout model. Whether it calls the box a picture is its decision and
+    differs between machines; that the page's six lines are in the parse is Eulen's, and does
+    not."""
+    from tests.eulen.knowledge.ingestion.conftest import PARAGRAPH_LINES, boxed_paragraph_pdf
+
+    parsed = parser.parse(boxed_paragraph_pdf(box, behind=behind))
+
+    from eulen.knowledge.ingestion.structural import _comparable
+
+    kept = _comparable(parsed.text)
+    assert [line for line in PARAGRAPH_LINES if _comparable(line) not in kept] == []
+
+
+def test_a_layer_that_cannot_be_read_is_named_not_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from eulen.knowledge.ingestion import structural
+
+    def unreadable(_data: bytes, _numbers: object) -> object:
+        raise RuntimeError("the backend gave up")
+
+    monkeypatch.setattr(structural, "_layer_lines", unreadable)
+
+    recovered, notes = structural._recover(
+        b"%PDF-1.4", _document_with_pages({1: 612.0}), skip=frozenset()
+    )
+
+    assert recovered == {}
+    assert notes == ["text layer not reconciled: RuntimeError"]
+
+
 def test_every_item_keeps_its_text_and_loses_only_what_cannot_be_addressed() -> None:
     """The parser output a highlight cannot resolve — no provenance, no page, a page with no
     size, a box with no area — keeps its text and travels unpaginated, never dropped and

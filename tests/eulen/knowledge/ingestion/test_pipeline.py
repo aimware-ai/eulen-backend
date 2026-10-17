@@ -379,16 +379,15 @@ def test_text_a_pdf_hides_from_a_reader_stays_in_the_layer_eulen_hands_the_parse
     not DoclingParser().available(),
     reason="The ingestion dependency group is not installed; the structural parser is absent.",
 )
-def test_hidden_text_the_layout_model_reads_is_indexed() -> None:
-    """The same file through the whole pipeline. What the layout model then does with a line is
-    its own: a line under a filled rectangle reached the chunks on one machine and not on
-    another (CI), so it is not asserted here, and it is the one thing §32.84 does not promise.
-    White, invisible, one-point and switched-off-layer text are indexed wherever this runs."""
+def test_hidden_text_is_indexed_whatever_the_layout_model_makes_of_it() -> None:
+    """The same file through the whole pipeline. The line under the black rectangle reached the
+    chunks on one machine and not on another (CI run 38984504359): the layout model's reading
+    of a filled shape differs with the hardware. The parser now puts back any line of the text
+    layer the model dropped (§32.90), so all five kinds are indexed wherever this runs."""
     pipeline = Pipeline(parsers={IngestionRoute.PAGED: DoclingParser()})
 
     extraction = pipeline.extract(hidden_text_pdf(), declared_mime=PDF)
 
     indexed = " ".join(" ".join(chunk.text.split()) for chunk in extraction.chunks)
     assert extraction.document.born_digital
-    stable = [kind for kind in HIDDEN_TEXT_LINES if kind != "covered"]
-    assert [kind for kind in stable if HIDDEN_TEXT_LINES[kind] not in indexed] == []
+    assert [kind for kind, line in HIDDEN_TEXT_LINES.items() if line not in indexed] == []

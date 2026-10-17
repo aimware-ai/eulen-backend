@@ -33,9 +33,11 @@ from __future__ import annotations
 
 import io
 import logging
+import re
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -214,7 +216,7 @@ class DoclingParser:
         protocol that cannot be substituted — which is the whole point of §10.3.4's
         engine-agnostic pipeline.
         """
-        from docling.datamodel.base_models import ConversionStatus
+        from docling.datamodel.base_models import ConversionStatus, InputFormat
         from docling_core.types.io import DocumentStream
 
         try:
@@ -229,11 +231,17 @@ class DoclingParser:
         if result.status not in (ConversionStatus.SUCCESS, ConversionStatus.PARTIAL_SUCCESS):
             raise DocumentParseError(ENGINE_NAME, f"conversion status {result.status.value}")
 
+        unread = _unread_pages(result)
+        recovered: dict[int, list[ParsedBlock]] = {}
+        notes: list[str] = []
+        if result.input.format is InputFormat.PDF:
+            recovered, notes = _recover(data, result.document, skip=frozenset(unread))
         return _translate(
             result.document,
             engine=ENGINE_NAME,
-            warnings=tuple(dict.fromkeys(_warning(error) for error in result.errors)),
-            unread_pages=_unread_pages(result),
+            warnings=tuple(dict.fromkeys([*(_warning(e) for e in result.errors), *notes])),
+            unread_pages=unread,
+            recovered=recovered,
         )
 
 
@@ -391,12 +399,178 @@ def _blocks(document: Any) -> Iterator[tuple[int | None, ParsedBlock]]:
         yield number, ParsedBlock(text=text, kind=kind, page=number, bbox=rect)
 
 
+@dataclass(frozen=True, slots=True)
+class _Line:
+    """One line of a page's text layer, with where it is."""
+
+    text: str
+    box: Box | None
+
+
+LAYER_LINE_MINIMUM: Final = 12
+"""How many letters and digits a text-layer line needs before its absence from the parse counts.
+
+A line shorter than this is a fragment - a hyphenated tail, a superscript, a figure's axis tick -
+and whether Docling kept it says nothing about whether it lost something. The shortest line
+whose loss mattered in the pages measured is a clause."""
+
+_NOT_LETTERS: Final = re.compile(r"[\W_]+")
+
+
+def _comparable(text: str) -> str:
+    """Text reduced to what survives Docling's cleaning: letters and digits, case folded.
+
+    Docling rejoins hyphenated words, re-spaces and re-flows lines, so a layer line is looked
+    for in the parse by what it is made of rather than by how it is spaced or broken.
+    """
+    return _NOT_LETTERS.sub("", text).casefold()
+
+
+def _parsed_text(document: Any) -> dict[int, str]:
+    """For each page, everything the parse says on it, reduced by `_comparable`.
+
+    Every item counts - a table's cells, a caption, a heading, the furniture the chunker will
+    drop - and an item that runs across pages counts on each, so a line is "missing" only if
+    nothing Docling kept on its page contains it.
+    """
+    gathered: dict[int, list[str]] = {}
+    for item, _level in document.iterate_items():
+        text = _text(item, _label(item))
+        if not text:
+            continue
+        for provenance in getattr(item, "prov", None) or []:
+            gathered.setdefault(int(getattr(provenance, "page_no", 0) or 0), []).append(text)
+    return {number: _comparable(" ".join(parts)) for number, parts in gathered.items()}
+
+
+def _layer_lines(data: bytes, numbers: Sequence[int]) -> Iterator[tuple[int, list[_Line]]]:
+    """The text layer of the given pages, a line at a time, read the way the parse read it.
+
+    Through `docling-parse`, the backend Docling itself reads a PDF with, so a line the layout
+    stage did not keep is judged against the same cells it was given. A page is unloaded once
+    read: the backend caches every decoded page.
+    """
+    from docling_parse.pdf_parser import DoclingPdfParser
+
+    document = DoclingPdfParser().load(io.BytesIO(data), lazy=True)
+    try:
+        for number in numbers:
+            try:
+                page = document.get_page(number)
+                lines = [_Line(text=cell.text, box=_cell_box(cell)) for cell in page.textline_cells]
+            finally:
+                document.unload_pages((number, number + 1))
+            yield number, lines
+    finally:
+        document.unload()
+
+
+def _cell_box(cell: Any) -> Box | None:
+    try:
+        box = cell.rect.to_bounding_box()
+        return Box(x0=float(box.l), y0=float(box.b), x1=float(box.r), y1=float(box.t)).ordered()
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _missing(lines: Sequence[_Line], covered: str) -> list[list[_Line]]:
+    """The runs of consecutive layer lines that the parse does not contain.
+
+    A line starts a run only if it is long enough to judge (`LAYER_LINE_MINIMUM`) and absent;
+    a short line inside a run is carried with it, so the recovered text reads as the layer does.
+    """
+    runs: list[list[_Line]] = []
+    current: list[_Line] = []
+    for line in lines:
+        letters = _comparable(line.text)
+        absent = len(letters) >= LAYER_LINE_MINIMUM and letters not in covered
+        fragment = 0 < len(letters) < LAYER_LINE_MINIMUM
+        if absent or (current and fragment):
+            current.append(line)
+        elif current:
+            runs.append(current)
+            current = []
+    if current:
+        runs.append(current)
+    return runs
+
+
+def _block_of(run: Sequence[_Line], number: int, geometry: Page | None) -> ParsedBlock:
+    """One recovered run as a paragraph block, addressed like every other (§10.4)."""
+    text = " ".join(line.text.strip() for line in run if line.text.strip())
+    boxes = [line.box for line in run if line.box is not None]
+    if geometry is not None and boxes:
+        union = Box(
+            x0=min(box.x0 for box in boxes),
+            y0=min(box.y0 for box in boxes),
+            x1=max(box.x1 for box in boxes),
+            y1=max(box.y1 for box in boxes),
+        )
+        try:
+            return ParsedBlock(
+                text=text, kind=BlockKind.TEXT, page=number, bbox=normalise(union, geometry)
+            )
+        except DegenerateBoxError:
+            pass
+    return ParsedBlock(text=text, kind=BlockKind.TEXT)
+
+
+def _recover(
+    data: bytes, document: Any, *, skip: frozenset[int]
+) -> tuple[dict[int, list[ParsedBlock]], list[str]]:
+    """Text the layout stage dropped, put back from the text layer (§32.90).
+
+    **Docling's layout model decides what is text, and it can decide wrongly for a whole page.**
+    A light or dark filled box behind or over a paragraph - a textbook's callout, a shaded
+    sidebar, a redaction bar - made the model call the region a picture, and every line of the
+    page vanished from the parse: no error, no warning, a page with a text layer and nothing
+    indexed (reproduced: six lines, one grey rectangle, zero lines kept). The same page under
+    a different CPU's floating point can come out whole, which is how a test passed on one
+    machine and failed on another. A layout model is the wrong place to rest a guarantee.
+
+    So the guarantee is made from what is deterministic: the text layer. Every line of it long
+    enough to judge that the parse does not contain is kept, as a paragraph block with its own
+    rectangle, after the page's other blocks, and counted on the page
+    (`ParsedPage.recovered_characters`). Measured on four real papers this adds 0.2-0.6% of
+    their characters - margin stamps, a few reference lines, and the text inside figures, which
+    §32.84's standard (content is not discarded on a model's say-so) keeps.
+
+    **Pages Docling failed on are not touched**: they are `unread_pages`, and the pipeline reads
+    them with OCR (§32.85); recovering their layer here would index the very text that policy
+    sent for a second opinion. A page this cannot read is named in a warning, not skipped
+    silently.
+    """
+    parsed = _parsed_text(document)
+    numbers = sorted(
+        number
+        for number in (getattr(document, "pages", None) or {})
+        if number >= 1 and number not in skip
+    )
+    geometries: dict[int, Page | None] = {}
+    recovered: dict[int, list[ParsedBlock]] = {}
+    notes: list[str] = []
+    try:
+        for number, lines in _layer_lines(data, numbers):
+            runs = _missing(lines, parsed.get(number, ""))
+            if not runs:
+                continue
+            if number not in geometries:
+                geometries[number] = _page_geometry(document.pages.get(number))
+            recovered[number] = [_block_of(run, number, geometries[number]) for run in runs]
+            notes.append(f"text layer recovered on page {number}")
+    except Exception as error:
+        logger.warning("The text layer could not be reconciled with the parse", exc_info=True)
+        notes.append(f"text layer not reconciled: {type(error).__name__}")
+    return recovered, notes
+
+
 def _translate(
     document: Any,
     *,
     engine: str,
     warnings: tuple[str, ...],
     unread_pages: tuple[int, ...] = (),
+    recovered: Mapping[int, Sequence[ParsedBlock]] | None = None,
 ) -> ParsedDocument:
     """A `DoclingDocument` in §10.4's schema.
 
@@ -413,11 +587,21 @@ def _translate(
         else:
             paginated.setdefault(number, []).append(block)
 
+    supplied: dict[int, int] = {}
+    for number, blocks in (recovered or {}).items():
+        for block in blocks:
+            if block.page is None:
+                loose.append(block)
+            else:
+                paginated.setdefault(number, []).append(block)
+                supplied[number] = supplied.get(number, 0) + len(block.text)
+
     pages = tuple(
         ParsedPage(
             number=number,
             blocks=tuple(paginated[number]),
             replacement_ratio=_replacement_ratio(paginated[number]),
+            recovered_characters=supplied.get(number, 0),
         )
         for number in sorted(paginated)
     )

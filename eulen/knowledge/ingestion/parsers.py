@@ -130,6 +130,10 @@ class ParsedPage:
     at `>= 0.3`.
     """
 
+    recovered_characters: int = 0
+    """How many of this page's characters the layout stage dropped and the text layer supplied
+    (§32.90): zero for every page a parser read whole, which is nearly all of them."""
+
     @property
     def text(self) -> str:
         return "\n".join(block.text for block in self.blocks if block.text.strip())
