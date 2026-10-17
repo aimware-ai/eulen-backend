@@ -10,6 +10,13 @@ production image itself: `.github/workflows/ci.yml` builds `deploy/diagram-brows
 and names it in `EULEN_TEST_DIAGRAM_BROWSER_URL` before the suite runs, so these tests render
 through the container a deployment runs and cannot skip. Elsewhere they start Playwright's
 own server locally, and skip, saying why, where no browser is installed to serve.
+
+**A dispatched run that cannot build that image skips the renders by name, and never quietly
+renders through something else.** When the image's builder cannot reach Microsoft's registry or
+npm, the run's author may pass `skip_diagram_browser` — refused for a push, a pull request, an
+empty selection and any selection naming this file — and CI then sets
+`EULEN_SKIP_DIAGRAM_BROWSER` so the renders below skip with the reason stated rather than
+falling back to a local server, which is not the image a deployment renders through.
 """
 
 from __future__ import annotations
@@ -280,11 +287,26 @@ def test_an_altered_vendored_mermaid_is_refused(
 BROWSER_URL_VARIABLE = "EULEN_TEST_DIAGRAM_BROWSER_URL"
 """Where CI names the running `deploy/diagram-browser` container."""
 
+BROWSER_SKIPPED_VARIABLE = "EULEN_SKIP_DIAGRAM_BROWSER"
+"""Where a dispatched CI run says it could not build that container (`skip_diagram_browser`).
+
+Set by `.github/workflows/ci.yml` for that one combination, and never for a push, a pull
+request, the full gate or a selection that names this file. The renders skip rather than fall
+back to a local Playwright server: a local browser is not the image a deployment renders
+through, which is the whole claim these tests make.
+"""
+
 
 @pytest.fixture
 async def browser_endpoint() -> AsyncIterator[str]:
     """A diagram browser's endpoint: CI's production container, or a local Playwright server
     started exactly as the container starts one — a secret path, the default server mode."""
+    if os.environ.get(BROWSER_SKIPPED_VARIABLE):
+        pytest.skip(
+            "this dispatched run skipped the diagram-browser image "
+            f"({BROWSER_SKIPPED_VARIABLE} is set), and a local server is not the image a "
+            "deployment renders through"
+        )
     configured = os.environ.get(BROWSER_URL_VARIABLE)
     if configured:
         yield configured
