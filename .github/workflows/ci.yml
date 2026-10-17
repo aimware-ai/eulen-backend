@@ -67,6 +67,17 @@ on:
         required: false
         default: ""
         type: string
+      skip_diagram_browser:
+        description: >-
+          Skip the diagram browser's image build, its server, and the renders that need
+          them, for a dispatched run that names tests of its own. For a Docker pull or
+          build that will not complete, which otherwise fails the build before pytest is
+          reached. Rejected on a push or a pull request, and rejected without a selection
+          that leaves the diagram renders out. Every run that uses it says so in the log
+          and in the step summary.
+        required: false
+        default: false
+        type: boolean
       calibrate:
         description: >-
           Also re-measure §18.5's hold calibration against the live provider and upload the
@@ -475,7 +486,15 @@ jobs:
       # throwaway token, and named to the tests in EULEN_TEST_DIAGRAM_BROWSER_URL. A step of its
       # own, so an image that does not build or a server that does not come up fails the build
       # by name here, instead of letting `tests/eulen/workspace/test_diagrams.py`'s renders skip.
+      #
+      # **The one way past it is `skip_diagram_browser`**, for a dispatched run whose registry
+      # or Docker daemon will not complete the pull: the image is built from the vendored
+      # assets and nothing this workflow could cache, so an infrastructure fault here would
+      # otherwise fail a build that has no defect in it. The condition below is that skip and
+      # nothing else, so the step still runs on every push and every pull request, and a
+      # dispatched run without the flag behaves exactly as it did before there was one.
       - name: Diagram browser
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_diagram_browser) }}
         run: |
           token="$(openssl rand -hex 24)"
           docker build --file deploy/diagram-browser/Dockerfile --tag eulen-diagram-browser .
@@ -496,12 +515,50 @@ jobs:
       # The selection reaches the shell as an environment variable rather than as an
       # interpolated expression, so a dispatch input is data to pytest and never script to
       # bash. Unquoted on purpose: several paths are several arguments.
+      #
+      # A skipped diagram browser is never silent, and never takes the renders with it as a
+      # side effect: the skip is refused unless the run was dispatched *and* named the tests it
+      # runs *and* left `tests/eulen/workspace/test_diagrams.py` out, so the tests that were
+      # not run were not run because somebody wrote a selection that excluded them. The
+      # warning and the summary are what tell a reader the rendered-image path was not
+      # exercised here.
       - name: pytest
         id: pytest
         env:
           SELECTED_TESTS: ${{ inputs.tests }}
           STOP_EVALUATION: ${{ inputs.stop_evaluation }}
+          SKIP_DIAGRAM_BROWSER: ${{ inputs.skip_diagram_browser }}
         run: |
+          if [ "$SKIP_DIAGRAM_BROWSER" = 'true' ]; then
+            if [ "$GITHUB_EVENT_NAME" != 'workflow_dispatch' ]; then
+              echo "::error::The diagram browser may only be skipped on an explicit dispatch."
+              exit 1
+            fi
+            if [ -z "$SELECTED_TESTS" ]; then
+              echo "::error::The diagram browser may only be skipped when the run names its tests."
+              exit 1
+            fi
+            for selected in $SELECTED_TESTS; do
+              case "$selected" in
+                *test_diagrams.py*)
+                  echo "::error::A selection that includes tests/eulen/workspace/test_diagrams.py"
+                  echo "::error::cannot be run without the diagram browser it renders through."
+                  exit 1
+                  ;;
+              esac
+            done
+            echo "::warning title=Diagram browser skipped::The image build, its server and the"
+            echo "::warning::renders in tests/eulen/workspace/test_diagrams.py did not run in this"
+            echo "::warning::dispatched selection. The merge gate is unchanged."
+            {
+              echo "## Diagram browser skipped"
+              echo ""
+              echo "This dispatched run named its tests and left"
+              echo "\`tests/eulen/workspace/test_diagrams.py\` out, so the image build, its server"
+              echo "and those renders did not run. Every other check ran in full, and no push or"
+              echo "pull request can take this path."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
           if { [ "$STOP_EVALUATION" = 'workload' ] || [ "$STOP_EVALUATION" = 'visual' ]; } && [ -z "$SELECTED_TESTS" ]; then
             echo "::error::The workload requires an explicit scoped test selection."
             exit 1
