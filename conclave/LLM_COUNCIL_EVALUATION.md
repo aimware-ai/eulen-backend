@@ -189,3 +189,19 @@ Method for every row: read in full, line by line, unless stated otherwise.
 | Behaviour on Postgres 18 and Redis 8 | **Unverified.** Executions ran on the deviations in 3.1. |
 | `main.py` 110–115 persisting the failure string (R7) and the request-bound generator behaviour (R12) | **Traced, not executed.** |
 | Every tracked file of our repository not named in 3.3 | **Not read.** |
+
+---
+
+## 4. Disposition
+
+Written after the three accepted findings were implemented on `worktree-council-progress-and-history` (2026-10-16, from `main` at `a764842`). §1–§3 are the examination and are left as they were; where the tree has moved since, this section says so rather than the earlier text being rewritten.
+
+| Item | Outcome |
+|---|---|
+| F1 — a running session reports each stage | **Implemented.** Each stage boundary is announced on §7.5's per-student channel as it finishes, after that stage's rows are stored, carrying the session id and the stage and nothing about the calls behind it (`EventKind.COUNCIL_STAGE`; `eulen/agent/council.py`, `eulen/chat/streaming.py`). Never able to fail the session: an unreachable channel costs the event, not the deliberation. |
+| F1 — the route that delivers it | **A defect in our own tree, found on the way and fixed.** `GET /v1/events` replayed what the channel held and closed, so a stage event could only reach a client on its next reconnect. It now follows live — everything since `Last-Event-ID`, then what arrives while the connection is open, keep-alives through the quiet stretches — and ends on a terminal event as a generation's stream does (`eulen/chat/router.py`; §7.5). |
+| F2 — sessions can be enumerated | **Implemented.** `GET /v1/council/sessions`: the caller's own, ordered `(created_at, id)` descending over the existing `ix_council_sessions_user_id_created_at` index, cursor-paginated through `workspace/pagination.py`, returning id, question, status, `created_at` and `finished_at`. Deliberately not gated on the Council entitlement — §19.5 makes a downgrade dormant rather than destructive, and the single-session read has never been gated — so its empty state is an empty list rather than a refusal (§13.5). |
+| F3 — a stable position | **Already persisted; now returned.** `council_takes.position`, the `(stage, position)` ordering and the resumed-call idempotency it buys were in place before this branch, and the read route already ordered by them; the response row now carries `position` as well, so a review's `Take N` resolves from the row that carries it rather than from list order or role text. |
+| §1's premises that `main` had already closed | This examination's baseline is `6e97525` (an ancestor of `a764842`). Between them the agentic-boundary work mounted `GET /v1/council/sessions/{id}/stream` and the cancel route — so X16's `404`s no longer hold — made `agent_role` the panelist's label with migration 0026 rewriting stored rows, moved each stage's calls into a task group, and introduced `position`. §1's `Why` (b)–(d) for F1 and the R6/R7 notes describe the earlier tree. |
+| The rejected items | Unchanged and still closed. In particular R9's rejection of an auxiliary title call is why F2's list returns the stored `question`: a list of one's own questions needs no generated label, and a session's deliberation stays the single-session read. |
+
