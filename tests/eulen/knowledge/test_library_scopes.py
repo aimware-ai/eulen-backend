@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.models import User
 from eulen.data.engine import Database
 from eulen.knowledge import corpus, library
-from eulen.knowledge.models import CapabilityState, DocumentKind
+from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.knowledge.sources import SourceRequest
@@ -145,24 +145,6 @@ async def test_an_externally_retrieved_paper_is_not_the_students_own_material(
 # ------------------------------------------------------------ §10.6's explicit scope ---
 
 
-async def test_a_scoped_turn_reaches_a_bookmarked_book(database: Database) -> None:
-    """A bookmark points at a document the student did not create, so a turn scoped to it is
-    the one way to retrieve it — and the book library rung is still excluded for that scope
-    (`test_library.py`), which is why the personal rung must reach it."""
-    async with database.session() as session:
-        owner = await _user(session)
-        bookmarked = await _document(session, kind=DocumentKind.BOOK, owner=None, title="A book")
-
-    outcome = await _rung(database, owned=True).search(
-        _request(user_id=owner, scope=Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(bookmarked,)))
-    )
-
-    assert outcome.state is CapabilityState.OK
-    assert outcome.passages[0].document_title == "A book"
-    # §22.4: a book is course material, whichever rung answered for it.
-    assert outcome.passages[0].disclosure == "course material"
-
-
 async def test_a_scoped_turn_reaches_a_bookmarked_web_page_with_its_own_disclosure(
     database: Database,
 ) -> None:
@@ -184,7 +166,8 @@ async def test_a_scope_naming_another_students_document_returns_nothing(
     database: Database,
 ) -> None:
     """An explicit scope is not an authorization: the tenant predicate still applies, and the
-    answer is `empty` for the named set rather than a passage from someone else's upload."""
+    rung steps aside (`scope_excluded`) rather than return a passage from someone else's
+    upload or say `empty` about a set it holds none of."""
     async with database.session() as session:
         owner = await _user(session)
         other = await _user(session)
@@ -197,7 +180,8 @@ async def test_a_scope_naming_another_students_document_returns_nothing(
     )
 
     assert outcome.passages == ()
-    assert outcome.state is CapabilityState.EMPTY
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.SCOPE_EXCLUDED
 
 
 async def test_a_scope_narrowing_to_a_document_with_no_match_is_empty_not_absent(

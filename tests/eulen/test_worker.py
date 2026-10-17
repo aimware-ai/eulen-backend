@@ -231,7 +231,6 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         deliver_outbound_events,
         snapshot_health,
         roll_usage_windows,
-        sweep_exports,
         sweep_superseded_chunks,
         sweep_stalled_ingestions,
         sweep_exports,
