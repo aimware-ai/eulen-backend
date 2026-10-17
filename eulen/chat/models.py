@@ -520,6 +520,22 @@ class Generation(Base, UserScopedMixin):
     """
 
     provider_request_id: Mapped[str | None] = mapped_column(default=None)
+    finish_reason: Mapped[str | None] = mapped_column(default=None)
+    """Why the provider's call ended, as the provider said it (§9.3, §18.5).
+
+    Stored as text for `reasoning_effort`'s reason: it records what the route said on the
+    day it said it, and a native enum would turn the next correction to the route's
+    vocabulary into a migration over historical rows that were accurate when written.
+
+    **`length` is the value that matters**: it means the answer was cut off at the call's
+    own output bound, which is a fact about what a student read rather than only about what
+    the provider did. Before this column existed the field was carried by the client and
+    read by nothing, so a truncated answer was stored, reported and charged as a normal
+    completion — recorded in the harness evaluation as the F1 finding, and the reason
+    `chat.streaming.EventKind.TRUNCATED` now reaches the client.
+
+    Null means the route reported no finish reason, which is a real state and not zero.
+    """
     error_code: Mapped[str | None] = mapped_column(default=None)
     """The typed failure this generation ended on, or null (§26.3, §20.5).
 

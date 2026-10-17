@@ -298,6 +298,7 @@ def install(app: FastAPI, handler: Transport) -> ChatRuntime:
             knowledge=runtime.knowledge,
             context_budget=262_144,
             memory_lexing=memory_lexing(runtime.settings),
+            summaries=runtime.summaries,
             embed=None,
         ),
         # Turns run in-process; a turn's post-turn jobs are recorded and exercised

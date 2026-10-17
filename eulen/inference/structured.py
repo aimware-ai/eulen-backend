@@ -63,6 +63,7 @@ from instructor.core.exceptions import IncompleteOutputException, InstructorRetr
 from pydantic import BaseModel, ValidationError
 
 from eulen.inference.client import (
+    EmptyCompletionError,
     InferenceClient,
     InferenceError,
     InferenceRequest,
@@ -265,13 +266,24 @@ class StructuredOutput:
                 schema=json.dumps(response_model.model_json_schema(), ensure_ascii=False)
             )
         )
-        completion = await self._client.complete(
-            replace(
-                request,
-                messages=(*request.messages, instruction),
-                response_format=JSON_OBJECT_FORMAT,
+        try:
+            completion = await self._client.complete(
+                replace(
+                    request,
+                    messages=(*request.messages, instruction),
+                    response_format=JSON_OBJECT_FORMAT,
+                )
             )
-        )
+        except EmptyCompletionError as empty:
+            # The retry answered with nothing, which is the same shape as an answer that did
+            # not validate: an attempt the provider billed and Eulen threw away, so it is
+            # platform cost and not the student's (§18.9 Group B, `structured_retry`). Caught
+            # only to keep the `usage` the client raises with — the client records nothing,
+            # because the call it made returned no `Completion` to record from.
+            raise StructuredOutputError(
+                f"The retry produced no {response_model.__name__}.",
+                discarded=(*discarded, empty.usage),
+            ) from empty
         repaired = json_repair.repair_json(completion.message.content)
         try:
             # `repair_json` is typed as returning any JSON value because it can be asked

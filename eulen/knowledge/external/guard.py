@@ -69,12 +69,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import logging
 import re
 import socket
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final
 from urllib.parse import urlsplit, urlunsplit
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_SCHEMES: Final[frozenset[str]] = frozenset({"http", "https"})
 """The only two schemes an externally fetched URL may carry.
@@ -164,6 +168,68 @@ behind one. `ipaddress` calls the prefix global, so the check unwraps it."""
 _NAT64_LOCAL_USE: Final = ipaddress.ip_network("64:ff9b:1::/48")
 """RFC 8215's local-use NAT64 prefix: by definition an operator's own translation range, so
 never a public destination."""
+
+_IPV4_COMPATIBLE: Final = ipaddress.ip_network("::/96")
+"""RFC 4291's IPv4-compatible range, deprecated and still routable through some stacks.
+
+`::7f00:1` is `127.0.0.1` to anything that implements the old rule, and `ipaddress` reports
+both `is_global` and every v4 predicate as though it were an ordinary global unicast address —
+which is why it needed naming here rather than falling out of the positive predicate. Nothing
+legitimate resolves to it: the range was deprecated precisely because it has no use.
+
+**Refused whole rather than unwrapped.** Unwrapping it, as the mapped form is unwrapped, would
+admit `::a.b.c.d` for a public IPv4 destination; but no correct deployment serves one, and a
+representations table that admits the obsolete spelling is a table with a hole in it.
+"""
+
+_IPV4_TRANSLATED: Final = ipaddress.ip_network("::ffff:0:0:0/96")
+"""RFC 2765 (SIIT) IPv4-translated addresses: `::ffff:0:7f00:1` is `127.0.0.1` again.
+
+Disjoint from the IPv4-*mapped* range (`::ffff:0:0/96`) that `ipaddress.ipv4_mapped` handles:
+the mapped form puts the address in the last 32 bits after 80 bits of zero, while this one
+carries an extra zero group before it, which is exactly why the library's own unwrapping does
+not see it and P3 measured it admitted.
+"""
+
+NAT64_DISCOVERY_NAME: Final = "ipv4only.arpa"
+"""RFC 7050's well-known name for finding the resolver's own DNS64 prefix.
+
+It carries AAAA records **only** when a DNS64 is synthesising them, and the value it carries is
+this host's prefix with the well-known IPv4 pair placed through it — so a successful lookup is
+positive evidence of the prefix, and a failure is evidence that the resolver translates nothing
+and therefore cannot have produced a NAT64 address for any other name either.
+"""
+
+NAT64_WELL_KNOWN_IPV4: Final[frozenset[str]] = frozenset({"192.0.0.170", "192.0.0.171"})
+"""The two addresses RFC 7050 places inside `ipv4only.arpa`'s AAAA records.
+
+Both, because a resolver may answer with either or both — `.170` is the historical one and
+`.171` is the address RFC 7050 §3 added for the case where the original was already in use.
+"""
+
+_NAT64_PREFIX_LENGTHS: Final[tuple[int, ...]] = (32, 40, 48, 56, 64, 96)
+"""Every prefix length RFC 6052 admits, and the order they are tested in.
+
+The IPv4 bits sit in a *different place* at each length, so the record's own value is the only
+evidence about which one this resolver uses: the extraction below succeeds for exactly the
+length in force, because the payload it recovers has to be RFC 7050's well-known pair.
+"""
+
+NAT64_PREFIX_TTL_SECONDS: Final = 600.0
+"""How long a discovered prefix is trusted (§4.4).
+
+A prefix belongs to the network a deployment runs in rather than to a request, and re-deriving
+it per fetch would put a DNS query in front of every IPv6 hop for an answer that changes when an
+operator changes it. Ten minutes: long enough that the lookup is amortised to nothing, short
+enough that a fleet moved between networks notices within one of them.
+"""
+
+_nat64_discovered: tuple[float, ipaddress.IPv6Network | None] | None = None
+"""The last discovery and when it was made, or `None` before the first (see the TTL constant).
+
+Assignment rather than a lock: two threads racing to refresh it compute the same answer, and
+the worst case of the race is that both do the lookup.
+"""
 
 
 class SSRFRejectedError(ValueError):
@@ -289,7 +355,96 @@ def _as_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
         return None
 
 
-def _is_globally_routable(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+def _embedded_ipv4(packed: bytes, prefix_length: int) -> ipaddress.IPv4Address | None:
+    """The IPv4 address a NAT64 prefix of `prefix_length` embeds in `packed` (RFC 6052 §2.2).
+
+    Six placements, one per length, and the `u` octet at bits 64–71 of every length below `/96`
+    is skipped rather than read: RFC 6052 requires it to be zero and reserves it, so an address
+    that sets it is not one this function can recover an address from — and returning `None`
+    there is what makes a malformed embedding fail closed rather than be validated as the wrong
+    destination.
+    """
+    if prefix_length == 96:
+        return ipaddress.IPv4Address(packed[12:16])
+    if prefix_length == 64:
+        return ipaddress.IPv4Address(packed[9:13])
+    if prefix_length == 32:
+        return ipaddress.IPv4Address(packed[4:8])
+    if packed[8:9] != b"\x00":
+        return None
+    if prefix_length == 40:
+        return ipaddress.IPv4Address(packed[5:8] + packed[9:10])
+    if prefix_length == 48:
+        return ipaddress.IPv4Address(packed[6:8] + packed[9:11])
+    if prefix_length == 56:
+        return ipaddress.IPv4Address(packed[7:8] + packed[9:12])
+    return None
+
+
+def _nat64_prefix_of(address: ipaddress.IPv6Address) -> ipaddress.IPv6Network | None:
+    """The NAT64 prefix `address` reveals about the resolver that produced it (RFC 7050).
+
+    Recognised by trying every length RFC 6052 admits and keeping the one whose extraction
+    returns RFC 7050's well-known pair: `ipv4only.arpa` is the one name whose value is *known*
+    in advance, which is what makes the length recoverable from a single answer.
+    """
+    packed = address.packed
+    for length in _NAT64_PREFIX_LENGTHS:
+        embedded = _embedded_ipv4(packed, length)
+        if embedded is not None and str(embedded) in NAT64_WELL_KNOWN_IPV4:
+            prefix = packed[: length // 8] + bytes(16 - length // 8)
+            return ipaddress.IPv6Network((prefix, length))
+    return None
+
+
+def discover_nat64_prefix(*, resolver: Resolver = system_resolver) -> ipaddress.IPv6Network | None:
+    """The resolver's own NAT64 prefix, per RFC 7050, or `None` where it has none.
+
+    **Positive evidence, not a guess.** A NAT64 prefix is a deployment's own translation range
+    and is discoverable only from inside that deployment: resolve `ipv4only.arpa`, and a
+    resolver that translates anything answers with the prefix in force. `None` means this
+    resolver synthesises nothing, so it cannot hand back a NAT64 address for any other name
+    either — which is why "no prefix found" is a safe answer rather than an unknown one.
+
+    Never raises: a lookup that fails, times out, answers with nothing, or reaches a resolver
+    double that only knows the hosts a test asked about is the `None` case. That breadth is
+    deliberate — discovery is an *extra* check layered over the rejections above it, and a
+    guard whose security decision depended on this succeeding would have made the safe answer
+    the fragile one. What it protects is the address a DNS64 would otherwise have synthesised,
+    and a resolver that cannot answer at all is not one that synthesises.
+    """
+    try:
+        answers = resolver(NAT64_DISCOVERY_NAME, 0)
+    except Exception:
+        logger.info(
+            "DNS64 prefix discovery did not answer; no NAT64 translation assumed", exc_info=True
+        )
+        return None
+    for candidate in answers:
+        answer = _as_ip(candidate)
+        if isinstance(answer, ipaddress.IPv6Address):
+            prefix = _nat64_prefix_of(answer)
+            if prefix is not None:
+                return prefix
+    return None
+
+
+def _nat64_in_force(*, resolver: Resolver = system_resolver) -> ipaddress.IPv6Network | None:
+    """`discover_nat64_prefix`, cached for `NAT64_PREFIX_TTL_SECONDS` (§4.4)."""
+    global _nat64_discovered
+    moment = time.monotonic()
+    if _nat64_discovered is not None and moment - _nat64_discovered[0] < NAT64_PREFIX_TTL_SECONDS:
+        return _nat64_discovered[1]
+    prefix = discover_nat64_prefix(resolver=resolver)
+    _nat64_discovered = (moment, prefix)
+    return prefix
+
+
+def _is_globally_routable(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    *,
+    nat64: ipaddress.IPv6Network | None = None,
+) -> bool:
     """Whether an address is a unicast destination out on the public internet (§21.4).
 
     **One positive predicate rather than a list of exclusions.** `is_global` is false for
@@ -298,7 +453,7 @@ def _is_globally_routable(address: ipaddress.IPv4Address | ipaddress.IPv6Address
     NAT range that `is_private` alone reports as false. Enumerating exclusions instead would
     mean the next reserved allocation is admitted until somebody notices.
 
-    Three cases `is_global` alone gets wrong for this purpose, each found by probing it:
+    Five cases `is_global` alone gets wrong for this purpose, each found by probing it:
 
     - **Multicast.** `224.0.0.1` and `ff02::1` are "global" to the predicate and are not a
       destination a fetch can have; admitting them makes the guard's answer depend on what
@@ -312,6 +467,17 @@ def _is_globally_routable(address: ipaddress.IPv4Address | ipaddress.IPv6Address
       loopback of whatever sits behind the gateway — was admitted. The embedded address is
       what is validated. The local-use prefix `64:ff9b:1::/48` is an operator's own
       translation range and is refused outright.
+    - **The two obsolete IPv4-embedding forms**, `::/96` (compatible) and `::ffff:0:0:0/96`
+      (translated), are refused outright rather than unwrapped — see each constant. Both are
+      `is_global` to the library and both embed a v4 destination, which is the whole of what
+      made them a way past this function.
+    - **A NAT64 prefix that is not the well-known one.** RFC 6052 admits any network under
+      which an operator may translate, and no property of an address says whether it is one:
+      `2a00:1450:4001:64:0:a:0:1` is an ordinary address to this predicate and `10.0.0.1` to a
+      DNS64 that uses `/64`. `nat64` is that deployment's discovered prefix
+      (`discover_nat64_prefix`), and an address under it is validated by the IPv4 address it
+      carries, exactly as the well-known prefix is. `None` — no DNS64 in front of this
+      resolver — leaves the predicate reading the address as the ordinary unicast address it is.
     """
     if isinstance(address, ipaddress.IPv6Address):
         if address.ipv4_mapped is not None:
@@ -320,6 +486,13 @@ def _is_globally_routable(address: ipaddress.IPv4Address | ipaddress.IPv6Address
             return _is_globally_routable(ipaddress.IPv4Address(address.packed[-4:]))
         if address in _NAT64_LOCAL_USE:
             return False
+        if address in _IPV4_COMPATIBLE or address in _IPV4_TRANSLATED:
+            return False
+        if nat64 is not None and address in nat64:
+            embedded = _embedded_ipv4(address.packed, nat64.prefixlen)
+            if embedded is None:  # pragma: no cover — every admitted length recovers one
+                return False
+            return _is_globally_routable(embedded)
     if address.is_multicast:
         return False
     return bool(address.is_global)
@@ -441,7 +614,14 @@ def resolve_and_pin(url: str, *, resolver: Resolver = system_resolver) -> Pinned
     """
     admitted = _admit(url)
     if admitted.literal is not None:
+        # Re-validated with the deployment's own NAT64 prefix, which `_admit` could not know:
+        # it is written against the URL's spelling and resolves nothing (§21.4's "checked by
+        # syntax at creation and in full at each occurrence", read for a literal).
         addresses: tuple[str, ...] = (str(admitted.literal),)
+        if isinstance(admitted.literal, ipaddress.IPv6Address) and not _is_globally_routable(
+            admitted.literal, nat64=_nat64_in_force(resolver=resolver)
+        ):
+            raise SSRFRejectedError(url, f"{admitted.host} is not a globally routable address")
     else:
         try:
             answers = tuple(dict.fromkeys(resolver(admitted.host, admitted.port)))
@@ -449,9 +629,16 @@ def resolve_and_pin(url: str, *, resolver: Resolver = system_resolver) -> Pinned
             raise SSRFRejectedError(url, "the host could not be resolved") from error
         if not answers:
             raise SSRFRejectedError(url, "the host resolved to no addresses")
-        for candidate in answers:
-            answer = _as_ip(candidate)
-            if answer is None or not _is_globally_routable(answer):
+        # Discovered once, and only where an answer is IPv6: a name that resolved to v4 only
+        # cannot be pointing at a NAT64 translation, so the lookup would buy nothing.
+        routable = [_as_ip(candidate) for candidate in answers]
+        nat64 = (
+            _nat64_in_force(resolver=resolver)
+            if any(isinstance(answer, ipaddress.IPv6Address) for answer in routable)
+            else None
+        )
+        for answer in routable:
+            if answer is None or not _is_globally_routable(answer, nat64=nat64):
                 # One private answer rejects the whole name. A resolver that returns a
                 # public address and an internal one is the multi-answer form of rebinding,
                 # and admitting the name because *an* answer was acceptable would make the
@@ -509,10 +696,14 @@ __all__ = [
     "BLOCKED_SUFFIXES",
     "MAX_HOSTNAME_LENGTH",
     "MAX_URL_LENGTH",
+    "NAT64_DISCOVERY_NAME",
+    "NAT64_PREFIX_TTL_SECONDS",
+    "NAT64_WELL_KNOWN_IPV4",
     "PinnedUrl",
     "Resolver",
     "SSRFRejectedError",
     "admissible_url",
+    "discover_nat64_prefix",
     "normalise_url",
     "resolve_and_pin",
     "resolve_and_pin_async",

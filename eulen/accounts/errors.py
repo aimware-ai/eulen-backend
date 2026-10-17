@@ -214,6 +214,25 @@ class ErrorCode(StrEnum):
     safety layer. Distinct from `window_exhausted` by decision: waiting does not help and
     neither does upgrading — the message itself is what has to change."""
 
+    CONTEXT_OVERFLOW = "context_overflow"
+    """The provider refused the prompt because it outgrew the model's own context window.
+
+    **Distinct from `context_too_large`, whose remedy looks the same and is not.** That one is
+    Eulen's own floor refusing a message too long *by itself*, so no amount of clearing history
+    helps and its copy says so; this one is the provider refusing a prompt Eulen's budget
+    believed would fit, and there the length of the *conversation* is exactly what a student can
+    change. Collapsing them would also make "how often does the estimator under-count the real
+    window" unanswerable over the `generations` rows §25.3 reads — which is the one measurement
+    §8.7's reconciliation exists to produce.
+
+    **Not retryable, and this is the code that says so.** §20.5's `provider_unavailable` invites
+    a retry; a repetition of the same prompt fails identically every time.
+
+    Reaches a client only on a generation's own stream — `chat.streaming.error` publishes the
+    code and nothing else (§26.3) — so unlike a refusal a route returns there is no
+    `accounts.copy` entry behind it, and none is owed: a route that returned one would.
+    """
+
     ACTIVATION_KEY_INVALID = "activation_key_invalid"
     """§19.6's redeem refusal. One code for unknown, already-redeemed and lapsed, so a
     prober learns nothing from which one they got (§21.2)."""

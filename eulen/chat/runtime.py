@@ -160,6 +160,7 @@ def build_chat_runtime(
     """
     embed = build_embedder(settings, inference)
     stream = GenerationStream(redis)
+    summaries = SummaryCache(Cache(redis))
     return ChatRuntime(
         database=database,
         runner=TurnRunner(
@@ -169,6 +170,7 @@ def build_chat_runtime(
             knowledge=knowledge,
             context_budget=settings.context_budget_tokens,
             memory_lexing=memory_lexing(settings),
+            summaries=summaries,
             embed=embed,
             embedding_model=settings.embedding_model if embed is not None else None,
             diagram_max_characters=settings.diagram_max_characters,
@@ -181,7 +183,7 @@ def build_chat_runtime(
         hub=StreamHub(redis),
         redis=redis,
         settings=settings,
-        summaries=SummaryCache(Cache(redis)),
+        summaries=summaries,
         storage=storage,
         ingestion=ingestion,
         knowledge=knowledge,

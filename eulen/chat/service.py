@@ -56,6 +56,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
+from eulen.chat import titles
 from eulen.chat.models import (
     Generation,
     GenerationStatus,
@@ -843,8 +844,16 @@ async def rename(session: AsyncSession, thread: Thread, title: str) -> Thread:
 
     `title_generated` is set too, so the automatic pass never overwrites a name a student
     typed — which is the question that flag exists to answer (see `Thread.title_generated`).
+
+    **Normalised through `titles.safe`, the same function a generated title goes through.**
+    A title is one line of plain text rendered inside the client's own chrome, and a title
+    carrying a bidi override, an escape sequence or a NUL reorders or corrupts what sits
+    beside it — which matters most in a shared thread (§16.5), where one participant's title
+    renders for everybody. The normalised value is what the response returns, so a student
+    sees exactly what was stored rather than a title that quietly differs from what they
+    typed.
     """
-    thread.title = title
+    thread.title = titles.safe(title)
     thread.title_generated = True
     await session.flush()
     return thread

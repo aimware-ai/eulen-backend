@@ -228,6 +228,26 @@ class EventKind(StrEnum):
     DONE = "done"
     """The generation finished. Carries the assistant message id."""
 
+    TRUNCATED = "truncated"
+    """The answer stopped because the provider reached its output bound (§18.5, §7.5).
+
+    Emitted once, after the answer is persisted and before `done`, and only when the
+    provider's own finish reason says the call was cut off. **Deliberately not terminal**:
+    what the student has is a real answer that stopped early, not a failure — it is stored,
+    it is charged for, and it is what a reloaded thread shows — so the generation still
+    ends `complete` and `done` still follows.
+
+    It exists because the alternative is a student reading a sentence that stops mid-word
+    with nothing to explain it, which is the failure mode the competitive research names as
+    the sharpest complaint in this category (`EULEN_COMPETITIVE_LANDSCAPE.md`), in the same
+    shape as `GROUNDING` and `ATTACHMENTS_PENDING`: a state they would otherwise have to
+    infer from a pause.
+
+    **Carries an empty payload.** Nothing about why is a client's to render — not the bound,
+    not the reason, not a token count (§26.3, `EULEN_VOICE.md` §2.1) — and "the answer was
+    cut off, ask for the rest" is the same sentence whatever the bound was.
+    """
+
     ERROR = "error"
     """The generation failed, with a typed code (§26.3) and never a provider's own text."""
 
@@ -677,6 +697,16 @@ def diagrams(entries: Sequence[InlineDiagram]) -> Event:
 
 def done(*, message_id: str) -> Event:
     return Event(kind=EventKind.DONE, data={"message_id": message_id})
+
+
+def truncated() -> Event:
+    """The answer ended at the provider's output bound. See `EventKind.TRUNCATED`.
+
+    Nothing numeric in it, for the reason `EventKind.TRUNCATED` gives: the count belongs to
+    §25.3's monitoring, on the generation row, and a payload here would be Eulen publishing
+    an internal number on a surface a student reads.
+    """
+    return Event(kind=EventKind.TRUNCATED, data={})
 
 
 def error(code: str, details: Mapping[str, Any] | None = None) -> Event:

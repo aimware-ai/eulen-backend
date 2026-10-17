@@ -16,16 +16,20 @@ keep it closed.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import pytest
 
+from eulen.knowledge.external import guard
 from eulen.knowledge.external.guard import (
     MAX_URL_LENGTH,
+    NAT64_DISCOVERY_NAME,
     PinnedUrl,
     SSRFRejectedError,
     admissible_url,
+    discover_nat64_prefix,
     normalise_url,
     resolve_and_pin,
     resolve_and_pin_async,
@@ -362,6 +366,229 @@ def test_a_multicast_address_is_refused(url: str) -> None:
 def test_a_name_resolving_to_a_nat64_internal_address_is_refused() -> None:
     with pytest.raises(SSRFRejectedError):
         resolve_and_pin("http://example.com/", resolver=lambda host, port: ("64:ff9b::7f00:1",))
+
+
+# ------------------------------------------- the two obsolete IPv4-embedding forms (P3) ---
+#
+# `ipaddress` reports both of these as global unicast, and neither is unwrapped by
+# `ipv4_mapped`, so both were admitted until they were named. Executed against the previous
+# predicate, `::7f00:1` and `::ffff:0:7f00:1` both embedded `127.0.0.1` and both passed
+# (`dossier/deepseek-harness.md` §3.2, P3).
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::7f00:1]/",
+        "http://[::a9fe:a9fe]/",
+        "http://[::ffff:0:7f00:1]/",
+        "http://[::ffff:0:a9fe:a9fe]/",
+        "http://[::]/",
+        "http://[::1]/",
+    ],
+    ids=[
+        "compatible loopback",
+        "compatible metadata",
+        "translated loopback",
+        "translated metadata",
+        "unspecified",
+        "loopback",
+    ],
+)
+def test_an_obsolete_ipv4_embedding_form_is_refused(url: str) -> None:
+    """`::a.b.c.d` and `::ffff:0:a.b.c.d` are `127.0.0.1` to a stack that implements either.
+
+    Refused as ranges rather than unwrapped, and refused by *syntax* too — `admissible_url`
+    resolves nothing and this is a fact about how the address is written.
+    """
+    with pytest.raises(SSRFRejectedError):
+        admissible_url(url)
+    with pytest.raises(SSRFRejectedError):
+        resolve_and_pin(url, resolver=public_resolver)
+
+
+def test_the_mapped_form_is_still_validated_by_its_embedded_address() -> None:
+    """`::ffff:0:0/96` stays unwrapped, because that is the form a dual-stack socket uses.
+
+    `::ffff:93.184.216.34` reaches the same destination as the v4 address, so it is admitted
+    or refused with it — which is the check the obsolete forms are not given, because no
+    correct deployment serves one.
+    """
+    pinned = resolve_and_pin("http://[::ffff:5db8:d822]/", resolver=public_resolver)
+
+    # `ipaddress` renders a mapped address in its dotted form, which is the spelling the
+    # transport will use — the point being that this one is admitted and the obsolete forms
+    # above are not.
+    assert pinned.address == "::ffff:93.184.216.34"
+
+
+# ------------------------------------------ the deployment's own DNS64 prefix (RFC 7050) ---
+
+
+@pytest.fixture(autouse=True)
+def _forget_discovered_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A discovered prefix is process state, and a test must not inherit another's network."""
+    monkeypatch.setattr(guard, "_nat64_discovered", None)
+
+
+def _answer(prefix: str, ipv4: str = "192.0.0.170") -> str:
+    """What a DNS64 with `prefix` returns for a name whose AAAA record says `ipv4`.
+
+    The inverse of the extraction the guard performs, written placement by placement from
+    RFC 6052 §2.2 rather than derived from the guard's own table — a test that reused that
+    table would agree with it even where it was wrong.
+    """
+    network = ipaddress.ip_network(prefix)
+    length = network.prefixlen
+    packed = bytearray(network.network_address.packed)
+    embedded = ipaddress.IPv4Address(ipv4).packed
+    if length == 96:
+        packed[12:16] = embedded
+    else:
+        lead = min(4, 8 - length // 8)
+        packed[length // 8 : length // 8 + lead] = embedded[:lead]
+        packed[9 : 9 + (4 - lead)] = embedded[lead:]
+    return str(ipaddress.IPv6Address(bytes(packed)))
+
+
+def _nat64_resolver(prefix: str, address: str) -> Callable[[str, int], Sequence[str]]:
+    """A resolver in front of a DNS64 with `prefix`, answering `address` for every other name."""
+
+    def resolve(host: str, port: int) -> Sequence[str]:
+        if host == NAT64_DISCOVERY_NAME:
+            return (_answer(prefix),)
+        return (address,)
+
+    return resolve
+
+
+@pytest.mark.parametrize(
+    ("prefix", "length"),
+    [
+        ("64:ff9b::/96", 96),
+        ("2001:db8:6400::/64", 64),
+        ("2001:db8:5600::/56", 56),
+        ("2001:db8:4800::/48", 48),
+        ("2001:db8:100::/40", 40),
+        ("2001:db8::/32", 32),
+    ],
+)
+def test_the_resolvers_own_prefix_is_discovered_at_every_length(prefix: str, length: int) -> None:
+    """RFC 7050, and the reason the length has to be recovered rather than assumed.
+
+    The IPv4 bits sit in a different place at each of the six lengths RFC 6052 admits, so a
+    discovery that guessed one would extract the wrong address from four of these and validate
+    a destination nobody would ever reach.
+    """
+    discovered = discover_nat64_prefix(resolver=lambda host, port: (_answer(prefix),))
+
+    assert discovered is not None
+    assert discovered == ipaddress.ip_network(prefix)
+    assert discovered.prefixlen == length
+
+
+@pytest.mark.parametrize(
+    "prefix", ["64:ff9b::/96", "2001:db8:6400::/64", "2001:db8:4800::/48", "2001:db8::/32"]
+)
+def test_a_name_behind_a_discovered_prefix_is_validated_by_what_it_embeds(prefix: str) -> None:
+    """The case the well-known prefix cannot catch: an operator's own range.
+
+    Executed P3 measured this admitted — an address that is an ordinary global unicast to the
+    predicate and `10.0.0.1` to a DNS64 using that prefix, with no property of the address
+    distinguishing the two until the resolver is asked what it translates.
+    """
+    internal = _answer(prefix, ipv4="10.0.0.1")
+
+    with pytest.raises(SSRFRejectedError):
+        resolve_and_pin("http://example.com/", resolver=_nat64_resolver(prefix, address=internal))
+
+
+def test_a_name_behind_a_discovered_prefix_that_embeds_a_public_address_is_admitted() -> None:
+    """The same check, not a ban on the prefix: a public destination stays fetchable."""
+    public = _answer("2001:db8:6400::/64", ipv4="93.184.216.34")
+
+    pinned = resolve_and_pin(
+        "http://example.com/", resolver=_nat64_resolver("2001:db8:6400::/64", address=public)
+    )
+
+    assert pinned.address == public
+
+
+def test_the_name_rfc_7050_names_as_its_own_example_is_covered() -> None:
+    """The address the P3 probe named, against a resolver that does translate under `/64`.
+
+    `2a00:1450:4001:64:0:a:0:1` is the probe's own spelling for "an address under a `/64` that
+    embeds `10.0.0.1`". Read the `/64` way — which is the only reading available once the
+    prefix is known — the embedded address is `0.10.0.0`, and that is not globally routable
+    either, so the address is refused for the same reason at a different offset.
+    """
+    with pytest.raises(SSRFRejectedError):
+        resolve_and_pin(
+            "http://example.com/",
+            resolver=_nat64_resolver("2a00:1450:4001:64::/64", address="2a00:1450:4001:64:0:a:0:1"),
+        )
+
+
+def test_a_resolver_with_no_dns64_yields_no_prefix_and_no_extra_refusal() -> None:
+    """No AAAA for `ipv4only.arpa` means nothing is translated, so nothing is re-validated.
+
+    The guard must not start refusing ordinary IPv6 addresses because it could not ask a
+    question: the addresses it admits without a prefix are exactly the ones it admitted before
+    this check existed.
+    """
+    ordinary = "2606:2800:220:1:248:1893:25c8:1946"
+
+    assert discover_nat64_prefix(resolver=lambda host, port: ("192.0.0.170",)) is None
+
+    pinned = resolve_and_pin("http://example.com/", resolver=lambda host, port: (ordinary,))
+
+    assert pinned.address == ordinary
+
+
+def test_a_resolver_that_cannot_answer_the_discovery_question_is_not_an_error() -> None:
+    """Discovery is an extra check, so it fails to `None` rather than failing the fetch.
+
+    A `getaddrinfo` that raises, a timeout, a stub that only knows the host it was built for:
+    every one of them lands here, and none of them may turn a fetchable URL into a refusal.
+    """
+
+    def unanswered(host: str, port: int) -> Sequence[str]:
+        if host == NAT64_DISCOVERY_NAME:
+            raise OSError("no such host")
+        return (PUBLIC,)
+
+    assert discover_nat64_prefix(resolver=unanswered) is None
+    assert resolve_and_pin("http://example.com/", resolver=unanswered).address == PUBLIC
+
+
+def test_the_discovered_prefix_is_asked_for_once_within_its_ttl() -> None:
+    """A DNS query in front of every IPv6 hop is the cost this cache exists to avoid (§4.4)."""
+    lookups: list[str] = []
+    ordinary = "2606:2800:220:1:248:1893:25c8:1946"
+
+    def counting(host: str, port: int) -> Sequence[str]:
+        lookups.append(host)
+        if host == NAT64_DISCOVERY_NAME:
+            return (_answer("2001:db8:6400::/64"),)
+        return (ordinary,)
+
+    resolve_and_pin("http://example.com/", resolver=counting)
+    resolve_and_pin("http://example.com/", resolver=counting)
+
+    assert lookups.count(NAT64_DISCOVERY_NAME) == 1
+
+
+def test_a_name_that_resolved_to_no_ipv6_is_never_asked_about_translation() -> None:
+    """A v4-only answer cannot be a NAT64 translation, so the lookup would buy nothing."""
+    lookups: list[str] = []
+
+    def counting(host: str, port: int) -> Sequence[str]:
+        lookups.append(host)
+        return (PUBLIC,)
+
+    resolve_and_pin("http://example.com/", resolver=counting)
+
+    assert NAT64_DISCOVERY_NAME not in lookups
 
 
 # -------------------------------------------------------------- every validated address ---

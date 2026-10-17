@@ -21,7 +21,7 @@ from eulen.agent.toolloop import (
 from eulen.inference.client import Completion, Usage
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.tools import ToolDefinition
-from eulen.inference.wire import Message, ToolCall
+from eulen.inference.wire import Message, ToolCall, WireRole
 
 TOOL_DEFINITION = ToolDefinition(
     name="search",
@@ -223,6 +223,84 @@ async def test_a_slow_tool_times_out_honestly() -> None:
     assert len(timeout_messages) == 1
 
 
+async def test_a_call_that_produced_nothing_may_be_asked_for_again() -> None:
+    """§14.4: "evidence the model was not shown is never counted as seen."
+
+    A timed-out call got no result, so the identical retry used to be answered with "you
+    already called this tool with these exact arguments and got the result above" — a claim
+    the transcript contradicted, and one that left the model unable to retry the single call
+    most likely to succeed on a second attempt. Both attempts are made here, and each gets
+    its own honest notice.
+    """
+    attempts = 0
+
+    async def flaky(_args: dict[str, Any]) -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            await asyncio.sleep(10)
+        return "second time lucky"
+
+    tools = ToolRunSet(
+        (ToolExecution(definition=TOOL_DEFINITION, run=flaky, timeout_seconds=0.01),)
+    )
+    turn = _ScriptedTurn(
+        [
+            _completion(content="", tool_calls=(_call("search", '{"query": "x"}'),)),
+            _completion(content="", tool_calls=(_call("search", '{"query": "x"}', "2"),)),
+            _completion(content="done"),
+        ]
+    )
+
+    result = await run_tool_loop(
+        turn,  # type: ignore[arg-type]
+        messages=(Message.user("go"),),
+        purpose=Purpose.DEEP_RESEARCH_PLAN,
+        effort=ReasoningEffort.MEDIUM,
+        tools=tools,
+        call_ceiling=10,
+        default_timeout_seconds=5.0,
+    )
+
+    assert attempts == 2
+    results = [m.content for m in result.messages if m.role == WireRole.TOOL]
+    assert results == [TOOL_TIMEOUT_NOTICE, "second time lucky"]
+    assert REPEAT_TOOL_REMINDER not in results
+
+
+async def test_a_delivered_result_is_still_a_repeat_on_a_second_ask() -> None:
+    """The guard still does its job: what was answered once is not paid for twice."""
+    runs = 0
+
+    async def once(_args: dict[str, Any]) -> str:
+        nonlocal runs
+        runs += 1
+        return "the answer"
+
+    tools = ToolRunSet((ToolExecution(definition=TOOL_DEFINITION, run=once),))
+    turn = _ScriptedTurn(
+        [
+            _completion(content="", tool_calls=(_call("search", '{"query": "x"}'),)),
+            _completion(content="", tool_calls=(_call("search", '{"query": "x"}', "2"),)),
+            _completion(content="done"),
+        ]
+    )
+
+    result = await run_tool_loop(
+        turn,  # type: ignore[arg-type]
+        messages=(Message.user("go"),),
+        purpose=Purpose.DEEP_RESEARCH_PLAN,
+        effort=ReasoningEffort.MEDIUM,
+        tools=tools,
+        call_ceiling=10,
+        default_timeout_seconds=5.0,
+    )
+
+    results = [m.content for m in result.messages if m.role == WireRole.TOOL]
+    assert runs == 1
+    assert results == ["the answer", REPEAT_TOOL_REMINDER]
+
+
 async def test_no_tool_calls_at_all_returns_the_first_answer() -> None:
     turn = _ScriptedTurn([_completion(content="a plain answer")])
     tools = ToolRunSet(())
@@ -253,7 +331,12 @@ async def test_one_call_is_guarded_whatever_the_model_sends() -> None:
         name: str, arguments: str, tools: ToolRunSet, seen: set[tuple[str, str]], timeout: float
     ) -> str:
         decided = _admit(name, arguments, tools, seen)
-        return decided if isinstance(decided, str) else await _run_one(decided, timeout)
+        if isinstance(decided, str):
+            return decided
+        text, delivered = await _run_one(decided, timeout)
+        if delivered and decided.key is not None:
+            seen.add(decided.key)
+        return text
 
     async def echo(arguments: dict[str, Any]) -> str:
         return f"ran with {sorted(arguments)}"

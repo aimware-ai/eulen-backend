@@ -20,20 +20,24 @@ from eulen.inference.client import (
     PURPOSE_HEADER,
     CapabilityState,
     ContentDelta,
+    ContextWindowExceededError,
     CredentialError,
     CredentialReference,
+    EmptyCompletionError,
     Finished,
     InferenceClient,
     InferenceNotConfiguredError,
     InferenceRequest,
     ProviderBusyError,
     ProviderError,
+    ProviderRefusal,
     ProviderRejectedRequestError,
     ProviderTimeoutError,
     ReasoningDelta,
     UsageReported,
     WireContractViolationError,
     translate,
+    truncated,
 )
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.wire import Attachment, Message, ToolCall
@@ -62,40 +66,109 @@ def chat(
     )
 
 
-# --------------------------------------------------------------- the null-content rule ---
+# ---------------------------------- the null-content rule, and what makes a call empty ---
 
 
-async def test_a_null_content_response_becomes_an_empty_string() -> None:
-    """§9.3's session-bricking case, end to end from the provider's own bytes.
+async def test_a_null_content_response_is_an_empty_completion() -> None:
+    """§9.3's null-content rule, and the failure §18.5 makes of it.
 
-    The plan's verification names this one specifically, because it is the one that fails
-    silently: nothing about the response looks wrong until a later turn of the same thread
-    replays it.
+    A response that carries no content is not an answer with nothing in it: the provider
+    billed the call, the student was shown nothing, and there is nothing a thread can
+    store. It is raised as `EmptyCompletionError` at the boundary so every consumer of
+    `complete` meets one typed failure rather than each having to notice an empty string —
+    and it carries the `usage`, because the cost is real and belongs on §18.9's
+    `failed_action` line.
     """
-    client = build_client(lambda _: httpx.Response(200, json=completion_payload(content=None)))
+    client = build_client(
+        lambda _: httpx.Response(200, json=completion_payload(content=None, completion_tokens=2))
+    )
 
-    completion = await client.complete(chat())
+    with pytest.raises(EmptyCompletionError) as raised:
+        await client.complete(chat())
 
-    assert completion.message.content == ""
+    assert raised.value.usage.output_tokens == 2
+    assert raised.value.provider_request_id == "cmpl-recorded"
 
 
-async def test_a_null_content_stream_ends_with_an_empty_string() -> None:
-    """The same rule on the streamed path, where content arrives as nothing at all."""
+async def test_an_empty_stream_raises_after_the_usage_it_reported() -> None:
+    """The same rule on the streamed path, and the order it is raised in.
+
+    `UsageReported` is yielded **before** the failure, so the consumer records the tokens
+    the provider actually billed and §18.9's `failed_action` row reports a measurement
+    instead of guessing the request's bound. Raised first, the line would be lost.
+    """
     client = build_client(
         lambda _: stream_response(
             [
                 chunk_payload(delta={"role": "assistant"}),
                 chunk_payload(delta={}, finish_reason="stop"),
-                chunk_payload(usage=usage_payload()),
+                chunk_payload(usage=usage_payload(completion_tokens=2)),
             ]
         )
     )
 
-    events = [event async for event in client.stream(chat())]
-    finished = events[-1]
+    events = []
+    with pytest.raises(EmptyCompletionError) as raised:
+        async for event in client.stream(chat()):
+            events.append(event)
 
-    assert isinstance(finished, Finished)
-    assert finished.message.content == ""
+    assert isinstance(events[-1], UsageReported)
+    assert events[-1].usage.output_tokens == 2
+    assert raised.value.usage.output_tokens == 2
+
+
+async def test_a_reasoning_only_completion_is_empty_too() -> None:
+    """A thinking trace is not an answer, and Eulen is stricter here than the reference.
+
+    The route reports `reasoning_content` on its own channel and the client renders it as a
+    thinking view, so a turn whose only output is a trace has shown the student nothing to
+    read — which is the shape the recorded 1-in-982 production case produced: three
+    characters of reasoning, two output tokens, and a settled charge.
+    """
+    client = build_client(
+        lambda _: httpx.Response(
+            200, json=completion_payload(content=None, reasoning_content="hmm")
+        )
+    )
+
+    with pytest.raises(EmptyCompletionError):
+        await client.complete(chat())
+
+
+async def test_a_tool_call_with_no_content_is_not_empty() -> None:
+    """A tool call is the answer, for as long as the model is still working.
+
+    `content` is `""` on every tool-calling turn, so a rule that read content alone would
+    fail every round of §14.4's loop before it could dispatch anything.
+    """
+    client = build_client(
+        lambda _: httpx.Response(
+            200,
+            json=completion_payload(
+                content=None,
+                finish_reason="tool_calls",
+                tool_calls=[
+                    {
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {"name": "search", "arguments": "{}"},
+                    }
+                ],
+            ),
+        )
+    )
+
+    completion = await client.complete(chat())
+
+    assert completion.message.tool_calls[0].name == "search"
+
+
+def test_only_the_output_bound_counts_as_truncation() -> None:
+    """`truncated` is the single reader of a finish reason, so it is the single subject."""
+    assert truncated("length")
+    assert not truncated("stop")
+    assert not truncated("tool_calls")
+    assert not truncated(None)
 
 
 # --------------------------------------------------------------- reasoning_content ---
@@ -729,6 +802,137 @@ def test_every_failure_lands_on_one_side_of_the_transient_split(
 
     assert isinstance(translated, ProviderRejectedRequestError if rejected else ProviderError)
     assert expected in str(translated)
+
+
+def _refusal(
+    status: int, body: object, *, headers: dict[str, str] | None = None
+) -> openai.APIStatusError:
+    """One 4xx as the SDK builds it, from the response and the envelope it parsed."""
+    return openai.APIStatusError(
+        f"status {status}",
+        response=httpx.Response(
+            status, request=httpx.Request("POST", "http://x"), headers=headers or {}
+        ),
+        body=body,
+    )
+
+
+def test_a_spending_limit_is_told_apart_from_a_malformed_request() -> None:
+    """§20.5: the recorded production interruption was this refusal, and it had no name.
+
+    The run that stopped at 121 of 504 turns (`eval/thinking/REPORT.md` §4a) arrived as the
+    same class with the same message as a malformed parameter, differing only in an
+    attribute nothing logged. An operator needs the two apart: one is a billing limit to
+    raise, the other is a bug to fix.
+    """
+    translated = translate(
+        _refusal(402, {"detail": "You have reached your user-set spending limit"})
+    )
+
+    assert isinstance(translated, ProviderRejectedRequestError)
+    assert not isinstance(translated, ProviderError)
+    assert translated.refusal is ProviderRefusal.QUOTA
+    assert translated.status_code == 402
+    assert "spending limit" in str(translated)
+
+
+def test_a_context_overflow_is_classified_rather_than_left_generic() -> None:
+    """The one refusal a student can act on, and so the one that crosses to a client code.
+
+    A plain `400` is what both an overflow and a bad parameter arrive as, so the envelope is
+    read as well as the status — `context_length_exceeded` is the code the route's own
+    dialect uses for it. A `ProviderRejectedRequestError` still, so callers that branch on
+    "the provider understood and refused" are unaffected.
+    """
+    translated = translate(
+        _refusal(
+            400,
+            {
+                "error": {
+                    "code": "context_length_exceeded",
+                    "type": "invalid_request_error",
+                    "message": "This model's maximum context length is 1048576 tokens.",
+                }
+            },
+        )
+    )
+
+    assert isinstance(translated, ContextWindowExceededError)
+    assert translated.refusal is ProviderRefusal.CONTEXT_WINDOW
+    assert translated.status_code == 400
+
+
+async def test_the_turn_meets_the_context_overflow_as_its_own_client_code() -> None:
+    """§26.3's additive code: an overflow is not a retryable provider failure.
+
+    `provider_unavailable` tells a client to offer "try again", which is wrong here — the
+    same prompt fails identically every time — and tells a student nothing they can do. The
+    refusal reaches `chat.turn` as its own class, which maps it to the code whose copy asks
+    them to shorten the message or start a new thread.
+    """
+    client = build_client(
+        lambda _: httpx.Response(
+            400,
+            json={"error": {"message": "the prompt is too long for this model"}},
+            request=httpx.Request("POST", "http://x"),
+        )
+    )
+
+    with pytest.raises(ContextWindowExceededError):
+        await client.complete(chat())
+
+
+def test_a_refusal_keeps_the_providers_own_request_id() -> None:
+    """A refusal has no completion body, so the header is the only handle on the call.
+
+    Without it there is nothing that joins Eulen's log line to the provider's record of the
+    same request, which is the whole of what a support question about a refusal needs.
+    """
+    translated = translate(_refusal(402, None, headers={"X-Request-Id": "req-9f2c"}))
+
+    assert isinstance(translated, ProviderRejectedRequestError)
+    assert translated.provider_request_id == "req-9f2c"
+
+
+def test_a_refusal_never_carries_the_providers_own_text() -> None:
+    """§21.1, §26.3: the envelope is read to classify and then dropped.
+
+    A provider's refusal message can quote a credential or an internal identifier back, and
+    what propagates from here is Eulen's own sentence about the cause.
+    """
+    translated = translate(
+        _refusal(400, {"error": {"message": f"malformed request carrying {API_KEY}"}})
+    )
+
+    assert API_KEY not in str(translated)
+    assert isinstance(translated, ProviderRejectedRequestError)
+    assert translated.refusal is ProviderRefusal.REQUEST
+
+
+def test_a_quota_named_by_wording_rather_than_by_status_is_still_a_quota() -> None:
+    """A gateway in front of the model need not preserve the status it was told.
+
+    `deepseek-harness` maps a refusal to its quota code on the status *or* the wording, and
+    the wording half is what survives a proxy that rewrites a `402` into a `400`.
+    """
+    translated = translate(_refusal(400, {"error": {"message": "insufficient_quota"}}))
+
+    assert isinstance(translated, ProviderRejectedRequestError)
+    assert translated.refusal is ProviderRefusal.QUOTA
+
+
+def test_a_credential_failure_outranks_whatever_its_body_says() -> None:
+    """A `403` carrying account prose is a credential failure, and stays one.
+
+    The order inside `_refusal_of` is the precedence rather than a series of independent
+    tests, because an operator reading "insufficient balance" off a forbidden response would
+    go looking at the bill instead of the key.
+    """
+    translated = translate(_refusal(403, {"error": {"message": "insufficient quota"}}))
+
+    assert isinstance(translated, ProviderRejectedRequestError)
+    assert translated.refusal is ProviderRefusal.CREDENTIAL
+    assert "INFERENCE_API_KEY" in str(translated)
 
 
 def test_an_unconfigured_client_names_no_sdk_and_no_model() -> None:

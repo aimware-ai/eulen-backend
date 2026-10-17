@@ -32,11 +32,17 @@ but that no earlier phase populated.
 
 1. **Repeat-tool-reminder.** A tool call is canonicalised as `(name, arguments)` — the
    arguments re-serialised with sorted keys, so key order never manufactures a false
-   repeat. A call seen before is never re-executed; the model is told so and asked to
-   try something else, which is the "advisory" half — nothing here refuses the model's
-   turn over a repeat, it only stops paying for the same answer twice. Bookkeeping
-   tools opt out (`ToolExecution.counts_toward_repeat_guard=False`) so a tool whose
-   whole point is being called identically many times is never read as a loop.
+   repeat. A call whose result the model was **actually shown** is never re-executed; the
+   model is told so and asked to try something else, which is the "advisory" half — nothing
+   here refuses the model's turn over a repeat, it only stops paying for the same answer
+   twice. Bookkeeping tools opt out (`ToolExecution.counts_toward_repeat_guard=False`) so a
+   tool whose whole point is being called identically many times is never read as a loop.
+   **A call that produced no result is not remembered**, because §14.4's rule is that
+   "evidence the model was not shown is never counted as seen": a call that timed out, failed
+   or carried unreadable arguments is one it may legitimately ask for again, and answering
+   that retry with "you already called this tool and got the result above" was a claim the
+   transcript contradicts. The retries such a caller might make are bounded by the round
+   ceiling below, exactly as a model that ignores a genuine reminder is.
 2. **The round ceiling**, a hard backstop behind the reminder: a model that ignores
    every reminder still stops, because that is what "a runaway loop spends the
    student's credits directly" (§14.4) requires regardless of how well-behaved the
@@ -306,7 +312,12 @@ async def run_tool_loop(
             runnable.append(_Runnable(len(answers), decided))
             answers.append(None)
 
-        await _run_admitted(runnable, answers, default_timeout_seconds)
+        # **Only what the model was shown becomes a repeat** (§14.4). The identities come
+        # back from execution rather than being written at admission, because admission
+        # happens before anything runs: a call that timed out, failed or carried arguments
+        # nothing could parse produced no result, and a model asking for it again is asking
+        # for something it has not been given.
+        made.update(await _run_admitted(runnable, answers, default_timeout_seconds))
 
         for call, answer in zip(completion.message.tool_calls, answers, strict=True):
             result = WireMessage.tool_result(tool_call_id=call.id, content=answer or "")
@@ -316,10 +327,16 @@ async def run_tool_loop(
 
 @dataclass(frozen=True, slots=True)
 class _Admitted:
-    """A call that passed admission: its tool, its parsed arguments."""
+    """A call that passed admission: its tool, its parsed arguments, and its identity.
+
+    `key` is the repeat-guard identity the call *will* have, held here rather than written
+    into the guard at admission: a call is only a repeat once the model has been shown what
+    it returned (`run_tool_loop`).
+    """
 
     execution: ToolExecution
     arguments: dict[str, Any]
+    key: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,37 +354,49 @@ def _admit(
     if execution is None:
         return UNKNOWN_TOOL_NOTICE
 
+    key: tuple[str, str] | None = None
     if execution.counts_toward_repeat_guard:
         key = canonicalise(name, arguments)
         if key in seen:
             return REPEAT_TOOL_REMINDER
-        seen.add(key)
 
     try:
         parsed = json.loads(arguments) if arguments.strip() else {}
         if not isinstance(parsed, dict):
             raise TypeError("Tool arguments must be a JSON object.")
     except (json.JSONDecodeError, TypeError) as error:
+        # Not remembered as a repeat, for the reason `run_tool_loop` records: the executor
+        # never ran, so the model has been shown a parse failure and nothing else — and the
+        # parse failure is the more useful answer if it asks again.
         return f"These arguments could not be read: {error}."
-    return _Admitted(execution=execution, arguments=parsed)
+    return _Admitted(execution=execution, arguments=parsed, key=key)
 
 
 async def _run_admitted(
     runnable: list[_Runnable], answers: list[str | None], default_timeout_seconds: float
-) -> None:
+) -> set[tuple[str, str]]:
     """Run the admitted calls and write each answer into its place.
 
     Calls to a tool that declares `run_group` run together, one group per tool; every other
     call runs on its own, in order. A failure or a timeout becomes the text the model reads
     back, for each call it covers — a tool executor's exception is not the model's concern and
     must not become one.
+
+    **Returns the identities of the calls whose results were delivered**, which is what the
+    caller adds to the run's repeat guard. A timeout and a failure return nothing here: the
+    notice they leave in `answers` says the call produced nothing, and §14.4 does not let
+    evidence the model was never shown count as seen.
     """
+    delivered: set[tuple[str, str]] = set()
     grouped: dict[str, list[_Runnable]] = {}
     for item in runnable:
         if item.call.execution.run_group is not None:
             grouped.setdefault(item.call.execution.definition.name, []).append(item)
             continue
-        answers[item.index] = await _run_one(item.call, default_timeout_seconds)
+        text, answered = await _run_one(item.call, default_timeout_seconds)
+        answers[item.index] = text
+        if answered and item.call.key is not None:
+            delivered.add(item.call.key)
 
     for members in grouped.values():
         execution = members[0].call.execution
@@ -378,6 +407,7 @@ async def _run_admitted(
             if execution.timeout_seconds is not None
             else default_timeout_seconds
         )
+        answered = True
         try:
             texts = await asyncio.wait_for(
                 group([member.call.arguments for member in members]), timeout=timeout
@@ -387,8 +417,10 @@ async def _run_admitted(
         except (StopRequestedError, HoldExhaustedError):
             raise
         except TimeoutError:
+            answered = False
             texts = [TOOL_TIMEOUT_NOTICE] * len(members)
         except Exception:
+            answered = False
             logger.warning(
                 "Tool group execution failed",
                 exc_info=True,
@@ -397,9 +429,17 @@ async def _run_admitted(
             texts = [TOOL_FAILED_NOTICE] * len(members)
         for member, text in zip(members, texts, strict=True):
             answers[member.index] = text
+            if answered and member.call.key is not None:
+                delivered.add(member.call.key)
+    return delivered
 
 
-async def _run_one(call: _Admitted, default_timeout_seconds: float) -> str:
+async def _run_one(call: _Admitted, default_timeout_seconds: float) -> tuple[str, bool]:
+    """One call's text and whether it is a result the model was actually shown.
+
+    `False` for the two notices this loop writes itself — a timeout and a failure — since
+    neither is a result and both are the cases a model may legitimately ask again for.
+    """
     execution = call.execution
     timeout = (
         execution.timeout_seconds
@@ -407,16 +447,16 @@ async def _run_one(call: _Admitted, default_timeout_seconds: float) -> str:
         else default_timeout_seconds
     )
     try:
-        return await asyncio.wait_for(execution.run(call.arguments), timeout=timeout)
+        return await asyncio.wait_for(execution.run(call.arguments), timeout=timeout), True
     except (StopRequestedError, HoldExhaustedError):
         raise
     except TimeoutError:
-        return TOOL_TIMEOUT_NOTICE
+        return TOOL_TIMEOUT_NOTICE, False
     except Exception:
         logger.warning(
             "Tool execution failed", exc_info=True, extra={"tool_name": execution.definition.name}
         )
-        return TOOL_FAILED_NOTICE
+        return TOOL_FAILED_NOTICE, False
 
 
 __all__ = [

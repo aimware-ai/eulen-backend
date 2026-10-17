@@ -62,6 +62,7 @@ from eulen.inference.admission import AdmissionController, Lease, QueuedCallback
 from eulen.inference.client import (
     Completion,
     ContentDelta,
+    EmptyCompletionError,
     InferenceClient,
     InferenceError,
     InferenceRequest,
@@ -526,6 +527,19 @@ class Turn:
             # exactly the case a caller cannot record for itself: nobody saw any output.
             self.record_abandoned(request, started=started)
             raise
+        except EmptyCompletionError as empty:
+            # The call answered and was billed; what it produced was nothing. The provider's own
+            # count is a fact, so it is written rather than guessed — the same line a successful
+            # call would have written, which the turn's release re-attributes to
+            # `failed_action` (§18.9 Group B) when the caller fails on this.
+            self._record(
+                request.purpose,
+                empty.usage,
+                started=started,
+                provider_request_id=empty.provider_request_id,
+                absorbed=absorbed,
+            )
+            raise
         self._record(
             request.purpose,
             completion.usage,
@@ -577,6 +591,10 @@ class Turn:
             except ProviderBusyError:
                 raise
             except ProviderError:
+                # Deliberately not where `EmptyCompletionError` lands: it is not a
+                # `ProviderError`, because a call that answered with nothing is not a call
+                # whose output is unknown, and this handler would file a second estimated
+                # line beside the real usage `UsageReported` already recorded.
                 await self._admission.record_failure(lease)
                 # **A stream that broke part-way is not the same unknown as a timeout, and the
                 # estimate says so.** The prompt was certainly sent and the tokens that arrived
@@ -672,11 +690,28 @@ class PlatformWork:
     async def complete(self, request: InferenceRequest) -> Completion:
         """One admitted, recorded platform call."""
         started = datetime.now(UTC)
-        async with (
-            self._admission.admit(QueuePriority.STANDARD) as lease,
-            reported(self._admission, self._client, lease, request),
-        ):
-            completion = await self._client.complete(request)
+        try:
+            async with (
+                self._admission.admit(QueuePriority.STANDARD) as lease,
+                reported(self._admission, self._client, lease, request),
+            ):
+                completion = await self._client.complete(request)
+        except EmptyCompletionError as empty:
+            # The provider billed this call and it produced nothing, so the cost is still
+            # Eulen's to record (§18.9 Group A). Recorded here rather than left to the caller
+            # because a platform call has no reservation for a release to re-attribute, and
+            # this class exists precisely so a caller does not have to notice the case: the
+            # recap's phrasing and every other Group A call degrade on the `InferenceError`
+            # it raises, and their cost would otherwise vanish from the register with it.
+            self._calls.append(
+                empty.usage.as_model_call(
+                    request.purpose,
+                    model_requested=self._client.model,
+                    occurred_at=started,
+                    provider_request_id=empty.provider_request_id,
+                )
+            )
+            raise
         self._calls.append(
             completion.usage.as_model_call(
                 request.purpose,

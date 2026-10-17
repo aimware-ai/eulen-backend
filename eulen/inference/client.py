@@ -122,6 +122,38 @@ class CredentialError(InferenceError):
         super().__init__(f"{entry_point} {reason}.")
 
 
+class ProviderRefusal(StrEnum):
+    """Why the provider refused a request, as `translate` classified it (§20.5).
+
+    **Internal, and deliberately not a client-visible code.** What a client branches on is
+    §26.3's `ErrorCode`, and the client-visible answer to "the provider refused this" is
+    `provider_unavailable` — or, for the one refusal a student can act on, the context-window
+    code. These four are the facts an operator needs to tell apart in the log: a lapsed
+    credential, an account at its spending limit, a prompt that outgrew the window, and a
+    request the provider simply would not take. Before this existed, all four arrived as one
+    class with one message, differing only in an attribute nothing read — which is what made
+    the recorded production `402` indistinguishable from a malformed request in every log
+    and every recorded run.
+    """
+
+    CREDENTIAL = "credential"
+    """A `401`/`403`: the key is rejected. Eulen's configuration, or a revoked credential."""
+
+    QUOTA = "quota"
+    """A `402`, or a 4xx whose body names an exhausted balance or spend limit.
+
+    The one that actually happened on the production route: `eval/thinking/REPORT.md` §4a
+    records the run interrupted at 121 of 504 turns by the account's own user-set spending
+    limit, refused with a `402` naming it.
+    """
+
+    CONTEXT_WINDOW = "context_window"
+    """The prompt does not fit the model's context window. The one a retry cannot fix."""
+
+    REQUEST = "request"
+    """Any other 4xx: a malformed or unsupported request. Eulen's bug, not the provider's."""
+
+
 class ProviderRejectedRequestError(InferenceError):
     """The provider refused the request itself — a 4xx that retrying cannot fix.
 
@@ -129,11 +161,51 @@ class ProviderRejectedRequestError(InferenceError):
     parameter or a rejected credential is Eulen's fault or its configuration's, and
     counting it toward §20.5's circuit breaker would trip the whole admission layer into
     a queued posture over a bug that queuing cannot resolve.
+
+    **Carries the failure's facts rather than only its status** (`status_code`,
+    `refusal`, `provider_request_id`). A refusal is the case where a support question has
+    nothing else to go on — there is no completion body and no `response.id` — so the
+    provider's own request id is the only handle that ties Eulen's log line to the
+    provider's record of the call, and it used to be discarded at this boundary.
     """
 
-    def __init__(self, status_code: int | None, message: str) -> None:
+    def __init__(
+        self,
+        status_code: int | None,
+        message: str,
+        *,
+        refusal: ProviderRefusal = ProviderRefusal.REQUEST,
+        provider_request_id: str | None = None,
+    ) -> None:
         self.status_code = status_code
+        self.refusal = refusal
+        self.provider_request_id = provider_request_id
         super().__init__(message)
+
+
+class ContextWindowExceededError(ProviderRejectedRequestError):
+    """The provider refused the prompt because it outgrew the model's context window.
+
+    **The one refusal that reaches §26.3's client-visible vocabulary**, because it is the
+    one a student can act on: the turn fails with the context-window code, whose authored
+    copy asks them to shorten the message or start a new thread, instead of
+    `provider_unavailable`, whose copy invites a retry that would fail identically every
+    time. Every other refusal — including the `402` spend limit, which is Eulen's
+    operational problem rather than the student's — stays internal and reaches the client
+    as the retryable provider failure §20.5 promises.
+
+    A `ProviderRejectedRequestError` rather than a sibling, so a caller that branches on
+    "the provider understood and refused" (rather than on the specific cause) keeps
+    working unchanged.
+    """
+
+    def __init__(self, status_code: int | None, provider_request_id: str | None = None) -> None:
+        super().__init__(
+            status_code,
+            "The provider refused the request because the prompt exceeds its context window.",
+            refusal=ProviderRefusal.CONTEXT_WINDOW,
+            provider_request_id=provider_request_id,
+        )
 
 
 class ProviderError(InferenceError):
@@ -171,6 +243,44 @@ class WireContractViolationError(ProviderError):
     `usage` has stopped being usable, and every turn against it is a turn whose cost
     cannot be settled.
     """
+
+
+class EmptyCompletionError(InferenceError):
+    """The provider finished a call that carried no answer at all (§9.3, §20.5, §18.5).
+
+    The terminal event said the call was over and the `usage` block says it was billed, but
+    there is no visible content and no tool call — so there is nothing to persist, nothing
+    to show, and nothing to charge for. Measured on the production route at **1 generation in
+    982** of the recorded runs (`eval/thinking/runs/`, `status: complete`,
+    `answer_characters: 0`, two output tokens, a settled charge), which is the case this
+    type exists to stop being reported as a normal completion.
+
+    **Deliberately not a `ProviderError`.** Nothing about this call is ambiguous: the
+    provider answered, and `reported` and `record_abandoned` are both about the cases where
+    it might still be generating. Counting it toward §20.5's breaker would shift admission
+    into a queued posture over a condition queueing cannot resolve, and treating it as
+    abandoned on the *stream* path would file a second, estimated platform line beside the
+    real usage line this call already produced (§25.2).
+
+    **Reasoning is not an answer.** A completion whose only output is a thinking trace is
+    this failure too: the trace reaches the student on its own channel (§7.5's `REASONING`,
+    **[DECIDED — founder, 2026-08-26]**), and a turn that showed them nothing but a trace and
+    charged them for it is the outcome the recorded case produced. `deepseek-harness` counts
+    reasoning as content and so does not classify that case as empty; Eulen's is stricter,
+    deliberately.
+
+    **Carries what the call consumed**, because the provider billed it: §18.9's
+    `failed_action` row is where a failure's real cost belongs, and an error that dropped the
+    usage would leave the provider's invoice with a hole shaped exactly like this case.
+    """
+
+    def __init__(self, usage: Usage, *, provider_request_id: str | None = None) -> None:
+        self.usage = usage
+        self.provider_request_id = provider_request_id
+        super().__init__(
+            "The provider finished the call without an answer: it returned no content and "
+            "no tool call."
+        )
 
 
 class CapabilityState(StrEnum):
@@ -446,6 +556,171 @@ def _reasoning_of(payload: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+FINISH_LENGTH: Final = "length"
+"""The finish reason the route reports when a call ended at its output bound (§18.5).
+
+Every call carries a hard `max_tokens`, so this is not an exotic state: it is what the bound
+looks like when it binds. It is also the one finish reason with a consequence for the answer
+rather than only for the record — `truncated` below is the whole of what Eulen derives from
+it, and `Finished.finish_reason` used to be carried this far and read by nothing.
+"""
+
+
+def truncated(finish_reason: str | None) -> bool:
+    """Whether `finish_reason` says the answer was cut off at the output bound (§18.5).
+
+    **One predicate rather than a string comparison at each reader**, so there is a single
+    place that decides what "truncated" means and a single place to change if the route's
+    vocabulary moves. Reasoning tokens count against the bound, so a call can be truncated
+    with almost no visible answer — which is why the caller pairs this with the content it
+    actually received rather than treating it as a terminal state on its own.
+    """
+    return finish_reason == FINISH_LENGTH
+
+
+def answered(message: Message) -> bool:
+    """Whether a provider's assistant turn carries anything that can be shown (§9.3).
+
+    **Content or a tool call, and deliberately not a reasoning trace.** The trace reaches a
+    student on its own channel (§7.5's `REASONING`), so a turn whose only output is one is a
+    turn that produced no answer — see `EmptyCompletionError` for why Eulen is stricter here
+    than the reference implementation it otherwise follows.
+    """
+    return bool(message.content) or bool(message.tool_calls)
+
+
+QUOTA_STATUS: Final = 402
+"""The status an OpenAI-compatible route uses for an account-level spending limit.
+
+`402 Payment Required` rather than a 4xx meaning "your account cannot pay for this": the
+recorded production interruption (`eval/thinking/REPORT.md` §4a) arrived exactly here, and
+the distinction that matters operationally is that this one is Eulen's to fix and not the
+student's.
+"""
+
+CONTEXT_OVERFLOW_MARKERS: Final = (
+    "context_length_exceeded",
+    "context_length",
+    "context window",
+    "context length",
+    "maximum context",
+    "too many tokens",
+    "reduce the length",
+    "prompt is too long",
+    "input is too long",
+)
+"""Wording that identifies a context-overflow refusal in a 4xx body.
+
+**The only half of this classification that is a heuristic**, and it is here because the
+status code alone cannot answer the question: a context overflow arrives as a plain `400`,
+which is also what a malformed parameter arrives as. Case-folded substring matching over the
+provider's own error envelope, never over a whole message, on a list short enough to read —
+and deliberately without anything as loose as `max_tokens`, which appears in messages about
+a parameter this backend does get wrong.
+
+The wording is **unverified against the real route** (`dossier/deepseek-harness.md` §3.1,
+U1: no `INFERENCE_*` credential and the host's egress refused), so the failure it is written
+to avoid is the cheap direction: an overflow that is not recognised keeps falling through to
+the generic refusal, which is exactly today's behaviour. Recognising it is what turns a
+retry-invitation into the one message that tells a student what to do.
+"""
+
+QUOTA_MARKERS: Final = (
+    "insufficient_quota",
+    "insufficient quota",
+    "quota exceeded",
+    "spending limit",
+    "spend limit",
+    "insufficient balance",
+    "credit balance",
+)
+"""Wording that identifies an account-level spending limit on a status other than `402`.
+
+`deepseek-harness` maps a refusal to its quota code on "HTTP 402 **or quota wording**"
+(`llm-deepseek/src/transport.ts:32`, `llm/src/error.ts:97`), and the reason to keep both
+halves is that a gateway in front of the model may not preserve the status. Applied only
+after the credential and overflow checks, so a 401 carrying account prose is still read as a
+credential failure — which is the reading an operator can act on.
+"""
+
+REQUEST_ID_HEADERS: Final = (
+    "x-request-id",
+    "request-id",
+    "x-deepinfra-request-id",
+    "openai-request-id",
+    "x-amzn-requestid",
+)
+"""Where an OpenAI-compatible route puts its own identifier for a request.
+
+Several spellings because the header is not standardised — OpenAI does not send one at all,
+DeepInfra and most gateways do — and the first that is set wins. Looked up case-insensitively
+(`httpx.Headers.get`), because a header's spelling is not part of any contract here.
+"""
+
+
+def _request_id_of(error: openai.APIStatusError) -> str | None:
+    """The provider's own identifier for a refused call, where its response carries one.
+
+    Read from the response headers, because that is where a route with no completion body
+    can still be recognised: a refusal produces no `response.id`, so without this there is
+    nothing that joins Eulen's log line to the provider's record of the same call.
+    """
+    headers = getattr(getattr(error, "response", None), "headers", None)
+    if headers is None:  # pragma: no cover — every APIStatusError is built from a response
+        return None
+    for name in REQUEST_ID_HEADERS:
+        value = headers.get(name)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _refusal_text(error: openai.APIStatusError) -> str:
+    """A refusal's own text, flattened for classification and then dropped.
+
+    **Read to answer one question and never propagated.** §21.1 keeps a provider's message
+    out of anything durable and §26.3 keeps it out of what a client is told, so this exists
+    solely to decide whether the refusal names the context window or an exhausted balance.
+    The envelope is walked rather than assumed, because an OpenAI-compatible error body is
+    `{"error": {...}}` on one route, `{"detail": "..."}` on the next, and a bare string
+    somewhere else.
+    """
+    parts: list[str] = []
+
+    def collect(value: Any) -> None:
+        if isinstance(value, str):
+            parts.append(value)
+        elif isinstance(value, Mapping):
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, list | tuple):
+            for item in value:
+                collect(item)
+
+    collect(getattr(error, "body", None))
+    parts.append(str(getattr(error, "message", "") or ""))
+    return " ".join(parts).casefold()
+
+
+def _refusal_of(status: int, text: str) -> ProviderRefusal:
+    """Which refusal `status` and the provider's own text describe (§20.5).
+
+    Ordered, and the order is the precedence: a credential failure is a credential failure
+    whatever else the body says, and an overflow outranks a balance because a prompt that
+    does not fit is a fact about *this* request while the balance is a fact about the
+    account.
+    """
+    if status in (401, 403):
+        return ProviderRefusal.CREDENTIAL
+    if status == QUOTA_STATUS:
+        return ProviderRefusal.QUOTA
+    if any(marker in text for marker in CONTEXT_OVERFLOW_MARKERS):
+        return ProviderRefusal.CONTEXT_WINDOW
+    if any(marker in text for marker in QUOTA_MARKERS):
+        return ProviderRefusal.QUOTA
+    return ProviderRefusal.REQUEST
+
+
 def translate(error: Exception) -> InferenceError:
     """Classify a provider failure into Eulen's taxonomy (§20.5).
 
@@ -453,6 +728,13 @@ def translate(error: Exception) -> InferenceError:
     rate limit and a 5xx are all "the provider did not answer", which §20.5 absorbs by
     queueing; a 4xx is "the provider understood and refused", which queueing cannot fix
     and which must not trip the breaker.
+
+    **A refusal keeps its causes apart** (`ProviderRefusal`), because one class with one
+    message was not enough to act on: a `402` at the account's spending limit, a prompt
+    that outgrew the window and a malformed parameter are three different jobs for three
+    different people, and they used to be one log line whose only distinguishing fact was
+    an unread attribute. The status and the provider's own request id travel with the
+    exception, and `cause` in the turn's log line carries the class name as it always did.
 
     A rejected credential is deliberately in the second group and deliberately reworded:
     the provider's own message for a bad key sometimes echoes part of it back, so what
@@ -471,16 +753,36 @@ def translate(error: Exception) -> InferenceError:
         return ProviderError("The provider endpoint could not be reached.")
     if isinstance(error, openai.APIStatusError):
         status = error.status_code
-        if status in (401, 403):
+        if status == 429:
+            # Checked before anything reads the body: a `429` is the provider's backpressure
+            # whatever prose it carries, and `ProviderBusyError` is the type that keeps it
+            # out of the breaker (§20.5).
+            return ProviderBusyError(f"The provider returned status {status}.")
+        request_id = _request_id_of(error)
+        refusal = _refusal_of(status, _refusal_text(error))
+        if refusal is ProviderRefusal.CREDENTIAL:
             return ProviderRejectedRequestError(
                 status,
                 "The provider rejected the credential resolved from INFERENCE_API_KEY.",
+                refusal=refusal,
+                provider_request_id=request_id,
             )
-        if status == 429:
-            return ProviderBusyError(f"The provider returned status {status}.")
+        if refusal is ProviderRefusal.CONTEXT_WINDOW:
+            return ContextWindowExceededError(status, request_id)
+        if refusal is ProviderRefusal.QUOTA:
+            return ProviderRejectedRequestError(
+                status,
+                f"The provider refused the request because the account has reached its "
+                f"spending limit (status {status}).",
+                refusal=refusal,
+                provider_request_id=request_id,
+            )
         if 400 <= status < 500:
             return ProviderRejectedRequestError(
-                status, f"The provider refused the request with status {status}."
+                status,
+                f"The provider refused the request with status {status}.",
+                refusal=refusal,
+                provider_request_id=request_id,
             )
         return ProviderError(f"The provider returned status {status}.")
     if isinstance(error, openai.APIError):
@@ -683,12 +985,20 @@ class InferenceClient:
             for call in (choice.message.tool_calls or ())
             if call.type == "function"
         )
+        message = Message.assistant_from_provider(
+            choice.message.content,
+            reasoning_content=_reasoning_of(choice.message),
+            tool_calls=tool_calls,
+        )
+        if not answered(message):
+            # The usage block is in hand and the call is over, so this is not a wire
+            # violation and not an abandoned call: the provider answered with nothing.
+            # Raised here, at the boundary, so every consumer of `complete` — Council's
+            # takes, Deep Research's report, the router, titling, compaction — meets one
+            # typed failure instead of each of them having to notice an empty string.
+            raise EmptyCompletionError(usage, provider_request_id=response.id)
         return Completion(
-            message=Message.assistant_from_provider(
-                choice.message.content,
-                reasoning_content=_reasoning_of(choice.message),
-                tool_calls=tool_calls,
-            ),
+            message=message,
             usage=usage,
             finish_reason=choice.finish_reason,
             provider_request_id=response.id,
@@ -752,15 +1062,21 @@ class InferenceClient:
 
         # The rule, operationally: nothing downstream learns the call is finished before
         # the token counts are in hand.
+        message = Message.assistant_from_provider(
+            "".join(content),
+            reasoning_content="".join(reasoning) if reasoning else None,
+            tool_calls=tuple(accumulated[index].as_tool_call() for index in sorted(accumulated)),
+        )
         yield UsageReported(usage=usage)
+        if not answered(message):
+            # **After `UsageReported`, deliberately.** The consumer records the call's real
+            # tokens from that event, and this failure's cost is a fact about a call the
+            # provider did perform: raised first, the usage line would be lost and §18.9's
+            # `failed_action` row would have to guess a bound instead of reporting what was
+            # actually billed.
+            raise EmptyCompletionError(usage, provider_request_id=provider_request_id)
         yield Finished(
-            message=Message.assistant_from_provider(
-                "".join(content),
-                reasoning_content="".join(reasoning) if reasoning else None,
-                tool_calls=tuple(
-                    accumulated[index].as_tool_call() for index in sorted(accumulated)
-                ),
-            ),
+            message=message,
             finish_reason=finish_reason,
             provider_request_id=provider_request_id,
         )
@@ -861,13 +1177,20 @@ class InferenceClient:
 
 
 __all__ = [
+    "CONTEXT_OVERFLOW_MARKERS",
+    "FINISH_LENGTH",
     "PURPOSE_HEADER",
+    "QUOTA_MARKERS",
+    "QUOTA_STATUS",
+    "REQUEST_ID_HEADERS",
     "CapabilityState",
     "Completion",
     "ContentDelta",
+    "ContextWindowExceededError",
     "CredentialError",
     "CredentialReference",
     "Embedding",
+    "EmptyCompletionError",
     "Finished",
     "InferenceClient",
     "InferenceError",
@@ -875,6 +1198,7 @@ __all__ = [
     "InferenceRequest",
     "ProviderBusyError",
     "ProviderError",
+    "ProviderRefusal",
     "ProviderRejectedRequestError",
     "ProviderTimeoutError",
     "ReasoningDelta",
@@ -882,6 +1206,8 @@ __all__ = [
     "Usage",
     "UsageReported",
     "WireContractViolationError",
+    "answered",
     "translate",
+    "truncated",
     "usage_from",
 ]

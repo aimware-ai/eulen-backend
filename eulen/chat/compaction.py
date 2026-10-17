@@ -110,6 +110,18 @@ def due(path: Sequence[MessageRow]) -> bool:
     return len(path) > COMPACTION_THRESHOLD
 
 
+def retained(path: Sequence[MessageRow]) -> tuple[MessageRow, ...]:
+    """The messages §8.4 keeps word-for-word — everything a summary does **not** stand in for.
+
+    The complement of `sources_for`'s head, and it has to come from the same slice: a
+    replacement surface derived from the *wire* form instead would cut at a message boundary
+    rather than a row boundary, and the rows `wire_history` drops (a `system_note`, an
+    assistant row that never answered) make those two boundaries disagree — leaving the model
+    either an exchange the summary already described or a gap between the two.
+    """
+    return tuple(path[-VERBATIM_TAIL:])
+
+
 def sources_for(path: Sequence[MessageRow]) -> tuple[tuple[MessageRow, ...], Span | None]:
     """The **original messages** a compaction summarises, and the span they cover.
 
@@ -120,8 +132,13 @@ def sources_for(path: Sequence[MessageRow]) -> tuple[tuple[MessageRow, ...], Spa
     what makes the rule structural rather than a convention someone maintains.
 
     Everything except the verbatim tail is summarised, because the tail is what §8.4 keeps
-    word-for-word and summarising it would paraphrase the exchange the student is looking
-    at.
+    word-for-word and summarising it would paraphrase the exchange the student is
+    looking at.
+
+    **The span is what a summary is cached and identified by**, and `chat/turn.py` is the
+    caller that matters: a turn asks for it before it assembles anything, so "which messages
+    is this summary about" is answered once, from the rows, rather than inferred later from a
+    message list that has already been through `wire_history`.
     """
     if not due(path):
         return (), None
@@ -131,15 +148,20 @@ def sources_for(path: Sequence[MessageRow]) -> tuple[tuple[MessageRow, ...], Spa
     return head, Span(thread_id=str(head[0].thread_id), through_sequence=head[-1].sequence)
 
 
-def request_messages(
-    sources: Sequence[MessageRow], history: Sequence[Message]
-) -> tuple[Message, ...]:
+def request_messages(history: Sequence[Message]) -> tuple[Message, ...]:
     """The compaction call's messages: the unchanged replay, plus one trailing instruction.
 
-    `history` is the turn's own already-assembled prefix and message surface; the
+    `history` is the turn's own already-assembled prefix and message surface, and the
     instruction is appended after it. Appending rather than prepending is §9.4's rule and
-    §8.6's first, and it is the difference between paying for a cached prefix and paying
-    for the whole conversation twice.
+    §8.6's first, and it is the difference between paying for a cached prefix and paying for
+    the whole conversation twice.
+
+    **Nothing here takes the spans being summarised as an argument**, and that is deliberate
+    rather than an oversight: the model has to read them to summarise them, the replay is what
+    it reads them *in*, and a second copy appended after the instruction would be the same
+    tokens twice. What `sources_for` decides is the span — which messages the summary is
+    about, and therefore what it is cached under — and this function's contract is the replay
+    that produces it.
     """
     return (*history, Message.user(COMPACTION_INSTRUCTION))
 

@@ -508,6 +508,14 @@ def assemble(
     caller that passes nothing here gets exactly the assembly it always did; this
     parameter changes no behaviour it does not opt into.
 
+    **`summary` is §8.6's compaction, and it changes what `history_messages` means.**
+    Without one, `history_messages` is the whole of region C and is emitted verbatim — the
+    assembly this function always performed. With one, the caller passes **only what §8.4
+    keeps word-for-word** (the verbatim tail) and the summary is emitted in front of it as
+    one message, representing everything the tail does not. Passing the whole history
+    alongside a summary would send both the summary and the spans it describes, which is the
+    cost compaction exists to remove.
+
     Raises `ContextTooLargeError` where priorities 1 and 2 do not fit. That is the whole
     of §8.4's safety-preservation guarantee, and `tests/eulen/inference/test_context.py`
     holds it against adversarial inputs as §29.2 requires.
