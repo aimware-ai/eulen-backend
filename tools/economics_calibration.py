@@ -101,6 +101,8 @@ from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.external import sanitize as boundary_sanitize
+from eulen.knowledge.geometry import Rect
+from eulen.knowledge.ingestion import parsers
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.knowledge.sources import SourceKind
@@ -527,12 +529,104 @@ def _recap_sends(module: Any) -> dict[str, Any]:
     }
 
 
+_CHUNKED_SENTENCES: Final = tuple(
+    f"Stage {number} of the cycle {'keeps' if number % 2 else 'halves'} the chromosome number"
+    f"{', which the next stage reads' * (number % 6)}. "
+    for number in range(1, 61)
+)
+"""Distinct sentences of uneven length (about 50 to 190 characters), so a moved boundary, or an
+overlap budget that now does or does not carry a paragraph forward, moves the text."""
+
+
+def _chunked_documents() -> tuple[tuple[str, parsers.ParsedDocument], ...]:
+    """Three documents the chunker is read over: two born-digital pages with headings, a paragraph
+    long enough to be split and a run of short paragraphs the overlap carries forward, an Arabic
+    page, and a document with no pages at all (a DOCX's shape)."""
+    long_paragraph = "".join(_CHUNKED_SENTENCES)
+
+    def block(
+        text: str, *, kind: parsers.BlockKind = parsers.BlockKind.TEXT, page: int | None = None
+    ) -> parsers.ParsedBlock:
+        # A block on a page carries its rectangle (§10.4); the chunker reads neither as text.
+        bbox = Rect(top=0.1, left=0.1, width=0.8, height=0.2) if page is not None else None
+        return parsers.ParsedBlock(text, kind=kind, page=page, bbox=bbox)
+
+    return (
+        (
+            "en",
+            parsers.ParsedDocument(
+                pages=(
+                    parsers.ParsedPage(
+                        number=1,
+                        blocks=(
+                            block("Cell division", kind=parsers.BlockKind.HEADING, page=1),
+                            block(long_paragraph, page=1),
+                        ),
+                    ),
+                    parsers.ParsedPage(
+                        number=2,
+                        blocks=(
+                            block("Prophase", kind=parsers.BlockKind.HEADING, page=2),
+                            *(block(sentence, page=2) for sentence in _CHUNKED_SENTENCES[:30]),
+                        ),
+                    ),
+                ),
+                page_count=2,
+            ),
+        ),
+        (
+            "ar",
+            parsers.ParsedDocument(
+                pages=(
+                    parsers.ParsedPage(
+                        number=1,
+                        blocks=(
+                            block("الانقسام الخلوي", kind=parsers.BlockKind.HEADING, page=1),
+                            block("يحافظ الانقسام المتساوي على عدد الصبغيات. " * 30, page=1),
+                        ),
+                    ),
+                ),
+                page_count=1,
+            ),
+        ),
+        (
+            "en",
+            parsers.ParsedDocument(
+                blocks=(
+                    block("A note without pages", kind=parsers.BlockKind.HEADING),
+                    block("".join(_CHUNKED_SENTENCES[10:22])),
+                ),
+            ),
+        ),
+    )
+
+
+def _chunking_sends(module: Any) -> dict[str, Any]:
+    """What `eulen/knowledge/ingestion/chunking.py` puts in front of a model.
+
+    The text of every passage a document is retrieved as, the page a citation names and the
+    order a document is read back in — its boundaries and its overlap included, because they
+    decide how many tokens a passage carries. Quality flags are not here: a model never reads
+    one, and how they rank a candidate is `ranking.py`'s, which declares nothing to a model.
+    """
+    return {
+        "documents": [
+            [
+                {"text": piece.text, "order": piece.order_index, "page": piece.page}
+                for piece in module.chunk(document, language=language)
+            ]
+            for language, document in _chunked_documents()
+        ]
+    }
+
+
 _MODEL_FACING: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {
     "eulen/knowledge/routing.py": _routing_sends,
     "eulen/inference/structured.py": _structured_sends,
     "eulen/knowledge/citations.py": _citations_sends,
     "eulen/knowledge/external/boundary.py": _boundary_sends,
     "eulen/retention/recap.py": _recap_sends,
+    "eulen/knowledge/ingestion/chunking.py": _chunking_sends,
 }
 """What each module a reconciliation covers sends, as the proof recomputes it.
 

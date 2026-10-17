@@ -49,6 +49,13 @@
       "commit": "a764842172cb64f9fc11a775767ce5042b5cd871",
       "surface": "550a95bacf23e7d808548209a15b3be6a86f37ea5663e887237a52224f4a6dbc",
       "reason": "Admitting `deep_research_round` to §9.4's purpose enum (§32.84) made `build_request`'s docstring stop counting the enum's members, which is the whole edit. The phrasing call is what the record was measured with: the instruction in both languages, the facts lines, the single user-role message, `agent_task` and the Low effort, and the module's model-facing surface — the serialised request over a week with every optional fact and a week with none, in English and Arabic — recomputed from the measured revision and from the tree, is the same digest."
+    },
+    "eulen/knowledge/ingestion/chunking.py": {
+      "measured": "b77073a54e38c41a39c9902e71be2f45e62bd6426e6aae4eb1d7376a286a6a5a",
+      "current": "7506d46acefdef0c092c85401c24b084f118860dbe6c126cf795ab3aa1cac2ee",
+      "commit": "a764842172cb64f9fc11a775767ce5042b5cd871",
+      "surface": "d2bb5c2949c8e4527ff33c1bf06ab67653cb88eae89d8b90b8f7d654553874ce",
+      "reason": "§10.3.3's repetition gate now runs on a page only if an OCR engine read it (`ocr_pages`), where it used to run on every page of a document any of whose pages were scanned. What changed is which chunks of a mixed document carry `repetition_collapse` — a quality flag no model reads, which only `ranking.py` consults. The text of every chunk, where it splits, what the overlap carries forward and the page a citation names are the ones the record was measured with, and the measured turns never ran this module: `tier1.load_corpus` writes the gold set's own chunks. The model-facing surface — the chunks of two born-digital pages (headings, a paragraph long enough to split, short paragraphs the overlap carries), an Arabic page and a pageless document, which moves with any change to size or overlap — recomputed from the measured revision and from the tree, is the same digest."
     }
   }
 }
