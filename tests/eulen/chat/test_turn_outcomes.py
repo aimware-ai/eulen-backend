@@ -14,8 +14,15 @@ in under a second rather than in a container.
 
 from __future__ import annotations
 
+import uuid
+
+import pytest
+
 from eulen.accounts.errors import ErrorCode
+from eulen.accounts.ledger import Purpose
 from eulen.chat import streaming
+from eulen.chat.conductor import _terminal
+from eulen.chat.models import Generation, GenerationStatus
 from eulen.chat.streaming import EventKind
 from eulen.chat.turn import TurnRecord, error_code_for, translate
 from eulen.inference.client import (
@@ -106,3 +113,53 @@ def test_a_truncated_answer_is_told_apart_from_a_finished_one() -> None:
     assert event.data == {}
     assert event.kind not in streaming.TERMINAL
     assert event.sse().startswith("event: truncated\n")
+
+
+# ------------------------------------------------ what a reattaching client is told (§7.5) ---
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (ErrorCode.CONTEXT_OVERFLOW.value, ErrorCode.CONTEXT_OVERFLOW.value),
+        (ErrorCode.PROVIDER_UNAVAILABLE.value, ErrorCode.PROVIDER_UNAVAILABLE.value),
+        # A code this build has never heard of, which is the compatibility case that matters
+        # in both directions: `generations.error_code` is free text and the stream publishes
+        # it as it stands, so an older client meets a newer server's vocabulary exactly as a
+        # newer client meets an older server's. Nothing may quietly rewrite it, and a client
+        # that does not know it falls back to its own generic failure copy.
+        ("a_code_this_build_does_not_know", "a_code_this_build_does_not_know"),
+        (None, ErrorCode.PROVIDER_UNAVAILABLE.value),
+    ],
+    ids=["overflow", "provider", "unknown", "unrecorded"],
+)
+def test_the_stored_code_is_what_a_reattaching_client_is_told(
+    code: str | None, expected: str
+) -> None:
+    """`conductor._terminal`: a client that comes back to a failed generation is told why.
+
+    **This is the path most clients actually take.** A generation's buffer expires an hour
+    after it ends (§7.5), and a dropped connection reattaches through here; the outcome is
+    published from the row rather than re-derived, which is what makes the code a client saw
+    live and the code it reads back afterwards the same one. `None` is a real state — the
+    column is null on every row written before the code was introduced — and it falls back to
+    the provider-failure code, which is what those turns meant.
+    """
+    generation = Generation(
+        message_id=uuid.uuid4(),
+        user_id=uuid.uuid4(),
+        status=GenerationStatus.FAILED,
+        purpose=Purpose.CHAT,
+        reasoning_effort="low",
+        error_code=code,
+    )
+
+    event = _terminal(generation)
+
+    assert event.kind is EventKind.ERROR
+    # The payload is the code and nothing else, for every code alike — including the ones a
+    # client has never seen. That is the whole of the compatibility guarantee: a client that
+    # handles `error` events at all handles this one, and `details` stays absent unless a
+    # refusal has machine-readable facts to carry (§18.8's window, which this one has none of).
+    assert event.data == {"code": expected}
+    assert event.sse().startswith("event: error\n")

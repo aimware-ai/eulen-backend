@@ -231,7 +231,6 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         deliver_outbound_events,
         snapshot_health,
         roll_usage_windows,
-        sweep_exports,
         sweep_superseded_chunks,
         sweep_stalled_ingestions,
         sweep_exports,
@@ -1291,12 +1290,45 @@ def _pool_worker(
     )
 
 
-async def test_one_process_serves_each_pool_with_one_context_and_redelivers_on_sigterm(
-    redis_url: str,
+def _takes_sigterm_on_a_running_loop() -> bool:
+    """Whether this platform lets a live loop install the handler `supervise` uses.
+
+    `supervise` takes SIGTERM through `asyncio`'s `add_signal_handler`, which a Windows
+    Proactor loop does not implement — the product says so and relies on an interrupt reaching
+    `asyncio.run` instead. Raising the signal there therefore *kills the interpreter* rather
+    than running the handler, so the signal case is exercised only where it exists; the
+    cancellation case below asserts the same redelivery guarantee on every platform, which is
+    why the skip is a platform fact rather than a gap in coverage.
+    """
+    loop = asyncio.new_event_loop()
+    try:
+        loop.add_signal_handler(signal.SIGTERM, lambda: None)
+    except NotImplementedError:
+        return False
+    try:
+        loop.remove_signal_handler(signal.SIGTERM)
+    finally:
+        loop.close()
+    return True
+
+
+@pytest.mark.parametrize("interrupt", ["signal", "cancellation"])
+async def test_one_process_serves_each_pool_with_one_context_and_redelivers(
+    redis_url: str, interrupt: str
 ) -> None:
     """`supervise` runs one ARQ worker per queue: each has its own concurrency, every job
-    sees the collaborators startup built once, and SIGTERM does what ARQ's own handler does
-    for every pool — cancels the running jobs, which ARQ puts back on their queues."""
+    sees the collaborators startup built once, and an interrupt — SIGTERM, or the
+    cancellation an interrupt becomes when the platform has no handler to install — does what
+    ARQ's own handler does for every pool: cancels the running jobs, which ARQ puts back on
+    their queues.
+
+    **Both mechanisms, because they are the same product path.** `supervise`'s `finally` is
+    what cancels the running jobs, and it is reached by the signal handler or by a
+    cancellation of the coroutine itself (the Windows route, per `supervise`'s own note). Only
+    the signal case can prove the handler is wired; both prove the redelivery.
+    """
+    if interrupt == "signal" and not _takes_sigterm_on_a_running_loop():
+        pytest.skip("this platform cannot take SIGTERM on a running loop")
     settings = RedisSettings.from_dsn(redis_url)
     first, second = (f"{NAMESPACE}:test:{uuid.uuid4().hex}" for _ in range(2))
     pool = await create_pool(settings, default_queue_name=first)
@@ -1324,9 +1356,20 @@ async def test_one_process_serves_each_pool_with_one_context_and_redelivers_on_s
         return "never"
 
     workers = [_pool_worker(pool, ctx, first, quick, 3), _pool_worker(pool, ctx, second, held, 7)]
+    # **Per-run job ids, for the reason `_run_burst`'s queue name is per-run.** ARQ keeps
+    # `arq:job:*`, `arq:result:*` and `arq:retry:*` in its own un-namespaced keyspace — the
+    # one part of Redis Eulen does not place (`eulen/data/redis.py`) — so an id reused across
+    # runs meets a kept result, and `enqueue_job` then returns `None` without enqueuing
+    # anything, or a stale retry counter past `max_tries` drops the job as already failed.
+    # Against a fresh CI container that never showed; against a developer's shared Redis the
+    # test timed out waiting for a job nobody had queued.
+    quick_id, held_id = f"quick:{uuid.uuid4().hex}", f"held:{uuid.uuid4().hex}"
     try:
-        await observer.enqueue_job("job", _queue_name=first, _job_id="quick")
-        await observer.enqueue_job("job", _queue_name=second, _job_id="held")
+        queued = (
+            await observer.enqueue_job("job", _queue_name=first, _job_id=quick_id),
+            await observer.enqueue_job("job", _queue_name=second, _job_id=held_id),
+        )
+        assert all(entry is not None for entry in queued), "both jobs must reach a queue"
         supervising = asyncio.create_task(
             supervise(workers, pool, ctx, startup=startup, shutdown=shutdown)
         )
@@ -1335,16 +1378,22 @@ async def test_one_process_serves_each_pool_with_one_context_and_redelivers_on_s
             while len(seen) < 2:
                 await asyncio.sleep(0.05)
         assert [worker.max_jobs for worker in workers] == [3, 7]
-        assert {job for job, _ in seen} == {"quick", "held"}
+        assert {job for job, _ in seen} == {quick_id, held_id}
         assert seen[0][1] is seen[1][1], "one set of collaborators for every pool"
 
-        signal.raise_signal(signal.SIGTERM)
-        async with asyncio.timeout(20):
-            await supervising
+        if interrupt == "signal":
+            signal.raise_signal(signal.SIGTERM)
+            async with asyncio.timeout(20):
+                await supervising
+        else:
+            supervising.cancel()
+            async with asyncio.timeout(20):
+                with pytest.raises(asyncio.CancelledError):
+                    await supervising
 
         assert lifecycle == ["startup", "shutdown"]
-        assert await observer.zscore(second, "held") is not None, "the cancelled job is requeued"
-        assert not await observer.exists(in_progress_key_prefix + "held"), "and claimable"
+        assert await observer.zscore(second, held_id) is not None, "the cancelled job is requeued"
+        assert not await observer.exists(in_progress_key_prefix + held_id), "and claimable"
         assert all(worker.main_task is not None and worker.main_task.done() for worker in workers)
     finally:
         await observer.delete(first, second)

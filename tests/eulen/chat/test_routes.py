@@ -12,12 +12,14 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+import httpx
 import httpx2
 import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select
 
 from eulen.accounts.copy import MEMORY_FULL
+from eulen.accounts.metering import Attribution, CreditLedgerEntry, LedgerLine, LedgerStatus
 from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.streaming import EventKind
@@ -395,6 +397,62 @@ async def test_a_provider_failure_is_reported_and_charges_nothing(
     # A Python class name here would disclose an internal wherever the column is ever
     # surfaced (§21.2), and would change meaning under an ordinary rename (§25.3).
     assert generation.error_code == "provider_unavailable"
+
+
+async def test_a_context_overflow_is_reported_as_its_own_code_and_charges_nothing(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """§26.3's additive code, end to end: one symbol on the stream, on the row and in the bill.
+
+    A prompt the provider refuses for outgrowing its window is the one refusal a student can
+    act on, so it is the one that is not `provider_unavailable`: the copy behind
+    `context_overflow` asks them to shorten the message or start a new thread, where "try
+    again" would be untrue. Nothing else about the failure changes — the turn is `failed`, the
+    hold is released, and the row carries the same code the client was told (§20.5, §18.5).
+    """
+
+    # The refusal body as an OpenAI-compatible route words it, read at the boundary by
+    # `client._refusal_of`. Only the status is the reliable half (`dossier/deepseek-harness.md`
+    # §3.1, U1: the real wording is unverified), so the code is what that classifier keys on.
+    def overflowing(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={
+                "error": {
+                    "code": "context_length_exceeded",
+                    "type": "invalid_request_error",
+                    "message": "This model's maximum context length is 1048576 tokens.",
+                }
+            },
+        )
+
+    install(api_app, overflowing)
+    thread_id = await _thread(api)
+
+    events = _events(await _send(api, thread_id, "what is mitosis?"))
+
+    assert events[-1][0] == EventKind.ERROR.value
+    assert events[-1][1]["code"] == "context_overflow"
+
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    async with runtime.database.session() as session:
+        generation = (await session.execute(select(Generation))).scalars().one()
+        [entry] = (await session.execute(select(CreditLedgerEntry))).scalars().all()
+        lines = (
+            (
+                await session.execute(
+                    select(LedgerLine).where(LedgerLine.reservation_id == entry.reservation_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert generation.status is GenerationStatus.FAILED
+    assert generation.error_code == "context_overflow"
+    assert entry.status is LedgerStatus.RELEASED
+    # §18.5, §20.5: the release re-attributes every line the attempt caused to Eulen, so the
+    # student's own total is zero however much the provider billed for the refused request.
+    assert [line for line in lines if line.attribution is Attribution.STUDENT] == []
 
 
 async def test_a_thread_that_is_not_yours_is_not_found(

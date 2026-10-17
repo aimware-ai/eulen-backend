@@ -1155,8 +1155,14 @@ async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_i
             .scalars()
             .all()
         )
-    assert sorted(line.purpose for line in lines) == [AGENT_TASK, ComputePurpose.EMBEDDING.value]
-    assert action.charged_credits == sum(line.credits for line in lines)
+    # **The task's own lines**, because the reservation also carries Eulen's since the second
+    # call exists: a deadline-prep run asks for its flashcard set too (`_store_cards`), and an
+    # answer that does not validate burns §9.6's retry — both of which are recorded as platform
+    # cost on this same reservation (§18.9 Group B, and `attribution` is the column that says
+    # so). The arithmetic is the student's either way: `charged_credits` is their total.
+    own = [line for line in lines if line.attribution is Attribution.STUDENT]
+    assert sorted(line.purpose for line in own) == [AGENT_TASK, ComputePurpose.EMBEDDING.value]
+    assert action.charged_credits == sum(line.credits for line in own)
 
 
 async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style_instruction(
@@ -1193,7 +1199,11 @@ async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style
     await _run_next(agent, task_id, _collaborators(agent))
 
     assert asked == ["my statistics final"]
-    [request] = provider.bodies(AGENT_TASK)
+    # The **first** body, because a deadline-prep run makes two `agent_task` calls: the
+    # increment, which is the one the skill is folded into, and the flashcard set it stores
+    # afterwards (which does not see the skill — §15.2 folds an invocation into one turn).
+    # The siblings above read `requests[0]` for the same reason.
+    request = provider.bodies(AGENT_TASK)[0]
     assert "Write it as a one-page revision sheet." in request["messages"][-1]["content"]
 
 

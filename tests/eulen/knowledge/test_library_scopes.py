@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.models import User
 from eulen.data.engine import Database
 from eulen.knowledge import corpus, library
-from eulen.knowledge.models import CapabilityState, DocumentKind
+from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.knowledge.sources import SourceRequest
@@ -145,10 +145,19 @@ async def test_an_externally_retrieved_paper_is_not_the_students_own_material(
 # ------------------------------------------------------------ §10.6's explicit scope ---
 
 
-async def test_a_scoped_turn_reaches_a_bookmarked_book(database: Database) -> None:
-    """A bookmark points at a document the student did not create, so a turn scoped to it is
-    the one way to retrieve it — and the book library rung is still excluded for that scope
-    (`test_library.py`), which is why the personal rung must reach it."""
+async def test_a_bookmarked_book_is_the_book_library_rungs_and_not_the_personal_ones(
+    database: Database,
+) -> None:
+    """A scope resolves to whichever rung holds the document, and a book is rung 1's.
+
+    **The negative half of the arbitration, which is what keeps it single-owner.** No document
+    is served by two rungs (`library.SAVED_KINDS` records why `BOOK` is not among the personal
+    rung's kinds), so the personal rung steps aside here — `scope_excluded`, which is a step
+    aside rather than a failure — and the book-library rung is the one that reaches the
+    bookmark (`test_library.py`, §10.1.1). Both directions are asserted because the positive
+    one alone would still hold if both rungs served it, and then one retrieved passage would
+    be two.
+    """
     async with database.session() as session:
         owner = await _user(session)
         bookmarked = await _document(session, kind=DocumentKind.BOOK, owner=None, title="A book")
@@ -157,10 +166,9 @@ async def test_a_scoped_turn_reaches_a_bookmarked_book(database: Database) -> No
         _request(user_id=owner, scope=Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(bookmarked,)))
     )
 
-    assert outcome.state is CapabilityState.OK
-    assert outcome.passages[0].document_title == "A book"
-    # §22.4: a book is course material, whichever rung answered for it.
-    assert outcome.passages[0].disclosure == "course material"
+    assert outcome.passages == ()
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.SCOPE_EXCLUDED
 
 
 async def test_a_scoped_turn_reaches_a_bookmarked_web_page_with_its_own_disclosure(
@@ -183,8 +191,16 @@ async def test_a_scoped_turn_reaches_a_bookmarked_web_page_with_its_own_disclosu
 async def test_a_scope_naming_another_students_document_returns_nothing(
     database: Database,
 ) -> None:
-    """An explicit scope is not an authorization: the tenant predicate still applies, and the
-    answer is `empty` for the named set rather than a passage from someone else's upload."""
+    """An explicit scope is not an authorization: the rung holds only what it may serve.
+
+    The tenant predicate is part of what "holds" means (`library._holds_any`), so the rung
+    steps aside `scope_excluded` rather than searching and reporting `empty` — and
+    `scope_excluded` is the honest of the two, because the turn named something this rung
+    does not hold. Nothing reaches the student either way: the submission path refuses such a
+    scope outright before retrieval runs (`422 scope_unavailable`, one answer whether the item
+    does not exist, is deleted, is another student's, or is not cleared for use), so what this
+    pins is the rung's own boundary rather than a route's.
+    """
     async with database.session() as session:
         owner = await _user(session)
         other = await _user(session)
@@ -197,7 +213,8 @@ async def test_a_scope_naming_another_students_document_returns_nothing(
     )
 
     assert outcome.passages == ()
-    assert outcome.state is CapabilityState.EMPTY
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.SCOPE_EXCLUDED
 
 
 async def test_a_scope_narrowing_to_a_document_with_no_match_is_empty_not_absent(

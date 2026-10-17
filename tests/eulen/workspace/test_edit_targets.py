@@ -40,13 +40,22 @@ from eulen.workspace.writer_content import (
 
 
 def _paragraph(text: str) -> ParagraphBlock:
-    return ParagraphBlock(runs=(Run(text=text),))
+    """A block built the way the wire builds one, discriminator included.
+
+    `type` is not decoration here. `serialise` dumps with `exclude_unset=True`, so a field
+    left to its default is a field the merged content does not carry — and for these blocks
+    that field is the tag `Block`'s discriminated union needs to read the content back. A
+    fixture that omits it is a fixture no production path can produce: every document and
+    every region is parsed from JSON (`writer_content.validate`, `region_schema`), where the
+    tag is present because the schema requires it.
+    """
+    return ParagraphBlock(type="paragraph", runs=(Run(text=text),))
 
 
 def _doc() -> DocContent:
     return DocContent(
         blocks=(
-            HeadingBlock(level=1, text="Cells"),
+            HeadingBlock(type="heading", level=1, text="Cells"),
             _paragraph("Cells divide."),
             ListBlock(type="bullet_list", items=((Run(text="one"),), (Run(text="two"),))),
         )
@@ -192,7 +201,12 @@ def test_a_sheet_region_merges_into_the_tab() -> None:
     merged = merge_region(
         _sheet(),
         SheetTarget(tab="Sheet1", range="B2:C2"),
-        SheetRegion(cells={"B2": SheetCell(value="replaced"), "C2": SheetCell(value=7)}),
+        # `formula=None` is what the wire carries for a written value — the region schema
+        # gives the field a default, so a hand-built cell that omits it is merged without it
+        # (`serialise`'s `exclude_unset`), which is a shape no parsed region has.
+        SheetRegion(
+            cells={"B2": SheetCell(value="replaced", formula=None), "C2": SheetCell(value=7)}
+        ),
     )
 
     assert merged["sheets"][0]["cells"]["B2"] == {"value": "replaced", "formula": None}

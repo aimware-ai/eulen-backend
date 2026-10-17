@@ -84,6 +84,7 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
         "/internal/v1/admin/institutions",
         "/internal/v1/admin/institutions/quote",
         "/internal/v1/agent/skill-publications",
+        "/internal/v1/agent/skill-publications/{publication_id}",
         "/internal/v1/agent/skill-publications/{publication_id}/decide",
         "/internal/v1/events",
         "/internal/v1/exports/accounts",
@@ -111,10 +112,13 @@ because their caller is an operator's tooling rather than a student, they sit ou
 `/v1` and outside the published schema, and they are refused outright when no
 `ADMIN_API_SECRET` is configured — absent means unavailable, never open (§32.44).
 
-The two `/internal/v1/agent` paths are §15.4's skill-publication review surface
+The three `/internal/v1/agent` paths are §15.4's skill-publication review surface
 (§32.52) — "the one staff-facing capability this backend carries" — authenticated by
 the same signed-request scheme and the same shared secret as the admin surface above,
-reused rather than a second one invented for one more machine caller.
+reused rather than a second one invented for one more machine caller. §15.4 names all
+three as that surface ("list, read and `…/decide`"), which is why the read route is here
+and not behind a principal: its caller is the same operator tooling, and a reviewer who
+could not read a publication's body could not decide on it.
 
 `/internal/v1/events` is §23.4's reconciliation counterpart. It is signed with **Track A's
 own shared secret** rather than the operator one above, because its counterparty is Track
