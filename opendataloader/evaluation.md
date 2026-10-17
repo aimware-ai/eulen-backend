@@ -510,7 +510,7 @@ Written after the findings were implemented on `fix/opendataloader-findings` (de
 | F1 — failed Docling pages | Reproduced against the real pipeline (one stage made to raise; pages batched with the target are lost with it). Pages are named in `ParsedDocument.unread_pages`, read by OCR, or the file is refused with the pages named. §32.85 |
 | F2 — CID font with no `/ToUnicode` | Reproduced with a Chrome-printed PDF, Latin and Arabic. A character in a Type0 font that maps to no Unicode counts toward the existing 0.3 replacement threshold. PDFium and `pypdf` decode it as wrongly as `docling-parse`. Correction to this document: the two OpenStax textbooks cited in `branch.py` carry `/ToUnicode` on all their composite fonts. §32.85 |
 | F3 — 31 input formats | Reproduced; `allowed_formats` is PDF, DOCX, PPTX, and the ODT-in-DOCX package is refused. |
-| R1 — hidden content | Founder decision: uploads keep it. Reproduced end to end on all five kinds; pinned by a test. §32.84 |
+| R1 — hidden content | Founder decision: uploads keep it. All five kinds are in the layer handed to the parser and four reach the chunks on every machine tried (the covered line did locally, not in CI: the layout model's choice); pinned by tests. §32.84 |
 | R12 — warm-up | Measured, no longer "not proven": 5.8 s first parse against 1.4 s, 59.9 s and 506 MB with an empty cache. Models fetched at build, loaded at worker start. §32.88 |
 | R17 — footnotes | Footnotes were discarded by Eulen's own label set, not by §10.3.1. They are content. §32.86 |
 | `bakeoff.py` truth | Reproduced: `pdfplumber` inverts an Arabic ranking. Arabic cases carry a transcription. §32.87 |

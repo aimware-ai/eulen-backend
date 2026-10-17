@@ -16,6 +16,7 @@ pipeline *routes*, not what an engine reads. `test_ocr.py` scores the real engin
 
 from __future__ import annotations
 
+import io
 from collections.abc import Sequence
 
 import pytest
@@ -351,24 +352,43 @@ def test_a_born_digital_upload_renders_nothing() -> None:
 # ------------------------------------------ nothing is discarded as hidden (§32.84) ---
 
 
+def test_text_a_pdf_hides_from_a_reader_stays_in_the_layer_eulen_hands_the_parser() -> None:
+    """§32.84, pinned where Eulen's own code decides. An uploaded PDF is the student's own file
+    and ambiguity biases toward retention (§32.81): white text, invisible text (render mode 3,
+    which is how a scanner's OCR layer is written), a one-point font, a layer the document
+    switches off and text under a rectangle are all in the text layer of the sanitised file the
+    parser is given, and nothing between the upload and the parser removes them. Measured on
+    contrast filtering, the one rule that finds the first of these: 285 characters flagged across
+    11 real PDFs, none of them hidden.
+
+    If this fails, a filter has been added to the upload path: that is a decision to reopen
+    §32.84 for, not a bug to fix here."""
+    from docling_parse.pdf_parser import DoclingPdfParser
+
+    from eulen.knowledge.ingestion.hardening import sanitise_pdf
+
+    page = (
+        DoclingPdfParser().load(io.BytesIO(sanitise_pdf(hidden_text_pdf())), lazy=True).get_page(1)
+    )
+    layer = " ".join(cell.text for cell in page.textline_cells)
+
+    assert [kind for kind, line in HIDDEN_TEXT_LINES.items() if line not in layer] == []
+
+
 @pytest.mark.skipif(
     not DoclingParser().available(),
     reason="The ingestion dependency group is not installed; the structural parser is absent.",
 )
-def test_text_a_pdf_hides_from_a_reader_is_still_indexed() -> None:
-    """§32.84, pinned. An uploaded PDF is the student's own file and ambiguity biases toward
-    retention (§32.81): white text, invisible text (render mode 3, which is how a scanner's OCR
-    layer is written), a one-point font, a layer the document switches off and text under a
-    rectangle all reach the chunks. Measured on contrast filtering, the one rule that finds the
-    first of these: 285 characters flagged across 11 real PDFs, none of them hidden. Hidden
-    text still reaches the model fenced as untrusted data (§21.3), like everything else.
-
-    If this fails, a filter has been added to the upload path: that is a decision to reopen
-    §32.84 for, not a bug to fix here."""
+def test_hidden_text_the_layout_model_reads_is_indexed() -> None:
+    """The same file through the whole pipeline. What the layout model then does with a line is
+    its own: a line under a filled rectangle reached the chunks on one machine and not on
+    another (CI), so it is not asserted here, and it is the one thing §32.84 does not promise.
+    White, invisible, one-point and switched-off-layer text are indexed wherever this runs."""
     pipeline = Pipeline(parsers={IngestionRoute.PAGED: DoclingParser()})
 
     extraction = pipeline.extract(hidden_text_pdf(), declared_mime=PDF)
 
     indexed = " ".join(" ".join(chunk.text.split()) for chunk in extraction.chunks)
     assert extraction.document.born_digital
-    assert [kind for kind, line in HIDDEN_TEXT_LINES.items() if line not in indexed] == []
+    stable = [kind for kind in HIDDEN_TEXT_LINES if kind != "covered"]
+    assert [kind for kind in stable if HIDDEN_TEXT_LINES[kind] not in indexed] == []
