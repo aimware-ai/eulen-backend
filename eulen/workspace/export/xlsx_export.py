@@ -42,6 +42,7 @@ from openpyxl import Workbook
 from eulen.workspace.csv_safety import looks_like_formula, neutralise
 from eulen.workspace.export.bidi import is_rtl
 from eulen.workspace.export.metadata import rewrite_application, stamp_xlsx
+from eulen.workspace.export.text import xml_safe
 from eulen.workspace.writer_content import (
     EXCEL_MAX_SHEET_NAME,
     MAX_CSV_CELLS,
@@ -119,10 +120,15 @@ def render_sheet_xlsx(content: SheetContent) -> bytes:
                 raise SheetInvalidError(f"the cell {canonical} is given twice")
             written.add(canonical)
             target = worksheet[canonical]
+            # One choke point for the cell's text: a stored document may carry a character
+            # `openpyxl` refuses (§16.4), and that is true of a value, of the text of a
+            # formula it will not run, and of a formula it will — the prefix is ASCII either
+            # way, so sanitising the finished string covers all three.
             if cell.formula and not is_dangerous_formula(cell.formula):
-                target.value = f"={cell.formula}"
+                target.value = xml_safe(f"={cell.formula}")
                 continue
-            target.value = f"={cell.formula}" if cell.formula else cell.value
+            text = f"={cell.formula}" if cell.formula else cell.value
+            target.value = xml_safe(text) if isinstance(text, str) else text
             if isinstance(target.value, str):
                 # The stored type is forced to a string, so the writer emits no `<f>` element
                 # for a spreadsheet to evaluate; and where the text reads as a formula,

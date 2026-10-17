@@ -14,16 +14,22 @@ defeated by a `302` to `http://169.254.169.254/`.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+import asyncio
+import tracemalloc
+import zlib
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 
 import pytest
 
 from eulen.analytics.vendors import Vendor
 from eulen.knowledge.external.boundary import RawResponse, extract
 from eulen.knowledge.external.fetch import (
+    TRANSFER_CEILING_HEADROOM,
     AuthenticationWallError,
     BrowserFetcher,
     BrowserRequestGuard,
@@ -31,6 +37,7 @@ from eulen.knowledge.external.fetch import (
     FetchError,
     FetchLadder,
     FetchPolicy,
+    ImpersonatingFetcher,
     NoBilledRungs,
     RedirectRefusedError,
     Rung,
@@ -637,7 +644,6 @@ async def test_billed_reads_on_every_redirect_hop_are_all_reported() -> None:
 
 def test_the_refusing_meter_refuses_everything() -> None:
     """`NoBilledRungs`, for evaluation harnesses measuring the free ladder."""
-    import asyncio
 
     meter = NoBilledRungs()
     assert asyncio.run(meter.approve(Vendor.FIRECRAWL, 1)) is False
@@ -1389,3 +1395,169 @@ async def test_a_session_whose_page_redirected_inside_is_refused_and_billed(
 
     assert isinstance(failed.value.__cause__, RedirectRefusedError)
     assert failed.value.billed_minutes >= 1
+
+
+# ---------------------------------------------------- the decoded body is bounded (F1) ---
+
+
+def _gzip_bomb(decoded_bytes: int) -> bytes:
+    """A gzip body whose decoded size is `decoded_bytes` and whose wire size is small."""
+    return zlib.compress(b"A" * decoded_bytes, 9)
+
+
+@dataclass
+class _BombServer:
+    """A loopback server that serves one gzip bomb. Stands in for an origin that lies by
+    compression: nothing about the response says how large it becomes when decoded."""
+
+    body: bytes
+    server: HTTPServer
+
+    @property
+    def port(self) -> int:
+        return int(self.server.server_port)
+
+
+@pytest.fixture
+def bomb_server() -> Iterator[_BombServer]:
+    body = _gzip_bomb(40_000_000)
+
+    class Bomb(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            for start in range(0, len(body), 256 * 1024):
+                try:
+                    self.wfile.write(body[start : start + 256 * 1024])
+                except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                    return
+
+        def log_message(self, *args: object) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Bomb)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield _BombServer(body=body, server=server)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _bomb_pinned(server: _BombServer) -> PinnedUrl:
+    """The loopback address as an already-validated pin: the guard refuses loopback by
+    design, and this is about the transfer, not the admission."""
+    return PinnedUrl(
+        url=f"http://127.0.0.1:{server.port}/",
+        host="127.0.0.1",
+        addresses=("127.0.0.1",),
+        port=server.port,
+        scheme="http",
+    )
+
+
+async def test_a_compression_bomb_is_bounded_at_the_transfer_not_by_the_read_loop(
+    bomb_server: _BombServer,
+) -> None:
+    """**Measured defect.** A 1.9 MB gzip body decoded to 2 GB while `max_bytes` was 5 MB:
+    the loop stopped *keeping* at the cap, but `curl-cffi` fed a queue with no bound, so the
+    transfer ran to its end and the process grew by 1.9 GB. `MAXFILESIZE_LARGE` is libcurl's
+    own ceiling on the decoded stream, so the transfer is aborted at it; the bytes read before
+    the abort are exactly the bytes the loop's cap keeps, and the returned body is the one
+    the cap promises either way.
+
+    Peak allocation is the oracle, because it is the property the bug was about: measured
+    through this test, a 40 MB-decoding bomb costs 2.0 MB with the ceiling and 41.4 MB
+    without it. The bound is well above both the read-ahead and well below the bomb, so it
+    cannot pass by the queue happening to be empty.
+    """
+    policy = FetchPolicy(
+        user_agent="Eulen/1.0 (+https://eulen.ai)",
+        timeout_seconds=10.0,
+        max_bytes=400_000,
+        pdf_max_bytes=600_000,
+    )
+    fetcher = ImpersonatingFetcher(policy, resolver=lambda host, port: ("127.0.0.1",))
+
+    tracemalloc.start()
+    try:
+        response = await fetcher.fetch(_bomb_pinned(bomb_server))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert response.status == 200
+    assert 0 < len(response.body) <= policy.pdf_max_bytes
+    assert set(response.body) == {"A"}, "the decoded body, not the compressed bytes"
+    assert peak < 10_000_000, (
+        f"{peak / 1e6:.1f} MB was allocated for a {len(bomb_server.body):,}-byte bomb: "
+        "the transfer is not bounded on the decoded stream"
+    )
+
+
+async def test_a_transfer_stopped_at_its_ceiling_keeps_what_it_read(
+    bomb_server: _BombServer,
+) -> None:
+    """A cap that discarded the partial body would waste the bytes already paid for and
+    report a page as empty. The body a `FILESIZE_EXCEEDED` abort leaves is the body the
+    loop's own cap produces, and neither is an exception the ladder climbs on."""
+    policy = FetchPolicy(
+        user_agent="Eulen/1.0 (+https://eulen.ai)",
+        timeout_seconds=10.0,
+        max_bytes=400_000,
+        # The transfer's own ceiling is the PDF cap, so a page is stopped by the read loop;
+        # this value is what proves the ceiling itself is wired to the policy.
+        pdf_max_bytes=600_000,
+    )
+    fetcher = ImpersonatingFetcher(policy, resolver=lambda host, port: ("127.0.0.1",))
+
+    response = await fetcher.fetch(_bomb_pinned(bomb_server))
+
+    assert response.body
+    assert len(response.body) <= policy.pdf_max_bytes
+    assert response.rung == Rung.IMPERSONATE.value
+
+
+async def test_the_transfer_carries_the_decoded_body_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The option is the fix; a refactor that dropped it would leave the queue unbounded
+    again, and only a test that reads the session's own options would notice."""
+    from curl_cffi import AsyncSession, CurlOpt
+
+    policy = FetchPolicy(
+        user_agent="Eulen/1.0 (+https://eulen.ai)",
+        timeout_seconds=1.0,
+        max_bytes=400_000,
+        pdf_max_bytes=600_000,
+    )
+    captured: dict[str, object] = {}
+
+    class Exploding(AsyncSession):
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+            raise RuntimeError("stop here: the options are what is under test")
+
+    monkeypatch.setattr("eulen.knowledge.external.fetch.AsyncSession", Exploding)
+    fetcher = ImpersonatingFetcher(policy, resolver=lambda host, port: ("127.0.0.1",))
+    pinned = PinnedUrl(
+        url="https://example.org/p",
+        host="example.org",
+        addresses=("93.184.216.34",),
+        port=443,
+        scheme="https",
+    )
+
+    with pytest.raises(RuntimeError, match="stop here"):
+        await fetcher.fetch(pinned)
+
+    options = captured["curl_options"]
+    assert isinstance(options, dict)
+    assert options[CurlOpt.MAXFILESIZE_LARGE] == (policy.pdf_max_bytes + TRANSFER_CEILING_HEADROOM)

@@ -33,6 +33,7 @@ from eulen.workspace.diagrams import RenderedDiagram, scale_to_fit
 from eulen.workspace.export.bidi import apply_pptx_paragraph_direction, is_rtl
 from eulen.workspace.export.docx_export import EMU_PER_CSS_PIXEL, MONOSPACE
 from eulen.workspace.export.metadata import stamp_pptx
+from eulen.workspace.export.text import xml_safe
 from eulen.workspace.writer_content import DiagramBlock, Slide, SlidesContent
 
 _TITLE_AND_CONTENT_LAYOUT_INDEX = 1
@@ -67,9 +68,10 @@ def render_slides_pptx(
 
     for index, slide_content in enumerate(content.slides):
         slide = presentation.slides.add_slide(layout)
-        slide.shapes.title.text = slide_content.title
+        title = xml_safe(slide_content.title)
+        slide.shapes.title.text = title
         for paragraph in slide.shapes.title.text_frame.paragraphs:
-            apply_pptx_paragraph_direction(paragraph, rtl=is_rtl(slide_content.title))
+            apply_pptx_paragraph_direction(paragraph, rtl=is_rtl(title))
 
         body = slide.placeholders[1]
         area = Box(body.left, body.top, body.width, body.height)
@@ -79,7 +81,7 @@ def render_slides_pptx(
             if diagram is not None:
                 bullets_box, diagram_box = columns(area, rtl=_reads_right_to_left(slide_content))
                 _move(body, bullets_box)
-            _fill_bullets(body, slide_content.bullets)
+            _fill_bullets(body, tuple(xml_safe(bullet) for bullet in slide_content.bullets))
         else:
             _remove(body)
 
@@ -92,7 +94,7 @@ def render_slides_pptx(
 
         if slide_content.notes:
             notes = slide.notes_slide.notes_text_frame
-            notes.text = slide_content.notes
+            notes.text = xml_safe(slide_content.notes)
             for paragraph in notes.paragraphs:
                 apply_pptx_paragraph_direction(paragraph, rtl=is_rtl(paragraph.text))
 
@@ -177,7 +179,7 @@ def _place_source(slide: PptxSlide, diagram: DiagramBlock, box: Box, language: L
     text_frame.word_wrap = True
     text_frame.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
 
-    label = EXPORT_DIAGRAM_SOURCE.resolve(language)
+    label = xml_safe(EXPORT_DIAGRAM_SOURCE.resolve(language))
     heading = text_frame.paragraphs[0]
     heading.text = label
     for run in heading.runs:
@@ -185,7 +187,7 @@ def _place_source(slide: PptxSlide, diagram: DiagramBlock, box: Box, language: L
     apply_pptx_paragraph_direction(heading, rtl=is_rtl(label))
 
     source = text_frame.add_paragraph()
-    source.text = diagram.spec
+    source.text = xml_safe(diagram.spec)
     for run in source.runs:
         run.font.name = MONOSPACE
         run.font.size = SOURCE_POINTS

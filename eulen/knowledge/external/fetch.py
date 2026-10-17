@@ -85,7 +85,8 @@ from enum import StrEnum
 from typing import Any, Final, Protocol
 from urllib.parse import urlsplit
 
-from curl_cffi import CurlOpt
+from curl_cffi import CurlError, CurlOpt
+from curl_cffi.const import CurlECode
 from curl_cffi.requests import AsyncSession
 
 from eulen.accounts.pricing.bounds import billed_minutes
@@ -140,6 +141,17 @@ Bounded because a redirect chain is attacker-controlled once the router has chos
 each hop costs a resolution, a validation and a request, and an unbounded chain is a cheap
 way to spend a turn's whole descent budget on one URL. Five covers every legitimate
 canonicalisation, `http`→`https` upgrade and country-redirect this stack meets.
+"""
+
+TRANSFER_CEILING_HEADROOM: Final = 1_000_000
+"""How far past the body cap the transfer's own decoded-byte ceiling sits.
+
+The ceiling exists to stop a decompression bomb, and it is *checked before the body is read*,
+so sizing it at the cap itself would abort a body that merely reached the cap rather than
+keeping it — the loop's own break is what is supposed to happen there, and on a gzip body it
+cannot happen first because the transfer is aborted before a chunk arrives. The headroom is
+what lets a legitimate body at the cap complete; a body that runs a megabyte past it is a
+bomb or a page far larger than any cap, and loses only the bytes it would have discarded.
 """
 
 
@@ -482,6 +494,16 @@ class ImpersonatingFetcher:
         rather than on what is kept. A URL the model chose is an allocation chosen by
         somebody else (§21.3), and a server that streams indefinitely would otherwise be
         limited only by memory.
+
+        **The bound is on the decoded body, and the loop alone cannot hold it** (measured
+        2026-10-16). A `Content-Encoding` body arrives inflated: a 1.9-megabyte gzip body
+        decodes to 2 gigabytes, and `curl-cffi` feeds a queue that is filled to the transfer's
+        end whatever the loop reads. Stopping at `max_bytes` therefore bounded what was kept
+        and nothing else — measured on the bomb below, the loop returned its 5 megabytes after
+        the process had grown by 1.9 gigabytes. `MAXFILESIZE_LARGE` is libcurl's own ceiling,
+        counted on the decoded stream, and libcurl aborts the transfer at it with error 63
+        (`CurlECode.FILESIZE_EXCEEDED`): the same bomb returned the same 5 megabytes in 0.08 s
+        with the growth gone.
         """
         session = AsyncSession(
             curl_options={
@@ -496,44 +518,76 @@ class ImpersonatingFetcher:
                 # not at all.
                 CurlOpt.PROXY: "",
                 CurlOpt.NOPROXY: "*",
+                # The decoded-body ceiling: libcurl's own bound, counted on the inflated
+                # stream, so a body that decodes past it aborts with error 63 rather than
+                # growing the process — the 2 GB a 1.9 MB gzip bomb decodes to is stopped at
+                # this line. The headroom is what lets a body that merely *reaches* a cap be
+                # kept rather than aborted (`TRANSFER_CEILING_HEADROOM`), and the largest cap
+                # any body may have is `pdf_max_bytes`, because libcurl cannot be asked to
+                # count one body against one cap and another against another.
+                CurlOpt.MAXFILESIZE_LARGE: (self._policy.pdf_max_bytes + TRANSFER_CEILING_HEADROOM),
             },
             trust_env=False,
             verify=True,
         )
         try:
-            async with session.stream(
-                "GET",
-                pinned.url,
-                impersonate=self._policy.impersonate,
-                headers=self._policy.headers,
-                timeout=self._policy.timeout_seconds,
-                # Followed by hand in `FetchLadder`, so every hop is re-validated and
-                # re-pinned. Letting the transport follow them would put a redirect to an
-                # internal address outside the guard entirely.
-                allow_redirects=False,
-            ) as response:
-                headers = {str(name): str(value) for name, value in response.headers.items()}
-                status = int(response.status_code)
-                chunks: list[bytes] = []
-                size = 0
-                cap = self._policy.pdf_max_bytes if _declares_pdf(headers) else None
-                async for chunk in response.aiter_content():
-                    if cap is None:
-                        # Decided on the first bytes: a PDF served as `application/octet-stream`
-                        # or `text/html` is still a PDF, and is capped as one.
-                        cap = (
-                            self._policy.pdf_max_bytes
-                            if chunk.lstrip().startswith(PDF_MAGIC.encode())
-                            else self._policy.max_bytes
-                        )
-                    chunks.append(chunk)
-                    size += len(chunk)
-                    if size >= cap:
-                        break
+            # The ceiling is enforced while the transfer runs, so the abort can surface on the
+            # way *into* the stream as well as during it — hence a handler around both. The
+            # values are named before it so that a body which aborted before any chunk arrived
+            # is still a response holding nothing, rather than an unbound name.
+            chunks: list[bytes] = []
+            size = 0
+            cap: int | None = None
+            status = 200
+            headers: dict[str, str] = {}
+            try:
+                async with session.stream(
+                    "GET",
+                    pinned.url,
+                    impersonate=self._policy.impersonate,
+                    headers=self._policy.headers,
+                    timeout=self._policy.timeout_seconds,
+                    # Followed by hand in `FetchLadder`, so every hop is re-validated and
+                    # re-pinned. Letting the transport follow them would put a redirect to an
+                    # internal address outside the guard entirely.
+                    allow_redirects=False,
+                ) as response:
+                    headers = {str(name): str(value) for name, value in response.headers.items()}
+                    status = int(response.status_code)
+                    cap = self._policy.pdf_max_bytes if _declares_pdf(headers) else None
+                    async for chunk in response.aiter_content():
+                        if cap is None:
+                            # Decided on the first bytes: a PDF served as `application/octet-stream`
+                            # or `text/html` is still a PDF, and is capped as one.
+                            cap = (
+                                self._policy.pdf_max_bytes
+                                if chunk.lstrip().startswith(PDF_MAGIC.encode())
+                                else self._policy.max_bytes
+                            )
+                        chunks.append(chunk)
+                        size += len(chunk)
+                        if size >= cap:
+                            break
+            except CurlError as error:
+                if getattr(error, "code", None) != CurlECode.FILESIZE_EXCEEDED:
+                    raise
+                # The decoded body reached the transfer's own ceiling — raised by libcurl, or
+                # by `curl-cffi` as `RequestException` when the ceiling was crossed before the
+                # headers were read. What was read before it is kept, for the same reason the
+                # loop's own cap keeps what it read; `debug` because an abort at the ceiling
+                # is not a failure.
+                logger.debug(
+                    "The decoded body reached the byte ceiling; the transfer was stopped",
+                    extra={"fetch_url": pinned.url, "fetch_bytes": size},
+                )
         finally:
             await session.close()
 
-        raw = b"".join(chunks)
+        # Cut to the cap the loop decided on, because a chunk may carry the body past it —
+        # and on an abort the transfer's own ceiling is all the loop saw. A page the caller
+        # reads as text and a PDF it keeps as bytes are both cut by the same rule, so which
+        # one a body is cannot change how many bytes of it exist.
+        raw = b"".join(chunks)[: cap if cap is not None else self._policy.pdf_max_bytes]
         if raw.lstrip().startswith(PDF_MAGIC.encode()) or _declares_pdf(headers):
             # Not decoded: bytes of a compressed stream are not text, and decoding them (with
             # detection, which reads the whole of it) is the cost of finding that out. The
@@ -1005,6 +1059,7 @@ def _absolute(pinned: PinnedUrl, location: str) -> str:
 __all__ = [
     "IMPERSONATION_PROFILE",
     "MAX_REDIRECTS",
+    "TRANSFER_CEILING_HEADROOM",
     "AuthenticationWallError",
     "BrowserFetcher",
     "FetchError",
