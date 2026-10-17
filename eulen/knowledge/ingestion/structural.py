@@ -424,7 +424,8 @@ def prefetch_models(directory: Path) -> None:
 
 
 def main() -> int:
-    """`python -m eulen.knowledge.ingestion.structural`: the image's build step (§32.88).
+    """`python -m eulen.knowledge.ingestion.structural`: the image's build step (§32.88), run by
+    `nixpacks.toml` for a service that sets `DOCLING_ARTIFACTS_PATH`.
 
     Downloads the models into `DOCLING_ARTIFACTS_PATH`, the directory Docling itself reads them
     from at run time, so one value names where they are put and where they are found. Unset, it
