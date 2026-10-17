@@ -62,6 +62,7 @@ from eulen.inference.admission import AdmissionController, Lease, QueuedCallback
 from eulen.inference.client import (
     Completion,
     ContentDelta,
+    EmptyResponseError,
     InferenceClient,
     InferenceError,
     InferenceRequest,
@@ -237,6 +238,15 @@ class Turn:
         self.dimensions = TurnDimensions()
         """How this turn's cost rows are labelled in §25.2's stream (§25.3). Mutable,
         because a turn's passage count is only known once retrieval has run inside it."""
+
+        self.admitted_at: datetime | None = None
+        """When §20.2 last admitted a call of this turn to the provider, or `None` (§25.3).
+
+        Mutable, and overwritten by each call, because the figure the turn records is the
+        *generation*'s wait rather than the router's — a classification admitted in
+        milliseconds would otherwise be the queue reading for a turn that waited a minute for
+        its answer. `None` until something is admitted, which is the honest value for a turn
+        that failed before it reached the provider at all."""
 
     # ------------------------------------------------------------------ state ---
 
@@ -517,7 +527,23 @@ class Turn:
                 self._admission.admit(priority, on_queued=on_queued) as lease,
                 reported(self._admission, self._client, lease, request),
             ):
+                self.admitted_at = lease.admitted_at
                 completion = await self._client.complete(request)
+        except EmptyResponseError as empty:
+            # **The one failure with counts to file, and that is the whole difference from
+            # the timeout below.** The provider answered, billed, and reported its usage;
+            # `record_abandoned` would write the request's estimate plus the full output cap
+            # — thousands of tokens this call never generated — against Eulen's absorbed
+            # budget. The student is charged nothing either way: the caller fails the turn
+            # and `release` re-attributes every line here to platform.
+            self._record(
+                request.purpose,
+                empty.usage,
+                started=started,
+                provider_request_id=empty.provider_request_id,
+                absorbed=AbsorbedCause.FAILED_ACTION,
+            )
+            raise
         except (ProviderTimeoutError, asyncio.CancelledError):
             # **The provider may still be generating this, and may still bill for it.** A
             # timeout is never retried (a second copy beside the first is worse than one unknown
@@ -556,6 +582,7 @@ class Turn:
         await self._hold_step(request, started)
         priority = entitlements_for(self._subscription).queue_priority
         async with self._admission.admit(priority, on_queued=on_queued) as lease:
+            self.admitted_at = lease.admitted_at
             answered = False
             seen = ""
             try:
@@ -574,6 +601,21 @@ class Turn:
                     elif isinstance(event, ContentDelta | ReasoningDelta):
                         seen += event.text
                     yield event
+            except EmptyResponseError as empty:
+                # Filed at what the provider reported, for `complete`'s reason, and raised
+                # before any event was yielded so nothing else files the same call. The
+                # breaker hears about it: a route that has begun returning nothing has
+                # stopped being usable, the same judgement `WireContractViolationError`
+                # gets.
+                await self._admission.record_failure(lease)
+                self._record(
+                    request.purpose,
+                    empty.usage,
+                    started=started,
+                    provider_request_id=empty.provider_request_id,
+                    absorbed=AbsorbedCause.FAILED_ACTION,
+                )
+                raise
             except ProviderBusyError:
                 raise
             except ProviderError:

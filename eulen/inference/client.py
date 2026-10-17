@@ -53,7 +53,9 @@ from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.completion_usage import CompletionUsage
 
+from eulen.accounts.errors import ErrorCode
 from eulen.accounts.ledger import CallPurpose, ComputePurpose, ModelCall, Purpose
+from eulen.accounts.metering import FailureCause
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.tools import ToolDefinition
 from eulen.inference.wire import Message, ToolCall, serialise
@@ -148,6 +150,15 @@ class ProviderError(InferenceError):
 
 class ProviderTimeoutError(ProviderError):
     """The provider did not answer inside the configured timeout."""
+
+
+class ProviderServerError(ProviderError):
+    """The provider answered `5xx`, or the SDK failed the call with no status to read.
+
+    Named so that §25.3 can tell a provider that is up and failing to serve from a request
+    Eulen built wrongly — the two arrived as the same `ProviderError` before, so an outage
+    and a malformed parameter were one reading.
+    """
 
 
 class ProviderBusyError(ProviderError):
@@ -272,6 +283,38 @@ class Usage:
             input_tokens=self.input_tokens,
             cached_input_tokens=self.cached_input_tokens,
             output_tokens=self.output_tokens,
+        )
+
+
+class EmptyResponseError(ProviderError):
+    """The provider completed the call and returned no answer text and no tool call (§9.3).
+
+    **A `ProviderError` because the response is unusable, not because the request was
+    wrong.** The call keeps the whole of §9.3's contract — the `usage` block included —
+    and still carries nothing to answer with, so the turn fails with `empty_response`
+    rather than being stored as a completion. A well-formed response that says nothing is
+    exactly what `WireContractViolationError` covers one level down, and it counts toward
+    §20.5's breaker for the same reason: a route that has begun returning nothing has
+    stopped being usable.
+
+    **It carries the `usage` block**, because the provider billed this call and the layer
+    that has to record it is the one that catches this. That is the difference from every
+    other failure here: a timeout can only be filed as an estimate, and this can be filed
+    at exactly what the provider reported — an empty answer still costs real tokens,
+    because reasoning runs before the answer does.
+
+    Raised before either entry point's events are emitted, so a caller that files it never
+    also files the same call as abandoned.
+    """
+
+    def __init__(
+        self, usage: Usage, *, provider_request_id: str | None, finish_reason: str | None
+    ) -> None:
+        self.usage = usage
+        self.provider_request_id = provider_request_id
+        self.finish_reason = finish_reason
+        super().__init__(
+            "The provider completed the call and returned no answer text and no tool call."
         )
 
 
@@ -446,6 +489,22 @@ def _reasoning_of(payload: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _answered(message: Message) -> bool:
+    """Whether a provider turn carries anything a caller can use (§9.3).
+
+    Content, a tool call, or both. A turn with neither is the provider having answered with
+    nothing, which `EmptyResponseError` names — and storing it as a completion is what let a
+    turn reach a student as an answer that arrived blank.
+
+    **Reasoning is deliberately not answer content.** The route streams it on its own
+    channel and Eulen surfaces it as a thinking view, so a turn that thought without
+    answering has given the student somewhere to look and nothing to read. Treating the
+    trace as an answer would mean a completion whose `answer` is `""` while its `trace` is
+    three characters, which is the shape the measured case actually had.
+    """
+    return bool(message.content) or bool(message.tool_calls)
+
+
 def translate(error: Exception) -> InferenceError:
     """Classify a provider failure into Eulen's taxonomy (§20.5).
 
@@ -453,6 +512,11 @@ def translate(error: Exception) -> InferenceError:
     rate limit and a 5xx are all "the provider did not answer", which §20.5 absorbs by
     queueing; a 4xx is "the provider understood and refused", which queueing cannot fix
     and which must not trip the breaker.
+
+    **The four are still told apart**, and the split above is about what a *caller* should
+    do rather than about what the record should say: `failure_of` reads this taxonomy to
+    answer that second question, and a 5xx that reached the same `ProviderError` a broken
+    connection did was one reading where there were two.
 
     A rejected credential is deliberately in the second group and deliberately reworded:
     the provider's own message for a bad key sometimes echoes part of it back, so what
@@ -482,14 +546,57 @@ def translate(error: Exception) -> InferenceError:
             return ProviderRejectedRequestError(
                 status, f"The provider refused the request with status {status}."
             )
-        return ProviderError(f"The provider returned status {status}.")
+        return ProviderServerError(f"The provider returned status {status}.")
     if isinstance(error, openai.APIError):
-        return ProviderError("The provider call failed.")
+        return ProviderServerError("The provider call failed before it answered.")
     if isinstance(error, httpx.TimeoutException):
         return ProviderTimeoutError("The provider did not answer within the request timeout.")
     if isinstance(error, httpx.HTTPError):
         return ProviderError("The provider connection failed before the response was complete.")
-    return ProviderError("The provider call failed.")
+    return ProviderServerError("The provider call failed.")
+
+
+def failure_of(failure: InferenceError) -> tuple[ErrorCode, FailureCause]:
+    """A provider failure as §26.3's client code and §25.3's diagnostic cause.
+
+    **One function, because both are written from it and a mapping written twice is a
+    mapping that will one day disagree with itself.** Every failed turn writes the code
+    twice already — to `generations.error_code`, which a client could one day read, and to
+    the terminal event that reaches one now — and §25.3's absorbed-cost register needs the
+    cause beside both. Before this, every failure wrote `provider_unavailable` and nothing
+    classified it, so a `402` spend limit and a lost Redis connection were indistinguishable
+    in `eval/thinking/runs/*.jsonl` and the difference had to be recovered from a prose
+    report.
+
+    Total: what the taxonomy below does not name is `unknown`, which is a member rather
+    than an omission, so a failure added later cannot file itself under a plausible
+    neighbour — it files under a name that says it was not classified.
+
+    **Only Eulen's own classes are read.** The provider's message, status and body are
+    deliberately not consulted: §21.1 keeps them out of durable storage and §4.6 would then
+    retain them forever, and `ProviderRejectedRequestError` already carries the one fact
+    worth keeping — that the provider refused rather than failed.
+    """
+    kinds: Final = (
+        # Ordered most specific first: these are all mutually exclusive, so the order is
+        # for a reader rather than for the result.
+        (InferenceNotConfiguredError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.NOT_CONFIGURED),
+        (CredentialError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.CREDENTIAL),
+        (EmptyResponseError, ErrorCode.EMPTY_RESPONSE, FailureCause.EMPTY_RESPONSE),
+        (ProviderTimeoutError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.TIMEOUT),
+        (ProviderBusyError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.BUSY),
+        (ProviderRejectedRequestError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.REJECTED),
+        (WireContractViolationError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.WIRE_CONTRACT),
+        (ProviderServerError, ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.SERVER),
+    )
+    for kind, code, cause in kinds:
+        if isinstance(failure, kind):
+            return code, cause
+    if isinstance(failure, ProviderError):
+        # What remains is the connection family: the endpoint unreachable, or the response
+        # cut short. `translate` no longer builds a bare one for anything else.
+        return ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.CONNECTION
+    return ErrorCode.PROVIDER_UNAVAILABLE, FailureCause.UNKNOWN
 
 
 class InferenceClient:
@@ -683,12 +790,17 @@ class InferenceClient:
             for call in (choice.message.tool_calls or ())
             if call.type == "function"
         )
+        message = Message.assistant_from_provider(
+            choice.message.content,
+            reasoning_content=_reasoning_of(choice.message),
+            tool_calls=tool_calls,
+        )
+        if not _answered(message):
+            raise EmptyResponseError(
+                usage, provider_request_id=response.id, finish_reason=choice.finish_reason
+            )
         return Completion(
-            message=Message.assistant_from_provider(
-                choice.message.content,
-                reasoning_content=_reasoning_of(choice.message),
-                tool_calls=tool_calls,
-            ),
+            message=message,
             usage=usage,
             finish_reason=choice.finish_reason,
             provider_request_id=response.id,
@@ -752,15 +864,23 @@ class InferenceClient:
 
         # The rule, operationally: nothing downstream learns the call is finished before
         # the token counts are in hand.
+        message = Message.assistant_from_provider(
+            "".join(content),
+            reasoning_content="".join(reasoning) if reasoning else None,
+            tool_calls=tuple(accumulated[index].as_tool_call() for index in sorted(accumulated)),
+        )
+        if not _answered(message):
+            # **Before either event is emitted, and that ordering is load-bearing.**
+            # `UsageReported` is what the metered layer records the call from, so raising
+            # after it would file the same call twice — once at the provider's real counts
+            # and once as the abandoned estimate its error handler adds. Nothing has been
+            # announced yet, so the caller's own handler files this one exactly once.
+            raise EmptyResponseError(
+                usage, provider_request_id=provider_request_id, finish_reason=finish_reason
+            )
         yield UsageReported(usage=usage)
         yield Finished(
-            message=Message.assistant_from_provider(
-                "".join(content),
-                reasoning_content="".join(reasoning) if reasoning else None,
-                tool_calls=tuple(
-                    accumulated[index].as_tool_call() for index in sorted(accumulated)
-                ),
-            ),
+            message=message,
             finish_reason=finish_reason,
             provider_request_id=provider_request_id,
         )
@@ -868,6 +988,7 @@ __all__ = [
     "CredentialError",
     "CredentialReference",
     "Embedding",
+    "EmptyResponseError",
     "Finished",
     "InferenceClient",
     "InferenceError",
@@ -876,12 +997,14 @@ __all__ = [
     "ProviderBusyError",
     "ProviderError",
     "ProviderRejectedRequestError",
+    "ProviderServerError",
     "ProviderTimeoutError",
     "ReasoningDelta",
     "StreamEvent",
     "Usage",
     "UsageReported",
     "WireContractViolationError",
+    "failure_of",
     "translate",
     "usage_from",
 ]

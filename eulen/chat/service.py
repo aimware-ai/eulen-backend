@@ -784,20 +784,6 @@ async def open_generation(
     return generation
 
 
-async def generation_for(
-    session: AsyncSession, generation_id: uuid.UUID, user_id: uuid.UUID
-) -> Generation | None:
-    """One generation, scoped to its owner — the reattachment route's whole check (§7.5).
-
-    A single indexed predicate rather than a walk through `messages` and `threads`, which
-    is the reason `generations` carries a `user_id` at all (see `models.py`).
-    """
-    found = await session.execute(
-        select(Generation).where(Generation.id == generation_id, Generation.user_id == user_id)
-    )
-    return found.scalars().first()
-
-
 async def stopped_by(
     session: AsyncSession, message_ids: Sequence[uuid.UUID]
 ) -> dict[uuid.UUID, uuid.UUID]:
@@ -858,21 +844,6 @@ async def record_generated_title(session: AsyncSession, thread: Thread, title: s
     thread.title_generated = True
     await session.flush()
     return thread
-
-
-async def count_turns(session: AsyncSession, thread_id: uuid.UUID) -> int:
-    """How many student turns this thread holds.
-
-    Read to decide whether the thread still needs a title: title generation is charged to
-    a thread's first turn (§18.6), so the question is "is this the first" and
-    the answer is a count rather than a flag that could drift from the rows.
-    """
-    found = await session.execute(
-        select(func.count())
-        .select_from(Message)
-        .where(Message.thread_id == thread_id, Message.role == MessageRole.USER)
-    )
-    return int(found.scalar_one())
 
 
 @dataclass(frozen=True, slots=True)
@@ -997,11 +968,3 @@ async def cited_page_image(
     return CitedPageImage(
         storage_key=image.storage_key, page=image.page, width=image.width, height=image.height
     )
-
-
-def latest_of(path: Sequence[Message], role: MessageRole) -> Message | None:
-    """The most recent message on the path with this role."""
-    for message in reversed(path):
-        if message.role is role:
-            return message
-    return None

@@ -160,6 +160,10 @@ def build_chat_runtime(
     """
     embed = build_embedder(settings, inference)
     stream = GenerationStream(redis)
+    # §8.6's summary cache, shared: the runner is what computes and reads a compaction, and
+    # the runtime is where the object is assembled. One instance, because two would be two
+    # Redis wrapper objects over one connection and two places a summary could be missed.
+    summaries = SummaryCache(Cache(redis))
     return ChatRuntime(
         database=database,
         runner=TurnRunner(
@@ -173,6 +177,7 @@ def build_chat_runtime(
             embedding_model=settings.embedding_model if embed is not None else None,
             diagram_max_characters=settings.diagram_max_characters,
             attachment_byte_budget=settings.inference_attachment_byte_budget,
+            summaries=summaries,
         ),
         metered=inference.metered,
         stream=stream,
@@ -181,7 +186,7 @@ def build_chat_runtime(
         hub=StreamHub(redis),
         redis=redis,
         settings=settings,
-        summaries=SummaryCache(Cache(redis)),
+        summaries=summaries,
         storage=storage,
         ingestion=ingestion,
         knowledge=knowledge,

@@ -22,6 +22,11 @@ explicit CI dispatch (`memory_eval`), never on a push.
 | `v1/extraction.jsonl` | 144 extraction-judge cases (the 128 baseline plus the 16 `split: confirm` D10 cases): the message, its earlier turns, any extra stored fact, and what a correct judge does |
 | `v1/manifest.json` | The version, and the Tier-1 floors the memory arm gates on |
 | `v1/evidence/` | Written by the live measurement: each candidate model's vectors, the Postgres lexemes, the latency and storage timings, and every judge call |
+| `split_register.json` | Which split may still carry evidence: `tune` (tuning), `holdout` and `confirm` (spent — D3, D10, D11), and the sealed `v2` confirmation split (unread, to be frozen by digest before its one read) |
+
+The register is enforced, not remembered: `tools.memory_eval measure` refuses a spent split unless
+the second look is declared, and refuses `--extraction sealed` until `v2.freeze.json` pins it
+(`PREREGISTRATION.md` D12).
 
 ## What this set is, stated plainly
 

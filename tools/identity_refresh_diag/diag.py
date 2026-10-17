@@ -38,7 +38,6 @@ from tools.identity_bakeoff import pki
 from tools.identity_bakeoff.candidates.base import PASSWORD, Environment, Tokens
 from tools.identity_bakeoff.candidates.supabase import _HOOK_SQL, _ROLES_SQL, SupabaseAuth
 from tools.identity_bakeoff.dockerx import (
-    CgroupReading,
     adocker,
     cgroup_delta,
     create_network,
@@ -503,13 +502,6 @@ def quantile(ordered: list[float], q: float) -> float:
 
 
 # ----------------------------------------------------------------------------------------- phases
-
-
-def cpu_reading(cpu_usec: int) -> CgroupReading:
-    """A `CgroupReading` carrying only its CPU counter, which is all `cgroup_delta` reads here."""
-    return CgroupReading(
-        t=time.time(), cpu_usec=cpu_usec, memory_current=0, memory_peak=0, memory_anon=0
-    )
 
 
 async def sign_in_all(

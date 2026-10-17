@@ -113,7 +113,7 @@ def test_the_instruction_is_appended_never_prepended() -> None:
     """
     history = (Message.system("stable prefix"), Message.user("a question"))
 
-    request = compaction.request_messages((), history)
+    request = compaction.request_messages(history)
 
     assert request[: len(history)] == history
     assert request[-1].content == compaction.COMPACTION_INSTRUCTION

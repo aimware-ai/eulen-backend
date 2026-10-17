@@ -49,15 +49,6 @@ def test_a_plan_of_translations_alone_ladders_on_them_and_an_empty_plan_has_none
         build("", language="en").ladder()
 
 
-def test_terms_cross_into_the_translation_only_where_one_exists() -> None:
-    plan = build("التمثيل الضوئي", language="ar", translated=("photosynthesis",))
-    untranslated = build("التمثيل الضوئي", language="ar")
-
-    assert plan.terms_in("en", question_language="ar") == plan.translated
-    assert plan.terms_in("ar", question_language="ar") == plan.terms
-    assert untranslated.terms_in("en", question_language="ar") == untranslated.terms
-
-
 def test_an_overlong_member_list_keeps_whole_members_and_never_a_half_word() -> None:
     members = tuple(f"term{index:04d}" for index in range(200))
 

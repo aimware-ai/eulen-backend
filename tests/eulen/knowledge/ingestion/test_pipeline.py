@@ -44,6 +44,7 @@ from tests.eulen.knowledge.ingestion.conftest import (
     hidden_text_pdf,
     imageless_pdf,
     png,
+    require_docling_models,
 )
 
 PDF = "application/pdf"
@@ -131,6 +132,10 @@ class CountingParser:
 
 
 def _pipeline(ocr: CountingOcr | None = None, **parsers: object) -> Pipeline:
+    # A PDF reaching these parsers is what makes Docling resolve its weights, so the asset is
+    # asked for here: the module reads real PDFs through this pipeline in a dozen tests, and a
+    # machine without the weights should be told so rather than shown a parse failure.
+    require_docling_models()
     resolved = {
         IngestionRoute.PAGED: DoclingParser(),
         IngestionRoute.STRUCTURAL: DoclingParser(),

@@ -16,30 +16,64 @@ is never pushed as a loss (§17.2) and copy that pre-emptively warns about one i
 pressure applied earlier. The same rule governs the usage-window line: it discloses a real
 depletion ahead of the block (§18.8) and names no plan and no price.
 
+**The milestone is the one count-bearing string here, and its Arabic is written per plural
+category.** The count is the student's own, and Arabic agrees the counted noun with the
+number — so `STREAK_MILESTONE` and its email subject are `CountedText`s, not
+`LocalisedText`s, and hold one authored form per category the ladder reaches. The type and
+the category rules it uses are `eulen.accounts.copy`'s; the reasoning for the two rungs
+CLDR puts in one category is at `STREAK_MILESTONE`.
+
 **Billing copy is deliberately the plainest here** (§17.4: "always humor-free"). A student
 reading about money is not an audience for personality.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Final
+from collections.abc import Callable, Mapping
+from typing import Final, cast
 
-from eulen.accounts.copy import LocalisedText
+from eulen.accounts.copy import CountedText, LocalisedText
 from eulen.accounts.models import Language
 from eulen.retention.models import NotificationCategory
 
 type BodyWriter = Callable[[Language, dict[str, object]], str]
 """How one category turns a notification's facts into its one authored sentence."""
 
-STREAK_MILESTONE: Final = LocalisedText(
-    en="You've studied {days} days in a row.",
-    ar="لقد درست {days} أيام متتالية.",
+STREAK_MILESTONE: Final = CountedText(
+    en={"other": "You've studied {days} days in a row."},
+    ar={
+        "few": "لقد درست {days} أيام على التوالي.",
+        "many": "لقد درست {days} يومًا على التوالي.",
+        "other": "لقد درست {days} يوم على التوالي.",
+    },
 )
 """§17.2's milestone, as a statement of what happened and nothing more.
 
 The count is the student's own, taken from the roll. There is no encouragement to keep it
 going and no warning about losing it — see this module's docstring.
+
+**One Arabic form per category the ladder reaches, because the counted noun's shape is
+the number's.** `MILESTONES` (`eulen/retention/streak.py`) lands on three of the six
+categories CLDR defines for `ar`, as `babel` 2.18.0 reports them — `few: n mod 100 in
+3..10`, `many: n mod 100 in 11..99`, and everything else `other` — and the traditional
+agreement rules are categorical: 3–10 take the plural (أيام), 11–99 the singular
+accusative (يومًا), and 100 with its multiples the singular genitive (يوم). The one fixed
+noun form this replaces was the plural's, so it agreed with the number at two rungs of
+eight.
+
+**English is authored the same way, and reaches one category here.** Every rung is at
+least three, so every rung is `other`; a language whose rules never split the counts it
+meets simply authors what it meets.
+
+**100 and 200 are both `other`, and that is the honest rendering — verified, not
+assumed.** The numeral 200 is itself a dual (مئتان, مئتا in construct), but what follows
+it is a counted noun in the singular genitive exactly as after مئة (مئتا يومٍ, مئة يومٍ):
+the dual lives in the numeral, and the numeral here is the `{days}` digit
+`eulen/retention/jobs.py` passes — it is never spelled as a word in either form. One
+authored `other` form is therefore grammatical at both rungs, with no rung rendering a
+form its number did not select. What CLDR cannot index is the numerals themselves, which
+is why `CountedText`'s docstring records that a form spelling its numeral out would need
+its own entry per numeral.
 """
 
 AGENT_TASK_RESULT: Final = LocalisedText(
@@ -114,9 +148,14 @@ Stripe's (§19.1), and a notification that summarised an amount would be a secon
 truth for it — one that could disagree, in an email, about somebody's card.
 """
 
-_SUBJECTS: Final[dict[NotificationCategory, LocalisedText]] = {
-    NotificationCategory.STREAK_MILESTONE: LocalisedText(
-        en="{days} days in a row", ar="{days} أيام متتالية"
+_SUBJECTS: Final[dict[NotificationCategory, LocalisedText | CountedText]] = {
+    NotificationCategory.STREAK_MILESTONE: CountedText(
+        en={"other": "{days} days in a row"},
+        ar={
+            "few": "{days} أيام على التوالي",
+            "many": "{days} يومًا على التوالي",
+            "other": "{days} يوم على التوالي",
+        },
     ),
     NotificationCategory.AGENT_TASK_RESULT: LocalisedText(
         en="Your task has a result", ar="مهمتك أنجزت نتيجة"
@@ -133,12 +172,23 @@ _SUBJECTS: Final[dict[NotificationCategory, LocalisedText]] = {
 Short and declarative. A subject line is the one string a student reads before deciding
 whether Eulen is worth an inbox slot, and a subject that oversold a factual notification
 would spend that credibility once.
+
+The streak subject carries the same count as its body, so it is the one `CountedText`
+here, holding the same per-category forms `STREAK_MILESTONE` documents; every other
+subject is one fixed string.
 """
 
 
 def subject(category: NotificationCategory, language: Language, **values: object) -> str:
-    """The email subject for one category, in the student's language."""
-    return _SUBJECTS[category].resolve(language).format(**values)
+    """The email subject for one category, in the student's language.
+
+    The streak subject is count-bearing, so its form is selected by the count the caller
+    passes; every other category resolves one authored string and substitutes into it.
+    """
+    text = _SUBJECTS[category]
+    if isinstance(text, CountedText):
+        return text.format(language, _days(values), **values)
+    return text.resolve(language).format(**values)
 
 
 def body(category: NotificationCategory, language: Language, **values: object) -> str:
@@ -152,8 +202,21 @@ def body(category: NotificationCategory, language: Language, **values: object) -
     return _BODIES[category](language, dict(values))
 
 
+def _days(values: Mapping[str, object]) -> int:
+    """The count the streak strings interpolate, typed as the plural-rule lookup needs it.
+
+    `eulen/retention/jobs.py` records `payload={"days": milestone}` and every delivery path
+    replays that payload — the number stays a Python integer through the JSONB round-trip,
+    so this states the payload's contract rather than converting anything. A value that is
+    not a number makes `babel`'s rule arithmetic raise, which is the loud failure this
+    path wants: there is no second-best noun form to fall back to.
+    """
+    return cast(int, values["days"])
+
+
 def _streak(language: Language, values: dict[str, object]) -> str:
-    return STREAK_MILESTONE.resolve(language).format(**values)
+    """The milestone, in the form its own count selects — see `STREAK_MILESTONE`."""
+    return STREAK_MILESTONE.format(language, _days(values), **values)
 
 
 def _task(language: Language, values: dict[str, object]) -> str:

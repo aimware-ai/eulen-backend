@@ -24,8 +24,11 @@ be assembled from parts by a caller is a string nobody reviewed.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
+
+from babel import Locale
 
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language
 
@@ -54,6 +57,60 @@ class LocalisedText:
     def resolve(self, language: Language) -> str:
         """The string in `language`."""
         return self.ar if language is Language.AR else self.en
+
+
+@dataclass(frozen=True, slots=True)
+class CountedText:
+    """One authored count-bearing string, written once per plural category it can meet.
+
+    **Why a second type rather than a second field on `LocalisedText`.** Arabic renders a
+    count differently depending on the number: MSA agrees the counted noun with it —
+    3–10 take the plural, 11–99 the singular accusative, and 100 with its multiples the
+    singular genitive — so a single `ar` string interpolating a count is wrong for most
+    counts the moment it is written, and wrong for the rest once the number moves. Here
+    each category holds its own authored form and the count selects between them.
+
+    **The category is CLDR's, not this project's.** `format` asks `babel` which category
+    the count falls in — `babel.Locale(language).plural_form(count)`, exactly the rules
+    CLDR publishes — and returns the form filed under that category. A table written here
+    would be a second source of truth for grammar, and would drift the first time the two
+    disagreed. `babel` ships the catalog and is already in the locked tree (a dependency
+    of `trafilatura`'s `courlan`), so this costs the dependency graph nothing new.
+
+    **A category with no authored form raises.** The lookup is the mapping's own, so a
+    count whose category nobody wrote is a `KeyError` naming it — the same loud failure
+    `retention/copy.py`'s `_BODIES` gives a category without copy — never a sentence that
+    quietly reuses a neighbouring category's noun form, which is the defect this type
+    exists to make impossible.
+
+    **English goes through the same mechanism.** `en` is a category mapping like `ar`, so
+    the type is not Arabic-special-cased; it simply authors the categories English's rules
+    reach, and a language with one form would have one entry.
+
+    **The one thing CLDR cannot say, checked rather than assumed.** `ar`'s rules put both
+    100 and 200 in the one category `other`, and they are not in conflict about the
+    counted noun: after مئة and مئتان alike the noun is a singular genitive (مئة يومٍ،
+    مئتا يومٍ) — the dual is the numeral مئتان itself, and the numeral is the `{days}`
+    value, which never appears in a form as a word. Every count the ladder reaches
+    therefore renders a form its own number selected. If a form ever spells the numeral
+    out rather than substituting the count, this is the paragraph to revisit: the two
+    numerals differ even though the noun does not, and no CLDR category can index that.
+
+    Both mappings are keyed by CLDR's category names — `zero`, `one`, `two`, `few`,
+    `many`, `other` — as `babel` spells them.
+    """
+
+    en: Mapping[str, str]
+    ar: Mapping[str, str]
+
+    def format(self, language: Language, count: int, **values: object) -> str:
+        """The form `language`'s rules select for `count`, with `values` substituted.
+
+        `count` is the number the form's placeholder carries; selection is by category,
+        so every count in one category renders the same authored form.
+        """
+        forms = self.ar if language is Language.AR else self.en
+        return forms[Locale(language).plural_form(count)].format(**values)
 
 
 def language_from_accept(header: str | None) -> Language:

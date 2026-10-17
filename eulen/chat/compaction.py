@@ -131,17 +131,24 @@ def sources_for(path: Sequence[MessageRow]) -> tuple[tuple[MessageRow, ...], Spa
     return head, Span(thread_id=str(head[0].thread_id), through_sequence=head[-1].sequence)
 
 
-def request_messages(
-    sources: Sequence[MessageRow], history: Sequence[Message]
-) -> tuple[Message, ...]:
+def request_messages(prefix: Sequence[Message]) -> tuple[Message, ...]:
     """The compaction call's messages: the unchanged replay, plus one trailing instruction.
 
-    `history` is the turn's own already-assembled prefix and message surface; the
-    instruction is appended after it. Appending rather than prepending is §9.4's rule and
-    §8.6's first, and it is the difference between paying for a cached prefix and paying
-    for the whole conversation twice.
+    `prefix` is everything in front of the instruction — region A, the catalog and the span's
+    own messages, rendered by the caller exactly as this thread's turns render them. It is
+    rendered there rather than here because rendering a `MessageRow` is `chat/turn.py`'s job
+    and this module knows nothing about attachments, authorship labels or soft deletion.
+
+    **This function used to take a second parameter it never read**, left by the phase that
+    wrote the module before anything called it: the span's rows, whose rendering is the
+    caller's. A caller could pass them and change nothing, which invited a reader to believe
+    a summary was built from them.
+
+    Appending rather than prepending is §9.4's rule and §8.6's first, and it is the
+    difference between paying for a cached prefix and paying for the whole conversation
+    twice.
     """
-    return (*history, Message.user(COMPACTION_INSTRUCTION))
+    return (*prefix, Message.user(COMPACTION_INSTRUCTION))
 
 
 class SummaryCache:

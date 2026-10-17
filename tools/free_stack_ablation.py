@@ -159,10 +159,6 @@ class Campaign:
     header: dict[str, Any]
     records: list[Discovery]
 
-    def for_query(self, query_id: str) -> dict[str, Discovery]:
-        """The records for one query, keyed by recorded arm (`before` or `after`)."""
-        return {record.arm: record for record in self.records if record.query_id == query_id}
-
     @property
     def query_ids(self) -> list[str]:
         """Every query id, sorted so every per-query sequence in the report is reproducible."""
@@ -395,11 +391,6 @@ def difference(a: list[float], b: list[float]) -> dict[str, float]:
         "high": result["high"],
         "n": result["n"],
     }
-
-
-def excludes_zero(interval: dict[str, float]) -> bool:
-    """Whether the interval separates `a` from `b` — the pre-registered materiality rule."""
-    return interval["low"] > 0.0 or interval["high"] < 0.0
 
 
 def _arm_rank_outputs(

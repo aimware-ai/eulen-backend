@@ -57,7 +57,12 @@ from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.structural import DoclingParser
 from eulen.knowledge.ingestion.upload import IngestErrorReason, ObjectNotUploadedError
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
-from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, docx, png
+from tests.eulen.knowledge.ingestion.conftest import (
+    born_digital_pdf,
+    docx,
+    png,
+    require_docling_models,
+)
 
 PDF = "application/pdf"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -104,6 +109,10 @@ class FakeStorage:
 
 
 def _pipeline() -> Pipeline:
+    # The parser every upload read in this module goes through. Docling resolves its weights
+    # from Hugging Face the first time a PDF reaches it, so the machine's copy of them is an
+    # asset this module has to ask for before the pipeline is built.
+    require_docling_models()
     structural = DoclingParser()
     return Pipeline(
         parsers={
@@ -686,6 +695,7 @@ def _billed_pipeline() -> Pipeline:
         def name(self) -> str:
             return AZURE_DOCUMENT_INTELLIGENCE_ENGINE
 
+    require_docling_models()
     structural = DoclingParser()
     return Pipeline(
         parsers={

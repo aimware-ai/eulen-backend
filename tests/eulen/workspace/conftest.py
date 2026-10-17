@@ -8,8 +8,10 @@ jobs are called with the exact collaborators `eulen/worker.py` assembles for the
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from dataclasses import replace
+from pathlib import Path
 
 import httpx
 import httpx2
@@ -150,3 +152,92 @@ def ctx(jobs: WorkspaceJobs, *, attempt: int = 1) -> dict[str, object]:
     """Exactly what the worker hands a job: its collaborators, which try this is, and the pool
     it can schedule itself again through."""
     return {STATE_KEY: jobs, "job_try": attempt, "redis": RecordingArq()}
+
+
+ARABIC_FACE = "Noto Naskh Arabic"
+"""The face `pdf_export.py`'s stylesheet names for Arabic — `diagrams.py`'s chart SVG and the
+diagram browser's Mermaid configuration name it too, so it is the one face that has to be
+installed for any of Eulen's Arabic output to be drawn rather than boxed."""
+
+
+def _font_directories() -> list[Path]:
+    """The directories fontconfig searches, which is what decides whether Pango finds a family.
+
+    The system and per-user directories on Linux, and the two Windows keeps fonts in — read as
+    paths rather than branched on by platform, because a directory that is not there simply
+    yields no fonts.
+    """
+    home = Path.home()
+    return [
+        directory
+        for directory in (
+            Path("/usr/share/fonts"),
+            Path("/usr/local/share/fonts"),
+            home / ".fonts",
+            home / ".local/share/fonts",
+            Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts",
+            Path(os.environ.get("LOCALAPPDATA", home / "AppData/Local"))
+            / "Microsoft/Windows/Fonts",
+        )
+        if directory.is_dir()
+    ]
+
+
+def installed_font_families() -> set[str]:
+    """Every family name the installed font files advertise.
+
+    Read out of the files with `fontTools` rather than by running `fc-list`, which is the tool
+    that answers this on Linux and is exactly what is absent on the machine where the answer
+    matters most — a developer's Windows box, where the PDF tests are meant to skip rather than
+    fail. A collection (`.ttc`) is read as the several fonts it holds; a file that cannot be
+    read at all is not this probe's subject and contributes no names.
+    """
+    from fontTools.ttLib import TTCollection, TTFont
+
+    families: set[str] = set()
+    for directory in _font_directories():
+        for file in directory.rglob("*"):
+            collection = file.suffix.lower() in {".ttc", ".otc"}
+            if not collection and file.suffix.lower() not in {".ttf", ".otf"}:
+                continue
+            try:
+                fonts = TTCollection(file).fonts if collection else [TTFont(file, lazy=True)]
+                for font in fonts:
+                    # Name id 1 is the family, 16 the typographic one a variable font uses.
+                    for identifier in (1, 16):
+                        family = font["name"].getDebugName(identifier)
+                        if family:
+                            families.add(family)
+            except Exception:  # A damaged or exotic file is not a missing Arabic face.
+                continue
+    return families
+
+
+def require_arabic_font() -> None:
+    """Skip locally where no font carries Arabic — and **fail in CI**, which installs one.
+
+    `pdf_export.py`'s stylesheet asks for `"Noto Sans", "Noto Naskh Arabic", sans-serif`, and
+    the two PDF tests that read the embedded `/BaseFont` names are asserting the second half of
+    that: Arabic reaching the file through a face that has its glyphs. Without such a face Pango
+    still lays the text out — so the letters survive in the text layer and every other assertion
+    in that module passes — and the file embeds a Latin face, which is a document a student
+    cannot read. That failure used to arrive as a bare assertion about font names on a machine
+    that had nothing wrong with it, and it is the same two tests the vellum evaluation recorded.
+    This is `require_module`'s contract applied to a system asset: a skip that says what to
+    install, and a defect in the build that gates a merge, where `fonts-noto-core` must be there.
+    """
+    if ARABIC_FACE in installed_font_families():
+        return
+    if os.environ.get("CI"):
+        pytest.fail(
+            f"No installed font is named {ARABIC_FACE!r} in CI. The test job installs "
+            "`fonts-noto-core` alongside WeasyPrint's system libraries (`OPERATIONS.md` §1) — "
+            "without it §29.2's Arabic PDF tests would pass while proving nothing about the "
+            "face the exported document is set in."
+        )
+    pytest.skip(
+        f"No installed font is named {ARABIC_FACE!r}, so an exported PDF would embed a Latin "
+        "face and Arabic would reach the student as missing-glyph boxes. Install one — "
+        "`apt-get install fonts-noto-core` on Debian and Ubuntu, which also supplies the "
+        "`Noto Sans` the same stylesheet asks for."
+    )

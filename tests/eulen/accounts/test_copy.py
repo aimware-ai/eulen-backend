@@ -7,6 +7,12 @@ fields, and this module holds the rest: that the pair is actually two different 
 that the Arabic is Arabic, and that the voice rules of `EULEN_VOICE.md` §4.4 and §5 hold
 across the whole set rather than in the one string somebody remembered to review.
 
+`CountedText`, the count-bearing sibling defined beside it, is held to the same standard —
+every authored form is checked, and its category selection is `babel`'s CLDR rules rather
+than this project's (the type's docstring records why). The type's only instances today
+are §17.2's streak strings in `eulen.retention.copy`, imported rather than duplicated,
+because a style check that ran over nothing would be a check that cannot fail.
+
 The house-style checks are deliberately mechanical. They cannot judge whether a sentence
 is *good*, and they are not trying to — what they catch is the class of regression that a
 reviewer skims past: an exclamation mark, an "unlock", an institutional "we", a
@@ -16,9 +22,10 @@ placeholder that shipped.
 from __future__ import annotations
 
 import re
-from typing import Final
+from typing import Final, cast
 
 import pytest
+from babel import Locale
 
 from eulen.accounts import copy as copy_module
 from eulen.accounts.copy import (
@@ -26,11 +33,14 @@ from eulen.accounts.copy import (
     CONTEXT_CHANGED_MAJOR,
     CONTEXT_CHANGED_SIGNAL,
     CONTEXT_CHANGED_UNIVERSITY,
+    CountedText,
     LocalisedText,
     context_changed,
     language_from_accept,
 )
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language
+from eulen.retention import copy as retention_copy
+from eulen.retention.models import NotificationCategory
 
 AUTHORED: Final[dict[str, LocalisedText]] = {
     name: value for name, value in vars(copy_module).items() if isinstance(value, LocalisedText)
@@ -39,6 +49,21 @@ AUTHORED: Final[dict[str, LocalisedText]] = {
 
 A hand-kept list would be the thing that goes stale the first time a string is added, and
 the point of these checks is that they cover the *set*.
+"""
+
+COUNTED: Final[dict[str, CountedText]] = {
+    "STREAK_MILESTONE": retention_copy.STREAK_MILESTONE,
+    "STREAK_MILESTONE subject": cast(
+        CountedText, retention_copy._SUBJECTS[NotificationCategory.STREAK_MILESTONE]
+    ),
+}
+"""Every authored instance of the count-bearing type, wherever its string is filed.
+
+`CountedText` is defined here, and its instances are the two streak strings §17.2 writes —
+the body constant and the subject inside `_SUBJECTS`, which is where every subject lives,
+which is why this mapping names both halves rather than discovering them from
+`vars(copy_module)` alone. The rung-by-rung agreement checks, which need the milestone
+ladder, live beside the copy that uses it, in `tests/eulen/retention/`.
 """
 
 _ARABIC = re.compile(r"[؀-ۿ]")
@@ -140,6 +165,138 @@ def test_resolution_picks_the_language_asked_for() -> None:
 
     assert text.resolve(Language.EN) == "English"
     assert text.resolve(Language.AR) == "عربي"
+
+
+# ------------------------------------------------------- the count-bearing sibling ---
+
+
+@pytest.mark.parametrize("name", sorted(COUNTED), ids=sorted(COUNTED))
+def test_every_counted_form_exists_in_both_languages(name: str) -> None:
+    """The same §22.1 obligation as above, for a string that carries more than one Arabic
+    form: a mapping filled in one language only, or with an English form filed under `ar`,
+    fails here before any check below ever runs."""
+    text = COUNTED[name]
+
+    assert text.en
+    assert text.ar
+    assert all(form.strip() for form in (*text.en.values(), *text.ar.values()))
+    assert not set(text.en.values()) & set(text.ar.values())
+
+
+@pytest.mark.parametrize("name", sorted(COUNTED), ids=sorted(COUNTED))
+def test_the_counted_arabic_is_arabic(name: str) -> None:
+    """The failure this catches is an English form filed under an Arabic plural category,
+    which passes every other check in this module."""
+    for form in COUNTED[name].ar.values():
+        assert _ARABIC.search(form)
+
+
+@pytest.mark.parametrize("name", sorted(COUNTED), ids=sorted(COUNTED))
+def test_the_counted_arabic_carries_no_stray_english(name: str) -> None:
+    """Beyond the `{placeholder}` names, which are substituted before a student sees them
+    (§22.1: no surface is "good enough" in Arabic if it would not be acceptable in
+    English)."""
+    for form in COUNTED[name].ar.values():
+        stripped = re.sub(r"\{[a-z_]+\}", "", form)
+
+        assert not _LATIN.search(stripped)
+
+
+@pytest.mark.parametrize("name", sorted(COUNTED), ids=sorted(COUNTED))
+def test_no_counted_form_reaches_for_an_exclamation_mark(name: str) -> None:
+    """§5: the character is understated — §17.2's milestone states a count and stops."""
+    text = COUNTED[name]
+
+    for form in (*text.en.values(), *text.ar.values()):
+        assert "!" not in form
+
+
+@pytest.mark.parametrize("name", sorted(COUNTED), ids=sorted(COUNTED))
+def test_no_counted_form_uses_an_institutional_we(name: str) -> None:
+    """§5: first person singular for Eulen, second person for the student. Never an
+    institutional "we" inside the product."""
+    for form in COUNTED[name].en.values():
+        words = re.findall(r"[a-z']+", form.lower())
+
+        assert "we" not in words
+        assert "our" not in words
+        assert "us" not in words
+
+
+@pytest.mark.parametrize("name", sorted(COUNTED), ids=sorted(COUNTED))
+def test_no_counted_form_ships_a_placeholder_or_a_growth_word(name: str) -> None:
+    """`EULEN_VOICE.md` §5's rules reach the count-bearing forms too, in both languages."""
+    text = COUNTED[name]
+
+    for form in (*text.en.values(), *text.ar.values()):
+        for marker in (*PLACEHOLDER_MARKERS, *FORBIDDEN_CTA_WORDS):
+            assert marker not in form.lower()
+
+
+@pytest.mark.parametrize("name", sorted(COUNTED), ids=sorted(COUNTED))
+def test_no_counted_form_blames_the_student(name: str) -> None:
+    """§4.4: errors are plain, honest, humor-free, and never blame the student — a missed
+    rung is not an error, and the copy cannot read like one."""
+    for form in COUNTED[name].en.values():
+        lowered = form.lower()
+
+        for accusation in ("you failed", "invalid", "illegal", "you must", "error:"):
+            assert accusation not in lowered
+
+
+@pytest.mark.parametrize("name", sorted(COUNTED), ids=sorted(COUNTED))
+def test_no_counted_form_discloses_an_internal(name: str) -> None:
+    """§21.2 and §26.3: no model name, no vendor, no retrieval tier, no tool name."""
+    text = COUNTED[name]
+
+    for form in (*text.en.values(), *text.ar.values()):
+        for internal in ("supabase", "cloudflare", "turnstile", "redis", "postgres", "jwt"):
+            assert internal not in form.lower()
+
+
+CATEGORIES: Final[tuple[str, ...]] = ("zero", "one", "two", "few", "many", "other")
+"""CLDR's six categories, as `babel` spells them, for the synthetic strings below."""
+
+
+def _labelled(language: str) -> dict[str, str]:
+    """One distinguishable form per category, so a check can see which was selected."""
+    return {category: f"{language}-{category}-{{n}}" for category in CATEGORIES}
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3, 11, 100, 101, 200])
+def test_the_form_a_count_selects_is_the_one_babel_files_it_under(count: int) -> None:
+    """The catalog owns the grammar: selection must be exactly `babel`'s rule for the
+    language and the number — `Locale(language).plural_form(count)` — rather than any
+    table written here. The expectation is derived from babel at run time, so a CLDR rule
+    change moves the assertion with the rule instead of leaving a stale list behind."""
+    text = CountedText(en=_labelled("en"), ar=_labelled("ar"))
+
+    for language in Language:
+        category = Locale(language.value).plural_form(count)
+
+        assert text.format(language, count, n=count) == f"{language.value}-{category}-{count}"
+
+
+def test_a_count_with_no_authored_form_raises_rather_than_reusing_one() -> None:
+    """The defect being replaced is silent substitution, so the absent case is the
+    mapping's own `KeyError` — the same loud failure `_BODIES` gives a category without a
+    body — never a fallthrough to whichever form happens to be filed."""
+    text = CountedText(en={"other": "{n} things"}, ar={"few": "{n} أشياء"})
+
+    with pytest.raises(KeyError):
+        text.format(Language.AR, 2)  # `two` is unauthored
+    with pytest.raises(KeyError):
+        text.format(Language.EN, 1)  # `one` is unauthored
+
+
+def test_a_language_needing_one_form_authors_one_entry() -> None:
+    """The type is not Arabic-special-cased: selection is by category, not by number, so a
+    language whose rules reach a single category answers every count in it from one entry
+    (`CountedText`'s docstring)."""
+    text = CountedText(en={"other": "{n} days"}, ar={"other": "{n} يومًا"})
+
+    for count in (2, 3, 100, 200):
+        assert text.format(Language.EN, count, n=count) == f"{count} days"
 
 
 # ------------------------------------------------ the language of an unknown caller ---

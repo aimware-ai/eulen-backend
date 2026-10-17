@@ -345,8 +345,24 @@ class AppSettings(BaseSettings):
     Every call carries `max_tokens`, so every call's cost has a ceiling and every hold a
     bound. Sized from the largest output measured on this rung (router 5,685; memory judge
     3,125; title 1,679 — `eval/economics/calls.jsonl`) with room left for the tail those
-    samples cannot see. Reasoning tokens count against it: the route reports them inside
-    `completion_tokens`."""
+    samples cannot see.
+
+    **The route reports reasoning inside `completion_tokens`, and it does not always hold
+    the total inside `max_tokens`.** The breakdown is a *part of* the reported total rather
+    than an addition to it, so nothing about a settled cost changes when the route reports
+    it — but the total is not bounded by the number sent:
+    `eval/thinking/runs/primary.jsonl` holds one `low` turn that reported 17,007 output
+    tokens (16,099 of them reasoning) against the 16,000 this cap sends, with an answer
+    that ends normally, so the model was not cut off by the bound — it went past it. Every
+    other turn in the three `eval/thinking/runs/*.jsonl` files, 1,090 at every effort the
+    route accepts, stayed inside its cap, which is what makes the bound worth carrying and
+    the exception worth naming rather than silently absorbing. What the cap is for is the
+    arithmetic that needs a ceiling rather than a promise: it sizes the hold and the
+    worst-case call bound (`eulen/accounts/pricing/bounds.py`; §18.1, §18.5). And the
+    exception is recorded rather than absorbed: an overrun is logged with both numbers
+    where the turn closes (`TurnRunner._finish`), the generation row keeps the provider's
+    own count, and how far the charge exceeded the hold is `credit_ledger.overrun_credits`
+    (`eulen/accounts/ledger.py`)."""
 
     inference_max_output_tokens_medium: int = Field(default=32_000, gt=0)
     """The output bound at wire effort `medium` — a student's Low dial (§9.5, §18.5).
@@ -358,8 +374,13 @@ class AppSettings(BaseSettings):
 
     inference_max_output_tokens_max: int = Field(default=64_000, gt=0)
     """The output bound at wire effort `max` — a student's High dial. Largest measured:
-    35,358. A generation that reaches it ends with `finish_reason = "length"`; the student
-    is charged for what was generated, which was their dial's choice."""
+    35,358. A generation the route stops for room ends with `finish_reason = "length"` —
+    the provider's own statement that the model ran out of space rather than choosing to
+    stop — and the turn is then `truncated`, never `complete` (`eulen/chat/models.py`),
+    with the client told so by `output_truncated` on the existing terminal event
+    (`eulen/accounts/errors.py`). The answer it did produce is kept, and the student is
+    charged exactly what was generated (§18.5): that was their dial's choice, and it is
+    the same exact charge every other turn carries."""
 
     embedding_model: str | None = None
     """Provider-served embedding model, dimension ceiling 2000 (§32.14)."""

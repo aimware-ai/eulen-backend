@@ -89,7 +89,9 @@ import hashlib
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Final
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from eulen.accounts.models import Language
 from eulen.inference.prompt import region_a
@@ -166,6 +168,96 @@ MAX_LISTED_PARTICIPANTS: Final = 50
 
 A study group is a handful of people; the cap exists so an unusually large one cannot
 grow priority-3 content — which is never dropped — without bound."""
+
+CLOCK_OPEN: Final = "[when this is happening]"
+CLOCK_CLOSE: Final = "[end of when this is happening]"
+"""Delimiters around the turn's own instant (§8.2, §14.2).
+
+Framed like region B and for the same reason: the model has to be able to tell a fact
+Eulen supplied from the student's own words (§21.3), and a line reading "it is 14:37"
+inside a `user` message the student did not write needs to say whose sentence it is.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class Moment:
+    """The instant one turn is happening, as the student would read a clock.
+
+    **Nothing gave the model a date on any path**, which is the whole of what this fixes.
+    §14.2's deadline-driven prep is a `[DECIDED]` product requirement — "the student sets a
+    date; Eulen proactively assembles material ... building toward it" — and a model asked to
+    build toward a date it was never told cannot count the days to it, cannot tell a deadline
+    already past from one next week, and cannot say "your exam is on Thursday" without
+    inventing which Thursday.
+
+    `timezone_name` is `users.timezone`: the IANA name §14.2's scheduler already evaluates a
+    student's tasks in, so the clock a turn reads is the clock their tasks fire on. Null where
+    the student has set none — which `accounts/models.py` is explicit is *not* the same as
+    "they are in UTC" — and the renderer says `UTC` out loud in that case rather than
+    presenting UTC as their local time.
+    """
+
+    at: datetime
+    timezone_name: str | None = None
+
+
+def clock_message(moment: Moment) -> Message:
+    """The turn's instant as a user-role message (§8.2, §14.2).
+
+    Rendered rather than handed over as a timestamp, because what the model needs is not the
+    instant but the instant *as a person reads it*: a weekday, a day, a month, a year and a
+    wall-clock time, with the zone named so an arithmetic answer can be checked. An ISO
+    string is the same fact in a form the model has to decode, and §8.3's rule for the
+    user-specific prompt — assembled, never generated — applies here for the same reason.
+
+    **The zone resolves through `zoneinfo`, not the packaged `tzdata`.** `agent/scheduling`'s
+    `resolve_zone` reads the locked tzdata package and *refuses* a name it cannot resolve,
+    because a task with an unresolvable zone must not be scheduled on a guess; a clock line
+    wants the opposite property — a turn must go out whatever the zone says — so an unknown
+    name falls back to stating UTC, which is true, rather than to a local time that is not.
+
+    `moment.at` is expected to be timezone-aware (`datetime.now(UTC)` at the call site); a
+    naive value would be read as the host's local time, which is a fact about the server
+    rather than about the student.
+    """
+    zone: ZoneInfo | None = None
+    if moment.timezone_name is not None:
+        try:
+            zone = ZoneInfo(moment.timezone_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            logger.warning(
+                "The account's timezone did not resolve; the clock line states UTC",
+                extra={"timezone_name": moment.timezone_name},
+            )
+    local = moment.at.astimezone(zone) if zone is not None else moment.at
+    named = moment.timezone_name if zone is not None else "UTC"
+    return Message.user(
+        "\n".join(
+            (
+                CLOCK_OPEN,
+                f"{local.day} {local.strftime('%A %B %Y')}, {local.strftime('%H:%M')} "
+                f"({named}, UTC{_utc_offset(local)}).",
+                CLOCK_CLOSE,
+            )
+        )
+    )
+
+
+def _utc_offset(local: datetime) -> str:
+    """A `datetime`'s own UTC offset as `+HH:MM`, for the clock line (§14.2).
+
+    Written out rather than read from `strftime('%z')`, which yields `+0300` on some
+    platforms and `+03:00` on others — a difference that would render one turn's prompt two
+    ways depending on where the process happened to run, and a prompt is what the provider's
+    prefix cache is keyed on.
+    """
+    offset = local.utcoffset()
+    if offset is None:
+        return "+00:00"
+    seconds = int(offset.total_seconds())
+    sign = "-" if seconds < 0 else "+"
+    seconds = abs(seconds)
+    return f"{sign}{seconds // 3600:02d}:{(seconds % 3600) // 60:02d}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -476,6 +568,7 @@ def assemble(
     passage_count: int = 0,
     catalog: Message | None = None,
     situation: Situation | None = None,
+    moment: Moment | None = None,
 ) -> Assembly:
     """Build one turn's context under §8.4's strict priority order.
 
@@ -530,6 +623,17 @@ def assemble(
         catalog = None
     state.spent += catalog_cost
 
+    # The turn's own instant, reserved beside the catalog and treated the same way: Eulen's
+    # own framing rather than anything the priority table allows to be evicted, about 25
+    # tokens, and never dropped while it fits — a turn that dropped it would leave the model
+    # reasoning about dates it was never given, which is the defect the line exists to fix.
+    instant = clock_message(moment) if moment is not None else None
+    instant_cost = count_message(_wire(instant)) if instant is not None else 0
+    if instant_cost > state.remaining:
+        instant_cost = 0
+        instant = None
+    state.spent += instant_cost
+
     # Priority 3, reserved before anything evictable competes for it. The profile is
     # never dropped; region B gives way entirely only where even the profile alone will
     # not fit, which is the one case where a half-stated profile would be worse than none.
@@ -562,17 +666,32 @@ def assemble(
 
     # The emission order is a cache decision, and this is the whole of it: everything
     # byte-stable from one turn to the next goes first, everything that changes on every
-    # turn goes last. Region A, the catalog and the snapshot are stable for a given student;
-    # the history is append-only, so it is stable too -- turn k+1's history is turn k's
-    # with two messages added. The passages are the only part that changes on every
-    # grounded turn, so they sit after the history and immediately before the question
-    # they were retrieved to answer.
+    # turn goes last. Region A and the catalog are stable for a given student; the history is
+    # append-only, so it is stable too -- turn k+1's history is turn k's with two messages
+    # added. The snapshot, the clock and the passages all change from turn to turn, so all
+    # three sit behind the history.
+    #
+    # **The snapshot sits behind the history rather than in front of it**, which is where it
+    # used to be and is where it stopped being affordable. §8.2's B1 row called it "stable
+    # across a student's turns", and that holds only while a student has no memory: the
+    # snapshot carries `memory.service.retrieve`'s output, which is a per-message ranking, so
+    # on a student with a store it changes whenever they say anything. Measured over the
+    # memory gold set's 144 consecutive turn pairs, region B was byte-identical in **0** of
+    # them at both store sizes, with a mean shared leading text of 73.2 tokens of a 362-token
+    # block (30 facts) and 369.7 (200 facts) -- so the cache was being cut through the middle
+    # of the block on every turn, in front of the whole conversation.
+    #
+    # The clock sits in front of the passages rather than behind them, which keeps §8.2.1's
+    # measured property intact: B2 is what has to be adjacent to the question it was
+    # retrieved to answer, and nothing was measured about what may follow it.
     assembled: list[Message] = [prefix]
     if catalog is not None:
         assembled.append(catalog)
+    assembled.extend(kept)
     if snapshot is not None:
         assembled.append(snapshot)
-    assembled.extend(kept)
+    if instant is not None:
+        assembled.append(instant)
     if passages is not None:
         assembled.append(passages)
     assembled.append(current)
@@ -728,6 +847,8 @@ def strip_deleted(messages: Sequence[Message], deleted: Sequence[bool]) -> tuple
 
 __all__ = [
     "ABOUT_THE_STUDENT",
+    "CLOCK_CLOSE",
+    "CLOCK_OPEN",
     "COMPACTED_HISTORY",
     "CONTEXT_CLOSE",
     "CONTEXT_OPEN",
@@ -742,12 +863,14 @@ __all__ = [
     "Assembly",
     "ContextTooLargeError",
     "GroundingFn",
+    "Moment",
     "Participant",
     "Profile",
     "Situation",
     "Turn",
     "assemble",
     "attributed",
+    "clock_message",
     "ensure_floor_fits",
     "history",
     "region_b",

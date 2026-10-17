@@ -69,7 +69,11 @@ from eulen.knowledge.models import (
     CorpusPageImage,
     DocumentKind,
 )
-from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, scanned_pdf
+from tests.eulen.knowledge.ingestion.conftest import (
+    born_digital_pdf,
+    require_docling_models,
+    scanned_pdf,
+)
 
 MANIFEST_KEY = "ingest/manifest.jsonl"
 
@@ -146,6 +150,9 @@ def _stored_page_objects(storage: FakeStorage) -> set[str]:
 
 
 def _pipeline(ocr: OcrEngine | None = None, *, ocr_batch_pages: int = 8) -> Pipeline:
+    # Every book this module ingests is a PDF, and a PDF is what makes Docling resolve its
+    # weights — so the asset is asked for once, here, before the parser the ingestor holds.
+    require_docling_models()
     structural = DoclingParser()
     return Pipeline(
         parsers={

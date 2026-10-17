@@ -32,6 +32,7 @@ from tests.eulen.knowledge.ingestion.conftest import (
     born_digital_pdf,
     docx,
     pptx,
+    require_docling_models,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -52,8 +53,11 @@ def parser() -> DoclingParser:
     """One parser for the module.
 
     Docling loads a layout model on first construction; building one per test would reload it
-    per test, which is also why the production runtime builds one per process.
+    per test, which is also why the production runtime builds one per process — and those
+    weights are what `require_docling_models` asks for before a test builds this one, since a
+    machine without them fails inside the first PDF parse rather than here.
     """
+    require_docling_models()
     return DoclingParser()
 
 

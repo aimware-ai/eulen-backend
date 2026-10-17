@@ -278,13 +278,6 @@ class PriceCatalog:
             raise UnpricedVendorError(vendor, at)
         return found
 
-    def prices_model(self, key: ModelKey, at: datetime) -> bool:
-        try:
-            self.model_price(key, at)
-        except UnpricedModelError:
-            return False
-        return True
-
     def prices_vendor(self, vendor: Vendor, at: datetime) -> bool:
         try:
             self.vendor_price(vendor, at)

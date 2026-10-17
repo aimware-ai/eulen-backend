@@ -601,6 +601,102 @@ def require_module(name: str) -> None:
     pytest.skip(f"{name} is not installed in this environment")
 
 
+_TABLEFORMER_MODEL = ("docling-project/docling-models", "v2.3.0")
+"""The table-structure weights, as `TableStructureModel.download_models` names them.
+
+Restated rather than imported because the class publishes its cache folder and not this pair
+(`docling/models/stages/table_structure/table_structure_model.py`, docling 2.123.1), and
+because a pair read off docling's own options is only possible where docling carries it in an
+option object — the layout model below does, this one does not. If docling moves either half,
+`require_docling_models` fails in CI naming the repository it cannot find.
+"""
+
+
+def docling_model_artifacts() -> tuple[tuple[str, str], ...]:
+    """The `(repo_id, revision)` pairs a PDF parse resolves from Hugging Face first.
+
+    Read off docling's own options object — `LayoutObjectDetectionOptions()` is the layout half
+    of the `PdfPipelineOptions()` that `structural.py` builds — through the accessors its
+    object-detection engine factory itself calls, so a docling upgrade that changes the preset
+    changes this probe with it. Only these two stages load weights: OCR is off in Eulen's
+    parser, and the code/formula, picture-classification and picture-description models are
+    constructed disabled, each of which is guarded by its own `if self.enabled` inside docling.
+
+    **Public because CI calls it too.** `.github/workflows/ci.yml`'s test job fetches exactly
+    these pairs in a step before pytest, and a fetch that computed its own list would be a
+    second answer to the question `require_docling_models` asks — the two would agree until a
+    docling upgrade moved one of them, at which point the fetch would download one snapshot and
+    the gate would look for another.
+    """
+    from docling.datamodel.pipeline_options import LayoutObjectDetectionOptions
+
+    layout = LayoutObjectDetectionOptions()
+    engine = layout.engine_options.engine_type
+    return (
+        (layout.model_spec.get_repo_id(engine), layout.model_spec.get_revision(engine)),
+        _TABLEFORMER_MODEL,
+    )
+
+
+def _in_the_hugging_face_cache(repo_id: str, revision: str) -> bool:
+    """Whether `repo_id@revision` is on disk, resolved the way docling resolves it.
+
+    `snapshot_download(local_files_only=True)` is the call `docling.models.utils.hf_model_download`
+    makes, with outgoing traffic disabled: it resolves the revision through `HF_HUB_CACHE` (which
+    `HF_HOME` moves) and tells us the snapshot is absent — or present but incomplete — by
+    raising `LocalEntryNotFoundError`, which both of those are.
+    """
+    from huggingface_hub import snapshot_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    try:
+        snapshot_download(repo_id=repo_id, revision=revision, local_files_only=True)
+    except LocalEntryNotFoundError:
+        return False
+    return True
+
+
+def require_docling_models() -> None:
+    """Skip locally where Docling's weights are not on disk — and **fail in CI**, where they are.
+
+    Docling fetches its layout and table-structure weights from Hugging Face the first time a
+    PDF is converted, so a machine that cannot reach the Hub fails inside the parse: in the
+    vellum evaluation that was fourteen tests reporting a `snapshot_download` traceback, which
+    names the library rather than the artifact a developer has to fetch. **A model weight is a
+    test asset as ordinary as a package**, and it takes `require_module`'s contract for the same
+    reason — a skip on a machine that lacks it, a defect on the build that gates a merge, where
+    a skip would quietly drop the proof that a born-digital PDF is read at all.
+
+    Nothing here downloads, and nothing here needs the Hub to answer: the probe is local, so a
+    developer on a plane is told what is missing instead of waiting for a timeout.
+    """
+    require_module("docling")
+    absent = [
+        (repo_id, revision)
+        for repo_id, revision in docling_model_artifacts()
+        if not _in_the_hugging_face_cache(repo_id, revision)
+    ]
+    if not absent:
+        return
+    named = ", ".join(f"{repo_id}@{revision}" for repo_id, revision in absent)
+    fetch = "\n".join(
+        f"  uv run --frozen --group ingest hf download {repo_id} --revision {revision}"
+        for repo_id, revision in absent
+    )
+    if os.environ.get("CI"):
+        pytest.fail(
+            f"Docling's model weights are not on disk in CI: {named}. The test job fetches "
+            "them in a step of its own before pytest (`OPERATIONS.md` §1) — a parse that "
+            "downloads them mid-suite is a test that only passes where Hugging Face answers."
+        )
+    from huggingface_hub import constants
+
+    pytest.skip(
+        f"Docling's model weights are not in the Hugging Face cache "
+        f"({constants.HF_HUB_CACHE}): {named}. Fetch them once with:\n{fetch}"
+    )
+
+
 def without_packages(monkeypatch: pytest.MonkeyPatch, packages: frozenset[str]) -> None:
     """Simulate an image that never installed `packages`.
 

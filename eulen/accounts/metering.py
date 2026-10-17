@@ -231,6 +231,67 @@ class AbsorbedCause(StrEnum):
     reason that was not theirs."""
 
 
+class FailureCause(StrEnum):
+    """Why a provider call that failed, failed (§20.5, §25.3). A closed list.
+
+    **The diagnostic half of a failure, and the half no client ever reads.** `ErrorCode` is
+    what a student is told; this is what an operator needs in order to tell a rejected
+    request from a timeout, without either of them being handed the provider's own error
+    text — which §21.1 keeps out of durable storage and §4.6 would then retain forever.
+
+    It exists because nothing recorded the difference. Every failed generation wrote
+    `provider_unavailable` and no more, so the 109 failed turns of `eval/thinking/runs`
+    could not be classified after the fact and their real causes — a `402` spend limit and
+    a lost Redis connection — had to be recovered from a prose report rather than from the
+    rows that recorded the failures.
+
+    Classified from Eulen's own exception taxonomy by `inference.client.failure_of`, and
+    **each member is reachable**: only `unknown` is a catch-all, and it says so rather than
+    picking a plausible neighbour for a failure the taxonomy cannot name.
+    """
+
+    TIMEOUT = "timeout"
+    """The provider did not answer inside the request timeout, or a stream did not finish
+    inside its deadline. One member for both, because §20.5 makes them one fact to a caller
+    and the clock that noticed it is an implementation detail."""
+
+    BUSY = "busy"
+    """A `429`. Transient, and not an outage — `ProviderBusyError` is excluded from §20.5's
+    breaker for the reason recorded there."""
+
+    REJECTED = "rejected"
+    """A 4xx that retrying cannot fix: a malformed request, an unsupported parameter, a
+    `402` balance or spend limit, or a rejected credential. Eulen's own error rather than
+    the provider's, which is the whole reason it has to be separable from an outage."""
+
+    SERVER = "server"
+    """A 5xx. The provider understood the request and failed to serve it."""
+
+    CONNECTION = "connection"
+    """The endpoint could not be reached, or the connection ended before the response did."""
+
+    WIRE_CONTRACT = "wire_contract"
+    """The call answered and broke a rule §9.3 requires of it — no `usage` block, or no
+    choices — so §18.6 has nothing to settle it against."""
+
+    EMPTY_RESPONSE = "empty_response"
+    """The call completed and carried no answer text and no tool call.
+
+    Distinct from `wire_contract`, which is a response missing a *field* this backend
+    needs: this one is well-formed and says nothing, and the student is told
+    `empty_response` because it is worth retrying rather than an outage."""
+
+    CREDENTIAL = "credential"
+    """The credential named by `INFERENCE_API_KEY` did not resolve to a well-formed key."""
+
+    NOT_CONFIGURED = "not_configured"
+    """No endpoint or model is configured, so no call was attempted (§32.44)."""
+
+    UNKNOWN = "unknown"
+    """The boundary caught something this taxonomy does not classify. Named rather than
+    omitted, so the sum of the other members is never silently short."""
+
+
 class LineKind(StrEnum):
     """What a ledger line measures."""
 

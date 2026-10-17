@@ -193,7 +193,8 @@ def test_prices_are_never_looked_up_at_a_naive_instant() -> None:
 
 def test_an_unknown_key_or_vendor_is_unpriced() -> None:
     shipped = default_catalog()
-    assert not shipped.prices_model(ModelKey("deepinfra", "a-later-model", "standard"), NOW)
+    with pytest.raises(UnpricedModelError):
+        shipped.model_price(ModelKey("deepinfra", "a-later-model", "standard"), NOW)
     with pytest.raises(UnpricedVendorError):
         shipped.vendor_price(Vendor.EXA, NOW)
     assert shipped.prices_vendor(Vendor.BRAVE, NOW)
@@ -205,7 +206,8 @@ def test_a_different_service_tier_is_a_different_price() -> None:
     shipped = default_catalog()
     priority = ModelKey(provider=CHAT.provider, model=CHAT.model, service_tier="priority")
 
-    assert not shipped.prices_model(priority, NOW)
+    with pytest.raises(UnpricedModelError):
+        shipped.model_price(priority, NOW)
 
 
 # ------------------------------------------------------------- refused at load ---
@@ -290,5 +292,6 @@ def test_the_catalog_is_parsed_once_per_process() -> None:
 def test_an_entry_that_has_not_begun_prices_nothing_yet() -> None:
     catalog = parse(_catalog(_model(effective_from="2026-12-01T00:00:00Z")))
     key = ModelKey("deepinfra", "m", "standard")
-    assert not catalog.prices_model(key, NOW)
-    assert catalog.prices_model(key, NOW + timedelta(days=61))
+    with pytest.raises(UnpricedModelError):
+        catalog.model_price(key, NOW)
+    assert catalog.model_price(key, NOW + timedelta(days=61)).key == key

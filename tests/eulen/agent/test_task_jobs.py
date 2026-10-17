@@ -7,7 +7,10 @@ would hand it, which is the run's own (`eulen/agent/tasks.py`).
 What is pinned is §14.1's shared contract and §14.3's honesty rule: **a real result, or an
 honest degraded state, never a silent "nothing new" for a target that is gone**; **silence
 when there is genuinely nothing to report**; **dormancy is a skipped run, not a deleted
-schedule** (§14.5); and **a task's skill is applied exactly as a turn's is** (§15.2).
+schedule** (§14.5); **a task's skill is applied exactly as a turn's is** (§15.2); and **a
+deadline-prep prompt states its own deadline and instant, rendered in the task's zone**
+(§14.2) — which the renderer's own tests here pin without a database, so the arithmetic that
+line performs is proved where the wiring is not.
 """
 
 from __future__ import annotations
@@ -60,6 +63,7 @@ from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole
 from eulen.data.redis import RedisConnection
 from eulen.data.scheduling import DueWork
+from eulen.inference.context import CLOCK_CLOSE, CLOCK_OPEN
 from eulen.knowledge import passages, retrieval
 from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, FetchPolicy
@@ -977,6 +981,279 @@ async def test_a_failed_deadline_prep_call_is_recorded_and_surfaced_as_degraded(
     assert notified.payload["degraded"] is True
     # A one-shot deadline schedule has no further occurrence.
     assert (await _task_row(agent, task_id)).status is TaskStatus.COMPLETED
+
+
+def test_a_deadline_lines_count_is_calendar_days_in_the_tasks_zone_not_elapsed_ones() -> None:
+    """§14.2's deadline, rendered from the pair of instants the scheduler stores.
+
+    The chosen pair straddles Europe/London's spring-forward at 01:00 UTC on 28 March 2027:
+    12:00 GMT on Saturday the 27th to 09:00 BST on Tuesday the 30th is **68 hours** — two days
+    and twenty hours — so an elapsed-hours count reads two days while three calendar days pass
+    in the zone the task is evaluated in. The three and the weekday are asserted as literals,
+    worked out by hand, never recomputed from the renderer under test.
+    """
+    framing = tasks._prep_framing(
+        at=datetime(2027, 3, 27, 12, 0, tzinfo=UTC),
+        deadline_at=datetime(2027, 3, 30, 8, 0, tzinfo=UTC),
+        timezone_name="Europe/London",
+    )
+
+    assert framing.splitlines() == [
+        CLOCK_OPEN,
+        "27 Saturday March 2027, 12:00 (Europe/London, UTC+00:00).",
+        CLOCK_CLOSE,
+        "",
+        tasks.DEADLINE_OPEN,
+        "30 Tuesday March 2027 (Europe/London) — 3 days from now.",
+        tasks.DEADLINE_CLOSE,
+    ]
+    # A deadline later on the run's own day is "later today", never "0 days from now".
+    later = tasks._prep_framing(
+        at=datetime(2027, 3, 30, 8, 0, tzinfo=UTC),
+        deadline_at=datetime(2027, 3, 30, 20, 0, tzinfo=UTC),
+        timezone_name="Europe/London",
+    )
+    assert "30 Tuesday March 2027 (Europe/London) — later today." in later
+    # One day is singular.
+    tomorrow = tasks._prep_framing(
+        at=datetime(2027, 3, 27, 12, 0, tzinfo=UTC),
+        deadline_at=datetime(2027, 3, 28, 8, 0, tzinfo=UTC),
+        timezone_name="Europe/London",
+    )
+    assert "28 Sunday March 2027 (Europe/London) — 1 day from now." in tomorrow
+
+
+def test_a_passed_deadline_reads_as_passed_rather_than_as_zero_days() -> None:
+    """Signed by construction: a deadline behind the run is "days ago", never a zero count.
+
+    A redelivered run, or a recurring task whose deadline has come and gone, reaches the
+    renderer with a deadline in the past. "0 days from now" — what a count clamped at zero
+    would render — tells the model the deadline is due right now, which is a different fact
+    from "it passed"; a deadline that passed earlier on the run's own day is "earlier today".
+    """
+    at = datetime(2027, 3, 27, 12, 0, tzinfo=UTC)
+
+    days_ago = tasks._prep_framing(
+        at=at,
+        deadline_at=datetime(2027, 3, 24, 8, 0, tzinfo=UTC),
+        timezone_name="Europe/London",
+    )
+    earlier_today = tasks._prep_framing(
+        at=at,
+        deadline_at=datetime(2027, 3, 27, 9, 0, tzinfo=UTC),
+        timezone_name="Europe/London",
+    )
+    one_day_ago = tasks._prep_framing(
+        at=at,
+        deadline_at=datetime(2027, 3, 26, 12, 0, tzinfo=UTC),
+        timezone_name="Europe/London",
+    )
+
+    assert "24 Wednesday March 2027 (Europe/London) — 3 days ago." in days_ago
+    assert "27 Saturday March 2027 (Europe/London) — earlier today." in earlier_today
+    assert "26 Friday March 2027 (Europe/London) — 1 day ago." in one_day_ago
+    assert "0 days" not in days_ago + earlier_today + one_day_ago
+
+
+def test_a_prep_framing_without_a_deadline_is_the_clock_alone() -> None:
+    """A recurring task that is not deadline-scheduled has no deadline line at all.
+
+    The run's own instant is still stated — it is what a date appearing in the material can be
+    checked against — and the alternative this absence must never produce is an invented or
+    placeholder deadline.
+    """
+    framing = tasks._prep_framing(
+        at=datetime(2027, 3, 27, 12, 0, tzinfo=UTC), deadline_at=None, timezone_name="Asia/Amman"
+    )
+
+    assert framing.splitlines() == [
+        CLOCK_OPEN,
+        "27 Saturday March 2027, 15:00 (Asia/Amman, UTC+03:00).",
+        CLOCK_CLOSE,
+    ]
+    assert tasks.DEADLINE_OPEN not in framing
+    assert tasks.DEADLINE_CLOSE not in framing
+
+
+def test_a_task_zone_that_does_not_resolve_states_utc_in_both_lines() -> None:
+    """§14.2: `scheduling.resolve_zone` refuses such a name, a prompt must not.
+
+    A task row whose zone no longer resolves — a name written before it was validated, a
+    locked tzdata that no longer carries it — must still produce a prompt, and UTC said out
+    loud is true where a local time presented as the student's own would be false. That is the
+    policy `clock_message` applies to the clock line, and the deadline line matches it: one
+    prompt, one clock, one way of naming an unresolvable zone.
+    """
+    framing = tasks._prep_framing(
+        at=datetime(2027, 3, 27, 12, 0, tzinfo=UTC),
+        deadline_at=datetime(2027, 3, 30, 8, 0, tzinfo=UTC),
+        timezone_name="Middle/Earth",
+    )
+
+    assert "27 Saturday March 2027, 12:00 (UTC, UTC+00:00)." in framing
+    assert "30 Tuesday March 2027 (UTC) — 3 days from now." in framing
+
+
+async def test_a_deadline_preps_prompt_carries_the_deadline_its_weekday_and_the_days_left(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F2's task half: the row held the deadline and the scheduler read it; the call did not.
+
+    The pair under test is written onto the row and the run's clock pinned through `tasks.now`
+    — the route needs a deadline genuinely ahead of the moment it is created, and the count is
+    a fact about the pair of instants rather than about either one. The pair straddles
+    Europe/London's spring-forward, where 68 hours elapse and three calendar days pass; the
+    line is asserted as the three a student would count, not recomputed from the renderer.
+    """
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        timezone="Europe/London",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+    )
+    async with agent.database.session() as session:
+        task = await session.get(ScheduledTask, task_id)
+        assert task is not None
+        task.deadline_at = datetime(2027, 3, 30, 8, 0, tzinfo=UTC)
+    monkeypatch.setattr(tasks, "now", lambda: datetime(2027, 3, 27, 12, 0, tzinfo=UTC))
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    # The first `AGENT_TASK` call is the increment; the second is the card set the run asks for.
+    requests = provider.bodies(AGENT_TASK)
+    content = requests[0]["messages"][-1]["content"]
+    assert tasks.DEADLINE_OPEN in content and tasks.DEADLINE_CLOSE in content
+    assert "30 Tuesday March 2027 (Europe/London) — 3 days from now." in content
+    assert "2 days from now" not in content
+    assert "my statistics final" in content
+    # The deadline is Eulen's own sentence, placed after the instruction, never inside it.
+    assert content.index("Be concrete and actionable.") < content.index(tasks.DEADLINE_OPEN)
+
+
+async def test_a_deadline_preps_run_instant_is_the_tasks_own_zone_clock(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The instant the run is happening is rendered in the zone the deadline is read in.
+
+    The task's own zone, not the owner's account zone: §14.2 evaluates every instant on the
+    row in it, so it is the only clock the two facts can honestly share. Amman is a fixed
+    `UTC+03:00`, and the offset is stated so arithmetic the model checks can be checked here.
+    """
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        timezone="Asia/Amman",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+    )
+    frozen = datetime(2027, 3, 27, 12, 0, tzinfo=UTC)
+    async with agent.database.session() as session:
+        task = await session.get(ScheduledTask, task_id)
+        assert task is not None
+        task.deadline_at = frozen + timedelta(days=5)
+    monkeypatch.setattr(tasks, "now", lambda: frozen)
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    content = provider.bodies(AGENT_TASK)[0]["messages"][-1]["content"]
+    assert CLOCK_OPEN in content and CLOCK_CLOSE in content
+    # 12:00 UTC is 15:00 in Amman, and the zone and its offset are named so the line is usable.
+    assert "27 Saturday March 2027, 15:00 (Asia/Amman, UTC+03:00)." in content
+    assert "1 Thursday April 2027 (Asia/Amman) — 5 days from now." in content
+
+
+async def test_a_deadline_prep_running_past_its_deadline_says_the_deadline_has_passed(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A redelivered or late occurrence can run with its date behind it, and says so.
+
+    The difference is kept signed: "3 days ago" is the fact, and the "0 days from now" a count
+    clamped at zero would render tells the model the deadline is due right now instead.
+    """
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        timezone="Europe/London",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+    )
+    async with agent.database.session() as session:
+        task = await session.get(ScheduledTask, task_id)
+        assert task is not None
+        task.deadline_at = datetime(2027, 3, 24, 8, 0, tzinfo=UTC)
+    monkeypatch.setattr(tasks, "now", lambda: datetime(2027, 3, 27, 12, 0, tzinfo=UTC))
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    content = provider.bodies(AGENT_TASK)[0]["messages"][-1]["content"]
+    assert tasks.DEADLINE_OPEN in content
+    assert "24 Wednesday March 2027 (Europe/London) — 3 days ago." in content
+    assert "days from now" not in content
+    assert "0 days" not in content
+
+
+async def test_a_deadline_prep_without_a_deadline_sends_the_clock_and_no_deadline_line(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recurring deadline-prep task has no date to count to, and none is invented.
+
+    The prompt is otherwise the one it always was — the instruction's own opening text
+    intact — with the run's instant added after it and no deadline line at all.
+    """
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        rrule="FREQ=DAILY;BYHOUR=18;BYMINUTE=0",
+        monitoring_target_url=None,
+    )
+    monkeypatch.setattr(tasks, "now", lambda: datetime(2027, 3, 27, 12, 0, tzinfo=UTC))
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    content = provider.bodies(AGENT_TASK)[0]["messages"][-1]["content"]
+    assert tasks.DEADLINE_OPEN not in content
+    assert tasks.DEADLINE_CLOSE not in content
+    assert CLOCK_OPEN in content
+    assert (
+        "The student is preparing for: my statistics final. Build the next increment of study "
+        in content
+    )
 
 
 # ------------------------------------------------------------------ parallel research ---
