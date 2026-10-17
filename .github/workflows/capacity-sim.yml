@@ -30,6 +30,13 @@ concurrency:
   group: capacity-sim-${{ github.ref }}
   cancel-in-progress: true
 
+# **Least privilege.** `plan` reads the repository and nothing here asks the token for
+# more; the two jobs that preserve evidence raise it to `contents: write` at job level,
+# which replaces this block rather than adding to it. The evidence itself travels through
+# R2 with the bucket's own credentials.
+permissions:
+  contents: read
+
 env:
   UV_VERSION: "0.11.21"
 

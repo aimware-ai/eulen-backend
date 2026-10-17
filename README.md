@@ -580,13 +580,23 @@ run. Coverage is measured over `config`, `eulen` and `tools` with branch coverag
 together, so 94.99% fails rather than rounding up to a pass. The XML report is uploaded as an
 artifact even when the suite fails, so a red build still says where it stands.
 
+**The suite runs four worker processes with work stealing** (`pytest-xdist`), and coverage is
+collected across all four by `pytest-cov`: `--cov-config` names this repository's own
+`[tool.coverage.run]`, so `branch = true` and the greenlet-aware `concurrency` apply inside
+every worker and the combined data file is what the floor reads. Four is what the gate's 8-vCPU
+runner has been measured at, with the two service containers sharing it; a machine with fewer
+cores drops `-n 4` and gets the serial suite. On Windows — which has no `SIGALRM` for
+`pytest-timeout` to raise into — a test that outlives its ceiling is reported as a crashed
+worker as well as a failing test; every test in this suite stays under it, and the serial run
+names such a breach directly.
+
 The gates, each of which also runs in CI:
 
 ```bash
 uv run ruff check . && uv run ruff format --check .
 uv run mypy                              # --strict
 uv run python -m tools.model_experience  # the §9.8 declaration rule
-uv run coverage run -m pytest && uv run coverage report
+uv run pytest --cov --cov-config=pyproject.toml -n 4 --dist worksteal && uv run coverage report
 uv run python -m tools.retrieval_eval --tier 1   # §10.13's merge gate, memory arm included
 uv run python -m tools.memory_eval report --check # B6's memory decision record
 uv run python -m tools.gold_answers              # the answers Tier 2 judges

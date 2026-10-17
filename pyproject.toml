@@ -391,6 +391,29 @@ dev = [
     "pytest-timeout>=2.3",
     "factory-boy>=3.3",
     "coverage>=7.6",
+    # The suite's wall-clock, which is the difference between a gate that reports and one
+    # that is cancelled. Measured on one machine, same locked dependencies, same 6,951
+    # collected tests, 0 outcome differences per test id against the serial run and a
+    # byte-identical `coverage report` (`mooring/harbor.md` F1): 2,082 s serial, 559 s at
+    # `-n 4 --dist worksteal` (3.70x), 1,047 s at `-n 2`. `pytest-cov` is the half that
+    # keeps the measurement honest across worker processes — it reads this file's own
+    # `[tool.coverage.run]`, so `branch = true` and the greenlet-aware `concurrency`
+    # apply in every worker and the combined data file is the one the floor reads.
+    # Licences: pytest-xdist MIT, execnet MIT, pytest-cov MIT (§28's standing check).
+    "pytest-xdist>=3.8",
+    "pytest-cov>=7.1",
+    # Generated inputs with shrinking, for the property tests §29.2 requires. **The context
+    # assembler's safety-preservation property is the one that needs it:** it is a claim
+    # about *no* input, and a hand-listed set of adversarial cases cannot make that claim.
+    # Measured against five single-line mutants of `eulen/inference/context.py`: the
+    # enumerated cases kill three, and a generated probe kills the two they cannot — a
+    # catalog whose cost is never charged (M1) and a floor check made lazily 100 tokens
+    # lenient (M4). Both are budget overruns, which is exactly what a fixed set of shapes
+    # is worst at finding (`mooring/harbor.md` F2). The enumerated cases stay: they are
+    # the shapes a reader recognises, and the generated ones sit beside them.
+    # Licence: MPL-2.0, file-level, and no hypothesis file is modified or redistributed.
+    # §28 rules out AGPL, SSPL and proprietary services; this is none of the three.
+    "hypothesis>=6.170",
     "pre-commit>=4.0",
     # §10.13's Tier 2 (§27's "Testing & quality" list, §32.45). LLM-judge metrics —
     # faithfulness, answer relevancy, context precision/recall — run nightly and per

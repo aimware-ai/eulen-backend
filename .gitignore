@@ -2,6 +2,10 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+# Hypothesis's example database: per-checkout state that shrinks a failing generated input
+# and replays it next run. Local, like `.pytest_cache/` — what a failure *means* is in the
+# test's own settings and its counterexample, not in a developer's copy of it.
+.hypothesis/
 *.egg-info/
 .claude/
 # `command-code`'s per-checkout state — permission settings and anything it learns locally.

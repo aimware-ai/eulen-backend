@@ -22,6 +22,11 @@ concurrency:
   group: refresh-diag
   cancel-in-progress: false
 
+# Least privilege: the token reads the repository, the diagnostic drives its own containers,
+# and its evidence travels through R2 with the bucket's own credentials.
+permissions:
+  contents: read
+
 env:
   UV_VERSION: "0.11.21"
 
