@@ -534,10 +534,16 @@ jobs:
       #
       # `--cov-config` names this repository's own `[tool.coverage.run]` section, so
       # `branch = true` and the greenlet-aware `concurrency` apply inside every worker and the
-      # data file the floor below reads is the combined one. `--durations` prints the slowest
-      # tests, which is how the tail stays visible: the slowest single test is 176.5 s
-      # against the 300 s per-test ceiling, and the three slowest are 19.2% of all summed
-      # test time (`mooring/harbor.md` F3).
+      # data file the floor below reads is the combined one. **`--cov-fail-under=0` keeps the
+      # floor out of the plugin's hands**: `[tool.coverage.report] fail_under` is 95, and
+      # `pytest-cov` enforces it at the end of whatever run it measured — so with `--cov` here,
+      # any selection smaller than the suite fails this step on coverage. Measured: one file
+      # alone reports 7 passed in 575.27 s and the step exits 1, and a local one-file run prints
+      # `FAIL Required test coverage of 95.0% not reached. Total coverage: 24.25%`. That
+      # reinstates the floor the next-but-one step deliberately skips for a named selection, and
+      # duplicates it on a full gate. `--durations` prints the slowest tests, which is how the
+      # tail stays visible: the slowest single test is 176.5 s against the 300 s per-test
+      # ceiling, and the three slowest are 19.2% of all summed test time (`mooring/harbor.md` F3).
       - name: pytest
         id: pytest
         env:
@@ -548,7 +554,7 @@ jobs:
             echo "::error::The workload requires an explicit scoped test selection."
             exit 1
           fi
-          uv run --frozen pytest --cov --cov-config=pyproject.toml \
+          uv run --frozen pytest --cov --cov-config=pyproject.toml --cov-fail-under=0 \
             -n 4 --dist worksteal --durations=25 -r s $SELECTED_TESTS
 
       # The report is written before the floor is enforced, and written even when the suite
