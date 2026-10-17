@@ -65,10 +65,11 @@ from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat import service as chat_service
+from eulen.chat.compaction import SummaryCache
 from eulen.chat.streaming import EventKind, GenerationStream
 from eulen.chat.turn import Prepared, TurnRunner
 from eulen.data.engine import Database
-from eulen.data.redis import RedisConnection
+from eulen.data.redis import Cache, RedisConnection
 from eulen.inference import context as assembly
 from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge import retrieval
@@ -334,6 +335,10 @@ async def generate(
                     knowledge=knowledge,
                     context_budget=scratch.context_budget_tokens,
                     memory_lexing=memory_lexing(scratch),
+                    # A gold pair's thread is far below §8.6's threshold, but the runner is
+                    # built the way the product builds it — one Redis-backed cache, so a
+                    # re-run of the same thread reads the same summary the product would.
+                    summaries=SummaryCache(Cache(redis)),
                     embed=build_embedder(scratch, inference),
                     embedding_model=scratch.embedding_model,
                 )

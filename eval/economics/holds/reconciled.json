@@ -22,12 +22,19 @@
     "describes or be widened to cover an edit it was not reviewed for."
   ],
   "modules": {
+    "eulen/inference/context.py": {
+      "measured": "6376d99fd3ef49cb0776f17c944e0a74bc396c62c1c53e22f544d2a53deee3fc",
+      "current": "0efc54da443559466d790ea3bf4fdd8bc3d4429ae332b67a547887547aaf707b",
+      "commit": "191ee252ee081d43c3a59ca83957733a3dfa7f46",
+      "surface": "55233217f30ec3bf9b1ac9b4a3a235037d3524cff3f263350975b249b446e0d4",
+      "reason": "The only change is documentation: `assemble`'s docstring now states what its existing `summary` parameter means for `history_messages` — a compacted thread passes the verbatim tail plus the summary, never the whole history — which is the seam `chat/turn.py` was wired into. No label, heading, instruction, attribution template or history ordering moved, and the module's model-facing surface, recomputed from the measured revision and from the tree, is the same digest."
+    },
     "eulen/inference/structured.py": {
       "measured": "e156842ddfbfed097ce035677603b497e5c404c469e80ba14fa4ae3cc06db11b",
-      "current": "f0b9941e3851ee33a4bd2ce76fc5003bf20ba9e96536bbbd1abd1a0703d8752b",
-      "commit": "4e6a40f2e1476cacff3f83006e261a8cd38785af",
+      "current": "54e349cbeda668f4de5e39d598d7a03029007e988202039b921c3354ddd63e07",
+      "commit": "191ee252ee081d43c3a59ca83957733a3dfa7f46",
       "surface": "4f672f83ef3e83d2577160ecf672c37a5b2e74d4b868aa46dbcb9e5674c31d1e",
-      "reason": "The capacity hardening bounds a structured call from outside, as InferenceClient.complete is, so a timed-out request is never re-sent while the provider may still be generating it. That is transport: the request body, the response schema, the fallback instruction and its JSON-object response format are the ones the record was measured with, and the module's model-facing surface, recomputed from the measured revision and from the tree, is the same digest."
+      "reason": "Two edits moved this file without moving what it sends. The capacity hardening bounds a structured call from outside, as InferenceClient.complete is, so a timed-out request is never re-sent while the provider may still be generating it; and `_retry` now turns an empty retry answer into the same `StructuredOutputError` its blank-content path already produced, catching `EmptyCompletionError` only to keep the discarded usage the provider billed (§18.9 Group B). Both are failure handling and transport: the request body, the response schema, the fallback instruction and its JSON-object response format are the ones the record was measured with, and the module's model-facing surface, recomputed from the measured revision and from the tree, is the same digest."
     },
     "eulen/knowledge/citations.py": {
       "measured": "689e9a258745a5a2a53990cf69b4421a6cae1c7b1187d45b602fb19613be991a",

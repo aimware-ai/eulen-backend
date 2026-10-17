@@ -56,6 +56,9 @@ def _runner() -> gold_answers.RecordingRunner:
         knowledge=None,
         context_budget=0,
         memory_lexing=Lexing(english="english", arabic="arabic"),
+        # Absent for the same reason as the rest: only `compacted` reads it, and this helper
+        # exists for `take`, which reads what `ground` and `assemble` recorded.
+        summaries=None,
     )
 
 

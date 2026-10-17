@@ -423,10 +423,46 @@ def _citations_sends(module: Any) -> dict[str, Any]:
     }
 
 
+def _context_sends(module: Any) -> dict[str, Any]:
+    """What `eulen/inference/context.py` puts in front of a model.
+
+    The labels, headings and instructions it authors, the one template it formats another
+    participant's message with, and the two orderings `history` produces — without a summary
+    and with §8.6's compaction summary in front. **The budget arithmetic is deliberately
+    absent**, because it decides how much survives rather than what any surviving byte says;
+    the numbers it is asked about are pinned by `tests/eulen/inference/test_context.py`.
+
+    Added when a docstring-only edit moved the module's whole-file digest: the
+    reconciliation in `eval/economics/holds/reconciled.json` needs a surface to recompute,
+    and this is the module's own statement of what that surface is.
+    """
+    return {
+        "labels": {
+            "context_open": module.CONTEXT_OPEN,
+            "context_close": module.CONTEXT_CLOSE,
+            "about": module.ABOUT_THE_STUDENT,
+            "remembered": module.REMEMBERED,
+            "compacted": module.COMPACTED_HISTORY,
+            "shared_open": module.SHARED_OPEN,
+            "shared_close": module.SHARED_CLOSE,
+            "private_open": module.PRIVATE_OPEN,
+            "private_close": module.PRIVATE_CLOSE,
+            "privacy": module.PRIVACY_INSTRUCTION,
+            "redirected": module.REDIRECTED,
+        },
+        "attributed": module.attributed("a question", "Nour"),
+        "history": [message.content for message in module.history((module.Message.user("q"),))],
+        "history_with_summary": [
+            message.content for message in module.history((module.Message.user("q"),), "notes")
+        ],
+    }
+
+
 _MODEL_FACING: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {
     "eulen/knowledge/routing.py": _routing_sends,
     "eulen/inference/structured.py": _structured_sends,
     "eulen/knowledge/citations.py": _citations_sends,
+    "eulen/inference/context.py": _context_sends,
 }
 """What each module a reconciliation covers sends, as the proof recomputes it.
 
