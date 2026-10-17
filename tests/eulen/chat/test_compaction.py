@@ -188,7 +188,7 @@ def _runner(summaries: SummaryCache) -> TurnRunner:
 def _prepared(path: list[MessageRow]) -> Prepared:
     """A composed turn over `path`, built the way `compose` builds one."""
     return Prepared(
-        thread=cast(Thread, Thread(id=path[0].thread_id, user_id=uuid.uuid4())),
+        thread=Thread(id=path[0].thread_id, user_id=uuid.uuid4()),
         user_message_id=uuid.uuid4(),
         assistant_message_id=uuid.uuid4(),
         generation_id=uuid.uuid4(),
@@ -245,6 +245,8 @@ async def test_the_compacted_prompt_is_the_summary_and_the_verbatim_tail_only() 
     compacted = await _runner(_MemorySummaries()).compacted(
         cast(MeteredTurn, _Completions("notes")), prepared
     )
+    summary = compacted.summary
+    assert summary is not None
 
     assembled = context.assemble(
         language=Language.EN,
@@ -253,7 +255,7 @@ async def test_the_compacted_prompt_is_the_summary_and_the_verbatim_tail_only() 
         history_messages=compacted.history,
         turn=context.Turn(content=compacted.content),
         budget=262_144,
-        summary=compacted.summary,
+        summary=summary,
     )
     emitted = assembled.messages
 
@@ -262,7 +264,7 @@ async def test_the_compacted_prompt_is_the_summary_and_the_verbatim_tail_only() 
     assert emitted[0].role is WireRole.SYSTEM
     assert clean.lines() == ()  # no region B in this assembly, so nothing sits between
     assert emitted[1].content.startswith(context.COMPACTED_HISTORY)
-    assert compacted.summary in emitted[1].content
+    assert summary in emitted[1].content
     assert [message.content for message in emitted[2:-1]] == [
         message.content for message in prepared.retained
     ]
