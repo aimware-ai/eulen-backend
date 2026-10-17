@@ -1155,7 +1155,14 @@ async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_i
             .scalars()
             .all()
         )
-    assert sorted(line.purpose for line in lines) == [AGENT_TASK, ComputePurpose.EMBEDDING.value]
+    purposes = [line.purpose for line in lines]
+    # The run makes more than one model call now: the increment, then the card set
+    # `_store_cards` asks for on the same hold — and, because the provider double answers a card
+    # prompt with the increment's own prose, §9.6's retry after that answer fails validation.
+    # What this test is about is that the embedding is one of *this* action's ledger lines, and
+    # that the student is charged the ledger's own sum, discarded attempts included.
+    assert set(purposes) == {AGENT_TASK, ComputePurpose.EMBEDDING.value}
+    assert purposes.count(ComputePurpose.EMBEDDING.value) == 1
     assert action.charged_credits == sum(line.credits for line in lines)
 
 
@@ -1193,8 +1200,16 @@ async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style
     await _run_next(agent, task_id, _collaborators(agent))
 
     assert asked == ["my statistics final"]
-    [request] = provider.bodies(AGENT_TASK)
-    assert "Write it as a one-page revision sheet." in request["messages"][-1]["content"]
+    # The run makes more than a single call — the increment, then the card set `_store_cards`
+    # asks for on the same hold, and §9.6's retry after that one fails validation against the
+    # provider double's prose. The skill is what the *increment* carries, and exactly one of the
+    # bodies does: the search never sees it, and neither does the cards prompt.
+    carrying_the_skill = [
+        body
+        for body in provider.bodies(AGENT_TASK)
+        if "Write it as a one-page revision sheet." in body["messages"][-1]["content"]
+    ]
+    assert len(carrying_the_skill) == 1
 
 
 async def test_a_monitoring_digest_carries_the_skill_and_a_research_run_keeps_it_out_of_its_query(

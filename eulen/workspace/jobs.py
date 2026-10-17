@@ -256,6 +256,11 @@ async def import_zotero(ctx: dict[str, Any], user_id: str) -> str:
         )
     except zotero.ZoteroRateLimitedError as asked:
         await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.RATE_LIMITED)
+        # The queue may have no attempt left to come back on, and a `Retry` a job raises itself
+        # passes through untouched (`eulen/worker.py`): deferring past the ceiling is not a wait,
+        # so the limit surfaces with `rate_limited` already recorded on the connection.
+        if _last_attempt(ctx, jobs):
+            raise
         # Zotero said how long to stay away, and a worker asleep for that long is a worker
         # nobody else can use: hand the job back, deferred by exactly the instruction.
         logger.warning(

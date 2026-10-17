@@ -218,9 +218,12 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
     publishes (§5.2), because the provider rotates inside its own container and that document
     is the one thing a student's sign-in depends on that this deployment can observe.
 
-    §16.4's export sweep is the newest: a rendered export is downloadable for seven days, and
-    this is what moves a row past that to `expired` — and what ends a render no worker
-    finished, so nothing sits `pending` for ever (§24.3).
+    §16.4's export sweep moves a rendered export past its seven-day download window to
+    `expired`, and ends a render no worker finished, so nothing sits `pending` for ever
+    (§24.3). The reference-connection sweep is the newest: the deletion hook
+    (`connections.departure`) removes a deleted account's reference-manager connections when
+    the deletion runs, and this finds the ones it never saw — the row first, so the credential
+    stops existing whether or not the vendor answers (`eulen/workspace/jobs.py`).
     """
     assert QUEUE_FUNCTIONS[JobQueue.SCHEDULED] == (
         refresh_disposable_domains,
@@ -231,7 +234,6 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         deliver_outbound_events,
         snapshot_health,
         roll_usage_windows,
-        sweep_exports,
         sweep_superseded_chunks,
         sweep_stalled_ingestions,
         sweep_exports,

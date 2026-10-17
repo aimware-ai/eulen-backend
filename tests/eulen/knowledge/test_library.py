@@ -589,18 +589,21 @@ async def test_an_imported_reference_is_read_when_the_turn_names_it(database: Da
     assert [passage.chunk_id for passage in outcome.passages] == [chunk]
 
 
-async def test_an_imported_reference_is_never_read_by_an_unscoped_turn(
-    database: Database,
-) -> None:
-    """Its one chunk is a title, authors and a DOI. Competing with the student's uploads for
-    every question would be noise, so it is read only when asked for."""
+async def test_an_imported_reference_is_read_by_an_unscoped_turn(database: Database) -> None:
+    """Its one chunk is a title, authors and a DOI, and it is the student's own material all the
+    same: §16.1 puts an imported library in their Library, and a rung that read it only when the
+    turn named it would make the import a dead end for every automatic turn
+    (`PERSONAL_KINDS`, founder decision 2026-10-13). The `paper` kind is also what an
+    *externally* retrieved work is stored under, which is what ownership separates
+    (`test_library_scopes.py`)."""
     async with database.session() as session:
         student = await _student(session, "noise")
-        await _document(session, kind=DocumentKind.PAPER, owner=student)
+        _, chunk = await _document(session, kind=DocumentKind.PAPER, owner=student)
 
     outcome = await _rung(database, owned=True).search(_request(user_id=student))
 
-    assert outcome.passages == ()
+    assert outcome.state is CapabilityState.OK
+    assert [passage.chunk_id for passage in outcome.passages] == [chunk]
 
 
 async def test_another_students_imported_reference_cannot_be_named(database: Database) -> None:
@@ -622,19 +625,25 @@ async def test_another_students_imported_reference_cannot_be_named(database: Dat
     assert by_item.passages == () and by_document.passages == ()
 
 
-async def test_a_corpus_paper_is_not_the_students_own_material(database: Database) -> None:
-    """Cached papers are `paper` too, and ownerless. Naming one by id must not make the
-    student's own rung serve it as if it were theirs."""
+async def test_a_named_cached_paper_is_served_without_becoming_the_students_own(
+    database: Database,
+) -> None:
+    """Cached papers are `paper` too, and ownerless. Naming one reads it — §10.6's scope makes
+    the ids the turn named the authority, so ownership stops being required for them
+    (`SAVED_KINDS`) — while an unscoped turn still refuses it, because an ownerless paper is the
+    shared corpus's and never the student's to be handed automatically."""
     async with database.session() as session:
         student = await _student(session, "cached")
-        cached, _ = await _document(session, kind=DocumentKind.PAPER, owner=None)
+        cached, chunk = await _document(session, kind=DocumentKind.PAPER, owner=None)
 
-    outcome = await _rung(database, owned=True).search(
+    named = await _rung(database, owned=True).search(
         _request(user_id=student, scope=_scope(cached))
     )
+    unscoped = await _rung(database, owned=True).search(_request(user_id=student))
 
-    assert outcome.passages == ()
-    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert named.state is CapabilityState.OK
+    assert [passage.chunk_id for passage in named.passages] == [chunk]
+    assert unscoped.passages == ()
 
 
 async def test_a_bookmarked_book_without_a_licence_is_never_read(database: Database) -> None:
