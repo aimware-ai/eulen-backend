@@ -279,10 +279,10 @@ questions (both English), A0's page — the shipped plan — changes on none, an
 configuration 302 of 14 739 ranked triples hand the reranker a different candidate list. Touches,
 all mechanical: the pool was re-derived under the rule (the union gains `(ho-ar-082,
 doi:10.1111/jcc4.12030)` and loses `(ho-ar-082, doi:10.1787/9789264174559-en)`, the rest is the
-staged partition), the five pairs the changed pools newly require were graded — two calls, recorded
-in `runs.jsonl` at `real_cost_usd` 0.00002496 and 0.00011004 — and the five derived records were
-regenerated. The analysis set is unchanged at **100 of 100** Arabic questions, all five confirmatory
-verdicts remain `confirmed`, and `heldout.json`'s means move by at most 0.005.
+staged partition), the five pairs the changed pools newly require were graded — five calls across
+two runs, recorded in `runs.jsonl` at `real_cost_usd` 0.00002496 and 0.00011004 — and the five
+derived records were regenerated. The analysis set is unchanged at **100 of 100** Arabic questions,
+all five confirmatory verdicts remain `confirmed`, and `heldout.json`'s means move by at most 0.005.
 
 **The reranked pages are left as recorded, deliberately and for a measured reason.** The hosted
 `Qwen/Qwen3-Reranker-0.6B` route does not reproduce its own orders: of the triples the campaign
@@ -292,6 +292,13 @@ and six fresh control re-runs of triples this change cannot touch differed from 
 in six of six cases with identical candidate sets. Re-ranking the 302 triples would therefore replace
 the round's measurement with a different draw, not reconcile it, so the primary (reranked) figure
 stays the round's own and only the fused/screening side is re-derived.
+
+**This entry is the round's formal recognition of that non-reproducibility, not a workaround for
+it.** §3–§5 register a *recorded* page per query and one measurement per pair; no decision rule asks
+the reranker to be asked again, and L11 already records the same property for A0's page, which cannot
+be re-run at all. What the evidence therefore claims — and all it claims — is that each recorded page
+is the dated measurement the round took, auditable against the candidate list that produced it. It
+does not claim, and must never be read as claiming, that a later run would reproduce it.
 
 ## 11. Limitations declared now
 
