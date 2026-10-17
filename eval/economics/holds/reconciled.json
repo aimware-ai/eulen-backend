@@ -42,6 +42,13 @@
       "commit": "a764842",
       "surface": "e34907c8cdb5837b475dc877bd50943cbc86c7e1a9246a768cb9bec949aa097a",
       "reason": "The extraction latency fix replaced the metadata call whose result `_title` reads with the two steps that produced that result — the head's meta tags and trafilatura's own title cascade, in trafilatura's own order — so the same title is reached without htmldate probing for a publication date nothing reads (1,165 ms to 548 ms on a 370 KB page). What the module sends was checked beyond the declared surface as well: over 20 page shapes (no title element, title element, og:title, JSON-LD, h1, and title with h1, an empty title, a blank page, malformed markup, hidden text, bidi controls, an entity, a NUL, an empty document, text only, symbols, a long title and newlines) the title, the extracted text and the chunks are identical from the measured revision and from the tree. The search terms and the chunk size are untouched."
+    },
+    "eulen/retention/recap.py": {
+      "measured": "9d1d7dd13b88022e063351f8281401fbe8e6ec95131bd2d3f9e59ae6493d7650",
+      "current": "7f905fa763f78285f271e286f52ae47e6401846463d94412d51e75bb6505161d",
+      "commit": "a764842172cb64f9fc11a775767ce5042b5cd871",
+      "surface": "550a95bacf23e7d808548209a15b3be6a86f37ea5663e887237a52224f4a6dbc",
+      "reason": "Admitting `deep_research_round` to §9.4's purpose enum (§32.84) made `build_request`'s docstring stop counting the enum's members, which is the whole edit. The phrasing call is what the record was measured with: the instruction in both languages, the facts lines, the single user-role message, `agent_task` and the Low effort, and the module's model-facing surface — the serialised request over a week with every optional fact and a week with none, in English and Arabic — recomputed from the measured revision and from the tree, is the same digest."
     }
   }
 }

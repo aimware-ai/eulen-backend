@@ -60,7 +60,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from typing import Any, Final
@@ -72,7 +72,7 @@ from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import POST_TURN_PURPOSES
-from eulen.accounts.models import ReasoningTemperature, User
+from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.accounts.pricing.catalog import ModelKey, default_catalog
 from eulen.accounts.pricing.holds import (
     CALIBRATION_SCHEMA,
@@ -96,6 +96,7 @@ from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import RedisConnection
+from eulen.inference import wire
 from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
@@ -480,11 +481,58 @@ def _boundary_sends(module: Any) -> dict[str, Any]:
     }
 
 
+_RECAP_WEEKS: Final = (
+    {
+        "week_start": date(2026, 9, 28),
+        "week_end": date(2026, 10, 4),
+        "days_studied": 5,
+        "turns": 42,
+        "streak_days": 12,
+        "topics": ("Cell division", "الكيمياء العضوية"),
+        "task_results": ("Two new papers on CRISPR delivery",),
+        "milestones": (7,),
+    },
+    {
+        "week_start": date(2026, 9, 28),
+        "week_end": date(2026, 10, 4),
+        "days_studied": 1,
+        "turns": 1,
+        "streak_days": 1,
+        "topics": (),
+        "task_results": (),
+        "milestones": (),
+    },
+)
+"""Two weeks the recap is phrased over: every optional fact present, and none of them."""
+
+
+def _recap_sends(module: Any) -> dict[str, Any]:
+    """What `eulen/retention/recap.py` puts in front of a model.
+
+    One call, the weekly phrasing request: its message array as the wire carries it, its
+    purpose and its reasoning effort, in both languages. How the returned paragraph is cleaned
+    decides what is stored and shown, never what a later call sends.
+    """
+    return {
+        language.value: [
+            {
+                "messages": wire.serialise(request.messages, attachment_byte_budget=0),
+                "purpose": request.purpose.value,
+                "effort": request.effort.value,
+            }
+            for week in _RECAP_WEEKS
+            for request in [module.build_request(module.Facts(**week), language)]
+        ]
+        for language in Language
+    }
+
+
 _MODEL_FACING: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {
     "eulen/knowledge/routing.py": _routing_sends,
     "eulen/inference/structured.py": _structured_sends,
     "eulen/knowledge/citations.py": _citations_sends,
     "eulen/knowledge/external/boundary.py": _boundary_sends,
+    "eulen/retention/recap.py": _recap_sends,
 }
 """What each module a reconciliation covers sends, as the proof recomputes it.
 
