@@ -478,35 +478,6 @@ jobs:
             libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-noto-core
           uv run --frozen python -c "import weasyprint; print('WeasyPrint', weasyprint.__version__)"
 
-      # Docling resolves its layout and table-structure weights from Hugging Face the first time
-      # a PDF is converted, and the vellum evaluation caught that as fourteen tests failing
-      # inside `snapshot_download` with a traceback naming the library rather than the artifact a
-      # developer has to fetch. **A model weight is a test asset**, so it is fetched in a step of
-      # its own — and cached, restored *before* that step so a warm cache skips the download
-      # entirely, because the point of the step is that the download is visible and bounded
-      # rather than happening inside whichever test runs first. The pairs come from
-      # `require_docling_models`'s own probe, so the fetch and the gate cannot disagree; a
-      # partial cache is completed rather than trusted, since the fetch has no bound on what it
-      # will add; and `HF_HOME` is exported so pytest reads the cache this step filled.
-      - uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/huggingface
-          key: huggingface-${{ runner.os }}-${{ hashFiles('uv.lock') }}
-          restore-keys: huggingface-${{ runner.os }}-
-
-      - name: Docling's model weights
-        env:
-          HF_HOME: ${{ runner.temp }}/huggingface
-        run: |
-          uv run --frozen python -c "
-          from huggingface_hub import snapshot_download
-          from tests.eulen.knowledge.ingestion.conftest import docling_model_artifacts
-          for repo_id, revision in docling_model_artifacts():
-              snapshot_download(repo_id=repo_id, revision=revision)
-              print('fetched', repo_id, revision)
-          "
-          echo "HF_HOME=$HF_HOME" >> "$GITHUB_ENV"
-
       # §16.4.1's Mermaid renders run in Eulen's diagram browser, and the suite renders through
       # the very image a deployment runs: built from `deploy/diagram-browser/`, started with a
       # throwaway token, and named to the tests in EULEN_TEST_DIAGRAM_BROWSER_URL. A step of its
@@ -529,6 +500,42 @@ jobs:
             sleep 1
           done
           echo "EULEN_TEST_DIAGRAM_BROWSER_URL=ws://127.0.0.1:3000/$token" >> "$GITHUB_ENV"
+
+      # Docling resolves its layout and table-structure weights from Hugging Face the first time
+      # a PDF is converted, and the vellum evaluation caught that as fourteen tests failing
+      # inside `snapshot_download` with a traceback naming the library rather than the artifact a
+      # developer has to fetch. **A model weight is a test asset**, so it is fetched in a step of
+      # its own — and cached, restored *before* that step so a warm cache skips the download
+      # entirely, because the point of the step is that the download is visible and bounded
+      # rather than happening inside whichever test runs first. The pairs come from
+      # `require_docling_models`'s own probe, so the fetch and the gate cannot disagree; a
+      # partial cache is completed rather than trusted, since the fetch has no bound on what it
+      # will add; and `HF_HOME` is exported so pytest reads the cache this step filled.
+      #
+      # **Placed after the diagram-browser build, not before it.** Both orders fetch the weights
+      # before pytest, which is the contract; the first one failed this build twice with
+      # `DeadlineExceeded: context deadline exceeded`, because a gigabyte of weights arriving
+      # immediately before `docker build` tries to pull its base image leaves the registry fetch
+      # short of its own deadline. The build ran green on every run before this step existed, so
+      # it goes first and the download follows it.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/huggingface
+          key: huggingface-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+          restore-keys: huggingface-${{ runner.os }}-
+
+      - name: Docling's model weights
+        env:
+          HF_HOME: ${{ runner.temp }}/huggingface
+        run: |
+          uv run --frozen python -c "
+          from huggingface_hub import snapshot_download
+          from tests.eulen.knowledge.ingestion.conftest import docling_model_artifacts
+          for repo_id, revision in docling_model_artifacts():
+              snapshot_download(repo_id=repo_id, revision=revision)
+              print('fetched', repo_id, revision)
+          "
+          echo "HF_HOME=$HF_HOME" >> "$GITHUB_ENV"
 
       # The selection reaches the shell as an environment variable rather than as an
       # interpolated expression, so a dispatch input is data to pytest and never script to
