@@ -1363,8 +1363,8 @@ async def test_one_process_serves_each_pool_with_one_context_and_redelivers_on_s
             await supervising
 
         assert lifecycle == ["startup", "shutdown"]
-        assert await observer.zscore(second, "held") is not None, "the cancelled job is requeued"
-        assert not await observer.exists(in_progress_key_prefix + "held"), "and claimable"
+        assert await observer.zscore(second, held_id) is not None, "the cancelled job is requeued"
+        assert not await observer.exists(in_progress_key_prefix + held_id), "and claimable"
         assert all(worker.main_task is not None and worker.main_task.done() for worker in workers)
     finally:
         await observer.delete(first, second)
