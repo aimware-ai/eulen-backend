@@ -57,11 +57,12 @@ from config import Environment, load_settings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.analytics.tinybird import build_cost_ledger_stream
+from eulen.chat.compaction import SummaryCache
 from eulen.chat.models import Generation, MessageCitation
 from eulen.chat.runtime import build_embedder, memory_lexing
 from eulen.chat.streaming import GenerationStream
 from eulen.data.engine import Database
-from eulen.data.redis import RedisConnection
+from eulen.data.redis import Cache, RedisConnection
 from eulen.inference import context as context_module
 from eulen.inference.reasoning import WIRE_EFFORT
 from eulen.inference.runtime import build_inference_runtime
@@ -370,6 +371,9 @@ async def sweep(
                         knowledge=knowledge,
                         context_budget=scratch.context_budget_tokens,
                         memory_lexing=memory_lexing(scratch),
+                        # §8.6's cache, as the product builds it: both arms compact a thread
+                        # by the same threshold, so the layout is the only variable.
+                        summaries=SummaryCache(Cache(redis)),
                         embed=build_embedder(scratch, inference),
                         embedding_model=scratch.embedding_model,
                     )

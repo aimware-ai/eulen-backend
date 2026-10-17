@@ -74,12 +74,13 @@ from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat import service as chat_service
+from eulen.chat.compaction import SummaryCache
 from eulen.chat.models import Generation
 from eulen.chat.runtime import build_embedder, memory_lexing
 from eulen.chat.streaming import EventKind, GenerationStream
 from eulen.chat.turn import Prepared, TurnRunner
 from eulen.data.engine import Database
-from eulen.data.redis import RedisConnection
+from eulen.data.redis import Cache, RedisConnection
 from eulen.inference import context as assembly
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.runtime import build_inference_runtime, output_caps
@@ -585,6 +586,10 @@ async def sweep(
                         knowledge=knowledge,
                         context_budget=scratch.context_budget_tokens,
                         memory_lexing=memory_lexing(scratch),
+                        # Built the way the product builds it (§8.6): one Redis-backed cache,
+                        # so a unit's thread is compacted by the same threshold with the same
+                        # summary a deployment would produce.
+                        summaries=SummaryCache(Cache(redis)),
                         embed=build_embedder(scratch, inference),
                         embedding_model=scratch.embedding_model,
                     )
