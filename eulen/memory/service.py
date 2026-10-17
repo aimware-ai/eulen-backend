@@ -71,7 +71,9 @@ from eulen.accounts.models import Major, University, User
 from eulen.accounts.reference import normalise
 from eulen.analytics.streams import record_memory_event
 from eulen.knowledge import text as text_tools
+from eulen.knowledge.corpus import UnstorableEmbeddingError, storable_embedding
 from eulen.memory.models import (
+    EMBEDDING_DIMENSIONS,
     MemoryAnchor,
     MemoryCategory,
     MemoryStatus,
@@ -651,6 +653,16 @@ async def add(
     """
     if (embedding is None) != (embedding_model is None):
         raise ValueError("An embedding is stored with the model that made it, or not at all.")
+    if embedding is not None and not storable_embedding(embedding, dimensions=EMBEDDING_DIMENSIONS):
+        # Refused before the row is built, for the reason `corpus.add_embedding` refuses: the
+        # alternative is pgvector's own error inside this transaction, taking the fact with it
+        # (`tessera/EVALUATION.md` problem 4). Every production caller's vector comes through
+        # `ingest.build_embedder`, which drops an unstorable answer first; this is the last line
+        # of defence for one that did not — a harness's evidence, a tool's own call.
+        raise UnstorableEmbeddingError(
+            f"A memory's embedding must be {EMBEDDING_DIMENSIONS}-dimensional, finite and "
+            f"within the column's magnitude range; this one is not."
+        )
     await lock_account(session, user_id)
     stored = await session.scalar(
         select(func.count())
@@ -753,7 +765,17 @@ async def supersede(session: AsyncSession, memory: UserMemory) -> UserMemory:
 async def apply_embedding(
     session: AsyncSession, memory: UserMemory, embedding: Sequence[float], *, model: str
 ) -> UserMemory:
-    """Attach a freshly computed vector to a row, with the model that made it (§11.4, §32.14)."""
+    """Attach a freshly computed vector to a row, with the model that made it (§11.4, §32.14).
+
+    Refused before the update for the reason `add` refuses one, and with the same named error:
+    a vector the column cannot hold is a failure of whatever produced it, and it must not
+    arrive as a pgvector error inside a transaction that then rolls back.
+    """
+    if not storable_embedding(embedding, dimensions=EMBEDDING_DIMENSIONS):
+        raise UnstorableEmbeddingError(
+            f"A memory's embedding must be {EMBEDDING_DIMENSIONS}-dimensional, finite and "
+            f"within the column's magnitude range; this one is not."
+        )
     memory.embedding = list(embedding)
     memory.embedding_model = model
     await session.flush()

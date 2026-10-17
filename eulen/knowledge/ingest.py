@@ -56,9 +56,16 @@ from eulen.inference.client import (
 )
 from eulen.inference.runtime import CREDENTIAL_ENTRY_POINT, build_inference_client
 from eulen.inference.visual_embedding import VisualEmbedder, VisualEmbeddingClient
-from eulen.knowledge.corpus import Embedded, EmbedManyFn, PageEmbedded, PageEmbedFn
+from eulen.knowledge.corpus import (
+    Embedded,
+    EmbedManyFn,
+    PageEmbedded,
+    PageEmbedFn,
+    storable_embedding,
+)
 from eulen.knowledge.ingestion.batch import BatchReport, BookLibraryIngestor
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
+from eulen.knowledge.models import EMBEDDING_DIMENSIONS, VISUAL_EMBEDDING_DIMENSIONS
 from eulen.observability import configure_observability
 
 logger = logging.getLogger(__name__)
@@ -128,6 +135,22 @@ def build_embedder(client: InferenceClient, model: str | None) -> EmbedManyFn | 
                         },
                     )
                     return Embedded(vectors=None, calls=tuple(calls))
+                if not all(
+                    storable_embedding(vector, dimensions=EMBEDDING_DIMENSIONS)
+                    for vector in answered.vectors
+                ):
+                    # A vector the column cannot hold — a wrong length, a `NaN`, an overflow —
+                    # is refused here rather than at the write, where it would abort the
+                    # transaction that also holds the document's chunks
+                    # (`tessera/EVALUATION.md` problem 4). All or nothing, for the reason the
+                    # count check above is: half-embedded, the embedded chunks would outrank
+                    # the document's own unembedded ones on the vector arm.
+                    logger.warning(
+                        "Embedding answered a vector this schema cannot store; the document "
+                        "is indexed lexically only",
+                        extra={"embedding_dimensions": EMBEDDING_DIMENSIONS},
+                    )
+                    return Embedded(vectors=None, calls=tuple(calls))
                 vectors.extend(answered.vectors)
         except InferenceError:
             logger.warning("Embedding unavailable; the corpus is indexed lexically only")
@@ -176,16 +199,27 @@ def build_page_embedder(embedder: VisualEmbedder, model: str | None) -> PageEmbe
         except InferenceError:
             logger.warning("Visual embedding unavailable; this page is not visually rankable")
             return PageEmbedded(vector=None, call=None)
-        return PageEmbedded(
-            vector=list(result.vector),
-            call=ModelCall(
-                purpose=ComputePurpose.EMBEDDING,
-                model_requested=model,
-                model_served=model,
-                occurred_at=started,
-                input_tokens=result.input_tokens,
-            ),
+        call = ModelCall(
+            purpose=ComputePurpose.EMBEDDING,
+            model_requested=model,
+            model_served=model,
+            occurred_at=started,
+            input_tokens=result.input_tokens,
         )
+        if not storable_embedding(
+            result.vector, dimensions=VISUAL_EMBEDDING_DIMENSIONS, half_precision=True
+        ):
+            # A vector the `halfvec(2048)` column cannot hold is dropped here, and the call is
+            # still reported: the page was billed whether or not its vector was usable, and a
+            # page without a vector is a degradation `VisualPageSource` already handles
+            # (§33.1 item 5) — the alternative is the write aborting
+            # (`tessera/EVALUATION.md` problem 4).
+            logger.warning(
+                "A page's vector cannot be stored; the page is left visually unrankable",
+                extra={"visual_model": model, "visual_dimensions": VISUAL_EMBEDDING_DIMENSIONS},
+            )
+            return PageEmbedded(vector=None, call=call)
+        return PageEmbedded(vector=list(result.vector), call=call)
 
     return embed_page
 

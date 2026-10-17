@@ -25,10 +25,12 @@ enforced in the schema actually needs.
 
 from __future__ import annotations
 
+import math
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Final
 
 from sqlalchemy import ColumnElement, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,6 +39,8 @@ from eulen.accounts.ledger import ModelCall
 from eulen.inference.tokens import count_text
 from eulen.knowledge import text as text_config
 from eulen.knowledge.models import (
+    EMBEDDING_DIMENSIONS,
+    VISUAL_EMBEDDING_DIMENSIONS,
     CorpusChunk,
     CorpusChunkEmbedding,
     CorpusDocument,
@@ -45,6 +49,62 @@ from eulen.knowledge.models import (
     PageEmbeddingRole,
 )
 from eulen.knowledge.silos import Coverage, Silo
+
+HALF_PRECISION_MAXIMUM: Final = 65504.0
+"""The largest magnitude a `halfvec` column holds *exactly* — binary16's largest finite value.
+
+pgvector refuses what the format cannot represent: 70000 raises `value out of range: overflow`,
+and `NaN` and infinities are refused outright — both measured against the deployed 0.8.1 in
+`tests/eulen/knowledge/test_corpus.py`. A magnitude between this and the format's rounding
+boundary is instead stored *rounded down* to it (65505 arrives as 65504), and this constant
+deliberately does not lean on that: it is what the column represents exactly, so the predicate
+and the write boundaries round in the safe direction — they drop the vector rather than sending
+the database something whose value depends on its rounding rule.
+
+`corpus_page_embeddings.embedding` is `halfvec(2048)`, so one element past this aborts the
+statement that carries it — inside the transaction that also carries a document's chunks
+(`tessera/EVALUATION.md` problem 4)."""
+
+FLOAT4_MAXIMUM: Final = 3.4028234663852886e38
+"""The same bound for `vector` columns, whose elements are 32-bit.
+
+`corpus_chunk_embeddings.embedding` is `vector(1024)`: a magnitude past this is the same
+overflow one column over, and `storable_embedding` states both bounds in one place."""
+
+
+class UnstorableEmbeddingError(ValueError):
+    """A vector a column cannot hold reached a writer, and the writer refused it.
+
+    **Raised before the statement runs, so the failure names its cause.** Without it these
+    arrive as a pgvector error — "expected 2048 dimensions, not 1024", or an overflow — in
+    the middle of a transaction that then rolls back everything written with it. That is the
+    failure `tessera/EVALUATION.md` problem 4 records: a bad vector aborting `_retain_pages`
+    and taking a document's chunks with it.
+
+    The provider paths never reach this. `ingest.build_embedder` and
+    `ingest.build_page_embedder` drop an unstorable vector as the degradation they already
+    have (a document without vectors, a page without a vector), and `batch.py` leaves the
+    page — or the document's vectors — out before writing. This is the last line of defence
+    for everything else, including a harness or a tool handing over a vector from its own
+    evidence.
+    """
+
+
+def storable_embedding(
+    values: Sequence[float], *, dimensions: int, half_precision: bool = False
+) -> bool:
+    """Whether `values` is a vector its column can hold: length, finiteness, magnitude.
+
+    The three ways a provider's answer can fail the schema, and the only three — a length the
+    column was not declared with, a value that is not finite, and a magnitude past the type's
+    ceiling (`HALF_PRECISION_MAXIMUM`, `FLOAT4_MAXIMUM`). One predicate rather than a check at
+    every caller: `tests/eulen/knowledge/test_corpus.py` holds it against the database's own
+    behaviour at each boundary, so this states what "storable" means rather than guessing it.
+    """
+    if len(values) != dimensions:
+        return False
+    ceiling = HALF_PRECISION_MAXIMUM if half_precision else FLOAT4_MAXIMUM
+    return all(math.isfinite(value) and abs(value) <= ceiling for value in values)
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,7 +278,16 @@ async def add_embedding(
     Upserted by hand rather than through a dialect-specific `ON CONFLICT`, because §32.67
     keeps the schema to standard PostgreSQL and this is not a hot path — corpus embedding
     is a bulk operation (§18.9 Group C), not something a turn does.
+
+    A vector the `vector(1024)` column cannot hold is refused here, before the statement —
+    see `UnstorableEmbeddingError`. Callers degrade before reaching it: the ingestion
+    adapters drop an unstorable answer, and `batch._embed` leaves the document's vectors out.
     """
+    if not storable_embedding(embedding, dimensions=EMBEDDING_DIMENSIONS):
+        raise UnstorableEmbeddingError(
+            f"A chunk embedding must be {EMBEDDING_DIMENSIONS}-dimensional, finite and within "
+            f"the column's magnitude range; this one is not."
+        )
     existing = await session.get(CorpusChunkEmbedding, (chunk.id, model))
     if existing is not None:
         existing.embedding = list(embedding)
@@ -245,7 +314,19 @@ async def add_page_embedding(
     Upserted by hand, mirroring `add_embedding`'s own reasoning: page embedding is a bulk
     ingestion operation, not a hot path, so a dialect-specific `ON CONFLICT` buys nothing
     §32.67's standard-PostgreSQL discipline would have to spend on.
+
+    A vector the `halfvec(2048)` column cannot hold is refused here, before the statement —
+    see `UnstorableEmbeddingError`. `batch._retain_batch` leaves such a page out of the
+    table before reaching it, which is §10.3.3's degrade-rather-than-fail posture applied
+    to a page's visual rankability.
     """
+    if not storable_embedding(
+        embedding, dimensions=VISUAL_EMBEDDING_DIMENSIONS, half_precision=True
+    ):
+        raise UnstorableEmbeddingError(
+            f"A page embedding must be {VISUAL_EMBEDDING_DIMENSIONS}-dimensional, finite and "
+            f"within the half-precision column's magnitude range; this one is not."
+        )
     existing = await session.get(CorpusPageEmbedding, (document.id, page, model))
     if existing is not None:
         existing.role = role
@@ -404,11 +485,14 @@ async def chunk_texts_readable(
 
 
 __all__ = [
+    "FLOAT4_MAXIMUM",
+    "HALF_PRECISION_MAXIMUM",
     "CitableChunk",
     "EmbedManyFn",
     "Embedded",
     "PageEmbedFn",
     "PageEmbedded",
+    "UnstorableEmbeddingError",
     "add_chunk",
     "add_document",
     "add_embedding",
@@ -416,4 +500,5 @@ __all__ = [
     "chunk_texts",
     "chunk_texts_readable",
     "coverage",
+    "storable_embedding",
 ]

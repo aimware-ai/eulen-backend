@@ -14,7 +14,7 @@ import logging
 import threading
 import warnings
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -544,6 +544,70 @@ def test_a_container_built_to_hurt_its_reader_is_refused_before_a_parser_opens_i
 
     with pytest.raises(SanitisationError):
         _production_pipeline().extract(buffer.getvalue(), declared_mime=DOCX)
+
+
+# ------------------------------------------------ the pages a caller retains see once ---
+
+
+class _Sink:
+    """A `pipeline.RenderedPageSink` that records what it was offered."""
+
+    def __init__(self) -> None:
+        self.batches: list[tuple[tuple[int, ...], dict[int, str]]] = []
+
+    def offer(self, pages: Sequence[PageImage], texts: Mapping[int, str]) -> None:
+        self.batches.append((tuple(page.number for page in pages), dict(texts)))
+
+
+def test_a_sink_is_offered_each_rendered_batch_with_that_batchs_own_readings() -> None:
+    """The seam the batch path retains its pages through (`RenderedPageSink`).
+
+    Pixels and readings arrive together — one offer per OCR batch, after that batch was
+    recognised — which is what lets a page be stored and, embedded as the confirmed
+    `visual_text` formulation, never rasterised a second time.
+
+    `page_images` stays empty for the same run — `keep_page_images=False`, which is what the
+    batch path passes — so taking the batches through the sink never also means holding a
+    book's pages in memory.
+    """
+    sink = _Sink()
+
+    extraction = _pipeline(Ocr(), batch=2).extract(
+        imageless_pdf(5), declared_mime=PDF, page_sink=sink, keep_page_images=False
+    )
+
+    assert extraction.ocr_pages == (1, 2, 3, 4, 5)
+    assert [numbers for numbers, _ in sink.batches] == [(1, 2), (3, 4), (5,)]
+    assert [texts for _, texts in sink.batches] == [
+        {1: "Recognised page 1.", 2: "Recognised page 2."},
+        {3: "Recognised page 3.", 4: "Recognised page 4."},
+        {5: "Recognised page 5."},
+    ]
+    assert extraction.page_images == ()
+
+
+def test_a_sink_that_refuses_every_batch_never_fails_the_extraction() -> None:
+    """The sink is an accelerator: a caller-supplied one that raises costs the run a second
+    rasterisation of those pages at retention time, and never the document (the same
+    degradation a page that fails to store already gets)."""
+
+    class Refusing:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def offer(self, pages: Sequence[PageImage], texts: Mapping[int, str]) -> None:
+            self.calls += 1
+            raise RuntimeError("no room for this batch")
+
+    refusing = Refusing()
+
+    extraction = _pipeline(Ocr(), batch=2).extract(
+        imageless_pdf(4), declared_mime=PDF, page_sink=refusing
+    )
+
+    assert refusing.calls == 2
+    assert extraction.ocr_pages == (1, 2, 3, 4)
+    assert extraction.chunks
 
 
 def test_an_ordinary_docx_still_passes_the_container_check() -> None:

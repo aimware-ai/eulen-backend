@@ -23,12 +23,27 @@ from config.base import AppSettings, ServiceRole
 from eulen.inference.client import InferenceClient
 from eulen.knowledge import ingest
 from eulen.knowledge.ingestion.batch import BatchReport, DocumentOutcome
+from eulen.knowledge.models import EMBEDDING_DIMENSIONS, VISUAL_EMBEDDING_DIMENSIONS
 from tests.eulen.inference.conftest import OUTPUT_CAPS
 
 
 @pytest.fixture
 def settings() -> AppSettings:
     return load_settings(Environment.TEST)
+
+
+def _chunk_vector(*head: float) -> list[float]:
+    """A `vector(1024)` the schema holds, whose first elements are `head`.
+
+    The adapters answer for the *schema* now: a provider reply that is not the column's width
+    is refused as a contract violation (`storable_embedding`), so a fixture whose vectors are
+    two elements long would be testing the refusal rather than the path it means to.
+    """
+    return [*head, *[0.0] * (EMBEDDING_DIMENSIONS - len(head))]
+
+
+def _page_vector(*head: float) -> list[float]:
+    return [*head, *[0.0] * (VISUAL_EMBEDDING_DIMENSIONS - len(head))]
 
 
 def test_the_service_role_is_a_fact_about_the_entry_point(
@@ -153,8 +168,8 @@ async def test_a_reachable_provider_returns_vectors() -> None:
             json={
                 "object": "list",
                 "data": [
-                    {"object": "embedding", "index": 0, "embedding": [0.1, 0.2]},
-                    {"object": "embedding", "index": 1, "embedding": [0.3, 0.4]},
+                    {"object": "embedding", "index": 0, "embedding": _chunk_vector(0.1, 0.2)},
+                    {"object": "embedding", "index": 1, "embedding": _chunk_vector(0.3, 0.4)},
                 ],
                 "model": "bge-m3",
                 "usage": {"prompt_tokens": 4, "total_tokens": 4},
@@ -176,7 +191,7 @@ async def test_a_reachable_provider_returns_vectors() -> None:
 
     embedded = await embed(("first chunk", "second chunk"))
 
-    assert embedded.vectors == ([0.1, 0.2], [0.3, 0.4])
+    assert embedded.vectors == (_chunk_vector(0.1, 0.2), _chunk_vector(0.3, 0.4))
     # The call the provider billed, reported so whoever caused it can be charged (§18.9).
     [call] = embedded.calls
     assert call.input_tokens == 4
@@ -197,7 +212,7 @@ def _route(*, limit: int, short_by: int = 0, seen: list[int] | None = None) -> I
         if len(texts) > limit:
             return httpx.Response(422, json={"detail": "too many inputs"})
         data = [
-            {"object": "embedding", "index": i, "embedding": [float(text.split()[-1])]}
+            {"object": "embedding", "index": i, "embedding": _chunk_vector(float(text.split()[-1]))}
             for i, text in enumerate(texts[: len(texts) - short_by])
         ]
         return httpx.Response(
@@ -269,6 +284,70 @@ def _credential() -> Any:
     return CredentialReference(entry_point="INFERENCE_API_KEY", read=lambda: "k" * 32)
 
 
+def _answering(vector: list[float]) -> InferenceClient:
+    """A provider that answers every input with `vector`.
+
+    Written as raw JSON with `allow_nan` rather than through httpx's `json=`, because two of
+    the shapes under test — a `NaN` and an infinity — are not JSON, and httpx refuses to
+    encode them. A provider emitting them is emitting non-standard JSON that the standard
+    library's parser accepts, which is exactly how both clients read it.
+    """
+    import json
+
+    import httpx
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        body = json.dumps(
+            {
+                "object": "list",
+                "data": [{"object": "embedding", "index": 0, "embedding": vector}],
+                "model": "bge-m3",
+                "usage": {"prompt_tokens": 1, "total_tokens": 1},
+            },
+            allow_nan=True,
+        )
+        return httpx.Response(200, content=body, headers={"content-type": "application/json"})
+
+    return InferenceClient(
+        base_url="https://inference.test/v1",
+        model="a-model",
+        credential=_credential(),
+        timeout_seconds=5.0,
+        max_retries=0,
+        attachment_byte_budget=1024,
+        max_output_tokens=OUTPUT_CAPS,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+    )
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        [0.1] * (EMBEDDING_DIMENSIONS - 1),
+        [float("nan"), *[0.0] * (EMBEDDING_DIMENSIONS - 1)],
+        [float("inf"), *[0.0] * (EMBEDDING_DIMENSIONS - 1)],
+        [4e38, *[0.0] * (EMBEDDING_DIMENSIONS - 1)],
+    ],
+    ids=["wrong-dimensions", "nan", "infinity", "overflow"],
+)
+async def test_a_vector_the_schema_cannot_store_embeds_nothing(broken: list[float]) -> None:
+    """Problem 4's three shapes, refused where the provider's answer enters.
+
+    A wrong width, a value that is not finite, and a magnitude past `float4`'s largest finite
+    each used to reach the write, where pgvector refused them and the whole document — chunks
+    included — rolled back with the transaction. Here the document is indexed lexically only,
+    which is the degradation `build_embedder` already applies to a short reply; the call is
+    still reported, because the provider was paid whether or not its answer was usable.
+    """
+    embed = ingest.build_embedder(_answering(broken), "bge-m3")
+    assert embed is not None
+
+    embedded = await embed(("a chunk of a textbook",))
+
+    assert embedded.vectors is None
+    assert len(embedded.calls) == 1
+
+
 # ------------------------------------------------------------ the page embedder ---
 
 
@@ -314,7 +393,7 @@ async def test_a_page_is_embedded_or_left_unrankable_when_the_route_refuses() ->
     from tests.eulen.knowledge.ingestion.conftest import png
 
     answers = [
-        httpx2.Response(200, json={"embeddings": [[0.5, 0.25]], "input_tokens": 812}),
+        httpx2.Response(200, json={"embeddings": [_page_vector(0.5, 0.25)], "input_tokens": 812}),
         httpx2.Response(400),
     ]
 
@@ -327,7 +406,7 @@ async def test_a_page_is_embedded_or_left_unrankable_when_the_route_refuses() ->
     embedded = await embed_page(png(), "a page")
     refused = await embed_page(png(), None)
 
-    assert embedded.vector == [0.5, 0.25]
+    assert embedded.vector == _page_vector(0.5, 0.25)
     assert embedded.call is not None and embedded.call.input_tokens == 812
     assert (refused.vector, refused.call) == (None, None)
 
@@ -381,7 +460,7 @@ async def test_a_page_specific_refusal_does_not_stop_the_runs_other_pages() -> N
 
     answers = [
         httpx2.Response(400, json={"error": {"message": "image too large"}}),
-        httpx2.Response(200, json={"embeddings": [[0.5, 0.25]], "input_tokens": 812}),
+        httpx2.Response(200, json={"embeddings": [_page_vector(0.5, 0.25)], "input_tokens": 812}),
     ]
 
     def respond(_request: httpx2.Request) -> httpx2.Response:
@@ -394,7 +473,7 @@ async def test_a_page_specific_refusal_does_not_stop_the_runs_other_pages() -> N
     embedded = await embed_page(png(), "the next page")
 
     assert (refused.vector, refused.call) == (None, None)
-    assert embedded.vector == [0.5, 0.25]
+    assert embedded.vector == _page_vector(0.5, 0.25)
 
 
 async def test_a_run_over_no_manifest_completes_with_nothing_ingested(
@@ -418,7 +497,7 @@ async def test_an_unavailable_route_leaves_only_that_page_unrankable() -> None:
     answers: list[httpx2.Response | Exception] = [
         httpx2.ReadTimeout("the route did not answer"),
         httpx2.Response(503, json={"error": "overloaded"}),
-        httpx2.Response(200, json={"embeddings": [[0.5, 0.25]], "input_tokens": 812}),
+        httpx2.Response(200, json={"embeddings": [_page_vector(0.5, 0.25)], "input_tokens": 812}),
     ]
 
     def respond(_request: httpx2.Request) -> httpx2.Response:
@@ -436,6 +515,43 @@ async def test_an_unavailable_route_leaves_only_that_page_unrankable() -> None:
 
     assert (timed_out.vector, timed_out.call) == (None, None)
     assert (failed.vector, failed.call) == (None, None)
-    assert embedded.vector == [0.5, 0.25]
-    assert embedded.call is not None
-    assert embedded.call.input_tokens == 812
+    assert embedded.vector == _page_vector(0.5, 0.25)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        [0.5] * (VISUAL_EMBEDDING_DIMENSIONS - 1),
+        [70000.0, *[0.0] * (VISUAL_EMBEDDING_DIMENSIONS - 1)],
+    ],
+    ids=["wrong-dimensions", "halfvec-overflow"],
+)
+async def test_a_page_vector_the_schema_cannot_store_leaves_the_page_unrankable(
+    broken: list[float],
+) -> None:
+    """Problem 4 at the page adapter, and the magnitude case is the one that only exists here:
+    `corpus_page_embeddings` is `halfvec`, whose ceiling is 65504, so a large-magnitude vector
+    that a `vector` column would accept aborts a page's insert.
+
+    The non-finite shapes are absent from this test: `VisualEmbeddingClient` already refuses a
+    `NaN` or an infinity as a wire-contract violation one layer in
+    (`tests/eulen/inference/test_visual_embedding.py`). What is left is what used to pass every
+    check on the way in and then abort the write.
+
+    The page is left without a vector — the degradation `VisualPageSource` already handles —
+    and the call is still reported: the page was paid for either way.
+    """
+    import httpx2
+
+    from tests.eulen.knowledge.ingestion.conftest import png
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"embeddings": [broken], "input_tokens": 812})
+
+    embed_page = ingest.build_page_embedder(_visual(respond), "vendor/visual-embedder")
+    assert embed_page is not None
+
+    unrankable = await embed_page(png(), "a page")
+
+    assert unrankable.vector is None
+    assert unrankable.call is not None and unrankable.call.input_tokens == 812

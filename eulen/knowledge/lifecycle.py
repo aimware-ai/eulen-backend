@@ -46,12 +46,15 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import column, delete, func, select, table, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.data.engine import Database
+from eulen.data.objects import DELETE_BATCH, ObjectStorage, StoragePrefix
 from eulen.knowledge.models import (
     CorpusChunk,
     CorpusChunkEmbedding,
@@ -158,15 +161,44 @@ async def supersede(
     return Superseded(chunks=len(chunk_ids), embeddings=embeddings, cited=cited)
 
 
+async def unnamed_page_objects(session: AsyncSession, keys: Sequence[str]) -> tuple[str, ...]:
+    """Of `keys`, the ones no `corpus_page_images` row names — the only ones safe to delete.
+
+    **The one statement of "may this page render go".** Content addressing means two documents
+    scanned from the same pages share one object (`objects.py`), so removing one document's
+    addresses must never remove a render the other still draws its highlights over. Every
+    remover asks the question here rather than deriving it again: `forget_pages` (a document's
+    addresses going), the operator's erasure (`workspace.library`), and `batch._PageStream`
+    when an extraction failed after it had stored pages.
+
+    Asked **after** the rows that named them are gone, so what it finds is another row's claim —
+    the only claim that matters. The caller deletes the returned keys from the bucket once its
+    transaction has committed: a bucket delete cannot be rolled back with a database that then
+    fails.
+    """
+    if not keys:
+        return ()
+    named = set(
+        (
+            await session.execute(
+                select(CorpusPageImage.storage_key)
+                .where(CorpusPageImage.storage_key.in_(tuple(keys)))
+                .distinct()
+            )
+        ).scalars()
+    )
+    return tuple(sorted(set(keys) - named))
+
+
 async def forget_pages(session: AsyncSession, document_id: uuid.UUID) -> tuple[str, ...]:
     """Remove a document's page-image addresses, and say which stored objects are now unnamed.
 
     A page render is stored under the hash of its pixels, so two documents that were scanned
     from the same pages share an object, and removing one document must not remove a render the
     other still draws its highlights over. The rows go; an object goes only when **no remaining
-    row names it** — and those keys are returned for the caller to delete from storage after its
-    transaction commits, because a delete from the bucket cannot be rolled back with a database
-    that then fails.
+    row names it** (`unnamed_page_objects`) — and those keys are returned for the caller to
+    delete from storage after its transaction commits, because a delete from the bucket cannot
+    be rolled back with a database that then fails.
     """
     found = await session.execute(
         select(CorpusPageImage.storage_key).where(CorpusPageImage.document_id == document_id)
@@ -176,16 +208,7 @@ async def forget_pages(session: AsyncSession, document_id: uuid.UUID) -> tuple[s
         return ()
     await session.execute(delete(CorpusPageImage).where(CorpusPageImage.document_id == document_id))
     await session.flush()
-    still_named = set(
-        (
-            await session.execute(
-                select(CorpusPageImage.storage_key)
-                .where(CorpusPageImage.storage_key.in_(keys))
-                .distinct()
-            )
-        ).scalars()
-    )
-    return tuple(sorted(keys - still_named))
+    return await unnamed_page_objects(session, sorted(keys))
 
 
 async def purge(session: AsyncSession, document_id: uuid.UUID) -> int:
@@ -280,6 +303,59 @@ async def sweep_orphan_checkpoints(
     return int(getattr(removed, "rowcount", 0) or 0)
 
 
+async def sweep_orphaned_page_images(
+    database: Database,
+    storage: ObjectStorage,
+    *,
+    older_than_days: int,
+    limit: int = DELETE_BATCH,
+    now: datetime | None = None,
+) -> int:
+    """Delete stored page renders that no row names and that no writer can still want.
+
+    **The backstop for object storage's half of a transaction.** A page render is stored before
+    the row that names it exists — `corpus_page_images` references a document the write has not
+    created yet — so anything that fails between the put and the commit leaves an object nothing
+    names: an extraction that failed after it had stored pages, a process killed between a put
+    and its row, a `purge` whose caller did not run `forget_pages`, a write that rolled back
+    with its objects already in the bucket. The immediate release (`batch._PageStream`) reaches
+    the first and the last of those; this reaches all of them, including runs that never got to
+    run any cleanup at all.
+
+    Two conditions, both necessary, the same shape `sweep` applies to chunks:
+
+    - **unnamed**, decided in the database (`unnamed_page_objects`), because a content address
+      is shared by every document scanned from those pages;
+    - **older than the horizon**, so a page stored by an ingestion that is still running is
+      never swept from under itself — a book's extraction runs for hours and its puts happen
+      throughout. The horizon is `checkpoint.ORPHAN_DAYS` and not `corpus_retention_days`:
+      what it must exceed is one document's own ingestion, not a citation's lifetime, and it is
+      the same fortnight a failed scope's checkpoint rows get.
+
+    `limit` bounds one pass, as it does for chunks: a first run over a long-neglected bucket
+    deletes a bounded number of objects rather than everything the prefix holds, and the caller
+    repeats until it returns zero. Returns how many objects the bucket removed.
+    """
+    horizon = (now if now is not None else datetime.now(UTC)) - timedelta(days=older_than_days)
+    candidates: list[str] = []
+    async for stored in storage.list_objects(StoragePrefix.PAGE_IMAGE):
+        if stored.written_at >= horizon:
+            # The listing is in key order, not time order, so a fresh object says nothing
+            # about the next one: keep scanning and skip this one.
+            continue
+        candidates.append(stored.key)
+        if len(candidates) >= limit:
+            break
+    removed = 0
+    for start in range(0, len(candidates), DELETE_BATCH):
+        batch = candidates[start : start + DELETE_BATCH]
+        async with database.session() as session:
+            unnamed = await unnamed_page_objects(session, batch)
+        if unnamed:
+            removed += await storage.delete_many(unnamed)
+    return removed
+
+
 async def sweep(
     session: AsyncSession, *, older_than_days: int, now: datetime | None = None, limit: int = 1000
 ) -> int:
@@ -329,4 +405,12 @@ async def sweep(
     return len(chunk_ids)
 
 
-__all__ = ["Superseded", "forget_pages", "purge", "supersede", "sweep"]
+__all__ = [
+    "Superseded",
+    "forget_pages",
+    "purge",
+    "supersede",
+    "sweep",
+    "sweep_orphaned_page_images",
+    "unnamed_page_objects",
+]

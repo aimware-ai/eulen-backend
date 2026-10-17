@@ -741,11 +741,14 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         interval=timedelta(hours=settings.retraction_refresh_hours),
         timeout_seconds=settings.fetch_timeout_seconds,
     )
-    # The superseded-chunk retention sweep, also on the scheduled queue. It needs the
-    # database and nothing else: `knowledge/lifecycle.py` answers "is anything citing this"
-    # in SQL, so the sweep has no provider, no pacer and no client to be given.
+    # The superseded-chunk retention sweep, also on the scheduled queue. It needs the database,
+    # the bucket and nothing else: `knowledge/lifecycle.py` answers "is anything citing this" in
+    # SQL, and "does any row name this page render" the same way — the bucket is only asked what
+    # it holds, because a content address says nothing about who references it.
+    storage = ObjectStorage(settings)
     ctx[CONTEXT_CORPUS_RETENTION] = CorpusRetention(
         database=ctx[CONTEXT_DATABASE],
+        storage=storage,
         interval=timedelta(hours=settings.corpus_retention_sweep_hours),
         older_than_days=settings.corpus_retention_days,
         limit=settings.corpus_retention_sweep_limit,
@@ -760,7 +763,6 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     # a structural parser holds a loaded layout model and an OCR engine holds an ONNX session;
     # building either per job would reload the weights per job.
     ingestion = build_ingestion_runtime(settings, ctx[CONTEXT_HTTP])
-    storage = ObjectStorage(settings)
     ctx[CONTEXT_CHAT] = build_chat_runtime(
         settings,
         ctx[CONTEXT_DATABASE],

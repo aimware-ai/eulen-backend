@@ -409,6 +409,14 @@ needs clearing by hand: rows go with their document (`lifecycle.purge`), a faile
 became a document is swept after 14 days with the corpus retention sweep, and a row written under
 a different engine, model, API version or `RESULT_MAPPING_VERSION` is ignored and pruned.
 
+**A page render is the same story, one layer out.** A page image is put before the row that would
+name it exists (`corpus_page_images` references a document the write has not created yet), so a
+document that fails after its extraction had already rendered and stored pages gives those objects
+back as it unwinds (`batch._PageStream.abandon`, which also finishes the provider call that was in
+flight so the spend is still filed), and the 14-day sweep releases whatever a process killed
+outright left behind. The sweep never touches a render a live row names, because a content address
+can be shared by two documents scanned from the same pages.
+
 **Changing what the engine returns invalidates the checkpoint, on purpose.** If you edit
 `AzureDocumentIntelligenceEngine._page`, the roles it reads, or the side-limit reduction, bump
 `azure_ocr.RESULT_MAPPING_VERSION` in the same change; without the bump a book keeps the reading

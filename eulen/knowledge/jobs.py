@@ -54,6 +54,7 @@ from sqlalchemy import update
 
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.data.engine import Database
+from eulen.data.objects import ObjectStorage
 from eulen.data.scheduling import DueWorkRepository
 from eulen.knowledge import lifecycle
 from eulen.knowledge.ingestion.checkpoint import ORPHAN_DAYS
@@ -85,6 +86,12 @@ class CorpusRetention:
 
     database: Database
 
+    storage: ObjectStorage
+    """The bucket, because one of the three things this sweep reconciles lives there and not in
+    Postgres: a page render stored by an ingestion that never came to name it
+    (`lifecycle.sweep_orphaned_page_images`). The other two — superseded chunks and orphaned
+    checkpoints — are rows."""
+
     interval: timedelta
     """How long until the next sweep. Configuration rather than a constant here, because
     it trades the size of one pass against how long retired text lingers, and both sides of
@@ -96,13 +103,20 @@ class CorpusRetention:
     its citation yet."""
 
     limit: int
-    """The most chunks one pass may delete."""
+    """The most chunks one pass may delete — and the most page renders, which is why the two
+    share it rather than each carrying a number tuned to nobody's measurement."""
 
 
 async def sweep_superseded_chunks(ctx: dict[str, Any]) -> int:
     """Delete superseded chunks past the horizon that nothing cites (§10.3).
 
-    Returns how many were removed, which is what ARQ records as the job's result and what
+    Three sweeps under one schedule, because they are the same kind of question — what does the
+    corpus no longer need — asked of the three places ingestion leaves something behind: the
+    superseded chunks (`lifecycle.sweep`), the OCR checkpoint rows of a scope that never became
+    a document (`lifecycle.sweep_orphan_checkpoints`), and the page renders no row names
+    (`lifecycle.sweep_orphaned_page_images`).
+
+    Returns how many chunks were removed, which is what ARQ records as the job's result and what
     makes "the sweep ran and found nothing" distinguishable from "the sweep ran" in the
     worker's own log.
     """
@@ -128,6 +142,22 @@ async def sweep_superseded_chunks(ctx: dict[str, Any]) -> int:
         logger.info(
             "Corpus retention sweep removed orphaned OCR checkpoints",
             extra={"ocr_checkpoint_rows": orphaned},
+        )
+
+    # Last, and deliberately: the object sweep is the only one that can fail on a third-party
+    # service, and running it after the row sweeps means a bucket outage never costs the corpus
+    # its chunk retention. A failure here fails the job, which ARQ retries — visible, and
+    # repeated only until storage answers again.
+    renders = await lifecycle.sweep_orphaned_page_images(
+        retention.database,
+        retention.storage,
+        older_than_days=ORPHAN_DAYS,
+        limit=retention.limit,
+    )
+    if renders:
+        logger.info(
+            "Corpus retention sweep released page renders no row names",
+            extra={"page_renders": renders},
         )
 
     if removed == 0:

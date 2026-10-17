@@ -21,7 +21,10 @@ that the stub filters.
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import Any, cast
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,6 +39,13 @@ from eulen.chat.models import (
     MessageRole,
     Thread,
 )
+from eulen.data.engine import Database
+from eulen.data.objects import (
+    ObjectStorage,
+    StoragePrefix,
+    StoredObject,
+    content_addressed_key,
+)
 from eulen.knowledge import corpus, lifecycle, ranking
 from eulen.knowledge.models import (
     VISUAL_EMBEDDING_DIMENSIONS,
@@ -43,6 +53,7 @@ from eulen.knowledge.models import (
     CorpusChunkEmbedding,
     CorpusDocument,
     CorpusPageEmbedding,
+    CorpusPageImage,
     DocumentKind,
     PageEmbeddingRole,
 )
@@ -312,3 +323,151 @@ async def test_the_sweep_is_bounded_per_pass_and_convergent_across_them(
 
     assert (first, second, third) == (2, 1, 0)
     assert await session.scalar(select(func.count()).select_from(CorpusChunk)) == 0
+
+
+# ------------------------------------------- the page renders no row names (§4.3's page/) ---
+
+
+@dataclass
+class _PagePrefix:
+    """An in-memory `page/` prefix, in the shape the sweep asks the bucket for it.
+
+    Narrow on purpose: the sweep enumerates and deletes, and nothing here needs to store or
+    read bytes. `tests/eulen/data/test_objects.py` holds the real client's listing and
+    multi-object delete against the real bucket.
+    """
+
+    objects: dict[str, datetime] = field(default_factory=dict)
+    deleted: list[str] = field(default_factory=list)
+
+    def keep(self, key: str, *, at: datetime) -> None:
+        self.objects[key] = at
+
+    def as_storage(self) -> ObjectStorage:
+        return cast("ObjectStorage", self)
+
+    async def list_objects(self, prefix: Any) -> AsyncIterator[StoredObject]:
+        for key, written_at in sorted(self.objects.items()):
+            if key.startswith(prefix.value):
+                yield StoredObject(key=key, written_at=written_at)
+
+    async def delete_many(self, keys: Sequence[str]) -> int:
+        removed = 0
+        for key in keys:
+            if self.objects.pop(key, None) is not None:
+                removed += 1
+                self.deleted.append(key)
+        return removed
+
+
+def _page_key(digest: str) -> str:
+    return content_addressed_key(StoragePrefix.PAGE_IMAGE, digest)
+
+
+async def _named_render(database: Database, *, key: str, cleared: bool = True) -> uuid.UUID:
+    """A document whose `corpus_page_images` row names `key` — a committed one, because the
+    sweep reads through sessions of its own."""
+    async with database.session() as session:
+        document = await corpus.add_document(
+            session,
+            kind=DocumentKind.BOOK,
+            title="A textbook",
+            language="en",
+            licence_cleared_at=datetime.now(UTC) if cleared else None,
+        )
+        session.add(
+            CorpusPageImage(
+                document_id=document.id, page=1, storage_key=key, width=1700, height=2200
+            )
+        )
+        await session.flush()
+        return document.id
+
+
+async def test_unnamed_page_objects_keeps_a_render_another_row_still_names(
+    session: AsyncSession,
+) -> None:
+    """The shared content address, which is the whole reason the question is asked in SQL.
+
+    Two documents scanned from the same pages share one object. Removing one document's address
+    must not hand back a key the other still draws its highlights over — and once no row names
+    it, the key comes back for deletion.
+    """
+    shared = _page_key("a" * 64)
+    first_id, _ = await _document(session)
+    second_id, _ = await _document(session)
+    for document_id in (first_id, second_id):
+        session.add(
+            CorpusPageImage(
+                document_id=document_id, page=1, storage_key=shared, width=1700, height=2200
+            )
+        )
+    await session.flush()
+
+    assert await lifecycle.forget_pages(session, first_id) == ()
+    assert await lifecycle.forget_pages(session, second_id) == (shared,)
+
+
+async def test_unnamed_page_objects_returns_everything_nothing_names(
+    session: AsyncSession,
+) -> None:
+    """The failed-extraction case: objects were stored, no row ever came to name them, and the
+    only thing standing between them and a delete is this answer."""
+    orphaned = [_page_key("b" * 64), _page_key("c" * 64)]
+
+    assert await lifecycle.unnamed_page_objects(session, orphaned) == tuple(sorted(orphaned))
+
+
+async def test_the_page_sweep_removes_only_what_is_unnamed_and_old_enough(
+    database: Database,
+) -> None:
+    """Both conditions, and each of them load-bearing.
+
+    A named render is kept however old it is — the address is what a citation's highlight is
+    drawn from. An unnamed one younger than the horizon is kept too: a document's own ingestion
+    runs for hours and its puts happen throughout, so age is what keeps the sweep from deleting
+    an object that is about to be named.
+    """
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    named = _page_key("d" * 64)
+    leftover = _page_key("e" * 64)
+    fresh = _page_key("f" * 64)
+    await _named_render(database, key=named)
+
+    storage = _PagePrefix()
+    storage.keep(named, at=now - timedelta(days=400))
+    storage.keep(leftover, at=now - timedelta(days=15))
+    storage.keep(fresh, at=now - timedelta(minutes=5))
+
+    removed = await lifecycle.sweep_orphaned_page_images(
+        database, storage.as_storage(), older_than_days=14, now=now
+    )
+
+    assert removed == 1
+    assert storage.deleted == [leftover]
+    assert set(storage.objects) == {named, fresh}
+
+
+async def test_the_page_sweep_is_bounded_per_pass_and_convergent_across_them(
+    database: Database,
+) -> None:
+    """The same discipline the chunk sweep applies: one pass deletes a bounded number, and the
+    caller repeats until it comes back empty — a first pass over a long-neglected bucket is not
+    a request that deletes everything it holds."""
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    storage = _PagePrefix()
+    for digest in ("1" * 64, "2" * 64, "3" * 64):
+        storage.keep(_page_key(digest), at=now - timedelta(days=90))
+
+    first = await lifecycle.sweep_orphaned_page_images(
+        database, storage.as_storage(), older_than_days=14, limit=2, now=now
+    )
+    second = await lifecycle.sweep_orphaned_page_images(
+        database, storage.as_storage(), older_than_days=14, limit=2, now=now
+    )
+    third = await lifecycle.sweep_orphaned_page_images(
+        database, storage.as_storage(), older_than_days=14, limit=2, now=now
+    )
+
+    assert (first, second, third) == (2, 1, 0)
+    assert storage.objects == {}

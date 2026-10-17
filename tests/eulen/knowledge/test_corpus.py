@@ -29,11 +29,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.knowledge import corpus, events, ranking
 from eulen.knowledge.models import (
     EMBEDDING_DIMENSIONS,
+    VISUAL_EMBEDDING_DIMENSIONS,
     CapabilityState,
     CorpusChunk,
     CorpusDocument,
     DocumentKind,
     NotCheckedReason,
+    PageEmbeddingRole,
     RetrievalEvent,
 )
 from eulen.knowledge.silos import Silo
@@ -454,3 +456,144 @@ async def test_telemetry_that_cannot_be_written_never_fails_the_turn(
     )
 
     assert written == 0
+
+
+# ----------------------------------------- what a vector column can actually hold ---
+
+
+def test_storable_embedding_states_each_columns_own_bound() -> None:
+    """Problem 4's three shapes, in the one predicate every writer refuses on.
+
+    A width the column was not declared with, a value that is not finite, and a magnitude past
+    the type's largest finite value. The two ceilings differ by column — `halfvec` holds
+    65,504, `vector` far more — so a page vector can be unstorable where a chunk vector is
+    fine, and the predicate takes the column's type rather than assuming one.
+    """
+    page = [0.0] * VISUAL_EMBEDDING_DIMENSIONS
+    half = [corpus.HALF_PRECISION_MAXIMUM, *page[1:]]
+    float4 = [corpus.FLOAT4_MAXIMUM, *page[1:]]
+
+    assert corpus.storable_embedding(unit_vector(angle=0.0), dimensions=EMBEDDING_DIMENSIONS)
+    assert corpus.storable_embedding(
+        half, dimensions=VISUAL_EMBEDDING_DIMENSIONS, half_precision=True
+    )
+    assert corpus.storable_embedding(float4, dimensions=VISUAL_EMBEDDING_DIMENSIONS)
+
+    assert not corpus.storable_embedding([0.1] * 3, dimensions=EMBEDDING_DIMENSIONS)
+    assert not corpus.storable_embedding(
+        [float("nan"), *page[1:]], dimensions=VISUAL_EMBEDDING_DIMENSIONS, half_precision=True
+    )
+    assert not corpus.storable_embedding(
+        [float("inf"), *page[1:]], dimensions=VISUAL_EMBEDDING_DIMENSIONS, half_precision=True
+    )
+    # The half-precision ceiling is *the column's*, not the vector's: the same element is
+    # refused by a page column and accepted by a chunk-width one.
+    assert not corpus.storable_embedding(
+        [corpus.HALF_PRECISION_MAXIMUM + 1.0, *page[1:]],
+        dimensions=VISUAL_EMBEDDING_DIMENSIONS,
+        half_precision=True,
+    )
+    assert corpus.storable_embedding(
+        [corpus.HALF_PRECISION_MAXIMUM + 1.0, *page[1:]], dimensions=VISUAL_EMBEDDING_DIMENSIONS
+    )
+    assert not corpus.storable_embedding(
+        [corpus.FLOAT4_MAXIMUM * 2.0, *[0.0] * (EMBEDDING_DIMENSIONS - 1)],
+        dimensions=EMBEDDING_DIMENSIONS,
+    )
+
+
+async def test_the_ceilings_are_the_databases_own(session: AsyncSession) -> None:
+    """The constants are pinned to pgvector's behaviour, not to what the format claims.
+
+    At the representable maximum the database stores the value; a magnitude it cannot represent
+    (70000), a `NaN` and a `halfvec` column asked for the wrong width are each refused by the
+    database *and* by the predicate — which is the whole point of checking before the statement,
+    because the database's refusal arrives inside the transaction that also holds a document's
+    chunks (`tessera/EVALUATION.md` problem 4).
+    """
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    document = await _document(session)
+    at_the_edge = [corpus.HALF_PRECISION_MAXIMUM, *[0.0] * (VISUAL_EMBEDDING_DIMENSIONS - 1)]
+    past_the_edge = [70000.0, *[0.0] * (VISUAL_EMBEDDING_DIMENSIONS - 1)]
+
+    assert corpus.storable_embedding(
+        at_the_edge, dimensions=VISUAL_EMBEDDING_DIMENSIONS, half_precision=True
+    )
+    stored = await corpus.add_page_embedding(
+        session,
+        document,
+        page=1,
+        model="m",
+        role=PageEmbeddingRole.VISUAL_TEXT,
+        embedding=at_the_edge,
+    )
+    assert stored.embedding == at_the_edge
+
+    assert not corpus.storable_embedding(
+        past_the_edge, dimensions=VISUAL_EMBEDDING_DIMENSIONS, half_precision=True
+    )
+    with pytest.raises(corpus.UnstorableEmbeddingError):
+        await corpus.add_page_embedding(
+            session,
+            document,
+            page=2,
+            model="m",
+            role=PageEmbeddingRole.VISUAL_TEXT,
+            embedding=past_the_edge,
+        )
+
+    # And the database refuses it too — asked through a savepoint, so the failed statement
+    # does not take the test's own transaction with it.
+    with pytest.raises(DBAPIError):
+        async with session.begin_nested():
+            await session.execute(
+                text(
+                    "INSERT INTO corpus_page_embeddings "
+                    "(document_id, page, model, role, embedding) "
+                    "VALUES (:document_id, 3, 'm', 'visual_text', CAST(:vector AS halfvec))"
+                ),
+                {
+                    "document_id": document.id,
+                    "vector": "[" + ",".join(repr(v) for v in past_the_edge) + "]",
+                },
+            )
+
+
+async def test_a_writer_refuses_what_the_column_cannot_hold(session: AsyncSession) -> None:
+    """The last line of defence, in the writers every caller shares.
+
+    `corpus.add_embedding` and `corpus.add_page_embedding` are what a tool or a harness
+    reaches for, and a vector from either is refused with a *named* cause here rather than as
+    a pgvector error inside a transaction that then rolls back — the same failure, said out
+    loud (`tessera/EVALUATION.md` problem 4).
+    """
+    document = await _document(session)
+    chunk = await _chunk(session, document, ENGLISH)
+
+    with pytest.raises(corpus.UnstorableEmbeddingError):
+        await corpus.add_embedding(
+            session, chunk, model="m", embedding=[0.1] * (EMBEDDING_DIMENSIONS - 1)
+        )
+    with pytest.raises(corpus.UnstorableEmbeddingError):
+        await corpus.add_embedding(
+            session,
+            chunk,
+            model="m",
+            embedding=[float("nan"), *[0.0] * (EMBEDDING_DIMENSIONS - 1)],
+        )
+    with pytest.raises(corpus.UnstorableEmbeddingError):
+        await corpus.add_page_embedding(
+            session,
+            document,
+            page=1,
+            model="m",
+            role=PageEmbeddingRole.VISUAL_TEXT,
+            embedding=[0.5] * (VISUAL_EMBEDDING_DIMENSIONS - 1),
+        )
+
+    # The refusals happened before anything was written, so the transaction is still usable.
+    assert (
+        await session.scalar(select(CorpusChunk.id).where(CorpusChunk.id == chunk.id))
+    ) == chunk.id

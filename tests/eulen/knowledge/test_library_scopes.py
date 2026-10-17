@@ -168,7 +168,6 @@ async def test_a_scoped_turn_reaches_a_bookmarked_book_through_the_book_library(
 
     assert outcome.state is CapabilityState.OK
     assert outcome.passages[0].document_title == "A book"
-    # §22.4: a book is course material, whichever rung answered for it.
     assert outcome.passages[0].disclosure == "course material"
     assert personal.passages == ()
     assert personal.state is CapabilityState.NOT_CHECKED
@@ -192,22 +191,30 @@ async def test_a_scoped_turn_reaches_a_bookmarked_web_page_with_its_own_disclosu
     assert outcome.passages[0].disclosure == "a general web page, not an academic source"
 
 
-async def test_a_scope_naming_another_students_document_returns_nothing(
+async def test_a_scope_naming_another_students_document_steps_the_rung_aside(
     database: Database,
 ) -> None:
-    """An explicit scope is not an authorization: the tenant predicate still applies, and the
-    answer is `empty` for the named set rather than a passage from someone else's upload."""
+    """An explicit scope is not an authorization: the tenant predicate still applies.
+
+    Two layers hold the same line. At submission, `library.unavailable_scope_ids` reports the
+    entry as unusable — one answer for "does not exist", "is someone else's", "was deleted" and
+    "is not cleared", so a student cannot probe which identifiers belong to someone else
+    (`c6b0666`). At retrieval, a rung that holds none of what was named steps aside —
+    `scope_excluded` — rather than reporting `empty` about material it was never allowed to
+    search (`CorpusSource._holds_any`).
+    """
     async with database.session() as session:
         owner = await _user(session)
         other = await _user(session)
         theirs = await _document(
             session, kind=DocumentKind.USER_UPLOAD, owner=other, title="Theirs"
         )
+        scope = Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(theirs,))
+        refused = await library.unavailable_scope_ids(session, scope, user_id=owner)
 
-    outcome = await _rung(database, owned=True).search(
-        _request(user_id=owner, scope=Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(theirs,)))
-    )
+    outcome = await _rung(database, owned=True).search(_request(user_id=owner, scope=scope))
 
+    assert refused == (theirs,)
     assert outcome.passages == ()
     # The rung holds none of what was named, so it steps aside with the same `scope_excluded` a
     # book gets from this rung: the answer says nothing about whether the document exists, and
