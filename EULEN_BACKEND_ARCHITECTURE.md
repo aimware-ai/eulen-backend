@@ -2,14 +2,14 @@
 
 **Status:** Finalized architecture specification
 **Applies to:** The Eulen backend (`eulen.ai`) — Delivery Track B, as scoped in `AIMWARE_CONCEPT.md` §4
-**Does not apply to:** The Aimware Labs marketing website backend (Track A) — a separate system, separately architected in `aimware-backend/AIMWARE_BACKEND_ARCHITECTURE.md`. No code, schema, or domain model is shared between the two; the only link is the one-way analytics feed specified in §23.
+**Does not apply to:** The Aimware Labs marketing website backend (Track A) — a separate system, separately architected in `AIMWARE_BACKEND_ARCHITECTURE.md`, whose verbatim snapshot is pinned in this repository (`AIMWARE_BACKEND_ARCHITECTURE.provenance.md` records its origin, revision and refresh procedure; the authoritative copy remains Track A's). No code, schema, or domain model is shared between the two; the only link is the one-way analytics feed specified in §23.
 **Document role:** This is the authoritative, implementation-ready backend architecture specification for Eulen. Where `AIMWARE_CONCEPT.md` §4 established *what* Eulen is and `EULEN_UX_BLUEPRINT.md` established *what it does*, this document establishes precisely *how the backend is built* to satisfy both.
 
 **Companion documents, and what each remains authoritative for:**
 
 | Document | Remains authoritative for |
 |---|---|
-| `AIMWARE_CONCEPT.md` §4 — repo `aimware-ai/aimware-backend`, path `AIMWARE_CONCEPT.md` | Every `[DECIDED]` product/architecture constraint it carries, until a newer founder decision supersedes one. Never relitigated here. |
+| `AIMWARE_CONCEPT.md` §4 — verbatim snapshot pinned in this repository; the authoritative copy is `aimware-ai/aimware-backend`'s, and `AIMWARE_CONCEPT.provenance.md` pins the revision taken | Every `[DECIDED]` product/architecture constraint it carries, until a newer founder decision supersedes one. Never relitigated here. |
 | `EULEN_UX_BLUEPRINT.md` | Product/UX behaviour, surfaces, journeys, entitlement *shape* |
 | `EULEN_MEMORY_ARCHITECTURE.md` | The memory layer's storage model and lifecycle (§11 restates and never supersedes it; a newer founder decision may) |
 | `EULEN_UNIT_ECONOMICS.md` + `economics/` | Every credit value, cost figure, margin and discount number (§18, §19 read from them) |
@@ -18,7 +18,7 @@
 | `doc/INFERENCE_PROVIDER_COMPARISON.md` | Provider pricing, uptime telemetry, and the model recommendation |
 | `doc/USAGE_LIMIT_RESEARCH.md` | The dual rolling-window enforcement algorithm's derivation |
 | `EULEN_VOICE.md` | Every user-visible string this backend emits |
-| `docs/integration-eulen.md` in repo `aimware-ai/aimware-backend` | The v1 webhook contract §23 implements against — owned by Track A, not by this document |
+| `docs/integration-eulen.md` — the v1 contract exactly as Track A last published it, pinned verbatim in this repository; Track A removed the file from `aimware-ai/aimware-backend` at `5d53a70`, and `docs/integration-eulen.provenance.md` records the revision, hashes, refresh procedure and Eulen's conformance status | The v1 webhook contract §23 implements against — owned by Track A, not by this document |
 
 ---
 

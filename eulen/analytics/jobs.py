@@ -13,13 +13,20 @@ Four jobs, and each one is on the queue its shape belongs to (§24.1):
 **Every one is idempotent, because §24.3 assumes at-least-once execution.** The drain
 claims rows and reuses `event_id` verbatim, so a redelivery is Track A's idempotency
 problem to solve and it is given the key to solve it with. The two rollup jobs mint their
-outbox events with a **deterministic id derived from the window**, so a job that ran twice
-produces one event rather than two — which is what `Outbox.record`'s optional `event_id`
-exists for. The export returns an already-finished row untouched.
+outbox events with a **deterministic id derived from the window** — and, for a
+continuation pass, from the cursor it started at — so a job that ran twice produces one
+event rather than two, which is what `Outbox.record`'s optional `event_id` exists for.
+The export returns an already-finished row untouched.
 
 **Each recurring job schedules its own successor before doing any work**, following
 `security/jobs.py`: the dispatcher deletes a due-work row once enqueued, so scheduling at
 the end would lose the schedule on a failure that exhausted ARQ's retries.
+
+**A roster larger than `USAGE_ROLLUP_BATCH` is covered by a chain of passes.** A pass
+that finds more students than it covers schedules a successor whose reference carries the
+last `user_id` it saw; the successor starts after that cursor, and the dispatcher hands
+the reference to the job because the row itself does not survive the dispatch. A pass
+that finds no more students is the end of the chain.
 """
 
 from __future__ import annotations
@@ -93,7 +100,19 @@ drain, coarse enough that a rollup is not a per-student query every minute.
 """
 
 USAGE_ROLLUP_BATCH: Final = 500
-"""Students one rollup pass covers before scheduling a successor."""
+"""Students one rollup pass covers before scheduling a successor.
+
+The successor, not the batch, is what makes the rollup cover a roster of any size: a pass
+reads one student more than this and schedules the next pass only if it finds one, so the
+chain ends exactly where the roster does.
+"""
+
+USAGE_ROLLUP_FOLLOW_UP: Final = timedelta(seconds=1)
+"""How soon a full rollup pass's successor becomes due.
+
+The same second `DRAIN_FOLLOW_UP` uses: a chain whose next link is already known should
+not wait an hour for it.
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,7 +273,49 @@ def _window_key(now: datetime, interval: timedelta) -> str:
 # ----------------------------------------------------------------- usage rollups ---
 
 
-async def roll_usage_windows(ctx: dict[str, Any]) -> str:
+def _successor_reference(after: uuid.UUID) -> str:
+    """The reference a rollup successor carries its cursor in.
+
+    The dispatcher enqueues a due row's reference with its job (`scheduler._dispatch`)
+    because the row itself is deleted at that moment, so this string is the only place one
+    pass can hand the next its starting point.
+    """
+    return f"{ROLL_USAGE_WINDOWS}:{after}"
+
+
+def _cursor_from_reference(reference: str | None) -> uuid.UUID | None:
+    """The cursor this pass was enqueued with, or `None` for the hourly row.
+
+    A reference this cannot read — one written by anything other than
+    `_successor_reference` — starts from the beginning of the roster rather than
+    guessing; a pass is idempotent per window, so a restart costs a repeated read, not a
+    duplicated event.
+    """
+    prefix = f"{ROLL_USAGE_WINDOWS}:"
+    if reference is None or not reference.startswith(prefix):
+        return None
+    try:
+        return uuid.UUID(reference[len(prefix) :])
+    except ValueError:
+        return None
+
+
+def _summary_event_id(window: str, after: uuid.UUID | None) -> str:
+    """The event id of one rollup pass.
+
+    The window alone names the first pass; a continuation adds the cursor it started from,
+    because several passes share a window once the roster outgrew one batch and their
+    events must be distinct — while a retry of one pass still re-uses its own id.
+    """
+    return f"usage:{window}" if after is None else f"usage:{window}:{after}"
+
+
+async def roll_usage_windows(
+    ctx: dict[str, Any],
+    _due_work_id: str | None = None,
+    *,
+    _due_work_reference: str | None = None,
+) -> str:
     """Stream §4.5's usage rollups and emit §23.2's `usage.window_summary`.
 
     **Both pools per student** (§18.2). The general pool and the separate web-search quota
@@ -265,10 +326,19 @@ async def roll_usage_windows(ctx: dict[str, Any]) -> str:
     **Nothing about money leaves here.** §23.2 keeps revenue out of Track A's vocabulary
     because Stripe is its own feed and the sole source of truth for it; this event carries
     remaining and capacity per pool, and the tier as a label.
+
+    **A roster larger than `USAGE_ROLLUP_BATCH` is covered by a chain of passes.** The
+    dispatcher hands this run the reference its due row carried (`_due_work_reference`),
+    which a successor's row holds the previous pass's last `user_id` in; the pass reads the
+    students after that cursor and schedules the next link with the last id it saw. Without
+    the chain, the same first batch would be rolled up every hour while the rest of the
+    roster never was. The id is the one injected argument not read: it is there because the
+    dispatcher always passes it.
     """
     jobs = _jobs(ctx)
     now = datetime.now(UTC)
     window = _window_key(now, USAGE_ROLLUP_INTERVAL)
+    after = _cursor_from_reference(_due_work_reference)
 
     async with jobs.database.session() as session:
         await DueWorkRepository(session).ensure_scheduled(
@@ -276,19 +346,30 @@ async def roll_usage_windows(ctx: dict[str, Any]) -> str:
         )
 
     async with jobs.database.session() as session:
-        subscriptions = list(
-            (
-                await session.execute(
-                    select(Subscription)
-                    .join(User, User.id == Subscription.user_id)
-                    .where(User.deleted_at.is_(None))
-                    .order_by(Subscription.user_id)
-                    .limit(USAGE_ROLLUP_BATCH)
-                )
-            )
-            .scalars()
-            .all()
+        statement = (
+            select(Subscription)
+            .join(User, User.id == Subscription.user_id)
+            .where(User.deleted_at.is_(None))
+            .order_by(Subscription.user_id)
+            # One row more than the batch: finding it is what tells this pass the roster
+            # continues, so the chain ends with the last student rather than one pass later.
+            .limit(USAGE_ROLLUP_BATCH + 1)
         )
+        if after is not None:
+            statement = statement.where(Subscription.user_id > after)
+        selected = list((await session.execute(statement)).scalars().all())
+        subscriptions = selected[:USAGE_ROLLUP_BATCH]
+
+        # Scheduled before the work it continues — the same rule as the hourly row above,
+        # for the same reason: scheduling at the end would lose the chain on a failure that
+        # exhausted ARQ's retries. The cursor comes from the batch just read, which is the
+        # earliest moment it exists.
+        if len(selected) > USAGE_ROLLUP_BATCH:
+            await DueWorkRepository(session).ensure_scheduled(
+                ROLL_USAGE_WINDOWS,
+                now + USAGE_ROLLUP_FOLLOW_UP,
+                reference=_successor_reference(subscriptions[-1].user_id),
+            )
 
         rows: list[UsageRollup] = []
         summaries: list[dict[str, Any]] = []
@@ -337,7 +418,7 @@ async def roll_usage_windows(ctx: dict[str, Any]) -> str:
                 EventType.USAGE_WINDOW_SUMMARY,
                 now,
                 {"window": window, "accounts": summaries},
-                event_id=f"usage:{window}",
+                event_id=_summary_event_id(window, after),
             )
     return f"{len(summaries)}"
 

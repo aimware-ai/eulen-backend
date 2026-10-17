@@ -450,7 +450,12 @@ CONTEXT_TASKS: Final = "agent_tasks"
 `eulen/chat/jobs.py`'s pattern followed exactly)."""
 
 
-async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
+async def run_scheduled_task(
+    ctx: dict[str, object],
+    due_work_id: str,
+    *,
+    _due_work_reference: str | None = None,
+) -> str:
     """The worker job body: re-check entitlement, execute this kind, reschedule
     (§14.2, §14.5).
 
@@ -459,6 +464,11 @@ async def run_scheduled_task(ctx: dict[str, object], due_work_id: str) -> str:
     (`_schedule_run` above), which is what lets this job recover everything it needs
     from a row that is Phase 10's own and was never at risk of being deleted the
     instant the dispatcher enqueued it.
+
+    `_due_work_reference` is the other half of that call — the due row's own
+    `reference`, which travels with the job because the row does not survive the
+    dispatch. This job reads the id instead and takes the reference only to accept the
+    call.
 
     **A redelivery never does, or charges for, the same work twice** (§14.2: "a dispatcher
     retry must never double-charge"). The worker retries a job whose closing bookkeeping failed

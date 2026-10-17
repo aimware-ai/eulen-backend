@@ -1130,17 +1130,22 @@ def test_every_job_a_worker_registers_is_wrapped_under_its_own_name(
 # ------------------------------------------------- the dispatcher's call (F1) ---
 
 
-def test_every_scheduled_job_either_reads_the_due_row_or_is_adapted_to_it() -> None:
-    """The dispatcher passes every scheduled job its due row's id (`Dispatcher._dispatch`).
+def test_every_scheduled_job_accepts_the_dispatchers_arguments() -> None:
+    """The dispatcher passes every scheduled job its due row's id *and* its reference.
 
     Pinned here because the two drifted once: the maintenance jobs took only `ctx`, raised
     `TypeError` on every attempt, and — rescheduling themselves only on success — never ran
-    again (`eval/launch/capacity_sim/REPORT.md` §6, F1).
+    again (`eval/launch/capacity_sim/REPORT.md` §6, F1). The job that reads the reference
+    today is the usage rollup, whose successor carries the cursor between passes in it.
     """
     for job in QUEUE_FUNCTIONS[JobQueue.SCHEDULED]:
         parameters = list(inspect.signature(job).parameters)
         if job in READS_DUE_WORK_ID:
-            assert len(parameters) == 2, job.__qualname__
+            # Registered raw, so the call the dispatcher makes is the signature's own
+            # problem: `ctx`, the row id positionally, the reference by its exact name.
+            assert parameters[0] == "ctx", job.__qualname__
+            assert len(parameters) == 3, job.__qualname__
+            assert parameters[2] == "_due_work_reference", job.__qualname__
         else:
             assert parameters == ["ctx"], job.__qualname__
 

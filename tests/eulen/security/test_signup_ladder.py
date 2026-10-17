@@ -107,10 +107,15 @@ async def test_a_registration_tells_track_a_about_it(
 
     payloads = await _events(session, EventType.USER_REGISTERED)
     assert len(payloads) == 1
+    # The published shape in full (§4 of `docs/integration-eulen.md`): the three profile
+    # fields are present and null, because registration sets none of them.
     assert payloads[0]["data"] == {
         "user_id": response.json()["id"],
         # §5.1: the field exists for this event and for nothing else.
         "institutional_email_detected": True,
+        "role": None,
+        "university": None,
+        "major": None,
     }
 
 

@@ -138,11 +138,18 @@ class Dispatcher:
         return dispatched
 
     async def _dispatch(self, work: DueWork, now: datetime) -> bool:
-        """Enqueue one row's job, then drop the row. Returns whether it was dispatched."""
+        """Enqueue one row's job, then drop the row. Returns whether it was dispatched.
+
+        **The row's `reference` is enqueued with the job**, because this is the last
+        moment it exists: `complete` deletes the row below, so a job that needs its
+        reference — a cursor one pass hands the next, say — would have nowhere to read it
+        from. `eulen/worker.py::dispatched` accepts it for the jobs that do not read it.
+        """
         try:
             await self._queue.enqueue_job(
                 work.kind,
                 str(work.id),
+                _due_work_reference=work.reference,
                 _queue_name=JobQueue.SCHEDULED.value,
                 _job_id=job_id(work),
             )

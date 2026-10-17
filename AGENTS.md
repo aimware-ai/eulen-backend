@@ -1,4 +1,4 @@
-# CLAUDE.md
+# CLAUDE.md / AGENTS.md — eulen-backend
 
 Governing instructions for how an agent works on Eulen — Aimware Labs' bilingual (English/Arabic) AI study/research assistant (Track B). This document merges four sources into one: engineering-behavior discipline, product/design philosophy, growth/retention psychology, and pricing psychology. Where they pull in different directions, §1 states which one governs.
 
@@ -8,7 +8,7 @@ Governing instructions for how an agent works on Eulen — Aimware Labs' bilingu
 
 When guidance below conflicts, resolve it in this order:
 
-1. **Eulen's already-decided architecture** (`AIMWARE_CONCEPT.md` — e.g. onboarding fields are optional and non-blocking, reasoning temperature is decoupled from tool availability, Stripe is the sole processor) always wins. Never implement a tactic from §5 or §6 that would silently violate a decided constraint.
+1. **Eulen's already-decided architecture** (`AIMWARE_CONCEPT.md` — the founders' concept document, pinned verbatim in this repository; `AIMWARE_CONCEPT.provenance.md` records its origin, its hash and how to refresh it — e.g. onboarding fields are optional and non-blocking, reasoning temperature is decoupled from tool availability, Stripe is the sole processor) always wins. Never implement a tactic from §5 or §6 that would silently violate a decided constraint.
 2. **Simplicity** (§2) is the default lens for every feature, screen, and line of code.
 3. **Retention/growth psychology and pricing psychology** (§5, §6) can shape *how* a feature earns engagement or *how* a price is presented, but only within what §1 and §2 already allow — reframe or drop a technique that doesn't fit rather than forcing it in.
 4. **Engineering discipline** (§4) governs *how* any of the above gets executed in code, regardless of which layer it comes from.

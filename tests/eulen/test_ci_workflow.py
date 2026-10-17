@@ -1,0 +1,115 @@
+"""The one place CI may be told not to build the diagram browser, and everything it may not do.
+
+The `Diagram browser` step builds a Docker image on the runner before pytest, so a builder outage
+(`DeadlineExceeded`) fails the `Test` job before a test runs. `skip_diagram_browser` lets a
+**scoped manual dispatch** go on without it. What is asserted here is the other half of that
+sentence: the full gate that merges to `main` cannot be told to, nothing else is relaxed, and the
+exclusion is stated and checked rather than left to look like a pass.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml  # type: ignore[import-untyped]
+
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
+
+
+def _workflow() -> Any:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+
+def _steps() -> dict[str, dict[str, Any]]:
+    return {step["name"]: step for step in _workflow()["jobs"]["test"]["steps"] if "name" in step}
+
+
+def test_the_option_is_a_dispatch_input_that_is_off_by_default() -> None:
+    triggers = _workflow().get("on") or _workflow()[True]  # PyYAML reads the key `on` as True
+    option = triggers["workflow_dispatch"]["inputs"]["skip_diagram_browser"]
+
+    assert option["type"] == "boolean"
+    assert option["default"] is False
+    assert "push" in triggers and "pull_request" in triggers
+    assert "inputs" not in triggers["push"] and "inputs" not in (triggers["pull_request"] or {})
+
+
+def test_only_a_manual_dispatch_that_asks_skips_the_image_build() -> None:
+    condition = _steps()["Diagram browser"]["if"]
+
+    assert "github.event_name == 'workflow_dispatch'" in condition
+    assert "inputs.skip_diagram_browser" in condition
+    assert condition.removeprefix("${{").lstrip().startswith("!(")
+
+
+def test_no_other_step_of_the_test_job_can_be_skipped_by_it() -> None:
+    """Preserved: every unrelated required check still runs."""
+    others = {
+        name: step
+        for name, step in _steps().items()
+        if name not in {"Diagram browser", "Diagram browser skipped (scoped dispatch)"}
+    }
+
+    assert others
+    for name, step in others.items():
+        assert "skip_diagram_browser" not in str(step.get("if", "")), name
+    assert "skip_diagram_browser" not in str(_workflow()["jobs"]["lint"])
+    assert "skip_diagram_browser" not in str(_workflow()["jobs"]["type-check"])
+
+
+def test_the_tests_that_need_the_browser_are_ignored_by_name_and_only_then() -> None:
+    pytest_step = _steps()["pytest"]
+
+    assert pytest_step["env"]["SKIP_DIAGRAM_BROWSER"].startswith(
+        "${{ github.event_name == 'workflow_dispatch' &&"
+    )
+    assert "--ignore=tests/eulen/workspace/test_diagrams.py" in pytest_step["run"]
+    assert "if [ \"$SKIP_DIAGRAM_BROWSER\" = 'true' ]" in pytest_step["run"]
+    assert "-r s $excluded $SELECTED_TESTS" in pytest_step["run"]
+
+
+def _guard(selection: str, summary: Path) -> subprocess.CompletedProcess[str]:
+    script = _steps()["Diagram browser skipped (scoped dispatch)"]["run"]
+    return subprocess.run(
+        ["sh", "-c", script],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "SELECTED_TESTS": selection,
+            "GITHUB_STEP_SUMMARY": summary.as_posix(),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX shell on this machine")
+def test_the_skip_is_refused_without_a_selection_or_with_the_module_that_needs_the_browser(
+    tmp_path: Path,
+) -> None:
+    summary = tmp_path / "summary.md"
+
+    empty = _guard("", summary)
+    named = _guard("tests/eulen/workspace/test_diagrams.py tests/eulen/test_worker.py", summary)
+
+    assert empty.returncode == 1 and "needs a named test selection" in empty.stdout
+    assert named.returncode == 1 and "renders through the diagram browser" in named.stdout
+    assert not summary.exists()
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX shell on this machine")
+def test_an_allowed_skip_states_what_was_excluded(tmp_path: Path) -> None:
+    summary = tmp_path / "summary.md"
+
+    allowed = _guard("tests/eulen/knowledge/ingestion tests/eulen/test_worker.py", summary)
+
+    assert allowed.returncode == 0
+    assert "::warning::" in allowed.stdout
+    written = summary.read_text(encoding="utf-8")
+    assert "Excluded from this run" in written
+    assert "test_diagrams.py" in written
+    assert "tests/eulen/knowledge/ingestion tests/eulen/test_worker.py" in written

@@ -159,6 +159,21 @@ async def test_a_stale_timestamp_is_refused() -> None:
     assert verify(SECRET, stale, body) is False
 
 
+def test_any_matching_v1_value_is_accepted_during_a_rotation_window() -> None:
+    """The contract's §5 verification step: more than one `v1=` may be present, and the
+    request is accepted if *any* matches. Reading only the last value would refuse a
+    request the contract accepts, depending on which order the sender wrote them in."""
+    body = b"{}"
+    issued = int(time.time())
+    current = signature_header(SECRET, body, at=issued)
+    rotated_out = signature_header("the-secret-before-rotation", body, at=issued)
+
+    # The matching value is first in one header and last in the other; both are accepted.
+    assert verify(SECRET, f"{current},{rotated_out}", body) is True
+    assert verify(SECRET, f"{rotated_out},{current}", body) is True
+    assert verify("neither-secret", f"{rotated_out},{current}", body) is False
+
+
 async def test_an_absent_secret_refuses_rather_than_accepts() -> None:
     """Absent means unavailable, never open (§32.44, §21.1)."""
     body = b"{}"

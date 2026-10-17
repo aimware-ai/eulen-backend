@@ -1,4 +1,4 @@
-"""Structured JSON logging: shape, context, and redaction at the boundary (§25.1).
+"""Structured JSON logging: shape, context, redaction and escaping at the boundary (§25.1).
 
 The boundary property is the one worth restating: these tests log through an ordinary
 `logging.Logger` with no redaction at the call site, and assert that the *output* is
@@ -274,3 +274,73 @@ def test_a_stack_trace_is_captured_and_redacted(emit: Any) -> None:
 
     assert "stack" in record
     assert PROVIDER_KEY not in json.dumps(record)
+
+
+# -------------------------------------------------------------------- escaping ---
+
+
+def _raw_output() -> str:
+    """The raw line the configured handler last wrote, escapes and all.
+
+    The `emit` fixture parses; these assertions are about what was written before any
+    parser saw it — an escape that only exists after parsing would prove nothing.
+    """
+    handler = next(h for h in logging.getLogger().handlers if h.get_name() == "eulen-json")
+    assert isinstance(handler, logging.StreamHandler)
+    stream = handler.stream
+    assert isinstance(stream, io.StringIO), "the fixture redirects the handler to a StringIO"
+    return stream.getvalue()
+
+
+class _Opaque:
+    """An extra value `json` cannot encode, so only its `__str__` reaches the line."""
+
+    def __str__(self) -> str:
+        return f"ProviderClient(key={PROVIDER_KEY})"
+
+
+def test_a_bidi_override_cannot_reorder_the_line_it_was_injected_into(emit: Any) -> None:
+    """The message survives verbatim; the raw line names the override instead of obeying it."""
+    record = emit("Rename %s", "report\u202elocked.txt")
+
+    assert record["message"] == "Rename report\u202elocked.txt", "escaping must be lossless"
+    assert "\u202e" not in _raw_output()
+    assert "\\u202e" in _raw_output()
+
+
+def test_a_bidi_path_in_a_uvicorn_access_line_is_escaped_not_dispatched(emit: Any) -> None:
+    """`uvicorn.access` records reach this formatter by design, and the request path in
+    them is attacker-controlled: the ASGI server hands it over percent-decoded, so
+    `%E2%80%AE` arrives as U+202E and used to be written to the log as itself."""
+    record = emit(
+        '%s - "%s %s HTTP/%s" %d',
+        "203.0.113.7:51900",
+        "GET",
+        "/\u202eetc/passwd",
+        "1.1",
+        404,
+    )
+
+    assert "GET /\u202eetc/passwd" in record["message"]
+    assert "\u202e" not in _raw_output()
+    assert "\\u202e" in _raw_output()
+
+
+def test_a_line_separator_in_the_message_does_not_split_the_record(emit: Any) -> None:
+    """U+2028 is a newline to some consumers; the fixture's one-line assertion is the check."""
+    assert emit("first\u2028second")["message"] == "first\u2028second"
+
+
+def test_a_format_character_in_an_extra_field_is_escaped(emit: Any) -> None:
+    record = emit("Thread renamed", extra={"thread_title": "notes\u200f.txt"})
+
+    assert record["extra"]["thread_title"] == "notes\u200f.txt"
+    assert "\u200f" not in _raw_output()
+
+
+def test_an_unserializable_extra_is_stringified_through_the_redactor(emit: Any) -> None:
+    """`default=` used to be plain `str`, which bypassed the boundary on exactly this path."""
+    record = emit("Provider call finished", extra={"client": _Opaque()})
+
+    assert PROVIDER_KEY not in _raw_output()
+    assert REDACTED in record["extra"]["client"]

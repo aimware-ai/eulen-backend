@@ -192,6 +192,13 @@ async def create_account(
             # §5.1: the sole reason this field is stored at all is that Track A's
             # `user.registered` carries it. It is never returned by the API.
             "institutional_email_detected": classification.institutional,
+            # The published `user.registered` shape (§4 of the pinned
+            # `docs/integration-eulen.md`). All three are null here by construction: the
+            # profile is optional and filled later, if at all (§5.4), and a fresh account
+            # has no role yet.
+            "role": None,
+            "university": None,
+            "major": None,
         },
     )
     if classification.disposable:
@@ -200,7 +207,12 @@ async def create_account(
         await outbox.record(
             EventType.ABUSE_FLAG_RAISED,
             now,
-            {"signal": AbuseSignal.DISPOSABLE_EMAIL.value, "user_id": str(user.id)},
+            {
+                "signal": AbuseSignal.DISPOSABLE_EMAIL.value,
+                "user_id": str(user.id),
+                # The published `abuse.flag_raised` shape; this signal carries no detail.
+                "detail": None,
+            },
         )
 
     logger.info("Account created", extra={"user_id": str(user.id)})
@@ -225,7 +237,7 @@ async def record_blocked_signup(
     await Outbox(session).record(
         EventType.ABUSE_FLAG_RAISED,
         now,
-        {"signal": signal.value, "user_id": None},
+        {"signal": signal.value, "user_id": None, "detail": None},
     )
     logger.warning("Signup refused by an abuse control", extra={"abuse_signal": signal.value})
 
