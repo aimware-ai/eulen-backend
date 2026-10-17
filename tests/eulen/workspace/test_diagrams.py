@@ -10,6 +10,12 @@ production image itself: `.github/workflows/ci.yml` builds `deploy/diagram-brows
 and names it in `EULEN_TEST_DIAGRAM_BROWSER_URL` before the suite runs, so these tests render
 through the container a deployment runs and cannot skip. Elsewhere they start Playwright's
 own server locally, and skip, saying why, where no browser is installed to serve.
+
+The one path that takes these renders out of a CI run is that same workflow's
+`skip_diagram_browser`, for a dispatched run whose Docker registry will not complete the image:
+it is refused on a push or a pull request, refused unless the run named the tests it runs, and
+refused if that selection reaches this file either, so the renders are never dropped as a side
+effect — only by a selection that leaves them out and says so in the log.
 """
 
 from __future__ import annotations

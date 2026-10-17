@@ -36,6 +36,7 @@ from eulen.workspace.export.bidi import (
 )
 from eulen.workspace.export.metadata import stamp_docx
 from eulen.workspace.export.references import References, Source, collect
+from eulen.workspace.export.text import xml_safe
 from eulen.workspace.writer_content import (
     DiagramBlock,
     DocContent,
@@ -62,16 +63,20 @@ def render_doc_docx(
 ) -> bytes:
     """`diagrams` maps a diagram block's index in `content.blocks` to its rendered PNG."""
     document = DocxDocument()
-    stamp_docx(document, title=title)
+    # The metadata part is XML too: a title the body may carry is a title `docProps/core.xml`
+    # cannot, and one illegal character there fails the save exactly as it does in a run.
+    title_text = xml_safe(title)
+    stamp_docx(document, title=title_text)
     text_width = _text_width(document)
-    heading = document.add_heading(title, level=0)
-    apply_docx_paragraph_direction(heading, rtl=is_rtl(title))
+    heading = document.add_heading(title_text, level=0)
+    apply_docx_paragraph_direction(heading, rtl=is_rtl(title_text))
     references = collect(content, sources=sources, language=language)
 
     for index, block in enumerate(content.blocks):
         if isinstance(block, HeadingBlock):
-            heading = document.add_heading(block.text, level=block.level)
-            apply_docx_paragraph_direction(heading, rtl=is_rtl(block.text))
+            block_text = xml_safe(block.text)
+            heading = document.add_heading(block_text, level=block.level)
+            apply_docx_paragraph_direction(heading, rtl=is_rtl(block_text))
         elif isinstance(block, ParagraphBlock):
             _add_runs(document.add_paragraph(), block.runs, references)
         elif isinstance(block, ListBlock):
@@ -84,19 +89,20 @@ def render_doc_docx(
                 width = round(rendered.width * EMU_PER_CSS_PIXEL)
                 document.add_picture(io.BytesIO(rendered.data), width=Emu(min(width, text_width)))
             else:
-                label = EXPORT_DIAGRAM_SOURCE.resolve(language)
+                label = xml_safe(EXPORT_DIAGRAM_SOURCE.resolve(language))
                 labelled = document.add_paragraph(label)
                 apply_docx_paragraph_direction(labelled, rtl=is_rtl(label))
                 source = document.add_paragraph()
-                source.add_run(block.spec).font.name = MONOSPACE
+                source.add_run(xml_safe(block.spec)).font.name = MONOSPACE
 
     if references.lines:
-        heading_text = EXPORT_REFERENCES.resolve(language)
+        heading_text = xml_safe(EXPORT_REFERENCES.resolve(language))
         heading = document.add_heading(heading_text, level=1)
         apply_docx_paragraph_direction(heading, rtl=is_rtl(heading_text))
         for line in references.lines:
-            paragraph = document.add_paragraph(line)
-            apply_docx_paragraph_direction(paragraph, rtl=is_rtl(line))
+            text = xml_safe(line)
+            paragraph = document.add_paragraph(text)
+            apply_docx_paragraph_direction(paragraph, rtl=is_rtl(text))
 
     buffer = io.BytesIO()
     document.save(buffer)
@@ -115,13 +121,14 @@ def _text_width(document: DocxDocumentType) -> int:
 
 def _add_runs(paragraph: DocxParagraph, runs: tuple[Run, ...], references: References) -> None:
     """One paragraph's or list item's runs: direction, emphasis, and each citation's number."""
-    apply_docx_paragraph_direction(paragraph, rtl=is_rtl("".join(run.text for run in runs)))
-    for block_run in runs:
-        run = paragraph.add_run(block_run.text)
+    texts = tuple(xml_safe(block_run.text) for block_run in runs)
+    apply_docx_paragraph_direction(paragraph, rtl=is_rtl("".join(texts)))
+    for block_run, text in zip(runs, texts, strict=True):
+        run = paragraph.add_run(text)
         run.bold = block_run.bold
         run.italic = block_run.italic
         apply_docx_run_direction(
-            run, rtl=is_rtl(block_run.text), bold=block_run.bold, italic=block_run.italic
+            run, rtl=is_rtl(text), bold=block_run.bold, italic=block_run.italic
         )
         if block_run.citation is not None:
             paragraph.add_run(f" [{references.number(block_run.citation)}]")

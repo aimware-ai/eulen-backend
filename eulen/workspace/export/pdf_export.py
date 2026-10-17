@@ -33,7 +33,7 @@ from __future__ import annotations
 import base64
 import uuid
 from collections.abc import Mapping
-from html import escape
+from html import escape as _escape
 from typing import Any, Final
 
 from eulen.accounts.copy import EXPORT_DIAGRAM_SOURCE, EXPORT_REFERENCES
@@ -43,6 +43,7 @@ from eulen.workspace.diagrams import RASTER_SCALE, RenderedDiagram, scale_to_fit
 from eulen.workspace.export.bidi import is_rtl
 from eulen.workspace.export.metadata import EXPORT_AUTHOR
 from eulen.workspace.export.references import References, Source, collect
+from eulen.workspace.export.text import xml_safe
 from eulen.workspace.writer_content import (
     DiagramBlock,
     DocContent,
@@ -53,6 +54,17 @@ from eulen.workspace.writer_content import (
     Slide,
     SlidesContent,
 )
+
+
+def escape(text: str) -> str:
+    """`text` as HTML, without the characters the parser behind WeasyPrint refuses.
+
+    The same rule the Office writers get, applied at the same boundary and for the same
+    reason: a document may hold a character XML cannot represent, and `html.escape` escapes
+    markup rather than removing one. Every call site in this module is text a student
+    wrote or that was derived from it, so sanitising here covers all of them.
+    """
+    return _escape(xml_safe(text))
 
 
 def _weasyprint_html() -> Any:

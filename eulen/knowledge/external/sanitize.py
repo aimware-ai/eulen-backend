@@ -114,7 +114,7 @@ from functools import lru_cache
 from typing import Final
 
 import tinycss2
-from lxml.html import HtmlComment, HtmlElement, document_fromstring, tostring
+from lxml.html import HtmlComment, HtmlElement, HTMLParser, document_fromstring, tostring
 from tinycss2.ast import (
     Declaration,
     DimensionToken,
@@ -147,6 +147,15 @@ See the module docstring: the outermost masks (`_is_mask`) together hold at leas
 of the text left after the unconditional removals, and they are kept. Half is inside a plateau
 on which the result does not move (0.2 to 0.5 identical, 0.7 within 1,000 characters, 0.8 the
 first to empty a page) and is the setting that can be stated in a sentence.
+"""
+
+DEEP_NESTING_LEVELS: Final = 200
+"""Above this, the wrapper chains a page is built from are collapsed (`_collapse_depth`).
+
+Below `libxml2`'s own limit of 255 deliberately, so the extraction that follows never meets
+the depth the parser starts discarding at. Chosen well above the nesting any hand-written page
+has — a table in a modal in a dialog is a dozen levels — so the collapse is a fallback for a
+page built by a generator, not a pass over ordinary markup.
 """
 
 # ------------------------------------------------------------------ inline styles ---
@@ -504,6 +513,101 @@ def _text_length(element: HtmlElement) -> int:
     return len(" ".join("".join(element.itertext()).split()))
 
 
+_SURROGATE: Final = re.compile("[\ud800-\udfff]")
+"""The code points no UTF-8 document can hold and `lxml` refuses outright.
+
+A lone surrogate is possible in a Python string — `errors="surrogateescape"` produces them,
+and so does a transcript that decoded UTF-16 by halves — and passing one to
+`document_fromstring` raised `XMLSyntaxError` (*"Growing input buffer"*): the sanitiser
+returned empty, the page yielded no document, and the ladder climbed to a paid rung for a
+page that was entirely readable. Measured 2026-10-16, at the sanitiser's own boundary.
+"""
+
+
+def _normalise_characters(html: str) -> str:
+    """`html` with the characters that exist only in a Python string removed.
+
+    Two of them, and they are handled the way the parser would have handled them, not the
+    way it did:
+
+    - **A lone surrogate** (`_SURROGATE`) is removed. There is no byte encoding of one, so
+      no character in the document's declared encoding it could have come from.
+    - **A NUL** becomes a space, which is what `libxml2` does with one: it is not a character
+      XML can carry, and dropping it outright would join the words around it, so
+      `"Alpha\\x00Beta"` would read as one word. Measured on the exported text — the
+      character reached the pipeline as a literal `&#0;` in the serialised tree and was read
+      by `trafilatura` as `U+FFFD`, which is what this closes.
+
+    Every other control character is left alone. `libxml2` drops what it cannot represent —
+    measured, `U+0001` through `U+001F` arrive at the extractor with no trace — and
+    `strip_invisible_characters` removes the category afterwards wherever the parser kept one.
+    """
+    return _SURROGATE.sub("", html).replace("\x00", " ")
+
+
+def _depth_of(tree: HtmlElement) -> int:
+    """The deepest level under `tree`, walked iteratively.
+
+    Iteratively because the tree being measured is exactly the one a recursive walk would
+    overflow on: a depth of some thousands is the case this is called to detect.
+    """
+    deepest = 0
+    stack = [(tree, 0)]
+    while stack:
+        node, level = stack.pop()
+        if level > deepest:
+            deepest = level
+        for child in node:
+            stack.append((child, level + 1))
+    return deepest
+
+
+def _collapse_depth(tree: HtmlElement) -> int:
+    """Collapse a wrapper whose only child is another wrapper with no attributes, and return
+    how many were collapsed.
+
+    **Layout, not content.** A generator that emits a component tree wraps a result in its own
+    container at every level, so an article ends up inside three hundred `<div>`s that say
+    nothing between them. Collapsing one that carries no attributes and holds nothing but the
+    next wrapper is invisible to a reader and to the extractor's heuristics — which is why it
+    is safe — and it is what puts the text back inside the depth the extractor reads to.
+
+    **A wrapper with an attribute is left alone.** A `class`, an `id`, a `style` or a `hidden`
+    is a statement about the element that a reader's cascade acts on, and a collapse that
+    dropped one would be this module changing the page rather than undoing redundant nesting.
+    So is a wrapper that holds anything but the single nested element: a text node beside a
+    child is content, and only the child's wrapper is redundant.
+
+    The walk mutates as it goes and is `O(n)` for it: only a node with an only child can be
+    collapsed, so re-parenting a child can never make its new parent a candidate again, and
+    `parent.insert(0, …)` says where the child goes rather than searching for it.
+    """
+    collapsed = 0
+    for node in list(tree.iter()):
+        if not isinstance(node, HtmlElement) or node.tag != "div" or len(node) != 1:
+            continue
+        child = node[0]
+        if not isinstance(child, HtmlElement) or child.tag != "div" or child.attrib:
+            continue
+        if child.text and child.text.strip():
+            continue
+        parent = node.getparent()
+        if parent is None:
+            continue
+        tail = node.tail
+        previous = node.getprevious()
+        parent.remove(node)
+        parent.insert(0, child)
+        if previous is not None:
+            previous.tail = tail
+        elif parent.text:
+            parent.text = parent.text + (tail or "")
+        else:
+            parent.text = tail
+        collapsed += 1
+    return collapsed
+
+
 def strip_hidden_elements(html: str) -> str:
     """Remove everything §21.4 names, and return the document as HTML.
 
@@ -520,6 +624,20 @@ def strip_hidden_elements(html: str) -> str:
     changes underneath it, and a sanitiser that silently skipped every sibling of a removed
     node would leave exactly the hidden content it was asked to remove.
 
+    **Deep nesting costs nothing here, and used to cost the page** (measured 2026-10-16).
+    `libxml2` discards every text node below a depth of 255 with its default parser whatever
+    `recover` says, and the tree that came back held none of the article's words. `huge_tree`
+    is the parser's own opt-in past that limit, and it is safe to take here: it relaxes the
+    documented limits on *XML entity expansion*, and this is an HTML parser that resolves no
+    entities of its own.
+
+    **And the depth is then spent, not carried** (`_collapse_depth`). The extractor behind
+    this stage reads nothing below its own depth limit either — measured, `trafilatura` on a
+    page of 300 nested wrappers returned zero characters however the markup was parsed — so
+    recovering the text only to hand it to a reader that discards it would buy nothing. The
+    wrappers are collapsed before the tree is serialised, which is what turns a page that was
+    reported as offering nothing into the document it actually holds.
+
     A document `lxml` cannot parse at all returns empty rather than raising. That is the
     honest outcome: unparseable markup is not a document, the caller records `error`, and
     passing the raw bytes through on a parse failure would be a hole precisely where
@@ -528,9 +646,16 @@ def strip_hidden_elements(html: str) -> str:
     if not html.strip():
         return ""
     try:
-        tree = document_fromstring(html)
+        tree = document_fromstring(_normalise_characters(html), parser=HTMLParser(huge_tree=True))
     except Exception:
         return ""
+
+    if _depth_of(tree) >= DEEP_NESTING_LEVELS:
+        collapsed = _collapse_depth(tree)
+        logger.info(
+            "A deeply nested page was collapsed before extraction",
+            extra={"sanitize_collapsed_wrappers": collapsed},
+        )
 
     unconditional = [node for node in tree.iter() if _is_removed_outright(node)]
     if not _drop(unconditional):
@@ -701,6 +826,7 @@ def sanitize(html: str) -> str:
 
 
 __all__ = [
+    "DEEP_NESTING_LEVELS",
     "DROPPED_TAGS",
     "OFFSCREEN_PX",
     "ORTHOGRAPHIC_CHARACTERS",

@@ -96,6 +96,8 @@ from enum import StrEnum
 from typing import Final, NoReturn
 
 import trafilatura
+from lxml.html import document_fromstring
+from trafilatura.metadata import examine_meta, extract_title
 
 from eulen.knowledge.external import antibot, sanitize
 from eulen.knowledge.external.antibot import BlockVerdict
@@ -613,14 +615,31 @@ def _title(html: str, url: str) -> str:
     a title is model-visible text rendered above every passage and to the student beneath the
     answer, so it is exactly as much of an injection surface as the body, and a page's `<h1>`
     is as long as the page's author likes.
+
+    **Read by the title rules alone, not by the whole metadata extractor** (measured
+    2026-10-16). `trafilatura.extract_metadata` answered in 253 ms on a 370 KB page and the
+    title was the only field anything read; 77% of that was `htmldate` probing the document
+    for a publication date. What the extractor does for a *title* is two cheap things in
+    order — the head's meta tags, then `extract_title`'s reading of the `<h1>`/`<title>`
+    cascade — and calling those directly answers in 0.06 ms on the same page. **The order is
+    trafilatura's own**, so this is its precedence and not a second implementation of it: the
+    pair is the same code `extract_metadata` calls, reachable because the sanitised markup is
+    already a tree here. A test asserts the two agree, so a change to either library is
+    caught rather than absorbed.
     """
     protected, key = sanitize.protect_orthography(html)
     try:
-        metadata = trafilatura.extract_metadata(protected)
+        tree = document_fromstring(protected)
     except Exception:
-        metadata = None
-    candidate = getattr(metadata, "title", None) if metadata is not None else None
-    if isinstance(candidate, str):
+        tree = None
+    candidate: str | None = None
+    if tree is not None:
+        try:
+            meta = examine_meta(tree)
+            candidate = meta.title or extract_title(tree) or None
+        except Exception:
+            candidate = None
+    if candidate is not None:
         title = sanitize.strip_invisible_characters(
             sanitize.restore_orthography(candidate, key)
         ).strip()
