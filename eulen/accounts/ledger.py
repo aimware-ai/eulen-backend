@@ -64,17 +64,24 @@ _CREDIT_QUANTUM: Final = Decimal(1).scaleb(-CREDIT_SCALE)
 
 
 class Purpose(StrEnum):
-    """§9.4's twelve generation purposes; ledger-only compute is separate below.
+    """§9.4's generation purposes; ledger-only compute is separate below.
 
     Declared here in full rather than growing phase by phase, because §25.2's ledger is
     only useful if internal traffic is separable from student traffic *from the first
     row* — a purpose added later leaves every earlier row unclassifiable. Phase 5 onward
-    supplies them at the call site; this phase records whichever it is given.
+    supplies them at the call site; this phase records whichever it is given. The set is
+    closed: a member is added only under §9.4's admission rule, as `DEEP_RESEARCH_ROUND`
+    was (§32.84).
     """
 
     CHAT = "chat"
     ROUTER = "router"
     DEEP_RESEARCH_PLAN = "deep_research_plan"
+    DEEP_RESEARCH_ROUND = "deep_research_round"
+    """One batch of researching under the tool-calling loop (§12.3) — distinct from the
+    planning call that sketched the angles, so §25.2's ledger separates what a run *planned*
+    from what it *researched*. Admitted 2026-10-17 (§32.84); a round recorded before then
+    carries `deep_research_plan`."""
     DEEP_RESEARCH_SYNTHESIS = "deep_research_synthesis"
     COUNCIL_TAKE = "council_take"
     COUNCIL_REVIEW = "council_review"
@@ -89,7 +96,7 @@ class Purpose(StrEnum):
 class ComputePurpose(StrEnum):
     """Ledger-only compute; these calls never create a generation row (§18.9).
 
-    Separate from PostgreSQL's twelve generation purposes. Existing embedding cost
+    Separate from PostgreSQL's generation purposes. Existing embedding cost
     records retain their wire value; no native enum or stored row is changed.
     """
 

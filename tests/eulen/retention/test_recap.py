@@ -326,7 +326,7 @@ def test_the_instruction_exists_in_both_languages() -> None:
 
 
 def test_the_phrasing_call_has_no_triggering_turn_and_is_therefore_platform_cost() -> None:
-    """§18.9 Group A, and §9.4's enum is closed at twelve — so the recap shares
+    """§18.9 Group A, and §9.4's enum is closed — so the recap shares
     `agent_task` and stays separable on the other axis.
 
     §17.3 itself says "generation is a scheduled job (§14.2)", which is what `agent_task`

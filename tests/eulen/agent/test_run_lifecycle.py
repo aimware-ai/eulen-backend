@@ -72,6 +72,7 @@ from tests.eulen.agent.stop_corpus import AR, EN, Corpus
 PLAN = '{"angles": ["what mitosis separates", "how the nuclei form"]}'
 QUERY = "How does mitosis separate chromosomes?"
 PLAN_PURPOSE = "deep_research_plan"
+ROUND_PURPOSE = "deep_research_round"
 SYNTHESIS_PURPOSE = "deep_research_synthesis"
 
 
@@ -212,7 +213,7 @@ def _student_credits(lines: list[LedgerLine]) -> Decimal:
 def _script_two_rounds(world: World) -> None:
     world.client.say("plan", Say(PLAN))
     world.client.say(
-        PLAN_PURPOSE,
+        ROUND_PURPOSE,
         Call(("mitosis",)),
         Say("note one"),
         Call(("nuclei",)),
@@ -242,7 +243,7 @@ async def test_a_run_completes_delivers_once_and_charges_exactly_what_its_calls_
     world: World,
 ) -> None:
     _script_two_rounds(world)
-    world.client.script[PLAN_PURPOSE].extend([Say("note three")])
+    world.client.script[ROUND_PURPOSE].extend([Say("note three")])
     run_id = await _start(world)
 
     outcome = await deep_research.execute(run_id, _collaborators(world))
@@ -302,7 +303,7 @@ async def test_every_call_is_in_the_ledger_when_it_completes_not_when_the_run_en
     world: World,
 ) -> None:
     world.client.say("plan", Say(PLAN))
-    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
+    world.client.say(ROUND_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
     _index(world).table = {"mitosis": [passage("m1")]}
     run_id = await _start(world)
 
@@ -322,7 +323,7 @@ async def test_every_call_is_in_the_ledger_when_it_completes_not_when_the_run_en
 async def test_a_transient_failure_is_retried_from_the_last_finished_round(world: World) -> None:
     world.client.say("plan", Say(PLAN))
     world.client.say(
-        PLAN_PURPOSE,
+        ROUND_PURPOSE,
         Call(("mitosis",)),
         Say("note one"),
         Fail(),
@@ -354,7 +355,7 @@ async def test_a_transient_failure_is_retried_from_the_last_finished_round(world
     # The resumed round continued the conversation round one left, not a fresh one.
     resumed = [
         request
-        for request in world.client.calls(PLAN_PURPOSE)
+        for request in world.client.calls(ROUND_PURPOSE)
         if any("note one" in message.content for message in request.messages)
     ]
     assert resumed
@@ -374,7 +375,7 @@ async def test_the_last_attempt_failing_fails_the_run_and_returns_the_whole_hold
     world: World,
 ) -> None:
     world.client.say("plan", Say(PLAN))
-    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
+    world.client.say(ROUND_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
     _index(world).table = {"mitosis": [passage("m1")]}
     run_id = await _start(world)
     held = (await _entry(world, await _run(world, run_id))).held_credits
@@ -401,7 +402,7 @@ async def test_a_worker_shutdown_hands_the_run_back_and_the_next_worker_continue
 ) -> None:
     world.client.say("plan", Say(PLAN))
     world.client.say(
-        PLAN_PURPOSE,
+        ROUND_PURPOSE,
         Call(("mitosis",)),
         Say("note one"),
         Interrupt(),
@@ -571,7 +572,7 @@ async def test_an_executor_that_lost_its_lease_writes_nothing_more(world: World)
             run.lease_expires_at = datetime.now(UTC) + timedelta(seconds=60)
 
     world.client.say("plan", Say(PLAN))
-    world.client.say(PLAN_PURPOSE, Call(("mitosis",), before=take_over), Say("note one"))
+    world.client.say(ROUND_PURPOSE, Call(("mitosis",), before=take_over), Say("note one"))
     world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
     _index(world).table = {"mitosis": [passage("m1")]}
     run_id = await _start(world)
@@ -602,7 +603,7 @@ async def test_a_cancel_is_seen_before_the_next_provider_call(world: World) -> N
         assert await _cancel(world, run_id) is False  # a live executor will close it
 
     world.client.say("plan", Say(PLAN, before=cancel_during_plan))
-    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"))
+    world.client.say(ROUND_PURPOSE, Call(("mitosis",)), Say("note one"))
     run_id = await _start(world)
 
     outcome = await deep_research.execute(run_id, _collaborators(world))
@@ -634,7 +635,7 @@ async def test_a_cancel_that_lands_after_the_report_was_written_still_beats_the_
         await _cancel(world, run_id)
 
     world.client.say("plan", Say(PLAN))
-    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"))
+    world.client.say(ROUND_PURPOSE, Call(("mitosis",)), Say("note one"))
     world.client.say(SYNTHESIS_PURPOSE, Say("The report.", before=cancel_during_report))
     _index(world).table = {"mitosis": [passage("m1")]}
     run_id = await _start(world)
@@ -745,7 +746,13 @@ async def test_a_run_that_cannot_search_any_more_ends_on_its_allowance_not_on_sa
     monkeypatch.setattr(retrieval, "descend", index.descend)
     built.client.say("plan", Say(PLAN))
     built.client.say(
-        PLAN_PURPOSE, Call(("a",)), Say("one"), Call(("b",)), Say("two"), Call(("c",)), Say("three")
+        ROUND_PURPOSE,
+        Call(("a",)),
+        Say("one"),
+        Call(("b",)),
+        Say("two"),
+        Call(("c",)),
+        Say("three"),
     )
     built.client.say(SYNTHESIS_PURPOSE, Say("The report."))
     run_id = await _start(built)
@@ -792,7 +799,7 @@ async def _saturating_run(
     monkeypatch.setattr(retrieval, "descend", index.descend)
     built.client.say("plan", Say(PLAN))
     built.client.say(
-        PLAN_PURPOSE,
+        ROUND_PURPOSE,
         Call(("q1",)),
         Say("one"),
         Call(("q2",)),
@@ -945,7 +952,7 @@ async def test_a_run_a_task_launched_that_fails_gives_its_occurrence_the_honest_
         await session.flush()
         task_id, occurrence_id = task.id, occurrence.id
     world.client.say("plan", Say(PLAN))
-    world.client.say(PLAN_PURPOSE, Fail())
+    world.client.say(ROUND_PURPOSE, Fail())
     run_id = await _start(
         world, origin={"task_id": str(task_id), "task_run_id": str(occurrence_id), "label": "X"}
     )
@@ -978,7 +985,9 @@ async def test_a_skill_shapes_the_report_and_never_what_the_run_searches_for(
     assert skill + "\n\n" + deep_research.SYNTHESIS_INSTRUCTION in report.messages[-1].content
     # Nothing else the run said to the model, or asked of retrieval, carries the skill.
     others = [
-        request for purpose in (PLAN_PURPOSE, "plan") for request in world.client.calls(purpose)
+        request
+        for purpose in (PLAN_PURPOSE, ROUND_PURPOSE)
+        for request in world.client.calls(purpose)
     ]
     assert others
     for request in others:
@@ -1053,7 +1062,7 @@ async def test_the_embeddings_of_a_round_are_on_the_ledger_before_its_checkpoint
     next one finished: a run interrupted after its first round must already have that round's
     embedding on the ledger."""
     world.client.say("plan", Say(PLAN))
-    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
+    world.client.say(ROUND_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
     _index(world).table = {"mitosis": [passage("m1")]}
     run_id = await _start(world)
 
@@ -1069,7 +1078,7 @@ async def test_the_embeddings_of_a_round_are_on_the_ledger_before_its_checkpoint
 async def test_stopping_vectors_are_reused_after_a_worker_failure(world: World) -> None:
     world.client.say("plan", Say(PLAN))
     world.client.say(
-        PLAN_PURPOSE,
+        ROUND_PURPOSE,
         Call(("mitosis",)),
         Say("note one"),
         Fail(),
@@ -1123,7 +1132,7 @@ async def test_cancel_during_a_stopping_embedding_bills_it_and_prevents_search(
 
 async def test_a_billed_embedding_without_vectors_is_still_settled(world: World) -> None:
     _script_two_rounds(world)
-    world.client.script[PLAN_PURPOSE].append(Say("note three"))
+    world.client.script[ROUND_PURPOSE].append(Say("note three"))
     underlying = Embedder()
 
     async def billed_failure(text: str) -> Embedded:
@@ -1176,7 +1185,7 @@ async def test_a_resumed_run_sizes_its_steps_against_what_it_has_already_spent(
     """Spend before a restart counts: the resumed executor reads it back from the ledger, so a
     run cannot spend its hold twice by being restarted."""
     world.client.say("plan", Say(PLAN))
-    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
+    world.client.say(ROUND_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
     _index(world).table = {"mitosis": [passage("m1")]}
     run_id = await _start(world)
     collaborators = _collaborators(world)
@@ -1266,7 +1275,7 @@ async def test_a_source_whose_passages_cancel_out_cannot_be_measured(world: Worl
     """Two passages of one source are pooled into one vector; when they point in opposite
     directions there is no direction left to compare, and the round has no coverage."""
     world.client.say("plan", Say(PLAN))
-    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"))
+    world.client.say(ROUND_PURPOSE, Call(("mitosis",)), Say("note one"))
     world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
     document = uuid.uuid4()
     first, second = passage("m1", document=document), passage("m2", document=document)
@@ -1326,7 +1335,7 @@ async def test_a_resumed_run_whose_stored_vectors_cannot_be_replayed_measures_no
 
     world.client.say("plan", Say(PLAN))
     world.client.say(
-        PLAN_PURPOSE, Call(("mitosis",)), Say("note one"), Fail(), Call(("nuclei",)), Say("two")
+        ROUND_PURPOSE, Call(("mitosis",)), Say("note one"), Fail(), Call(("nuclei",)), Say("two")
     )
     world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
     _index(world).table = {"mitosis": [passage("m1")], "nuclei": [passage("n1")]}
@@ -1377,7 +1386,7 @@ async def test_a_hold_that_cannot_pay_for_the_first_measurement_ends_the_researc
     run = await _run(world, run_id)
     assert run.stop_reason is DeepResearchStopReason.CREDIT_CEILING
     assert run.batches_completed == 0
-    assert len(world.client.calls(PLAN_PURPOSE)) == _plan_calls(world)  # no round began
+    assert world.client.calls(ROUND_PURPOSE) == []  # no round began
     assert len(await _messages(world)) == 1
 
 
@@ -1411,7 +1420,7 @@ async def test_a_hold_that_cannot_pay_for_the_next_round_writes_the_report_from_
 ) -> None:
     world.client.say("plan", Say(PLAN))
     world.client.say(
-        PLAN_PURPOSE, Call(("mitosis",)), Say("note one"), Call(("nuclei",), before=_exhausted)
+        ROUND_PURPOSE, Call(("mitosis",)), Say("note one"), Call(("nuclei",), before=_exhausted)
     )
     world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
     _index(world).table = {"mitosis": [passage("m1")], "nuclei": [passage("n1")]}
@@ -1479,7 +1488,7 @@ async def test_a_correction_the_provider_cannot_make_delivers_the_report_without
     world: World,
 ) -> None:
     world.client.say("plan", Say(PLAN))
-    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"))
+    world.client.say(ROUND_PURPOSE, Call(("mitosis",)), Say("note one"))
     world.client.say(SYNTHESIS_PURPOSE, Say('Mitosis "has a further stage" [9].'), Fail())
     _index(world).table = {"mitosis": [passage("m1")]}
     run_id = await _start(world)
@@ -1495,7 +1504,7 @@ async def test_a_run_resumed_under_a_lower_ceiling_reports_at_that_ceiling(world
     """A deployment that lowered the ceiling while a run was between rounds: the run has already
     read that many, so it writes its report rather than reading further."""
     world.client.say("plan", Say(PLAN))
-    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
+    world.client.say(ROUND_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
     world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
     _index(world).table = {"mitosis": [passage("m1")]}
     run_id = await _start(world)
@@ -1513,7 +1522,7 @@ async def test_a_run_resumed_under_a_lower_ceiling_reports_at_that_ceiling(world
 
 async def test_a_plan_with_no_angles_researches_the_question_itself(world: World) -> None:
     world.client.say("plan", Say('{"angles": []}'))
-    world.client.say(PLAN_PURPOSE, Call(("mitosis",)), Say("note one"))
+    world.client.say(ROUND_PURPOSE, Call(("mitosis",)), Say("note one"))
     world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
     _index(world).table = {"mitosis": [passage("m1")]}
     run_id = await _start(world)
@@ -1527,7 +1536,7 @@ async def test_a_run_requested_before_its_dial_was_recorded_takes_the_students_o
     world: World,
 ) -> None:
     _script_two_rounds(world)
-    world.client.script[PLAN_PURPOSE].append(Say("note three"))
+    world.client.script[ROUND_PURPOSE].append(Say("note three"))
     run_id = await _start(world)
     async with world.database.session() as session:
         stored = await session.get(DeepResearchRun, run_id)
@@ -1553,7 +1562,7 @@ async def test_a_run_whose_streams_are_unreachable_still_completes_and_delivers(
 ) -> None:
     """Progress and the ending are courtesies on top of rows that already say the same thing."""
     _script_two_rounds(world)
-    world.client.script[PLAN_PURPOSE].append(Say("note three"))
+    world.client.script[ROUND_PURPOSE].append(Say("note three"))
     run_id = await _start(world)
     collaborators = _collaborators(world)
     collaborators.stream = _Unreachable()  # type: ignore[assignment]
@@ -1574,7 +1583,7 @@ async def test_a_second_cancel_keeps_the_first_requests_moment(world: World) -> 
             moments.append((await _run(world, run_id)).cancel_requested_at)
 
     world.client.say("plan", Say(PLAN))
-    world.client.say(PLAN_PURPOSE, Call(("mitosis",), before=cancel_twice))
+    world.client.say(ROUND_PURPOSE, Call(("mitosis",), before=cancel_twice))
     _index(world).table = {"mitosis": [passage("m1")]}
     run_id = await _start(world)
 

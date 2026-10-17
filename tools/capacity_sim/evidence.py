@@ -96,6 +96,7 @@ STUDENT_EFFORT_PURPOSES: Final = frozenset(
     {
         "chat",
         "deep_research_plan",
+        "deep_research_round",
         "deep_research_synthesis",
         "council_take",
         "council_review",

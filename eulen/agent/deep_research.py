@@ -1101,8 +1101,8 @@ class _Execution:
                 result = await run_tool_loop(
                     self.turn,
                     messages=(*self.prefix, *checkpoint.transcript, instruction),
-                    purpose=Purpose.DEEP_RESEARCH_PLAN,
-                    effort=effort_for(Purpose.DEEP_RESEARCH_PLAN, self.dial),
+                    purpose=Purpose.DEEP_RESEARCH_ROUND,
+                    effort=effort_for(Purpose.DEEP_RESEARCH_ROUND, self.dial),
                     tools=self.tools,
                     call_ceiling=self.budget.calls_remaining,
                     default_timeout_seconds=self.settings.tool_call_timeout_seconds,

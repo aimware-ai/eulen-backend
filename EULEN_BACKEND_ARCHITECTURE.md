@@ -668,15 +668,37 @@ Each of these is a verified requirement from DeepSeek's own published integratio
 
 Every model call declares a `purpose` from a closed enum:
 
-`chat` · `router` · `deep_research_plan` · `deep_research_synthesis` · `council_take` · `council_review` · `council_synthesis` · `memory_lifecycle` · `compaction` · `title` · `agent_task` · `skill_suggestion`
+`chat` · `router` · `deep_research_plan` · `deep_research_round` · `deep_research_synthesis` · `council_take` · `council_review` · `council_synthesis` · `memory_lifecycle` · `compaction` · `title` · `agent_task` · `skill_suggestion`
 
 **The enum stays closed, and it classifies request-path calls only.** Development,
 evaluation and calibration spend (§18.9 Group D) is not a kind of request-path call and is
 tracked on a **separate `activity` dimension** rather than by adding members here — see
 §32.72, which also records why extending this enum would be the wrong instrument.
 
+**Closed is not frozen: a member is admitted by rule. [DECIDED — founder, 2026-10-17; §32.84]**
+The enum began with twelve members, and twelve is not a ceiling. A member is admitted only when
+every condition below holds, recorded in a §32 decision record before the code ships:
+
+1. **It names a distinct kind of request-path model call** — one a student's request or a
+   scheduled job causes, and that creates a generation row. Development, evaluation and
+   calibration spend stays on §32.72's `activity` dimension.
+2. **The existing members misclassify it**, so §25.2's ledger cannot separate it from the call
+   it is recorded as today. A second name for a call an existing member already describes is
+   refused.
+3. **It lands expand-only (§30.4).** `Purpose`, the `model_purpose` type (`ADD VALUE`, never
+   used in the migration that adds it) and every consumer that classifies by purpose — §9.5's
+   rung, the capacity model's purpose sets — change together, and rows written before it keep
+   the value they were recorded with.
+4. **Reclassifying relabels; it does not reprice.** The call keeps its charging and its
+   reasoning rung unless a separate decision changes them.
+5. **Its validation moves with it**: the test that pins `Purpose` to the stored type, and every
+   test that scripts the call by its purpose.
+
+Admitted under this rule: `deep_research_round` — a Deep Research run's research batches, the
+tool-calling rounds of §12.3, previously recorded as `deep_research_plan` (§32.84, migration 0038).
+
 **Generation and compute purposes are separate. [DECIDED — founder, 2026-10-14]**
-PostgreSQL's `model_purpose` and `Purpose` retain the twelve generation values above.
+PostgreSQL's `model_purpose` and `Purpose` carry exactly the generation values above.
 Ledger-only calls use `ComputePurpose`: `embedding` preserves the existing cost value;
 `reranking` identifies hosted cross-encoder compute. Neither creates a generation row.
 Query embeddings and hosted reranking are attributed to the request that caused them
@@ -1351,9 +1373,9 @@ An **independent, top-level surface** — not a mode inside Chat and not a behav
 
 The independent takes and the cross-review are **visibly shown** — a deliberate exception to the usual invisible-routing posture, because *seeing the deliberation* is the feature. Nothing about how the underlying model works is ever named: no model identity, no architecture, only the outcome. **[DECIDED]**
 
-Persistence: `council_sessions` (one per question) and `council_takes` (one row per agent take and per cross-review, with `stage`, `agent_role`, `content`, `generation_id`), so the whole deliberation is durable, reattachable and exportable (§16.4).
+Persistence: `council_sessions` (one per question) and `council_takes` (one row per agent take and per cross-review, with `stage`, `position`, `agent_role`, `content`, `provider_request_id`), so the whole deliberation is durable, reattachable and exportable (§16.4).
 
-**`agent_role` is a posture's label, never its prompt** — `precision`, `lateral`, `practical` or `skeptic` (`council.PANELIST_LABELS`). Storing and returning the take prompt put Eulen's own instruction to the model in front of the student, which §26.3's no-internal-disclosure rule forbids; migration 0026 rewrote stored rows to their labels. A call's provider request id is kept on its ledger line (`ledger_lines.provider_request_id`) — the one place an operator correlating a disputed call with the provider's records needs it. `council_takes.generation_id` is no longer written; the column stays mapped so this release remains expand-only (§30.4), and a later contract migration drops it.
+**`agent_role` is a posture's label, never its prompt** — `precision`, `lateral`, `practical` or `skeptic` (`council.PANELIST_LABELS`). Storing and returning the take prompt put Eulen's own instruction to the model in front of the student, which §26.3's no-internal-disclosure rule forbids; migration 0026 rewrote stored rows to their labels. A call's provider request id is kept on its ledger line (`ledger_lines.provider_request_id`) — the one place an operator correlating a disputed call with the provider's records needs it. A take carries the same id for its own call (`council_takes.provider_request_id`); the locally minted `generation_id` it superseded named no call and was dropped by contract migration 0039 (§30.4).
 
 ### 13.3 The prefix-cache rule — the single largest cost lever on this surface
 
@@ -2612,7 +2634,9 @@ Alembic migrations run as a release step, not at application boot. Every migrati
 
 **Migration 0021 (A4's closure) is expand-only.** It adds `study_group_events` and its enum type, `study_group_invites.revoked_at`, and the two indexes the group limits count through. The previous release never reads any of it and writes rows that leave the new column null, so a rollback is a deploy of the previous image; rolling back leaves the history written but unread.
 
-**The workspace line is 0100–0103, and numbered outside the sequence deliberately.** 0100 encrypts the reference-manager credentials already stored; 0101 gives an export its expiry; 0102 adds `document_edit_requests` (attributable, idempotent assistant edits) and `card_set_attempts`/`card_attempts` (the review surface's own record) beside `card_sets.idempotency_key`; 0103 adds the `writer_draft` action to `credit_action` (§18.5). All four are expand-only: every statement adds a nullable column, a table or an enum value, and the previous release reads none of it. **The numbering is a merge-time fact, not a style choice** — five branches were in review at once and every one of them added migrations from `0024`, three of them claiming `0024` itself, so two different revisions would have been recorded as the same `alembic_version` and whichever was applied second would have been silently considered already applied, with its tables never created. A line's ids must be its own until the branches are reconciled; renumber, never reuse a neighbour's.
+**The workspace line was numbered 0100–0104 on its branch and renumbered into the sequence when the branches were integrated (2026-10-16).** 0100 (encrypting stored reference-manager credentials) and 0101 (an export's expiry) were superseded by 0028 and 0027, which carry the same intent on the integrated schema. 0102–0104 became 0035 (`document_edit_requests`, `card_set_attempts`/`card_attempts` and `card_sets.idempotency_key`), 0036 (the `writer_draft` action, §18.5) and 0037 (`credit_ledger.unaccounted_credits`), all expand-only. **The out-of-sequence numbers were a merge-time fact, not a style choice** — five branches were in review at once and every one of them added migrations from `0024`, three of them claiming `0024` itself, so two different revisions would have been recorded as the same `alembic_version` and whichever was applied second would have been silently considered already applied, with its tables never created. A line's ids must be its own until the branches are reconciled; renumber, never reuse a neighbour's.
+
+**Migrations 0038 and 0039 (2026-10-17).** 0038 adds `deep_research_round` to `model_purpose`, expand-only (§32.84). 0039 is the contract step 0026 deferred: it drops `council_takes.generation_id` in the same release that unmaps it, rather than one release later, because no release of the application had been deployed (founder, 2026-10-17), so no running version could still select the column. Every value it held was a random id minted for its own row and referenced nowhere, so nothing meaningful is lost; the downgrade restores the nullable column, empty, which is the shape the previous release maps.
 
 **Migration 0018 (the exact-cost ledger) is expand-only.** It adds `ledger_lines`, the `library_indexing`, `memory_embedding` and `document_export` actions (a pinned passage's or imported reference's embeddings; a fact the student wrote or corrected in the memory panel; an export's diagrams drawn in the hosted browser — no longer written, because those diagrams render on Eulen's own diagram browser, which is not charged (§16.4.1.2), and the value stays on the type because Postgres has no `DROP VALUE`), the settlement, overrun, absorbed and retention columns on `credit_ledger`, the payment-intent and refund/dispute columns on `overage_purchases`, and `purchases_blocked_at` on `overage_balances`. The held and charged credit columns keep their physical names (`estimated_credits`, `settled_credits`) behind renamed attributes, so the previous release still reads and writes them. `credit_usd` is null on every row written before it — those actions were charged in peg-era credits, which is what null means — and no balance is converted, because a purchased credit is valued when it is consumed (§18.3).
 
@@ -2719,6 +2743,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 93 | Retrieval-side fetch boundary | One boundary for every fetch: monitoring reads down the ladder; a response is a page only with a success status and a markup body (PDFs go to the parser); a removal expires; the sanitiser reads declarations; each rung's network promise is enforced | DECIDED founder 2026-10-10 / ARCHITECTURE §32.80 |
 | 94 | Integrity gate and sanitiser shield | The gate reads volume of prose before density (the 1% floor applies only under 1,000 characters); a page whose `hidden`/`visibility:hidden` masks hold half of its text is kept | DECIDED founder 2026-10-10 / ARCHITECTURE §32.81 |
 | 95 | The free retrieval path | Pages are read for recall before they are called empty; the escalation signal is the outcome; bodies are decoded as a browser decodes them; text PDFs are read in-process; the pages of a search are read together under a deadline | DECIDED founder 2026-10-10 / ARCHITECTURE §32.82 |
+| 96 | Purpose enum admission | §9.4's enum stays closed and admits a member only by rule: a distinct request-path call that existing members misclassify, expand-only, relabelled not repriced, recorded first. `deep_research_round` is the first admitted | DECIDED founder 2026-10-17 / ARCHITECTURE §32.84 |
 
 ---
 
@@ -3442,6 +3467,13 @@ No other document required an edit, and none was made to one.
 **Implementation.** `Reranker.rerank` takes the caller's `charge`; each rung that holds a request (book library, personal material, academic, paper passages, web search) binds it to the request's action through `knowledge.charging.charger`, which charges the student's reservation and falls back to Eulen's record only where the request has none. Each billed provider receipt, including each billed retry attempt, is charged exactly once, to the action or to Eulen, never both. A route with no per-token price (a self-hosted server) charges nobody. Covered by `tests/eulen/knowledge/test_rerank.py` and, against the real ledger, `tests/eulen/knowledge/test_visual_page_source.py`.
 **Recorded rather than deleted** so the reversal is legible to a later reader.
 **Governs.** §10.5, §18.9, §25.2.
+
+### 32.84 §9.4's purpose enum admits a member by rule; `deep_research_round` is the first
+**Decision.** §9.4's `purpose` enum stays closed, but its size is not fixed at twelve: a member is admitted when the five conditions §9.4 lists hold and are recorded here before the code ships. `deep_research_round` is admitted under it. **[DECIDED — founder, 2026-10-17]**
+**Why a rule rather than a one-off exception.** "Closed at twelve" answered §32.72's question — development spend is not a kind of request-path call — and it still refuses members for that. It was never a finding that every request-path call was already correctly named. A call recorded under a neighbour's purpose cannot be separated in §25.2's ledger afterwards, which is why the enum was declared in full at Phase 5. The rule keeps the enum closed against drift and lets a genuine misclassification be corrected on purpose, with a record.
+**Why `deep_research_round` qualifies.** A run's research batches — the tool-calling rounds of §12.3, most of a run's model calls — were recorded as `deep_research_plan`, so the ledger could not tell what a run planned from what it researched. It is a request-path call that creates a generation row (1); no existing member describes it (2); it lands expand-only in migration 0038, and rows written before it keep `deep_research_plan` because nothing in them tells a plan from a round reliably (3); its rung is still the student's dial (§9.5) and its charge is unchanged (4); the purpose-pinning test and the tests that script a round move with it (5).
+**Not changed.** §32.72 stands: Group D spend remains on `activity`, and `ComputePurpose` remains separate and creates no generation row.
+**Governs.** §9.4, §12.3, §25.2, §30.4.
 
 ---
 
