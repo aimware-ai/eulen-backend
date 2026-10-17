@@ -33,7 +33,9 @@ cancelled or has run out of time must be able to stop *between* them. So the sca
 rendered a batch at a time, recognised, and the batch's pixels released (unless the caller
 asked to keep them for `page/`); a cancellation is honoured at each boundary; and a failure
 reports how many pages the vendor had already billed — because a hosted engine does not
-refund the pages it read before the one that failed.
+refund the pages it read before the one that failed. A caller that retains pages is handed
+each recognised batch through `page_sink` at that same boundary (`RenderedPageSink`), which
+is how the book-library path rasterises a scanned page once rather than twice.
 
 **Nothing here writes to the database.** The pipeline produces an `Extraction`;
 `chat/ingestion.py`, `workspace/ingestion.py` and `batch.py` decide what row it becomes, who
@@ -47,9 +49,9 @@ import io
 import logging
 import math
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Final
+from typing import Final, Protocol
 
 from eulen.knowledge import text as text_config
 from eulen.knowledge.ingestion import branch, capture, chunking
@@ -163,8 +165,9 @@ class Extraction:
     page_images: tuple[PageImage, ...] = field(default_factory=tuple)
     """Pages this run rendered and was asked to keep, for §4.3's `page/` retention.
 
-    Only pages that were actually rasterised for OCR, and only when the caller wanted them:
-    the batch path renders and stores its own, a page at a time."""
+    Only pages that were actually rasterised for OCR, and only when the caller wanted them
+    held here: the batch path takes the same pages through `extract`'s `page_sink` instead,
+    so they are retained without a book's worth of them being held at once."""
 
     ocr_pages: tuple[int, ...] = field(default_factory=tuple)
     """The pages an OCR engine actually read.
@@ -233,6 +236,31 @@ class BillingBound:
     hardened: bytes | None = None
     """The sanitised PDF the page count was read from, so `extract` can be handed it instead
     of sanitising the same file a second time. `None` for every other route."""
+
+
+class RenderedPageSink(Protocol):
+    """Where the OCR lane hands each batch of pages it has rendered and recognised.
+
+    **The seam that stops a scanned page being rasterised twice.** `_recognise` renders a
+    batch of pages for OCR and, without a sink, releases the pixels when the batch is done;
+    the batch path's page retention then rendered the same pages again — 193.0 ms per page
+    of raster and encode (`tessera/EVALUATION.md` E4), for the same bytes at the same
+    `render_dpi`. A sink receives each recognised batch instead, so a page is rasterised
+    once and still retained.
+
+    Called **from the extraction thread**, once per batch, *after* that batch has been
+    recognised — `texts` is each page's own recognised text, which the confirmed
+    `visual_text` formulation needs beside the image, and a batch is the first moment both
+    exist together. An implementation therefore runs across a thread boundary; `batch.py`'s
+    hands the batch to a consumer on the event loop and waits, bounded, for room.
+
+    **It must never fail the extraction.** A sink is an accelerator: whatever it does not
+    take, and whatever it does not deliver, is rendered by the retention pass — exactly what
+    happened before this seam existed. `_offer` logs a sink that raises and the run
+    continues.
+    """
+
+    def offer(self, pages: Sequence[PageImage], texts: Mapping[int, str]) -> None: ...
 
 
 class Pipeline:
@@ -335,6 +363,7 @@ class Pipeline:
         keep_page_images: bool = True,
         cancel: threading.Event | None = None,
         checkpoint: OcrCheckpoint | None = None,
+        page_sink: RenderedPageSink | None = None,
     ) -> Extraction:
         """Run one file through the whole pipeline (§7.7).
 
@@ -347,9 +376,10 @@ class Pipeline:
 
         `hardened` is the sanitised PDF `billing_bound` already produced for this same file.
 
-        `keep_page_images` retains the pages OCR rendered for `page/`; the batch path passes
-        `False` and renders and stores its own a page at a time, so a 900-page book never sits
-        in memory whole. `cancel` is set by a job that has given up on this call.
+        `keep_page_images` retains the pages OCR rendered for `page/`; the batch path leaves it
+        `False`, because it takes the very same pages through `page_sink` instead — one
+        rasterisation, handed over a batch at a time, so a 900-page book never sits in memory
+        whole. `cancel` is set by a job that has given up on this call.
 
         `checkpoint` is where a billed engine's finished pages are kept as they finish, and
         asked for before a page is read, so a scan that failed part-way resumes instead of
@@ -376,6 +406,7 @@ class Pipeline:
                 keep_page_images=keep_page_images,
                 cancel=cancel,
                 checkpoint=checkpoint,
+                page_sink=page_sink,
             )
 
         assessment = capture.assess(data) if route is IngestionRoute.IMAGE else None
@@ -417,6 +448,7 @@ class Pipeline:
         keep_page_images: bool,
         cancel: threading.Event | None,
         checkpoint: OcrCheckpoint | None,
+        page_sink: RenderedPageSink | None,
     ) -> Extraction:
         """§10.3.2's branch, and the mixed case it exists to handle."""
         source = hardened if hardened is not None else sanitise_pdf(data)
@@ -448,6 +480,7 @@ class Pipeline:
             keep=keep_page_images,
             cancel=cancel,
             checkpoint=checkpoint,
+            sink=page_sink,
         )
 
         if len(scanned) == triage.page_count:
@@ -486,6 +519,7 @@ class Pipeline:
         keep: bool,
         cancel: threading.Event | None,
         checkpoint: OcrCheckpoint | None,
+        sink: RenderedPageSink | None = None,
     ) -> tuple[ParsedDocument, tuple[PageImage, ...], int]:
         """Read the scanned pages a batch at a time (see the module docstring), and say how
         many of them this run was charged for.
@@ -493,6 +527,10 @@ class Pipeline:
         A page that cannot be rendered (an impossible declared size) is not lost: it enters
         the document as an empty page, which §10.3.3's first gate flags `sparse_page` — a page
         that exists and says nothing, rather than a page that vanished from the book.
+
+        Each batch is offered to `sink` once it has been recognised, pixels and readings
+        together, so a caller that retains pages gets the ones this run already rendered
+        (`RenderedPageSink`).
         """
         assert self._ocr is not None
         resumable = checkpoint is not None and self._resumable is not None
@@ -525,6 +563,8 @@ class Pipeline:
             for number in sorted(set(numbers) - {image.number for image in rendered}):
                 pages.append(ParsedPage(number=number))
                 warnings.append(f"page {number} could not be rendered")
+            if sink is not None:
+                _offer(sink, rendered, part.pages)
             if keep:
                 kept.extend(rendered)
         if resumable:
@@ -664,6 +704,28 @@ def _batches(numbers: Sequence[int], size: int) -> Iterator[tuple[int, ...]]:
         yield tuple(numbers[start : start + size])
 
 
+def _offer(
+    sink: RenderedPageSink, rendered: Sequence[PageImage], recognised: Sequence[ParsedPage]
+) -> None:
+    """Hand one recognised batch to the sink, and never fail the extraction for it.
+
+    `texts` is keyed by page number and built from the batch's own readings: retention embeds
+    a page with the text recognised *for that page* (the confirmed `visual_text`
+    formulation), and this is the first moment the pixels and their reading exist together.
+
+    The failure path is a warning rather than an error on purpose — see `RenderedPageSink`:
+    a sink that refuses a batch costs the run a second rasterisation of those pages at
+    retention time, and never the document.
+    """
+    try:
+        sink.offer(rendered, {page.number: page.text for page in recognised})
+    except Exception:
+        logger.warning(
+            "A page sink refused a batch; those pages are rendered by retention instead",
+            exc_info=True,
+        )
+
+
 def _merge(
     structural: ParsedDocument, recognised: ParsedDocument, *, scanned: frozenset[int]
 ) -> ParsedDocument:
@@ -698,5 +760,6 @@ __all__ = [
     "Extraction",
     "ExtractionCancelledError",
     "Pipeline",
+    "RenderedPageSink",
     "RouteUnavailableError",
 ]

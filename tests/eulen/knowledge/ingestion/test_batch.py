@@ -18,26 +18,44 @@ a query: a unit test over a stubbed repository would prove that the stub filters
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
 from sqlalchemy import select, update
 
 from eulen.data.engine import Database
 from eulen.data.objects import sha256_digest
 from eulen.knowledge import ranking
 from eulen.knowledge.corpus import Embedded, PageEmbedded
+from eulen.knowledge.geometry import Rect
 from eulen.knowledge.ingestion import INGESTION_VERSION
+from eulen.knowledge.ingestion import batch as batch_module
+from eulen.knowledge.ingestion import pipeline as pipeline_module
 from eulen.knowledge.ingestion.batch import BookLibraryIngestor
+from eulen.knowledge.ingestion.parsers import (
+    OcrEngine,
+    PageImage,
+    ParsedBlock,
+    ParsedDocument,
+    ParsedPage,
+)
 from eulen.knowledge.ingestion.pipeline import Pipeline
 from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.structural import DoclingParser
-from eulen.knowledge.models import CorpusChunk, CorpusDocument, CorpusPageImage, DocumentKind
-from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf
+from eulen.knowledge.models import (
+    CorpusChunk,
+    CorpusDocument,
+    CorpusPageEmbedding,
+    CorpusPageImage,
+    DocumentKind,
+)
+from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, scanned_pdf
 
 MANIFEST_KEY = "ingest/manifest.jsonl"
 
@@ -81,7 +99,7 @@ class FakeStorage:
         return key
 
 
-def _pipeline() -> Pipeline:
+def _pipeline(ocr: OcrEngine | None = None, *, ocr_batch_pages: int = 8) -> Pipeline:
     structural = DoclingParser()
     return Pipeline(
         parsers={
@@ -90,7 +108,9 @@ def _pipeline() -> Pipeline:
             IngestionRoute.SPREADSHEET: SpreadsheetParser(),
             IngestionRoute.TEXT: TextParser(),
             IngestionRoute.CITATION: CitationParser(),
-        }
+        },
+        ocr_engine=ocr,
+        ocr_batch_pages=ocr_batch_pages,
     )
 
 
@@ -904,3 +924,242 @@ async def test_an_unexpected_failure_fails_its_own_entry_only(database: Database
     assert [outcome.reason for outcome in report.outcomes if outcome.status == "failed"] == [
         "unhandled"
     ]
+
+
+# ------------------------------------- one render, retained while the next batch renders ---
+
+
+class ReadingOcr:
+    """An `OcrEngine` whose readings name the page they came from.
+
+    A double for the *engine*, as `test_pipeline.py`'s `CountingOcr` is: what these tests
+    measure is that a page's pixels and its own reading reach retention together (the
+    confirmed `visual_text` formulation), not what a recognition model reads.
+    """
+
+    def __init__(self) -> None:
+        self.seen: list[int] = []
+
+    @property
+    def name(self) -> str:
+        return "reading"
+
+    def available(self) -> bool:
+        return True
+
+    def handles_handwriting(self) -> bool:
+        return False
+
+    def recognise(
+        self, images: Sequence[PageImage], *, language: str | None = None
+    ) -> ParsedDocument:
+        self.seen.extend(image.number for image in images)
+        return ParsedDocument(
+            pages=tuple(
+                ParsedPage(
+                    number=image.number,
+                    blocks=(
+                        ParsedBlock(
+                            text=f"Reading of page {image.number}.",
+                            page=image.number,
+                            bbox=Rect(top=0.1, left=0.1, width=0.5, height=0.1),
+                            confidence=0.9,
+                        ),
+                    ),
+                    confidence=0.9,
+                )
+                for image in images
+            ),
+            engine="reading",
+            born_digital=False,
+            page_count=len(images),
+        )
+
+
+def _record_renders(
+    monkeypatch: pytest.MonkeyPatch,
+    recorded: dict[str, list[int]],
+    contents: dict[int, bytes],
+) -> None:
+    """Record every rasterisation with the module that asked for it, and its pixels.
+
+    Both modules that render are wrapped, because "rendered exactly once" is a statement
+    about the whole run: the OCR lane's own call (`pipeline._recognise`) and the retention
+    pass's fallback (`batch._retain_pages`).
+    """
+    for name, module in (("pipeline", pipeline_module), ("batch", batch_module)):
+        original = module.render_pages
+
+        def counting(
+            data: bytes,
+            *,
+            pages: Sequence[int] | None = None,
+            dpi: int = 200,
+            _original: Callable[..., tuple[PageImage, ...]] = original,
+            _name: str = name,
+        ) -> tuple[PageImage, ...]:
+            result = _original(data, pages=pages, dpi=dpi)
+            recorded.setdefault(_name, []).extend(image.number for image in result)
+            contents.update({image.number: image.content for image in result})
+            return result
+
+        monkeypatch.setattr(module, "render_pages", counting)
+
+
+async def _stored_pages(database: Database) -> list[CorpusPageImage]:
+    async with database.session() as session:
+        return list(
+            (
+                await session.execute(
+                    select(CorpusPageImage)
+                    .where(CorpusPageImage.document_id == BOOK_ID)
+                    .order_by(CorpusPageImage.page)
+                )
+            ).scalars()
+        )
+
+
+async def test_a_scanned_book_is_rasterised_once_and_retained_from_the_scan(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F2's mechanism: the OCR lane's own renders are what retention stores and embeds.
+
+    Before the stream, every scanned page was rasterised twice — once for OCR, once again by
+    `_retain_pages`, for the same bytes at the same DPI, at 193.0 ms per page
+    (`tessera/EVALUATION.md` F2). The render count is the fix: each page rasterised exactly
+    once, and stored, addressed and embedded from that single render.
+    """
+    from dataclasses import replace
+
+    document = scanned_pdf(3)
+    storage = FakeStorage({MANIFEST_KEY: _manifest(_record()), "src/uoj-bio-101.pdf": document})
+    rendered: dict[str, list[int]] = {}
+    contents: dict[int, bytes] = {}
+    _record_renders(monkeypatch, rendered, contents)
+    readings: list[tuple[int, str | None]] = []
+
+    async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
+        # The page the pixels belong to, read from what has actually been rendered: the
+        # embedder is handed bytes, and that is the whole point of the handoff.
+        number = next(number for number, content in contents.items() if content == image)
+        readings.append((number, text))
+        return PageEmbedded(vector=[0.5] * 2048, call=None)
+
+    ingestor = replace(
+        _ingestor(database, storage),
+        pipeline=_pipeline(ReadingOcr()),
+        visual_model="visual-embedder",
+        embed_page=embed_page,
+        visual_concurrency=2,
+    )
+
+    report = await ingestor.run()
+
+    assert report.ingested == 1
+    assert report.visual_pages == 3
+    assert rendered["pipeline"] == [1, 2, 3]
+    assert rendered.get("batch", []) == []
+    assert sorted(readings) == [
+        (1, "Reading of page 1."),
+        (2, "Reading of page 2."),
+        (3, "Reading of page 3."),
+    ]
+    rows = await _stored_pages(database)
+    assert [row.page for row in rows] == [1, 2, 3]
+    assert {row.storage_key for row in rows} <= set(storage.written)
+    async with database.session() as session:
+        vectors = (await session.execute(select(CorpusPageEmbedding))).scalars().all()
+    assert sorted(vector.page for vector in vectors) == [1, 2, 3]
+
+
+async def test_a_born_digital_book_is_rendered_once_by_the_retention_pass(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other half of the seam: the pages the OCR lane never renders.
+
+    Every page of a born-digital book is parsed, so the OCR lane renders none of them and
+    retention renders them itself — once per page, a batch at a time, with the next batch's
+    render overlapping this batch's store and embed (`tessera/EVALUATION.md` F2, E5's harness
+    B: -30.9 % to -46.7 % wall time).
+    """
+    from dataclasses import replace
+
+    storage = FakeStorage(
+        {
+            "src/uoj-bio-101.pdf": born_digital_pdf(LINES, pages=3),
+            MANIFEST_KEY: _manifest(_record()),
+        }
+    )
+    rendered: dict[str, list[int]] = {}
+    _record_renders(monkeypatch, rendered, {})
+    embedded: list[str | None] = []
+
+    async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
+        embedded.append(text)
+        return PageEmbedded(vector=[0.5] * 2048, call=None)
+
+    ingestor = replace(
+        _ingestor(database, storage),
+        pipeline=_pipeline(ReadingOcr()),
+        visual_model="visual-embedder",
+        embed_page=embed_page,
+    )
+
+    report = await ingestor.run()
+
+    assert report.ingested == 1
+    assert rendered.get("pipeline", []) == []
+    assert rendered["batch"] == [1, 2, 3]
+    assert len(embedded) == 3
+    assert all(text for text in embedded)
+    assert [row.page for row in await _stored_pages(database)] == [1, 2, 3]
+
+
+async def test_a_stream_that_cannot_keep_up_loses_no_page(
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Backpressure has a ceiling, and reaching it is a *performance* event, not a data one.
+
+    With the offer timeout cut to nothing and a consumer that takes its time per page, the
+    stream stops taking batches part-way through the book — one log line — and every page is
+    still stored and embedded, by whichever half of the mechanism reached it, and the
+    document still commits. This is the property that makes the stream safe to have at all:
+    billed OCR never waits on it, and nothing it fails to deliver is lost.
+
+    The assertions are completeness, not routing: a batch the stream accepted but could not
+    keep is delivered late, and `_retain_pages` drains the stream before deciding what is
+    missing, so no page is retained twice.
+    """
+    from dataclasses import replace
+
+    document = scanned_pdf(5)
+    storage = FakeStorage({MANIFEST_KEY: _manifest(_record()), "src/uoj-bio-101.pdf": document})
+    rendered: dict[str, list[int]] = {}
+    _record_renders(monkeypatch, rendered, {})
+    monkeypatch.setattr(batch_module, "PAGE_STREAM_OFFER_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(batch_module, "PAGE_STREAM_DEPTH", 1)
+
+    async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
+        await asyncio.sleep(0.5)
+        return PageEmbedded(vector=[0.5] * 2048, call=None)
+
+    ingestor = replace(
+        _ingestor(database, storage),
+        pipeline=_pipeline(ReadingOcr(), ocr_batch_pages=1),
+        visual_model="visual-embedder",
+        embed_page=embed_page,
+    )
+
+    report = await ingestor.run()
+
+    assert report.ingested == 1
+    assert report.visual_pages == 5
+    assert "stopped taking batches" in caplog.text
+    assert rendered["pipeline"] == [1, 2, 3, 4, 5]
+    rows = await _stored_pages(database)
+    assert [row.page for row in rows] == [1, 2, 3, 4, 5]
+    async with database.session() as session:
+        vectors = (await session.execute(select(CorpusPageEmbedding))).scalars().all()
+    assert sorted(vector.page for vector in vectors) == [1, 2, 3, 4, 5]

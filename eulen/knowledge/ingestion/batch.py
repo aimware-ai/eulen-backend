@@ -43,14 +43,21 @@ a clearance is never retained against a manifest that no longer states it.
 never textbooks, and the enforcement is that this module contains no call to it — a structural
 scope rather than a check somebody can forget.
 
-**Every page of a book is rendered and retained** (§4.3's `page/`), **a batch of pages at a
-time**. Unlike a student's own upload, a textbook's source PDF is never served — the licence
-gate is about *use*, and handing a student the scan would be the use it prevents. §6.2's "the
-passage, exactly where the claim came from" therefore has nothing to draw a highlight over
-unless the page image exists, which is why the batch path renders what the interactive path
-does not. Each page's object is recorded in `corpus_page_images` — a content address says
-nothing about which page it is — and embedded visually while its pixels are in hand, so a
-nine-hundred-page book is never held in memory whole.
+**Every page of a book is rendered and retained** (§4.3's `page/`), **exactly once.** Unlike
+a student's own upload, a textbook's source PDF is never served — the licence gate is about
+*use*, and handing a student the scan would be the use it prevents. §6.2's "the passage,
+exactly where the claim came from" therefore has nothing to draw a highlight over unless the
+page image exists, which is why the batch path retains what the interactive path does not.
+
+The rendering is the **OCR lane's**: `pipeline._recognise` rasterises every scanned page on
+its way to an engine, and `_PageStream` takes each batch of those pages as it is recognised —
+storing each page's object and embedding it visually while its pixels are in hand, so no page
+is rasterised twice and a nine-hundred-page book is never held in memory whole. Pages the OCR
+lane never rendered — a born-digital book's text pages, which are parsed rather than read as
+pixels — are rendered by `_retain_pages` itself, a `PAGE_BATCH` at a time, with the next
+batch's render overlapping this batch's store and embed. What the stream does not deliver is
+rendered by `_retain_pages` exactly as it was before the stream existed: it is an accelerator,
+never a dependency.
 """
 
 from __future__ import annotations
@@ -59,10 +66,10 @@ import asyncio
 import logging
 import threading
 import uuid
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -83,7 +90,7 @@ from eulen.knowledge.ingestion.hardening import SanitisationError
 from eulen.knowledge.ingestion.manifest import ManifestEntry
 from eulen.knowledge.ingestion.ocr import render_pages
 from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage
-from eulen.knowledge.ingestion.pipeline import Extraction, Pipeline
+from eulen.knowledge.ingestion.pipeline import Extraction, Pipeline, RenderedPageSink
 from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES
 from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
 from eulen.knowledge.models import (
@@ -107,11 +114,28 @@ because a manifest is a claim like any other.
 """
 
 PAGE_BATCH: Final = 16
-"""How many pages are rendered, stored and visually embedded together.
+"""How many pages `_retain_pages` renders, stores and embeds together.
 
-Sixteen 200-DPI renders are tens of megabytes; the bound is what keeps a book's memory
-independent of its length, and it is several times the visual embedder's concurrency so the
-network, not the render, is what each batch waits on."""
+The pages the OCR lane already rendered arrive through `_PageStream`; this is the batch size
+for the ones it did not — a born-digital book's text pages, a page it could not rasterise, or
+everything, if the stream gave up. Sixteen 200-DPI renders are tens of megabytes; the bound
+is what keeps a book's memory independent of its length, and it is several times the visual
+embedder's concurrency so the network, not the render, is what each batch waits on."""
+
+PAGE_STREAM_DEPTH: Final = 2
+"""How many recognised batches `_PageStream` may hold ahead of its consumer.
+
+Two, so the extraction thread can be rendering and recognising batch *n+1* while the consumer
+stores and embeds batch *n* — the arrangement `tessera/EVALUATION.md` E5 measured (harness
+B) — without holding more of a book in memory than a few dozen pages at most."""
+
+PAGE_STREAM_OFFER_TIMEOUT_SECONDS: Final = 30.0
+"""How long the extraction thread waits for the stream to take one batch, at most.
+
+Backpressure with a ceiling, for the same reason `checkpoint.DATABASE_TIMEOUT_SECONDS` has
+one: the stream is an accelerator, and billed OCR must not stall behind it. On expiry the
+stream stops taking batches — one log line — and `_retain_pages` renders everything it did
+not receive, which is the behaviour before the stream existed."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,6 +240,28 @@ class _Stored:
 
 
 @dataclass(frozen=True, slots=True)
+class _RetainedPage:
+    """One page that has been stored and/or embedded, before its rows are written.
+
+    The stream cannot write rows: `corpus_page_images` and `corpus_page_embeddings` are keyed
+    by a document `_write` has not created yet while extraction is running. So a batch's
+    results are buffered in this shape — the object's key and the vector, both expensive and
+    already paid for — and `_retain_pages` writes them on the one session, sequentially, once
+    the document exists.
+
+    `key` is `None` where the object could not be stored and `vector` is `None` where the page
+    could not be embedded; either is a page that is simply left out of that row, the
+    degradation the retention pass has always applied.
+    """
+
+    number: int
+    key: str | None
+    width: int
+    height: int
+    vector: list[float] | None
+
+
+@dataclass(frozen=True, slots=True)
 class BookLibraryIngestor:
     """The batch pipeline, assembled once per run."""
 
@@ -312,7 +358,32 @@ class BookLibraryIngestor:
         return manifest_reader.read(raw.decode("utf-8"))
 
     async def _document(self, entry: ManifestEntry) -> DocumentOutcome:
-        """One textbook, from manifest line to indexed chunks."""
+        """One textbook, from manifest line to indexed chunks.
+
+        The page stream the OCR lane hands its rendered batches to belongs to this call, so
+        every way out of it — a skip, a failure, a cancellation — closes the stream before the
+        outcome is returned. `_retain_pages` finishes it on the success path; this is the path
+        that takes it back when there is nothing to retain.
+        """
+        stream = self._page_stream(entry.document_id)
+        try:
+            return await self._read(entry, stream=stream)
+        finally:
+            if stream is not None:
+                await stream.abandon()
+
+    def _page_stream(self, document_id: uuid.UUID) -> _PageStream | None:
+        """The retention stream, or `None` where this run retains no pages at all."""
+        if not self.storage.is_configured() and not self._embedding_pages():
+            return None
+        return _PageStream(self, document_id=document_id)
+
+    def _embedding_pages(self) -> bool:
+        """Whether a visual embedder is configured for this run."""
+        return self.embed_page is not None and self.visual_model is not None
+
+    async def _read(self, entry: ManifestEntry, *, stream: _PageStream | None) -> DocumentOutcome:
+        """Everything `_document` does once it holds the stream."""
         stored = await self._stored(entry.document_id)
         current = stored is not None and stored.ingestion_version >= INGESTION_VERSION
 
@@ -368,6 +439,7 @@ class BookLibraryIngestor:
                 keep_page_images=False,
                 cancel=cancel,
                 checkpoint=checkpoint,
+                page_sink=stream,
             )
         except asyncio.CancelledError:
             cancel.set()
@@ -410,7 +482,7 @@ class BookLibraryIngestor:
             )
 
         await self._record_ocr_units(extraction.ocr_engine, extraction.ocr_billed)
-        written, visual_pages = await self._write(entry, extraction, digest=digest)
+        written, visual_pages = await self._write(entry, extraction, digest=digest, stream=stream)
         logger.info(
             "A textbook was ingested",
             extra={
@@ -533,13 +605,21 @@ class BookLibraryIngestor:
         )
 
     async def _write(
-        self, entry: ManifestEntry, extraction: Extraction, *, digest: str
+        self,
+        entry: ManifestEntry,
+        extraction: Extraction,
+        *,
+        digest: str,
+        stream: _PageStream | None = None,
     ) -> tuple[int, int]:
         """Persist one document and its chunks.
 
         `digest` is the file's own, so the next run can skip this document whether or not the
         manifest ever names one — which is what stops a re-run re-paying for OCR it has
         already bought.
+
+        `stream` is the page stream the extraction was handed, if this run retains pages;
+        `_retain_pages` drains it and writes what it retained.
         """
         async with self.database.session() as session:
             silo = await _resolve_silo(session, entry)
@@ -591,7 +671,7 @@ class BookLibraryIngestor:
                     )
                 )
             await self._embed(session, written)
-            visual_pages = await self._retain_pages(session, document, extraction)
+            visual_pages = await self._retain_pages(session, document, extraction, stream)
             return len(written), visual_pages
 
     async def _embed(self, session: AsyncSession, chunks: Sequence[CorpusChunk]) -> None:
@@ -628,18 +708,24 @@ class BookLibraryIngestor:
                 logger.warning("Embedding spend could not be recorded", exc_info=True)
 
     async def _retain_pages(
-        self, session: AsyncSession, document: CorpusDocument, extraction: Extraction
+        self,
+        session: AsyncSession,
+        document: CorpusDocument,
+        extraction: Extraction,
+        stream: _PageStream | None = None,
     ) -> int:
-        """Render, store, address and visually embed every page of a book, a batch at a time.
+        """Store, address and visually embed every page of a book. Returns how many got a vector.
 
-        **Rendered here and not by the pipeline**, so a book's pixels are never all in memory:
-        each batch is rendered, its objects stored and recorded in `corpus_page_images`, its
-        pages embedded in the confirmed `visual_text` formulation (§33.1 item 5), and then
-        released. Returns how many pages actually got a vector.
+        **The pages the OCR lane rendered arrive through `stream`** — stored, embedded and
+        priced while the extraction was still running — and are written here. The rest are
+        rendered here, a `PAGE_BATCH` at a time, **with the next batch's render running while
+        this batch stores and embeds** (`tessera/EVALUATION.md` F2, E5's harness B: -30.9 % to
+        -46.7 % wall time). A book's pixels are never all in memory either way.
 
         **Bounded concurrency over the network calls, then sequential writes** — one
         `AsyncSession` is not safe for concurrent use, so every write in this pipeline is
-        sequential; only the network fan-out runs concurrently.
+        sequential; only the network fan-out runs concurrently. The stream's consumer obeys the
+        same rule by writing nothing at all: it hands its results here.
 
         **A page that fails to embed is left out of `corpus_page_embeddings`, not treated as a
         failed document.** `VisualPageSource` already degrades past a page with no vector — the
@@ -650,7 +736,7 @@ class BookLibraryIngestor:
         if extraction.triage is None:
             return 0
         retain = self.storage.is_configured()
-        visual = self.embed_page is not None and self.visual_model is not None
+        visual = self._embedding_pages()
         if not retain and not visual:
             return 0
 
@@ -658,46 +744,94 @@ class BookLibraryIngestor:
             delete(CorpusPageImage).where(CorpusPageImage.document_id == document.id)
         )
         texts = {page.number: page.text for page in extraction.document.pages}
-        embedded = 0
-        numbers = list(range(1, extraction.triage.page_count + 1))
-        for start in range(0, len(numbers), PAGE_BATCH):
-            batch = numbers[start : start + PAGE_BATCH]
-            images = await asyncio.to_thread(
-                render_pages, extraction.source, pages=batch, dpi=self.pipeline.render_dpi
-            )
-            if retain:
-                for image in images:
-                    try:
-                        key = await self.storage.put(
-                            StoragePrefix.PAGE_IMAGE, image.content, content_type="image/png"
-                        )
-                    except Exception:
-                        logger.warning(
-                            "A page image could not be stored",
-                            exc_info=True,
-                            extra={"document_id": str(document.id), "ingestion_page": image.number},
-                        )
-                        continue
-                    session.add(
-                        CorpusPageImage(
-                            document_id=document.id,
-                            page=image.number,
-                            storage_key=key,
-                            width=image.width,
-                            height=image.height,
+        delivered = await stream.finish() if stream is not None else {}
+        embedded = await self._write_pages(session, document, list(delivered.values()))
+
+        missing = [
+            number
+            for number in range(1, extraction.triage.page_count + 1)
+            if number not in delivered
+        ]
+        pending: asyncio.Task[tuple[PageImage, ...]] | None = None
+        try:
+            for start in range(0, len(missing), PAGE_BATCH):
+                batch = missing[start : start + PAGE_BATCH]
+                following = missing[start + PAGE_BATCH : start + 2 * PAGE_BATCH]
+                if pending is None:
+                    images = await asyncio.to_thread(
+                        render_pages,
+                        extraction.source,
+                        pages=batch,
+                        dpi=self.pipeline.render_dpi,
+                    )
+                else:
+                    images = await pending
+                    pending = None
+                if following:
+                    pending = asyncio.create_task(
+                        asyncio.to_thread(
+                            render_pages,
+                            extraction.source,
+                            pages=following,
+                            dpi=self.pipeline.render_dpi,
                         )
                     )
-            if visual:
-                embedded += await self._embed_pages(session, document, images, texts)
+                retained = await self._retain_batch(images, texts, document_id=document.id)
+                embedded += await self._write_pages(session, document, retained)
+        finally:
+            if pending is not None:
+                _discard(pending)
         return embedded
 
+    async def _retain_batch(
+        self, images: Sequence[PageImage], texts: Mapping[int, str], *, document_id: uuid.UUID
+    ) -> list[_RetainedPage]:
+        """Store each rendered page and embed it in the confirmed `visual_text` formulation.
+
+        The one implementation of what retention does with a batch of pixels — used by the
+        stream's consumer, which runs while the extraction is still reading, and by the
+        fallback pass above. Storage comes first and is per page (a page whose object cannot be
+        stored is logged and left out); the embedder then runs under `visual_concurrency`, and
+        the batch's calls are filed (§18.9) *as they are made*, because a document that fails
+        later was still billed.
+        """
+        retain = self.storage.is_configured()
+        retained: dict[int, _RetainedPage] = {
+            image.number: _RetainedPage(
+                number=image.number, key=None, width=image.width, height=image.height, vector=None
+            )
+            for image in images
+        }
+        if retain:
+            for image in images:
+                try:
+                    key = await self.storage.put(
+                        StoragePrefix.PAGE_IMAGE, image.content, content_type="image/png"
+                    )
+                except Exception:
+                    logger.warning(
+                        "A page image could not be stored",
+                        exc_info=True,
+                        extra={"document_id": str(document_id), "ingestion_page": image.number},
+                    )
+                    continue
+                retained[image.number] = replace(retained[image.number], key=key)
+        if self._embedding_pages():
+            for number, result in await self._embed_pages(images, texts):
+                if result.vector is None:
+                    continue
+                retained[number] = replace(retained[number], vector=result.vector)
+        return list(retained.values())
+
     async def _embed_pages(
-        self,
-        session: AsyncSession,
-        document: CorpusDocument,
-        images: Sequence[PageImage],
-        texts: dict[int, str],
-    ) -> int:
+        self, images: Sequence[PageImage], texts: Mapping[int, str]
+    ) -> list[tuple[int, PageEmbedded]]:
+        """Embed a batch of pages, bounded, and file what the batch cost.
+
+        One page per call is the model's own shape (§33.1 item 5); `visual_concurrency` pages
+        are in flight at a time, mirroring the experiments' own fan-out so a book does not
+        arrive at the provider as a burst it rate-limits.
+        """
         assert self.embed_page is not None and self.visual_model is not None
         gate = asyncio.Semaphore(self.visual_concurrency)
         embed_page = self.embed_page
@@ -707,22 +841,174 @@ class BookLibraryIngestor:
                 result = await embed_page(image.content, texts.get(image.number) or None)
                 return image.number, result
 
-        results = await asyncio.gather(*(embed_one(image) for image in images))
+        results = list(await asyncio.gather(*(embed_one(image) for image in images)))
         await self._record_embeddings([result.call for _, result in results if result.call])
-        count = 0
-        for number, result in results:
-            if result.vector is None:
+        return results
+
+    async def _write_pages(
+        self,
+        session: AsyncSession,
+        document: CorpusDocument,
+        pages: Sequence[_RetainedPage],
+    ) -> int:
+        """Write one batch's rows — the images it stored, the vectors it made — and count them.
+
+        Sequential on the one session, as every write in this pipeline is, and after the
+        document exists (`_RetainedPage` says why it must be).
+        """
+        embedded = 0
+        for page in pages:
+            if page.key is not None:
+                session.add(
+                    CorpusPageImage(
+                        document_id=document.id,
+                        page=page.number,
+                        storage_key=page.key,
+                        width=page.width,
+                        height=page.height,
+                    )
+                )
+            if page.vector is None:
                 continue
+            assert self.visual_model is not None
             await corpus.add_page_embedding(
                 session,
                 document,
-                page=number,
+                page=page.number,
                 model=self.visual_model,
                 role=PageEmbeddingRole.VISUAL_TEXT,
-                embedding=result.vector,
+                embedding=page.vector,
             )
-            count += 1
-        return count
+            embedded += 1
+        return embedded
+
+
+class _PageStream(RenderedPageSink):
+    """Store and embed each batch the OCR lane rendered, while it renders the next one.
+
+    `pipeline.RenderedPageSink`'s implementation for this path, and the mechanism behind the
+    module docstring's "exactly once": the extraction thread hands each recognised batch over
+    (`offer`), a consumer task on the event loop stores and embeds it, and the extraction
+    thread carries on rendering and recognising the batch after it — the arrangement
+    `tessera/EVALUATION.md` E5 measured as harness B.
+
+    **It writes no rows, and cannot.** The document `corpus_page_images` and
+    `corpus_page_embeddings` are keyed by is created after extraction, by `_write`; what the
+    stream produces is buffered as `_RetainedPage` and written by `_retain_pages` once that
+    row exists, sequentially, on the one session.
+
+    **It is an accelerator, never a dependency.** What it never receives is rendered by
+    `_retain_pages`; a batch it fails to process is rendering's job again; and an offer that
+    cannot be taken inside `PAGE_STREAM_OFFER_TIMEOUT_SECONDS` stops the stream for the rest
+    of the document with one log line. Billed OCR must never stall behind it, and no failure
+    inside it may fail a document.
+    """
+
+    def __init__(self, ingestor: BookLibraryIngestor, *, document_id: uuid.UUID) -> None:
+        self._ingestor = ingestor
+        self._document_id = document_id
+        self._loop = asyncio.get_running_loop()
+        self._queue: asyncio.Queue[tuple[tuple[PageImage, ...], dict[int, str]] | None] = (
+            asyncio.Queue(maxsize=PAGE_STREAM_DEPTH)
+        )
+        self._retained: dict[int, _RetainedPage] = {}
+        self._discarding = False
+        self._closed = False
+        self._consumer: asyncio.Task[None] = asyncio.create_task(self._consume())
+
+    def offer(self, pages: Sequence[PageImage], texts: Mapping[int, str]) -> None:
+        """Take one recognised batch, from the extraction thread. Never raises.
+
+        Waiting is the backpressure — `PAGE_STREAM_DEPTH` batches is the memory bound, and the
+        extraction thread waits here while the queue is full — and it is bounded, for the
+        reason the class docstring gives. A stream that has already stopped taking batches
+        returns immediately: `_retain_pages` is going to render those pages anyway.
+        """
+        if self._closed or self._discarding or not pages:
+            return
+        try:
+            future = asyncio.run_coroutine_threadsafe(self._provide(pages, texts), self._loop)
+            future.result(PAGE_STREAM_OFFER_TIMEOUT_SECONDS)
+        except Exception:
+            self._discarding = True
+            logger.warning(
+                "The page retention stream stopped taking batches; the pages it did not take "
+                "are rendered by the retention pass",
+                exc_info=True,
+                extra={
+                    "document_id": str(self._document_id),
+                    "ingestion_stream_pages": len(pages),
+                },
+            )
+
+    async def _provide(self, pages: Sequence[PageImage], texts: Mapping[int, str]) -> None:
+        await self._queue.put((tuple(pages), dict(texts)))
+
+    async def _consume(self) -> None:
+        """Store and embed batches until `finish` says there are no more."""
+        while True:
+            item = await self._queue.get()
+            if item is None:
+                return
+            if self._discarding:
+                continue
+            pages, texts = item
+            try:
+                retained = await self._ingestor._retain_batch(
+                    pages, texts, document_id=self._document_id
+                )
+            except Exception:
+                # Retaining a page never fails the document — §10.3.3's flag-rather-than-delete
+                # one layer out. The stream stops, and `_retain_pages` renders and retries
+                # whatever this consumer did not keep.
+                self._discarding = True
+                logger.warning(
+                    "A batch of page retention failed; those pages are rendered by the "
+                    "retention pass",
+                    exc_info=True,
+                    extra={"document_id": str(self._document_id)},
+                )
+                continue
+            self._retained.update({page.number: page for page in retained})
+
+    async def finish(self) -> dict[int, _RetainedPage]:
+        """Stop accepting batches, drain the consumer, and return what it retained.
+
+        Idempotent, and safe after `abandon` — an abandoned stream returns what it has. The
+        sentinel is queued *behind* any batch already accepted, so nothing queued is dropped.
+        """
+        if not self._closed:
+            self._closed = True
+            await self._queue.put(None)
+        await asyncio.gather(self._consumer, return_exceptions=True)
+        return dict(self._retained)
+
+    async def abandon(self) -> None:
+        """Finish or cancel the stream. Every path out of `_document` calls it.
+
+        Cancels rather than drains: the document is not going to be written, so there is
+        nothing left worth storing — and a thread cannot be interrupted, so a cancelled
+        consumer's storage or embed call finishes and its result is dropped.
+        """
+        if not self._closed:
+            self._closed = True
+            self._consumer.cancel()
+        await asyncio.gather(self._consumer, return_exceptions=True)
+
+
+def _discard(task: asyncio.Task[Any]) -> None:
+    """Let a prefetched render go: cancel it if it is running, never leave its error behind.
+
+    The prefetch exists to overlap one batch's render with the previous batch's store and
+    embed; when that loop ends early — an error, a cancellation — the batch it was rendering
+    is no longer wanted. PDFium cannot be stopped mid-render, so a cancelled task's thread
+    finishes, releases `PDFIUM_LOCK`, and its result is dropped.
+    """
+    if task.done():
+        if not task.cancelled():
+            task.exception()
+        return
+    task.cancel()
 
 
 async def _resolve_silo(
@@ -761,7 +1047,7 @@ async def _supersede_document(session: AsyncSession, document_id: uuid.UUID) -> 
     function already removed them: a vector exists only so a chunk can be found.
 
     **`corpus_page_embeddings` is deleted here too, not only overwritten by the upsert in
-    `_embed_pages`** (§33.1 item 5). `add_page_embedding` upserts by `(document_id, page,
+    `_write_pages`** (§33.1 item 5). `add_page_embedding` upserts by `(document_id, page,
     model)`, which replaces a page that still exists in the new version — but a re-scan
     that produced *fewer* pages than before would otherwise leave the extra pages' vectors
     behind forever: their own `corpus_chunks` rows are retired, so `VisualPageSource` would
