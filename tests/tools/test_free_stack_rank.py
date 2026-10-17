@@ -374,6 +374,42 @@ def test_the_command_line_ranks_a_lattice_when_asked_to(
         rank.main(["--split", "heldout", "--lattice", "--configs", "A1", "--variants", "bogus"])
 
 
+def test_the_lattice_path_honours_the_per_language_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`--limit-queries` is used by both paths.
+
+    The lattice path read every query it covered whatever the flag said, so a run meant to be a
+    handful of triples ranked a whole configuration's worth — a silent overspend, and it is how a
+    one-triple control became a hundred paid calls.
+    """
+    seen: dict[str, object] = {}
+
+    async def fake(split: data.Split, **options: object) -> int:
+        seen.update(split=split, **options)
+        return 0
+
+    monkeypatch.setattr(rank, "run_lattice", fake)
+
+    assert (
+        rank.main(
+            [
+                "--split",
+                "heldout",
+                "--lattice",
+                "--configs",
+                "A1",
+                "--variants",
+                "question",
+                "--limit-queries",
+                "2",
+            ]
+        )
+        == 0
+    )
+    assert seen["per_language"] == 2
+
+
 async def test_no_database_is_unrunnable(
     settings: AppSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1100,6 +1100,30 @@ def needed_pairs(
     return pairs
 
 
+def grades_destination(
+    split_: data.Split, *, languages: frozenset[str] | None, enriched: bool, into: str = ""
+) -> Path:
+    """Which grades file a run writes.
+
+    The held-out round's pairs go to its own file, the language-agnostic close-out's to the added
+    one, and the enrichment work's to theirs — a pair is written where the analysis that reads it
+    looks. `into` states that choice outright, which is what a reconciliation needs: a pair pooled
+    because a changed rule made it pageable belongs to the family whose pool grew, not to whichever
+    default the command's other arguments happened to select.
+    """
+    if enriched:
+        return data.enriched_grades_path(split_)
+    if into:
+        return {
+            "round": data.grades_path(split_),
+            "close-out": data.close_out_grades_path(split_),
+            "added": data.added_grades_path(split_),
+        }[into]
+    if languages is None:
+        return data.grades_path(split_)
+    return data.added_grades_path(split_)
+
+
 async def grade(
     split_: data.Split,
     *,
@@ -1109,18 +1133,27 @@ async def grade(
     scope: str = "all",
     whole_pool: bool = False,
     enriched: bool = False,
+    selection: frozenset[str] = frozenset(),
+    into: str = "",
 ) -> int:
     """Grade the pooled pairs that have no grade, blind, with the held-out round's grader.
 
     `languages` restricts grading to the pairs `needed_pairs` names for those question languages;
     without it every pooled pair is graded, which is what the held-out round did. `enriched` grades
     the enrichment work's pages, into the file of their own.
+
+    `selection` restricts the run to named queries and `into` names the grades file to write, which
+    together are how a pool that grew after a rule changed — a work that is only now pageable — is
+    graded without re-grading anything the round already paid for: the pairs are the selection's
+    own, and they are written to the file the family that reads them already uses.
     """
     settings = load_settings(Environment.LOCAL)
     if not settings.inference_api_key:
         print("unrunnable: INFERENCE_API_KEY is not set, so there is no grader")  # noqa: T201
         return 2
     works = load_works(split_, enriched=enriched)
+    if selection:
+        works = {pair: work for pair, work in works.items() if pair[0] in selection}
     needed = (
         needed_pairs(split_, languages, scope, whole_pool=whole_pool, enriched=enriched)
         if languages is not None
@@ -1136,12 +1169,7 @@ async def grade(
         for pair, mark in data.load_all_grades(split_, added=True, enriched=enriched).items()
         if mark >= 0
     }
-    if languages is None:
-        destination = data.grades_path(split_)
-    elif enriched:
-        destination = data.enriched_grades_path(split_)
-    else:
-        destination = data.added_grades_path(split_)
+    destination = grades_destination(split_, languages=languages, enriched=enriched, into=into)
     pools: dict[str, list[Work]] = {}
     for (query_id, key), work in sorted(works.items()):
         if (query_id, key) not in done:
@@ -1155,6 +1183,8 @@ async def grade(
         inputs={
             "grader_prompt": grader_digest(),
             "works": provenance.digest_text("\n".join(f"{q}\t{k}" for q, k in sorted(works))),
+            "queries": ",".join(sorted(selection)),
+            "into": into,
         },
     )
     append(data.runs_path(), [head])
@@ -1294,6 +1324,20 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="with --languages: grade the enrichment work's pages, into the file of their own",
     )
+    grade_command.add_argument(
+        "--queries",
+        default="",
+        help=(
+            "comma-separated query ids to restrict the run to, so a pool that grew is graded "
+            "without re-grading pairs the round already paid for"
+        ),
+    )
+    grade_command.add_argument(
+        "--into",
+        choices=["round", "close-out", "added"],
+        default="",
+        help="the grades file to write, for a pair that belongs to the family whose pool grew",
+    )
 
     arguments = parser.parse_args(argv)
     if arguments.command == "gate":
@@ -1340,6 +1384,8 @@ def main(argv: list[str] | None = None) -> int:
             scope=arguments.scope,
             whole_pool=arguments.whole_pool,
             enriched=arguments.enriched,
+            selection=frozenset(name for name in arguments.queries.split(",") if name),
+            into=arguments.into,
         )
     )
 
