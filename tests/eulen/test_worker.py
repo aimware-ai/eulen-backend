@@ -24,7 +24,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Coroutine
-from typing import Any
+from typing import Any, Final
 
 import httpx2
 import pytest
@@ -231,7 +231,6 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         deliver_outbound_events,
         snapshot_health,
         roll_usage_windows,
-        sweep_exports,
         sweep_superseded_chunks,
         sweep_stalled_ingestions,
         sweep_exports,
@@ -1275,6 +1274,14 @@ async def test_a_job_called_directly_holds_no_claim() -> None:
 
 # ------------------------------------------- several pools, one process (§24.2) ---
 
+POSIX_SIGNALS: Final = sys.platform != "win32"
+"""Whether this platform delivers `SIGTERM` to a running loop.
+
+A named constant rather than the comparison inline: the type checker folds a literal
+`sys.platform` test against the platform it is running on, which makes the rest of a test
+guarded that way *unreachable* to `mypy --strict` on one of the two platforms.
+"""
+
 
 def _pool_worker(
     pool: ArqRedis, ctx: dict[str, Any], queue_name: str, job: JobFn, max_jobs: int
@@ -1324,9 +1331,14 @@ async def test_one_process_serves_each_pool_with_one_context_and_redelivers_on_s
         return "never"
 
     workers = [_pool_worker(pool, ctx, first, quick, 3), _pool_worker(pool, ctx, second, held, 7)]
+    # Fresh ids every run. ARQ keys a job at `arq:job:<id>` — a **global** key, not one per
+    # queue — and `enqueue_job` returns `None` when that id already exists, so fixed ids made
+    # this test pass once per Redis database and then time out waiting for jobs that were
+    # never enqueued.
+    quick_id, held_id = (uuid.uuid4().hex for _ in range(2))
     try:
-        await observer.enqueue_job("job", _queue_name=first, _job_id="quick")
-        await observer.enqueue_job("job", _queue_name=second, _job_id="held")
+        await observer.enqueue_job("job", _queue_name=first, _job_id=quick_id)
+        await observer.enqueue_job("job", _queue_name=second, _job_id=held_id)
         supervising = asyncio.create_task(
             supervise(workers, pool, ctx, startup=startup, shutdown=shutdown)
         )
@@ -1335,8 +1347,16 @@ async def test_one_process_serves_each_pool_with_one_context_and_redelivers_on_s
             while len(seen) < 2:
                 await asyncio.sleep(0.05)
         assert [worker.max_jobs for worker in workers] == [3, 7]
-        assert {job for job, _ in seen} == {"quick", "held"}
+        assert {job for job, _ in seen} == {quick_id, held_id}
         assert seen[0][1] is seen[1][1], "one set of collaborators for every pool"
+
+        if not POSIX_SIGNALS:
+            # `loop.add_signal_handler` is not implemented on Windows, so `supervise` installs
+            # no handler (`contextlib.suppress(NotImplementedError)`) and `raise_signal` would
+            # terminate *this* process rather than the workers. The half above — one worker
+            # per pool, each with its own concurrency, and one context between them — is the
+            # platform-independent claim, and it has been asserted.
+            pytest.skip("POSIX signal semantics are unavailable on Windows")
 
         signal.raise_signal(signal.SIGTERM)
         async with asyncio.timeout(20):
