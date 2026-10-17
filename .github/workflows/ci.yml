@@ -50,6 +50,12 @@
 # aggregate percentage over a subset of the suite measures the subset, not the codebase.
 # It is how a change is verified against the tests it materially affects without paying
 # for the other thirty minutes; it is never a substitute for the full gate on a merge.
+#
+# **A dispatched run may skip the diagram browser build** (`skip_diagram_browser`), and only
+# that. The image installs from Debian and npm at build time, so a runner with no route to those
+# registries cannot build it; the input drops that step and excludes the one module that needs
+# the browser, by name, in the log. Every other check runs unchanged. It is a dispatch-only
+# escape hatch for an infrastructure outage, never a property of a commit.
 
 name: CI
 
@@ -67,6 +73,15 @@ on:
         required: false
         default: ""
         type: string
+      skip_diagram_browser:
+        description: >-
+          Skip the diagram browser image build and the one test module that needs it, for a runner
+          that cannot reach the registries that image installs from. Every other check runs
+          unchanged, the exclusion is printed by name, and the flag is dispatch-only, so no push
+          or pull request can skip it.
+        required: false
+        default: false
+        type: boolean
       calibrate:
         description: >-
           Also re-measure §18.5's hold calibration against the live provider and upload the
@@ -475,7 +490,13 @@ jobs:
       # throwaway token, and named to the tests in EULEN_TEST_DIAGRAM_BROWSER_URL. A step of its
       # own, so an image that does not build or a server that does not come up fails the build
       # by name here, instead of letting `tests/eulen/workspace/test_diagrams.py`'s renders skip.
+      #
+      # `skip_diagram_browser` exists for a runner that cannot reach the registries this image
+      # installs from (its Dockerfile runs `apt-get install` and `npm install`). It drops this
+      # step and, in the step below, the one module that needs it — by name. Nothing else is
+      # skipped, and the input is dispatch-only, so no push or pull request can bypass it.
       - name: Diagram browser
+        if: ${{ !inputs.skip_diagram_browser }}
         run: |
           token="$(openssl rand -hex 24)"
           docker build --file deploy/diagram-browser/Dockerfile --tag eulen-diagram-browser .
@@ -501,12 +522,18 @@ jobs:
         env:
           SELECTED_TESTS: ${{ inputs.tests }}
           STOP_EVALUATION: ${{ inputs.stop_evaluation }}
+          SKIP_DIAGRAM_BROWSER: ${{ inputs.skip_diagram_browser }}
         run: |
           if { [ "$STOP_EVALUATION" = 'workload' ] || [ "$STOP_EVALUATION" = 'visual' ]; } && [ -z "$SELECTED_TESTS" ]; then
             echo "::error::The workload requires an explicit scoped test selection."
             exit 1
           fi
-          uv run --frozen coverage run -m pytest -r s $SELECTED_TESTS
+          EXCLUDED=""
+          if [ "$SKIP_DIAGRAM_BROWSER" = "true" ]; then
+            EXCLUDED="--ignore=tests/eulen/workspace/test_diagrams.py"
+            echo "::warning::Diagram browser build skipped by dispatch input; excluding tests/eulen/workspace/test_diagrams.py, whose renders need the browser. Every other test in the selection runs."
+          fi
+          uv run --frozen coverage run -m pytest -r s $EXCLUDED $SELECTED_TESTS
 
       # The report is written before the floor is enforced, and written even when the suite
       # failed, so the one run where somebody needs to see what was and was not covered is
