@@ -1117,7 +1117,8 @@ async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_i
 ) -> None:
     """The deadline-prep search was lexical-only: nothing gave the task an embedder. Now its
     query is embedded as a turn's is, the vector ranks the search, and the embedding call is one
-    of the task's own ledger lines (§10.5, §18.9)."""
+    of the task's own ledger lines (§10.5, §18.9) — beside the two `agent_task` lines the run
+    writes on that one action: the increment, and the card set §16.3 asks for."""
     user_id = await _student(api, identity, subscribe)
     task_id, _ = await _task(
         api,
@@ -1155,7 +1156,13 @@ async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_i
             .scalars()
             .all()
         )
-    assert sorted(line.purpose for line in lines) == [AGENT_TASK, ComputePurpose.EMBEDDING.value]
+    # One action, three lines: the increment, the card set §16.3 asks for on the run's own
+    # hold, and the query vector that ranked the search.
+    assert sorted(line.purpose for line in lines) == [
+        AGENT_TASK,
+        AGENT_TASK,
+        ComputePurpose.EMBEDDING.value,
+    ]
     assert action.charged_credits == sum(line.credits for line in lines)
 
 
@@ -1193,7 +1200,10 @@ async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style
     await _run_next(agent, task_id, _collaborators(agent))
 
     assert asked == ["my statistics final"]
-    [request] = provider.bodies(AGENT_TASK)
+    # The run's first `AGENT_TASK` call is the increment the skill shapes; the second is the
+    # card set `_store_cards` asks for (§16.3), which carries no skill body of its own and
+    # searches for nothing.
+    request = provider.bodies(AGENT_TASK)[0]
     assert "Write it as a one-page revision sheet." in request["messages"][-1]["content"]
 
 
