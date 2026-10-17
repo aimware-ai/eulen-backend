@@ -589,18 +589,28 @@ async def test_an_imported_reference_is_read_when_the_turn_names_it(database: Da
     assert [passage.chunk_id for passage in outcome.passages] == [chunk]
 
 
-async def test_an_imported_reference_is_never_read_by_an_unscoped_turn(
-    database: Database,
-) -> None:
-    """Its one chunk is a title, authors and a DOI. Competing with the student's uploads for
-    every question would be noise, so it is read only when asked for."""
+async def test_an_imported_reference_is_read_by_an_unscoped_turn(database: Database) -> None:
+    """An imported record is the student's own material, alongside their uploads.
+
+    Founder decision 2026-10-13 (`library.PERSONAL_KINDS`: "two kinds, not one"): a student's
+    Library holds their uploads and pinned passages *and* the bibliographic records they
+    imported from a reference manager, so both are read without the turn naming them.
+    Ownership is what keeps the rung honest — an *ownerless* `paper` is the academic rung's
+    cached work and is refused in the unscoped direction (`test_library_scopes.py`: "an
+    externally retrieved paper is not the student's own material").
+
+    §22.4's disclosure follows the document: a paper is described as academic literature, never
+    as the student's own material.
+    """
     async with database.session() as session:
         student = await _student(session, "noise")
-        await _document(session, kind=DocumentKind.PAPER, owner=student)
+        _, chunk = await _document(session, kind=DocumentKind.PAPER, owner=student)
 
     outcome = await _rung(database, owned=True).search(_request(user_id=student))
 
-    assert outcome.passages == ()
+    assert outcome.state is CapabilityState.OK
+    assert [passage.chunk_id for passage in outcome.passages] == [chunk]
+    assert outcome.passages[0].disclosure == "peer-reviewed or preprint literature"
 
 
 async def test_another_students_imported_reference_cannot_be_named(database: Database) -> None:
@@ -622,19 +632,23 @@ async def test_another_students_imported_reference_cannot_be_named(database: Dat
     assert by_item.passages == () and by_document.passages == ()
 
 
-async def test_a_corpus_paper_is_not_the_students_own_material(database: Database) -> None:
-    """Cached papers are `paper` too, and ownerless. Naming one by id must not make the
-    student's own rung serve it as if it were theirs."""
+async def test_a_named_corpus_paper_is_served_as_an_academic_source(database: Database) -> None:
+    """Cached papers are `paper` too, and ownerless. A turn that names one is answered — for a
+    saved source the named id is the authority (`library.SAVED_KINDS`, founder decision
+    2026-10-13) — and the passage is described as the academic work it is, never as the
+    student's own material. The unscoped direction stays closed
+    (`test_library_scopes.py`'s "externally retrieved paper")."""
     async with database.session() as session:
         student = await _student(session, "cached")
-        cached, _ = await _document(session, kind=DocumentKind.PAPER, owner=None)
+        cached, chunk = await _document(session, kind=DocumentKind.PAPER, owner=None)
 
     outcome = await _rung(database, owned=True).search(
         _request(user_id=student, scope=_scope(cached))
     )
 
-    assert outcome.passages == ()
-    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.state is CapabilityState.OK
+    assert [passage.chunk_id for passage in outcome.passages] == [chunk]
+    assert outcome.passages[0].disclosure == "peer-reviewed or preprint literature"
 
 
 async def test_a_bookmarked_book_without_a_licence_is_never_read(database: Database) -> None:

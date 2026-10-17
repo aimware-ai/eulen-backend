@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.models import User
 from eulen.data.engine import Database
 from eulen.knowledge import corpus, library
-from eulen.knowledge.models import CapabilityState, DocumentKind
+from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.knowledge.sources import SourceRequest
@@ -145,21 +145,29 @@ async def test_an_externally_retrieved_paper_is_not_the_students_own_material(
 # ------------------------------------------------------------ §10.6's explicit scope ---
 
 
-async def test_a_scoped_turn_reaches_a_bookmarked_book(database: Database) -> None:
-    """A bookmark points at a document the student did not create, so a turn scoped to it is
-    the one way to retrieve it — and the book library rung is still excluded for that scope
-    (`test_library.py`), which is why the personal rung must reach it."""
+async def test_a_scoped_turn_reaches_a_bookmarked_book_through_the_library_rung(
+    database: Database,
+) -> None:
+    """A bookmark points at a document the student did not create, so a turn scoped to it is the
+    one way to retrieve it — and the **book-library rung** answers, not the personal one: a
+    bookmarked book is not the student's own material (`library.SAVED_KINDS`, founder decision
+    2026-10-13), and the rung that holds it is the one that serves it. The personal rung steps
+    aside for the same scope (`test_library.py`: "a bookmarked book is read from the item the
+    student sees"), so no document is served by two rungs.
+
+    §22.4: the disclosure follows the document, so a book is course material whichever rung
+    found it.
+    """
     async with database.session() as session:
         owner = await _user(session)
         bookmarked = await _document(session, kind=DocumentKind.BOOK, owner=None, title="A book")
 
-    outcome = await _rung(database, owned=True).search(
+    outcome = await _rung(database).search(
         _request(user_id=owner, scope=Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(bookmarked,)))
     )
 
     assert outcome.state is CapabilityState.OK
     assert outcome.passages[0].document_title == "A book"
-    # §22.4: a book is course material, whichever rung answered for it.
     assert outcome.passages[0].disclosure == "course material"
 
 
@@ -180,24 +188,33 @@ async def test_a_scoped_turn_reaches_a_bookmarked_web_page_with_its_own_disclosu
     assert outcome.passages[0].disclosure == "a general web page, not an academic source"
 
 
-async def test_a_scope_naming_another_students_document_returns_nothing(
+async def test_a_scope_naming_another_students_document_steps_the_rung_aside(
     database: Database,
 ) -> None:
-    """An explicit scope is not an authorization: the tenant predicate still applies, and the
-    answer is `empty` for the named set rather than a passage from someone else's upload."""
+    """An explicit scope is not an authorization: the tenant predicate still applies.
+
+    Two layers hold the same line. At submission, `library.unavailable_scope_ids` reports the
+    entry as unusable — one answer for "does not exist", "is someone else's", "was deleted" and
+    "is not cleared", so a student cannot probe which identifiers belong to someone else
+    (`c6b0666`). At retrieval, a rung that holds none of what was named steps aside —
+    `scope_excluded` — rather than reporting `empty` about material it was never allowed to
+    search (`CorpusSource._holds_any`).
+    """
     async with database.session() as session:
         owner = await _user(session)
         other = await _user(session)
         theirs = await _document(
             session, kind=DocumentKind.USER_UPLOAD, owner=other, title="Theirs"
         )
+        scope = Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(theirs,))
+        refused = await library.unavailable_scope_ids(session, scope, user_id=owner)
 
-    outcome = await _rung(database, owned=True).search(
-        _request(user_id=owner, scope=Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(theirs,)))
-    )
+    outcome = await _rung(database, owned=True).search(_request(user_id=owner, scope=scope))
 
+    assert refused == (theirs,)
     assert outcome.passages == ()
-    assert outcome.state is CapabilityState.EMPTY
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.SCOPE_EXCLUDED
 
 
 async def test_a_scope_narrowing_to_a_document_with_no_match_is_empty_not_absent(
