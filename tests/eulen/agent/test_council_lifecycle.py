@@ -150,6 +150,29 @@ async def test_a_session_completes_stores_every_call_in_order_and_notifies_once(
         NotificationCategory.COUNCIL_READY
     ]
     assert world.stream.kinds(str(session_id)) == [EventKind.DONE.value]
+    # §7.5's progress channel, which is where Council progress belongs: one event per stage
+    # boundary, in the order the stages ran, each naming its session and carrying nothing about
+    # the calls behind it. A client watching the deliberation sees it unfold instead of polling
+    # `GET /v1/council/sessions/{id}` for it.
+    assert [
+        (key, event.kind.value, event.data) for key, event in world.notifications.published
+    ] == [
+        (
+            str(world.user.id),
+            EventKind.COUNCIL_STAGE.value,
+            {"session_id": str(session_id), "stage": CouncilStage.TAKE.value},
+        ),
+        (
+            str(world.user.id),
+            EventKind.COUNCIL_STAGE.value,
+            {"session_id": str(session_id), "stage": CouncilStage.REVIEW.value},
+        ),
+        (
+            str(world.user.id),
+            EventKind.COUNCIL_STAGE.value,
+            {"session_id": str(session_id), "stage": CouncilStage.SYNTHESIS.value},
+        ),
+    ]
 
 
 async def test_a_crash_after_commit_preserves_the_council_notice_without_duplicate_rows(
@@ -273,6 +296,11 @@ async def test_the_last_attempt_failing_releases_the_hold_and_does_not_say_the_s
     assert all(line.attribution is Attribution.PLATFORM for line in await _lines(world, row))
     assert world.notifier.raised == []
     assert world.stream.kinds(str(session_id)) == [EventKind.ERROR.value]
+    # Progress never outruns the outcome: the take stage finished and was announced, the review
+    # stage failed and was not, and nothing said "ready" about a session with no answer.
+    assert [event.data["stage"] for _, event in world.notifications.published] == [
+        CouncilStage.TAKE.value
+    ]
 
 
 async def test_a_cancel_stops_before_the_next_call_and_charges_for_what_was_done(
@@ -481,13 +509,19 @@ async def test_a_session_whose_stream_and_push_are_down_still_completes_and_is_r
     session_id = await _start(world)
     collaborators = _collaborators(world)
     stream = _Unreachable()
+    progress = _Unreachable()
     collaborators.stream = stream  # type: ignore[assignment]
+    collaborators.notifications = progress  # type: ignore[assignment]
     monkeypatch.setattr(world.notifier, "deliver", undeliverable)
 
     assert (await council.execute(session_id, collaborators)).status == "completed"
 
     assert (await _row(world, session_id)).status is CouncilStatus.COMPLETED
     assert stream.attempted >= 1
+    # A progress event is a courtesy the deliberation does not depend on: an unreachable
+    # channel costs the student the event, never their answer (§7.5's delivery is after the
+    # commit that decided it, and its failure is not the run's).
+    assert progress.attempted == 3
     async with world.database.session() as session:
         found = await session.execute(
             select(Notification).where(Notification.user_id == world.user.id)

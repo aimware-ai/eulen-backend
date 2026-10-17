@@ -72,7 +72,7 @@ from eulen.chat.schemas import (
     TurnRequestPatch,
     TurnRequestResponse,
 )
-from eulen.chat.streaming import KEEP_ALIVE, ThreadActivity
+from eulen.chat.streaming import KEEP_ALIVE, TERMINAL, NotificationStream, ThreadActivity
 from eulen.knowledge import scope as scoping
 from eulen.knowledge.scope import Scope
 from eulen.workspace.diagrams import inline_diagrams
@@ -699,21 +699,40 @@ async def events(
     principal: PrincipalDep,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
 ) -> StreamingResponse:
-    """§7.5's single authenticated notification stream.
+    """§7.5's single authenticated notification stream: live, and resumable with
+    `Last-Event-ID`.
 
     One stream carries every asynchronous notification — agent-task results, Council
     progress, recap ready, usage-window warnings (§17.4). **SSE, never WebSocket**
     (§32.27): all of it is server→client, and a second connection lifecycle would buy
     nothing.
 
-    Phase 6 ships the channel and its reattachment; the notifications themselves arrive
-    with the phases that produce them, each publishing here rather than opening a stream
-    of its own.
+    **What was missed, then what happens next.** A client is given everything published since
+    `Last-Event-ID` — everything, where it carries none — and the connection then stays open for
+    what arrives while it watches, which is what "asynchronous" means for a deliberation that
+    runs for minutes: each stage reaches the student when it happens rather than on their next
+    reconnect. A terminal event ends the stream, as it ends a generation's, so a client that has
+    been told a finished task is finished reconnects on its own terms.
+
+    The quiet stretches are filled with a keep-alive comment, and every stream this process
+    follows is read over `StreamHub`'s single connection (§7.5, §7.9) — an idle watcher costs no
+    Redis connection of its own.
     """
     runtime = runtime_of(request)
 
     async def frames() -> AsyncIterator[str]:
-        for event in await runtime.notifications.since(str(principal.user_id), after=last_event_id):
-            yield event.sse()
+        events = runtime.hub.follow(
+            NotificationStream.key(str(principal.user_id)), after=last_event_id
+        )
+        try:
+            async for event in events:
+                if event is None:
+                    yield KEEP_ALIVE
+                    continue
+                yield event.sse()
+                if event.kind in TERMINAL:
+                    return
+        finally:
+            await events.aclose()
 
     return _stream(frames())

@@ -171,6 +171,21 @@ class EventKind(StrEnum):
     the thread's activity stream, which is how a study group watching a shared thread sees a
     member's run (`GET /v1/threads/{id}/activity`)."""
 
+    COUNCIL_STAGE = "council_stage"
+    """One Council stage's calls have all finished (§13.2, Phase 10).
+
+    Carries the session it belongs to and which stage — `take`, `review` or `synthesis`, the
+    same three words a take row's own `stage` returns — and nothing else. Published on the
+    per-user channel, which is where §7.5 places Council progress, so the page already
+    watching that student's notifications learns the deliberation has moved on without
+    polling it.
+
+    **A boundary, never a result.** What a stage produced stays where it is read from
+    (`GET /v1/council/sessions/{id}`): this says there is more to render, not what it says.
+    No model identity, no role prompt and no count of anything internal rides on it (§13.2,
+    §26.3).
+    """
+
     NOTIFICATION = "notification"
     """One of §17.4's notifications, on the per-user channel (Phase 12).
 
@@ -387,7 +402,8 @@ class NotificationStream:
         self._connection = connection
 
     @staticmethod
-    def _key(user_id: str) -> str:
+    def key(user_id: str) -> str:
+        """The Redis key a student's channel lives under — what `StreamHub` follows."""
         return namespaced_key(KeyRole.GENERATION_STREAM, "events", user_id)
 
     async def publish(self, user_id: str, event: Event) -> Event:
@@ -396,14 +412,14 @@ class NotificationStream:
             {"kind": event.kind.value, "data": dict(event.data)}, ensure_ascii=False
         )
         client = self._connection.client
-        stored = await client.xadd(self._key(user_id), {FIELD: payload})
-        await client.pexpire(self._key(user_id), int(NOTIFICATION_TTL.total_seconds() * 1000))
+        stored = await client.xadd(self.key(user_id), {FIELD: payload})
+        await client.pexpire(self.key(user_id), int(NOTIFICATION_TTL.total_seconds() * 1000))
         return Event(kind=event.kind, data=event.data, id=str(stored))
 
     async def since(self, user_id: str, *, after: str | None) -> list[Event]:
         """Everything queued since `after`, exclusive."""
         start = f"({after}" if after else "-"
-        entries = await self._connection.client.xrange(self._key(user_id), min=start)
+        entries = await self._connection.client.xrange(self.key(user_id), min=start)
         return [
             Event(
                 kind=EventKind(json.loads(fields[FIELD])["kind"]),
@@ -652,6 +668,15 @@ def research_progress(
     if message_id is not None:
         data["message_id"] = message_id
     return Event(kind=EventKind.RESEARCH_PROGRESS, data=data)
+
+
+def council_stage(*, session_id: str, stage: str) -> Event:
+    """One Council stage's calls have all finished (§13.2, Phase 10).
+
+    `session_id` is the session the stage belongs to, because the channel it travels on is the
+    student's rather than the session's: one student may have several deliberations running and
+    the event has to say which one moved. See `EventKind.COUNCIL_STAGE`."""
+    return Event(kind=EventKind.COUNCIL_STAGE, data={"session_id": session_id, "stage": stage})
 
 
 def notification_event(*, notification_id: str, category: str, payload: Mapping[str, Any]) -> Event:

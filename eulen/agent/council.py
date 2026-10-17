@@ -54,6 +54,11 @@ takes that finished are read back, not asked again, and the review stage starts 
 stored `reasoning_effort` is the setting the hold was sized for and the setting every call runs
 at, whatever the student's dial says by the time the session starts. When one call of a
 concurrent stage fails, its siblings are cancelled rather than left running unrecorded.
+
+**Each stage's completion is announced as it happens**, on §7.5's per-student channel — the one
+stream §7.5 names for Council progress — so a deliberation is watched unfolding rather than
+polled (§13.2's "visibly shown", `EULEN_UX_BLUEPRINT.md` §4.7). The event carries the stage and
+the session; the deliberation itself is read where it already is, `GET /v1/council/sessions/{id}`.
 """
 
 from __future__ import annotations
@@ -87,7 +92,14 @@ from eulen.agent.checkpoint import message_from_json, message_to_json
 from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, CouncilTake
 from eulen.agent.runs import Outcome
 from eulen.agent.toolloop import StopRequestedError
-from eulen.chat.streaming import GenerationStream, NotificationStream, done, error, stopped
+from eulen.chat.streaming import (
+    GenerationStream,
+    NotificationStream,
+    council_stage,
+    done,
+    error,
+    stopped,
+)
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient, InferenceRequest
@@ -610,14 +622,41 @@ class _Execution:
         await _all([self._take(index, effort) for index in owed])
         done_rows = await self._rows()
         takes = [done_rows[(CouncilStage.TAKE, i)] for i in range(self.panelists)]
+        await self._stage_finished(CouncilStage.TAKE)
 
         owed = [i for i in range(self.panelists) if (CouncilStage.REVIEW, i) not in done_rows]
         await _all([self._review(index, effort, takes) for index in owed])
         done_rows = await self._rows()
         reviews = [done_rows[(CouncilStage.REVIEW, i)] for i in range(self.panelists)]
+        await self._stage_finished(CouncilStage.REVIEW)
 
         if (CouncilStage.SYNTHESIS, 0) not in done_rows:
             await self._synthesise(effort, takes, reviews)
+        await self._stage_finished(CouncilStage.SYNTHESIS)
+
+    async def _stage_finished(self, stage: CouncilStage) -> None:
+        """Announce one finished stage on the student's own channel (§7.5, §13.2).
+
+        After the stage's rows are stored, never before: a client told a stage is in can read all
+        of it, which is what makes the event worth having. Published on every attempt that reaches
+        the boundary, a resumed one included — the previous attempt may have died between storing
+        a stage and announcing it, and a stage that is genuinely finished is still finished
+        however many times that is said.
+
+        Never able to fail the session, for the reason `_announce` gives: an unreachable Redis
+        costs the student a progress event, not their deliberation.
+        """
+        try:
+            await self.c.notifications.publish(
+                str(self.claimed.user_id),
+                council_stage(session_id=str(self.claimed.session_id), stage=stage.value),
+            )
+        except Exception:
+            logger.warning(
+                "A Council stage's completion could not be announced",
+                exc_info=True,
+                extra={"council_session_id": str(self.claimed.session_id)},
+            )
 
     async def _take(self, index: int, effort: ReasoningEffort) -> None:
         """One independent panelist's first-pass answer (§13.2 step 2, §13.3)."""

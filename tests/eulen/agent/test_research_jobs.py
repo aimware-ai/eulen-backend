@@ -663,7 +663,31 @@ async def test_council_takes_review_the_others_and_synthesises_in_one_voice(
 
     read = await api.get(f"/v1/council/sessions/{session_id}", headers=bearer(TOKEN))
     assert read.json()["status"] == CouncilStatus.COMPLETED.value
-    assert len(read.json()["takes"]) == 2 * count + 1
+    rows = read.json()["takes"]
+    assert len(rows) == 2 * count + 1
+    # §13.2's stable order, returned rather than only ordered by: `position` is what a review's
+    # "Take N" refers to, so a client resolves that reference from the row carrying it instead of
+    # from where the row happens to sit in the list.
+    assert [(row["stage"], row["position"]) for row in rows] == (
+        [(CouncilStage.TAKE.value, index) for index in range(count)]
+        + [(CouncilStage.REVIEW.value, index) for index in range(count)]
+        + [(CouncilStage.SYNTHESIS.value, 0)]
+    )
+
+    # §7.5 places Council progress on the student's own channel, and each stage is announced as
+    # it finishes — so a client watching the deliberation receives it as it unfolds, rather than
+    # polling `GET /v1/council/sessions/{id}` until the whole thing is in.
+    progress = [
+        event
+        for event in await bounded.notifications.since(str(user_id), after=None)
+        if event.kind is EventKind.COUNCIL_STAGE
+    ]
+    assert [event.data["stage"] for event in progress] == [
+        CouncilStage.TAKE.value,
+        CouncilStage.REVIEW.value,
+        CouncilStage.SYNTHESIS.value,
+    ]
+    assert {event.data["session_id"] for event in progress} == {str(session_id)}
 
     async with bounded.database.session() as session:
         council_row = await session.get(CouncilSession, session_id)
@@ -700,6 +724,12 @@ async def test_a_failed_review_fails_the_session_and_releases_its_hold(
     assert await _ledger_status(bounded, reservation_id) is LedgerStatus.RELEASED
     stages = {take.stage for take in await _takes(bounded, session_id)}
     assert stages == {CouncilStage.TAKE}
+    # The stage that finished was announced; the stage that failed was not. Progress never
+    # outruns the outcome, and a session with no answer says nothing is ready.
+    assert [
+        event.data["stage"]
+        for event in await bounded.notifications.since(str(row.user_id), after=None)
+    ] == [CouncilStage.TAKE.value]
 
 
 async def test_a_council_synthesis_reads_back_with_its_diagrams_judged(

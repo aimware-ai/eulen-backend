@@ -25,7 +25,7 @@ from fastapi import FastAPI, status
 from sqlalchemy import select
 
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus
-from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.accounts.subscriptions import Subscription, Tier, TransitionReason
 from eulen.agent.jobs import RUN_COUNCIL, RUN_DEEP_RESEARCH
 from eulen.agent.models import (
     CouncilSession,
@@ -452,6 +452,14 @@ async def test_a_deployment_with_no_broker_charges_nothing_either(
 # ------------------------------------------------------------------------- Council ---
 
 
+async def _council(api: httpx2.AsyncClient) -> uuid.UUID:
+    created = await api.post(
+        "/v1/council/sessions", json={"question": "Is P equal to NP?"}, headers=bearer(TOKEN)
+    )
+    assert created.status_code == status.HTTP_200_OK, created.text
+    return uuid.UUID(created.json()["id"])
+
+
 async def test_a_council_session_is_reserved_and_dispatched(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
@@ -511,6 +519,110 @@ async def test_another_students_council_session_is_not_found(
     theirs = await api.get(f"/v1/council/sessions/{created.json()['id']}", headers=bearer(OTHER))
 
     assert theirs.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def _backdate(agent: AgentRuntime, session_id: uuid.UUID, *, days: int) -> None:
+    """Move a session's `created_at` into the past.
+
+    Two sessions this test asks for are created microseconds apart, and the list breaks a tie on
+    `id`, so an assertion about *which* of them comes first has to be about the ordering rather
+    than about how two consecutive requests happened to land.
+    """
+    async with agent.database.session() as session:
+        row = await session.get(CouncilSession, session_id)
+        assert row is not None
+        row.created_at = datetime.now(UTC) - timedelta(days=days)
+
+
+async def test_a_students_council_sessions_are_listed_newest_first(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """The audit's finding: a session's id reached a student through the start response or a
+    `COUNCIL_READY` notification, and neither is a way to find it again."""
+    await _escape(api, identity, subscribe)
+    older = await _council(api)
+    await _backdate(agent, older, days=1)
+    newest = await _council(api)
+
+    listed = await api.get("/v1/council/sessions", headers=bearer(TOKEN))
+
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    assert [row["id"] for row in listed.json()] == [str(newest), str(older)]
+    # Metadata for opening one: the deliberation itself is the single-session read.
+    assert set(listed.json()[0]) == {"id", "question", "status", "created_at", "finished_at"}
+    assert listed.json()[0]["question"] == "Is P equal to NP?"
+    assert listed.json()[0]["status"] == CouncilStatus.QUEUED.value
+    assert listed.json()[0]["finished_at"] is None
+
+
+async def test_another_students_council_sessions_are_never_listed(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _escape(api, identity, subscribe)
+    await _council(api)
+    await _escape(api, identity, subscribe, token=OTHER)
+
+    theirs = await api.get("/v1/council/sessions", headers=bearer(OTHER))
+
+    assert theirs.status_code == status.HTTP_200_OK
+    # Empty, not a refusal: the caller has asked nothing, and that is the honest answer to a
+    # caller whose own rows are the only ones this list can ever return.
+    assert theirs.json() == []
+
+
+async def test_a_council_session_list_pages_by_cursor(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§26.3: cursor pagination, and a cursor this API never minted is refused rather than read
+    as "start from the beginning"."""
+    await _escape(api, identity, subscribe)
+    oldest = await _council(api)
+    await _backdate(agent, oldest, days=2)
+    middle = await _council(api)
+    await _backdate(agent, middle, days=1)
+    newest = await _council(api)
+
+    first = await api.get("/v1/council/sessions?limit=2", headers=bearer(TOKEN))
+    assert [row["id"] for row in first.json()] == [str(newest), str(middle)]
+    cursor = first.headers["X-Next-Cursor"]
+    assert cursor in first.headers["Link"]
+
+    second = await api.get(f"/v1/council/sessions?limit=2&cursor={cursor}", headers=bearer(TOKEN))
+    assert [row["id"] for row in second.json()] == [str(oldest)]
+    assert "X-Next-Cursor" not in second.headers
+
+    forged = await api.get("/v1/council/sessions?cursor=not-a-cursor", headers=bearer(TOKEN))
+    assert forged.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_a_downgraded_students_council_history_stays_readable(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """§19.5: Council access goes dormant on downgrade and nothing is deleted. The gate is on
+    *starting* a deliberation, never on reading back one the student already asked for — the
+    reading `GET /v1/council/sessions/{id}` has always had, and this list is the index of it."""
+    user_id = await _escape(api, identity, subscribe)
+    session_id = await _council(api)
+    await subscribe(user_id, Tier.MACH, reason=TransitionReason.DOWNGRADE)
+
+    listed = await api.get("/v1/council/sessions", headers=bearer(TOKEN))
+    read = await api.get(f"/v1/council/sessions/{session_id}", headers=bearer(TOKEN))
+
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    assert [row["id"] for row in listed.json()] == [str(session_id)]
+    assert read.status_code == status.HTTP_200_OK, read.text
 
 
 async def test_a_council_session_no_worker_receives_charges_nothing(
@@ -648,14 +760,6 @@ async def test_a_progress_buffer_without_terminal_publish_ends_from_the_durable_
         streaming.EventKind.RESEARCH_PROGRESS.value,
         streaming.EventKind.STOPPED.value,
     ]
-
-
-async def _council(api: httpx2.AsyncClient) -> uuid.UUID:
-    created = await api.post(
-        "/v1/council/sessions", json={"question": "Is P equal to NP?"}, headers=bearer(TOKEN)
-    )
-    assert created.status_code == status.HTTP_200_OK, created.text
-    return uuid.UUID(created.json()["id"])
 
 
 async def test_cancelling_a_council_session_no_worker_holds_closes_it_and_returns_the_hold(

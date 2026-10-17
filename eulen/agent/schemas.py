@@ -92,6 +92,13 @@ class CouncilTakeResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     stage: str
+    position: int
+    """This row's panelist within its stage, 0-based, and `0` for the synthesis.
+    `council_takes.position` itself (§13.2): the order a deliberation is read in, and what the
+    `Take N` a review names refers to. Not a model identity and not the panelist's role prompt —
+    `agent_role` is the posture's own label. The read route returns rows in this order rather
+    than by `created_at`, because every row one transaction writes shares its instant."""
+
     agent_role: str | None
     content: str
     diagrams: tuple[InlineDiagram, ...] = ()
@@ -108,6 +115,23 @@ class CouncilResponse(BaseModel):
     takes: list[CouncilTakeResponse] = Field(default_factory=list)
     finished_at: datetime | None
     cancel_requested: bool = False
+
+
+class CouncilSessionSummary(BaseModel):
+    """One of a student's Council sessions, as a list shows it (§13.2).
+
+    Metadata only. A session's deliberation is `GET /v1/council/sessions/{id}`: a list is what a
+    student opens one *from*, so it carries the question and where the session got to, never
+    every take of every session they have ever posed.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    question: str
+    status: CouncilStatus
+    created_at: datetime
+    finished_at: datetime | None
 
 
 # ---------------------------------------------------------------- agent tasks ---
@@ -373,6 +397,7 @@ __all__ = [
     "MAX_REQUEST_CHARACTERS",
     "CouncilRequest",
     "CouncilResponse",
+    "CouncilSessionSummary",
     "CouncilTakeResponse",
     "DeepResearchRequest",
     "DeepResearchResponse",

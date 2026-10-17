@@ -9,6 +9,7 @@ assembly, streaming and persistence are the real code — see this package's `co
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -803,3 +804,40 @@ async def test_the_notification_stream_is_authenticated_and_per_student(
     assert response.status_code == status.HTTP_200_OK
     assert response.headers["content-type"].startswith("text/event-stream")
     assert [payload["message_id"] for _, payload in _events(response.text)] == ["task-1"]
+
+
+async def test_the_notification_stream_follows_live_and_ends_on_a_terminal_event(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The channel is followed, not replayed and closed.
+
+    What the route returned was everything recorded so far, and then it ended — so a student
+    watching a Council deliberation in progress, the one case §7.5 names Council progress for,
+    learned about each stage on their client's next reconnect rather than when it happened. The
+    three facts here are that the response is still open while nothing has ended it, that the
+    quiet stretches carry a keep-alive comment through a proxy that would otherwise close the
+    connection, and that an event published *after* it opened arrives on it.
+    """
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    from eulen.chat import streaming
+
+    monkeypatch.setattr(streaming, "KEEP_ALIVE_SECONDS", 0.05)
+    following = asyncio.create_task(api.get("/v1/events", headers=bearer(TOKEN)))
+    await asyncio.sleep(0.2)
+    assert not following.done(), "the stream ended before anything had happened on it"
+
+    await runtime.notifications.publish(
+        str(student), streaming.council_stage(session_id="council-1", stage="take")
+    )
+    await runtime.notifications.publish(str(student), streaming.done(message_id="task-1"))
+
+    response = await following
+
+    assert response.text.startswith(":")  # at least one keep-alive comment came first
+    assert [kind for kind, _ in _events(response.text) if kind] == [
+        streaming.EventKind.COUNCIL_STAGE.value,
+        streaming.EventKind.DONE.value,
+    ]

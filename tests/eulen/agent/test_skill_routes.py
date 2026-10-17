@@ -183,11 +183,18 @@ async def test_another_students_skill_cannot_be_edited_deleted_or_published(
 async def test_the_review_surface_admits_nothing_unsigned(
     api: httpx2.AsyncClient, agent: AgentRuntime
 ) -> None:
-    """§32.52: staff tooling only, authenticated by signature rather than by a student."""
+    """§32.52: staff tooling only, authenticated by signature rather than by a student.
+
+    Every route of the surface, including the read that returns a publication's body: it is a
+    `PUBLIC_PATH` (no principal — its caller is an operator's tooling, not a student), so the
+    authorization sweep's static half does not reach it, and this is what holds it closed.
+    """
     listed = await api.get(REVIEW)
+    read = await api.get(f"{REVIEW}/{uuid.uuid4()}")
     decided = await api.post(f"{REVIEW}/{uuid.uuid4()}/decide", json={"listed": True})
 
     assert listed.status_code == status.HTTP_401_UNAUTHORIZED
+    assert read.status_code == status.HTTP_401_UNAUTHORIZED
     assert decided.status_code == status.HTTP_401_UNAUTHORIZED
 
 
