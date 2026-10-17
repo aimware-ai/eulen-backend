@@ -284,7 +284,7 @@ def test_a_page_that_cannot_be_rendered_enters_the_document_empty_not_missing(
 ) -> None:
     """A page the renderer refuses (an impossible declared size) used to vanish from the book;
     it is now an empty page, so the document's page numbers stay whole, with a warning that the
-    log carries. A flag cannot say so: flags ride on chunks, and an empty page has none."""
+    log carries and a page record flagged `sparse_page` (§32.91), which a chunk could not."""
     real = ocr_module.render_pages
 
     def dropping_page_two(

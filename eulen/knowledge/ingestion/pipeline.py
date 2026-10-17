@@ -64,6 +64,7 @@ from eulen.knowledge.ingestion.checkpoint import (
 from eulen.knowledge.ingestion.chunking import Chunk
 from eulen.knowledge.ingestion.hardening import check_archive, sanitise_pdf
 from eulen.knowledge.ingestion.ocr import render_pages
+from eulen.knowledge.ingestion.pages import PageRecord, page_records
 from eulen.knowledge.ingestion.parsers import (
     DocumentParseError,
     DocumentParser,
@@ -178,6 +179,13 @@ class Extraction:
     than the count would keep passing on a pipeline that had quietly started spending. Empty
     for every born-digital document, and that emptiness is the assertion.
     """
+
+    pages: tuple[PageRecord, ...] = field(default_factory=tuple)
+    """One record per page of a paginated source, the empty ones included (§32.91).
+
+    What `corpus_document_pages` is written from. **Computed with the chunks and not from them**:
+    a page that read as nothing has no chunk to carry a flag, and this is how it stays in the
+    record. Empty for a source with no pages."""
 
     capture: capture.CaptureAssessment | None = None
     """What the capture standard said about an uploaded **image** (`capture.py`), or `None` for
@@ -530,8 +538,9 @@ class Pipeline:
 
         A page that cannot be rendered (an impossible declared size) is not lost: it enters
         the document as an empty page and a warning, so the book keeps its page numbers rather
-        than a page vanishing from it. It carries no `sparse_page` flag, because flags ride on
-        chunks and an empty page has none; the warning, which `_finish` logs, is the record.
+        than a page vanishing from it. It yields no chunk, so the record that says so is its
+        page record (`Extraction.pages`, flagged `sparse_page`, §32.91), beside the warning
+        `_finish` logs.
         """
         assert self._ocr is not None
         resumable = checkpoint is not None and self._resumable is not None
@@ -671,6 +680,7 @@ class Pipeline:
             overlap_characters=self._chunk_overlap,
             thresholds=self._thresholds,
         )
+        advisory = assessment is not None and not assessment.accepted
         if assessment is not None and not assessment.accepted:
             # **Advisory, and on purpose** (`capture.py`'s "not a gate"): a capture below a floor
             # is read, because the floors were measured on dense full-page scans and refuse
@@ -701,6 +711,13 @@ class Pipeline:
             language=language or text_config.dominant_language(document.text),
             triage=triage,
             page_images=images,
+            pages=page_records(
+                document,
+                language=language,
+                ocr_pages=ocr_pages,
+                extra_flags=(QualityFlag.LOW_EXTRACTION_CONFIDENCE,) if advisory else (),
+                thresholds=self._thresholds,
+            ),
             capture=assessment,
             ocr_pages=ocr_pages,
             ocr_billed=ocr_billed,

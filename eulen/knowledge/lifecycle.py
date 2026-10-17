@@ -56,6 +56,7 @@ from eulen.knowledge.models import (
     CorpusChunk,
     CorpusChunkEmbedding,
     CorpusDocument,
+    CorpusDocumentPage,
     CorpusDocumentReferences,
     CorpusPageEmbedding,
     CorpusPageImage,
@@ -220,6 +221,9 @@ async def purge(session: AsyncSession, document_id: uuid.UUID) -> int:
         delete(CorpusPageEmbedding).where(CorpusPageEmbedding.document_id == document_id)
     )
     await forget_pages(session, document_id)
+    await session.execute(
+        delete(CorpusDocumentPage).where(CorpusDocumentPage.document_id == document_id)
+    )
     await session.execute(
         delete(CorpusDocumentReferences).where(CorpusDocumentReferences.document_id == document_id)
     )

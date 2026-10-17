@@ -298,8 +298,8 @@ class RapidOcrEngine:
 
         A page the engine returns nothing for is an empty `ParsedPage` rather than a missing
         one, so the document keeps its page numbers and a page nobody scanned stays
-        distinguishable from one that read as blank. It yields no chunk, and so no
-        `sparse_page` flag: flags ride on chunks.
+        distinguishable from one that read as blank. It yields no chunk, so
+        `corpus_document_pages` is what records it, flagged `sparse_page` (§32.91).
         """
         import numpy as np
         from PIL import Image

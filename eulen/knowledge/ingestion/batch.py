@@ -78,6 +78,7 @@ from eulen.knowledge import text as text_config
 from eulen.knowledge.corpus import EmbedManyFn, PageEmbedded, PageEmbedFn
 from eulen.knowledge.ingestion import INGESTION_VERSION
 from eulen.knowledge.ingestion import manifest as manifest_reader
+from eulen.knowledge.ingestion import pages as page_log
 from eulen.knowledge.ingestion.checkpoint import DatabaseCheckpoint
 from eulen.knowledge.ingestion.hardening import SanitisationError
 from eulen.knowledge.ingestion.manifest import ManifestEntry
@@ -662,6 +663,7 @@ class BookLibraryIngestor:
                         arabic_configuration=self.arabic_configuration,
                     )
                 )
+            await page_log.replace(session, document.id, extraction.pages)
             await self._embed(session, written)
             visual_pages = await self._retain_pages(session, document, extraction)
             return len(written), visual_pages
