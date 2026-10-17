@@ -50,6 +50,15 @@
 # aggregate percentage over a subset of the suite measures the subset, not the codebase.
 # It is how a change is verified against the tests it materially affects without paying
 # for the other thirty minutes; it is never a substitute for the full gate on a merge.
+#
+# **A dispatched selection may also bypass the diagram browser** (`skip_diagram_browser`),
+# and only that: the image build, its container, and `tests/eulen/workspace/test_diagrams.py`,
+# which is the one module that renders through it. It exists because that build has twice
+# failed on a runner whose registry access timed out (`DeadlineExceeded`), which took the
+# whole Test job with it — including the tests that have nothing to do with diagrams. The
+# guard below refuses the bypass on anything but a dispatch with an explicit, nonempty
+# selection, refuses a selection that names the diagram tests, and every use is disclosed in
+# the run's warnings and its step summary. It is never available to a push or a pull request.
 
 name: CI
 
@@ -67,6 +76,15 @@ on:
         required: false
         default: ""
         type: string
+      skip_diagram_browser:
+        description: >-
+          Skip the diagram-browser image build and tests/eulen/workspace/test_diagrams.py.
+          Only valid with an explicit, nonempty `tests` selection, and never on push or pull
+          request. Use when that image cannot build on a runner: the exclusion is disclosed
+          in this run's warnings and step summary.
+        required: false
+        default: false
+        type: boolean
       calibrate:
         description: >-
           Also re-measure §18.5's hold calibration against the live provider and upload the
@@ -470,12 +488,71 @@ jobs:
             libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-noto-core
           uv run --frozen python -c "import weasyprint; print('WeasyPrint', weasyprint.__version__)"
 
+      # The bypass's guard. `inputs.*` is empty on a push or a pull request, so the `if` below
+      # cannot be satisfied there either way — and the event check inside is what makes that a
+      # refusal rather than an assumption. A misuse fails here, before pytest and before the
+      # container the bypass is about.
+      - name: Diagram-browser bypass guard
+        if: ${{ inputs.skip_diagram_browser }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SELECTED_TESTS: ${{ inputs.tests }}
+        run: |
+          if [ "$EVENT_NAME" != 'workflow_dispatch' ]; then
+            echo "::error::skip_diagram_browser is only available to a workflow_dispatch run."
+            exit 1
+          fi
+          if [ -z "${SELECTED_TESTS//[[:space:]]/}" ]; then
+            echo "::error::skip_diagram_browser requires an explicit, nonempty test selection; a full-gate run may not bypass the diagram browser."
+            exit 1
+          fi
+          case "$SELECTED_TESTS" in
+            *test_diagrams.py*)
+              echo "::error::The selection names tests/eulen/workspace/test_diagrams.py, which renders through the diagram browser; run that selection without skip_diagram_browser."
+              exit 1
+              ;;
+          esac
+
+      # Written before pytest runs, so the exclusion is in the summary even on the run where
+      # the suite fails. The warning is what a reader scanning the log sees first.
+      - name: Diagram-browser bypass disclosure
+        if: ${{ !cancelled() && inputs.skip_diagram_browser }}
+        env:
+          SELECTED_TESTS: ${{ inputs.tests }}
+        run: |
+          echo "::warning::skip_diagram_browser is set: the diagram-browser image was not built and tests/eulen/workspace/test_diagrams.py is excluded from this dispatched run."
+          {
+            echo "### Diagram browser bypassed"
+            echo ""
+            echo "This was a \`workflow_dispatch\` run with an explicit selection, so the"
+            echo "diagram-browser image build and the one module that renders through it were"
+            echo "skipped:"
+            echo ""
+            echo "| Excluded | Why |"
+            echo "|---|---|"
+            echo "| \`deploy/diagram-browser\` image build, and its container | \`skip_diagram_browser\` was set |"
+            echo "| \`tests/eulen/workspace/test_diagrams.py\` | renders through that image |"
+            echo ""
+            echo "Everything else ran unchanged: lint, types, the build, every other selected"
+            echo "test, the Tier 1 retrieval evaluation and the memory decision record."
+            echo "\`tests/eulen/workspace/test_diagram_browser.py\` is **not** excluded — it"
+            echo "checks the image's declared Playwright release against \`uv.lock\` without"
+            echo "starting a browser."
+            echo ""
+            echo "Selection: \`${SELECTED_TESTS}\`"
+            echo ""
+            echo "**This is not a passing full gate.** A merge requires a run without this input."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       # §16.4.1's Mermaid renders run in Eulen's diagram browser, and the suite renders through
       # the very image a deployment runs: built from `deploy/diagram-browser/`, started with a
       # throwaway token, and named to the tests in EULEN_TEST_DIAGRAM_BROWSER_URL. A step of its
       # own, so an image that does not build or a server that does not come up fails the build
       # by name here, instead of letting `tests/eulen/workspace/test_diagrams.py`'s renders skip.
+      # A dispatched selection may bypass it (`skip_diagram_browser`), which the guard above
+      # bounds and the disclosure above records.
       - name: Diagram browser
+        if: ${{ !inputs.skip_diagram_browser }}
         run: |
           token="$(openssl rand -hex 24)"
           docker build --file deploy/diagram-browser/Dockerfile --tag eulen-diagram-browser .
@@ -501,12 +578,22 @@ jobs:
         env:
           SELECTED_TESTS: ${{ inputs.tests }}
           STOP_EVALUATION: ${{ inputs.stop_evaluation }}
+          SKIP_DIAGRAM_BROWSER: ${{ inputs.skip_diagram_browser }}
         run: |
           if { [ "$STOP_EVALUATION" = 'workload' ] || [ "$STOP_EVALUATION" = 'visual' ]; } && [ -z "$SELECTED_TESTS" ]; then
             echo "::error::The workload requires an explicit scoped test selection."
             exit 1
           fi
-          uv run --frozen coverage run -m pytest -r s $SELECTED_TESTS
+          # The bypass's second half, and it is the same bypass: the unbounded `if` above
+          # decided *whether* pytest runs, and this decides what it must leave out. Excluded
+          # rather than left to skip — §29.3's rule is that "skipped" may only ever mean a
+          # developer's machine that lacks the dependency, never a gate that chose not to ask.
+          EXCLUDED=""
+          if [ "$SKIP_DIAGRAM_BROWSER" = 'true' ]; then
+            EXCLUDED="--ignore=tests/eulen/workspace/test_diagrams.py"
+            echo "::warning::tests/eulen/workspace/test_diagrams.py is excluded: skip_diagram_browser was set."
+          fi
+          uv run --frozen coverage run -m pytest -r s $EXCLUDED $SELECTED_TESTS
 
       # The report is written before the floor is enforced, and written even when the suite
       # failed, so the one run where somebody needs to see what was and was not covered is
