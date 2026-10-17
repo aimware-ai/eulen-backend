@@ -70,6 +70,7 @@ def recorded_route(
                 if max_output_tokens is not None
                 else inference_runtime.output_caps(settings)
             ),
+            context_window_tokens=settings.inference_context_window_tokens,
             http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
         )
 

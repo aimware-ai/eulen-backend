@@ -84,6 +84,7 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
         "/internal/v1/admin/institutions",
         "/internal/v1/admin/institutions/quote",
         "/internal/v1/agent/skill-publications",
+        "/internal/v1/agent/skill-publications/{publication_id}",
         "/internal/v1/agent/skill-publications/{publication_id}/decide",
         "/internal/v1/events",
         "/internal/v1/exports/accounts",
@@ -111,10 +112,13 @@ because their caller is an operator's tooling rather than a student, they sit ou
 `/v1` and outside the published schema, and they are refused outright when no
 `ADMIN_API_SECRET` is configured — absent means unavailable, never open (§32.44).
 
-The two `/internal/v1/agent` paths are §15.4's skill-publication review surface
-(§32.52) — "the one staff-facing capability this backend carries" — authenticated by
-the same signed-request scheme and the same shared secret as the admin surface above,
-reused rather than a second one invented for one more machine caller.
+The three `/internal/v1/agent` paths are §15.4's skill-publication review surface
+(§32.52) — "the one staff-facing capability this backend carries". They use the same
+signed-request *scheme* as the admin surface above and a **separate secret**
+(`SKILL_REVIEW_API_SECRET`, `billing/admin.py`): listing a community skill and minting
+paid subscription seats are two authorities, and one credential should not carry both.
+The read path exists because a reviewer decides on the skill's content and a listing that
+named only ids made a real review a direct database read.
 
 `/internal/v1/events` is §23.4's reconciliation counterpart. It is signed with **Track A's
 own shared secret** rather than the operator one above, because its counterparty is Track

@@ -169,6 +169,10 @@ OUTPUT_CAPS = output_caps(load_settings(Environment.TEST))
 """The `test` profile's `max_tokens` per wire effort — what every client the suite builds
 carries, as a deployment's does."""
 
+CONTEXT_WINDOW = load_settings(Environment.TEST).inference_context_window_tokens
+"""The `test` profile's served window, for the same reason: a client built without one would
+be a client whose overflow classification could not be exercised (`client._refusal_of`)."""
+
 
 def build_client(
     handler: Handler | None = None,
@@ -181,12 +185,15 @@ def build_client(
     attachment_byte_budget: int = ATTACHMENT_BYTE_BUDGET,
     max_retries: int = 0,
     stream_deadline_seconds: float | None = None,
+    context_window_tokens: int = CONTEXT_WINDOW,
 ) -> InferenceClient:
     """An `InferenceClient` answered by `handler`, recording what it sent.
 
     `max_retries=0` by default: a fixture that answered a 500 would otherwise be retried
     by the SDK, and a test asserting on failure classification would be asserting on the
-    third attempt.
+    third attempt. `context_window_tokens` is overridable for the same kind of reason: an
+    overflow classification is a comparison against it, and a test of that comparison needs a
+    window small enough to exceed with a readable prompt.
     """
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -208,5 +215,6 @@ def build_client(
         max_retries=max_retries,
         attachment_byte_budget=attachment_byte_budget,
         max_output_tokens=OUTPUT_CAPS,
+        context_window_tokens=context_window_tokens,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
     )

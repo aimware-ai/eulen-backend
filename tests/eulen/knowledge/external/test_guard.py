@@ -435,18 +435,54 @@ def test_a_synthesised_address_embedding_a_public_ipv4_is_admitted() -> None:
     assert resolve_and_pin("http://example.com/", resolver=resolver).addresses == (translated,)
 
 
-def test_a_probe_that_cannot_answer_leaves_ipv6_admitted() -> None:
-    """No DNS64 is a state, not a refusal: a host that answers nothing to the probe has no
-    prefix, and refusing its IPv6 answers would break every legitimate IPv6 fetch to defend
-    against a gateway that is not there."""
+def test_a_probe_that_cannot_be_answered_refuses_an_ipv6_destination() -> None:
+    """**The guard's one fail-closed path**, and it is narrow on purpose.
+
+    RFC 7050 §3 requires a DNS64 to synthesise for the probe, so a resolver that answers with
+    the A records has *stated* that this path does not translate (`_nat64_prefixes`). A query
+    that fails states nothing at all, and for an IPv6 destination there is no safe assumption
+    to fall back to: "this host does not translate" is the attacker's own configuration being
+    assumed for them. So the destination is refused with a reason a rung can record (§10.11) —
+    a rung's error, never a failed turn.
+    """
     ordinary = "2606:2800:220:1:248:1893:25c8:1946"
 
     def resolver(host: str, port: int) -> Sequence[str]:
         if host == "ipv4only.arpa":
-            raise OSError("no DNS64 here")
+            raise OSError("the probe could not be answered")
+        return (ordinary,)
+
+    with pytest.raises(SSRFRejectedError) as raised:
+        resolve_and_pin("https://example.com/", resolver=resolver)
+
+    assert "translates IPv6" in raised.value.reason
+
+
+def test_a_probe_that_cannot_be_answered_still_admits_an_ipv4_destination() -> None:
+    """The other half of the narrowness: there is nothing a v4 answer could reach through a
+    v6 translation, so a resolver hiccup must not refuse the ordinary fetch."""
+    ordinary = "93.184.216.34"
+
+    def resolver(host: str, port: int) -> Sequence[str]:
+        if host == "ipv4only.arpa":
+            raise OSError("the probe could not be answered")
         return (ordinary,)
 
     assert resolve_and_pin("https://example.com/", resolver=resolver).addresses == (ordinary,)
+
+
+def test_a_probe_that_cannot_be_answered_refuses_an_ipv6_literal_too() -> None:
+    """A literal is the same question without a resolver: an address written into the URL is
+    exactly as capable of being inside a translation prefix as one a name answered with."""
+    literal = "http://[2606:2800:220:1:248:1893:25c8:1946]/"
+
+    def resolver(host: str, port: int) -> Sequence[str]:
+        raise OSError("the probe could not be answered")
+
+    with pytest.raises(SSRFRejectedError) as raised:
+        resolve_and_pin(literal, resolver=resolver)
+
+    assert "translates IPv6" in raised.value.reason
 
 
 # -------------------------------------------------------------- every validated address ---

@@ -29,6 +29,7 @@ from eulen.inference.client import (
     InferenceClient,
     InferenceNotConfiguredError,
     InferenceRequest,
+    ModelNotServedError,
     ProviderBusyError,
     ProviderError,
     ProviderRefusal,
@@ -49,6 +50,7 @@ from tests.eulen.inference.conftest import (
     API_KEY,
     ATTACHMENT_BYTE_BUDGET,
     BASE_URL,
+    CONTEXT_WINDOW,
     MODEL,
     OUTPUT_CAPS,
     Recorder,
@@ -273,6 +275,7 @@ async def test_a_stream_that_never_answers_fails_instead_of_running_forever() ->
         max_retries=0,
         attachment_byte_budget=ATTACHMENT_BYTE_BUDGET,
         max_output_tokens=OUTPUT_CAPS,
+        context_window_tokens=CONTEXT_WINDOW,
         http_client=httpx.AsyncClient(transport=_StallingTransport()),
     )
 
@@ -684,18 +687,39 @@ def test_a_transport_timeout_that_escapes_the_sdk_is_still_a_timeout() -> None:
 # --------------------------------------------------------------------- the probe ---
 
 
-async def test_the_readiness_probe_reads_the_model_rather_than_generating() -> None:
-    """§25.5 and §18.9 Group A: reachability, at no token cost."""
+async def test_the_readiness_probe_reads_the_model_catalogue_rather_than_generating() -> None:
+    """§25.5 and §18.9 Group A: reachability and model presence, at no token cost.
+
+    **The catalogue, because the single-record path does not exist on the served route.**
+    `GET /models/{id}` answers `404` for an id containing the provider's namespace separator
+    (`deepseek-ai/...`), so the first version of this probe reported a healthy deployment's
+    provider as failing on every readiness check. `GET /models` answers with the catalogue and
+    the configured model in it — measured on 2026-10-17, and what this pins.
+    """
     recorder = Recorder()
     client = build_client(
-        lambda _: httpx.Response(200, json={"id": MODEL, "object": "model"}),
+        lambda _: httpx.Response(200, json={"object": "list", "data": [{"id": MODEL}]}),
         recorder=recorder,
     )
 
     await client.probe()
 
     assert recorder.last.method == "GET"
-    assert recorder.last.url.path.endswith(f"/models/{MODEL}")
+    assert recorder.last.url.path.endswith("/models")
+
+
+async def test_a_model_the_catalogue_does_not_offer_fails_the_probe() -> None:
+    """A reachable endpoint and a good credential still cannot serve an absent identifier.
+
+    Readiness reporting this as a failing dependency is the honest state: nothing will fix it
+    by retrying, and nothing else about the deployment is wrong.
+    """
+    client = build_client(
+        lambda _: httpx.Response(200, json={"object": "list", "data": [{"id": "other/model"}]})
+    )
+
+    with pytest.raises(ModelNotServedError):
+        await client.probe()
 
 
 async def test_the_probe_refuses_when_no_provider_is_configured() -> None:
@@ -781,19 +805,57 @@ def test_a_spending_limit_is_classified_as_quota() -> None:
 @pytest.mark.parametrize(
     "body",
     [
-        {"error": {"code": "context_length_exceeded", "message": "too long"}},
+        {"error": {"code": "context_length_exceeded", "message": "payload rejected"}},
+        {"error": {"type": "context_window_exceeded"}},
         {"error": {"message": "This model's maximum context length is 65,536 tokens."}},
         {"detail": "Input length 70,000 exceeds the maximum number of tokens"},
     ],
-    ids=["code", "nested message", "top-level detail"],
+    ids=["declared code", "declared type", "message", "top-level detail"],
 )
-def test_an_overflow_is_told_apart_from_every_other_bad_request(body: object) -> None:
+def test_the_providers_own_overflow_signals_are_read(body: object) -> None:
     """The status cannot say this: an oversized request and a malformed parameter are both
-    400 on this route, so the provider's own words are what separate them."""
+    400 on this route. What separates them first is the request's own measured size (the test
+    below), then a field the provider declares — `code`/`type` from a vocabulary its clients
+    branch on — and only then the wording of a message, which is nobody's contract."""
     translated = translate(_refusal(400, body))
 
     assert isinstance(translated, ProviderRejectedRequestError)
     assert translated.refusal is ProviderRefusal.CONTEXT_WINDOW_EXCEEDED
+
+
+async def test_a_prompt_this_process_measured_as_oversized_is_an_overflow() -> None:
+    """**The signal that is Eulen's own**, and the reason the cause no longer depends on a
+    third party's phrasing.
+
+    The body says nothing about length, so only the comparison can classify this: the client
+    counted the prompt it was about to send against the window it was configured with. That is
+    what makes an overflow answerable from our own records rather than from a phrase list — and
+    what `test_live_provider.py` then re-measures against the route's real refusal.
+    """
+    client = build_client(
+        lambda _: httpx.Response(400, json={"error": {"message": "payload rejected"}}),
+        context_window_tokens=64,
+    )
+
+    with pytest.raises(ProviderRejectedRequestError) as raised:
+        await client.complete(chat(Message.user("Explain mitosis in detail. " * 40)))
+
+    assert raised.value.refusal is ProviderRefusal.CONTEXT_WINDOW_EXCEEDED
+    assert raised.value.status_code == 400
+
+
+async def test_a_prompt_within_the_window_is_not_read_as_an_overflow() -> None:
+    """The other direction, and the reason the comparison is against the *window*: a client
+    that called every unclassified 400 an overflow would report a malformed parameter as a
+    message the student should shorten."""
+    client = build_client(
+        lambda _: httpx.Response(400, json={"error": {"message": "unknown parameter 'foo'"}})
+    )
+
+    with pytest.raises(ProviderRejectedRequestError) as raised:
+        await client.complete(chat())
+
+    assert raised.value.refusal is ProviderRefusal.INVALID_REQUEST
 
 
 def test_a_generic_bad_request_stays_an_invalid_request() -> None:
@@ -923,6 +985,7 @@ def _counted(
         max_retries=retries,
         attachment_byte_budget=65_536,
         max_output_tokens=OUTPUT_CAPS,
+        context_window_tokens=CONTEXT_WINDOW,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
     )
     return client, seen

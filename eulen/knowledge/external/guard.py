@@ -39,7 +39,9 @@ resolved answer alike, and it is why the predicate below is not simply `is_globa
   an IPv4 destination a stack may act on.
 - **A network-specific NAT64 prefix** — an operator's own translation range, which is only
   knowable by asking. RFC 7050's probe (`ipv4only.arpa`) names it, and every RFC 6052
-  layout is then read by its embedded IPv4 address. See `_nat64_prefixes`.
+  layout is then read by its embedded IPv4 address. See `_nat64_prefixes` — including what
+  happens when the probe cannot be answered at all, which is the only case in this module
+  that fails closed.
 
 **Legacy spellings are caught by syntax, before the resolver, and that ordering is the
 point.** `ipaddress.ip_address("2130706433")` raises, so a check written as *"parse it as an
@@ -211,6 +213,17 @@ _RFC6052_PREFIX_LENGTHS: Final = (32, 40, 48, 56, 64, 96)
 ones: the layout is a property of the deployment, and one that only handled /96 would be a
 check the address's spelling decides whether to apply."""
 
+_UNDISCOVERABLE_TRANSLATION: Final = (
+    "this host could not be asked whether it translates IPv6, so an IPv6 destination cannot "
+    "be validated"
+)
+"""The reason an IPv6 destination is refused when RFC 7050's probe cannot be answered.
+
+**A stable string, because a rung records it**: §10.11 needs a caller able to say *why* a rung
+produced nothing, and this is the one refusal here that is about the guard's own knowledge
+rather than about the URL. It is also the guard's only fail-closed path — see
+`resolve_and_pin`."""
+
 
 class SSRFRejectedError(ValueError):
     """A URL was refused before any connection was attempted (§21.4).
@@ -376,24 +389,25 @@ def _rfc6052_prefix(address: ipaddress.IPv6Address) -> ipaddress.IPv6Network | N
     return None
 
 
-def _nat64_prefixes(resolver: Resolver) -> tuple[ipaddress.IPv6Network, ...]:
-    """Every NAT64 prefix this host translates with, discovered per RFC 7050 (§21.4).
+def _nat64_prefixes(resolver: Resolver) -> tuple[ipaddress.IPv6Network, ...] | None:
+    """Every NAT64 prefix this host translates with, or `None` where it could not be asked.
 
     **Asked for, because it cannot be known.** A network-specific NAT64 prefix is an
     operator's choice; `2a00:…::/96` embedding `10.0.0.1` looks exactly like an ordinary
     global address to every predicate there is, and a NAT64 host routes it to the embedded
     address. The probe's synthesised answer is the deployment stating its own prefix.
 
-    **A failure to discover is no prefixes, not a refusal.** A host with no DNS64 answers
-    nothing here, and refusing its IPv6 answers would break every legitimate IPv6 fetch to
-    defend against a gateway that is not there. What this cannot defend is a host whose
-    resolver fails *while* its stack translates — see the module docstring's note on the
-    ordering this check depends on.
+    **Three outcomes, and the difference between the last two is why the return type is
+    optional.** An answer carrying a synthesised AAAA is a prefix. An answer carrying no IPv6
+    at all is a *fact*: RFC 7050 §3 requires a DNS64 to synthesise for the probe, so a
+    resolver that answers with the A records has stated that nothing in this path translates.
+    A query that **fails** states nothing — it is `None` — and `_translation_prefixes` carries
+    that distinction to the caller rather than collapsing it into "no prefixes".
     """
     try:
         answers = resolver(_NAT64_PROBE, 80)
     except OSError:
-        return ()
+        return None
     found: list[ipaddress.IPv6Network] = []
     for candidate in answers:
         address = _as_ip(candidate)
@@ -407,12 +421,20 @@ def _nat64_prefixes(resolver: Resolver) -> tuple[ipaddress.IPv6Network, ...]:
 def _translation_prefixes(
     resolver: Resolver,
     addresses: Sequence[ipaddress.IPv4Address | ipaddress.IPv6Address | None],
-) -> tuple[ipaddress.IPv6Network, ...]:
-    """The NAT64 prefixes to validate `addresses` against, or none where none can apply.
+) -> tuple[ipaddress.IPv6Network, ...] | None:
+    """The NAT64 prefixes to validate `addresses` against, or `None` where that is unknown.
 
-    Discovery costs one resolver call and is therefore asked for only where the answer can
-    matter: an IPv4 address is not inside a translation prefix, so a name that answered with
-    IPv4 alone pays nothing for a check that could not have refused it.
+    Discovery costs one resolver call and is asked for only where the answer can matter: an
+    IPv4 address is not inside a translation prefix, so a name that answered with IPv4 alone
+    pays nothing for a check that could not have refused it — **and cannot be refused by a
+    failure to discover**, because there is nothing a v4 answer could reach through a v6
+    translation.
+
+    For an IPv6 answer the two non-answers are different. "This path does not translate" is a
+    fact the resolver stated and the answer is validated normally; "this path could not be
+    asked" is not, and the caller refuses rather than assuming — the one case where the guard
+    fails closed (`resolve_and_pin`). A refusal here is a *rung's* error (§10.11), so a
+    resolver hiccup costs one rung of the ladder and never a turn.
     """
     if not any(isinstance(address, ipaddress.IPv6Address) for address in addresses):
         return ()
@@ -584,11 +606,20 @@ def resolve_and_pin(url: str, *, resolver: Resolver = system_resolver) -> Pinned
     Raises `SSRFRejectedError` for every refusal, with a stable reason. It never returns a
     partially-validated result: a caller holding a `PinnedUrl` holds proof that every check
     passed.
+
+    **The one place this guard fails closed, and why.** Everything else here falls back to
+    validating less when a fact is unavailable; an IPv6 destination whose translation prefix
+    could not be discovered has no such fallback, because assuming "this host does not
+    translate" is assuming the attacker's own configuration for them (RFC 7050's probe is how
+    it is supposed to be known). So an IPv6 address plus a probe that could not be answered is
+    refused — see `_UNDISCOVERABLE_TRANSLATION`.
     """
     admitted = _admit(url)
     if admitted.literal is not None:
         literal = admitted.literal
         prefixes = _translation_prefixes(resolver, (literal,))
+        if prefixes is None:
+            raise SSRFRejectedError(url, _UNDISCOVERABLE_TRANSLATION)
         if not _is_globally_routable(literal, prefixes):
             raise SSRFRejectedError(
                 url, f"{admitted.host} is inside a NAT64 prefix and embeds a non-routable address"
@@ -603,6 +634,8 @@ def resolve_and_pin(url: str, *, resolver: Resolver = system_resolver) -> Pinned
             raise SSRFRejectedError(url, "the host resolved to no addresses")
         parsed = tuple(_as_ip(candidate) for candidate in answers)
         prefixes = _translation_prefixes(resolver, parsed)
+        if prefixes is None:
+            raise SSRFRejectedError(url, _UNDISCOVERABLE_TRANSLATION)
         for answer in parsed:
             if answer is None or not _is_globally_routable(answer, prefixes):
                 # One private answer rejects the whole name. A resolver that returns a

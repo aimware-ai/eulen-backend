@@ -33,7 +33,13 @@ from eulen.inference.structured import StructuredOutput
 from eulen.knowledge.external.pacing import KNOWN_VENDORS, SEGMENT
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import InlineQueue
-from tests.eulen.inference.conftest import API_KEY, MODEL, OUTPUT_CAPS, completion_payload
+from tests.eulen.inference.conftest import (
+    API_KEY,
+    CONTEXT_WINDOW,
+    MODEL,
+    OUTPUT_CAPS,
+    completion_payload,
+)
 
 
 @pytest.fixture
@@ -188,6 +194,7 @@ def install(
         max_retries=0,
         attachment_byte_budget=65_536,
         max_output_tokens=OUTPUT_CAPS,
+        context_window_tokens=CONTEXT_WINDOW,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider.respond)),
     )
     swapped = replace(

@@ -55,6 +55,7 @@ from openai.types.completion_usage import CompletionUsage
 
 from eulen.accounts.ledger import CallPurpose, ComputePurpose, ModelCall, Purpose
 from eulen.inference.reasoning import ReasoningEffort
+from eulen.inference.tokens import count_messages
 from eulen.inference.tools import ToolDefinition
 from eulen.inference.wire import Message, ToolCall, serialise
 
@@ -152,6 +153,14 @@ class ProviderRefusal(StrEnum):
     CONTEXT_WINDOW_EXCEEDED = "context_window_exceeded"
     """The request carried more than the model's window can hold.
 
+    **Measured on the served route, 2026-10-17** (`eval/inference/route_window.json`): a
+    1,155,530-token prompt against the declared 1,048,576 answers `400` with a top-level
+    envelope — `{"message": "Input too long: …", "type": "invalid_request_error",
+    "code": "context_length_exceeded"}` — and an `x-request-id` header. So the provider both
+    declares the overflow in a field and describes it in prose; `_refusal_of` reads the field
+    and the measured count rather than the prose, which is why the classification no longer
+    depends on wording nobody guarantees.
+
     §8.4's floor is Eulen's own check and fires before any call is made; this is what the
     provider says when the two disagree. An estimator that drifted, or a serving window
     smaller than the configured one — either way a defect on Eulen's side, which is why the
@@ -166,8 +175,17 @@ class ProviderRefusal(StrEnum):
     and shares none with a transient one (§20.5)."""
 
 
+_CONTEXT_WINDOW_CODES: Final[frozenset[str]] = frozenset(
+    {"context_length_exceeded", "context_window_exceeded"}
+)
+"""The `code`/`type` values an OpenAI-compatible envelope uses for this refusal.
+
+The closest thing to a contract the route offers: a value from a vocabulary its clients branch
+on, rather than a sentence it writes. Read before any prose, and read from `code`/`type` only —
+a code is a statement, and a message that happens to contain the same words is not.
+"""
+
 _CONTEXT_WINDOW_MARKERS: Final = (
-    "context_length_exceeded",
     "context length",
     "context window",
     "context size",
@@ -181,13 +199,13 @@ _CONTEXT_WINDOW_MARKERS: Final = (
 )
 """Phrasings that mean "this did not fit", matched against the provider's own error envelope.
 
-**Necessary because the status cannot say it.** This route refuses an oversized request with
-the same 400 it uses for a malformed parameter, and unlike quota there is no status that
-means overflow. The wording itself is only partly verified (§3.1 U1 — the live route was not
-reachable from the development environment), so the list carries the phrasings
-OpenAI-compatible servers document and a match is a *finer* cause only: a miss still
-classifies (as `INVALID_REQUEST`), still logs the status and the body's own code, and is
-still refused without a retry."""
+**The last resort, and deliberately not the rule.** No vendor's message text is contractual:
+the wording DeepInfra returns for an overflow was never observable from a development
+environment (§3.1 U1). So a phrase match can refine a cause and never establish the refusal —
+a miss still classifies as `INVALID_REQUEST`, still logs the status and the body's own code, and
+is still refused without a retry. The two signals read before it are facts rather than
+phrasing: what this process measured the request to cost against the configured window, and
+what the provider declared in `code`/`type` (`_CONTEXT_WINDOW_CODES`)."""
 
 REQUEST_ID_HEADERS: Final = ("x-request-id", "x-amzn-requestid", "request-id")
 """Where a provider puts the identifier this backend logs next to a failure (§20.5).
@@ -198,12 +216,12 @@ about one failed turn is answerable on the provider's side only if their id surv
 none of them is ever disclosed to a client (§21.2)."""
 
 
-def _envelope_text(body: object) -> str:
-    """The provider's own words about a failure, folded for matching.
+def _envelope_fields(body: object) -> Mapping[str, str]:
+    """The provider's own facts about a failure, folded, from its error envelope.
 
-    OpenAI-compatible routes nest the facts under `error` with `code`, `type` and `message`;
-    some put them at the top level. Both are read, one level deep: enough for a phrase match,
-    and deliberately not a recursive walk of whatever shape a provider returns.
+    OpenAI-compatible routes nest them under `error` with `code`, `type` and `message`; some
+    put them at the top level. Both are read, one level deep: enough for the matches above, and
+    deliberately not a recursive walk of whatever shape a provider returns.
     """
     envelope = body
     if isinstance(body, Mapping):
@@ -211,24 +229,66 @@ def _envelope_text(body: object) -> str:
         if isinstance(inner, Mapping):
             envelope = inner
     if not isinstance(envelope, Mapping):
-        return ""
-    parts: list[str] = []
+        return {}
+    fields: dict[str, str] = {}
     for key in ("code", "type", "message", "detail"):
         value = envelope.get(key)
         if isinstance(value, str):
-            parts.append(value.casefold())
-    return " ".join(parts)
+            fields[key] = value.casefold()
+    return fields
 
 
-def _refusal_of(status: int, body: object) -> ProviderRefusal:
-    """Classify one 4xx the provider returned (§20.5)."""
+def _refusal_of(
+    status: int,
+    body: object,
+    *,
+    prompt_tokens: int | None = None,
+    window_tokens: int | None = None,
+) -> ProviderRefusal:
+    """Classify one 4xx the provider returned (§20.5).
+
+    **Three signals in order, because they are three different kinds of fact.** First what
+    *this process measured*: a request whose own count exceeds the served window did not fit,
+    whatever the provider says about it — the only signal that is Eulen's own, and the reason
+    the cause no longer rests on a third party's phrasing. Second what the provider *declared
+    in a field*. Third what it *said in prose*, which can refine a cause and never establish
+    one.
+    """
     if status == 402:
         return ProviderRefusal.QUOTA
-    if status in (400, 413):
-        words = _envelope_text(body)
-        if any(marker in words for marker in _CONTEXT_WINDOW_MARKERS):
-            return ProviderRefusal.CONTEXT_WINDOW_EXCEEDED
+    if status not in (400, 413):
+        return ProviderRefusal.INVALID_REQUEST
+    if prompt_tokens is not None and window_tokens is not None and prompt_tokens > window_tokens:
+        return ProviderRefusal.CONTEXT_WINDOW_EXCEEDED
+    fields = _envelope_fields(body)
+    if {fields.get("code", ""), fields.get("type", "")} & _CONTEXT_WINDOW_CODES:
+        return ProviderRefusal.CONTEXT_WINDOW_EXCEEDED
+    said = " ".join(fields.values())
+    if any(marker in said for marker in _CONTEXT_WINDOW_MARKERS):
+        return ProviderRefusal.CONTEXT_WINDOW_EXCEEDED
     return ProviderRefusal.INVALID_REQUEST
+
+
+def _count_prompt(body: Mapping[str, Any]) -> int:
+    """What a request's own prompt costs, in the tokenizer the budget uses (§8.7).
+
+    Counted **only on a failure** — it is a classification's evidence, not a number any
+    successful call needs — and counted from exactly the serialised messages that were sent, so
+    what is measured is what the provider received rather than what Eulen meant to send.
+    """
+    messages = body.get("messages")
+    return count_messages(messages) if isinstance(messages, list) else 0
+
+
+def _prompt_tokens(error: Exception, body: Mapping[str, Any]) -> int | None:
+    """The prompt's measured size, but only where a refusal could need it.
+
+    A timeout or a connection failure never reaches the classification's 4xx branch, so
+    counting for one would be a tokenizer pass over a large prompt to answer a question nobody
+    asked. Restricting it to a status refusal is what makes the count free on every path that
+    does not classify.
+    """
+    return _count_prompt(body) if isinstance(error, openai.APIStatusError) else None
 
 
 def _request_id_of(error: openai.APIStatusError) -> str | None:
@@ -339,6 +399,27 @@ class WireContractViolationError(ProviderError):
     `usage` has stopped being usable, and every turn against it is a turn whose cost
     cannot be settled.
     """
+
+
+class ModelNotServedError(InferenceError):
+    """The configured model is not in the provider's catalogue (§9.1, §25.5).
+
+    **Configuration is not availability, read the other way.** A well-formed credential and a
+    reachable endpoint still cannot serve an identifier the provider does not offer, so the
+    readiness probe reports this as a failing dependency rather than as a healthy one — the
+    deployment cannot answer anything until the identifier is corrected, and queueing, retrying
+    or waiting will not change that (§20.5).
+
+    Its own type rather than a `ProviderRejectedRequestError`: nothing was refused, no request
+    named a model — the catalogue was read and the identifier is simply absent.
+    """
+
+    def __init__(self, model: str) -> None:
+        self.model = model
+        super().__init__(
+            "The configured model is not in the provider's catalogue, so this deployment has "
+            "nothing to call (§9.1)."
+        )
 
 
 class CapabilityState(StrEnum):
@@ -695,7 +776,12 @@ def _reasoning_of(payload: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def translate(error: Exception) -> InferenceError:
+def translate(
+    error: Exception,
+    *,
+    prompt_tokens: int | None = None,
+    window_tokens: int | None = None,
+) -> InferenceError:
     """Classify a provider failure into Eulen's taxonomy (§20.5).
 
     The split that matters is transient versus not. A timeout, a connection failure, a
@@ -713,6 +799,12 @@ def translate(error: Exception) -> InferenceError:
     that raw would be seeing a transport's vocabulary where §20.5 promises a retryable
     provider failure — a shape the measured corpus caught (`RemoteProtocolError` ending a
     streamed turn) rather than one reasoned about.
+
+    **`prompt_tokens` and `window_tokens` are optional because they are the caller's facts,
+    not the failure's.** The client passes what it measured the request to cost and the window
+    it configured, which is what makes an overflow classification independent of the
+    provider's wording; a caller with neither (an embedding call, a test of this function)
+    still gets the structured-code and phrase signals, and every other branch is unaffected.
     """
     if isinstance(error, openai.APITimeoutError):
         return ProviderTimeoutError("The provider did not answer within the request timeout.")
@@ -737,7 +829,12 @@ def translate(error: Exception) -> InferenceError:
                 retry_after_seconds=retry_after,
             )
         if 400 <= status < 500:
-            refusal = _refusal_of(status, error.body)
+            refusal = _refusal_of(
+                status,
+                error.body,
+                prompt_tokens=prompt_tokens,
+                window_tokens=window_tokens,
+            )
             return ProviderRejectedRequestError(
                 status,
                 f"The provider refused the request with status {status} ({refusal.value}).",
@@ -807,6 +904,7 @@ class InferenceClient:
         max_retries: int,
         attachment_byte_budget: int,
         max_output_tokens: Mapping[str, int],
+        context_window_tokens: int,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         """`http_client` is the seam §29.3's recorded fixtures reach this client through.
@@ -827,6 +925,13 @@ class InferenceClient:
         if missing:
             raise ValueError(f"No output cap for efforts {sorted(missing)}.")
         self._max_output_tokens = dict(max_output_tokens)
+        self._context_window = context_window_tokens
+        """The served window, for classifying an oversized refusal (§20.5).
+
+        Held rather than read per failure so the classification compares one configured number
+        against one measured one — see `_refusal_of`. Nothing else about a request is bounded
+        by it: §8.4's budget is Eulen's own and far below it.
+        """
         self._client: AsyncOpenAI | None = None
         if base_url is not None and model is not None:
             self._client = AsyncOpenAI(
@@ -962,7 +1067,11 @@ class InferenceClient:
                 "The provider did not answer within the request timeout."
             ) from expired
         except (openai.OpenAIError, httpx.HTTPError) as error:
-            raise translate(error) from error
+            raise translate(
+                error,
+                prompt_tokens=_prompt_tokens(error, body),
+                window_tokens=self._context_window,
+            ) from error
 
         usage = usage_from(response.usage, model_served=response.model)
         if usage is None:
@@ -1038,7 +1147,11 @@ class InferenceClient:
                 "The provider did not finish streaming within the configured deadline."
             ) from expired
         except (openai.OpenAIError, httpx.HTTPError) as error:
-            raise translate(error) from error
+            raise translate(
+                error,
+                prompt_tokens=_prompt_tokens(error, body),
+                window_tokens=self._context_window,
+            ) from error
 
         if usage is None:
             raise WireContractViolationError(
@@ -1139,16 +1252,24 @@ class InferenceClient:
     async def probe(self) -> None:
         """Readiness's provider probe (§25.5, §18.9).
 
-        Reads the configured model's description rather than generating anything. It
-        touches the inference endpoint with the real credential — which is what
-        "provider reachability" means — and it confirms the *configured model* exists
-        rather than only that the host answers. It consumes **no tokens**, so §18.9's
-        Group A entry for readiness probing sums to nothing on this implementation; the
-        register keeps the line because a probe that did generate would not.
+        **Reads the provider's model catalogue rather than one model's record.** The served
+        route answers `GET /models` with its whole catalogue — 180 entries on 2026-10-17, this
+        deployment's model among them with its declared `context_length` — and answers
+        `GET /models/{id}` with `404` when the identifier contains the provider's own namespace
+        separator (`deepseek-ai/...`). The first version asked for the single record, so every
+        readiness check on a healthy deployment reported the provider as failing. The catalogue
+        read has the same properties it was chosen for: the real credential, no tokens, and the
+        *configured model* confirmed rather than only the host.
+
+        A model that is not in the catalogue raises `ModelNotServedError`: a reachable endpoint
+        and a well-formed credential still cannot serve an identifier the provider does not
+        offer, and readiness reporting that as a failing dependency is the honest state.
         """
         if self._client is None:
             raise InferenceNotConfiguredError
-        await self.sdk.models.retrieve(self.model)
+        page = await self.sdk.models.list()
+        if not any(model.id == self.model for model in page.data):
+            raise ModelNotServedError(self.model)
 
     async def aclose(self) -> None:
         """Release the SDK's connection pool at shutdown."""
@@ -1172,6 +1293,7 @@ __all__ = [
     "InferenceError",
     "InferenceNotConfiguredError",
     "InferenceRequest",
+    "ModelNotServedError",
     "ProviderBusyError",
     "ProviderError",
     "ProviderRefusal",

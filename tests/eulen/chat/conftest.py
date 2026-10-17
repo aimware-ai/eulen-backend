@@ -43,6 +43,7 @@ from eulen.knowledge.routing import RoutingDecision
 from eulen.worker import queue_of
 from tests.eulen.inference.conftest import (
     API_KEY,
+    CONTEXT_WINDOW,
     MODEL,
     OUTPUT_CAPS,
     Recorder,
@@ -294,6 +295,7 @@ def install(app: FastAPI, handler: Transport) -> ChatRuntime:
         max_retries=0,
         attachment_byte_budget=65_536,
         max_output_tokens=OUTPUT_CAPS,
+        context_window_tokens=CONTEXT_WINDOW,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
     metered = MeteredInference(

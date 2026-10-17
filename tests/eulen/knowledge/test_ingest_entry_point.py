@@ -23,7 +23,7 @@ from config.base import AppSettings, ServiceRole
 from eulen.inference.client import InferenceClient
 from eulen.knowledge import ingest
 from eulen.knowledge.ingestion.batch import BatchReport, DocumentOutcome
-from tests.eulen.inference.conftest import OUTPUT_CAPS
+from tests.eulen.inference.conftest import CONTEXT_WINDOW, OUTPUT_CAPS
 
 
 @pytest.fixture
@@ -109,6 +109,7 @@ def test_no_embedding_model_means_no_embedder(settings: AppSettings) -> None:
         max_retries=0,
         attachment_byte_budget=1024,
         max_output_tokens=OUTPUT_CAPS,
+        context_window_tokens=CONTEXT_WINDOW,
     )
 
     assert ingest.build_embedder(client, None) is None
@@ -133,6 +134,7 @@ async def test_an_unreachable_provider_degrades_to_no_vectors(
         max_retries=0,
         attachment_byte_budget=1024,
         max_output_tokens=OUTPUT_CAPS,
+        context_window_tokens=CONTEXT_WINDOW,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(refuse)),
     )
     embed = ingest.build_embedder(client, "bge-m3")
@@ -169,6 +171,7 @@ async def test_a_reachable_provider_returns_vectors() -> None:
         max_retries=0,
         attachment_byte_budget=1024,
         max_output_tokens=OUTPUT_CAPS,
+        context_window_tokens=CONTEXT_WINDOW,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
     )
     embed = ingest.build_embedder(client, "bge-m3")
@@ -218,6 +221,7 @@ def _route(*, limit: int, short_by: int = 0, seen: list[int] | None = None) -> I
         max_retries=0,
         attachment_byte_budget=1024,
         max_output_tokens=OUTPUT_CAPS,
+        context_window_tokens=CONTEXT_WINDOW,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
     )
 

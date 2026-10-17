@@ -338,6 +338,24 @@ class AppSettings(BaseSettings):
     tier is part of the key: a tier changed here without a catalogued price for it fails at
     startup instead of repricing every call silently."""
 
+    inference_context_window_tokens: int = Field(default=1_048_576, gt=0)
+    """The prompt + output window `inference_model` is served with (§8, §20.5).
+
+    **Configuration because the model is configuration** (§9.1): the identifier on the wire
+    changes with the provider's catalogue, and a window that stayed behind would be a number
+    about a model nobody is calling. The default is the served model's **measured** declaration
+    — the provider's catalogue states `metadata.context_length: 1048576` and
+    `metadata.max_tokens: 1048576` for it, and an over-window prompt is refused with
+    `code: "context_length_exceeded"` (`eval/inference/route_window.json`, 2026-10-17) — against
+    a 262,144-token budget, so Eulen's own assembly is nowhere near it.
+
+    **What reads it is a *refusal's* classification, not a budget.** A 4xx whose request this
+    process measured as larger than this window is an overflow whatever the provider's wording
+    says (`inference.client._refusal_of`), which is the one part of that classification that
+    does not depend on a third party's phrasing. `tests/eulen/inference/test_live_provider.py`
+    checks this number against the catalogue's own declaration, so a window that drifts on
+    either side is a red test rather than a silently wrong cause in a log."""
+
     inference_max_output_tokens_low: int = Field(default=16_000, gt=0)
     """The hard output bound on a call at wire effort `low` — the internal rung the router,
     the memory judge and titling run on (§9.5, §18.5). **[DECIDED — 2026-09-27]**

@@ -108,6 +108,7 @@ def build_inference_client(
         max_output_tokens=(
             max_output_tokens if max_output_tokens is not None else output_caps(settings)
         ),
+        context_window_tokens=settings.inference_context_window_tokens,
         http_client=http_client,
     )
 
