@@ -40,7 +40,8 @@ import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select
 
-from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
+from eulen.accounts.ledger import Purpose
+from eulen.accounts.metering import CreditLedgerEntry, LedgerLine, LedgerStatus
 from eulen.accounts.models import DEFAULT_REASONING_TEMPERATURE
 from eulen.chat import turn
 from eulen.chat.models import Generation, GenerationStatus
@@ -173,6 +174,28 @@ async def _ledger(runtime: ChatRuntime, generation: Generation) -> CreditLedgerE
         return entry
 
 
+async def _line(runtime: ChatRuntime, generation: Generation, purpose: Purpose) -> LedgerLine:
+    """The one ledger line a given call wrote for this turn (§18.6).
+
+    **`ledger_lines` is the per-call record — "one row per cost an action caused" — so this is
+    where a single generation's own count lives.** `_ledger` above reads the *action* row,
+    whose token columns are `ledger._totals`' sum over every student line the turn wrote, and
+    a turn writes more than one: it routes before it answers, and the router's own response
+    reports output of its own (`completion_payload`'s 700 by default). Two different facts,
+    and the tests below need both — the per-call one to say what a charge was drawn from, the
+    per-action one to say the action was not clamped.
+    """
+    async with runtime.database.session() as session:
+        return (
+            await session.execute(
+                select(LedgerLine).where(
+                    LedgerLine.reservation_id == generation.reservation_id,
+                    LedgerLine.purpose == purpose.value,
+                )
+            )
+        ).scalar_one()
+
+
 # ------------------------------------------------- an overrun is recorded, not absorbed ---
 
 
@@ -222,8 +245,27 @@ async def test_the_row_keeps_the_provider_count_rather_than_the_cap(
     generation = await _generation(runtime)
     assert generation.usage_output_tokens == OVER_CAP
     assert generation.reasoning_effort == WIRE_EFFORT[DEFAULT_REASONING_TEMPERATURE].value
+
+    # **Asserted on the line, because that is where the charge was drawn from.** The
+    # generation row is one call's record and `ledger_lines` is one call's record, so they
+    # are the two ends of the same fact and they must agree. This assertion used to be made
+    # against `_ledger`'s action row instead, which reads `ledger._totals`' sum over *every*
+    # student line the turn wrote — so it was asserting that a turn makes exactly one call,
+    # which is not a property of the product. A turn routes before it answers, the router's
+    # response reports output of its own, and the sum therefore lands 700 above the
+    # generation's count by default (`completion_payload`). The equality held only by
+    # accident, on a turn whose other calls happened to report nothing.
+    line = await _line(runtime, generation, Purpose.CHAT)
+    assert line.output_tokens == OVER_CAP
+    assert line.estimated is False, "the provider's usage block arrived, so nothing is estimated"
+
+    # And the action is not clamped either: the entry's total contains the provider's count
+    # rather than the cap this turn sent. A row written from `max_tokens` would sit at or
+    # below `CAP`, which is what makes this half of the test able to fail on its own.
     entry = await _ledger(runtime, generation)
-    assert entry.usage_output_tokens == OVER_CAP
+    assert entry.usage_output_tokens is not None
+    assert entry.usage_output_tokens >= line.output_tokens
+    assert entry.usage_output_tokens > CAP
 
 
 # ------------------------------------------------- a length finish is a truncated turn ---
