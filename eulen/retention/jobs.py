@@ -38,7 +38,7 @@ from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.models import Language, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.chat.models import Generation, GenerationStatus
+from eulen.chat.models import ANSWERED, Generation
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWorkRepository
 from eulen.inference.client import InferenceError
@@ -121,7 +121,7 @@ async def record_activity(ctx: dict[str, Any], generation_id: str) -> str:
         generation = await session.get(Generation, identifier)
         if generation is None:
             return "missing"
-        if generation.status is not GenerationStatus.COMPLETE:
+        if generation.status not in ANSWERED:
             return "not_qualifying"
         user = await session.get(User, generation.user_id)
         if user is None or user.deleted_at is not None:

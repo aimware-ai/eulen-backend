@@ -122,6 +122,19 @@ async def test_only_a_completed_generation_rolls_the_day(session: AsyncSession) 
     assert rolled.turns == 1
 
 
+async def test_an_answer_that_ran_out_of_room_still_rolls_the_day(session: AsyncSession) -> None:
+    """A `truncated` turn was answered: delivered, stored and charged (founder, 2026-10-17).
+    It is a study interaction like any other, so it counts toward the streak."""
+    user = await account(session)
+    at = datetime.now(UTC)
+    await turn(session, user, at=at, status=GenerationStatus.TRUNCATED)
+
+    rolled = await streaks.record_turn(session, user.id, at=at, timezone_name=AMMAN)
+
+    assert rolled is not None
+    assert rolled.turns == 1
+
+
 async def test_the_roll_counts_rather_than_increments_so_a_retry_cannot_inflate_it(
     session: AsyncSession,
 ) -> None:

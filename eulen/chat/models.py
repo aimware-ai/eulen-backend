@@ -46,7 +46,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Final
 
 from sqlalchemy import (
     Boolean,
@@ -109,6 +109,16 @@ class GenerationStatus(StrEnum):
 
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+ANSWERED: Final = frozenset({GenerationStatus.COMPLETE, GenerationStatus.TRUNCATED})
+"""The ends of a generation whose answer reached the student (§7.5, §18.5).
+
+`truncated` is one of them: the provider stopped at the bound, and the answer that arrived was
+delivered, stored and charged (founder, 2026-10-17). So it counts wherever *a message sent and
+answered* is the question — the follow-up jobs (§11.3), the streak (§17.2), §25.3's usage
+ratios. One set, so a reader cannot forget the second member as each of them once did.
+"""
 
 
 def _enum(python_type: type[StrEnum], name: str) -> Enum:

@@ -53,7 +53,7 @@ from sqlalchemy import Float, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
-from eulen.chat.models import Generation, GenerationStatus, Message, MessageCitation
+from eulen.chat.models import ANSWERED, Generation, Message, MessageCitation
 from eulen.inference.admission import AdmissionController
 from eulen.knowledge.models import CorpusDocument, RetrievalEvent
 
@@ -340,7 +340,7 @@ async def _cached_ratio(session: AsyncSession, *, since: datetime, until: dateti
             func.coalesce(func.sum(Generation.usage_cached_input_tokens), 0),
             func.coalesce(func.sum(Generation.usage_input_tokens), 0),
         )
-        .where(Generation.status == GenerationStatus.COMPLETE)
+        .where(Generation.status.in_(ANSWERED))
         .where(Generation.created_at >= since)
         .where(Generation.created_at < until)
     )

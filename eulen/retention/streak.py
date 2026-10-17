@@ -44,7 +44,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.chat.models import Generation, GenerationStatus
+from eulen.chat.models import ANSWERED, Generation
 from eulen.retention.models import DailyActivity
 
 logger = logging.getLogger(__name__)
@@ -128,17 +128,18 @@ async def qualifying_turns(
 ) -> int:
     """How many messages this student sent and had answered in a window (§17.2).
 
-    A completed `generations` row is exactly §17.2's "a message sent and answered": one
-    row per user-visible model invocation (§4.2), reaching `complete` only once the answer
-    has been written to `messages`. A queued, failed or cancelled generation is not a
-    study interaction and is not counted — which is the difference between a streak and an
-    app-open counter.
+    An answered `generations` row is exactly §17.2's "a message sent and answered": one
+    row per user-visible model invocation (§4.2), reaching `complete` — or `truncated`, an
+    answer delivered and charged that ran out of room (`chat.models.ANSWERED`) — only once
+    the answer has been written to `messages`. A queued, failed or cancelled generation is
+    not a study interaction and is not counted — which is the difference between a streak
+    and an app-open counter.
     """
     total = await session.scalar(
         select(func.count())
         .select_from(Generation)
         .where(Generation.user_id == user_id)
-        .where(Generation.status == GenerationStatus.COMPLETE)
+        .where(Generation.status.in_(ANSWERED))
         .where(Generation.created_at >= since)
         .where(Generation.created_at < until)
     )

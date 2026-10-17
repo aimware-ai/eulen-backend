@@ -64,6 +64,7 @@ from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import skills
 from eulen.chat import attachment_context, service, streaming
 from eulen.chat.models import (
+    ANSWERED,
     Generation,
     GenerationStatus,
     Message,
@@ -1247,7 +1248,7 @@ async def conclude(runtime: ChatRuntime, generation_id: uuid.UUID, *, advance: b
 
 
 def _answered(generation: Generation, assistant: Message) -> bool:
-    if generation.status is GenerationStatus.COMPLETE:
+    if generation.status in ANSWERED:
         return True
     return generation.status is GenerationStatus.CANCELLED and bool(assistant.content)
 
@@ -1390,15 +1391,17 @@ def _terminal(generation: Generation) -> Event:
     message_id = str(generation.message_id)
     if generation.status is GenerationStatus.COMPLETE:
         return streaming.done(message_id=message_id)
+    if generation.status is GenerationStatus.TRUNCATED:
+        # What the live stream ended on (`TurnRunner.run`), so a client reattaching after the
+        # buffer expired is told the same: the answer is real and ran out of room.
+        return streaming.error(errors.ErrorCode.OUTPUT_TRUNCATED.value)
     if generation.status is GenerationStatus.CANCELLED:
         by = generation.interrupted_by_user_id
         return streaming.stopped(message_id=message_id, by=str(by) if by else "")
     return streaming.error(generation.error_code or errors.ErrorCode.PROVIDER_UNAVAILABLE.value)
 
 
-_ENDED: Final = frozenset(
-    {GenerationStatus.COMPLETE, GenerationStatus.FAILED, GenerationStatus.CANCELLED}
-)
+_ENDED: Final = frozenset({*ANSWERED, GenerationStatus.FAILED, GenerationStatus.CANCELLED})
 
 
 async def follow_generation(
