@@ -8,10 +8,10 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Final
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,6 +51,44 @@ router = APIRouter(prefix="/v1", tags=["library"])
 INGEST_LIBRARY_ITEM_JOB = "ingest_library_item"
 _DIGEST_PATTERN = r"^[0-9a-f]{64}$"
 
+MAX_TAGS: Final = 20
+"""The most tags one Library item may carry.
+
+§16.1's organisation is flat and tag-first: a tag set is what a student types into a box,
+not a taxonomy, and twenty is generous for one item. The bound is here rather than on the
+array column because Postgres will store whatever the application allows into
+`models.LibraryItem.tags` — an unbounded list was arbitrary text reaching a column nothing
+judged."""
+
+MAX_TAG_CHARACTERS: Final = 100
+"""A single tag's ceiling — and the search parameter's, so a filter cannot be arbitrarily
+longer than any value it could match.
+
+Matches the shortest user-authored label bound in the codebase, a chart category
+(`workspace/diagrams.Chart.categories`, `max_length=100`), because a tag is the same kind of
+thing: a word a student types to find something again."""
+
+MAX_NOTE_CHARACTERS: Final = 1_000
+"""A Library note's ceiling — the same bound an operator's study-group report note carries
+(`agent.schemas.MAX_NOTE_CHARACTERS`), being the same kind of thing: one student's own
+sentence about why a saved item matters."""
+
+Tag = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_TAG_CHARACTERS)
+]
+"""One tag, as a student writes it: trimmed, non-empty, bounded.
+
+The trim keeps `" bio "` and `"bio"` one tag rather than two rows nothing can find; the
+floor refuses the blank tag that would render as an unnamed chip. The whole set is replaced
+on every write (`library.update`), so these bounds apply to the set as sent."""
+
+Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_NOTE_CHARACTERS)]
+"""One note: trimmed and bounded, with no floor.
+
+On the edit door, absence means "leave the note as it is" — so the empty string stays the way
+a client clears one, and stays accepted. On the two creation doors it is simply a note that
+is not there."""
+
 
 class LibraryItemResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
@@ -86,7 +124,7 @@ async def list_library_items(
     response: Response,
     principal: PrincipalDep,
     query: Annotated[str | None, Query()] = None,
-    tag: Annotated[str | None, Query()] = None,
+    tag: Annotated[str | None, Query(max_length=MAX_TAG_CHARACTERS)] = None,
     limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
     cursor: pagination.CursorParameter = None,
 ) -> list[LibraryItemResponse]:
@@ -110,7 +148,7 @@ class UploadRequest(BaseModel):
     mime: str = Field(min_length=1, max_length=255)
     bytes: int = Field(gt=0)
     sha256: str = Field(pattern=_DIGEST_PATTERN)
-    tags: tuple[str, ...] = ()
+    tags: tuple[Tag, ...] = Field(default=(), max_length=MAX_TAGS)
 
 
 @router.post(
@@ -429,8 +467,8 @@ async def read_library_item(
 class LibraryItemUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    tags: tuple[str, ...] | None = None
-    note: str | None = None
+    tags: tuple[Tag, ...] | None = Field(default=None, max_length=MAX_TAGS)
+    note: Note | None = None
 
 
 @router.patch("/library/items/{item_id}", summary="Edit a Library item's tags or note")
@@ -496,8 +534,8 @@ class BookmarkRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     document_id: uuid.UUID
-    tags: tuple[str, ...] = ()
-    note: str | None = None
+    tags: tuple[Tag, ...] = Field(default=(), max_length=MAX_TAGS)
+    note: Note | None = None
 
 
 @router.post(
@@ -526,8 +564,8 @@ class PinRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     message_citation_id: uuid.UUID
-    tags: tuple[str, ...] = ()
-    note: str | None = None
+    tags: tuple[Tag, ...] = Field(default=(), max_length=MAX_TAGS)
+    note: Note | None = None
 
 
 @router.post(

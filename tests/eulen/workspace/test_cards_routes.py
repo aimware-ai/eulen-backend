@@ -122,6 +122,40 @@ async def test_a_multiple_choice_card_whose_answer_is_not_a_choice_is_refused(
     assert (await api.get("/v1/card-sets", headers=bearer(TOKEN))).json() == []
 
 
+async def test_a_card_beyond_its_bounds_is_a_validation_error(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    """The ceilings a card's text carries — ten options, 2,000 characters each — are the same
+    numbers the generated schema holds the model to (`card_generation`), so a card the model
+    produced and a card pasted back into a set are judged by one set of bounds. The floor
+    (fewer than two options, an answer that is not among them) stays the shape rule's, refused
+    as `invalid_scope` by the test above."""
+    base = {"kind": "multiple_choice", "prompt": "Pick one", "answer": "Option 0"}
+
+    too_many = await api.post(
+        "/v1/card-sets",
+        json={
+            "title": "Too many options",
+            "kind": "quiz",
+            "cards": [{**base, "choices": [f"Option {n}" for n in range(11)]}],
+        },
+        headers=bearer(TOKEN),
+    )
+    too_long = await api.post(
+        "/v1/card-sets",
+        json={
+            "title": "An option that is really a paragraph",
+            "kind": "quiz",
+            "cards": [{**base, "choices": ["Option 0", "B" * 2_001]}],
+        },
+        headers=bearer(TOKEN),
+    )
+
+    assert too_many.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert too_long.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert (await api.get("/v1/card-sets", headers=bearer(TOKEN))).json() == []
+
+
 # --------------------------------------------------------- §16.3's review surface over the wire ---
 
 

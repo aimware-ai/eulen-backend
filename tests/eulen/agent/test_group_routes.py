@@ -74,6 +74,22 @@ async def _join(api: httpx2.AsyncClient, token: str, who: str = JOINER) -> httpx
     return await api.post("/v1/study-groups/join", json={"token": token}, headers=bearer(who))
 
 
+async def test_a_token_beyond_any_mint_is_refused_at_the_schema(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
+) -> None:
+    """`RedeemInviteRequest` bounds the token at 128 characters — headroom over the 43 that
+    `secrets.token_urlsafe(TOKEN_BYTES)` mints, not a format — so a redeem cannot hash and
+    look up an unbounded string. Validation, so no group needs to exist for the refusal, and
+    every way a token can be *wrong* still gets the identical answer it always did (§21.2)."""
+    await _on(api, identity, subscribe, JOINER, Tier.ESCAPE)
+
+    response = await api.post(
+        "/v1/study-groups/join", json={"token": "x" * 129}, headers=bearer(JOINER)
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
 # ----------------------------------------------------------------------- creating ---
 
 

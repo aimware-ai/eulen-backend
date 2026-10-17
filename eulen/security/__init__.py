@@ -22,8 +22,9 @@ correlation and its escalation ladder, and the Redis-backed rate limiter. §21.4
 retrieval-side choke point shipped in Phase 8.
 
 **Phase 12 added §21.7's transport and application hardening** — explicitly configured
-CORS and a strict security-header set, in `headers.py`. It is here rather than in
-`observability` for the reason this package exists: it is a security control, and
+CORS and a strict security-header set, in `headers.py`. The ASGI-layer request-body bound
+lives beside them in `body_limit.py` (numbat F4). Both are here rather than in
+`observability` for the reason this package exists: they are security controls, and
 `observability` holds the layer everything emits through rather than any policy of its
 own.
 
@@ -52,6 +53,12 @@ from eulen.security.abuse import (
     fingerprint_from,
     hash_signal,
 )
+from eulen.security.body_limit import (
+    INTERNAL_BODY_BYTES,
+    MAX_BODY_BYTES,
+    WEBHOOK_BODY_BYTES,
+    BodyLimitMiddleware,
+)
 from eulen.security.email_domains import (
     DisposableDomain,
     DisposableDomainRepository,
@@ -73,9 +80,13 @@ from eulen.security.turnstile import TOKEN_HEADER, TurnstileVerifier
 __all__ = [
     "ASN_HEADER",
     "DEVICE_SIGNAL_HEADER",
+    "INTERNAL_BODY_BYTES",
+    "MAX_BODY_BYTES",
     "SECURITY_HEADERS",
     "TOKEN_HEADER",
+    "WEBHOOK_BODY_BYTES",
     "AbuseSignal",
+    "BodyLimitMiddleware",
     "Correlation",
     "CorrelationThresholds",
     "DeviceSignal",

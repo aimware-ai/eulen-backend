@@ -598,6 +598,40 @@ class TestTheLibrary:
         gone = await api.get(f"/v1/library/items/{first['id']}", headers=bearer(TOKEN))
         assert gone.status_code == status.HTTP_404_NOT_FOUND
 
+    async def test_tags_and_notes_beyond_their_bounds_are_refused(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        workspace: WorkspaceRuntime,
+        identity: StubIdentityProvider,
+    ) -> None:
+        """The ceilings one Library item's tags and note carry (`library_router`): twenty tags
+        of a hundred characters each, and a note of a thousand — the note sharing its bound
+        with the study-group report note, because it is the same kind of thing. Every refusal
+        is a validation error, before anything is stored; the trim is pinned too, because
+        `" exam "` and `"exam"` are one tag."""
+        created = await api.post("/v1/library/items/upload", json=_upload(), headers=bearer(TOKEN))
+        assert created.status_code == status.HTTP_201_CREATED, created.text
+        item_id = created.json()["id"]
+
+        for payload in (
+            {"tags": [f"tag-{n}" for n in range(21)]},
+            {"tags": ["x" * 101]},
+            {"tags": [""]},
+            {"note": "x" * 1_001},
+        ):
+            refused = await api.patch(
+                f"/v1/library/items/{item_id}", json=payload, headers=bearer(TOKEN)
+            )
+            assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, payload
+
+        trimmed = await api.patch(
+            f"/v1/library/items/{item_id}",
+            json={"tags": ["  exam  "], "note": "  Revise this.  "},
+            headers=bearer(TOKEN),
+        )
+        assert (trimmed.json()["tags"], trimmed.json()["note"]) == (["exam"], "Revise this.")
+
     async def test_a_source_is_bookmarked_and_a_passage_pinned(
         self,
         api: httpx2.AsyncClient,

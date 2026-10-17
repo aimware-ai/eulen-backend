@@ -16,10 +16,14 @@ keep it closed.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import string
 import threading
 from collections.abc import Sequence
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from eulen.knowledge.external.guard import (
     MAX_URL_LENGTH,
@@ -484,3 +488,102 @@ async def test_a_slow_resolver_does_not_stall_the_loop() -> None:
     gate.set()
 
     assert (await task).address == PUBLIC
+
+
+# ------------------------------------------------------- malformed spellings (F2, X9) ---
+#
+# `urlsplit` raises a bare `ValueError` for these — `SSRFRejectedError`'s sibling, not the
+# type itself — before any check in this module has run. Every caller in the package catches
+# only the module's own exception, so before this contract was made total, the gap made a
+# malformed URL an HTTP 500 in task creation, a crash on a hostile redirect hop, and a
+# failed monitoring occurrence instead of the refusal each of those paths already handles.
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::1",  # an unclosed bracket
+        "http://[",  # a bracket with nothing after it
+        "http://[::1]x/",  # junk after a bracketed literal
+        "https://[]/",  # an empty bracketed host
+    ],
+)
+def test_a_url_urlsplit_itself_refuses_is_refused_in_this_modules_own_type(url: str) -> None:
+    """`urlsplit` raises `ValueError("Invalid IPv6 URL")` — or, for the empty bracket,
+    `ValueError("'' does not appear to be an IPv4 or IPv6 address")` — during construction,
+    before any of this module's checks has run. Both are facts about the spelling, and a
+    spelling refusal is `SSRFRejectedError`, because every caller's `except` names only that.
+    """
+    with pytest.raises(SSRFRejectedError) as raised:
+        admissible_url(url)
+    assert "malformed" in raised.value.reason
+
+    with pytest.raises(SSRFRejectedError) as raised:
+        resolve_and_pin(url, resolver=public_resolver)
+    assert "malformed" in raised.value.reason
+
+    with pytest.raises(SSRFRejectedError) as raised:
+        normalise_url(url)
+    assert "malformed" in raised.value.reason
+
+
+# ------------------------------------------------------------ the contract, as a property ---
+#
+# The rejections above are what a reviewer reads; this is what the module is actually held to
+# (§21.4, numbat F2). One sentence: **for any string, each entry point either answers or
+# refuses in this module's own exception type.** The examples were chosen by the same mind
+# that wrote the checks, and the string that finds the next gap is chosen by somebody else —
+# which is why the contract is a property over generated URL-shaped input instead of a
+# longer list of examples.
+#
+# Bounded, not exhaustive: a fixed example budget and no wall-clock deadline, so the gate's
+# duration is a function of the budget rather than of the machine — the same shape as
+# numbat's fuzz job, which bounds each target by wall clock for the same reason.
+
+_URL_ALPHABET = string.ascii_letters + string.digits + "[]{}()@:/?#%.-_~!$&'*+,;= \t"
+"""Every character that changes how a URL parses, plus ordinary ones. `[]`, `@`, `%` and the
+separators are the interesting ones: they decide where a host begins and ends, and a parser
+disagreement about that is the class of defect this module exists to close."""
+
+
+def _url_fragment() -> st.SearchStrategy[str]:
+    """One URL-significant fragment: the space a parser's edge cases live in."""
+    return st.text(alphabet=_URL_ALPHABET, max_size=24)
+
+
+_URLS: st.SearchStrategy[str] = st.one_of(
+    _url_fragment(),
+    st.builds(
+        lambda scheme, authority, path: f"{scheme}://{authority}/{path}",
+        st.sampled_from(["http", "https", "HTTP", "ftp", "file", ""]),
+        _url_fragment(),
+        _url_fragment(),
+    ),
+    st.builds(
+        lambda scheme, authority, port, path: f"{scheme}://{authority}:{port}/{path}",
+        st.sampled_from(["http", "https"]),
+        _url_fragment(),
+        st.text(alphabet=string.digits + "x[]:", max_size=8),
+        _url_fragment(),
+    ),
+)
+
+
+@settings(max_examples=200, deadline=None)
+@given(url=_URLS)
+def test_every_entry_point_answers_or_refuses_for_any_string(url: str) -> None:
+    """The contract, exercised over generated input.
+
+    `resolve_and_pin` runs against a resolver that answers every name with one ordinary
+    public address, so the only refusals it may produce are the module's own — a bare
+    `ValueError` escaping from `urlsplit`, from a netloc attribute or from the normaliser is
+    exactly the counterexample this property exists to catch.
+    """
+    with contextlib.suppress(SSRFRejectedError):
+        admissible_url(url)
+
+    with contextlib.suppress(SSRFRejectedError):
+        resolve_and_pin(url, resolver=public_resolver)
+
+    with contextlib.suppress(SSRFRejectedError):
+        normalise_url(url)

@@ -182,6 +182,25 @@ async def test_provisioning_creates_an_institution_and_returns_its_keys(
     assert seats == 12
 
 
+async def test_a_stripe_customer_id_beyond_its_ceiling_is_refused(
+    api: httpx2.AsyncClient,
+) -> None:
+    """The id the seat-pool invoice is raised against is an identifier, not free text: 255
+    characters, the ceiling this codebase puts on third-party identifiers. Even a signed
+    operator does not get to write arbitrary text into an id column."""
+    response = await _provision(
+        api,
+        {
+            "name": "University of Jordan",
+            "tier": Tier.MACH.value,
+            "seats": 12,
+            "stripe_customer_id": "x" * 256,
+        },
+    )
+
+    assert response.status_code == 422
+
+
 async def test_only_the_hash_of_a_key_is_stored(
     api: httpx2.AsyncClient, database: Database
 ) -> None:

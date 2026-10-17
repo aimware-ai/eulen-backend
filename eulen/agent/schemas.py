@@ -278,11 +278,23 @@ class SkillDetailResponse(SkillResponse):
     body: str
 
 
+MAX_NOTE_CHARACTERS: Final = 1_000
+"""The ceiling on a note attached to a report or a publication decision.
+
+One person's sentence of context beside a row someone else reads — a student reporting a
+message to a group's owner (`ReportRequest.note`), and the reviewing operator recording why
+a publication was listed or rejected (`PublicationDecisionRequest.note`). One number for
+both, so the two cannot drift apart."""
+
+
 class PublicationDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     listed: bool
-    note: str | None = None
+    note: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_NOTE_CHARACTERS)]
+        | None
+    ) = None
 
 
 # ---------------------------------------------------------------------- study groups ---
@@ -352,7 +364,11 @@ class OpenInviteResponse(BaseModel):
 class RedeemInviteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    token: str = Field(min_length=1)
+    token: str = Field(min_length=1, max_length=128)
+    """Headroom over what the mints produce, not a format: `secrets.token_urlsafe` over
+    `study_groups.TOKEN_BYTES` is 43 characters at the current 32 bytes. Nothing about
+    parsing a token needs the bound; it is here so a redeem cannot hash and look up an
+    unbounded string."""
 
 
 class MemberResponse(BaseModel):
@@ -372,7 +388,10 @@ class ReportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     message_id: uuid.UUID
-    note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] | None = None
+    note: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_NOTE_CHARACTERS)]
+        | None
+    ) = None
     """What the reporter wants the owner to know. Read by the owner and nobody else."""
 
 

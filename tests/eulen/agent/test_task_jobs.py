@@ -804,6 +804,9 @@ async def test_creating_a_monitoring_task_refuses_an_address_that_can_never_be_f
         "http://169.254.169.254/latest/",
         "https://user:pw@example.edu/",
         "https://example.edu/a b",
+        # An unclosed bracket, which `urlsplit` itself refuses: the guard's own refusal type
+        # is what the route maps to 422, and a bare `ValueError` used to reach the 500 path.
+        "http://[::1",
         "https://example.edu/" + "x" * 3000,
     ):
         response = await _create_task(api, monitoring_target_url=bad)

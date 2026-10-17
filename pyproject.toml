@@ -410,7 +410,11 @@ dev = [
     # catalog whose cost is never charged (M1) and a floor check made lazily 100 tokens
     # lenient (M4). Both are budget overruns, which is exactly what a fixed set of shapes
     # is worst at finding (`mooring/harbor.md` F2). The enumerated cases stay: they are
-    # the shapes a reader recognises, and the generated ones sit beside them.
+    # the shapes a reader recognises, and the generated ones sit beside them. §21.4's guard
+    # contract is the other (numbat F2): for any string, the SSRF guard either answers or
+    # refuses in its own exception type, over generated URL-shaped input with a bounded
+    # example budget, so the gate's duration is a function of the budget rather than of the
+    # machine. A dev dependency: nothing on the request path imports it.
     # Licence: MPL-2.0, file-level, and no hypothesis file is modified or redistributed.
     # §28 rules out AGPL, SSPL and proprietary services; this is none of the three.
     "hypothesis>=6.170",

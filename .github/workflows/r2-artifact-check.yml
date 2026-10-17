@@ -34,7 +34,9 @@ jobs:
     runs-on: namespace-profile-eulen
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Make a payload
         run: |
@@ -46,7 +48,7 @@ jobs:
           find payload -type f | sort | xargs sha256sum > payload.sha256
           cat payload.sha256
 
-      - uses: ./.github/actions/r2-artifact
+      - uses: $/.github/actions/r2-artifact
         with:
           mode: upload
           name: r2-check-payload
@@ -60,7 +62,7 @@ jobs:
           access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
 
-      - uses: ./.github/actions/r2-artifact
+      - uses: $/.github/actions/r2-artifact
         with:
           mode: upload
           name: r2-check-logs
@@ -71,7 +73,7 @@ jobs:
           access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
 
-      - uses: ./.github/actions/r2-artifact
+      - uses: $/.github/actions/r2-artifact
         with:
           mode: upload
           name: r2-check-manifest
@@ -85,7 +87,7 @@ jobs:
       - name: An empty match fails when asked to
         id: empty
         continue-on-error: true
-        uses: ./.github/actions/r2-artifact
+        uses: $/.github/actions/r2-artifact
         with:
           mode: upload
           name: r2-check-empty
@@ -106,12 +108,14 @@ jobs:
     runs-on: namespace-profile-eulen
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Nothing is on this runner yet
         run: test ! -e payload && test ! -e fetched
 
-      - uses: ./.github/actions/r2-artifact
+      - uses: $/.github/actions/r2-artifact
         with:
           mode: download
           name: r2-check-payload
@@ -121,7 +125,7 @@ jobs:
           access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
 
-      - uses: ./.github/actions/r2-artifact
+      - uses: $/.github/actions/r2-artifact
         with:
           mode: download
           pattern: r2-check-*
@@ -145,7 +149,7 @@ jobs:
       - name: A name that was never uploaded fails to download
         id: missing
         continue-on-error: true
-        uses: ./.github/actions/r2-artifact
+        uses: $/.github/actions/r2-artifact
         with:
           mode: download
           name: r2-check-never-uploaded
