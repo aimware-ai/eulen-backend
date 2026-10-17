@@ -82,7 +82,12 @@ from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
 from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge import text as text_config
-from eulen.knowledge.corpus import EmbedManyFn, PageEmbedded, PageEmbedFn
+from eulen.knowledge.corpus import (
+    EmbedManyFn,
+    PageEmbedded,
+    PageEmbedFn,
+    storable_embedding,
+)
 from eulen.knowledge.ingestion import INGESTION_VERSION
 from eulen.knowledge.ingestion import manifest as manifest_reader
 from eulen.knowledge.ingestion.checkpoint import DatabaseCheckpoint
@@ -94,6 +99,8 @@ from eulen.knowledge.ingestion.pipeline import Extraction, Pipeline, RenderedPag
 from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES
 from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
 from eulen.knowledge.models import (
+    EMBEDDING_DIMENSIONS,
+    VISUAL_EMBEDDING_DIMENSIONS,
     CorpusChunk,
     CorpusDocument,
     CorpusPageEmbedding,
@@ -680,12 +687,30 @@ class BookLibraryIngestor:
         In batches rather than one call per chunk: a 900-page textbook is tens of thousands of
         chunks, and one round trip per paragraph would dominate the run. A failure leaves the
         chunks lexically rankable, which is §11.6's degradation rather than a failed ingestion.
+
+        **A vector the schema cannot hold drops the document's vectors, all of them** — the
+        same all-or-nothing rule `ingest.build_embedder` applies to a short reply, and for the
+        same reason: half-embedded, the document's embedded chunks would outrank its own
+        unembedded ones on the vector arm for no reason but which batch they fell in. Without
+        this check the vector reaches the write, where pgvector refuses it and the whole
+        document — chunks included — rolls back
+        (`tessera/EVALUATION.md` problem 4).
         """
         if self.embed is None or self.embedding_model is None or not chunks:
             return
         embedded = await self.embed(tuple(chunk.text for chunk in chunks))
         await self._record_embeddings(embedded.calls)
         if embedded.vectors is None:
+            return
+        if not all(
+            storable_embedding(vector, dimensions=EMBEDDING_DIMENSIONS)
+            for vector in embedded.vectors
+        ):
+            logger.warning(
+                "A chunk embedding this schema cannot store came back; the document is "
+                "indexed lexically only",
+                extra={"embedding_dimensions": EMBEDDING_DIMENSIONS},
+            )
             return
         for chunk, vector in zip(chunks, embedded.vectors, strict=False):
             await corpus.add_embedding(session, chunk, model=self.embedding_model, embedding=vector)
@@ -819,6 +844,19 @@ class BookLibraryIngestor:
         if self._embedding_pages():
             for number, result in await self._embed_pages(images, texts):
                 if result.vector is None:
+                    continue
+                if not storable_embedding(
+                    result.vector, dimensions=VISUAL_EMBEDDING_DIMENSIONS, half_precision=True
+                ):
+                    # The write boundary's own check, whatever embedder is injected: a vector
+                    # the `halfvec(2048)` column cannot hold would abort the statement — and the
+                    # transaction that also holds the document's chunks with it
+                    # (`tessera/EVALUATION.md` problem 4). The page is left out instead, which
+                    # is the same degradation as a page that could not be embedded at all.
+                    logger.warning(
+                        "A page's vector cannot be stored; the page is left visually unrankable",
+                        extra={"document_id": str(document_id), "ingestion_page": number},
+                    )
                     continue
                 retained[number] = replace(retained[number], vector=result.vector)
         return list(retained.values())

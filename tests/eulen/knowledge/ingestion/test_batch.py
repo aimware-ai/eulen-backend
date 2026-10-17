@@ -49,6 +49,8 @@ from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, T
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.structural import DoclingParser
 from eulen.knowledge.models import (
+    EMBEDDING_DIMENSIONS,
+    VISUAL_EMBEDDING_DIMENSIONS,
     CorpusChunk,
     CorpusDocument,
     CorpusPageEmbedding,
@@ -1163,3 +1165,87 @@ async def test_a_stream_that_cannot_keep_up_loses_no_page(
     async with database.session() as session:
         vectors = (await session.execute(select(CorpusPageEmbedding))).scalars().all()
     assert sorted(vector.page for vector in vectors) == [1, 2, 3, 4, 5]
+
+
+async def test_a_page_vector_the_schema_cannot_hold_leaves_the_page_out_not_the_document(
+    database: Database,
+) -> None:
+    """Problem 4's own failure, at the write boundary.
+
+    A page vector the `halfvec(2048)` column cannot hold — a wrong width, a `NaN`, a magnitude
+    past 65,504 — used to reach the insert, where pgvector refused it inside `_retain_pages`'
+    transaction: the document's chunks rolled back with it, and the book was failed for a
+    page's vector. The page is left out of `corpus_page_embeddings` instead — the degradation
+    `VisualPageSource` already handles — and the document lands with its other pages embedded.
+    """
+    from dataclasses import replace
+
+    storage = FakeStorage(
+        {
+            "src/uoj-bio-101.pdf": born_digital_pdf(LINES, pages=3),
+            MANIFEST_KEY: _manifest(_record()),
+        }
+    )
+    seen: list[int] = []
+
+    async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
+        seen.append(len(seen) + 1)
+        vector = (
+            [70000.0, *[0.0] * (VISUAL_EMBEDDING_DIMENSIONS - 1)]
+            if len(seen) == 2
+            else [0.5] * VISUAL_EMBEDDING_DIMENSIONS
+        )
+        return PageEmbedded(vector=vector, call=None)
+
+    ingestor = replace(
+        _ingestor(database, storage),
+        pipeline=_pipeline(ReadingOcr()),
+        visual_model="visual-embedder",
+        embed_page=embed_page,
+    )
+
+    report = await ingestor.run()
+
+    assert report.ingested == 1
+    assert report.visual_pages == 2
+    async with database.session() as session:
+        pages = sorted((await session.execute(select(CorpusPageEmbedding.page))).scalars().all())
+        chunks = (await session.execute(select(CorpusChunk))).scalars().all()
+    assert pages == [1, 3]
+    assert chunks  # the document's chunks are not collateral damage
+
+
+async def test_a_chunk_vector_the_schema_cannot_hold_leaves_the_document_lexical(
+    database: Database,
+) -> None:
+    """The same check on the other vector column, and the same failure it prevents.
+
+    All or nothing for a document's chunk vectors: half-embedded, its embedded chunks would
+    outrank its own unembedded ones on the vector arm for no reason but which batch they fell
+    in. The document's chunks are still written — before this check, pgvector refusing one
+    vector inside the same transaction rolled the document back entirely.
+    """
+    from dataclasses import replace
+
+    from eulen.knowledge.models import CorpusChunkEmbedding
+
+    storage = FakeStorage(
+        {
+            "src/uoj-bio-101.pdf": born_digital_pdf(LINES, pages=2),
+            MANIFEST_KEY: _manifest(_record()),
+        }
+    )
+
+    async def embed(texts: Sequence[str]) -> Embedded:
+        broken = [float("nan"), *[0.0] * (EMBEDDING_DIMENSIONS - 1)]
+        return Embedded(vectors=tuple(broken for _ in texts), calls=())
+
+    ingestor = replace(_ingestor(database, storage), embedding_model="text-embedder", embed=embed)
+
+    report = await ingestor.run()
+
+    assert report.ingested == 1
+    assert report.chunks > 0
+    async with database.session() as session:
+        assert (await session.execute(select(CorpusChunkEmbedding))).scalars().all() == []
+        assert (await session.execute(select(CorpusChunk))).scalars().all() != []

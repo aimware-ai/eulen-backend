@@ -1177,3 +1177,56 @@ async def test_a_judges_revision_naming_where_they_study_is_tied_there(
 
     assert outcome.memory is not None
     assert _ids(outcome.memory) == (yarmouk, None)
+
+
+# ---------------------------------------- a vector the column cannot hold is refused ---
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        [0.1] * (EMBEDDING_DIMENSIONS - 1),
+        [float("nan"), *[0.0] * (EMBEDDING_DIMENSIONS - 1)],
+        [float("inf"), *[0.0] * (EMBEDDING_DIMENSIONS - 1)],
+        [4e38, *[0.0] * (EMBEDDING_DIMENSIONS - 1)],
+    ],
+    ids=["wrong-dimensions", "nan", "infinity", "overflow"],
+)
+async def test_a_vector_the_column_cannot_hold_is_refused_by_name(
+    database: Database, student: uuid.UUID, broken: list[float]
+) -> None:
+    """Problem 4, one layer over: the memory store's write boundary.
+
+    A vector the `vector(1024)` column cannot hold is refused *before* the row is built, so a
+    harness or a tool handing over a vector from its own evidence fails by name rather than as
+    a pgvector error inside a transaction that then rolls back. The production callers cannot
+    reach it: their vectors come through `ingest.build_embedder`, which drops an unstorable
+    answer as the same degradation it already applies to a short reply.
+    """
+    from eulen.knowledge.corpus import UnstorableEmbeddingError
+
+    with pytest.raises(UnstorableEmbeddingError):
+        await _add(database, student, "a fact", embedding=broken)
+
+    async with database.session() as session:
+        assert (await session.execute(select(UserMemory))).scalars().all() == []
+
+
+async def test_an_unstorable_vector_attached_later_is_refused_too(
+    database: Database, student: uuid.UUID
+) -> None:
+    """`apply_embedding` is the other way a vector reaches a row — a re-embedding run — and it
+    refuses the same shapes for the same reason."""
+    from eulen.knowledge.corpus import UnstorableEmbeddingError
+
+    memory = await _add(database, student, "a fact")
+
+    async with database.session() as session:
+        row = await session.get(UserMemory, memory.id)
+        assert row is not None
+        with pytest.raises(UnstorableEmbeddingError):
+            await service.apply_embedding(
+                session, row, [0.1] * (EMBEDDING_DIMENSIONS - 1), model=MODEL
+            )
+        assert row.embedding is None
+        assert row.embedding_model is None
