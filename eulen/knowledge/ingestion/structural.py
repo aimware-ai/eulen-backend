@@ -206,6 +206,15 @@ class DoclingParser:
 
         with self._lock:
             self._converter_for_process().initialize_pipeline(InputFormat.PDF)
+        from docling.datamodel.settings import settings
+
+        logger.info(
+            "The structural parser's models are loaded",
+            extra={
+                "models_from": str(settings.artifacts_path or "the Hugging Face cache"),
+                "models_prefetched": settings.artifacts_path is not None,
+            },
+        )
 
     def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
         """Read `data` through Docling into §10.4's schema.

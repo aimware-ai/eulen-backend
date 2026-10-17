@@ -99,6 +99,16 @@ def test_an_unpaginated_source_has_no_page_records() -> None:
     assert pages.page_records(document, language="en") == ()
 
 
+def test_a_paginated_source_whose_blocks_all_lost_their_rectangles_still_has_its_pages() -> None:
+    """Text with no addressable page travels unpaginated (§10.4); the source still has pages."""
+    document = ParsedDocument(blocks=(ParsedBlock(text=PROSE),), page_count=2)
+
+    records = pages.page_records(document, language="en")
+
+    assert [record.page for record in records] == [1, 2]
+    assert all(QualityFlag.SPARSE_PAGE in record.quality_flags for record in records)
+
+
 def test_a_page_record_and_its_chunks_never_disagree() -> None:
     """Computed by the same gate, so a page that earned a flag on its chunks earned it here."""
     garbled = ParsedPage(

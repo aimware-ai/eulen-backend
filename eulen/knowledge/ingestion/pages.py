@@ -67,9 +67,11 @@ def page_records(
     `chunking.chunk` computes a chunk's (`extra_flags` being what the pipeline adds to chunks
     afterwards), so a page and its chunks never disagree.
 
-    An unpaginated source - a Word file - has no pages and gets no records.
+    An unpaginated source - a Word file - has no pages and gets no records. A paginated one whose
+    every block lost its rectangle (`document.blocks` only) still has the pages its source
+    counted, and gets a row for each.
     """
-    if not document.pages:
+    if not document.pages and not document.page_count:
         return ()
     held = {page.number: page for page in document.pages}
     numbers = sorted({*held, *range(1, (document.page_count or 0) + 1)})

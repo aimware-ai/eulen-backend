@@ -742,15 +742,23 @@ def _converter_held(parser: DoclingParser) -> Any:
     return parser._converter
 
 
-def test_warming_up_builds_the_pdf_pipeline_before_any_document() -> None:
+def test_warming_up_builds_the_pdf_pipeline_before_any_document(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """§32.88. Docling builds the pipeline, and with it the layout and table models, on first
-    use; measured, that is 4.5 s of the first parse's 5.8 s with the models on disk."""
+    use; measured, that is 4.5 s of the first parse's 5.8 s with the models on disk. The log
+    says where the models came from, which is what an operator reads to learn whether the
+    build-time prefetch took."""
     fresh = DoclingParser()
     assert _converter_held(fresh) is None
 
-    fresh.warm_up()
+    with caplog.at_level("INFO", logger="eulen.knowledge.ingestion.structural"):
+        fresh.warm_up()
 
     assert _converter_held(fresh).initialized_pipelines
+    (loaded,) = [r for r in caplog.records if "models are loaded" in r.getMessage()]
+    assert isinstance(loaded.models_prefetched, bool)  # type: ignore[attr-defined]
+    assert loaded.models_from  # type: ignore[attr-defined]
 
 
 def test_a_document_that_arrives_during_warm_up_waits_for_it_instead_of_building_a_second(
