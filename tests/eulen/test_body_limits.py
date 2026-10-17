@@ -120,6 +120,23 @@ def test_an_oversized_body_is_refused_on_the_ordinary_api_too(client: TestClient
     assert response.status_code == 413
 
 
+def test_the_transport_refusal_is_the_plain_413_the_contract_promises(client: TestClient) -> None:
+    """The refusal's shape, pinned deliberately (the 413's contract-verification pass): a body
+    the transport refuses is answered by Starlette's plain `413`, not the application's error
+    envelope — the same carve-out FastAPI's validation `422` and Starlette's CORS `400` already
+    sit in, and the shape `security/__init__.py` requires of this package, which must never
+    decide what a student is told. A client's typed recovery for a body it sent is the
+    application's own `413` codes (`context_too_large`, `attachment_too_large`); this bound
+    precedes those refusals and never replaces them. See `security/body_limit.py`.
+    """
+    response = client.post("/v1/threads", content=b"x" * (MAX_BODY_BYTES + 1))
+
+    assert response.status_code == 413
+    assert response.headers["content-type"].startswith("text/plain")
+    assert response.text == "Content Too Large"
+    assert '"error"' not in response.text
+
+
 def test_an_oversized_body_with_no_declared_length_is_cut_off_mid_stream(
     client: TestClient,
 ) -> None:

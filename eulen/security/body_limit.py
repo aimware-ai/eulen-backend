@@ -25,6 +25,18 @@ stream, answers `413` with a plain body and never truncates; the class below sel
 its instances by request path, because the library middleware takes its cap at construction
 and the selection is the one part FastAPI's `build_middleware_stack` override does not already
 provide (`app.max_body_size` on a FastAPI application is inert — measured).
+
+**The `413` is a plain body, and that is the contract rather than an omission.** A refusal
+made before routing exists belongs to the same class of answer as FastAPI's own `422`
+(`{"detail": …}`, deliberately never overridden here) and Starlette's rejected preflight
+(`400`, plain text): the application's error envelope (`accounts.errors`) is what *the
+application* renders where it raises, and this package is written never to decide what a
+student is told — it is kept free of any dependency on `accounts` so that it cannot
+(`security/__init__.py`). A client's typed recovery for a body it sent remains the
+application's own `413` codes (`context_too_large`, `attachment_too_large`); this transport
+bound precedes those refusals and never replaces them. The status, the correlation id and
+the security headers are what this layer owes, and `tests/eulen/test_body_limits.py` pins
+exactly that.
 """
 
 from __future__ import annotations
