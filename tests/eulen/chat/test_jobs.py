@@ -593,12 +593,25 @@ async def test_a_name_the_student_chose_is_never_overwritten(
 async def test_an_empty_title_leaves_the_thread_untitled(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
 ) -> None:
-    """A model that returns whitespace has produced no name, and an empty string in the
-    student's sidebar is worse than the fallback the client already renders."""
-    runtime = install(api_app, _transport("   "))
+    """A model that answers with nothing but the quoting the instruction forbids has produced
+    no name, and an empty string in the student's sidebar is worse than the fallback the
+    client already renders."""
+    runtime = install(api_app, _transport('""'))
     thread_id, _ = await _turn(api, identity, "what is mitosis?")
 
     assert await jobs.generate_title(_ctx(runtime), str(thread_id)) == "unusable"
+
+
+async def test_a_title_answer_of_whitespace_is_the_provider_answering_nothing(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """Whitespace alone is no answer for every caller (`client.answered`), so the call fails
+    as `EmptyResponseError` — filed as Eulen's, like any empty response — and the thread stays
+    untitled."""
+    runtime = install(api_app, _transport("   "))
+    thread_id, _ = await _turn(api, identity, "what is mitosis?")
+
+    assert await jobs.generate_title(_ctx(runtime), str(thread_id)) == "failed"
 
 
 async def test_a_thread_that_no_longer_exists_is_not_an_error(api_app: FastAPI) -> None:
