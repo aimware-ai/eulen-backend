@@ -283,6 +283,9 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "ledger_line_kind",
         "ledger_attribution",
         "absorbed_cause",
+        # How a generation ended and why it failed (§20.5, §25.3): the diagnostic class of a
+        # provider failure, kept apart from the typed code a client is told.
+        "failure_cause",
     }
     assert after_types == set()
 

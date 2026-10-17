@@ -154,6 +154,40 @@ class ErrorCode(StrEnum):
     ones: whether to offer "try again" and whether anything was spent. The reservation is
     released before this is raised, so the answer to the second is always no."""
 
+    EMPTY_RESPONSE = "empty_response"
+    """The provider completed the call and returned no answer (§9.3).
+
+    **Distinct from `provider_unavailable` by decision, not by accident.** That code says a
+    call did not complete, and a client acting on it offers "try again" against an outage
+    that is not happening. Here the provider answered, and its answer carried no content and
+    no tool call: the turn is failed rather than stored, because an assistant message
+    holding `""` renders as an answer that arrived blank — a turn ending with no
+    explanation, which `EULEN_COMPETITIVE_LANDSCAPE.md` names as this category's sharpest
+    complaint. Nothing is charged, and the student's own message is kept, so §7.3's edit is
+    already the retry and no re-paste is needed.
+
+    Reaches a client as the stream's terminal event rather than as an HTTP status, so it
+    carries no `details` — it is emitted by `chat/turn.py` after admission, where the
+    response has long since begun."""
+
+    OUTPUT_TRUNCATED = "output_truncated"
+    """The answer reached the output bound this turn's reasoning setting carries (§18.5).
+
+    **The terminal event of a turn that stopped mid-answer, and not an error in it.** The
+    text that arrived is real, complete as far as it goes, and is released to the student
+    before this code is emitted — the deltas are not withdrawn. What this says is only that
+    the model ran out of room rather than choosing to stop, which is the fact a client
+    needs in order to offer "continue" rather than to treat the answer as finished.
+
+    **Distinct from failing the turn.** A truncated answer is charged for what it generated
+    (§18.5: a student bears the cost of their own action without exception, and this was
+    their dial's choice), so releasing the hold would be a refund for work that was
+    delivered. `config/base.py` records the same rule for the cap itself.
+
+    Emitted on the existing `error` event kind, which is terminal, so a client that follows
+    the stream stops here exactly as it would on `done` — no new event kind is introduced
+    for it."""
+
     NOT_FOUND = "not_found"
     """A resource that does not exist, or is not this student's (§21.2).
 

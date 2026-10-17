@@ -22,6 +22,7 @@ from eulen.inference.client import (
     ContentDelta,
     CredentialError,
     CredentialReference,
+    EmptyResponseError,
     Finished,
     InferenceClient,
     InferenceNotConfiguredError,
@@ -62,25 +63,36 @@ def chat(
     )
 
 
-# --------------------------------------------------------------- the null-content rule ---
+# ------------------------------------------------- the empty-response rule (§9.3) ---
 
 
-async def test_a_null_content_response_becomes_an_empty_string() -> None:
-    """§9.3's session-bricking case, end to end from the provider's own bytes.
+async def test_a_completion_with_no_answer_text_is_refused_rather_than_returned() -> None:
+    """A well-formed response that says nothing is not an answer.
 
-    The plan's verification names this one specifically, because it is the one that fails
-    silently: nothing about the response looks wrong until a later turn of the same thread
-    replays it.
+    §9.3's `null`-content rule — a provider's `None` becomes `""` so a durable session log
+    can never hold a `null` — is `wire.assistant_from_provider`'s and is held by
+    `test_wire.py`. What is asserted here is what the client does with the result: the
+    provider completed the call, the call was billed, and there is nothing to answer with,
+    so the turn must fail rather than be stored as a completion. The measured consequence of
+    storing it was a turn that reached a student as an answer that arrived blank.
     """
     client = build_client(lambda _: httpx.Response(200, json=completion_payload(content=None)))
 
-    completion = await client.complete(chat())
+    with pytest.raises(EmptyResponseError) as raised:
+        await client.complete(chat())
 
-    assert completion.message.content == ""
+    assert raised.value.usage.output_tokens == usage_payload()["completion_tokens"]
+    assert raised.value.finish_reason == "stop"
 
 
-async def test_a_null_content_stream_ends_with_an_empty_string() -> None:
-    """The same rule on the streamed path, where content arrives as nothing at all."""
+async def test_a_stream_that_answers_with_nothing_is_refused_before_its_events() -> None:
+    """The same rule on the streamed path, and **before** `UsageReported` is emitted.
+
+    The ordering is load-bearing rather than incidental: `UsageReported` is what the metered
+    layer records a call from, so raising after it would file one call twice — once at the
+    provider's real counts and once as the abandoned estimate the stream's error handler
+    adds. Nothing is announced, so the caller's handler files this exactly once.
+    """
     client = build_client(
         lambda _: stream_response(
             [
@@ -91,11 +103,10 @@ async def test_a_null_content_stream_ends_with_an_empty_string() -> None:
         )
     )
 
-    events = [event async for event in client.stream(chat())]
-    finished = events[-1]
+    with pytest.raises(EmptyResponseError) as raised:
+        _ = [event async for event in client.stream(chat())]
 
-    assert isinstance(finished, Finished)
-    assert finished.message.content == ""
+    assert raised.value.usage.output_tokens == usage_payload()["completion_tokens"]
 
 
 # --------------------------------------------------------------- reasoning_content ---

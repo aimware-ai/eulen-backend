@@ -62,6 +62,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.accounts.ledger import Purpose
+from eulen.accounts.metering import FailureCause
 from eulen.data.base import Base, UserScopedMixin
 
 
@@ -93,6 +94,19 @@ class GenerationStatus(StrEnum):
     QUEUED = "queued"
     STREAMING = "streaming"
     COMPLETE = "complete"
+    """The model stopped on its own terms, and what it wrote is the whole answer."""
+
+    TRUNCATED = "truncated"
+    """The model ran out of room against this turn's output bound (§18.5).
+
+    **Terminal, and not a failure.** The answer is real and was released to the student
+    before this state was written; what it says is that the model stopped because
+    `finish_reason` was `length` rather than by choosing to. Kept apart from `complete`
+    because the two were one value, so neither §25.3 nor an investigation could tell a turn
+    that ended from a turn that was cut off — and a student told the difference can ask for
+    the rest, where a student told nothing sees an answer that simply stops.
+    """
+
     FAILED = "failed"
     CANCELLED = "cancelled"
 
@@ -556,6 +570,77 @@ class Generation(Base, UserScopedMixin):
     Set with `status = cancelled`. The author themselves, or — in a shared thread whose
     owner allows it — another participant; recorded so the group can see who redirected
     whose answer, and so the stop is attributable rather than anonymous.
+    """
+
+    finish_reason: Mapped[str | None] = mapped_column(default=None)
+    """The provider's own terminal reason for this call, or null (§9.3).
+
+    Text rather than an enum, for `reasoning_effort`'s reason: it records what the route
+    said on the day it said it, and the route's vocabulary is the provider's to change.
+    Read at settle time to choose the status — `length` is what makes a turn `truncated`
+    rather than `complete` — and kept afterwards, because it is the only record of *why* a
+    generation ended. Without it, a turn cut off at the output bound and a turn that
+    finished were the same row.
+    """
+
+    failure_cause: Mapped[FailureCause | None] = mapped_column(
+        _enum(FailureCause, "failure_cause"), default=None
+    )
+    """Why this generation failed, in Eulen's own vocabulary, or null (§20.5, §25.3).
+
+    **Null on a generation that did not fail, and never the provider's own text.** §21.1
+    keeps a provider's message out of durable storage and §4.6 would then retain it
+    forever, so what is written is the class `inference.client.failure_of` reads off
+    Eulen's own exception taxonomy — a closed set, so a query over this column cannot meet
+    a value somebody interpolated.
+
+    It exists because `error_code` alone could not answer the question an investigation
+    asks. Every failed generation recorded `provider_unavailable`: a rejected request, a
+    timeout, a `5xx` and a dead connection were one value, which is why the 109 failed
+    turns of `eval/thinking/runs` had to be explained from a prose report rather than from
+    the rows that recorded them.
+    """
+
+    queued_at: Mapped[datetime | None] = mapped_column(default=None)
+    classified_at: Mapped[datetime | None] = mapped_column(default=None)
+    retrieved_at: Mapped[datetime | None] = mapped_column(default=None)
+    generation_started_at: Mapped[datetime | None] = mapped_column(default=None)
+    admitted_at: Mapped[datetime | None] = mapped_column(default=None)
+    first_reasoning_at: Mapped[datetime | None] = mapped_column(default=None)
+    first_content_at: Mapped[datetime | None] = mapped_column(default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(default=None)
+    """Where one turn spent its time, marked at each phase boundary (§25.3).
+
+    **Recorded because nothing recorded any of it.** §25.3 gates quality on "queue depth
+    and wait time by priority class", and the only latency this product held was the
+    rung-level `retrieval_events.latency_ms`; a turn's own phases lived nowhere but in a
+    log line carrying no duration. Measured from `eval/thinking/runs` over 981 turns, p50
+    time to the first answer delta was **93.2 s** and p95 **386.9 s**, against
+    `OPERATIONS.md`'s 256K TTFT p50 of about 12 s — and no production code wrote either
+    number down.
+
+    Nullable throughout, and null is a state rather than a zero: a turn that failed before
+    a phase never reached it, an interrupted turn has no `finished_at`, and reading a
+    missing mark as `0` would sort a turn that never got there to the top of a latency
+    report.
+
+    | Column | Marked |
+    |---|---|
+    | `queued_at` | `TurnRunner.run` began, after the queue |
+    | `classified_at` | §10.2's routing call returned |
+    | `retrieved_at` | §10.1.1's descent returned and the context was assembled |
+    | `generation_started_at` | The generation request was about to be issued |
+    | `admitted_at` | §20.2 admitted it to the provider |
+    | `first_reasoning_at` | The first `reasoning_content` delta arrived |
+    | `first_content_at` | The first answer delta arrived |
+    | `finished_at` | The stream ended and the answer was persisted |
+
+    **`created_at` is the turn's arrival**, so `queued_at - created_at` is how long a
+    student's message waited before its turn started and `admitted_at -
+    generation_started_at` is §20.2's queue — the two figures §25.3's row asks for.
+    `first_reasoning_at` is marked apart from `first_content_at` because they answer
+    different questions: a model that thinks for four minutes before writing is not slow to
+    start, and the harnesses could only ever measure the second.
     """
 
 

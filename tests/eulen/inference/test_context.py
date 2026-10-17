@@ -15,11 +15,15 @@ in every case is the same: region A is intact, or nothing was assembled at all.
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
 
 from eulen.accounts.models import Language
 from eulen.inference.context import (
+    CLOCK_CLOSE,
+    CLOCK_OPEN,
+    COMPACTED_HISTORY,
     CONTEXT_CLOSE,
     CONTEXT_OPEN,
     MAX_LISTED_PARTICIPANTS,
@@ -35,6 +39,7 @@ from eulen.inference.context import (
     Assembly,
     ContextTooLargeError,
     GroundingFn,
+    Moment,
     Participant,
     Profile,
     Situation,
@@ -158,11 +163,20 @@ def test_nothing_is_assembled_when_the_floor_does_not_fit() -> None:
 
 
 def test_the_regions_appear_in_the_order_the_architecture_fixes() -> None:
-    """§8.2: region A, then region B, then region C, then the current turn.
+    """§8.2: region A, region C, then region B, then the current turn.
 
-    Region B sits **after** the stable prefix rather than inside the system prompt, which
-    is the whole of §32.29: putting per-turn content before the shared content would
-    destroy prefix-cache reuse on every single turn.
+    Region B sits **after** the stable prefix rather than inside the system prompt, which is
+    the whole of §32.29: putting per-turn content before the shared content would destroy
+    prefix-cache reuse on every single turn.
+
+    **And the snapshot sits behind the history rather than in front of it**, which is the
+    same rule applied one boundary down and is where it used to be applied wrongly. The
+    snapshot carries §11.5's ranked memory, which is a per-message selection, so on a
+    student with a memory store it changes on essentially every turn — measured over the
+    memory gold set, region B was byte-identical between consecutive turns in 0 of 144
+    pairs at both store sizes. Emitting it in front of the conversation therefore cut the
+    cache at the same place the passages once did, behind the longest-lived content there
+    is. The history is append-only and the snapshot is not, so the history goes first.
     """
     assembled = _assemble(
         profile=Profile(display_name="Layla"),
@@ -172,10 +186,75 @@ def test_the_regions_appear_in_the_order_the_architecture_fixes() -> None:
 
     roles = [message.role for message in assembled.messages]
     assert roles[0] is WireRole.SYSTEM
-    assert roles[1] is WireRole.USER
-    assert CONTEXT_OPEN in assembled.messages[1].content
-    assert CONTEXT_CLOSE in assembled.messages[1].content
+    # Region C first, in its own order, and byte-identical to what it was last turn.
+    assert assembled.messages[1].content == "earlier"
+    assert assembled.messages[2].content == "earlier answer"
+    # Only then the snapshot, which is the block that changes.
+    assert CONTEXT_OPEN in assembled.messages[3].content
+    assert CONTEXT_CLOSE in assembled.messages[3].content
+    assert roles[3] is WireRole.USER
     assert assembled.messages[-1].content == "what is mitosis?"
+
+
+def test_the_turns_instant_is_emitted_after_the_history_and_before_the_question() -> None:
+    """§14.2's clock, placed so it costs the prefix cache nothing and reads clearly.
+
+    Behind the history for the reason the snapshot is: it changes on every turn, and a fact
+    that changes cannot sit in front of one that does not. **In front of the passages** so
+    that §8.2.1's measured property survives untouched — B2 is what has to be adjacent to
+    the question it was retrieved to answer, and nothing was measured about what may follow
+    it.
+    """
+    moment = Moment(at=datetime(2026, 10, 16, 11, 37, tzinfo=UTC), timezone_name="Asia/Amman")
+    assembled = _assemble(history_messages=(Message.user("earlier"),), moment=moment)
+
+    contents = [message.content for message in assembled.messages]
+    assert contents[1] == "earlier"
+    assert CLOCK_OPEN in contents[2]
+    # 11:37 UTC is 14:37 in Amman, and the zone is named so the arithmetic is checkable.
+    assert "16 Friday October 2026, 14:37 (Asia/Amman, UTC+03:00)." in contents[2]
+    assert contents[-1] == "what is mitosis?"
+
+
+def test_a_student_with_no_timezone_set_is_told_utc_rather_than_a_local_time() -> None:
+    """`users.timezone` null means "no preference set", never "assume UTC" (§14.2).
+
+    The line therefore says `UTC` out loud rather than presenting UTC as the student's own
+    local time — the same honesty §10.11 requires of a capability that was not checked, at
+    the scale of one fact.
+    """
+    moment = Moment(at=datetime(2026, 10, 16, 11, 37, tzinfo=UTC))
+    assembled = _assemble(moment=moment)
+
+    assert "(UTC, UTC+00:00)." in assembled.messages[-2].content
+
+
+def test_no_clock_is_emitted_where_the_caller_has_no_account_behind_it() -> None:
+    """The evaluation harnesses run turns without one, and absence is not an error.
+
+    A clock line for an unknown student would be Eulen inventing a fact, and refusing to
+    assemble without one would break every harness that runs the production path.
+    """
+    assembled = _assemble(moment=None)
+
+    assert not any(CLOCK_OPEN in message.content for message in assembled.messages)
+
+
+def test_a_compaction_summary_leads_the_history_it_stands_in_for() -> None:
+    """§8.6: the summary replaces the spans it covers, and leads what survives verbatim.
+
+    It leads because it describes what came before, and it is labelled `COMPACTED_HISTORY`
+    rather than passed off as verbatim history so the model does not quote it back as though
+    the student had said those words.
+    """
+    assembled = _assemble(
+        history_messages=(Message.user("the exchange still visible"),),
+        summary="working on buffer capacity; wants worked examples",
+    )
+
+    assert assembled.messages[1].content.startswith(COMPACTED_HISTORY)
+    assert "buffer capacity" in assembled.messages[1].content
+    assert assembled.messages[2].content == "the exchange still visible"
 
 
 def test_the_skill_catalog_sits_right_after_region_a_before_the_profile() -> None:
