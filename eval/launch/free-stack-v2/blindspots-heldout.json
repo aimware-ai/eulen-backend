@@ -7,11 +7,11 @@
   "languages": {
     "en": {
       "questions": 100,
-      "mean_ndcg_of_the_plan": 0.4998,
+      "mean_ndcg_of_the_plan": 0.5003,
       "relevant_works": 4115,
       "relevant_found_by_some_source": 3456,
       "relevant_found_by_the_plans_sources": 1620,
-      "relevant_on_the_plans_page": 605,
+      "relevant_on_the_plans_page": 606,
       "relevant_by_text_language": {
         "ar": 14,
         "en": 3441,
@@ -43,7 +43,7 @@
         "springer-en": 104
       },
       "headroom_ndcg": {
-        "page_of_the_plan": 0.4998,
+        "page_of_the_plan": 0.5003,
         "ceiling_of_the_plans_sources": 0.8155,
         "ceiling_of_every_recorded_source": 0.9597
       },
@@ -56,8 +56,8 @@
           },
           "en": {
             "works": 970,
-            "relevant": 600,
-            "relevant_rate": 0.6186
+            "relevant": 601,
+            "relevant_rate": 0.6196
           }
         },
         "shortlist": {
@@ -103,11 +103,11 @@
         "business_economics": 0.4816,
         "education": 0.5222,
         "engineering_cs": 0.5141,
-        "humanities_islamic": 0.4795,
+        "humanities_islamic": 0.4848,
         "law": 0.5392,
         "mathematics_statistics": 0.4262,
         "medicine_health": 0.3849,
-        "natural_sciences": 0.5308,
+        "natural_sciences": 0.5301,
         "social_sciences": 0.5943
       },
       "without_english_terms": {
@@ -117,7 +117,7 @@
     },
     "ar": {
       "questions": 100,
-      "mean_ndcg_of_the_plan": 0.3685,
+      "mean_ndcg_of_the_plan": 0.3688,
       "relevant_works": 4186,
       "relevant_found_by_some_source": 4028,
       "relevant_found_by_the_plans_sources": 1727,
@@ -161,7 +161,7 @@
         "springer-en": 106
       },
       "headroom_ndcg": {
-        "page_of_the_plan": 0.3685,
+        "page_of_the_plan": 0.3688,
         "ceiling_of_the_plans_sources": 0.7598,
         "ceiling_of_every_recorded_source": 0.9822
       },
@@ -220,12 +220,12 @@
         "business_economics": 0.3905,
         "education": 0.4494,
         "engineering_cs": 0.3005,
-        "humanities_islamic": 0.3666,
+        "humanities_islamic": 0.367,
         "law": 0.3839,
         "mathematics_statistics": 0.3393,
         "medicine_health": 0.3634,
         "natural_sciences": 0.3078,
-        "social_sciences": 0.3083
+        "social_sciences": 0.3112
       },
       "without_english_terms": {
         "questions": 13,

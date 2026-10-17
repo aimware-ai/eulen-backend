@@ -273,3 +273,16 @@ the configuration produced, it is empty, and it scores zero. A degraded reranker
 missing. The shared set is 95 of 100 Arabic questions because A0's page is the held-out round's own
 ranking stage, which the round ran for the 96 Arabic questions whose pools were complete then, and
 cannot be re-run under a language check production no longer has.
+
+**L12 — 2026-10-17, the same fusion change reached the close-out's pools and grades.** The rule is
+stated in the held-out round's D9: one provider's repeat no longer scores twice, and the fused order
+at the reranker's depth consequently changes on 302 of the round's 14 739 recorded ranking triples.
+Here it re-derived the staged pools — four rows entered the confirm union and four left it, all of
+them the fusion's own consequence — and the four pairs those pools newly require were graded into
+`grades-confirm-added.jsonl` (four calls, `real_cost_usd` 0.00011004, recorded in `runs.jsonl`).
+Nothing this document decides moves: `decision-confirm.json` is **unchanged**, and
+`enrichment-confirm.json`'s selection is **unchanged** — `chosen` stays 500 and its means are
+identical — while its provenance digests, `blindspots-confirm.json`'s 35 figures and
+`enrichment-confirm.json`'s 15 move by at most 1.1 points. The reranked pages are not re-ranked, for
+D9's measured reason: the hosted route does not reproduce its own orders, so a re-run would replace
+the close-out's measurement rather than reconcile it.

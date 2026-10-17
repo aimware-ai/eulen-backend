@@ -19,8 +19,8 @@
     },
     "grades0": {
       "path": "eval/papers/free-stack-v2/grades-confirm-added.jsonl",
-      "sha256": "e23ede94281a0b6ed15222855745c23f099cc7dd1a41aea0d4b6844438cac644",
-      "lines": 21160
+      "sha256": "d7079425072be609409aa8340ceafd55bc808115c5f2a6c3eb1ad2febd3edea5",
+      "lines": 21164
     },
     "grades1": {
       "path": "eval/papers/free-stack-v2/grades-confirm-enriched.jsonl",
@@ -44,13 +44,13 @@
     },
     "worksworks-confirm-added": {
       "path": "eval/papers/free-stack-v2/works-confirm-added.jsonl.gz",
-      "sha256": "b12bc2279d0a4ace2765bb3b841c3d38eab8b8677bfa02ebe68cfc622281c528",
-      "lines": 63496
+      "sha256": "b5e5787ca9c65a55a57e75928f4f7a6fceab5feffda6e6f5d3c7f2fe2f0eaf2e",
+      "lines": 63845
     },
     "worksworks-confirm-added-reranked": {
       "path": "eval/papers/free-stack-v2/works-confirm-added-reranked.jsonl.gz",
-      "sha256": "98fb2fef5bf6ffd712d58c6264ddad2b6ab4275babd11f2cd079486265e1ea34",
-      "lines": 28455
+      "sha256": "06958b5a6a1a4173e911c05e8c2fa23dc988d534926ef81b0327d8259033a88d",
+      "lines": 28578
     },
     "worksworks-confirm-deep": {
       "path": "eval/papers/free-stack-v2/works-confirm-deep.jsonl.gz",
@@ -316,11 +316,11 @@
         "measured": true,
         "both_minus_A4_fused_page": {
           "n": 100,
-          "difference": 0.0961,
-          "low": 0.0686,
-          "high": 0.1225,
+          "difference": 0.0964,
+          "low": 0.0687,
+          "high": 0.1226,
           "p_value": 0.0002,
-          "sd": 0.138,
+          "sd": 0.1382,
           "minimum_detectable": 0.0387
         }
       },
@@ -608,11 +608,11 @@
         "measured": true,
         "both_minus_A4_fused_page": {
           "n": 100,
-          "difference": 0.0339,
-          "low": 0.0057,
-          "high": 0.0622,
-          "p_value": 0.0198,
-          "sd": 0.1463,
+          "difference": 0.0335,
+          "low": 0.0053,
+          "high": 0.0618,
+          "p_value": 0.0208,
+          "sd": 0.1462,
           "minimum_detectable": 0.041
         }
       },

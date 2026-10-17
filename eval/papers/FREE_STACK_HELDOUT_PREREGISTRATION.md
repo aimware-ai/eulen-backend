@@ -268,6 +268,31 @@ offline replay, added because the replay and the recorded page differ by one wor
 Arabic queries. None changes a decision rule, a contrast or an adjusted p-value; each is a
 transparency or sensitivity reading printed beside the registered one.
 
+**D9 — 2026-10-17, the fusion rule stopped counting one provider's own repeats twice, and the
+round's records were re-derived.** `fusion.fuse` scored every row a provider returned, so a work
+one provider returned twice scored `1/(60+0) + 1/(60+1)` while every work below it was ranked one
+place lower than its own list placed it. The sum exists to read agreement between independent
+systems; a system repeating itself is not agreement, so a provider's distinct works now score once
+each, at the position of the first copy, and every copy's text and signals are still merged. Measured
+over the round's recorded lists: the fused order at the reranker's depth (40) changes on 2 of 200
+questions (both English), A0's page — the shipped plan — changes on none, and across every recorded
+configuration 302 of 14 739 ranked triples hand the reranker a different candidate list. Touches,
+all mechanical: the pool was re-derived under the rule (the union gains `(ho-ar-082,
+doi:10.1111/jcc4.12030)` and loses `(ho-ar-082, doi:10.1787/9789264174559-en)`, the rest is the
+staged partition), the five pairs the changed pools newly require were graded — two calls, recorded
+in `runs.jsonl` at `real_cost_usd` 0.00002496 and 0.00011004 — and the five derived records were
+regenerated. The analysis set is unchanged at **100 of 100** Arabic questions, all five confirmatory
+verdicts remain `confirmed`, and `heldout.json`'s means move by at most 0.005.
+
+**The reranked pages are left as recorded, deliberately and for a measured reason.** The hosted
+`Qwen/Qwen3-Reranker-0.6B` route does not reproduce its own orders: of the triples the campaign
+ranked twice with identical recorded inputs — sources, candidate count and shortlist all equal —
+**67 of 220 differ** (12 of 12 in `ranked-heldout.jsonl`, 55 of 208 in `ranked-lattice-heldout.jsonl`),
+and six fresh control re-runs of triples this change cannot touch differed from their recorded order
+in six of six cases with identical candidate sets. Re-ranking the 302 triples would therefore replace
+the round's measurement with a different draw, not reconcile it, so the primary (reranked) figure
+stays the round's own and only the fused/screening side is re-derived.
+
 ## 11. Limitations declared now
 
 1. **The queries are authored, not sampled** from traffic (there is none). External validity is bounded;
