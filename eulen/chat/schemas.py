@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -39,11 +39,32 @@ from eulen.knowledge.scope import ScopeKind
 from eulen.memory.models import MAX_FACT_LENGTH, MemoryAnchor
 from eulen.workspace.diagrams import InlineDiagram
 
-TurnText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+MAX_MESSAGE_CHARACTERS: Final = 2_000_000
+"""The hard ceiling on one message's text, held deliberately above anything §8.4's budget
+can admit.
+
+**So that it can never be the refusal a message actually meets.** Which turns run is decided
+by the token budget, applied at submission (`chat.turn.ensure_fits`) and answered with the
+typed `413 context_too_large` — the refusal §8.4 is built around, which a character bound
+must not shadow. A 2,000,000-character message fits 262,144 tokens only if a tokeniser
+yields more than 7.6 characters per token on it; prose tokenises at a handful, so nothing
+the budget could ever admit is refused here. What it does catch is the paste that could
+never fit — refused at the schema, before it is streamed, fit-checked or stored, instead of
+after all three. The number is also already the domain's: it is
+`document_content_max_bytes` (`config.base`), the one other place a single blob of a
+student's text is bounded."""
+
+TurnText = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_MESSAGE_CHARACTERS),
+]
 """A message a student actually wrote.
 
 `min_length=1` after stripping, so whitespace is a validation error rather than a turn
-that reserves credits and asks the model nothing.
+that reserves credits and asks the model nothing. `max_length` is the transport ceiling
+(`MAX_MESSAGE_CHARACTERS`), not the budget: the budget's own refusal stays the typed `413`
+a real over-budget message meets, at every door this alias guards — sending a turn, editing
+a message, and rewording a queued one.
 """
 
 ThreadTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]

@@ -43,6 +43,17 @@ name that renders as nothing.
 ReferenceName = Annotated[FreeText, StringConstraints(max_length=MAX_NAME_LENGTH)]
 """A university or major name, bounded (see `reference.MAX_NAME_LENGTH`)."""
 
+ProfileName = Annotated[FreeText, StringConstraints(max_length=MAX_NAME_LENGTH)]
+"""A display name or residence, bounded like `ReferenceName` — one ceiling for every free-text
+field in the profile body.
+
+`MAX_NAME_LENGTH` is the profile's own number (`reference.MAX_NAME_LENGTH`): a student's name
+and where they live are the same kind of text a university or major is — typed by the student
+about themselves, rendered back, and summarised into region B (§4.6) — and one ceiling for all
+four is what keeps a five-field `PATCH` uniformly bounded. Two hundred characters is longer
+than any real name of either kind, so a bound this size refuses what is not a name without
+ever refusing one."""
+
 
 class ReferenceEntityResponse(BaseModel):
     """A university or major as a client sees it: an id and a name in their language."""
@@ -144,8 +155,8 @@ class ProfilePatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     role: Role | None = Field(default=None)
-    display_name: FreeText | None = Field(default=None)
-    residence: FreeText | None = Field(default=None)
+    display_name: ProfileName | None = Field(default=None)
+    residence: ProfileName | None = Field(default=None)
     university: ReferenceName | None = Field(default=None)
     major: ReferenceName | None = Field(default=None)
     """Free text, resolved onto a reference entity by alias, or stored as an uncurated

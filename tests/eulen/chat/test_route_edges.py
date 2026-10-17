@@ -317,6 +317,32 @@ async def test_a_turn_that_cannot_fit_is_refused_rather_than_truncated(
     assert response.json()["error"]["code"] == "context_too_large"
 
 
+async def test_a_message_beyond_the_ceiling_is_refused_at_the_schema_not_the_budget(
+    api: httpx2.AsyncClient, student: ChatRuntime
+) -> None:
+    """`TurnText`'s max (`MAX_MESSAGE_CHARACTERS`) is deliberately above anything §8.4's budget
+    can admit, so the two refusals stay distinct and correctly typed: a message the budget
+    cannot hold is the typed `413 context_too_large` (the test above), while only a message no
+    turn could ever hold is refused at the schema — before it is streamed, fit-checked or
+    stored. The pair is the point, and the second case is what this bound is for."""
+    thread_id = await _thread(api)
+
+    beyond = await api.post(
+        f"/v1/threads/{thread_id}/messages",
+        json={"content": "x" * 2_000_001},
+        headers=bearer(TOKEN),
+    )
+    over_the_budget = await api.post(
+        f"/v1/threads/{thread_id}/messages",
+        json={"content": "word " * 400_000},
+        headers=bearer(TOKEN),
+    )
+
+    assert beyond.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert over_the_budget.status_code == status.HTTP_413_CONTENT_TOO_LARGE
+    assert over_the_budget.json()["error"]["code"] == "context_too_large"
+
+
 async def test_a_refused_turn_writes_and_reserves_nothing(
     api: httpx2.AsyncClient, api_app: FastAPI, student: ChatRuntime
 ) -> None:

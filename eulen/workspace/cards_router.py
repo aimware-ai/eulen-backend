@@ -33,9 +33,15 @@ class CardRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: CardKind
-    prompt: str = Field(min_length=1, max_length=2_000)
-    answer: str = Field(min_length=1, max_length=2_000)
-    choices: list[str] | None = None
+    prompt: str = Field(min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS)
+    answer: str = Field(min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS)
+    choices: list[card_generation.ChoiceText] | None = Field(
+        default=None, max_length=card_generation.MAX_CHOICES
+    )
+    """The options of a multiple-choice card, bounded at both doors the same way — ten of
+    them, 2,000 characters each (`card_generation`). The floor stays with the shape rule:
+    fewer than two, or an answer that is not among them, is `invalid_scope` from
+    `cards.CardShapeError`, not a schema refusal."""
 
 
 class CardResponse(BaseModel):

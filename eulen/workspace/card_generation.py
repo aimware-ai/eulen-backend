@@ -24,9 +24,9 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Final, Literal
+from typing import Annotated, Final, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -71,6 +71,24 @@ flashcard one."""
 MAX_CARDS: Final = 50
 """The most cards one generation may produce, matching the route's own bound."""
 
+MAX_CARD_TEXT_CHARACTERS: Final = 2_000
+"""The ceiling on any one card's text: its prompt, its answer, or a single choice.
+
+One number for the three, because the shape rule binds them together — an answer must be one
+of its card's choices (`cards.CardShapeError`) — so a bound on choices tighter than the
+answer's would make an accepted answer unrepresentable. It lives here because both doors to a
+card read it: the model's answer is validated against `GeneratedCard` before storage, and the
+hand-written route (`cards_router.CardRequest`) is held to the same ceiling, so a card the
+model produced and a card a student copied back are judged by one number."""
+
+MAX_CHOICES: Final = 10
+"""The most options one multiple-choice card may carry, at either door.
+
+The generated schema's own ceiling until the hand-written route shared it — the two paths
+produce rows one review surface renders, and a student may copy a model's card into a set of
+their own. Bounds the list only; the floor of two is the shape rule's
+(`cards.CardShapeError`), applied where a card's coherence is judged rather than here."""
+
 CLAIM_LEASE: Final = timedelta(minutes=15)
 """How long one generation may hold its claim before the lease lapses (§16.3, §18.5).
 
@@ -92,13 +110,21 @@ class GenerationRefusedError(ValueError):
         super().__init__(reason)
 
 
+ChoiceText = Annotated[str, StringConstraints(max_length=MAX_CARD_TEXT_CHARACTERS)]
+"""One card's text — a prompt, an answer, or a single option — bounded.
+
+No strip and no floor on the choice use: the answer-membership rule compares the string the
+student sent against the options they sent, and normalising either here would change which
+sets are coherent rather than only which are sized."""
+
+
 class GeneratedCard(BaseModel):
     """One card the model produced, in §16.3's typed shape."""
 
     kind: Literal["flashcard", "multiple_choice", "short_answer"]
-    prompt: str = Field(min_length=1, max_length=2_000)
-    answer: str = Field(min_length=1, max_length=2_000)
-    choices: list[str] | None = Field(default=None, max_length=10)
+    prompt: str = Field(min_length=1, max_length=MAX_CARD_TEXT_CHARACTERS)
+    answer: str = Field(min_length=1, max_length=MAX_CARD_TEXT_CHARACTERS)
+    choices: list[ChoiceText] | None = Field(default=None, max_length=MAX_CHOICES)
 
 
 class GeneratedSet(BaseModel):

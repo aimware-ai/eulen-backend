@@ -87,9 +87,11 @@ class ProvisionRequest(BaseModel):
     admin_user_id: uuid.UUID | None = None
     """The one designated admin account (§19.6), if it already exists."""
 
-    stripe_customer_id: str | None = None
+    stripe_customer_id: str | None = Field(default=None, max_length=255)
     """The Stripe customer the lump seat-pool invoice is raised against. An identifier
-    only — the invoice and its amount live in Stripe (§19.2)."""
+    only — the invoice and its amount live in Stripe (§19.2). Bounded at 255, the ceiling
+    this codebase puts on third-party identifiers (`library_router`'s filename and mime),
+    so a signed request cannot put arbitrary text into an id column."""
 
 
 class ProvisionResponse(BaseModel):

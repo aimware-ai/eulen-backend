@@ -253,6 +253,18 @@ async def test_deciding_an_unknown_publication_is_not_found(
     assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
+async def test_a_decision_note_beyond_its_ceiling_is_refused(api: httpx2.AsyncClient) -> None:
+    """The note beside a decision is one sentence of context, held to the same 1,000
+    characters as a study-group report note (`agent.schemas.MAX_NOTE_CHARACTERS`) — one number
+    for both, because both are the same kind of field. Body validation, so the refusal needs
+    no publication to exist."""
+    payload, headers = _signed({"listed": True, "note": "x" * 1_001})
+
+    refused = await api.post(f"{REVIEW}/{uuid.uuid4()}/decide", content=payload, headers=headers)
+
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
 async def test_a_rejected_skill_never_reaches_the_library(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,

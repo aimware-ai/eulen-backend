@@ -252,6 +252,22 @@ async def test_an_overlong_reference_name_is_rejected(
     assert response.status_code == 422
 
 
+async def test_an_overlong_display_name_or_residence_is_rejected(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """The profile's free-text fields carry the same 200-character ceiling as a university or
+    major name (`ProfileName`), so the whole body is uniformly bounded — one number for
+    everything the student types about themselves, rather than a bound the reference fields
+    happen to have and the name fields happen not to."""
+    await _signed_in(api, identity)
+
+    for field in ("display_name", "residence"):
+        response = await api.patch(
+            "/v1/me/profile", headers=bearer("token"), json={field: "x" * 201}
+        )
+        assert response.status_code == 422, field
+
+
 # -------------------------------------------------- §5.6's context-changed signal ---
 
 
