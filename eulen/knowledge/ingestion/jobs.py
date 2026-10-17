@@ -127,7 +127,7 @@ async def ingest_attachment(
 
 async def warm_up(ctx: dict[str, Any]) -> None:
     """Load the structural parser's models on a thread, before the first upload needs them
-    (§32.88).
+    (§32.89).
 
     Started by the process that serves this job and never awaited by it: a worker that waited
     would not take a job until the models were in, and one that failed on a Hugging Face outage

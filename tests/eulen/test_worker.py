@@ -1410,7 +1410,7 @@ def test_the_long_running_entry_point_serves_both_of_its_pools(
     ]
 
 
-# --------------------------------------------- the structural parser's models (§32.88) ---
+# --------------------------------------------- the structural parser's models (§32.89) ---
 
 
 def _ingestion_context(warm_up: Callable[[], None]) -> dict[str, Any]:

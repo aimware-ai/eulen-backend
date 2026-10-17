@@ -308,7 +308,7 @@ HIDDEN_TEXT_LINES: dict[str, str] = {
 
 
 def hidden_text_pdf() -> bytes:
-    """A page whose text layer carries every kind of text a reader does not see (§32.84).
+    """A page whose text layer carries every kind of text a reader does not see (§32.85).
 
     One visible line and five others: white on white, text render mode 3 (invisible — how a
     scanner's OCR layer is written), a one-point font, a line in an optional-content group that
@@ -362,7 +362,7 @@ def boxed_paragraph_pdf(box: str = "", *, behind: bool = False) -> bytes:
 
     `box` is PDF path-painting operators. A grey or dark rectangle on a page of prose is what a
     textbook's callout or a redaction bar is, and Docling's layout model reads some of them as a
-    picture and keeps none of the text beneath (§32.90) - which is why this page is the fixture
+    picture and keeps none of the text beneath (§32.91) - which is why this page is the fixture
     rather than a model-dependent assertion about it.
     """
     body = ["BT /F1 12 Tf 72 700 Td 16 TL", *(f"({line}) Tj T*" for line in PARAGRAPH_LINES), "ET"]

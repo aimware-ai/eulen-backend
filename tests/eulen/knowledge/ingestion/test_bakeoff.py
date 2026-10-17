@@ -6,7 +6,7 @@ produce, and `CaseSet.validate` is what stops it. A set with no handwritten case
 an engine for a capability §7.6 sells from day one; a set in one language would answer §22.1's
 question for half of it; a case with neither a text layer nor a transcription cannot be scored
 at all; an Arabic case with no transcription would be scored against a text layer `pdfplumber`
-reads back in visual order (§32.87). All four are asserted here.
+reads back in visual order (§32.88). All four are asserted here.
 
 The metrics are asserted against hand-computed values rather than against golden output,
 because a metric verified against its own previous answer verifies nothing.
@@ -272,7 +272,7 @@ ARABIC = "الميتوكوندريا هي موقع الفسفرة التأكسد
 def test_pdfplumber_does_not_read_an_arabic_text_layer_back_in_logical_order(
     assets: Path,
 ) -> None:
-    """The measurement behind §32.87, on a real file. `pdfplumber` returns Arabic in visual
+    """The measurement behind §32.88, on a real file. `pdfplumber` returns Arabic in visual
     order and in presentation forms, so deriving truth from it scores a correct engine as wrong.
     If a later `pdfplumber` reads Arabic correctly, this fails and the refusal below can go."""
     import pdfplumber
@@ -289,7 +289,7 @@ def test_pdfplumber_does_not_read_an_arabic_text_layer_back_in_logical_order(
 
 
 def test_an_arabic_case_with_no_transcription_is_refused_not_derived(assets: Path) -> None:
-    """§32.87. The derivation would be a wrong truth, which ranks engines backwards."""
+    """§32.88. The derivation would be a wrong truth, which ranks engines backwards."""
     path = assets / "arabic.pdf"
     path.write_bytes(born_digital_pdf(["Hello"]))
     case = Case(identifier="ar-1", language="ar-JO", modality=Modality.TYPESET, source=path)

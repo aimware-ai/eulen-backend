@@ -912,7 +912,7 @@ async def test_an_unexpected_failure_fails_its_own_entry_only(database: Database
     ]
 
 
-# ----------------------------------------- the parser's models are loaded once (§32.88) ---
+# ----------------------------------------- the parser's models are loaded once (§32.89) ---
 
 SECOND_ID = uuid.UUID("aaaaaaaa-0000-4000-8000-000000000002")
 

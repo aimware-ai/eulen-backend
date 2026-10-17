@@ -324,7 +324,7 @@ the ground truth — `pdfplumber`'s char-level output, which §33.1 item 1 names
 harness. A scan or a photograph has no text layer, so its truth has to be transcribed; and an
 Arabic page's layer does not read back in order (`pdfplumber` returns visual order and
 presentation forms, which scored a correct engine 0.073 and a reversed one 0.080), so its truth
-is transcribed too (§32.87). `CaseSet.validate` refuses a case that is none of these rather than
+is transcribed too (§32.88). `CaseSet.validate` refuses a case that is none of these rather than
 silently skipping it.
 
 ## What the harness refuses
@@ -338,7 +338,7 @@ evidence and is not:
    an engine for something the product sells.
 3. **A set in one language.** §22.1 makes English and MSA equal; an engine scored in one of
    them is unscored.
-4. **An Arabic case with no transcription.** Its text layer cannot stand in for one (§32.87).
+4. **An Arabic case with no transcription.** Its text layer cannot stand in for one (§32.88).
 
 `tools/ocr_corpus.py` adds a fifth, upstream: a bucket is filled by **script detection over
 the row's own truth**, never by the source's language label. Both times that check was absent,

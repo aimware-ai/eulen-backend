@@ -349,7 +349,7 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "corpus_page_images",
         "corpus_document_references",
         "ocr_page_results",
-        # 0038 - what each page of a document measured as and how it was read, kept
+        # 0040 - what each page of a document measured as and how it was read, kept
         # independent of its chunks so a page that read as nothing is still a row.
         "corpus_document_pages",
         # Phase 8 — the two §4.2 tables the external source stack populates: §10.7's

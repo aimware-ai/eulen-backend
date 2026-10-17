@@ -1,7 +1,7 @@
 """Record every page of a document, independent of its chunks: `corpus_document_pages`
 
-Revision ID: 0038
-Revises: 0037
+Revision ID: 0040
+Revises: 0039
 Created: 2026-10-17
 
 **Expand-only** (§30.4). One new table; nothing is rewritten, backfilled or constrained on an
@@ -14,7 +14,7 @@ on `corpus_chunks.quality_flags`. A page that read as nothing - a blank scan, a 
 no text for - yields no chunk, so the `sparse_page` flag meant to say so was never written and the
 page was absent from every record the corpus keeps. One row per page of a paginated document, in
 the same transaction as its chunks, is the record that does not depend on a chunk existing
-(§32.91).
+(§32.92).
 
 **No backfill, and that is the honest choice.** A document ingested before this migration has
 no rows, which reads as *not recorded*. Reconstructing them would mean guessing which pages
@@ -33,8 +33,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0038"
-down_revision: str | None = "0037"
+revision: str = "0040"
+down_revision: str | None = "0039"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -21,7 +21,7 @@ refuses to assert on a vendor's word.
 its own text layer is the ground truth and nobody has to transcribe it; where the case is a
 scan or a photograph, the ground truth is a human transcription carried in the case file.
 
-**For left-to-right text only** (§32.87). `pdfplumber` lays characters out by their x
+**For left-to-right text only** (§32.88). `pdfplumber` lays characters out by their x
 position, so an Arabic line comes back in visual order and in presentation forms: a correct
 engine scored 0.073 against it and a reversed one 0.080, which inverts the ranking the gate
 exists to produce. An Arabic case therefore carries a transcription, and a set with one that
@@ -162,7 +162,7 @@ class Case:
     Empty means the harness derives it: `pdfplumber`'s char-level output from a born-digital
     left-to-right source is exact and needs no transcription (§33.1 item 1). A scan or a
     photograph has no text layer, and an Arabic page's layer does not read back in order
-    (§32.87), so their truth has to be transcribed and carried here — and a case that is
+    (§32.88), so their truth has to be transcribed and carried here — and a case that is
     neither derivable nor transcribed cannot be scored, which `CaseSet.validate` refuses
     rather than silently skipping.
     """
@@ -204,7 +204,7 @@ class CaseSet:
         Four refusals, and each closes a way this experiment could report a figure that looks
         like evidence and is not: a case with neither a text layer nor a transcription cannot
         be scored at all; an Arabic case without one would be scored against a text layer that
-        reads back in visual order (§32.87); a set with no handwriting would clear an engine
+        reads back in visual order (§32.88); a set with no handwriting would clear an engine
         for a capability §7.6 sells; and a set in one language would answer §22.1's question
         for half of it.
         """
@@ -227,7 +227,7 @@ class CaseSet:
             raise ValueError(
                 "These Arabic cases carry no transcription, and their text layer cannot stand "
                 "in for one: pdfplumber reads Arabic back in visual order and in presentation "
-                f"forms (§32.87): {', '.join(sorted(untranscribed))}."
+                f"forms (§32.88): {', '.join(sorted(untranscribed))}."
             )
 
         modalities = {case.modality for case in self.cases}
@@ -962,7 +962,7 @@ verified transcription error.
 
 
 def _needs_transcription(case: Case) -> bool:
-    """Whether this case's truth cannot be derived from its own text layer (§32.87)."""
+    """Whether this case's truth cannot be derived from its own text layer (§32.88)."""
     return not case.truth and case.language.strip().casefold().split("-")[0] == ARABIC_SUBTAG
 
 
@@ -980,7 +980,7 @@ def ground_truth(case: Case) -> str:
     if _needs_transcription(case):
         raise ValueError(
             f"{case.identifier} is Arabic and carries no transcription; a pdfplumber "
-            "derivation would score it in visual order (§32.87)."
+            "derivation would score it in visual order (§32.88)."
         )
 
     import pdfplumber

@@ -1041,7 +1041,7 @@ async def serve(queues: Sequence[JobQueue], settings: AppSettings) -> None:
 
 def start_warm_up(queues: Sequence[JobQueue], ctx: dict[str, Any]) -> asyncio.Task[None] | None:
     """Start loading the structural parser's models, in the process that will use them
-    (§32.88): the one serving the long-running queue, where uploads are ingested.
+    (§32.89): the one serving the long-running queue, where uploads are ingested.
 
     Not the others: a post-turn or interactive worker would hold ~1.3 GB for work it never
     receives. The caller keeps the task, which is not awaited — see `jobs.warm_up`.

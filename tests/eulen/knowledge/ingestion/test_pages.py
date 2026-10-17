@@ -1,4 +1,4 @@
-"""A record of every page of a document, independent of its chunks (§10.3.3, §32.91).
+"""A record of every page of a document, independent of its chunks (§10.3.3, §32.92).
 
 **The defect this closes is a record that could not exist.** §10.3.3 flags rather than deletes,
 and its flags live on chunks; a page that read as nothing has no chunk, so `sparse_page` was never

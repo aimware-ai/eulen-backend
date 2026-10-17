@@ -48,11 +48,11 @@ retry policy, a log line, a limit) leaves it alone.
   interface language. A book already ingested is read again once, on the first run after this
   ships, and then not again.
 - `3` — a page the structural parser failed on is read by OCR instead of dropped, or the file is
-  refused (§32.85); a page set in a font that maps to no Unicode is routed to OCR instead of
-  indexed as wrong letters (§32.85); a footnote is chunked as content instead of discarded as
-  furniture (§32.86); the cells of a table reach the index, which they never did (§32.90); a line
-  of the text layer the layout stage dropped is put back (§32.90); and every page of a paginated
-  document is recorded, including one that read as nothing (§32.91). A book already ingested
+  refused (§32.86); a page set in a font that maps to no Unicode is routed to OCR instead of
+  indexed as wrong letters (§32.86); a footnote is chunked as content instead of discarded as
+  furniture (§32.87); the cells of a table reach the index, which they never did (§32.91); a line
+  of the text layer the layout stage dropped is put back (§32.91); and every page of a paginated
+  document is recorded, including one that read as nothing (§32.92). A book already ingested
   under an earlier version is read again once, on the first run after this ships: its scanned
   pages come from the OCR checkpoint and are not billed again, so what it costs is Docling's
   time, re-embedding its chunks, and OCR for the born-digital pages this version newly sends

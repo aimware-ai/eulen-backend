@@ -337,7 +337,7 @@ def _box(left: float, top: float, right: float, bottom: float) -> object:
     return SimpleNamespace(l=left, t=top, r=right, b=bottom)
 
 
-# ---------------------------------------------------- a table is its cells (§32.90) ---
+# ---------------------------------------------------- a table is its cells (§32.91) ---
 
 
 def _cell(text: str) -> object:
@@ -399,7 +399,7 @@ def test_a_docx_table_reaches_the_document_as_its_cells(parser: DoclingParser) -
     assert "Mitochondrion | Respiration" in parsed.text
 
 
-# ------------------------------------- the text layer is the guarantee (§32.90) ---
+# ------------------------------------- the text layer is the guarantee (§32.91) ---
 
 
 def test_a_line_is_looked_for_by_what_it_is_made_of_not_by_how_it_was_broken() -> None:
@@ -509,7 +509,7 @@ def test_text_the_layout_stage_dropped_is_put_back_where_it_was_drawn(
 
 
 def test_a_page_docling_failed_on_is_left_to_ocr_not_recovered() -> None:
-    """§32.85 sends an unread page to OCR; recovering its layer here would index the very text
+    """§32.86 sends an unread page to OCR; recovering its layer here would index the very text
     that policy asked a second engine to read."""
     from eulen.knowledge.ingestion import structural
     from tests.eulen.knowledge.ingestion.conftest import boxed_paragraph_pdf
@@ -727,7 +727,7 @@ def test_only_a_partial_success_has_unread_pages() -> None:
 
 
 def test_a_footnote_is_content_and_a_running_head_or_footer_is_furniture() -> None:
-    """§32.86. A footnote carries what a student asks about (a derivation, a figure's hardware,
+    """§32.87. A footnote carries what a student asks about (a derivation, a figure's hardware,
     a hyperparameter, a source), so it chunks like text; running heads and footers are what
     §10.3.1's cleaning stage discards."""
     from eulen.knowledge.ingestion import structural
@@ -745,7 +745,7 @@ def _converter_held(parser: DoclingParser) -> Any:
 def test_warming_up_builds_the_pdf_pipeline_before_any_document(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """§32.88. Docling builds the pipeline, and with it the layout and table models, on first
+    """§32.89. Docling builds the pipeline, and with it the layout and table models, on first
     use; measured, that is 4.5 s of the first parse's 5.8 s with the models on disk. The log
     says where the models came from, which is what an operator reads to learn whether the
     build-time prefetch took."""
@@ -788,7 +788,7 @@ def test_a_document_that_arrives_during_warm_up_waits_for_it_instead_of_building
 def test_prefetch_downloads_the_two_models_the_pipeline_loads_and_nothing_else(
     monkeypatch: pytest.MonkeyPatch, tmp_path: object
 ) -> None:
-    """§32.88. `_build` turns OCR off and Docling's enrichments are off by default, so the
+    """§32.89. `_build` turns OCR off and Docling's enrichments are off by default, so the
     picture classifier, the code and formula model and the OCR models the downloader fetches
     unless told otherwise are weight in an image that never loads them."""
     from pathlib import Path

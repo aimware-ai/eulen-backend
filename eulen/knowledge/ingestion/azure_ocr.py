@@ -429,7 +429,7 @@ class AzureDocumentIntelligenceEngine:
 
         A page the service returns nothing for is an empty `ParsedPage` rather than a missing
         one: dropping it would make it indistinguishable from a page nobody scanned. It yields
-        no chunk, so `corpus_document_pages` is what records it, flagged `sparse_page` (§32.91).
+        no chunk, so `corpus_document_pages` is what records it, flagged `sparse_page` (§32.92).
 
         **When a page fails, the pages that succeeded were still billed**, and the error says
         how many (`billed_units`): a hosted service does not refund the pages it read before

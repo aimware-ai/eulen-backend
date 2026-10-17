@@ -13,7 +13,7 @@
 aptPkgs = ["...", "libpango-1.0-0", "libpangoft2-1.0-0", "libharfbuzz-subset0", "fonts-noto-core"]
 
 # Docling's layout and table models are fetched at build time, into the image, for a service that
-# asks (§32.88). A service asks by having `DOCLING_ARTIFACTS_PATH` set as a Railway variable --
+# asks (§32.89). A service asks by having `DOCLING_ARTIFACTS_PATH` set as a Railway variable --
 # `/app/docling-models` -- which Railway makes available both here and at run time, so the
 # directory the models are put in is the one Docling reads them from. `worker-long-running` and
 # `ingest` set it; every other service leaves it unset, and for them this command is a shell `if`

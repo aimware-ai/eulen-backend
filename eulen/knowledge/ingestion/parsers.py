@@ -132,7 +132,7 @@ class ParsedPage:
 
     recovered_characters: int = 0
     """How many of this page's characters the layout stage dropped and the text layer supplied
-    (§32.90): zero for every page a parser read whole, which is nearly all of them."""
+    (§32.91): zero for every page a parser read whole, which is nearly all of them."""
 
     @property
     def text(self) -> str:
@@ -202,7 +202,7 @@ class ParsedDocument:
     silence hands the corpus a document with a hole nobody can find, and §10.3.3's discipline
     is flag rather than delete, never dropped silently at parse time. They are named here
     rather than left in `warnings`, which is prose for a log, so that `Pipeline` can read them
-    another way or refuse the file with the page numbers in the refusal (§32.85).
+    another way or refuse the file with the page numbers in the refusal (§32.86).
     """
 
     @property
@@ -286,7 +286,7 @@ class DocumentParser(Protocol):
 @runtime_checkable
 class Warmable(Protocol):
     """A parser that holds something expensive it would otherwise build on its first document
-    (§32.88): the structural parser's layout and table models."""
+    (§32.89): the structural parser's layout and table models."""
 
     def warm_up(self) -> None:
         """Build it now. Safe to call once, from a worker thread, before any document."""

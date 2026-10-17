@@ -1,4 +1,4 @@
-"""What is known about each page of a document, kept independent of its chunks (§10.3.3, §32.91).
+"""What is known about each page of a document, kept independent of its chunks (§10.3.3, §32.92).
 
 **A flag that rides on a chunk cannot describe a page that has none.** §10.3.3's discipline is
 flag rather than delete, and its flags live in `corpus_chunks.quality_flags`; a page that read as
@@ -44,7 +44,7 @@ class PageRecord:
     """Whether an OCR engine read this page (including a page the structural parser failed on)."""
 
     recovered_characters: int = 0
-    """Characters the layout stage dropped and the text layer supplied (§32.90)."""
+    """Characters the layout stage dropped and the text layer supplied (§32.91)."""
 
     @property
     def flag_values(self) -> tuple[str, ...]:

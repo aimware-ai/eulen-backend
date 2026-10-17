@@ -772,7 +772,7 @@ class CorpusPageImage(Base):
 
 class CorpusDocumentPage(Base):
     """`corpus_document_pages`: what is known about one page of a paginated document, whether or
-    not it yielded a chunk (§10.3.3, §32.91).
+    not it yielded a chunk (§10.3.3, §32.92).
 
     **The record `corpus_chunks.quality_flags` cannot be.** A flag rides on a chunk, and a page
     that read as nothing - a blank scan, a page OCR returned no text for, a page the parse never
@@ -824,7 +824,7 @@ class CorpusDocumentPage(Base):
     recovered_characters: Mapped[int] = mapped_column(
         Integer, server_default=sql_text("0"), nullable=False
     )
-    """Characters the layout stage dropped and the text layer supplied (§32.90)."""
+    """Characters the layout stage dropped and the text layer supplied (§32.91)."""
 
 
 class CorpusDocumentReferences(Base):

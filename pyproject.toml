@@ -3,7 +3,7 @@ name = "eulen-backend"
 version = "0.1.0"
 description = "Eulen backend — Aimware Labs Track B (EULEN_BACKEND_ARCHITECTURE.md)"
 requires-python = ">=3.13,<3.14"
-# Proprietary (§32.89): `LICENSE` is the whole grant, which is none. `Private :: Do Not Upload`
+# Proprietary (§32.90): `LICENSE` is the whole grant, which is none. `Private :: Do Not Upload`
 # makes PyPI refuse the package, so an accidental `uv publish` cannot release it.
 license = "LicenseRef-Proprietary"
 license-files = ["LICENSE"]

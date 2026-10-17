@@ -95,7 +95,7 @@ are **labelled** rather than dropped here, because the discard is a chunking dec
 where the whole document is visible — and a parser that dropped them itself would also drop
 the evidence that it did.
 
-**A footnote is not furniture** (§32.86). §10.3.1 names "page furniture" and says to retain
+**A footnote is not furniture** (§32.87). §10.3.1 names "page furniture" and says to retain
 "core academic content", and a footnote is the second: a derivation, the hardware a figure was
 measured on, a hyperparameter, a source. Four arXiv papers read through Docling labelled 24
 footnotes, most of them quotable facts, and a discarded one can be neither retrieved nor cited
@@ -192,7 +192,7 @@ class DoclingParser:
 
     def warm_up(self) -> None:
         """Load the PDF pipeline's models now, so the first document does not wait for them
-        (§32.88).
+        (§32.89).
 
         Docling builds the pipeline, and with it the layout and table models, on first use.
         Measured with the models already on disk: the first parse in a process takes 5.8 s and
@@ -527,7 +527,7 @@ def _block_of(run: Sequence[_Line], number: int, geometry: Page | None) -> Parse
 def _recover(
     data: bytes, document: Any, *, skip: frozenset[int]
 ) -> tuple[dict[int, list[ParsedBlock]], list[str]]:
-    """Text the layout stage dropped, put back from the text layer (§32.90).
+    """Text the layout stage dropped, put back from the text layer (§32.91).
 
     **Docling's layout model decides what is text, and it can decide wrongly for a whole page.**
     A light or dark filled box behind or over a paragraph - a textbook's callout, a shaded
@@ -542,10 +542,10 @@ def _recover(
     rectangle, after the page's other blocks, and counted on the page
     (`ParsedPage.recovered_characters`). Measured on four real papers this adds 0.2-0.6% of
     their characters - margin stamps, a few reference lines, and the text inside figures, which
-    §32.84's standard (content is not discarded on a model's say-so) keeps.
+    §32.85's standard (content is not discarded on a model's say-so) keeps.
 
     **Pages Docling failed on are not touched**: they are `unread_pages`, and the pipeline reads
-    them with OCR (§32.85); recovering their layer here would index the very text that policy
+    them with OCR (§32.86); recovering their layer here would index the very text that policy
     sent for a second opinion. A page this cannot read is named in a warning, not skipped
     silently.
     """
@@ -632,7 +632,7 @@ def _replacement_ratio(blocks: list[ParsedBlock]) -> float:
 
 
 def prefetch_models(directory: Path) -> None:
-    """Download into `directory` the models `DoclingParser` loads and no others (§32.88).
+    """Download into `directory` the models `DoclingParser` loads and no others (§32.89).
 
     The layout model and the table model: `_build` turns OCR off and Docling's code, formula
     and picture enrichments are off by default, so the picture classifier, the code and formula
@@ -654,7 +654,7 @@ def prefetch_models(directory: Path) -> None:
 
 
 def main() -> int:
-    """`python -m eulen.knowledge.ingestion.structural`: the image's build step (§32.88), run by
+    """`python -m eulen.knowledge.ingestion.structural`: the image's build step (§32.89), run by
     `nixpacks.toml` for a service that sets `DOCLING_ARTIFACTS_PATH`.
 
     Downloads the models into `DOCLING_ARTIFACTS_PATH`, the directory Docling itself reads them

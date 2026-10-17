@@ -349,11 +349,11 @@ def test_a_born_digital_upload_renders_nothing() -> None:
     assert extraction.ocr_pages == ()
 
 
-# ------------------------------------------ nothing is discarded as hidden (§32.84) ---
+# ------------------------------------------ nothing is discarded as hidden (§32.85) ---
 
 
 def test_text_a_pdf_hides_from_a_reader_stays_in_the_layer_eulen_hands_the_parser() -> None:
-    """§32.84, pinned where Eulen's own code decides. An uploaded PDF is the student's own file
+    """§32.85, pinned where Eulen's own code decides. An uploaded PDF is the student's own file
     and ambiguity biases toward retention (§32.81): white text, invisible text (render mode 3,
     which is how a scanner's OCR layer is written), a one-point font, a layer the document
     switches off and text under a rectangle are all in the text layer of the sanitised file the
@@ -362,7 +362,7 @@ def test_text_a_pdf_hides_from_a_reader_stays_in_the_layer_eulen_hands_the_parse
     11 real PDFs, none of them hidden.
 
     If this fails, a filter has been added to the upload path: that is a decision to reopen
-    §32.84 for, not a bug to fix here."""
+    §32.85 for, not a bug to fix here."""
     from docling_parse.pdf_parser import DoclingPdfParser
 
     from eulen.knowledge.ingestion.hardening import sanitise_pdf
@@ -383,7 +383,7 @@ def test_hidden_text_is_indexed_whatever_the_layout_model_makes_of_it() -> None:
     """The same file through the whole pipeline. The line under the black rectangle reached the
     chunks on one machine and not on another (CI run 38984504359): the layout model's reading
     of a filled shape differs with the hardware. The parser now puts back any line of the text
-    layer the model dropped (§32.90), so all five kinds are indexed wherever this runs."""
+    layer the model dropped (§32.91), so all five kinds are indexed wherever this runs."""
     pipeline = Pipeline(parsers={IngestionRoute.PAGED: DoclingParser()})
 
     extraction = pipeline.extract(hidden_text_pdf(), declared_mime=PDF)

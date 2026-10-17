@@ -284,7 +284,7 @@ def test_a_page_that_cannot_be_rendered_enters_the_document_empty_not_missing(
 ) -> None:
     """A page the renderer refuses (an impossible declared size) used to vanish from the book;
     it is now an empty page, so the document's page numbers stay whole, with a warning that the
-    log carries and a page record flagged `sparse_page` (§32.91), which a chunk could not."""
+    log carries and a page record flagged `sparse_page` (§32.92), which a chunk could not."""
     real = ocr_module.render_pages
 
     def dropping_page_two(
@@ -317,7 +317,7 @@ def test_a_page_whose_font_maps_to_no_unicode_is_read_by_ocr_not_indexed_as_wron
         _pipeline(None).extract(data, declared_mime=PDF)
 
 
-# ------------------------------------------------ a page the parser failed on (§32.85) ---
+# ------------------------------------------------ a page the parser failed on (§32.86) ---
 
 
 def test_a_page_the_parser_failed_on_is_read_by_ocr_not_dropped() -> None:
@@ -427,7 +427,7 @@ def test_what_a_parser_says_about_a_document_reaches_the_log(
     assert logged[0].ingestion_warning_count == 1  # type: ignore[attr-defined]
 
 
-# ------------------------------------------------------ warming the parsers (§32.88) ---
+# ------------------------------------------------------ warming the parsers (§32.89) ---
 
 
 def test_each_parser_is_warmed_once_however_many_routes_it_serves() -> None:

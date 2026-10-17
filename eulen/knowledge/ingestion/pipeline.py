@@ -181,7 +181,7 @@ class Extraction:
     """
 
     pages: tuple[PageRecord, ...] = field(default_factory=tuple)
-    """One record per page of a paginated source, the empty ones included (§32.91).
+    """One record per page of a paginated source, the empty ones included (§32.92).
 
     What `corpus_document_pages` is written from. **Computed with the chunks and not from them**:
     a page that read as nothing has no chunk to carry a flag, and this is how it stays in the
@@ -289,7 +289,7 @@ class Pipeline:
 
     def warm_up(self) -> None:
         """Build, once, whatever each parser would otherwise build on its first document
-        (§32.88). One parser serves several routes, so each is warmed once."""
+        (§32.89). One parser serves several routes, so each is warmed once."""
         for parser in {id(parser): parser for parser in self._parsers.values()}.values():
             if isinstance(parser, Warmable):
                 parser.warm_up()
@@ -468,7 +468,7 @@ class Pipeline:
 
         structural = parser.parse(source, language=language)
         # A page the branch found text on and the parser returned nothing for is not a blank
-        # page: it is a page the parser failed on (§32.85), read the way a scanned one is.
+        # page: it is a page the parser failed on (§32.86), read the way a scanned one is.
         unread = tuple(number for number in structural.unread_pages if number not in scanned)
         recover = tuple(sorted({*scanned, *unread}))
 
@@ -539,7 +539,7 @@ class Pipeline:
         A page that cannot be rendered (an impossible declared size) is not lost: it enters
         the document as an empty page and a warning, so the book keeps its page numbers rather
         than a page vanishing from it. It yields no chunk, so the record that says so is its
-        page record (`Extraction.pages`, flagged `sparse_page`, §32.91), beside the warning
+        page record (`Extraction.pages`, flagged `sparse_page`, §32.92), beside the warning
         `_finish` logs.
         """
         assert self._ocr is not None

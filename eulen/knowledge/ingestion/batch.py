@@ -119,7 +119,7 @@ MAX_WARM_UP_ATTEMPTS: Final = 3
 """How many times a run tries to load the structural parser's models before it stops asking.
 
 A failed load is usually the network (the models download on first use unless they were
-prefetched, §32.88), and one retry on the next document costs nothing the document would not
+prefetched, §32.89), and one retry on the next document costs nothing the document would not
 have paid. Three is the point where it is no longer a blip: from then on each document builds
 the parser itself, as it always did, and fails or succeeds on its own."""
 

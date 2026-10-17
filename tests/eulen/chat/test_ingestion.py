@@ -322,7 +322,7 @@ async def test_an_unpaginated_upload_carries_no_page_or_rectangle(
 async def test_an_upload_records_each_of_its_pages_and_an_unpaginated_one_none(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:
-    """§32.91: a row per page of a paginated source, written with its chunks; a Word file has no
+    """§32.92: a row per page of a paginated source, written with its chunks; a Word file has no
     pages and no rows, which is not the same as a document nobody recorded."""
     from eulen.knowledge.ingestion import pages
 

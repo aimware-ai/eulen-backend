@@ -299,7 +299,7 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
     "corpus_document_pages": (
         "Derived measurements of a corpus document the archive already carries as "
         "`corpus_chunks`: per page, a character count, the quality flags its gates gave it and "
-        "whether OCR read it (§32.91). Describes the reading, not the student's content."
+        "whether OCR read it (§32.92). Describes the reading, not the student's content."
     ),
     "corpus_page_embeddings": "A vector, for the reason `EXCLUDED_COLUMNS` gives.",
     "corpus_chunk_embeddings": "A vector, for the reason `EXCLUDED_COLUMNS` gives.",

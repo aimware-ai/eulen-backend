@@ -1,4 +1,4 @@
-"""The deployed image's build step for Docling's models (§32.88).
+"""The deployed image's build step for Docling's models (§32.89).
 
 `nixpacks.toml` is shared by every Railway service, so what is asserted here is that the model
 download is **opt-in** and cannot touch a service that did not ask: a build command that ran
