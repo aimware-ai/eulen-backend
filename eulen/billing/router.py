@@ -306,6 +306,10 @@ async def redeem_key(
                 "institution_id": str(institution.id),
                 "user_id": str(principal.user_id),
                 "tier": institution.tier.value,
+                # The published `institution.license_activated` shape (§4 of the pinned
+                # `docs/integration-eulen.md`): the seats the invoice was written against,
+                # which is a contract term rather than a running total.
+                "seats": institution.seat_count,
             },
         )
         name = institution.name

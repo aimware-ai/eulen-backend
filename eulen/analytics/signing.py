@@ -65,6 +65,12 @@ def signature_header(secret: str, body: bytes, *, at: int | None = None) -> str:
 def verify(secret: str | None, header: str | None, body: bytes, *, now: int | None = None) -> bool:
     """Whether `header` is a valid signature over `body` (§23.2, §23.4).
 
+    **Every `v1=` value the header carries is tried, and one match accepts the request**
+    — the published contract's verification step (§5 of `docs/integration-eulen.md`),
+    which allows more than one during a secret rotation window. Reading only the last
+    value would refuse a request the contract accepts, depending on the order the sender
+    happened to write them in.
+
     Returns `False` for every failure, including an absent secret: a deployment with no
     shared secret configured has an *unavailable* reconciliation endpoint, never an open
     one (§32.44, §21.1).
@@ -73,14 +79,14 @@ def verify(secret: str | None, header: str | None, body: bytes, *, now: int | No
         return False
 
     timestamp: str | None = None
-    provided: str | None = None
+    provided: list[str] = []
     for part in header.split(","):
         name, _, value = part.strip().partition("=")
         if name == "t":
             timestamp = value
         elif name == "v1":
-            provided = value
-    if timestamp is None or provided is None:
+            provided.append(value)
+    if timestamp is None or not provided:
         return False
 
     try:
@@ -92,7 +98,7 @@ def verify(secret: str | None, header: str | None, body: bytes, *, now: int | No
         return False
 
     expected = hmac.new(secret.encode("utf-8"), f"{timestamp}.".encode() + body, sha256).hexdigest()
-    return hmac.compare_digest(expected, provided)
+    return any(hmac.compare_digest(expected, candidate) for candidate in provided)
 
 
 __all__ = ["SIGNATURE_HEADER", "TOLERANCE_SECONDS", "signature_header", "verify"]

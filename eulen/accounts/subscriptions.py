@@ -378,8 +378,12 @@ async def transition(
         at,
         {
             "user_id": str(user_id),
-            "from_tier": previous_tier.value,
-            "to_tier": tier.value,
+            # The published `user.plan_changed` shape (§4 of the pinned
+            # `docs/integration-eulen.md`): `previous_plan`/`new_plan`, not the snapshot
+            # columns' `from_tier`/`to_tier`. The extra fields are Eulen's own and
+            # additive; the contract names the two above.
+            "previous_plan": previous_tier.value,
+            "new_plan": tier.value,
             "from_status": previous_status.value,
             "to_status": status.value,
             "reason": reason.value,

@@ -546,10 +546,13 @@ async def test_an_activation_is_reported_to_track_a(
             .all()
         )
     assert len(events) == 1
-    # The caller's own fields sit under `data`, inside Track A's envelope (§23.3).
+    # The caller's own fields sit under `data`, inside Track A's envelope (§23.3), and
+    # `seats` is the published shape's contract term (§4 of `docs/integration-eulen.md`):
+    # the two seats provisioned, not the one this redemption claimed.
     assert events[0].payload["data"]["institution_id"] == str(institution_id)
     assert events[0].payload["data"]["user_id"] == str(student)
     assert events[0].payload["data"]["tier"] == Tier.MACH.value
+    assert events[0].payload["data"]["seats"] == 2
 
 
 async def test_a_key_survives_how_a_student_types_it(

@@ -105,8 +105,9 @@ ACCEPTED: Final = 200
 TERMINAL: Final = 400
 RATE_LIMITED: Final = 429
 NO_SECRET_YET: Final = 503
-"""§23.2's four documented response codes, named so the branch below reads as the
-contract rather than as magic numbers."""
+"""§23.2's four documented response codes, named so the code and the suite read the
+contract rather than as magic numbers. `429` and `503` share the retry path with every
+status the contract does not name."""
 
 
 class TrackANotConfiguredError(RuntimeError):

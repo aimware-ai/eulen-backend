@@ -139,7 +139,10 @@ async def test_a_transition_writes_the_plan_the_snapshot_and_the_event(
 
     events = await _plan_events(database)
     assert len(events) == 1
-    assert events[0].payload["data"]["to_tier"] == "mach"
+    # The published `user.plan_changed` keys (§4 of `docs/integration-eulen.md`), not the
+    # snapshot columns' `from_tier`/`to_tier`.
+    assert events[0].payload["data"]["previous_plan"] == "idle"
+    assert events[0].payload["data"]["new_plan"] == "mach"
 
 
 async def test_a_redelivered_transition_records_once(
