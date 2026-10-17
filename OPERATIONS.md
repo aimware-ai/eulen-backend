@@ -562,6 +562,27 @@ presented — those rows say so.
 
 ---
 
+### When the diagram-browser image will not build in CI
+
+The `Diagram browser` step builds `deploy/diagram-browser/Dockerfile` on the runner before
+pytest, so an outage of the builder or of Microsoft's registry (`ERROR: failed to build:
+DeadlineExceeded: context deadline exceeded`) fails the `Test` job before one test runs; on
+2026-10-17 it failed every run on every branch from 01:53 UTC, with the last success at 01:28.
+A **scoped manual dispatch** may skip it:
+
+```
+gh workflow run ci.yml --ref <branch> -f skip_diagram_browser=true -f tests="<paths>"
+```
+
+What this changes, exactly: the image is not built or started, and
+`tests/eulen/workspace/test_diagrams.py` — the one module that renders through it — is ignored.
+Lint, types, every other step and every selected test still run. It is refused with an empty
+`tests`, refused if the selection names `test_diagrams`, and never read on a push or pull
+request, so **the full gate that merges to `main` always builds the image and runs those
+renders.** The run prints the exclusion as a warning and in its job summary. A change that
+touches diagrams or the browser image is verified by the real build once the outage ends, not
+by this flag.
+
 ## 7. Launch-readiness runs
 
 §33.1's empirical items, and the tool that settles each. Every one records its own spend

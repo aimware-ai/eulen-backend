@@ -396,6 +396,10 @@ dev = [
     "pytest-timeout>=2.3",
     "factory-boy>=3.3",
     "coverage>=7.6",
+    # `tests/eulen/test_ci_workflow.py` reads `.github/workflows/ci.yml` as data to hold what
+    # `skip_diagram_browser` may and may not skip. Already in the tree through uvicorn and
+    # pre-commit; declared because a test that imports it should not depend on who else does.
+    "pyyaml>=6.0",
     "pre-commit>=4.0",
     # §10.13's Tier 2 (§27's "Testing & quality" list, §32.45). LLM-judge metrics —
     # faithfulness, answer relevancy, context precision/recall — run nightly and per
