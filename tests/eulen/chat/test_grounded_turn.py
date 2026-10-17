@@ -31,7 +31,7 @@ from eulen.knowledge import corpus
 from eulen.knowledge.models import CorpusChunk, DocumentKind, RetrievalEvent
 from eulen.knowledge.routing import RoutingDecision
 from tests.conftest import bearer
-from tests.eulen.chat.conftest import install
+from tests.eulen.chat.conftest import frames, install
 from tests.eulen.inference.conftest import (
     chunk_payload,
     completion_payload,
@@ -112,16 +112,6 @@ async def _citations(runtime: ChatRuntime) -> list[MessageCitation]:
     async with runtime.database.session() as session:
         found = await session.execute(select(MessageCitation))
         return list(found.scalars().all())
-
-
-def frames(body: str) -> list[tuple[str, dict[str, Any]]]:
-    parsed: list[tuple[str, dict[str, Any]]] = []
-    for block in body.split("\n\n"):
-        if not block.strip():
-            continue
-        lines = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
-        parsed.append((lines["event"], json.loads(lines["data"])))
-    return parsed
 
 
 @pytest.fixture

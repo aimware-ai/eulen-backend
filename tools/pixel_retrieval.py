@@ -617,6 +617,7 @@ async def text_rankings(
         timeout_seconds=settings.inference_request_timeout_seconds,
         max_retries=settings.inference_max_retries,
         attachment_byte_budget=settings.inference_attachment_byte_budget,
+        context_window_tokens=settings.inference_context_window_tokens,
         http_client=httpx.AsyncClient(event_hooks={"response": [count]}, timeout=120),
     )
     embed = ingest.build_embedder(client, settings.embedding_model)

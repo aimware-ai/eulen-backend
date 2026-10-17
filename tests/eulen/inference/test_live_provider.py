@@ -22,13 +22,18 @@ prefix-cache saving.
 
 from __future__ import annotations
 
+import math
 import os
+import secrets
+from collections.abc import Mapping
+from typing import Any, Final
 
 import httpx
 import openai
 import pytest
 from pydantic import BaseModel
 
+from config import Environment, load_settings
 from eulen.accounts.ledger import Purpose
 from eulen.inference.client import (
     Completion,
@@ -37,18 +42,32 @@ from eulen.inference.client import (
     InferenceClient,
     InferenceError,
     InferenceRequest,
+    ProviderRefusal,
     ProviderRejectedRequestError,
     StreamEvent,
     UsageReported,
+    failure_facts,
     translate,
 )
 from eulen.inference.reasoning import INTERNAL_EFFORT, LADDER, ReasoningEffort
 from eulen.inference.structured import StructuredOutput
-from eulen.inference.wire import Message
+from eulen.inference.tokens import RECONCILIATION_TOLERANCE, count_messages
+from eulen.inference.wire import Message, serialise
 from tests.conftest import AMBIENT_ENVIRONMENT
-from tests.eulen.inference.conftest import OUTPUT_CAPS
+from tests.eulen.inference.conftest import ATTACHMENT_BYTE_BUDGET, OUTPUT_CAPS
 
 REQUIRED = ("INFERENCE_BASE_URL", "INFERENCE_API_KEY", "INFERENCE_MODEL")
+
+WINDOW: Final = int(
+    AMBIENT_ENVIRONMENT.get("INFERENCE_CONTEXT_WINDOW_TOKENS")
+    or load_settings(Environment.TEST).inference_context_window_tokens
+)
+"""The served window this client is built with — the deployment's, or the profile's default.
+
+Read from the ambient environment rather than from the isolated test settings for the same
+reason the client's endpoint is: a staging run that configures a different window must have its
+overflow classification exercised against *that* number, not against the suite's default.
+"""
 
 PAYMENT_REQUIRED = 402
 """The status the route returns when the account cannot pay for a generation.
@@ -98,6 +117,7 @@ def live_client() -> InferenceClient:
         max_retries=1,
         attachment_byte_budget=65_536,
         max_output_tokens=OUTPUT_CAPS,
+        context_window_tokens=WINDOW,
     )
 
 
@@ -370,6 +390,222 @@ async def test_the_route_does_not_count_a_reasoning_trace_it_was_sent(
     assert as_content > without, (
         "the same text in `content` must be counted, or the probe is measuring nothing"
     )
+
+
+OVERFLOW_MARGIN: Final = 1.0 + RECONCILIATION_TOLERANCE
+"""How far past the window the probe's prompt is built: the tolerance §8.7 reconciles within.
+
+Ten percent over the *declared* window, calibrated against the provider's own count on a
+sample of the same text (`_provider_count`), so the probe is past the provider's window and not
+merely past an estimate of it. The allowance is the one `tokens.RECONCILIATION_TOLERANCE`
+already gives every assembled request rather than a number chosen for this test.
+"""
+
+WINDOW_FIELDS: Final = (
+    "context_length",
+    "max_context_window",
+    "max_context_tokens",
+    "context_window",
+)
+"""What a model catalogue entry may call its window.
+
+Read from `metadata` first — the served route nests it there (`metadata.context_length`, with
+`max_tokens` beside it; `eval/inference/route_window.json` is the measurement) — and from the
+entry's top level as a fallback, because that is where an OpenAI-shaped record would put it.
+"""
+
+
+def _declared_window(record: Mapping[str, Any]) -> int | None:
+    """The window a catalogue entry declares, or `None` where it declares none."""
+    metadata = record.get("metadata")
+    for source in (metadata if isinstance(metadata, Mapping) else {}, record):
+        for field in WINDOW_FIELDS:
+            value = source.get(field)
+            if isinstance(value, int) and value > 0:
+                return value
+    return None
+
+
+def _random_text(characters: int) -> str:
+    """`characters` of random hex.
+
+    **High entropy is the point, not a convenience.** A repeated sentence compresses under the
+    provider's tokenizer — a 4.69 MB prompt built from one sentence counted 692,070 tokens while
+    a 2.00 MB random prompt counted 1,155,530 — so the ratio measured on a small sample of
+    repeated text does not extrapolate to a large one. Random hex has no repeated structure for
+    BPE to merge, which is what makes a 40,000-character sample a valid calibration for a
+    2,000,000-character request.
+    """
+    return secrets.token_hex(characters // 2 + 1)[:characters]
+
+
+async def _provider_count(client: InferenceClient, text: str) -> int:
+    """What the provider itself counts `text` as, from one `max_tokens: 1` call.
+
+    The reference call is the calibration: a sample of the *same* text answers how many tokens
+    this route spends per character, so the oversized prompt below is sized in the provider's
+    units rather than in this backend's estimate of them.
+    """
+    response = await client.sdk.post(
+        "/chat/completions",
+        body={
+            "model": AMBIENT_ENVIRONMENT["INFERENCE_MODEL"],
+            "messages": [{"role": "user", "content": text}],
+            "max_tokens": 1,
+            "reasoning_effort": INTERNAL_EFFORT.value,
+        },
+        cast_to=httpx.Response,
+    )
+    return int(response.json()["usage"]["prompt_tokens"])
+
+
+async def _catalogue(live_client: InferenceClient) -> dict[str, Any]:
+    """This deployment's entry in the provider's model catalogue, or `{}`.
+
+    The read `InferenceClient.probe` makes. It is evidence rather than the measurement, so a
+    route that will not serve a catalogue does not fail the tests below — they fall back to the
+    configured window and to the refusal itself.
+    """
+    try:
+        response = await live_client.sdk.get("/models", cast_to=httpx.Response)
+        payload = response.json()
+    except (openai.OpenAIError, httpx.HTTPError, ValueError):
+        return {}
+    if not isinstance(payload, Mapping):
+        return {}
+    entries = payload.get("data")
+    if not isinstance(entries, list):
+        return {}
+    model = AMBIENT_ENVIRONMENT["INFERENCE_MODEL"]
+    for entry in entries:
+        if isinstance(entry, Mapping) and entry.get("id") == model:
+            return dict(entry)
+    return {}
+
+
+async def test_the_route_declares_the_window_this_deployment_configures(
+    live_client: InferenceClient,
+) -> None:
+    """The configured window is the provider's own declaration, checked rather than assumed.
+
+    The overflow classification compares the prompt this process counted against
+    `inference_context_window_tokens`, so that number has to be the window the route enforces.
+    The catalogue states it — `metadata.context_length` on the served route, measured on
+    2026-10-17 and recorded with the refusal below in `eval/inference/route_window.json` — and a
+    drift on either side is a red test rather than a cause that is quietly wrong.
+    """
+    try:
+        entry = await _catalogue(live_client)
+        # The catalogue read is the probe; calling it here is what pins that the readiness
+        # check works against the live route at all (`GET /models/{id}` answers 404 on it).
+        await live_client.probe()
+    finally:
+        await live_client.aclose()
+
+    declared = _declared_window(entry)
+    assert declared is not None, (
+        "the catalogue entry declares no window, so `inference_context_window_tokens` cannot "
+        f"be checked against it (entry: {entry})"
+    )
+    assert declared == WINDOW, (
+        f"the route declares {declared} but this deployment configures {WINDOW}: re-measure "
+        "`inference_context_window_tokens` (eval/inference/route_window.json) before the "
+        "overflow classification decides against a window nobody serves"
+    )
+
+
+async def test_the_route_refuses_a_prompt_past_its_window(
+    live_client: InferenceClient,
+) -> None:
+    """§20.5's overflow, measured against the route rather than inferred from its wording.
+
+    **What the route does, measured on 2026-10-17** (`eval/inference/route_window.json`): a
+    prompt of 1,155,530 tokens against the declared 1,048,576 answers `400` with a *top-level*
+    envelope carrying `code: "context_length_exceeded"` and an `x-request-id` — and an
+    over-window `max_tokens` alone is accepted, so the window is enforced on the prompt. That
+    is exactly what `_refusal_of` reads, and this asserts the whole chain against it: our own
+    count classifies the refusal, the provider's declared code classifies it *without* our
+    count, the status is kept, the request id survives to the log, and the provider's wording
+    does not reach the exception (§21.1).
+
+    **Cheap by design.** The prompt is random hex sized from a 40,000-character calibration
+    sample: a repeated sentence compresses under the provider's tokenizer (4.69 MB of one
+    sentence counted 692,070 tokens), so only high-entropy text lets a small sample predict a
+    large request. The request is then refused before generation, and the sample costs about a
+    fifth of a cent.
+    """
+    model = AMBIENT_ENVIRONMENT["INFERENCE_MODEL"]
+    try:
+        declared = _declared_window(await _catalogue(live_client)) or WINDOW
+
+        sample_characters = 40_000
+        sample = _random_text(sample_characters)
+        sample_tokens = await _provider_count(live_client, sample)
+        per_character = sample_tokens / sample_characters
+        assert per_character > 0, "the reference call reported no prompt tokens"
+
+        target = math.ceil(declared * OVERFLOW_MARGIN)
+        prompt = Message.user(_random_text(math.ceil(target / per_character)))
+        messages = serialise((prompt,), attachment_byte_budget=ATTACHMENT_BYTE_BUDGET)
+        counted = count_messages(messages)
+        assert counted > WINDOW, (
+            "the probe must be sized past the window it is testing, or it measures nothing"
+        )
+
+        try:
+            response = await live_client.sdk.post(
+                "/chat/completions",
+                body={
+                    "model": model,
+                    "messages": messages,
+                    "max_tokens": 1,
+                    "reasoning_effort": INTERNAL_EFFORT.value,
+                },
+                cast_to=httpx.Response,
+            )
+        except openai.APIStatusError as rejected:
+            if rejected.status_code == PAYMENT_REQUIRED:
+                # An unfunded account refuses everything, so the overflow measurement stays
+                # outstanding — the module's own posture for a provisioning state (§32.10).
+                _skip_if_unfunded(translate(rejected))
+
+            # The provider's own declaration, with none of this process's facts: if the route
+            # names an overflow code, the classification must read it.
+            declared_only = translate(rejected)
+            assert isinstance(declared_only, ProviderRejectedRequestError)
+            assert declared_only.refusal is ProviderRefusal.CONTEXT_WINDOW_EXCEEDED, (
+                f"a {rejected.status_code} classified as {declared_only.refusal} from the "
+                f"route's own envelope (body: {rejected.body})"
+            )
+
+            translated = translate(rejected, prompt_tokens=counted, window_tokens=WINDOW)
+            assert isinstance(translated, ProviderRejectedRequestError), (
+                "an oversized prompt is a refusal the provider understood, not a transient one"
+            )
+            assert translated.refusal is ProviderRefusal.CONTEXT_WINDOW_EXCEEDED
+            assert translated.status_code == rejected.status_code
+            assert rejected.response.headers.get("x-request-id") == (
+                failure_facts(translated).get("provider_request_id")
+            ), "the provider's own request id must survive to the log"
+            assert "Input too long" not in str(translated), (
+                "the provider's wording must not reach the exception (§21.1)"
+            )
+            print(  # noqa: T201
+                f"[§20.5] {counted} estimated / {sample_tokens} reference tokens against a "
+                f"declared {declared} and a configured {WINDOW}: status "
+                f"{rejected.status_code}, classified {translated.refusal.value}, request id "
+                f"{translated.provider_request_id is not None}"
+            )
+            return
+
+        pytest.fail(
+            f"the route answered a ~{target}-token prompt with status {response.status_code}, so "
+            f"the {WINDOW}-token `inference_context_window_tokens` this deployment configures is "
+            "not the window it enforces: re-measure it, or the overflow classification will be "
+            f"deciding against a window nobody is serving (usage: {response.json().get('usage')})"
+        )
+    finally:
+        await live_client.aclose()
 
 
 def test_the_live_module_is_skipped_rather_than_stubbed() -> None:

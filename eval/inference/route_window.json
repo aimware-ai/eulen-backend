@@ -1,0 +1,55 @@
+{
+  "_what": "The served route's model window, the shape of its over-window refusal, and the token-counting relationship between this backend's estimator and the provider's tokenizer. Measured against the live route, not read from documentation; `tests/eulen/inference/test_live_provider.py` re-checks the declaration and the refusal, and `inference.client._refusal_of` is what reads them.",
+  "measured_at": "2026-10-17T02:20:00Z",
+  "base_url": "https://api.deepinfra.com/v1/openai",
+  "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "declared": {
+    "endpoint": "GET /models",
+    "metadata.context_length": 1048576,
+    "metadata.max_tokens": 1048576,
+    "note": "GET /models/{id} answers 404 for this identifier (it contains the provider's namespace separator), which is why `InferenceClient.probe` reads the catalogue instead of the single record."
+  },
+  "refusal": {
+    "prompt_tokens_provider": 1155530,
+    "status": 400,
+    "headers": {
+      "x-request-id": "present",
+      "retry-after": null
+    },
+    "body": {
+      "message": "Input too long: 1155530 input tokens, limit is 1048576 for this model",
+      "type": "invalid_request_error",
+      "param": null,
+      "code": "context_length_exceeded"
+    },
+    "envelope": "top-level (no `error` object), so `_envelope_fields` reads `code`/`type`/`message`/`detail` from the body itself",
+    "classified": "context_window_exceeded",
+    "request_id_kept": "RP47UGX0eXyWBViEjx1NeXWd"
+  },
+  "not_enforced": {
+    "max_tokens": "1,048,576 / 1,048,577 / 2,000,000 all answered 200 with finish_reason stop, so the window bounds the prompt rather than the requested output"
+  },
+  "token_counting": {
+    "method": "one max_tokens=1 completion per sample; usage.prompt_tokens is the provider's count",
+    "repeated_sentence": {
+      "characters": 4690656,
+      "provider_prompt_tokens": 692070,
+      "per_repetition": 9.0,
+      "reference_single_repetition_tokens": 15,
+      "note": "BPE merges across the repetition boundary, so a small sample of repeated text does not extrapolate. This is why the probe uses random hex."
+    },
+    "random_hex": {
+      "sample_characters": 40000,
+      "sample_provider_tokens": 23016,
+      "tokens_per_character": 0.5754,
+      "extrapolated_characters_for_110_percent": 2004578,
+      "provider_prompt_tokens_at_refusal": 1155530,
+      "extrapolation_error": "0.19% (1,153,434 predicted against 1,155,530 measured)"
+    }
+  },
+  "cost": {
+    "input_usd_per_million": 0.06,
+    "refused_request_billed": "no usage block on a 400",
+    "calibration_sample_usd": 0.0014
+  }
+}

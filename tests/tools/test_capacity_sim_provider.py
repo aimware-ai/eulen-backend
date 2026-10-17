@@ -21,6 +21,7 @@ import pytest
 import uvicorn
 from pydantic import BaseModel
 
+from config import Environment, load_settings
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
 from eulen.accounts.ledger import Purpose
 from eulen.agent.deep_research import DeepResearchPlan
@@ -50,6 +51,14 @@ from tools.capacity_sim.provider import (
     turn_marker,
     unit_vector,
 )
+
+CONTEXT_WINDOW = load_settings(Environment.TEST).inference_context_window_tokens
+"""The served window this client is built with, so its classification is the product's.
+
+The simulator answers the contract's failures rather than an overflow's; what matters is that
+the client under test carries the same window a deployment configures, so the number comes
+from settings rather than from a literal chosen here.
+"""
 
 MODEL = "deepseek-ai/DeepSeek-V4-Flash-0731"
 EMBEDDER = "Qwen/Qwen3-Embedding-0.6B"
@@ -98,6 +107,7 @@ def client(
         max_retries=0,
         attachment_byte_budget=65_536,
         max_output_tokens=CAPS,
+        context_window_tokens=CONTEXT_WINDOW,
         http_client=http,
     )
 

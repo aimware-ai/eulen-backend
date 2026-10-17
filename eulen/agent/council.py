@@ -102,7 +102,7 @@ from eulen.chat.streaming import (
 )
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
-from eulen.inference.client import InferenceClient, InferenceRequest
+from eulen.inference.client import InferenceClient, InferenceRequest, answer_of
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.metered import ceiling_bound, request_bound
 from eulen.inference.prompt import region_a
@@ -673,7 +673,7 @@ class _Execution:
             CouncilStage.TAKE,
             index,
             _panelist_label(index),
-            completion.message.content,
+            answer_of(completion),
             completion.provider_request_id,
         )
 
@@ -699,7 +699,7 @@ class _Execution:
             CouncilStage.REVIEW,
             index,
             _panelist_label(index),
-            completion.message.content,
+            answer_of(completion),
             completion.provider_request_id,
         )
 
@@ -728,7 +728,7 @@ class _Execution:
             CouncilStage.SYNTHESIS,
             0,
             None,
-            completion.message.content,
+            answer_of(completion),
             completion.provider_request_id,
         )
 

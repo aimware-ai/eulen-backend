@@ -43,6 +43,7 @@ from eulen.knowledge.routing import RoutingDecision
 from eulen.worker import queue_of
 from tests.eulen.inference.conftest import (
     API_KEY,
+    CONTEXT_WINDOW,
     MODEL,
     OUTPUT_CAPS,
     Recorder,
@@ -54,6 +55,21 @@ from tests.eulen.inference.conftest import (
 
 ANSWER = "Mitosis is how one cell becomes two."
 """What the stubbed provider says, split across chunks so streaming is real."""
+
+
+def frames(body: str) -> list[tuple[str, dict[str, Any]]]:
+    """One SSE response body as `(event, data)` pairs, in order.
+
+    Here rather than in one test module because more than one test now reads a turn's events
+    rather than only its stored rows — and what a student was told is the stream.
+    """
+    parsed: list[tuple[str, dict[str, Any]]] = []
+    for block in body.split("\n\n"):
+        if not block.strip():
+            continue
+        lines = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
+        parsed.append((lines["event"], json.loads(lines["data"])))
+    return parsed
 
 
 @pytest.fixture
@@ -279,6 +295,7 @@ def install(app: FastAPI, handler: Transport) -> ChatRuntime:
         max_retries=0,
         attachment_byte_budget=65_536,
         max_output_tokens=OUTPUT_CAPS,
+        context_window_tokens=CONTEXT_WINDOW,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
     metered = MeteredInference(
@@ -298,6 +315,7 @@ def install(app: FastAPI, handler: Transport) -> ChatRuntime:
             knowledge=runtime.knowledge,
             context_budget=262_144,
             memory_lexing=memory_lexing(runtime.settings),
+            summaries=runtime.summaries,
             embed=None,
         ),
         # Turns run in-process; a turn's post-turn jobs are recorded and exercised

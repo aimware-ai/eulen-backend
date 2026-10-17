@@ -291,6 +291,7 @@ def _cramped(runtime: ChatRuntime) -> ChatRuntime:
             knowledge=runtime.knowledge,
             context_budget=32,
             memory_lexing=memory_lexing(runtime.settings),
+            summaries=runtime.summaries,
             embed=None,
         ),
     )
@@ -588,6 +589,7 @@ def _embedding(runtime: ChatRuntime, embed: object) -> ChatRuntime:
             knowledge=runtime.knowledge,
             context_budget=262_144,
             memory_lexing=memory_lexing(runtime.settings),
+            summaries=runtime.summaries,
             embed=embed,  # type: ignore[arg-type]
             embedding_model="test/embedding-model",
         ),

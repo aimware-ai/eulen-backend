@@ -405,6 +405,7 @@ queueing (§20.1) and surfaces as §20.3's status event; this string is only for
 that genuinely failed.
 """
 
+
 # ------------------------------------------------------ conversation (§7, §8) ---
 
 NOT_FOUND: Final = LocalisedText(

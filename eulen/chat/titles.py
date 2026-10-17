@@ -24,10 +24,27 @@ titling failure costs a thread its name rather than a student their turn.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Final
 
 from eulen.inference.wire import Message
+from eulen.knowledge.external.sanitize import strip_invisible_characters
+
+_ESCAPE_SEQUENCE: Final = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])"
+)
+"""ECMA-48's escape sequences, removed whole — before the character rule below runs.
+
+An introducer removed on its own leaves its parameters behind as literal text: `\x1b[31m`
+becomes `[31m`, which is junk in a student's thread list rather than terminal colour. The
+grammar is the standard's — CSI, a two-character sequence, and OSC up to its terminator —
+rather than a list of the codes a model has been seen to emit, so the next escape form is
+covered by the rule instead of by an update.
+
+**Not the control that keeps a title safe.** That is `strip_invisible_characters`, which
+works by Unicode category and would remove a lone `ESC` in any case; this exists so the
+sequence leaves no debris behind."""
 
 MAX_TITLE_LENGTH: Final = 80
 """How long a stored title may be.
@@ -62,13 +79,31 @@ def request_messages(history: Sequence[Message]) -> tuple[Message, ...]:
 def clean(raw: str) -> str | None:
     """The model's answer as a storable title, or `None` if it produced nothing usable.
 
-    Strips the quoting and prefixes the instruction already forbids, because an
-    instruction is not a guarantee and this value is rendered to a student unedited.
-    Returns `None` rather than a fallback: a thread with no title renders as untitled,
-    which is honest, while a fabricated one would be Eulen naming a conversation after
-    nothing.
+    **Every character that is invisible, padded or directional is removed before anything
+    else, by the same policy §21.4 applies to fetched text** (`strip_invisible_characters`):
+    control characters by category (so NUL, ESC and the C1 block go), format characters by
+    category except the short orthographic list. The exceptions are what make the rule
+    survivable in a bilingual product — `U+200C`/`U+200D` carry orthography, `U+200E`/
+    `U+200F`/`U+061C` are the marks that make a mixed Arabic-English line render correctly,
+    and two Arabic answers in the recorded runs contain them. A regression test (§14.4's
+    advice to validate adversarially) would have to be built on a title that *legitimately*
+    contains them, which is why a blanket directional strip — the reference
+    implementation's rule — was not adopted.
+
+    What that removes is the pair that matters for a value rendered unedited into a
+    one-line field: the bidirectional **overrides, embeddings and isolates**
+    (`U+202A`–`U+202E`, `U+2066`–`U+2069`), whose only effect on a title is to make a human
+    read something other than what is stored, and the zero-width padding a model adds when
+    it is unsure of a character. Whitespace is then collapsed, because a title is one line:
+    a newline in the column the client renders raw is the defect this function exists for.
+
+    Then the quoting and prefixes the instruction already forbids, because an instruction is
+    not a guarantee. Returns `None` rather than a fallback: a thread with no title renders as
+    untitled, which is honest, while a fabricated one would be Eulen naming a conversation
+    after nothing.
     """
-    title = raw.strip().strip("\"'").strip()
+    title = " ".join(strip_invisible_characters(_ESCAPE_SEQUENCE.sub("", raw)).split())
+    title = title.strip("\"'").strip()
     for prefix in ("title:", "Title:", "TITLE:"):
         if title.startswith(prefix):
             title = title[len(prefix) :].strip()

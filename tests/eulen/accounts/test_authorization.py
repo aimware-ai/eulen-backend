@@ -20,8 +20,9 @@ unrelated reason and still be missing it), and **dynamically**, that it actually
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from typing import Any
 
 import httpx2
 import pytest
@@ -36,6 +37,8 @@ from eulen.accounts.dependencies import (
     require_principal,
 )
 from eulen.accounts.errors import ErrorCode
+from eulen.analytics.router import require_operator, require_track_a
+from eulen.billing.admin import require_signed_request, require_skill_review_request
 from eulen.main import create_app
 from tests.conftest import StubIdentityProvider, bearer
 
@@ -46,6 +49,28 @@ Any value works: an unauthenticated request must be refused *before* the handler
 so a path parameter that would not resolve to a real row is exactly as good as one that
 would — and better, because a test that needed real rows to prove a route is closed
 would be a test that stops proving it when the fixtures change.
+"""
+
+INTERNAL_PREFIX = "/internal/"
+"""The machine-facing surface: operator tooling and Track A, never a student (§5.3, §23.4)."""
+
+INTERNAL_AUTHENTICATORS: frozenset[Callable[..., Any]] = frozenset(
+    {require_signed_request, require_skill_review_request, require_track_a, require_operator}
+)
+"""Every authenticator the internal surface uses, each over its own secret.
+
+**The second axis of deny-by-default, and it exists because the first cannot see this
+surface.** An internal route resolves no principal — its caller is a machine or an operator,
+and §15.4's review surface is explicit that there is no `users` row behind the decision to
+attribute it to — so the principal rule above can only exempt it, through `PUBLIC_PATHS`. That
+exemption was the whole of the check: a route added under `/internal/` and listed there was
+verified to be mounted and to have been listed, and *nothing asserted it authenticated at
+all*. Each of these four refuses a request that is not signed with its own secret before the
+handler runs, which is what makes "exempt from the bearer dependency" a different mechanism
+rather than a weaker one (`accounts/dependencies.py`).
+
+**A new internal authenticator is a deliberate addition here**, exactly as a new public path
+is an addition to `PUBLIC_PATHS` — and both land in the diff of whoever opens the surface.
 """
 
 
@@ -132,6 +157,8 @@ def test_the_sweep_found_the_product_routes() -> None:
 
     assert {"/v1/me", "/v1/me/profile", "/v1/me/preferences"} <= paths
     assert {"/health", "/health/ready"} <= paths
+    # And the machine surface, so the internal rules below cannot pass vacuously either.
+    assert {"/internal/v1/admin/institutions", "/internal/v1/agent/skill-publications"} <= paths
 
 
 def test_every_public_path_that_is_declared_is_mounted() -> None:
@@ -208,6 +235,60 @@ async def test_the_health_routes_stay_reachable_without_a_principal(
     response = await api.get(mounted.path)
 
     assert response.status_code in {200, 503}
+
+
+# ------------------------------------------------- the machine surface (§15.4, §23.4) ---
+#
+# The two rules below are what `PUBLIC_PATHS`' exemption *means* for the paths that are not
+# the product API. They were written after a defect: §15.4's read-one-publication route
+# shipped in a `[skip ci]` commit and was never listed, because the only thing the sweep
+# asserted about that surface was the listing itself — and the principal rule, which it could
+# not satisfy, was the one that fired.
+
+
+@pytest.mark.parametrize(
+    "mounted",
+    [route for route in MOUNTED if route.path.startswith(INTERNAL_PREFIX)],
+    ids=lambda route: f"{sorted(route.methods)[0]} {route.path}",
+)
+def test_every_internal_route_declares_a_machine_authenticator(mounted: MountedRoute) -> None:
+    """Not a principal, but an authenticator — one of the four, over its own secret."""
+    calls = _dependency_calls(mounted.route)
+
+    assert calls & INTERNAL_AUTHENTICATORS, (
+        f"{mounted.path} is on the internal surface and declares no machine authenticator; "
+        f"expected one of {sorted(call.__name__ for call in INTERNAL_AUTHENTICATORS)}"
+    )
+
+
+@pytest.mark.parametrize(
+    "mounted",
+    [route for route in MOUNTED if route.path.startswith(INTERNAL_PREFIX)],
+    ids=lambda route: f"{sorted(route.methods)[0]} {route.path}",
+)
+async def test_every_internal_route_refuses_an_unsigned_call(
+    api: httpx2.AsyncClient, mounted: MountedRoute
+) -> None:
+    """And it refuses, with the bare status §21.2 gives an operator's tooling.
+
+    **Not the product envelope, by decision** (`billing/admin.py`): §26.3's typed body is
+    authored, bilingual copy for a student, and this caller is tooling. The difference between
+    "no signature", "a stale one" and "a wrong one" is useful only to someone attacking the
+    surface, so there is one outcome and nothing in the body to learn from.
+
+    What it asserts beyond the status is that the refusal happens *at the dependency*: an
+    unsigned caller must be refused before FastAPI validates a body or a path parameter, so it
+    cannot read this surface's schema out of a `422`.
+    """
+    for method in sorted(mounted.methods - {"HEAD", "OPTIONS"}):
+        response = await api.request(method, mounted.call_path())
+
+        assert response.status_code == 401, (
+            f"{method} {mounted.path} answered {response.status_code} without a signature"
+        )
+        assert "error" not in response.json(), (
+            f"{method} {mounted.path} answered with the product error envelope"
+        )
 
 
 # --------------------------------------------------------------- the 401 itself ---

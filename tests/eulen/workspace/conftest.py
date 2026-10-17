@@ -27,7 +27,7 @@ from eulen.worker import MAX_TRIES
 from eulen.workspace.jobs import STATE_KEY, WorkspaceJobs
 from eulen.workspace.runtime import STATE_ATTRIBUTE, WorkspaceRuntime
 from tests.eulen.agent.conftest import Provider, RecordingQueue
-from tests.eulen.inference.conftest import API_KEY, MODEL, OUTPUT_CAPS
+from tests.eulen.inference.conftest import API_KEY, CONTEXT_WINDOW, MODEL, OUTPUT_CAPS
 
 
 def workspace_of(app: FastAPI) -> WorkspaceRuntime:
@@ -64,6 +64,7 @@ def install_provider(app: FastAPI, provider: Provider) -> WorkspaceRuntime:
         max_retries=0,
         attachment_byte_budget=65_536,
         max_output_tokens=OUTPUT_CAPS,
+        context_window_tokens=CONTEXT_WINDOW,
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider.respond)),
     )
     swapped = replace(

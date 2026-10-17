@@ -22,7 +22,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Final
 
 import httpx2
 import pytest
@@ -94,6 +94,27 @@ TOKEN = "task-jobs"
 URL = "https://example.edu/syllabus"
 PAGE = "<html><body><p>" + ("The midterm moves to week nine. " * 20) + "</p></body></html>"
 AGENT_TASK = Purpose.AGENT_TASK.value
+
+CARDS: Final[dict[str, Any]] = answer(
+    json.dumps(
+        {
+            "title": "Hypothesis tests",
+            "cards": [
+                {"kind": "flashcard", "prompt": "What is a p-value?", "answer": "A tail area."}
+            ],
+        }
+    )
+)
+"""One `GeneratedSet`, in the shape the card-set call's structured parse requires (§16.3).
+
+**A deadline-prep run makes two `AGENT_TASK` calls**, and the stub has to answer both: the
+first is the increment the task's skill shapes, the second is the card set `_store_cards`
+asks for. A stub that answers the second with prose is a statement about *degradation* — the
+structured path rejects it, retries once at Eulen's cost (§9.6), and the run still delivers —
+which one test here relies on deliberately. Every other test that counts the run's calls or
+its ledger lines has to answer it in this shape, or it is measuring the retry instead of the
+run.
+"""
 
 
 def _changed(page: str) -> str:
@@ -1397,9 +1418,7 @@ async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_i
 ) -> None:
     """The deadline-prep search was lexical-only: nothing gave the task an embedder. Now its
     query is embedded as a turn's is, the vector ranks the search, and the embedding call is one
-    of the task's own ledger lines (§10.5, §18.9) — beside the `agent_task` lines the run writes
-    on that one action: the increment, the card set §16.3 asks for, and the structured retry the
-    set costs when its answer is not a `GeneratedSet` (§9.6)."""
+    of the task's own ledger lines (§10.5, §18.9)."""
     user_id = await _student(api, identity, subscribe)
     task_id, _ = await _task(
         api,
@@ -1409,7 +1428,7 @@ async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_i
         monitoring_target_url=None,
         deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
     )
-    provider.say(AGENT_TASK, answer("A revision sheet."))
+    provider.say(AGENT_TASK, answer("A revision sheet."), CARDS)
     ranked_with: list[tuple[float, ...] | None] = []
 
     async def descend(registry: object, *, request: Any, **_: object) -> retrieval.Grounding:
@@ -1437,22 +1456,15 @@ async def test_a_deadline_preps_search_ranks_with_the_query_vector_and_charges_i
             .scalars()
             .all()
         )
-    # One action, four lines: the increment and the query vector the student pays for, plus the
-    # card set §16.3 asks for and the structured retry that set costs (§9.6) — the retry because
-    # the stub's answer is not a `GeneratedSet`, and both absorbed rather than charged, since the
-    # set they were bought for was never delivered (§18.9). So the charge is the sum over the
-    # student's own lines: an action that charged less than its lines say would be the defect
-    # this assertion exists to catch.
+    # Two calls, so two lines: the increment above, and the card set `_store_cards` asks for
+    # on the same turn (§16.3) — the set is settled with the run rather than as a second
+    # action, which is why one ledger entry holds all three of its lines (§18.9).
     assert sorted(line.purpose for line in lines) == [
-        AGENT_TASK,
         AGENT_TASK,
         AGENT_TASK,
         ComputePurpose.EMBEDDING.value,
     ]
-    student_lines = [line for line in lines if line.attribution is Attribution.STUDENT]
-    assert action.charged_credits == sum(line.credits for line in student_lines)
-    assert {line.purpose for line in student_lines} == {AGENT_TASK, ComputePurpose.EMBEDDING.value}
-    assert any(line.attribution is Attribution.PLATFORM for line in lines)
+    assert action.charged_credits == sum(line.credits for line in lines)
 
 
 async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style_instruction(
@@ -1477,7 +1489,7 @@ async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style
         deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
         skill_id=str(skill_id),
     )
-    provider.say(AGENT_TASK, answer("A revision sheet."))
+    provider.say(AGENT_TASK, answer("A revision sheet."), CARDS)
     asked: list[str] = []
 
     async def descend(registry: object, *, request: Any, **_: object) -> retrieval.Grounding:
@@ -1489,16 +1501,15 @@ async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_style
     await _run_next(agent, task_id, _collaborators(agent))
 
     assert asked == ["my statistics final"]
-    # The run makes more than a single call — the increment, then the card set `_store_cards`
-    # asks for on the same hold, and §9.6's retry after that one fails validation against the
-    # provider double's prose. The skill is what the *increment* carries, and exactly one of the
-    # bodies does: the search never sees it, and neither does the cards prompt.
+    # The writing pass is the *first* call; the second is the card set, which carries no skill
+    # body of its own (§15.2 — the skill is an instruction about how to write), and the search
+    # never sees it either. So exactly one body carries it, and it is the first.
     carrying_the_skill = [
         body
         for body in provider.bodies(AGENT_TASK)
         if "Write it as a one-page revision sheet." in body["messages"][-1]["content"]
     ]
-    assert len(carrying_the_skill) == 1
+    assert carrying_the_skill == [provider.bodies(AGENT_TASK)[0]]
 
 
 async def test_a_monitoring_digest_carries_the_skill_and_a_research_run_keeps_it_out_of_its_query(
@@ -2006,20 +2017,7 @@ async def test_a_deadline_prep_run_stores_the_card_set_its_second_call_answered(
     provider.say(
         AGENT_TASK,
         answer("Tonight: five practice questions on hypothesis tests."),
-        answer(
-            json.dumps(
-                {
-                    "title": "Hypothesis tests",
-                    "cards": [
-                        {
-                            "kind": "flashcard",
-                            "prompt": "What is a p-value?",
-                            "answer": "A tail area.",
-                        }
-                    ],
-                }
-            )
-        ),
+        CARDS,
     )
 
     assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
@@ -2057,20 +2055,7 @@ async def test_a_redelivered_deadline_prep_run_does_not_store_a_second_set(
     provider.say(
         AGENT_TASK,
         answer("Tonight: five practice questions on hypothesis tests."),
-        answer(
-            json.dumps(
-                {
-                    "title": "Hypothesis tests",
-                    "cards": [
-                        {
-                            "kind": "flashcard",
-                            "prompt": "What is a p-value?",
-                            "answer": "A tail area.",
-                        }
-                    ],
-                }
-            )
-        ),
+        CARDS,
     )
     collaborators = _collaborators(agent)
     _fail_once(monkeypatch, "_conclude")

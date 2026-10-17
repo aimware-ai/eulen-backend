@@ -37,6 +37,12 @@ but that no earlier phase populated.
    turn over a repeat, it only stops paying for the same answer twice. Bookkeeping
    tools opt out (`ToolExecution.counts_toward_repeat_guard=False`) so a tool whose
    whole point is being called identically many times is never read as a loop.
+   **A call holds its identity only while it is in flight and only if it answered.** A
+   call that timed out, raised, or was never parsed produced no result, so its identity is
+   released (`_release`) and the model asking for it again is asking for the first time — a
+   retry after a timeout is the case this exists for, and answering it with a reminder that
+   claims a result above would refuse the very retry that would have worked. Nothing is
+   re-executed after a call that *did* answer; that is the property the guard is for.
 2. **The round ceiling**, a hard backstop behind the reminder: a model that ignores
    every reminder still stops, because that is what "a runaway loop spends the
    student's credits directly" (§14.4) requires regardless of how well-behaved the
@@ -79,7 +85,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from eulen.accounts.ledger import Purpose
-from eulen.inference.client import Completion, InferenceRequest
+from eulen.inference.client import Completion, InferenceRequest, answer_of
 from eulen.inference.metered import HoldExhaustedError
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.reasoning import ReasoningEffort
@@ -94,7 +100,10 @@ REPEAT_TOOL_REMINDER: Final = (
     "different tool, or move on to writing your answer."
 )
 """§14.4's advisory loop-breaker, as the text a repeated call receives instead of being
-re-executed."""
+re-executed.
+
+**Said only of a call that produced a result**, because "the result above" is what makes it
+true — see `_release` for the timeout and failure it would otherwise be a lie about."""
 
 TOOL_CALL_CEILING_NOTICE: Final = (
     "The tool-call budget for this task has been used up. Write your best answer now "
@@ -257,7 +266,10 @@ async def run_tool_loop(
     Stops when the model produces an answer with no tool calls, or when `call_ceiling`
     binds — at which point tools are withdrawn from the request entirely and one final
     call asks the model to answer from what it has, rather than being told to stop
-    while still holding the means to keep going.
+    while still holding the means to keep going. **An answer that carries nothing is not
+    one** (`answer_of`): a completion with no text and no tool calls is refused as a
+    provider-boundary failure rather than returned as the run's result, because every
+    caller of this loop writes what it returns into a student's thread.
 
     `seen` is the run's repeat guard, shared with the caller across loops (see the module
     docs); `should_stop` is asked between steps and raises `StopRequestedError` when true.
@@ -280,6 +292,11 @@ async def run_tool_loop(
         completion = await turn.complete(request)
 
         if not completion.message.tool_calls:
+            # The loop's own answer, and the only place a completion *is* one: an empty or
+            # output-bound-truncated final would otherwise be returned as the run's result
+            # (`answer_of` refuses both, as `WireContractViolationError`, so a caller's
+            # existing `except InferenceError` retries or refunds the run honestly).
+            answer_of(completion)
             return ToolLoopResult(final=completion, tool_calls_made=calls_made, messages=appended)
 
         assistant_turn = WireMessage.assistant(
@@ -306,7 +323,7 @@ async def run_tool_loop(
             runnable.append(_Runnable(len(answers), decided))
             answers.append(None)
 
-        await _run_admitted(runnable, answers, default_timeout_seconds)
+        await _run_admitted(runnable, answers, default_timeout_seconds, made)
 
         for call, answer in zip(completion.message.tool_calls, answers, strict=True):
             result = WireMessage.tool_result(tool_call_id=call.id, content=answer or "")
@@ -316,10 +333,14 @@ async def run_tool_loop(
 
 @dataclass(frozen=True, slots=True)
 class _Admitted:
-    """A call that passed admission: its tool, its parsed arguments."""
+    """A call that passed admission: its tool, its parsed arguments, and the identity it
+    holds while it runs."""
 
     execution: ToolExecution
     arguments: dict[str, Any]
+    key: tuple[str, str] | None = None
+    """The repeat guard's identity for this call, or `None` for a tool that opts out. Held
+    so the claim can be given up where the call produces no result (`_release`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,37 +358,67 @@ def _admit(
     if execution is None:
         return UNKNOWN_TOOL_NOTICE
 
+    key: tuple[str, str] | None = None
     if execution.counts_toward_repeat_guard:
         key = canonicalise(name, arguments)
         if key in seen:
             return REPEAT_TOOL_REMINDER
-        seen.add(key)
 
     try:
         parsed = json.loads(arguments) if arguments.strip() else {}
         if not isinstance(parsed, dict):
             raise TypeError("Tool arguments must be a JSON object.")
     except (json.JSONDecodeError, TypeError) as error:
+        # Never claimed: an argument set that could not be read is not a call that ran, and
+        # the model that fixes it and asks again is asking once.
         return f"These arguments could not be read: {error}."
-    return _Admitted(execution=execution, arguments=parsed)
+
+    if key is not None:
+        # Claimed while in flight, so a second identical call in the same turn is a repeat
+        # rather than a second execution; given up in `_release` if nothing comes back.
+        seen.add(key)
+    return _Admitted(execution=execution, arguments=parsed, key=key)
+
+
+_NO_RESULT_NOTICES: Final[frozenset[str]] = frozenset({TOOL_TIMEOUT_NOTICE, TOOL_FAILED_NOTICE})
+"""The two answers that report a call produced nothing of its own."""
+
+
+def _release(call: _Admitted, answer: str, seen: set[tuple[str, str]]) -> None:
+    """Give up a call's claim on its identity where it produced no result (§14.4).
+
+    The guard exists to avoid paying twice for the same *answer*. A call that timed out or
+    failed has no answer, so a model that asks for the same call again is asking for the
+    first time — and a reminder instead would both refuse a legitimate retry and claim a
+    result that does not exist. Bookkeeping tools late to fail are unaffected: they never
+    held a claim (`key is None`).
+    """
+    if call.key is not None and answer in _NO_RESULT_NOTICES:
+        seen.discard(call.key)
 
 
 async def _run_admitted(
-    runnable: list[_Runnable], answers: list[str | None], default_timeout_seconds: float
+    runnable: list[_Runnable],
+    answers: list[str | None],
+    default_timeout_seconds: float,
+    seen: set[tuple[str, str]],
 ) -> None:
     """Run the admitted calls and write each answer into its place.
 
     Calls to a tool that declares `run_group` run together, one group per tool; every other
     call runs on its own, in order. A failure or a timeout becomes the text the model reads
     back, for each call it covers — a tool executor's exception is not the model's concern and
-    must not become one.
+    must not become one — and releases the call's repeat-guard claim, because nothing was
+    answered for it to have been a repeat of.
     """
     grouped: dict[str, list[_Runnable]] = {}
     for item in runnable:
         if item.call.execution.run_group is not None:
             grouped.setdefault(item.call.execution.definition.name, []).append(item)
             continue
-        answers[item.index] = await _run_one(item.call, default_timeout_seconds)
+        answer = await _run_one(item.call, default_timeout_seconds)
+        answers[item.index] = answer
+        _release(item.call, answer, seen)
 
     for members in grouped.values():
         execution = members[0].call.execution
@@ -397,6 +448,7 @@ async def _run_admitted(
             texts = [TOOL_FAILED_NOTICE] * len(members)
         for member, text in zip(members, texts, strict=True):
             answers[member.index] = text
+            _release(member.call, text, seen)
 
 
 async def _run_one(call: _Admitted, default_timeout_seconds: float) -> str:
