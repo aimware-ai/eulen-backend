@@ -337,6 +337,68 @@ def _box(left: float, top: float, right: float, bottom: float) -> object:
     return SimpleNamespace(l=left, t=top, r=right, b=bottom)
 
 
+# ---------------------------------------------------- a table is its cells (§32.90) ---
+
+
+def _cell(text: str) -> object:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(text=text)
+
+
+def test_a_table_item_has_no_text_so_its_rows_are_what_reaches_the_block() -> None:
+    """A `TableItem` carries `data.grid`, not `text`, and the parser used to take only items with
+    text: a paper's captions were indexed and not one cell of its tables (measured: 2 of the first
+    30 cell strings of a BERT paper's first table). A merged cell is one object repeated through
+    the grid and is written once."""
+    from types import SimpleNamespace
+
+    from eulen.knowledge.ingestion import structural
+
+    merged = _cell("Score")
+    grid = [
+        [_cell("System"), merged, merged],
+        [_cell("BERT"), _cell("84.6"), _cell("83.4")],
+        [_cell(""), _cell(""), _cell("")],
+    ]
+    table = SimpleNamespace(
+        label=SimpleNamespace(value="table"),
+        data=SimpleNamespace(grid=grid),
+        prov=[_prov(1, _box(72, 700, 300, 600))],
+    )
+    sized = SimpleNamespace(size=SimpleNamespace(width=612.0, height=792.0))
+    document = SimpleNamespace(iterate_items=lambda: [(table, 0)], pages={1: sized})
+
+    ((number, block),) = list(structural._blocks(document))
+
+    assert number == 1
+    assert block.kind is BlockKind.TABLE
+    assert block.text == "System | Score | \nBERT | 84.6 | 83.4"
+    assert block.bbox is not None
+
+
+def test_a_docx_table_reaches_the_document_as_its_cells(parser: DoclingParser) -> None:
+    """Through the real Office backend: the cells of a table in a Word file are in the parse."""
+    import io
+
+    import docx as word
+
+    document = word.Document()
+    document.add_paragraph("Results are in the table below.")
+    table = document.add_table(rows=2, cols=2)
+    table.cell(0, 0).text = "Organelle"
+    table.cell(0, 1).text = "Function"
+    table.cell(1, 0).text = "Mitochondrion"
+    table.cell(1, 1).text = "Respiration"
+    buffer = io.BytesIO()
+    document.save(buffer)
+
+    parsed = parser.parse(buffer.getvalue())
+
+    assert any(block.kind is BlockKind.TABLE for block in parsed.all_blocks)
+    assert "Mitochondrion | Respiration" in parsed.text
+
+
 def test_every_item_keeps_its_text_and_loses_only_what_cannot_be_addressed() -> None:
     """The parser output a highlight cannot resolve — no provenance, no page, a page with no
     size, a box with no area — keeps its text and travels unpaginated, never dropped and

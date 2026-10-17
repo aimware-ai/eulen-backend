@@ -314,6 +314,43 @@ def _rect(provenance: Any, page: Page) -> Rect | None:
         return None
 
 
+def _label(item: Any) -> str:
+    return str(getattr(getattr(item, "label", ""), "value", getattr(item, "label", "")))
+
+
+def _table_text(item: Any) -> str:
+    """A Docling table as the rows it is: cells joined by ` | `, one row to a line.
+
+    **A `TableItem` has no `.text`**, so a parser that took only items with text - which this
+    one did - indexed a paper's captions and not one cell of its tables. Measured on a BERT
+    paper with eight tables: 2 of the first 30 cell strings of its first table reached the
+    blocks. A cell that spans rows or columns is one object repeated through the grid; it is
+    written where it first appears and left empty after, so a merged header is not read as
+    five copies of itself.
+    """
+    grid = getattr(getattr(item, "data", None), "grid", None) or ()
+    seen: set[int] = set()
+    rows: list[str] = []
+    for row in grid:
+        cells: list[str] = []
+        for cell in row:
+            text = str(getattr(cell, "text", "") or "").strip() if id(cell) not in seen else ""
+            seen.add(id(cell))
+            cells.append(text)
+        if any(cells):
+            rows.append(" | ".join(cells))
+    return "\n".join(rows)
+
+
+def _text(item: Any, label: str) -> str:
+    """The text an item contributes: its rows if it is a table, else its own `text`."""
+    if label in _TABLE_LABELS:
+        rendered = _table_text(item)
+        if rendered:
+            return rendered
+    return str(getattr(item, "text", "") or "").strip()
+
+
 def _blocks(document: Any) -> Iterator[tuple[int | None, ParsedBlock]]:
     """Every text-bearing item, in the reading order Docling resolved.
 
@@ -323,10 +360,10 @@ def _blocks(document: Any) -> Iterator[tuple[int | None, ParsedBlock]]:
     """
     pages: dict[int, Page | None] = {}
     for item, _level in document.iterate_items():
-        text = str(getattr(item, "text", "") or "").strip()
+        label = _label(item)
+        text = _text(item, label)
         if not text:
             continue
-        label = str(getattr(getattr(item, "label", ""), "value", getattr(item, "label", "")))
         kind = _kind(label)
 
         provenances = list(getattr(item, "prov", None) or [])
