@@ -588,13 +588,23 @@ jobs:
       # its own, and the pairs come from `require_docling_models`'s own probe — so the fetch and
       # the gate cannot disagree about which weights the suite needs.
       #
-      # **Into the default cache, and not into one of this workflow's own.** The first version
-      # of this step set `HF_HOME` to a `runner.temp` path and cached it here, and that relocated
-      # the directory `transformers` resolves a model's own remote code through: fifteen
-      # ingestion tests then failed with `Could not import module 'AutoImageProcessor'` against
-      # a snapshot inside that path, which the class's requirements had nothing to do with. The
-      # weight is the asset; where it is kept is Docling's and Transformers' business, and
-      # pointing a pre-fetch at the cache both of them already read is the whole of this step.
+      # **Into the default cache, and not into one of this workflow's own.**
+      #
+      # This step first set `HF_HOME` to a `runner.temp` path and cached it here. Both were
+      # removed, and **the removal did not fix what it was made for** — the record matters more
+      # than the change. Fifteen ingestion tests were failing with `Could not import module
+      # 'AutoImageProcessor'` against a snapshot inside that path, and relocating a directory
+      # that `transformers` resolves a model's own remote code through looked like the cause.
+      # The next run disproved it: with no `HF_HOME` of this workflow's making, the same
+      # failures came back against the default cache, 98 of them. **The class-resolution failure
+      # is its own defect and is not this step's** — it is one of the environment-dependent
+      # ingestion failures `vellum/EVALUATION.md`'s item 8 describes, and it belongs with them.
+      #
+      # What is left is the simpler case for the same code: a test asset does not need a second
+      # cache created for it. The weight is the asset; where it is kept is Docling's and
+      # Transformers' business, and a pre-fetch that writes into the cache both of them already
+      # read, and reads back exactly what they would have fetched themselves, is the whole of
+      # the contract this step adds.
       - name: Docling's model weights
         run: |
           uv run --frozen python -c "
