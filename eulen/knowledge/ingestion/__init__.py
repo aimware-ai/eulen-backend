@@ -52,11 +52,16 @@ retry policy, a log line, a limit) leaves it alone.
   indexed as wrong letters (§32.86); a footnote is chunked as content instead of discarded as
   furniture (§32.87); the cells of a table reach the index, which they never did (§32.91); a line
   of the text layer the layout stage dropped is put back (§32.91); and every page of a paginated
-  document is recorded, including one that read as nothing (§32.92). A book already ingested
-  under an earlier version is read again once, on the first run after this ships: its scanned
-  pages come from the OCR checkpoint and are not billed again, so what it costs is Docling's
-  time, re-embedding its chunks, and OCR for the born-digital pages this version newly sends
-  there. No production corpus existed when this was approved (2026-10-17), so the first deploy
-  re-reads nothing; the bump is the marker for any development or test database that does hold
+  document is recorded, including one that read as nothing (§32.92). The repetition gate
+  (§10.3.3 gate 2) also flags a loop whose only change from one repeat to the next is a number,
+  which it used to score as no repetition at all, and runs on the pages an OCR engine read
+  rather than on every page of a document any of whose pages were scanned, so a born-digital
+  page of a mixed document is no longer flagged for the repetition its text layer legitimately
+  carries; both change which chunks carry `repetition_collapse`. A book already ingested under
+  an earlier version is read again once, on the first run after this ships: its scanned pages
+  come from the OCR checkpoint and are not billed again, so what it costs is Docling's time,
+  re-embedding its chunks, and OCR for the born-digital pages this version newly sends there. No
+  production corpus existed when this was approved (2026-10-17), so the first deploy re-reads
+  nothing; the bump is the marker for any development or test database that does hold
   documents.
 """

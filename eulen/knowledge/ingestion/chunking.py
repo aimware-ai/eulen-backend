@@ -57,7 +57,7 @@ union of its blocks' and half a block has no rectangle to contribute.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -274,6 +274,7 @@ def chunk(
     target_characters: int = DEFAULT_CHARACTERS,
     overlap_characters: int = DEFAULT_OVERLAP,
     thresholds: GateThresholds = DEFAULT_THRESHOLDS,
+    ocr_pages: Collection[int] | None = None,
 ) -> tuple[Chunk, ...]:
     """A parsed document as the rows `corpus.add_chunk` writes (§10.3.1, §10.4, §10.3.3).
 
@@ -281,14 +282,17 @@ def chunk(
     document and therefore the order `corpus_chunks.order_index` must record, because a
     citation renderer reads a document back by it.
 
-    `document.born_digital` decides whether §10.3.3's repetition gate runs: it exists for a
-    generative decoder's silent repetition collapse, and a textbook's running headers and
-    repeated worked examples are real repetition in a real text layer.
+    §10.3.3's repetition gate exists for a generative decoder's silent repetition collapse, and
+    a textbook's running headers and repeated worked examples are real repetition in a real
+    text layer — so it runs on a page only if an OCR engine read that page. `ocr_pages` names
+    them for a document read by two engines (§10.3.2's mixed case, whose `born_digital` is
+    `False` for every page, the structural ones included); without it, `document.born_digital`
+    decides, for every page alike.
     """
-    from_ocr = not document.born_digital
     chunks: list[Chunk] = []
 
     for page in document.pages:
+        from_ocr = (not document.born_digital) if ocr_pages is None else page.number in ocr_pages
         flags = flags_for_page(page, language=language, from_ocr=from_ocr, thresholds=thresholds)
         chunks.extend(
             _chunks_from(
@@ -304,7 +308,10 @@ def chunk(
     loose = _content(document.blocks)
     if loose:
         # The unpaginated remainder is judged as one page for the gates' purposes, because
-        # the gates are per page and a DOCX has exactly one thing to judge: itself.
+        # the gates are per page and a DOCX has exactly one thing to judge: itself. An OCR
+        # engine reports pages only, so where `ocr_pages` is given these blocks are a text
+        # layer's.
+        from_ocr = (not document.born_digital) if ocr_pages is None else False
         surrogate = ParsedPage(number=1, blocks=tuple(loose))
         chunks.extend(
             _chunks_from(

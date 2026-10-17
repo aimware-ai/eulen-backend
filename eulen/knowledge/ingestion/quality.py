@@ -87,6 +87,37 @@ class QualityFlag(StrEnum):
     language."""
 
 
+MASKED_REPEAT_MINIMUM: Final = 100
+"""How many times a phrase must recur, with its numbers masked, before the recurrence counts.
+
+**A decoder loop that carries a counter hides from an exact n-gram count.** "Figure 1 shows the
+result. Figure 2 shows the result." repeated a hundred times has no repeated eight-word window
+at all, because the number inside every window changes — and the shipped check, which compared
+windows verbatim, scored such a loop 0.00. So the check also counts the windows again with every
+run of digits read as one placeholder.
+
+**Masking is only safe behind two guards, and each is measured rather than chosen.** Masking
+alone treats every templated page as a loop: a worksheet whose items differ only in their
+numbers, a bibliography, a table of figures. Over this repository's own documentation as it
+stood when this was measured (1,828 pages of 400 words, tables and numbered lists included)
+masking everything flagged 14.4% of pages against 6.6% unmasked; a window must therefore be
+*mostly words* (a numeric table or an answer key repeats its numeric shape by design, and is
+skipped), and must recur this many times. A page physically carries about a hundred lines, so
+a line repeated that often with only its numbers changing is not a worksheet or a table — it
+is a decoder that has not stopped. At this value no documentation page was flagged that the
+unmasked check did not already flag. Below it the false positives return: 0.66% of pages at 20
+and 1.91% at 10.
+
+The cost is stated plainly: a looping page that stops before this many repeats, and whose
+repeats all carry a changing number, is not flagged by this half of the check — an exact loop
+still is, at any length. The flag is a ranking input and never a deletion (§10.3.3).
+"""
+
+_NUMBER: Final = "#"
+"""What a run of digits is read as when numbers are masked. Punctuation, so no word can be
+mistaken for it."""
+
+
 @dataclass(frozen=True, slots=True)
 class GateThresholds:
     """What each gate fires at.
@@ -123,34 +154,46 @@ class GateThresholds:
     legitimately a list.
     """
 
+    repetition_masked_minimum: int = MASKED_REPEAT_MINIMUM
+    """How many times a phrase must recur, ignoring the numbers in it, to count as a repeat
+    that a changing counter was hiding. See `MASKED_REPEAT_MINIMUM`."""
+
     script_coverage: float = SCRIPT_COVERAGE_FLOOR
 
 
 DEFAULT_THRESHOLDS: Final = GateThresholds()
 
 _WORD: Final = re.compile(r"\w+", re.UNICODE)
+_DIGITS: Final = re.compile(r"\d+")
 
 
-def _ngrams(text: str, size: int) -> list[tuple[str, ...]]:
-    words = _WORD.findall(text.casefold())
-    if len(words) < size:
-        return []
+def _windows(words: Sequence[str], size: int) -> list[tuple[str, ...]]:
     return [tuple(words[index : index + size]) for index in range(len(words) - size + 1)]
 
 
-def repetition_ratio(text: str, *, size: int) -> float:
+def repetition_ratio(text: str, *, size: int, masked_minimum: int = MASKED_REPEAT_MINIMUM) -> float:
     """The share of `text`'s word n-grams that are repeats (§10.3.3 gate 2).
+
+    The larger of two counts over the same windows: verbatim repeats, and repeats once every
+    number is masked — the second only for windows that are mostly words and recur at least
+    `masked_minimum` times (see `MASKED_REPEAT_MINIMUM` for why each guard is there).
 
     Zero for a page too short to hold one window, which is the honest answer: a caption is
     not evidence of a decoder loop, and reporting a ratio over two n-grams would make the
     flag fire on the shortest pages in the corpus.
     """
-    grams = _ngrams(text, size)
+    words = _WORD.findall(text.casefold())
+    grams = _windows(words, size)
     if not grams:
         return 0.0
-    counts = Counter(grams)
-    repeated = sum(count - 1 for count in counts.values() if count > 1)
-    return repeated / len(grams)
+    verbatim = sum(count - 1 for count in Counter(grams).values() if count > 1)
+    masked = Counter(
+        gram
+        for gram in _windows([_DIGITS.sub(_NUMBER, word) for word in words], size)
+        if sum(token != _NUMBER for token in gram) * 2 > size
+    )
+    masked_repeats = sum(count - 1 for count in masked.values() if count >= masked_minimum)
+    return max(verbatim, masked_repeats) / len(grams)
 
 
 def flags_for_page(
@@ -178,8 +221,13 @@ def flags_for_page(
 
     # Gate 2 runs on OCR output alone. A textbook's running headers and repeated worked
     # examples are real repetition in a real text layer; a decoder loop is not.
-    if from_ocr and repetition_ratio(text, size=thresholds.repetition_ngram) >= (
-        thresholds.repetition_ratio
+    if from_ocr and (
+        repetition_ratio(
+            text,
+            size=thresholds.repetition_ngram,
+            masked_minimum=thresholds.repetition_masked_minimum,
+        )
+        >= thresholds.repetition_ratio
     ):
         found.append(QualityFlag.REPETITION_COLLAPSE)
 

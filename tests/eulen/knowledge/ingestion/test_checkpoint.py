@@ -13,7 +13,7 @@ service finished) is in `test_azure_ocr.py`, and the database half in `test_chec
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -94,8 +94,9 @@ class MemoryCheckpoint:
 
 
 class ResumableOcr:
-    """An engine that bills per page it is asked to read and checkpoints through its hooks —
-    the contract `AzureDocumentIntelligenceEngine` implements, with the reading made up."""
+    """An engine that bills per page it is asked to read, takes its pages as a stream and
+    checkpoints through its hooks — the contract `AzureDocumentIntelligenceEngine` implements,
+    with the reading made up."""
 
     name = "counting"
 
@@ -114,14 +115,14 @@ class ResumableOcr:
     def recognise(
         self, images: Sequence[PageImage], *, language: str | None = None
     ) -> ParsedDocument:
-        raise AssertionError("a resumable engine is called through recognise_resumable")
+        raise AssertionError("a resumable engine is called through recognise_stream")
 
-    def recognise_resumable(
+    def recognise_stream(
         self,
-        images: Sequence[PageImage],
+        images: Iterable[PageImage],
         *,
         language: str | None = None,
-        hooks: RecognitionHooks,
+        hooks: RecognitionHooks | None = None,
     ) -> ParsedDocument:
         done: list[ParsedPage] = []
         for image in images:
@@ -129,13 +130,14 @@ class ResumableOcr:
                 raise DocumentParseError(self.name, "refused", billed_units=len(done))
             self.read.append(image.number)
             page = _page(image.number)
-            hooks.completed(image, PageOutcome(page))
+            if hooks is not None:
+                hooks.completed(image, PageOutcome(page))
             done.append(page)
         return ParsedDocument(
             pages=tuple(done),
             engine=self.name,
             born_digital=False,
-            page_count=len(images),
+            page_count=len(done),
         )
 
 
@@ -211,7 +213,7 @@ def test_only_the_billed_engine_declares_a_checkpoint() -> None:
 
     assert resumable(RapidOcrEngine()) is None
     assert resumable(ResumableOcr()) is not None
-    assert hasattr(AzureDocumentIntelligenceEngine, "recognise_resumable")
+    assert hasattr(AzureDocumentIntelligenceEngine, "recognise_stream")
     assert hasattr(AzureDocumentIntelligenceEngine, "checkpoint_fingerprint")
 
 
@@ -227,8 +229,7 @@ def test_a_scan_that_fails_part_way_resumes_without_buying_a_page_twice() -> Non
     with pytest.raises(DocumentParseError) as failure:
         _pipeline(first_engine).extract(document, declared_mime=PDF, checkpoint=checkpoint)
 
-    # Two batches of two were read in full and the third batch failed after its first page was
-    # refused... the engine read four pages and every one of them is held.
+    # The engine read four pages and refused the fifth: every page it read is held.
     assert first_engine.read == [1, 2, 3, 4]
     assert failure.value.billed_units == 4
     assert len(checkpoint.rows) == 4
@@ -308,33 +309,14 @@ def test_finishing_a_document_prunes_pages_it_no_longer_has() -> None:
 
 
 def test_without_a_checkpoint_every_page_is_read_as_before() -> None:
+    """A caller who passes no checkpoint still gets the stream — the pool is as wide as it was
+    configured to be whether or not anything is remembered — and every page is read, with no
+    hooks to record it by."""
     engine = ResumableOcr()
-    # A resumable engine is only reachable through a checkpoint: without one the pipeline must
-    # use the plain call, which this double refuses — so the test is that it does not break a
-    # caller who passes none.
-    plain = _PlainCounting()
-    extraction = Pipeline(
-        parsers={IngestionRoute.PAGED: StubPaged(1)}, ocr_engine=plain, ocr_batch_pages=2
-    ).extract(scanned_pdf(3), declared_mime=PDF)
+    extraction = _pipeline(engine).extract(scanned_pdf(3), declared_mime=PDF)
 
-    assert plain.read == [1, 2, 3]
+    assert engine.read == [1, 2, 3]
     assert extraction.ocr_billed == 3
-    assert engine.read == []
-
-
-class _PlainCounting(ResumableOcr):
-    """A resumable engine called without a checkpoint falls back to its plain `recognise`."""
-
-    def recognise(
-        self, images: Sequence[PageImage], *, language: str | None = None
-    ) -> ParsedDocument:
-        self.read.extend(image.number for image in images)
-        return ParsedDocument(
-            pages=tuple(_page(image.number) for image in images),
-            engine=self.name,
-            born_digital=False,
-            page_count=len(images),
-        )
 
 
 def test_a_cancelled_scan_keeps_what_it_read() -> None:
@@ -345,20 +327,24 @@ def test_a_cancelled_scan_keeps_what_it_read() -> None:
     checkpoint = MemoryCheckpoint()
     cancel = threading.Event()
 
-    class StopsAfterFirstBatch(ResumableOcr):
-        def recognise_resumable(
+    class StopsAfterTwoPages(ResumableOcr):
+        def recognise_stream(
             self,
-            images: Sequence[PageImage],
+            images: Iterable[PageImage],
             *,
             language: str | None = None,
-            hooks: RecognitionHooks,
+            hooks: RecognitionHooks | None = None,
         ) -> ParsedDocument:
-            document = super().recognise_resumable(images, language=language, hooks=hooks)
-            cancel.set()
-            return document
+            def stopping() -> Iterable[PageImage]:
+                for image in images:
+                    yield image
+                    if len(self.read) >= 2:
+                        cancel.set()
+
+            return super().recognise_stream(stopping(), language=language, hooks=hooks)
 
     with pytest.raises(DocumentParseError):
-        _pipeline(StopsAfterFirstBatch()).extract(
+        _pipeline(StopsAfterTwoPages()).extract(
             document, declared_mime=PDF, checkpoint=checkpoint, cancel=cancel
         )
 

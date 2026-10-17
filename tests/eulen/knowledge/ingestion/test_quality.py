@@ -123,6 +123,97 @@ def test_a_page_too_short_to_hold_one_window_scores_zero() -> None:
     assert repetition_ratio("Figure 4.2", size=8) == 0.0
 
 
+# ------------------------------------------- gate 2: a loop that carries a counter ---
+
+DIGIT_LOOPS = {
+    "a caption that numbers itself": " ".join(
+        f"Figure {n} shows the result." for n in range(1, 200)
+    ),
+    "a label and a counter": " ".join(f"Item {n} apples" for n in range(1, 300)),
+    "a sentence with a day count": " ".join(
+        f"The patient was given 5 mg of the drug on day {n} of the trial." for n in range(1, 120)
+    ),
+    "an Arabic sentence with a day count": " ".join(
+        f"أُعطي المريض خمسة ملليغرامات من الدواء في اليوم {n} من التجربة." for n in range(1, 120)
+    ),
+    "Arabic-Indic digits": " ".join(
+        f"الشكل {''.join(chr(0x660 + int(d)) for d in str(n))} يبين النتيجة الأساسية للتجربة."
+        for n in range(1, 200)
+    ),
+    "a drifting decimal": " ".join(
+        f"the value is 0.{n:04d} for the control group" for n in range(1, 200)
+    ),
+}
+"""What a looping decoder writes when the repeated span carries a counter. Every eight-word
+window contains a different number, so no window repeats verbatim: the shipped check scored
+each of these under the 0.35 line (most at exactly 0.00) and flagged none of them."""
+
+TEMPLATED_PAGES = {
+    "a numeric table": "\n".join(
+        " ".join(str(1000 + row * 7 + column * 13) for column in range(8)) for row in range(120)
+    ),
+    "a true/false answer key": " ".join(f"{n}. {'T' if n % 2 else 'F'}" for n in range(1, 300)),
+    "a constant answer key": " ".join(f"{n}. B" for n in range(1, 300)),
+    "a worksheet of forty items": "\n".join(
+        f"{n}. Solve for x in the equation {n}x + {n + 3} = {n * 5}." for n in range(1, 41)
+    ),
+    "a bibliography": "\n".join(
+        f"[{n}] Author{n} A., Title of paper number {n * 7}, Journal {n % 11}, {1990 + n % 30}."
+        for n in range(1, 45)
+    ),
+    "a chapter index": "\n".join(f"Chapter {n} ........ {n * 14}" for n in range(1, 120)),
+}
+"""Legitimate pages whose lines differ only in their numbers. Masking the numbers makes every
+one of them look like a loop, which is why the masked count is guarded: the window must be
+mostly words, and must recur more often than a printed page has lines."""
+
+
+@pytest.mark.parametrize("name", list(DIGIT_LOOPS))
+def test_a_loop_whose_only_change_is_a_number_is_flagged(name: str) -> None:
+    text = DIGIT_LOOPS[name]
+
+    assert repetition_ratio(text, size=DEFAULT_THRESHOLDS.repetition_ngram) >= (
+        DEFAULT_THRESHOLDS.repetition_ratio
+    )
+    flags = flags_for_page(_page(text), language=None, from_ocr=True)
+    assert QualityFlag.REPETITION_COLLAPSE in flags
+    assert _page(text).text == text  # flagged, never dropped
+
+
+@pytest.mark.parametrize("name", list(TEMPLATED_PAGES))
+def test_a_page_templated_on_numbers_is_not_a_loop(name: str) -> None:
+    """The cost of reading numbers out of the comparison, held down: a table, a key, a
+    worksheet or an index repeats its shape on purpose and must not earn the flag."""
+    text = TEMPLATED_PAGES[name]
+
+    assert repetition_ratio(text, size=DEFAULT_THRESHOLDS.repetition_ngram) < (
+        DEFAULT_THRESHOLDS.repetition_ratio
+    )
+    assert QualityFlag.REPETITION_COLLAPSE not in flags_for_page(
+        _page(text), language=None, from_ocr=True
+    )
+
+
+def test_a_counter_loop_is_only_counted_once_it_outruns_a_printed_page() -> None:
+    """The boundary the guard draws: the same line with a changing number is a worksheet
+    below the minimum and a loop at it."""
+    minimum = DEFAULT_THRESHOLDS.repetition_masked_minimum
+
+    def worksheet(items: int) -> str:
+        return " ".join(f"Figure {n} shows the result." for n in range(1, items + 1))
+
+    assert repetition_ratio(worksheet(minimum - 1), size=8) < DEFAULT_THRESHOLDS.repetition_ratio
+    assert repetition_ratio(worksheet(minimum + 1), size=8) >= DEFAULT_THRESHOLDS.repetition_ratio
+
+
+def test_masking_numbers_never_lowers_the_verbatim_score() -> None:
+    """An exact loop is caught at any length, as before: the masked count can only add."""
+    exact = " ".join(["The patient was given 5 mg of the drug on day 3 of the trial."] * 12)
+
+    assert repetition_ratio(exact, size=8) > 0.8
+    assert repetition_ratio(exact, size=8, masked_minimum=10**6) > 0.8
+
+
 # ------------------------------------------------------------------------- gate 3 ---
 
 

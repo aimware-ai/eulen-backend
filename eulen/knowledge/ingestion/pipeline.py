@@ -27,15 +27,24 @@ never renders a pixel, which is what §10.3.2's *"born-digital documents consume
 budget"* means and what `Extraction.ocr_pages` lets a test assert by instrumentation rather
 than by inspection.
 
-**Recognition runs in batches of pages, and the batch is the unit of everything that can go
-wrong.** Rendering a page is the memory cost, recognising it is the money, and a job that is
-cancelled or has run out of time must be able to stop *between* them. So the scanned pages are
-rendered a batch at a time, recognised, and the batch's pixels released (unless the caller
-asked to keep them for `page/`); a cancellation is honoured at each boundary; and a failure
-reports how many pages the vendor had already billed — because a hosted engine does not
-refund the pages it read before the one that failed. A caller that retains pages is handed
-each recognised batch through `page_sink` at that same boundary (`RenderedPageSink`), which
-is how the book-library path rasterises a scanned page once rather than twice.
+**Recognition is bounded in memory and can be stopped between pages.** Rendering a page is the
+memory cost, recognising it is the money, and a job that is cancelled or has run out of time
+must be able to stop *between* them. The engines that run on hardware Eulen already pays for
+read one page after another, so the scanned pages are rendered and recognised a batch at a
+time and the batch's pixels released (unless the caller asked to keep them for `page/`). The
+hosted engine bills per page and reads many at once, and a batch is the wrong unit for it: its
+pool is as wide as `INGESTION_OCR_CONCURRENCY` says, not as wide as a batch, and every worker
+that finished waited for the slowest page of its batch. So its pages are a stream, rendered one
+batch ahead and taken by a worker only when one is free — at most the pool's width plus two
+batches held at once, however long the book, and a third batch of read pages when a caller
+retains them (below). A cancellation is honoured before the next page of a stream and the next
+batch otherwise, and a failure reports how many pages the vendor had already billed — because a
+hosted engine does not refund the pages it read before the one that failed.
+
+A caller that retains pages is handed each page with its own reading through `page_sink`
+(`RenderedPageSink`) — each batch as it is recognised, and on a stream each page as a worker
+finishes it, collected and handed over between batches (`_SinkHooks`) — which is how the
+book-library path rasterises a scanned page once rather than twice.
 
 **Nothing here writes to the database.** The pipeline produces an `Extraction`;
 `chat/ingestion.py`, `workspace/ingestion.py` and `batch.py` decide what row it becomes, who
@@ -49,7 +58,10 @@ import io
 import logging
 import math
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections import deque
+from collections.abc import Generator, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from typing import Final, Protocol
 
@@ -60,6 +72,7 @@ from eulen.knowledge.ingestion.checkpoint import (
     OcrCheckpoint,
     PageHooks,
     PageOutcome,
+    Saved,
     page_key,
     resumable,
 )
@@ -100,11 +113,14 @@ PAGES_NAMED: Final = 20
 """How many page numbers a refusal or a log line names before it says how many more."""
 
 DEFAULT_OCR_BATCH_PAGES: Final = 8
-"""How many scanned pages are rendered and recognised together.
+"""How many scanned pages are rendered together.
 
-Large enough that a hosted engine can read them concurrently (`azure_ocr`'s pool is sized to
-it), small enough that a cancelled job stops within one batch's latency and a 900-page scan
-never holds 900 rendered pages."""
+For an engine that reads one page after another this is also how many it is handed at a time.
+For the hosted engine it is only the unit rendering runs ahead in, never a limit on its pool
+(`_recognise_streamed`): the pages held at once are its concurrency plus two of these, which at
+the ceiling of 15 is 31 — about 21 MB at the 0.7 MB a 200-DPI page averages (`tessera/
+EVALUATION.md`, E4), and never a function of how long the book is. Small enough that a
+900-page scan never holds 900 rendered pages."""
 
 
 class RouteUnavailableError(DocumentParseError):
@@ -568,8 +584,13 @@ class Pipeline:
         checkpoint: OcrCheckpoint | None,
         sink: RenderedPageSink | None = None,
     ) -> tuple[ParsedDocument, tuple[PageImage, ...], int]:
-        """Read the scanned pages a batch at a time (see the module docstring), and say how
-        many of them this run was charged for.
+        """Read the scanned pages and say how many of them this run was charged for.
+
+        **Two ways to read, chosen by what the engine can do.** An engine that bills per page
+        and reads pages concurrently takes them as a stream (`_recognise_streamed`), so its pool
+        is as wide as its configuration says and never waits on a group of pages. Every other
+        engine runs on hardware Eulen already pays for, reads one page after another, and takes
+        them a batch at a time (`_recognise_batched`).
 
         A page that cannot be rendered (an impossible declared size) is not lost: it enters
         the document as an empty page and a warning, so the book keeps its page numbers rather
@@ -577,35 +598,51 @@ class Pipeline:
         page record (`Extraction.pages`, flagged `sparse_page`, §32.92), beside the warning
         `_finish` logs.
 
-        Each batch is offered to `sink` once it has been recognised, pixels and readings
+        Each page is offered to `sink` once it has been recognised, pixels and reading
         together, so a caller that retains pages gets the ones this run already rendered
-        (`RenderedPageSink`).
+        (`RenderedPageSink`): a batch at a time on the batched path, and on the streamed path as
+        each worker finishes a page (`_SinkHooks`).
         """
+        if self._resumable is not None:
+            return self._recognise_streamed(
+                source,
+                scanned,
+                language=language,
+                keep=keep,
+                cancel=cancel,
+                checkpoint=checkpoint,
+                sink=sink,
+            )
+        return self._recognise_batched(
+            source, scanned, language=language, keep=keep, cancel=cancel, sink=sink
+        )
+
+    def _recognise_batched(
+        self,
+        source: bytes,
+        scanned: Sequence[int],
+        *,
+        language: str | None,
+        keep: bool,
+        cancel: threading.Event | None,
+        sink: RenderedPageSink | None,
+    ) -> tuple[ParsedDocument, tuple[PageImage, ...], int]:
+        """Render and read the scanned pages a batch at a time (see the module docstring)."""
         assert self._ocr is not None
-        resumable = checkpoint is not None and self._resumable is not None
         pages: list[ParsedPage] = []
         warnings: list[str] = []
         kept: list[PageImage] = []
-        read: set[str] = set()
         engine = ""
         billed = 0
         for numbers in _batches(scanned, self._ocr_batch_pages):
             self._raise_if_cancelled(cancel, billed=billed)
-            rendered = render_pages(source, pages=numbers, dpi=self._render_dpi)
             try:
-                if resumable:
-                    assert checkpoint is not None
-                    part, spent = self._recognise_checkpointed(
-                        rendered, language=language, checkpoint=checkpoint
-                    )
-                    read.update(page_key(image) for image in rendered)
-                else:
-                    part = self._ocr.recognise(rendered, language=language)
-                    spent = len(rendered)
+                rendered = render_pages(source, pages=numbers, dpi=self._render_dpi)
+                part = self._ocr.recognise(rendered, language=language)
             except DocumentParseError as failure:
                 failure.billed_units += billed
                 raise
-            billed += spent
+            billed += len(rendered)
             engine = part.engine or engine
             pages.extend(part.pages)
             warnings.extend(part.warnings)
@@ -616,10 +653,6 @@ class Pipeline:
                 _offer(sink, rendered, part.pages)
             if keep:
                 kept.extend(rendered)
-        if resumable:
-            assert checkpoint is not None
-            assert self._resumable is not None
-            checkpoint.finish(self._resumable.checkpoint_fingerprint, read)
         document = ParsedDocument(
             pages=tuple(sorted(pages, key=lambda page: page.number)),
             engine=engine,
@@ -629,62 +662,161 @@ class Pipeline:
         )
         return document, tuple(kept), billed
 
-    def _recognise_checkpointed(
+    def _recognise_streamed(
         self,
-        rendered: Sequence[PageImage],
+        source: bytes,
+        scanned: Sequence[int],
         *,
         language: str | None,
-        checkpoint: OcrCheckpoint,
-    ) -> tuple[ParsedDocument, int]:
-        """One batch, asking the checkpoint before the engine.
+        keep: bool,
+        cancel: threading.Event | None,
+        checkpoint: OcrCheckpoint | None,
+        sink: RenderedPageSink | None,
+    ) -> tuple[ParsedDocument, tuple[PageImage, ...], int]:
+        """Read the scanned pages as a stream the engine takes from as its workers free up.
 
-        Pages the checkpoint already holds are placed without a call; a page identical to
-        another in the same batch is read once; the rest go to the engine, which records each
-        as it is submitted and as it completes. Returns the batch as a document and the number
-        of pages the engine was actually asked to read — the only ones billed.
+        **A sliding window, bounded at both ends.** The engine takes the next page only when a
+        worker can read it, and `_to_read` renders one batch ahead of the batch being taken, so
+        a page waits for a worker and a worker never waits for a page — neither on the slowest
+        page of a group (there are no groups) nor on the renderer (it runs ahead). Pages held at
+        once are at most the engine's concurrency plus two batches, whatever the book's length,
+        which is the bound the module docstring promises.
+
+        Without a barrier a stalled page no longer holds eight others behind it, so the stop
+        conditions are page-grained: a cancellation or a failed page ends the stream at the next
+        page, and the engine counts what its workers had already read (`billed_units`).
+
+        A `sink` is handed each page the engine reads, with its reading, as the worker that read
+        it finishes — the stream's only moment where both exist — and a page the checkpoint
+        already held as it is prepared (`_SinkHooks`). What it is not handed (a page identical to
+        an earlier one, a page that failed) is the caller's retention pass's to render, as on
+        the batched path.
         """
-        engine_in_use = self._resumable
-        assert engine_in_use is not None
-        fingerprint = engine_in_use.checkpoint_fingerprint
-        keys = {image.number: page_key(image) for image in rendered}
-        saved = checkpoint.load(fingerprint, set(keys.values()))
-
-        outcomes: dict[int, PageOutcome] = {}
-        to_read: dict[str, PageImage] = {}
-        for image in rendered:
-            held = saved.get(keys[image.number])
-            if held is not None and held.outcome is not None:
-                outcomes[image.number] = held.outcome.at(image.number)
-            else:
-                to_read.setdefault(keys[image.number], image)
-
-        warnings: list[str] = []
-        engine = engine_in_use.name
-        if to_read:
-            hooks = PageHooks(checkpoint, fingerprint, saved)
-            recognised = engine_in_use.recognise_resumable(
-                list(to_read.values()), language=language, hooks=hooks
+        engine = self._resumable
+        assert engine is not None
+        fingerprint = engine.checkpoint_fingerprint
+        reading = _Reading()
+        recorded = (
+            PageHooks(checkpoint, fingerprint, reading.saved) if checkpoint is not None else None
+        )
+        handed = _SinkHooks(sink, recorded) if sink is not None else None
+        hooks = handed if handed is not None else recorded
+        with closing(
+            self._to_read(
+                source,
+                scanned,
+                keep=keep,
+                cancel=cancel,
+                checkpoint=checkpoint,
+                fingerprint=fingerprint,
+                reading=reading,
+                handed=handed,
             )
-            engine = recognised.engine or engine
-            warnings.extend(recognised.warnings)
-            by_number = {page.number: page for page in recognised.pages}
-            for image in to_read.values():
-                outcomes[image.number] = PageOutcome(by_number[image.number])
-        for image in rendered:
-            if image.number not in outcomes:
-                original = to_read[keys[image.number]]
-                outcomes[image.number] = outcomes[original.number].at(image.number)
-        for outcome in outcomes.values():
-            warnings.extend(outcome.warnings)
+        ) as pages:
+            recognised = engine.recognise_stream(pages, language=language, hooks=hooks)
+        if handed is not None:
+            # The pages read since the renderer last handed any over. The stream has closed, so
+            # no worker can still be adding to them.
+            handed.flush()
 
+        outcomes = {
+            **reading.reused,
+            **{page.number: PageOutcome(page) for page in recognised.pages},
+        }
+        for number, original in reading.copies.items():
+            outcomes[number] = outcomes[original].at(number)
+        warnings = [
+            *recognised.warnings,
+            *(warning for outcome in outcomes.values() for warning in outcome.warnings),
+            *(f"page {number} could not be rendered" for number in reading.unrendered),
+        ]
+        if checkpoint is not None:
+            checkpoint.finish(fingerprint, reading.keys)
         document = ParsedDocument(
-            pages=tuple(outcomes[image.number].page for image in rendered),
-            engine=engine,
+            pages=tuple(
+                sorted(
+                    [
+                        *(outcome.page for outcome in outcomes.values()),
+                        *(ParsedPage(number=number) for number in reading.unrendered),
+                    ],
+                    key=lambda page: page.number,
+                )
+            ),
+            engine=recognised.engine or engine.name,
             born_digital=False,
-            page_count=len(rendered),
+            page_count=len(scanned),
             warnings=tuple(dict.fromkeys(warnings)),
         )
-        return document, len(to_read)
+        return document, tuple(reading.kept), len(recognised.pages)
+
+    def _to_read(
+        self,
+        source: bytes,
+        scanned: Sequence[int],
+        *,
+        keep: bool,
+        cancel: threading.Event | None,
+        checkpoint: OcrCheckpoint | None,
+        fingerprint: str,
+        reading: _Reading,
+        handed: _SinkHooks | None = None,
+    ) -> Generator[PageImage]:
+        """The pages the engine is to read, in page order, each rendered before it is wanted.
+
+        A thread of its own prepares the next batch — rendering it, and asking the checkpoint
+        which of its pages are already held and which are identical to one read earlier — while
+        the engine works through the current one. That is the whole of the overlap: PDFium
+        renders one page at a time under its process-wide lock, so one thread is as many as
+        could help, and it is enough because a batch takes the pool far longer to read than the
+        renderer takes to produce.
+
+        Cancellation is looked at before every page, not every batch: a page handed to the
+        engine is a page billed.
+
+        `handed` is a retaining caller's (`_SinkHooks`). The pages its workers have read since the
+        last batch are handed over here, on this thread, before the next batch is rendered — so
+        the wait a full sink imposes falls on the renderer running ahead, never on a worker the
+        vendor is billing — and a page the checkpoint already held is collected as it is placed.
+        """
+        first: dict[str, int] = {}
+
+        def prepare(numbers: tuple[int, ...]) -> deque[PageImage]:
+            if handed is not None:
+                handed.flush()
+            rendered = render_pages(source, pages=numbers, dpi=self._render_dpi)
+            reading.unrendered.extend(sorted(set(numbers) - {image.number for image in rendered}))
+            if keep:
+                reading.kept.extend(rendered)
+            if checkpoint is None:
+                return deque(rendered)
+            keys = {image.number: page_key(image) for image in rendered}
+            reading.keys.update(keys.values())
+            reading.saved.update(checkpoint.load(fingerprint, set(keys.values())))
+            unread: deque[PageImage] = deque()
+            for image in rendered:
+                key = keys[image.number]
+                held = reading.saved.get(key)
+                if held is not None and held.outcome is not None:
+                    reading.reused[image.number] = held.outcome.at(image.number)
+                    if handed is not None:
+                        handed.collect(image, reading.reused[image.number].page)
+                elif key in first:
+                    reading.copies[image.number] = first[key]
+                else:
+                    first[key] = image.number
+                    unread.append(image)
+            return unread
+
+        batches = list(_batches(scanned, self._ocr_batch_pages))
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="ocr-render") as renderer:
+            ahead = renderer.submit(prepare, batches[0])
+            for following in (*batches[1:], None):
+                ready = ahead.result()
+                if following is not None:
+                    ahead = renderer.submit(prepare, following)
+                while ready:
+                    self._raise_if_cancelled(cancel)
+                    yield ready.popleft()
 
     def _finish(
         self,
@@ -720,6 +852,9 @@ class Pipeline:
             target_characters=self._chunk_characters,
             overlap_characters=self._chunk_overlap,
             thresholds=self._thresholds,
+            # Page by page for a paginated source, where a mixed document's structural pages
+            # are not OCR output; every other route is judged as the document it is.
+            ocr_pages=frozenset(ocr_pages) if triage is not None else None,
         )
         advisory = assessment is not None and not assessment.accepted
         if assessment is not None and not assessment.accepted:
@@ -780,6 +915,85 @@ def _unrecovered(recognised: ParsedDocument, unread: Sequence[int]) -> tuple[int
     """The pages of `unread` that OCR returned no text for."""
     read = {page.number for page in recognised.pages if page.text.strip()}
     return tuple(number for number in unread if number not in read)
+
+
+@dataclass(slots=True)
+class _Reading:
+    """What one streamed pass learns about a document's pages besides what the engine reads.
+
+    Written by the thread that prepares pages and read only once the stream has closed, which
+    is when that thread has finished — except `saved`, which the engine's workers consult
+    through `PageHooks` while pages are still being prepared and which only ever gains entries.
+    """
+
+    kept: list[PageImage] = field(default_factory=list)
+    """Every page rendered, when the caller asked to keep them for `page/`."""
+
+    reused: dict[int, PageOutcome] = field(default_factory=dict)
+    """Pages whose reading the checkpoint already held, placed without a call."""
+
+    copies: dict[int, int] = field(default_factory=dict)
+    """Pages identical to one read earlier in the document, by that page's number."""
+
+    unrendered: list[int] = field(default_factory=list)
+    """Pages the renderer refused."""
+
+    keys: set[str] = field(default_factory=set)
+    """The digest of every page rendered: what the checkpoint keeps when the document finishes."""
+
+    saved: dict[str, Saved] = field(default_factory=dict)
+    """What the checkpoint held for those digests."""
+
+
+class _SinkHooks:
+    """`RecognitionHooks` that also hand each page a stream reads to a `RenderedPageSink`.
+
+    A stream has no batch boundary at which a page's pixels and its own reading exist together:
+    a worker reads a page whenever it is free. The engine's `completed` hook is that moment, so
+    the page is collected there — after the checkpoint has recorded it, which is what the hook
+    is first for — and `flush` hands what has collected to the sink as one batch.
+
+    **A worker only ever appends.** The sink's `offer` may wait, bounded, for room, and a worker
+    the vendor is billing must never wait on retention, so the hand-over happens on the thread
+    that renders ahead (`Pipeline._to_read`), before each batch, and once more when the stream
+    has closed. What collects between two hand-overs is at most about one batch of read pages,
+    which is the third batch the module docstring's memory bound names.
+
+    None of this may raise, as no hook may: `_offer` already swallows a sink that does.
+    """
+
+    def __init__(self, sink: RenderedPageSink, recorded: PageHooks | None) -> None:
+        self._sink = sink
+        self._recorded = recorded
+        self._lock = threading.Lock()
+        self._images: list[PageImage] = []
+        self._pages: list[ParsedPage] = []
+
+    def resume(self, image: PageImage) -> str | None:
+        return self._recorded.resume(image) if self._recorded is not None else None
+
+    def submitted(self, image: PageImage, operation_id: str) -> None:
+        if self._recorded is not None:
+            self._recorded.submitted(image, operation_id)
+
+    def completed(self, image: PageImage, outcome: PageOutcome) -> None:
+        if self._recorded is not None:
+            self._recorded.completed(image, outcome)
+        self.collect(image, outcome.page)
+
+    def collect(self, image: PageImage, page: ParsedPage) -> None:
+        """Keep one read page, pixels and reading, for the next hand-over."""
+        with self._lock:
+            self._images.append(image)
+            self._pages.append(page)
+
+    def flush(self) -> None:
+        """Hand everything collected so far to the sink, as one batch."""
+        with self._lock:
+            images, pages = self._images, self._pages
+            self._images, self._pages = [], []
+        if images:
+            _offer(self._sink, images, pages)
 
 
 def _batches(numbers: Sequence[int], size: int) -> Iterator[tuple[int, ...]]:

@@ -57,7 +57,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from collections.abc import Collection, Coroutine, Sequence
+from collections.abc import Collection, Coroutine, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Protocol, TypeVar, runtime_checkable
@@ -208,11 +208,13 @@ class RecognitionHooks(Protocol):
 
 @runtime_checkable
 class ResumableEngine(Protocol):
-    """An OCR engine that bills per page and can be told what it has already done.
+    """An OCR engine that bills per page, reads pages as a stream, and can be told what it has
+    already done.
 
     Declared by the one adopted engine and by no other: the engines that run on hardware Eulen
     already pays for cost nothing to re-read, and a checkpoint for them would be a write per
-    page in exchange for no saving.
+    page in exchange for no saving. Nor do they read pages concurrently, so they have no pool
+    for a stream to keep full.
     """
 
     @property
@@ -224,13 +226,19 @@ class ResumableEngine(Protocol):
         version of the code that maps the answer. Bumped, never edited in place."""
         ...
 
-    def recognise_resumable(
+    def recognise_stream(
         self,
-        images: Sequence[PageImage],
+        images: Iterable[PageImage],
         *,
         language: str | None = None,
-        hooks: RecognitionHooks,
-    ) -> ParsedDocument: ...
+        hooks: RecognitionHooks | None = None,
+    ) -> ParsedDocument:
+        """Read `images` as they are produced, taking the next only when a worker is free.
+
+        An exception raised by `images` ends the read and propagates, with `billed_units`
+        counting the pages already read when it is a `DocumentParseError`.
+        """
+        ...
 
 
 def resumable(engine: object) -> ResumableEngine | None:
@@ -257,7 +265,11 @@ class OcrCheckpoint(Protocol):
 
 
 class PageHooks:
-    """`RecognitionHooks` for one batch of pages: the checkpoint, narrowed to what was loaded."""
+    """`RecognitionHooks` for one document's pages: the checkpoint, narrowed to what was loaded.
+
+    `saved` is the caller's own dict and may gain entries while the hooks are in use — a stream
+    loads the checkpoint a batch at a time, always before the pages of that batch reach a
+    worker, and never removes one."""
 
     def __init__(
         self,
