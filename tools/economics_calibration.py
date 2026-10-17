@@ -99,6 +99,7 @@ from eulen.data.redis import RedisConnection
 from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
+from eulen.knowledge.external import sanitize as boundary_sanitize
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.knowledge.sources import SourceKind
@@ -423,16 +424,75 @@ def _citations_sends(module: Any) -> dict[str, Any]:
     }
 
 
+_PAGE_SHAPES: Final = (
+    (
+        "https://example.edu/mitosis",
+        "<html><head><title>Cell Division</title>"
+        '<meta name="description" content="How cells divide."></head>'
+        "<body><article><h1>Mitosis and meiosis</h1>"
+        "<p>Mitosis keeps the chromosome number and meiosis halves it, which is why the two "
+        "divisions are read as one cycle.</p>"
+        "<p>Prophase, metaphase, anaphase and telophase name the stages of the first division, "
+        "and the second has no S phase at all.</p>"
+        "</article></body></html>",
+    ),
+    (
+        "https://example.edu/fragmented",
+        "<html><body><div><div><p>The mitochondrion is the site of oxidative "
+        "phosphorylation.</p></div></div></body></html>",
+    ),
+    (
+        "https://example.edu/plain",
+        "<html><body><p>Glycolysis yields two pyruvate.</p></body></html>",
+    ),
+)
+"""Three page shapes the surface is read over: meta and structured content, content buried in
+nesting with no title, and a page short of `MINIMUM_DOCUMENT_CHARACTERS`.
+
+The pages are fixed here rather than fetched, so the surface is recomputed without a network
+and the same digest is reached from any revision that sends the same thing. They exercise what
+`boundary.py` puts in front of a model — the extraction pass chosen, the text it produced, the
+title, and how the text is chunked — over the shapes a real page arrives in.
+"""
+
+
+def _boundary_sends(module: Any) -> dict[str, Any]:
+    """What `eulen/knowledge/external/boundary.py` puts in front of a model.
+
+    The module authors no strings of its own, so what it sends is what it decides anyway: the
+    text and chunks every external passage is taken from, and the title a citation is recorded
+    with. Its own sanitiser runs first, as it does on the production path. How a page was
+    fetched, and the verdicts that decide whether it becomes a document at all, are not
+    model-facing.
+    """
+    lookup = module.sanitize.sanitize if hasattr(module, "sanitize") else boundary_sanitize.sanitize
+    return {
+        "pages": {
+            url: {
+                "title": module._title(lookup(markup), url),
+                "text": text,
+                "chunks": [list(chunk) for chunk in module.chunk_text(text)],
+                "chunk_count": len(module.chunk_text(text)),
+            }
+            for url, markup in _PAGE_SHAPES
+            for text in [module._extract_text(lookup(markup), url)[0]]
+        }
+    }
+
+
 _MODEL_FACING: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {
     "eulen/knowledge/routing.py": _routing_sends,
     "eulen/inference/structured.py": _structured_sends,
     "eulen/knowledge/citations.py": _citations_sends,
+    "eulen/knowledge/external/boundary.py": _boundary_sends,
 }
 """What each module a reconciliation covers sends, as the proof recomputes it.
 
 Only a module that a reconciliation names needs an entry. A reconciliation whose module has
 none is refused rather than trusted, because the whole point of `reconciled.json` is that its
-claim is executed — an entry that could not be recomputed would be a promise, not a proof.
+claim is executed — an entry that could not be recomputed would be a promise, not a proof. A
+module that decides how much of somebody else's page reaches a model declares its surface
+through the same functions its own path uses, which is why `boundary.py` names it.
 """
 
 
