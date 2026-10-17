@@ -21,16 +21,22 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
-from typing import Any
+from collections.abc import AsyncIterator, Callable, Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import select, update
 
+from eulen.accounts.credits import CreditService
+from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.data.engine import Database
-from eulen.data.objects import sha256_digest
-from eulen.knowledge import ranking
+from eulen.data.objects import (
+    StoragePrefix,
+    StoredObject,
+    sha256_digest,
+)
+from eulen.knowledge import lifecycle, ranking
 from eulen.knowledge.corpus import Embedded, PageEmbedded
 from eulen.knowledge.geometry import Rect
 from eulen.knowledge.ingestion import INGESTION_VERSION
@@ -38,13 +44,14 @@ from eulen.knowledge.ingestion import batch as batch_module
 from eulen.knowledge.ingestion import pipeline as pipeline_module
 from eulen.knowledge.ingestion.batch import BookLibraryIngestor
 from eulen.knowledge.ingestion.parsers import (
+    DocumentParseError,
     OcrEngine,
     PageImage,
     ParsedBlock,
     ParsedDocument,
     ParsedPage,
 )
-from eulen.knowledge.ingestion.pipeline import Pipeline
+from eulen.knowledge.ingestion.pipeline import ExtractionCancelledError, Pipeline
 from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.structural import DoclingParser
@@ -78,12 +85,19 @@ class FakeStorage:
     A double for *storage*, not for the pipeline: what this module measures is what the batch
     run does with what it finds, and a real R2 bucket would answer the same questions across a
     network for no additional confidence. `tests/eulen/data/test_objects.py` exercises the real
-    client.
+    client, including the listing and the multi-object delete this mirrors.
+
+    **`put` mirrors the real one's content-addressing**: bytes already stored are a no-op that
+    returns the key without a write (`ObjectStorage.put`), so `written` is what this run
+    actually stored and not what it asked to store — which is the difference an idempotency
+    assertion needs. `written_at` is the bucket's `LastModified`, kept per key, and a re-put of
+    existing bytes does not move it, exactly as the real write path does not.
     """
 
     def __init__(self, objects: dict[str, bytes] | None = None) -> None:
         self.objects = dict(objects or {})
         self.written: list[str] = []
+        self.written_at: dict[str, datetime] = {}
 
     def is_configured(self) -> bool:
         return True
@@ -96,9 +110,34 @@ class FakeStorage:
 
     async def put(self, prefix: Any, data: bytes, *, content_type: str) -> str:
         key = f"{prefix.value}{sha256_digest(data)}"
+        if key in self.objects:
+            return key
         self.objects[key] = data
         self.written.append(key)
+        self.written_at[key] = datetime.now(UTC)
         return key
+
+    async def list_objects(self, prefix: Any) -> AsyncIterator[StoredObject]:
+        for key, written_at in sorted(self.written_at.items()):
+            if key.startswith(prefix.value):
+                yield StoredObject(key=key, written_at=written_at)
+
+    async def delete_many(self, keys: Sequence[str]) -> int:
+        removed = 0
+        for key in keys:
+            if self.objects.pop(key, None) is not None:
+                removed += 1
+                self.written_at.pop(key, None)
+        return removed
+
+
+def _stored_page_objects(storage: FakeStorage) -> set[str]:
+    """The `page/` objects the fake bucket holds.
+
+    The manifest and the source PDF live in the same fake, so an assertion about page renders
+    has to say `page/` — which is also exactly what the sweep lists and what a release touches.
+    """
+    return {key for key in storage.objects if key.startswith(StoragePrefix.PAGE_IMAGE.value)}
 
 
 def _pipeline(ocr: OcrEngine | None = None, *, ocr_batch_pages: int = 8) -> Pipeline:
@@ -251,10 +290,12 @@ async def test_every_page_of_a_book_is_retained_for_citation_highlighting(
 
     await _ingestor(database, storage).run()
 
-    stored_pages = [key for key in storage.written if key.startswith("page/")]
-    assert len(stored_pages) == 3
-    # And each is *addressed*: an object nothing names is an object nothing can ever draw a
-    # highlight over, which is what the first build left in the bucket.
+    # Addressed by content, so this fixture's three pages — one text layer, repeated — rasterise
+    # identically and share one object. What has to exist is a row per page, each naming an
+    # object that is actually there: an object nothing names is one nothing can ever draw a
+    # highlight over, and a row naming nothing is the same failure from the other side.
+    stored_pages = _stored_page_objects(storage)
+    assert len(stored_pages) == 1
     async with database.session() as session:
         rows = list(
             (
@@ -932,15 +973,27 @@ async def test_an_unexpected_failure_fails_its_own_entry_only(database: Database
 
 
 class ReadingOcr:
-    """An `OcrEngine` whose readings name the page they came from.
+    """An `OcrEngine` whose readings name the page they came from, and that can be told to fail
+    or to stop.
 
     A double for the *engine*, as `test_pipeline.py`'s `CountingOcr` is: what these tests
     measure is that a page's pixels and its own reading reach retention together (the
-    confirmed `visual_text` formulation), not what a recognition model reads.
+    confirmed `visual_text` formulation), not what a recognition model reads. `stop_on_call`
+    raises what a cancelled extraction ends in — `ExtractionCancelledError`, the error the
+    pipeline raises at the next batch boundary once its caller's event is set — so a test can
+    put the cancellation exactly where it wants it in the batch sequence.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        fail_on_call: int | None = None,
+        stop_on_call: int | None = None,
+    ) -> None:
         self.seen: list[int] = []
+        self.calls = 0
+        self._fail_on_call = fail_on_call
+        self._stop_on_call = stop_on_call
 
     @property
     def name(self) -> str:
@@ -955,7 +1008,12 @@ class ReadingOcr:
     def recognise(
         self, images: Sequence[PageImage], *, language: str | None = None
     ) -> ParsedDocument:
+        self.calls += 1
         self.seen.extend(image.number for image in images)
+        if self._fail_on_call == self.calls:
+            raise DocumentParseError("reading", "refused", billed_units=len(images))
+        if self._stop_on_call == self.calls:
+            raise ExtractionCancelledError("reading", billed_units=len(images))
         return ParsedDocument(
             pages=tuple(
                 ParsedPage(
@@ -1249,3 +1307,389 @@ async def test_a_chunk_vector_the_schema_cannot_hold_leaves_the_document_lexical
     async with database.session() as session:
         assert (await session.execute(select(CorpusChunkEmbedding))).scalars().all() == []
         assert (await session.execute(select(CorpusChunk))).scalars().all() != []
+
+
+async def test_one_pages_embedder_failing_does_not_lose_the_batchs_other_calls(
+    database: Database,
+) -> None:
+    """A page whose embedder *raises* is a page that failed to embed, not a failed batch.
+
+    The batch's other pages have already been billed and their vectors are the document's, so
+    the failure is isolated: the page is left out of `corpus_page_embeddings` — the same
+    degradation as one that answered `vector=None` — its page render is still addressed, and
+    every call that *did* answer is filed. An accounting that dropped the other two because the
+    third raised would understate the register §25.2 reconciles against the vendor's invoices.
+    """
+    from dataclasses import replace
+
+    storage = FakeStorage(
+        {
+            "src/uoj-bio-101.pdf": born_digital_pdf(LINES, pages=3),
+            MANIFEST_KEY: _manifest(_record()),
+        }
+    )
+    spend = RecordingPageSpend()
+    seen: list[int] = []
+
+    async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
+        seen.append(len(seen) + 1)
+        if len(seen) == 2:
+            raise RuntimeError("the route answered nonsense for this page")
+        return PageEmbedded(vector=_page_vector(), call=_page_call())
+
+    ingestor = replace(
+        _ingestor(database, storage),
+        pipeline=_pipeline(ReadingOcr()),
+        visual_model="visual-embedder",
+        embed_page=embed_page,
+        metering=spend.as_service(),
+    )
+
+    report = await ingestor.run()
+
+    assert report.ingested == 1
+    assert report.visual_pages == 2
+    assert len(spend.calls) == 2
+    async with database.session() as session:
+        pages = sorted((await session.execute(select(CorpusPageEmbedding.page))).scalars().all())
+        addressed = sorted((await session.execute(select(CorpusPageImage.page))).scalars().all())
+    assert pages == [1, 3]
+    assert addressed == [1, 2, 3]
+
+
+# ------------------------- what a document that does not land leaves behind, and who takes it ---
+
+
+class _OpenFuse:
+    """A spend fuse that is never closed — a run's precondition, not its subject."""
+
+    async def closed(self, account: Any, now: datetime) -> bool:
+        return False
+
+
+class RecordingPageSpend:
+    """Remembers the platform calls filed against it, for the ledger's side of a failure.
+
+    A double for `CreditService`, as `test_ocr_page_spend.py`'s `RecordingCredits` is: what is
+    asserted here is that a call the provider *answered* is filed even when the document it
+    belonged to never landed, because §18.9 charges what was spent and §25.2 reconciles it. The
+    fuse is the one part of the service a *run* needs (`_paused`) and it is open throughout.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[ModelCall] = []
+        self.fuse = _OpenFuse()
+
+    def spend_account(self, owner: Any) -> str:
+        return "platform"
+
+    async def record_platform_call(
+        self, *, purpose: Any, call: ModelCall, at: datetime, activity: Any = None
+    ) -> None:
+        self.calls.append(call)
+
+    def as_service(self) -> CreditService:
+        return cast("CreditService", self)
+
+
+def _page_vector() -> list[float]:
+    return [0.5] * VISUAL_EMBEDDING_DIMENSIONS
+
+
+def _page_call(*, tokens: int = 800) -> ModelCall:
+    return ModelCall(
+        purpose=ComputePurpose.EMBEDDING,
+        model_requested="visual-embedder",
+        model_served="visual-embedder",
+        occurred_at=datetime.now(UTC),
+        input_tokens=tokens,
+    )
+
+
+async def test_a_failed_extraction_releases_its_page_renders_and_files_its_spend(
+    database: Database,
+) -> None:
+    """The leftover, and the invoice, of an extraction that fails after it stored pages.
+
+    Two pages were rendered, stored and embedded by the stream before the engine refused the
+    second batch. Nothing names them — the write never ran — so `abandon` releases them
+    (`lifecycle.unnamed_page_objects` answers, and nothing references the keys), the bucket ends
+    empty, and the two provider calls that *were* answered are in the ledger: the book failed,
+    the spend did not.
+    """
+    from dataclasses import replace
+
+    storage = FakeStorage(
+        {"src/uoj-bio-101.pdf": scanned_pdf(5), MANIFEST_KEY: _manifest(_record())}
+    )
+    spend = RecordingPageSpend()
+    answered: list[int] = []
+
+    async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
+        answered.append(1)
+        return PageEmbedded(vector=_page_vector(), call=_page_call())
+
+    ingestor = replace(
+        _ingestor(database, storage),
+        pipeline=_pipeline(ReadingOcr(fail_on_call=2), ocr_batch_pages=2),
+        visual_model="visual-embedder",
+        embed_page=embed_page,
+        metering=spend.as_service(),
+    )
+
+    report = await ingestor.run()
+
+    assert report.ingested == 0 and report.failed == 1
+    assert len(answered) == 2
+    assert len(spend.calls) == 2
+    # Stored, then released: the run did write objects, and the bucket holds none of them.
+    assert storage.written != []
+    assert _stored_page_objects(storage) == set()
+    async with database.session() as session:
+        assert (await session.execute(select(CorpusChunk))).scalars().all() == []
+        assert (await session.execute(select(CorpusPageImage))).scalars().all() == []
+        assert (await session.execute(select(CorpusPageEmbedding))).scalars().all() == []
+
+
+async def test_a_write_that_rolls_back_releases_the_renders_the_stream_had_stored(
+    database: Database,
+) -> None:
+    """The other failure shape: the extraction succeeds and the write fails underneath it.
+
+    A chunk embedder that raises is the instrument — it runs inside `_write`'s transaction,
+    after the stream has already stored every scanned page. The rollback takes the rows that
+    would have named them, so the release has the same job as in the extraction-failure case,
+    and the fallback's own puts would be on the same ledger had it got that far.
+    """
+    from dataclasses import replace
+
+    storage = FakeStorage(
+        {"src/uoj-bio-101.pdf": scanned_pdf(3), MANIFEST_KEY: _manifest(_record())}
+    )
+
+    async def embed(texts: Sequence[str]) -> Embedded:
+        raise RuntimeError("the embedding route answered nonsense")
+
+    async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
+        return PageEmbedded(vector=_page_vector(), call=None)
+
+    ingestor = replace(
+        _ingestor(database, storage),
+        pipeline=_pipeline(ReadingOcr()),
+        embedding_model="text-embedder",
+        embed=embed,
+        visual_model="visual-embedder",
+        embed_page=embed_page,
+    )
+
+    report = await ingestor.run()
+
+    assert report.failed == 1
+    assert storage.written != []
+    assert _stored_page_objects(storage) == set()
+    async with database.session() as session:
+        assert (await session.execute(select(CorpusChunk))).scalars().all() == []
+        assert (await session.execute(select(CorpusPageImage))).scalars().all() == []
+
+
+async def test_a_cancelled_extraction_finishes_the_batch_in_flight_so_its_call_is_filed(
+    database: Database,
+) -> None:
+    """A cancellation stops the stream, but not the batch it is already paying for.
+
+    The consumer is holding its first batch's provider call when the extraction stops at the
+    second batch's boundary and `abandon` runs. Finishing that batch is the accounting half: the
+    calls have been made, and the only place their cost is ever stated is the result the batch is
+    waiting for. The batch that was merely *queued* costs nothing — nothing was embedded for it —
+    and is dropped, so the ledger states exactly two calls for a book that read four pages.
+    """
+    from dataclasses import replace
+
+    storage = FakeStorage(
+        {"src/uoj-bio-101.pdf": scanned_pdf(5), MANIFEST_KEY: _manifest(_record())}
+    )
+    spend = RecordingPageSpend()
+    held = asyncio.Event()
+    release = asyncio.Event()
+
+    async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
+        if not held.is_set():
+            held.set()
+            # Bounded, so a stream that never reaches the batch fails the test rather than
+            # hanging it: the wait is a shape of the test, not of the code under it.
+            await asyncio.wait_for(release.wait(), timeout=30)
+        return PageEmbedded(vector=_page_vector(), call=_page_call())
+
+    async def release_when_held() -> None:
+        await asyncio.wait_for(held.wait(), timeout=30)
+        release.set()
+
+    ingestor = replace(
+        _ingestor(database, storage),
+        pipeline=_pipeline(ReadingOcr(stop_on_call=2), ocr_batch_pages=2),
+        visual_model="visual-embedder",
+        embed_page=embed_page,
+        metering=spend.as_service(),
+    )
+
+    releaser = asyncio.create_task(release_when_held())
+    report = await ingestor.run()
+    await releaser
+
+    assert report.failed == 1
+    assert len(spend.calls) == 2  # the batch in flight, not the one that was only queued
+    assert _stored_page_objects(storage) == set()
+
+
+async def test_a_cancelled_worker_still_finishes_and_gives_back_its_batch(
+    database: Database,
+) -> None:
+    """The other cancellation: the worker's own task, cancelled while the stream is mid-batch.
+
+    A cancellation is delivered once, and what follows it is an ordinary unwind — so the same
+    cleanup runs: the batch in flight is finished (its calls are filed), nothing is left running
+    with nobody to collect it, and the objects the stream had stored are released because no row
+    names them. This is the shape a runner's own `cancel()` produces; a process killed outright
+    never unwinds at all, and that one is the sweep's.
+    """
+    from dataclasses import replace
+
+    storage = FakeStorage(
+        {"src/uoj-bio-101.pdf": scanned_pdf(5), MANIFEST_KEY: _manifest(_record())}
+    )
+    spend = RecordingPageSpend()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
+        entered.set()
+        await asyncio.wait_for(release.wait(), timeout=30)
+        return PageEmbedded(vector=_page_vector(), call=_page_call())
+
+    async def release_when_entered() -> None:
+        await asyncio.wait_for(entered.wait(), timeout=30)
+        release.set()
+
+    ingestor = replace(
+        _ingestor(database, storage),
+        pipeline=_pipeline(ReadingOcr(), ocr_batch_pages=2),
+        visual_model="visual-embedder",
+        embed_page=embed_page,
+        metering=spend.as_service(),
+    )
+
+    before = asyncio.all_tasks()
+    running = asyncio.create_task(ingestor.run())
+    releaser = asyncio.create_task(release_when_entered())
+    await asyncio.wait_for(entered.wait(), timeout=30)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    await releaser
+
+    assert set(asyncio.all_tasks()) - before == set()
+    assert len(spend.calls) == 2  # the batch that was in flight answered, and was filed
+    assert _stored_page_objects(storage) == set()
+
+
+async def test_a_retry_leaves_one_object_per_page_however_the_first_attempt_ended(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recovery and idempotency together, with the release broken on purpose.
+
+    A run killed between a put and its row releases nothing — that is the sweep's case — and the
+    retry re-stores the same pages. Because a key is the digest of its content, the second run's
+    puts of the two pages the first run had already stored are no-ops that return the same key:
+    the bucket ends holding exactly one object per page, and every row names one of them.
+    """
+    from dataclasses import replace
+
+    async def no_release(self: Any) -> None:
+        """Simulating a process killed before it could release anything."""
+
+    monkeypatch.setattr(batch_module._PageStream, "_release_objects", no_release)
+    storage = FakeStorage(
+        {"src/uoj-bio-101.pdf": scanned_pdf(5), MANIFEST_KEY: _manifest(_record())}
+    )
+
+    async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
+        return PageEmbedded(vector=_page_vector(), call=None)
+
+    ingestor = replace(
+        _ingestor(database, storage),
+        pipeline=_pipeline(ReadingOcr(fail_on_call=2), ocr_batch_pages=2),
+        visual_model="visual-embedder",
+        embed_page=embed_page,
+    )
+
+    first = await ingestor.run()
+    left_behind = _stored_page_objects(storage)
+    writes = len(storage.written)
+
+    second = await replace(ingestor, pipeline=_pipeline(ReadingOcr(), ocr_batch_pages=2)).run()
+
+    assert first.failed == 1
+    assert len(left_behind) == 2  # pages 1 and 2, stored before the engine refused the next batch
+    assert second.ingested == 1
+    assert len(_stored_page_objects(storage)) == 5  # one per page: the two left behind were reused
+    assert len(storage.written) == writes + 3  # and only the three new pages were written
+    async with database.session() as session:
+        rows = list((await session.execute(select(CorpusPageImage))).scalars())
+    assert {row.storage_key for row in rows} == _stored_page_objects(storage)
+
+
+async def test_the_sweep_removes_what_a_killed_run_left_and_keeps_what_rows_name(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The backstop, against the real rows and the boundary that keeps it safe.
+
+    The first document's run is killed between its puts and its rows (its release is disabled),
+    so nothing in the process will ever give those objects back; a second, unrelated document
+    then lands normally, its rows naming its own renders. Past the horizon, the sweep removes
+    exactly the two the killed run left — and never one a live row names, which is the property
+    that makes deleting from a content-addressed prefix safe at all.
+    """
+    from dataclasses import replace
+
+    async def no_release(self: Any) -> None:
+        """Simulating a process killed before it could release anything."""
+
+    monkeypatch.setattr(batch_module._PageStream, "_release_objects", no_release)
+    storage = FakeStorage(
+        {"src/uoj-bio-101.pdf": scanned_pdf(5), MANIFEST_KEY: _manifest(_record())}
+    )
+
+    async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
+        return PageEmbedded(vector=_page_vector(), call=None)
+
+    killed = replace(
+        _ingestor(database, storage),
+        pipeline=_pipeline(ReadingOcr(fail_on_call=2), ocr_batch_pages=2),
+        visual_model="visual-embedder",
+        embed_page=embed_page,
+    )
+    assert (await killed.run()).failed == 1
+    leftover = _stored_page_objects(storage)
+    assert len(leftover) == 2
+
+    other = uuid.UUID("aaaaaaaa-0000-4000-8000-000000000002")
+    storage.objects[MANIFEST_KEY] = _manifest(
+        _record(document_id=str(other), storage_key="src/other.pdf")
+    )
+    storage.objects["src/other.pdf"] = born_digital_pdf(LINES, pages=3)
+    assert (await _ingestor(database, storage).run()).ingested == 1
+
+    removed = await lifecycle.sweep_orphaned_page_images(
+        database,
+        storage,  # type: ignore[arg-type]
+        older_than_days=14,
+        now=datetime.now(UTC) + timedelta(days=15),
+    )
+
+    async with database.session() as session:
+        named = {
+            row.storage_key for row in (await session.execute(select(CorpusPageImage))).scalars()
+        }
+    assert removed == len(leftover)
+    assert _stored_page_objects(storage) == named
+    assert leftover.isdisjoint(named)

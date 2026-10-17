@@ -41,7 +41,9 @@ import asyncio
 import hashlib
 import logging
 import uuid
-from datetime import timedelta
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
 
@@ -147,6 +149,28 @@ class ObjectStorageNotConfiguredError(RuntimeError):
             "Object storage is not configured. OBJECT_STORAGE_ENDPOINT, the two "
             "credentials and OBJECT_STORAGE_BUCKET are all required to reach it."
         )
+
+
+DELETE_BATCH: Final = 1000
+"""How many keys one multi-object delete carries — S3's own ceiling for the request.
+
+A prefix that accumulated orphaned objects has thousands, not one, and 1,000 is the most a
+single `POST ?delete` accepts; `delete_many` chunks past it rather than refusing."""
+
+
+@dataclass(frozen=True, slots=True)
+class StoredObject:
+    """One object as the bucket describes it: its key, and when it was last written.
+
+    `written_at` is the bucket's `LastModified`, and it is the age that decides whether an
+    object is old enough to be swept or young enough to belong to an ingestion still running
+    (`knowledge/lifecycle.sweep_orphaned_page_images`). Nothing about a content-addressed key
+    says which row, if any, names the object — only the bucket can enumerate it and only the
+    database can say whether anything references it, which is why reconciliation needs both.
+    """
+
+    key: str
+    written_at: datetime
 
 
 class ObjectStorage:
@@ -374,6 +398,42 @@ class ObjectStorage:
             ExpiresIn=self._presigned_ttl,
         )
 
+    async def list_objects(self, prefix: StoragePrefix) -> AsyncIterator[StoredObject]:
+        """Every object under `prefix`, one bucket page at a time, in key order.
+
+        **The reconciliation half of content addressing.** A key is the digest of the content
+        it holds, so nothing in the key says which row — if any — names the object; the only
+        way to find objects no row names is to enumerate the prefix and compare
+        (`knowledge/lifecycle.sweep_orphaned_page_images`). One page at a time because a
+        corpus's worth of page renders is hundreds of thousands of objects (13.7 KiB per page
+        at 25,000 pages, and `page/` is kept indefinitely), and nothing needs them all at once.
+
+        Deliberately unfiltered: the bucket can list by prefix and nothing else, so age is
+        decided by the caller from `StoredObject.written_at`.
+        """
+        token: str | None = None
+        while True:
+            if token is None:
+                response = await asyncio.to_thread(
+                    self.client.list_objects_v2,
+                    Bucket=self.bucket,
+                    Prefix=prefix.value,
+                    MaxKeys=DELETE_BATCH,
+                )
+            else:
+                response = await asyncio.to_thread(
+                    self.client.list_objects_v2,
+                    Bucket=self.bucket,
+                    Prefix=prefix.value,
+                    MaxKeys=DELETE_BATCH,
+                    ContinuationToken=token,
+                )
+            for entry in response.get("Contents", ()):
+                yield StoredObject(key=entry["Key"], written_at=entry["LastModified"])
+            if not response.get("IsTruncated"):
+                return
+            token = response.get("NextContinuationToken")
+
     async def delete(self, key: str) -> None:
         """Remove one object.
 
@@ -383,3 +443,27 @@ class ObjectStorage:
         deletes an upload only once no row names it.
         """
         await asyncio.to_thread(self.client.delete_object, Bucket=self.bucket, Key=key)
+
+    async def delete_many(self, keys: Sequence[str]) -> int:
+        """Remove up to a batch of objects in one request, and say how many the bucket removed.
+
+        `delete` is one object and one round trip; a reconciliation pass over a prefix that
+        accumulated orphans has thousands. The count is the bucket's own `Deleted` list rather
+        than the number asked for: an object that was already gone is not a deletion, and a
+        sweep that reported it as one would overstate what it did.
+
+        No ownership check, like `delete` — the caller owns the question of what nothing names
+        (`knowledge/lifecycle.unnamed_page_objects`), because only the database can answer it.
+        """
+        removed = 0
+        for start in range(0, len(keys), DELETE_BATCH):
+            batch = list(keys[start : start + DELETE_BATCH])
+            if not batch:
+                continue
+            response = await asyncio.to_thread(
+                self.client.delete_objects,
+                Bucket=self.bucket,
+                Delete={"Objects": [{"Key": key} for key in batch], "Quiet": False},
+            )
+            removed += len(response.get("Deleted", ()))
+        return removed

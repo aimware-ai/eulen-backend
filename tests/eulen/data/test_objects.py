@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
@@ -410,3 +411,61 @@ async def test_an_unsigned_put_is_refused(storage: ObjectStorage) -> None:
 
     assert response.status_code >= 400
     assert not await storage.exists(key)
+
+
+# ------------------------------------------------------ listing and batch deletion ---
+
+
+async def test_listing_a_prefix_reports_what_is_stored_under_it(
+    storage: ObjectStorage, written: list[str]
+) -> None:
+    """The reconciliation half of content addressing, against the real bucket.
+
+    A content address says nothing about which row — if any — names the object, so finding one
+    nothing names means enumerating the prefix and asking the database
+    (`knowledge/lifecycle.sweep_orphaned_page_images`). What this pins is the enumeration: every
+    key under the prefix, and a write time the caller can decide age from — the age that keeps
+    a sweep away from an ingestion still in flight.
+    """
+    key = await storage.put(StoragePrefix.TEMPORARY, _unique_bytes(), content_type=TEXT_PLAIN)
+    written.append(key)
+
+    listing = {
+        stored.key: stored.written_at
+        async for stored in storage.list_objects(StoragePrefix.TEMPORARY)
+    }
+
+    assert key in listing
+    assert abs((datetime.now(UTC) - listing[key]).total_seconds()) < 300
+
+
+async def test_listing_a_prefix_does_not_reach_another_prefix(
+    storage: ObjectStorage, written: list[str]
+) -> None:
+    """A sweep over `page/` must not see — let alone delete — anything else: the prefixes are
+    the namespaces the bucket's own lifecycle rules are written against (§4.3)."""
+    elsewhere = await storage.put(
+        StoragePrefix.ATTACHMENT, _unique_bytes(), content_type=TEXT_PLAIN
+    )
+    written.append(elsewhere)
+
+    listed = {stored.key async for stored in storage.list_objects(StoragePrefix.TEMPORARY)}
+
+    assert elsewhere not in listed
+
+
+async def test_a_batch_delete_removes_every_key_and_says_how_many(
+    storage: ObjectStorage, written: list[str]
+) -> None:
+    """A reconciliation pass has thousands of keys to remove, not one, and S3's multi-object
+    delete is what makes that affordable. Removed keys are asserted gone by asking for each
+    again, not by trusting the count."""
+    first = await storage.put(StoragePrefix.TEMPORARY, _unique_bytes(), content_type=TEXT_PLAIN)
+    second = await storage.put(StoragePrefix.TEMPORARY, _unique_bytes(), content_type=TEXT_PLAIN)
+    written.extend([first, second])
+
+    removed = await storage.delete_many([first, second])
+
+    assert removed == 2
+    assert not await storage.exists(first)
+    assert not await storage.exists(second)

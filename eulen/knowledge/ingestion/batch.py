@@ -802,6 +802,11 @@ class BookLibraryIngestor:
                         )
                     )
                 retained = await self._retain_batch(images, texts, document_id=document.id)
+                if stream is not None:
+                    # The fallback's puts go on the same ledger as the stream's: this half runs
+                    # inside the write's transaction, so a rollback after it has stored pages
+                    # leaves exactly the same kind of object nothing names.
+                    stream.record_stored(retained)
                 embedded += await self._write_pages(session, document, retained)
         finally:
             if pending is not None:
@@ -869,6 +874,14 @@ class BookLibraryIngestor:
         One page per call is the model's own shape (§33.1 item 5); `visual_concurrency` pages
         are in flight at a time, mirroring the experiments' own fan-out so a book does not
         arrive at the provider as a burst it rate-limits.
+
+        **A page whose embedder raises is a page that failed to embed**, the same degradation as
+        one that answered `vector=None` — and it is isolated rather than fatal to the batch,
+        because the batch's *other* pages have already been billed and their vectors are the
+        document's. Every call that answered is filed (§18.9) before this returns, which is also
+        why the gather collects exceptions rather than propagating the first: an accounting that
+        loses seven paid calls because the eighth raised is an accounting that understates the
+        register, and the register is what §25.2 reconciles against the vendor's invoices.
         """
         assert self.embed_page is not None and self.visual_model is not None
         gate = asyncio.Semaphore(self.visual_concurrency)
@@ -879,7 +892,24 @@ class BookLibraryIngestor:
                 result = await embed_page(image.content, texts.get(image.number) or None)
                 return image.number, result
 
-        results = list(await asyncio.gather(*(embed_one(image) for image in images)))
+        gathered = await asyncio.gather(
+            *(embed_one(image) for image in images), return_exceptions=True
+        )
+        results: list[tuple[int, PageEmbedded]] = []
+        for image, outcome in zip(images, gathered, strict=True):
+            if isinstance(outcome, asyncio.CancelledError):
+                # Not a page's failure: this worker is being told to stop, and a cancellation
+                # that arrived as a value here must stay a cancellation.
+                raise outcome
+            if isinstance(outcome, BaseException):
+                logger.warning(
+                    "A page could not be embedded",
+                    exc_info=outcome,
+                    extra={"ingestion_page": image.number},
+                )
+                results.append((image.number, PageEmbedded(vector=None, call=None)))
+                continue
+            results.append(outcome)
         await self._record_embeddings([result.call for _, result in results if result.call])
         return results
 
@@ -940,6 +970,15 @@ class _PageStream(RenderedPageSink):
     cannot be taken inside `PAGE_STREAM_OFFER_TIMEOUT_SECONDS` stops the stream for the rest
     of the document with one log line. Billed OCR must never stall behind it, and no failure
     inside it may fail a document.
+
+    **It is also the document's record of the objects it stored**, whichever half stored them
+    (`record_stored`), because a page render is put before the row that would name it exists.
+    `abandon` — every path out of `_document` — releases the ones that no row names
+    (`lifecycle.unnamed_page_objects`), so a document that fails after its extraction had
+    stored pages leaves no object behind — **including when the worker's own task is
+    cancelled**, because a cancellation is delivered once and the unwind that follows it runs
+    the same cleanup. What that cleanup cannot reach, because the process is gone before it can
+    unwind at all, is `lifecycle.sweep_orphaned_page_images`'s to reconcile.
     """
 
     def __init__(self, ingestor: BookLibraryIngestor, *, document_id: uuid.UUID) -> None:
@@ -950,9 +989,19 @@ class _PageStream(RenderedPageSink):
             asyncio.Queue(maxsize=PAGE_STREAM_DEPTH)
         )
         self._retained: dict[int, _RetainedPage] = {}
+        self._stored: list[str] = []
         self._discarding = False
         self._closed = False
         self._consumer: asyncio.Task[None] = asyncio.create_task(self._consume())
+
+    def record_stored(self, pages: Sequence[_RetainedPage]) -> None:
+        """Remember the objects this document put, so a failed write can give them back.
+
+        Called by the consumer for the batches it retained and by `_retain_pages` for the ones
+        the fallback pass retained: both put objects before any row names them, and a release
+        that knew only about one of the two halves would leave the other's behind.
+        """
+        self._stored.extend(page.key for page in pages if page.key is not None)
 
     def offer(self, pages: Sequence[PageImage], texts: Mapping[int, str]) -> None:
         """Take one recognised batch, from the extraction thread. Never raises.
@@ -980,15 +1029,21 @@ class _PageStream(RenderedPageSink):
             )
 
     async def _provide(self, pages: Sequence[PageImage], texts: Mapping[int, str]) -> None:
+        if self._closed:
+            # The offer that scheduled this was abandoned (its wait expired) and the stream has
+            # since stopped: nothing is waiting for the batch, so nothing takes it.
+            return
         await self._queue.put((tuple(pages), dict(texts)))
 
     async def _consume(self) -> None:
-        """Store and embed batches until `finish` says there are no more."""
+        """Store and embed batches until `finish` or `abandon` says there are no more."""
         while True:
             item = await self._queue.get()
             if item is None:
                 return
             if self._discarding:
+                # Queued but not started: dropped rather than processed, and never embedded, so
+                # dropping it costs nothing — the pages are rendered by `_retain_pages`.
                 continue
             pages, texts = item
             try:
@@ -1007,6 +1062,7 @@ class _PageStream(RenderedPageSink):
                     extra={"document_id": str(self._document_id)},
                 )
                 continue
+            self.record_stored(retained)
             self._retained.update({page.number: page for page in retained})
 
     async def finish(self) -> dict[int, _RetainedPage]:
@@ -1022,16 +1078,70 @@ class _PageStream(RenderedPageSink):
         return dict(self._retained)
 
     async def abandon(self) -> None:
-        """Finish or cancel the stream. Every path out of `_document` calls it.
+        """Give the stream up — and give back the objects nothing names. Every path out of
+        `_document` calls it, on success as well as failure.
 
-        Cancels rather than drains: the document is not going to be written, so there is
-        nothing left worth storing — and a thread cannot be interrupted, so a cancelled
-        consumer's storage or embed call finishes and its result is dropped.
+        **Graceful rather than cancelled, and that is the accounting half.** Batches still
+        queued are dropped unprocessed (they cost nothing: nothing was embedded for them), but
+        the batch *in flight* is allowed to finish, because its provider calls have already been
+        made and the only place their cost is ever stated is the result that batch is waiting
+        for. Cancelling it would take those calls out of an otherwise exact ledger. A batch's
+        latency is the bound on how long this waits.
+
+        **Then the release.** By the time this runs, the write that would have named the
+        objects has either committed (in which case every key is named and nothing is deleted)
+        or rolled back; `lifecycle.unnamed_page_objects` decides which of the keys this document
+        stored may go, and a page render two documents share is never one of them.
+
+        **A cancelled worker runs this too, and that is the ordinary case rather than the
+        exception**: a task cancellation is delivered once, and the unwind that follows it
+        executes this method like any other call — so a cancelled job's batch is finished, its
+        calls are filed and its objects are given back. The guard below is for the *second*
+        cancellation, the one a runner sends while this is already unwinding: it stops the
+        consumer rather than leaving it running with nobody to collect it, and whatever it
+        costs in objects is `lifecycle.sweep_orphaned_page_images`'s, because a process torn
+        down before a cleanup can finish does not get to run one.
         """
         if not self._closed:
             self._closed = True
+            self._discarding = True
+        try:
+            if not self._consumer.done():
+                # Queued behind whatever the consumer already accepted, so nothing processed is
+                # dropped: it stops after the batch in front of it.
+                await self._queue.put(None)
+            await asyncio.gather(self._consumer, return_exceptions=True)
+        except asyncio.CancelledError:
             self._consumer.cancel()
-        await asyncio.gather(self._consumer, return_exceptions=True)
+            raise
+        await self._release_objects()
+
+    async def _release_objects(self) -> None:
+        """Delete this document's page objects that no row names. Best-effort, and never fatal.
+
+        A cleanup cannot fail a document — the document has already failed, or committed — so a
+        storage or database error here is a warning and the keys it could not delete are exactly
+        what `lifecycle.sweep_orphaned_page_images` exists to collect.
+        """
+        if not self._stored:
+            return
+        try:
+            async with self._ingestor.database.session() as session:
+                unnamed = await lifecycle.unnamed_page_objects(session, self._stored)
+            if not unnamed:
+                return
+            removed = await self._ingestor.storage.delete_many(list(unnamed))
+            logger.info(
+                "Released page renders no row names, after a document that did not keep them",
+                extra={"document_id": str(self._document_id), "page_renders": removed},
+            )
+        except Exception:
+            logger.warning(
+                "Page renders a document stored could not be released; the retention sweep "
+                "reconciles them",
+                exc_info=True,
+                extra={"document_id": str(self._document_id), "page_renders": len(self._stored)},
+            )
 
 
 def _discard(task: asyncio.Task[Any]) -> None:
