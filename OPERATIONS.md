@@ -1699,7 +1699,9 @@ silo, language, licence) is applied without re-extraction. The same migration cr
 **Ingestion version 3** (no migration; `knowledge.ingestion.INGESTION_VERSION` 2 to 3, approved
 2026-10-17) changes what the same bytes ingest to: a page the structural parser failed on is read
 by OCR instead of dropped, a page set in a font that maps to no Unicode goes to OCR instead of
-being indexed as wrong letters (§32.85), and footnotes are kept (§32.86). **Nothing has to be
+being indexed as wrong letters (§32.85), footnotes are kept (§32.86), the cells of tables reach
+the index and any line of the text layer the layout model drops is put back (§32.90), and every
+page of a document is recorded (§32.91). **Migration 0038 adds `corpus_document_pages`** (expand-only, one table, no backfill; a document ingested earlier has no rows, which reads as *not recorded*). **Nothing has to be
 re-read on the first deploy:** no production environment or book library existed when this
 shipped (stated by the founders, 2026-10-17), so every document is first ingested under version
 3. The bump matters from the next change that moves the version: a batch run re-reads every
