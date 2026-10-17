@@ -126,6 +126,16 @@ on:
         required: false
         default: BAAI/bge-m3
         type: string
+      skip_diagram_browser:
+        description: >-
+          Skip the Diagram browser Docker build for this dispatch. Refused unless the run
+          carries an explicit test selection that does not include
+          tests/eulen/workspace/test_diagrams.py — the file whose renders need the image —
+          and the exclusion is disclosed in the run summary. Never available to push or
+          pull_request runs.
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -525,12 +535,49 @@ jobs:
             libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-noto-core
           uv run --frozen python -c "import weasyprint; print('WeasyPrint', weasyprint.__version__)"
 
+      # The build below can be skipped on an explicit dispatch (`skip_diagram_browser`), and
+      # only ever there: the input exists on `workflow_dispatch` alone, this step refuses a
+      # skip that carries no selection or that asks for the one file whose renders need the
+      # image, and the build's own condition re-checks the event name — so a push or
+      # pull_request run always builds it. What the skip trades away is said out loud, a
+      # warning and the run summary, rather than inferred from a step that is not there.
+      - name: Check the Diagram browser skip
+        id: check_diagram_skip
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_diagram_browser == true }}
+        env:
+          SELECTED_TESTS: ${{ inputs.tests }}
+        run: |
+          if [ -z "$SELECTED_TESTS" ]; then
+            echo "::error::skip_diagram_browser needs an explicit, nonempty test selection."
+            exit 1
+          fi
+          case "$SELECTED_TESTS" in
+            *tests/eulen/workspace/test_diagrams.py*)
+              echo "::error::The selection includes tests/eulen/workspace/test_diagrams.py, whose renders need the Diagram browser image."
+              exit 1
+              ;;
+          esac
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+          echo "::warning::skip_diagram_browser is set: the Diagram browser Docker build is skipped, and tests/eulen/workspace/test_diagrams.py is excluded from this dispatch's selection \`$SELECTED_TESTS\`."
+          {
+            echo "## Diagram browser skipped"
+            echo ""
+            echo "This \`workflow_dispatch\` run set \`skip_diagram_browser\`, so the Docker build of"
+            echo "\`deploy/diagram-browser\` did not run and no render went through the deployment's image."
+            echo "The selection carried: \`$SELECTED_TESTS\`."
+            echo ""
+            echo "The path exists for dispatches only — a push or pull_request run always builds the"
+            echo "image — and a selection naming \`tests/eulen/workspace/test_diagrams.py\` is refused,"
+            echo "so the exclusion cannot silently hollow out a merge gate."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       # §16.4.1's Mermaid renders run in Eulen's diagram browser, and the suite renders through
       # the very image a deployment runs: built from `deploy/diagram-browser/`, started with a
       # throwaway token, and named to the tests in EULEN_TEST_DIAGRAM_BROWSER_URL. A step of its
       # own, so an image that does not build or a server that does not come up fails the build
       # by name here, instead of letting `tests/eulen/workspace/test_diagrams.py`'s renders skip.
       - name: Diagram browser
+        if: ${{ github.event_name != 'workflow_dispatch' || steps.check_diagram_skip.outputs.skip != 'true' }}
         run: |
           token="$(openssl rand -hex 24)"
           docker build --file deploy/diagram-browser/Dockerfile --tag eulen-diagram-browser .
