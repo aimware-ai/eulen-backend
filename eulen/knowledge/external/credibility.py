@@ -48,11 +48,13 @@ already answer.
 from __future__ import annotations
 
 import math
+import re
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
+from urllib.parse import unquote
 
 from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -134,35 +136,65 @@ class CredibilitySignals:
         return None
 
 
+_RESOLVER_PREFIX: Final = re.compile(r"(?:https?://)?(?:(?:dx|www)\.)?doi\.org/", re.IGNORECASE)
+"""A DOI resolver's address, with or without a scheme and under any of its hosts.
+
+`dx.` is the legacy resolver host and `www.` is the one browsers are sent to; both, and the
+scheme-less form a reference manager writes into a `UR` or `url` field, name the same
+resolver as `https://doi.org/`."""
+
+_LABEL_PREFIX: Final = re.compile(r"(?:urn:)?doi:\s*", re.IGNORECASE)
+"""The `doi:` label (`DOI: 10.…`, `urn:doi:10.…`) a citation style or an export writes in front
+of a bare DOI. The space after the colon is the style's, not the identifier's."""
+
+_DOI_SHAPE: Final = re.compile(r"10\.\d+(?:\.\d+)*/.+")
+"""What a DOI is: the directory indicator `10.`, a registrant code of digits (which a registrant
+may subdivide with further dotted digits), a `/`, and a suffix. The DOI Handbook sets no bound
+on either part and allows any printable character in the suffix, a space included — Eulen's own
+provider records carry registered DOIs such as `10.59151/.vi4 & 5.72` — so none is imposed
+here; a value without this shape is not a DOI."""
+
+
 def normalise_doi(value: str | None) -> str | None:
-    """A DOI in the one form `source_records.doi` stores.
+    """A DOI in the one form `source_records.doi` stores, or `None` where `value` is not one.
 
     Lower-cased because a DOI is case-insensitive by specification, and stripped of every
-    wrapper providers put around it — Crossref returns the bare form, OpenAlex returns the
-    `https://doi.org/` form, and older records carry the `dx.doi.org` host under either
-    scheme. Storing two spellings would give one work two rows and make the retraction answer
-    depend on which provider found it, which is the one answer in this module that must be
+    wrapper providers and reference managers put around it — Crossref returns the bare form,
+    OpenAlex returns the `https://doi.org/` form, older records carry the `dx.doi.org` host,
+    and an export may write `doi.org/…` with no scheme, `DOI: …` with a space, or `urn:doi:…`.
+    Storing two spellings would give one work two rows and make the retraction answer depend on
+    which provider found it, which is the one answer in this module that must be
     single-valued.
 
-    **Every prefix is enumerated under both schemes, and a test covers each**, because the
-    failure mode is silent: a missed spelling does not raise, it creates a duplicate row that
-    §32.40's exclusion then only half applies to.
+    **A resolver link is a URL, and is read as one.** Its query and fragment are the link's, not
+    the identifier's (`doi.org` itself requires a `?` or `#` inside a DOI to be percent-encoded),
+    and what is left is percent-decoded, because `10.1000%2Fabc` is how a link spells
+    `10.1000/abc`. A bare DOI is not a URL and is left exactly as given, so a `?` or `%` that is
+    part of the identifier is kept.
+
+    **A value that is not a DOI is `None`, not a string that merely looks canonical.** This used
+    to return whatever was left once the known prefixes were gone, so a publisher URL or a
+    free-text `n/a` came back as a "DOI" and was stored, compared and looked up as one.
+
+    **Every spelling is enumerated by a test**, because the failure mode is silent: a missed
+    spelling does not raise, it creates a duplicate row that §32.40's exclusion then only half
+    applies to.
     """
     if not value:
         return None
-    candidate = value.strip().casefold()
-    for prefix in (
-        "https://doi.org/",
-        "http://doi.org/",
-        "https://dx.doi.org/",
-        "http://dx.doi.org/",
-        "doi:",
-    ):
-        if candidate.startswith(prefix):
-            candidate = candidate[len(prefix) :]
+    candidate = value.strip()
+    while True:
+        resolver = _RESOLVER_PREFIX.match(candidate)
+        label = _LABEL_PREFIX.match(candidate)
+        if resolver is not None:
+            candidate = candidate[resolver.end() :].partition("#")[0].partition("?")[0]
+            candidate = unquote(candidate).strip()
+        elif label is not None:
+            candidate = candidate[label.end() :].strip()
+        else:
             break
-    candidate = candidate.strip("/")
-    return candidate or None
+    candidate = candidate.casefold().strip("/")
+    return candidate if _DOI_SHAPE.fullmatch(candidate) else None
 
 
 def excluded(record: SourceRecord | None) -> bool:

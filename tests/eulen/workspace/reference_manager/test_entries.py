@@ -46,6 +46,26 @@ def test_normalise_doi_is_the_products_canonical_form_and_not_a_second_spelling(
     assert normalise_doi("https://doi.org/10.1234/abc/") == "10.1234/abc"
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "doi.org/10.1234/abc",
+        "https://www.doi.org/10.1234/ABC",
+        "DOI: 10.1234/abc",
+        "urn:doi:10.1234/abc",
+    ],
+)
+def test_normalise_doi_reads_the_spellings_a_reference_manager_writes(raw: str) -> None:
+    assert normalise_doi(raw) == "10.1234/abc"
+
+
+def test_normalise_doi_of_a_value_that_is_not_a_doi_is_none() -> None:
+    """The key §16.1 dedups on: a value that is not a DOI must not become one, or every record
+    carrying it is the same record."""
+    assert normalise_doi("n/a") is None
+    assert normalise_doi("https://publisher.example/article/7") is None
+
+
 def test_normalise_doi_of_none_or_empty_is_none() -> None:
     assert normalise_doi(None) is None
     assert normalise_doi("") is None
