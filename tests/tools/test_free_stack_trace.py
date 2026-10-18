@@ -9,7 +9,6 @@ test nothing.
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -154,7 +153,7 @@ async def test_no_credential_bearing_query_string_is_ever_recorded(
     async with trace.web() as client:
         record = await ask(ArxivProvider(client))
 
-    serialised = json.dumps(record.as_dict())
+    serialised = repr(record.attempts)
     assert "search_query" not in serialised
     assert "max_results" not in serialised
     assert "?" not in serialised
@@ -355,7 +354,7 @@ async def test_the_client_keeps_a_callers_own_event_hooks(monkeypatch: pytest.Mo
 # ---------------------------------------------------------------------- the record ---
 
 
-def test_a_record_serialises_to_plain_json() -> None:
+def test_a_records_call_time_is_the_deciding_attempts_and_its_wait_is_the_sum() -> None:
     record = trace.CallRecord(
         provider="arxiv",
         outcome=Outcome.RATE_LIMITED,
@@ -372,11 +371,8 @@ def test_a_record_serialises_to_plain_json() -> None:
         ),
     )
 
-    payload = json.loads(json.dumps(record.as_dict()))
-
-    assert payload["outcome"] == "rate_limited"
-    assert payload["attempts"][0]["exchanges"][0]["retry_after"] == "7"
-    assert payload["call_ms"] == 41 and payload["wait_ms"] == 3
+    assert record.call_ms == 41 and record.wait_ms == 3
+    assert record.attempts[0].exchanges[0].retry_after == "7"
 
 
 def test_a_skipped_provider_has_no_call_time_and_its_reason() -> None:
@@ -395,9 +391,9 @@ def test_a_skipped_provider_has_no_call_time_and_its_reason() -> None:
 async def test_the_pace_is_the_productions_own() -> None:
     pacer = Pacer({"arxiv": False, "pubmed": False, "openalex": False})
 
-    assert pacer.interval("arxiv") == pytest.approx(3.0)
-    assert pacer.interval("pubmed") == pytest.approx(1 / 3.0)
-    assert Pacer({"pubmed": True}).interval("pubmed") == pytest.approx(0.1)
+    assert pacer._interval["arxiv"] == pytest.approx(3.0)
+    assert pacer._interval["pubmed"] == pytest.approx(1 / 3.0)
+    assert Pacer({"pubmed": True})._interval["pubmed"] == pytest.approx(0.1)
 
 
 async def test_a_single_flight_provider_is_serialised_and_others_are_not() -> None:

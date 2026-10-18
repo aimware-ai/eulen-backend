@@ -437,10 +437,6 @@ class Assembly:
     told rather than only how much context the model had.
     """
 
-    def payload(self, *, attachment_byte_budget: int) -> list[dict[str, Any]]:
-        """The wire payload this assembly produces."""
-        return serialise(self.messages, attachment_byte_budget=attachment_byte_budget)
-
 
 def region_b(
     profile: Profile, memories: Sequence[str], situation: Situation | None = None

@@ -236,10 +236,6 @@ class PriceCatalog:
             seen_vendors.add(vendor_identity)
 
     @property
-    def models(self) -> tuple[ModelPrice, ...]:
-        return self._models
-
-    @property
     def versions(self) -> tuple[str, ...]:
         """Every entry's version — what `catalog.lock` pins."""
         return tuple(price.version for price in self._all)

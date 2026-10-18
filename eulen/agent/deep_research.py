@@ -1317,7 +1317,6 @@ class _Execution:
                     self.claimed.subscription,
                     reservation=self.turn.reservation,
                     calls=self.turn.recorded,
-                    vendor=self.turn.vendor_uses,
                     at=now,
                 )
                 message_id = message.id
@@ -1378,7 +1377,6 @@ class _Execution:
                     self.claimed.subscription,
                     reservation=self.turn.reservation,
                     calls=self.turn.recorded,
-                    vendor=self.turn.vendor_uses,
                     at=now,
                 )
                 report_back = await _report_origin(session, self.checkpoint.origin, "failed", None)

@@ -128,10 +128,6 @@ class Scenario:
         if abs(total - 1.0) > 1e-9 or set(self.tier_shares) - {"idle", "mach", "escape"}:
             raise ValueError("Tier shares must be idle/mach/escape and sum to one.")
 
-    @property
-    def seconds(self) -> float:
-        return sum(phase.seconds for phase in self.phases)
-
     def required_users(self) -> int:
         """How many students to seed so a student is rarely reused within one run.
 

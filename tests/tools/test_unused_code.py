@@ -18,13 +18,13 @@ the tree happened to be clean.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Final
 
 import pytest
-import vulture  # type: ignore[import-untyped]
 
-from tools.unused_code import SCAN_ROOTS, Allowance, Violation, check
+from tools.unused_code import SCAN_ROOTS, Allowance, UnusedCodeToolError, Violation, check
 
 DEAD: Final = "def orphaned() -> int:\n    return 1\n"
 """One module-level definition, and nothing in the project that references it."""
@@ -105,134 +105,255 @@ def test_an_allowance_that_no_longer_matches_is_reported(
     assert any("orphaned" in violation.message for violation in found), found
 
 
-INDEX: Final = (
-    "class Index:\n"
-    "    def lookup(self, key: str) -> str:\n"
-    "        return key\n"
-    "\n"
-    "    @property\n"
-    "    def size(self) -> int:\n"
-    "        return 0\n"
-)
-"""A class whose method and property are the definitions under test."""
+SHAPES: Final = '''\
+import logging
+from typing import Protocol
 
 
-def _attribute_project(root: Path, monkeypatch: pytest.MonkeyPatch, *, other: str) -> None:
-    """`INDEX` in one scan root and `other` in another, with the allow-list emptied.
+class Index:
+    def lookup(self, key: str) -> str:
+        return key
 
-    `other` always constructs `Index`, so the class itself is used and the only candidates are
-    the method and the property.
-    """
+    def forgotten(self) -> int:
+        return 0
+
+    @property
+    def size(self) -> int:
+        return 0
+
+
+class Other:
+    """Shares `lookup` and `size` with `Index`; nothing reaches either on an `Other`."""
+
+    def lookup(self, key: str) -> str:
+        return key
+
+    @property
+    def size(self) -> int:
+        return 1
+
+
+class Base:
+    def run(self) -> None: ...
+
+
+class Sub(Base):
+    def run(self) -> None: ...
+
+    def helper(self) -> None: ...
+
+
+class Child(Base):
+    pass
+
+
+class Speaks(Protocol):
+    def speak(self) -> str: ...
+
+
+class Dog:
+    def speak(self) -> str:
+        return "woof"
+
+
+class Cat:
+    def speak(self, loudly: bool) -> str:
+        return "meow" if loudly else "mew"
+
+
+class Handler(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None: ...
+
+    def stray(self) -> None: ...
+
+
+class Dynamic:
+    def by_string(self) -> int:
+        return 1
+
+    def via_untyped(self) -> int:
+        return 2
+
+    def never(self) -> int:
+        return 3
+'''
+"""Every case the rule has to tell apart, in one project: see `EXPECTED_UNREACHED`."""
+
+USES: Final = """\
+from typing import Any
+
+from config.shapes import Base, Cat, Child, Dog, Dynamic, Handler, Index, Other, Speaks, Sub
+
+
+def use(untyped: Any) -> None:
+    index = Index()
+    print(index.lookup("a"), index.size)
+    forgotten = 1  # a variable of that name reaches no method
+    print(forgotten)
+    base: Base = Sub()
+    base.run()
+    Child().run()
+    animal: Speaks = Dog()
+    animal.speak()
+    getattr(Dynamic(), "by_string")
+    untyped.via_untyped()
+    print(Other(), Cat(), Handler())
+
+
+use(None)
+"""
+
+EXPECTED_UNREACHED: Final = {
+    ("Index", "forgotten"),  # a variable called `forgotten` is not a call of the method
+    ("Other", "lookup"),  # `lookup` is reached on an `Index`, which is not an `Other`
+    ("Other", "size"),
+    ("Sub", "helper"),
+    ("Cat", "speak"),  # its signature does not satisfy `Speaks`, so a `Speaks` call is not its
+    ("Handler", "stray"),
+    ("Dynamic", "never"),
+}
+
+
+def _unreached(violations: list[Violation]) -> set[tuple[str, str]]:
+    found: set[tuple[str, str]] = set()
+    for violation in violations:
+        match = re.search(r"(?:method|property) (\w+)\.(\w+) is never accessed", violation.message)
+        if match is not None:
+            found.add((match.group(1), match.group(2)))
+    return found
+
+
+def _shapes_project(root: Path) -> Path:
     for scanned in SCAN_ROOTS:
         (root / scanned).mkdir(parents=True, exist_ok=True)
-    (root / SCAN_ROOTS[0] / "index.py").write_text(INDEX, encoding="utf-8")
-    (root / SCAN_ROOTS[1] / "other.py").write_text(
-        f"from config.index import Index\n\nindex = Index()\n{other}", encoding="utf-8"
-    )
-    monkeypatch.setattr("tools.unused_code.ALLOWANCES", ())
+        (root / scanned / "__init__.py").write_text("", encoding="utf-8")
+    (root / "config" / "shapes.py").write_text(SHAPES, encoding="utf-8")
+    (root / "eulen" / "uses.py").write_text(USES, encoding="utf-8")
+    return root
 
 
-def _names(violations: list[Violation]) -> set[str]:
-    return {
-        name for violation in violations for name in ("lookup", "size") if name in violation.message
-    }
+@pytest.fixture(scope="module")
+def shapes(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return _shapes_project(tmp_path_factory.mktemp("shapes"))
 
 
-def test_a_method_hidden_by_a_variable_of_the_same_name_is_reported(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.fixture(scope="module")
+def findings(shapes: Path) -> list[Violation]:
+    """The rule run once over `SHAPES` and `USES` with an empty allow-list."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("tools.unused_code.ALLOWANCES", ())
+        return check(shapes)
+
+
+def test_a_method_is_reached_by_the_type_of_its_receiver_and_by_nothing_else(
+    findings: list[Violation],
 ) -> None:
-    """Vulture counts the variable as a use of the method; nothing can call it that way.
-
-    This is the case that kept `GoldSet.document_of` alive: a local named `document_of` in
-    another module. The property is hidden by a variable the same way.
-    """
-    _attribute_project(
-        tmp_path,
-        monkeypatch,
-        other="lookup = {'a': 1}\nsize = len(lookup)\nprint(lookup, size)\n",
-    )
-
-    found = check(tmp_path)
-
-    assert _names(found) == {"lookup", "size"}, found
-    assert all("never accessed as an attribute" in violation.message for violation in found)
+    """The whole contract in one assertion: exactly the seven definitions below, and none of
+    the nine that are reached (`Index.lookup`, `Index.size`, `Base.run`, `Sub.run`, `Dog.speak`,
+    `Handler.emit`, `Dynamic.by_string`, `Dynamic.via_untyped`, and `Child` inheriting
+    `Base.run`)."""
+    assert _unreached(findings) == EXPECTED_UNREACHED, findings
+    assert len(findings) == len(EXPECTED_UNREACHED), "nothing else is reported either"
 
 
-def test_a_method_and_a_property_that_are_accessed_are_not_reported(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_same_named_method_of_another_class_does_not_conceal_an_unused_one(
+    findings: list[Violation],
 ) -> None:
-    _attribute_project(tmp_path, monkeypatch, other="print(index.lookup('a'), index.size)\n")
+    """The blind spot a name-based check has: `Index.lookup` is called, so a check that asks only
+    whether the name `lookup` appears calls `Other.lookup` alive too. A property is hidden the
+    same way."""
+    found = _unreached(findings)
 
-    assert check(tmp_path) == []
+    assert ("Other", "lookup") in found and ("Index", "lookup") not in found
+    assert ("Other", "size") in found and ("Index", "size") not in found
 
 
-def test_a_name_looked_up_with_getattr_is_a_reach(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_variable_of_the_same_name_reaches_no_method(findings: list[Violation]) -> None:
+    assert ("Index", "forgotten") in _unreached(findings)
+
+
+def test_a_call_through_a_base_reaches_the_override_and_the_inherited_definition(
+    findings: list[Violation],
 ) -> None:
-    _attribute_project(
-        tmp_path,
-        monkeypatch,
-        other="print(getattr(index, 'lookup')('a'), getattr(index, 'size', None))\n",
-    )
+    found = _unreached(findings)
 
-    assert check(tmp_path) == []
+    assert ("Sub", "run") not in found  # called as a `Base`
+    assert ("Base", "run") not in found  # called as a `Child`, which inherits it
+    assert ("Sub", "helper") in found
 
 
-def test_a_string_that_is_not_a_lookup_is_not_a_reach(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_call_through_a_protocol_reaches_exactly_the_classes_that_satisfy_it(
+    findings: list[Violation],
 ) -> None:
-    """A dict key spelled like a method reaches nothing, so it must not keep the method alive."""
-    _attribute_project(
-        tmp_path,
-        monkeypatch,
-        other="lookup = 1\nsize = 2\nprint({'lookup': lookup, 'size': size})\n",
-    )
+    found = _unreached(findings)
 
-    assert _names(check(tmp_path)) == {"lookup", "size"}
+    assert ("Dog", "speak") not in found
+    assert ("Cat", "speak") in found
 
 
-def test_an_allowance_covers_a_method_the_attribute_check_found(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_an_override_of_a_method_defined_outside_the_roots_is_called_by_its_framework(
+    findings: list[Violation],
 ) -> None:
-    """The same allow-list serves both checks, and its stale-entry rule applies to it."""
-    _attribute_project(tmp_path, monkeypatch, other="lookup = 1\nsize = 2\nprint(lookup, size)\n")
-    monkeypatch.setattr(
-        "tools.unused_code.ALLOWANCES",
-        tuple(
-            Allowance(
-                path=f"{SCAN_ROOTS[0]}/index.py", name=name, kind=kind, reason="a written reason"
-            )
-            for name, kind in (("lookup", "method"), ("size", "property"))
-        ),
+    """`logging.Handler.emit` is called by the logging module, which nothing here references, so
+    the override needs no allowance — and a method beside it that overrides nothing does."""
+    found = _unreached(findings)
+
+    assert ("Handler", "emit") not in found
+    assert ("Handler", "stray") in found
+
+
+def test_a_getattr_string_and_an_untyped_receiver_are_both_possible_reaches(
+    findings: list[Violation],
+) -> None:
+    """Where the type is not known the answer is "possibly reached": the only direction that
+    cannot report a live method as dead."""
+    found = _unreached(findings)
+
+    assert ("Dynamic", "by_string") not in found
+    assert ("Dynamic", "via_untyped") not in found
+    assert ("Dynamic", "never") in found
+
+
+def test_an_allowance_naming_a_class_silences_that_class_and_no_other(shapes: Path) -> None:
+    allowance = Allowance(
+        path="config/shapes.py",
+        name="lookup",
+        kind="method",
+        reason="a written reason",
+        class_name="Other",
     )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("tools.unused_code.ALLOWANCES", (allowance,))
+        found = _unreached(check(shapes))
 
-    assert check(tmp_path) == []
+    assert found == EXPECTED_UNREACHED - {("Other", "lookup")}
 
-    _attribute_project(tmp_path, monkeypatch, other="print(index.lookup('a'), index.size)\n")
-    monkeypatch.setattr(
-        "tools.unused_code.ALLOWANCES",
-        (
-            Allowance(
-                path=f"{SCAN_ROOTS[0]}/index.py",
-                name="lookup",
-                kind="method",
-                reason="now accessed, so no longer a claim about this code",
-            ),
-        ),
+
+def test_an_allowance_for_a_class_that_does_not_have_the_finding_is_stale(shapes: Path) -> None:
+    """`Index.lookup` is reached, so an entry saying it is not is a claim about the code that is
+    not true; and it does not silence `Other.lookup`, which a name-only entry would have."""
+    allowance = Allowance(
+        path="config/shapes.py",
+        name="lookup",
+        kind="method",
+        reason="a written reason",
+        class_name="Index",
     )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("tools.unused_code.ALLOWANCES", (allowance,))
+        found = check(shapes)
 
-    stale = check(tmp_path)
-    assert len(stale) == 1 and "no longer matches a finding" in stale[0].message, stale
+    assert ("Other", "lookup") in _unreached(found)
+    assert any("allowance for Index.'lookup'" in violation.message for violation in found), found
 
 
-def test_the_analyser_still_exposes_the_definitions_the_attribute_check_reads() -> None:
-    """`defined_methods` and `defined_props` are attributes of `vulture.Vulture`, not documented
-    API, and the check cannot run without them. A release that moved them must fail here by
-    name instead of passing a rule that has stopped looking."""
-    analyser = vulture.Vulture()
+def test_a_root_that_cannot_be_parsed_is_a_failure_and_not_a_pass(tmp_path: Path) -> None:
+    """A rule that exits 0 because its analysis could not run has stopped enforcing anything."""
+    _shapes_project(tmp_path)
+    (tmp_path / "eulen" / "broken.py").write_text("def broken(:\n", encoding="utf-8")
 
-    assert isinstance(analyser.defined_methods, list)
-    assert isinstance(analyser.defined_props, list)
+    with pytest.raises(UnusedCodeToolError):
+        check(tmp_path)
 
 
 def test_a_scan_root_that_moved_is_reported(tmp_path: Path) -> None:

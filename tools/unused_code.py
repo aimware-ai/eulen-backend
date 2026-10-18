@@ -52,16 +52,14 @@ fails the build so it cannot outlive the code it describes.
 **A name is not a reach, and vulture cannot tell them apart.** Vulture counts every occurrence
 of a spelling as a use of every definition spelled that way, so a local variable, a parameter or
 a dict named `document_of` anywhere in the scanned roots keeps a dead `GoldSet.document_of`
-alive. A method or a property is reached only as `obj.name` (or by `getattr(obj, "name")`), so
-for those two kinds the rule also asks the question vulture does not: is the name ever accessed
-as an attribute? A definition nothing accesses is reported even though vulture passed it.
-Measured the first time this ran, that was seventeen definitions: four with no reference at all,
-and thirteen reached by nothing but their own tests or a framework's dispatch — among them
-`GoldSet.document_of`, hidden by a local variable of that name in `tools/stop_pilot_report.py`.
-It is still a check by name: two classes that share a method name cover for each other
-(`TriageScore.recall` is reached because other classes have a `recall`), and closing that needs
-the type information `mypy` has, not an AST walk. What it removes is the far commoner cover, a
-bare variable, which is not even the same kind of name.
+alive — and so does a *method* of another class with the same name. A module-level function or
+a class is reached by a bare name, so vulture's reading is right for them. A method or a
+property is reached only as `obj.name`, which depends on what `obj` is, so for those two kinds
+the question is answered by `tools/member_reach.py` from the types `mypy` computes, and vulture's
+own findings of those kinds are not used. `Reranker.is_configured` is the instructive case: a
+`Protocol` member with three implementations and no reader, kept alive by every other class that
+has an `is_configured`. The first run of the typed rule found a score of such definitions beside
+it, now resolved; `tools/member_reach.py` states what the rule still cannot see.
 
 Two failure modes that a bare invocation of vulture would leave open are closed here, in the
 same shape `tools/model_experience` closes its own:
@@ -96,15 +94,16 @@ in the lint job beside `tools/model_experience`.
 
 from __future__ import annotations
 
-import ast
 import sys
 from dataclasses import dataclass
-from fnmatch import fnmatch
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType
-from typing import Final
+from typing import TYPE_CHECKING, Final
+
+if TYPE_CHECKING:
+    from tools.member_reach import Member
 
 SCAN_ROOTS: Final[tuple[str, ...]] = ("config", "eulen", "tools", "vendors")
 """What is scanned: the four roots `[tool.mypy] files` checks, less `tests`.
@@ -135,18 +134,11 @@ vulture scanned). Below 60 the report fills with names whose only reader is a de
 library, which is the noise the allow-list would have to absorb.
 """
 
-REPORTED_KINDS: Final[frozenset[str]] = frozenset({"class", "function", "method", "property"})
-"""The vulture item kinds this rule fails on. See the module docstring for why `variable`
-and `attribute` are not among them."""
-
-ATTRIBUTE_REACHED_KINDS: Final[frozenset[str]] = frozenset({"method", "property"})
-"""The kinds only an attribute access can reach, so a bare name of the same spelling is no use.
-
-A `function` or a `class` is reached by a bare name (or imported under it), so vulture's reading
-is right for them; a `method` or a `property` is `obj.name`, and nothing else."""
-
-NAME_LOOKUPS: Final[frozenset[str]] = frozenset({"getattr", "hasattr", "setattr", "delattr"})
-"""The builtins whose second argument, written as a string, reaches an attribute by name."""
+REPORTED_KINDS: Final[frozenset[str]] = frozenset({"class", "function"})
+"""The vulture item kinds this rule takes from vulture. See the module docstring for why
+`variable` and `attribute` are not among them, and why `method` and `property` are answered
+by `tools/member_reach.py` instead: a bare name reaches a function or a class, and only a typed
+`obj.name` reaches a method or a property."""
 
 IGNORED_DECORATORS: Final[tuple[str, ...]] = (
     "@router.*",  # FastAPI: `@router.get(...)`, `@router.post(...)` — reached by the router.
@@ -200,6 +192,10 @@ class Allowance:
     name: str
     kind: str
     reason: str
+    class_name: str | None = None
+    """The class a method or property belongs to. Given, it narrows the entry to that class, so
+    it cannot silence a same-named member of another class in the same file; left out, it covers
+    the name wherever the file defines it (a function, or a method no other class shares)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,11 +218,13 @@ class Deferral:
 ALLOWANCES: Final[tuple[Allowance, ...]] = (
     # Pydantic Settings calls this hook by name from the class it is defined on; the method
     # name is the interface, and no call site exists to find (`config/base.py`'s own
-    # docstring on it records the same thing).
+    # docstring on it records the same thing). Its base is `pydantic_settings.BaseSettings`,
+    # which the analysis does not follow, so it cannot see this is an override.
     Allowance(
         path="config/base.py",
         name="settings_customise_sources",
         kind="method",
+        class_name="AppSettings",
         reason="`pydantic-settings` invokes it by name to build the sources list",
     ),
     # Reached by uvicorn's import string, not by a call: `Procfile:53` and `railway.json:7`
@@ -245,60 +243,33 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
         path="eulen/workspace/diagrams.py",
         name="model_post_init",
         kind="method",
+        class_name="ChartSpec",
         reason="Pydantic v2's model hook, called by the generated constructor",
     ),
-    # `http.server` dispatches by method name (`do_<COMMAND>`), and `log_message` is its
-    # own logging seam — both are only ever reached from `BaseHTTPRequestHandler.handle`.
+    # `http.server` dispatches by method name: `BaseHTTPRequestHandler` defines no `do_POST`
+    # or `do_GET` to override, and calls whichever `do_<COMMAND>` the subclass has through
+    # `getattr`. (`log_message`, `handle_starttag` and the like are different: the base class
+    # defines them, so overriding one is reached by definition and needs no entry.)
     Allowance(
         path="tools/collector.py",
         name="do_POST",
         kind="method",
-        reason="`BaseHTTPRequestHandler` dispatches the request to `do_<COMMAND>`",
+        class_name="Handler",
+        reason="`BaseHTTPRequestHandler` dispatches the request to `do_<COMMAND>` by name",
     ),
-    Allowance(
-        path="tools/collector.py",
-        name="log_message",
-        kind="method",
-        reason="`BaseHTTPRequestHandler`'s logging hook, overridden to stay quiet",
-    ),
-    # `HTMLParser.feed` calls these three by name as it walks the document; `parse_page`
-    # constructs the parser and feeds it, which is the only entry point.
-    Allowance(
-        path="tools/identity_bakeoff/flows.py",
-        name="handle_starttag",
-        kind="method",
-        reason="`HTMLParser.feed` dispatch",
-    ),
-    Allowance(
-        path="tools/identity_bakeoff/flows.py",
-        name="handle_endtag",
-        kind="method",
-        reason="`HTMLParser.feed` dispatch",
-    ),
-    Allowance(
-        path="tools/identity_bakeoff/flows.py",
-        name="handle_data",
-        kind="method",
-        reason="`HTMLParser.feed` dispatch",
-    ),
-    # The mock provider host: same `http.server` dispatch as the collector above.
     Allowance(
         path="tools/identity_bakeoff/mock_providers.py",
         name="do_GET",
         kind="method",
-        reason="`BaseHTTPRequestHandler` dispatches the request to `do_<COMMAND>`",
+        class_name="Handler",
+        reason="`BaseHTTPRequestHandler` dispatches the request to `do_<COMMAND>` by name",
     ),
     Allowance(
         path="tools/identity_bakeoff/mock_providers.py",
         name="do_POST",
         kind="method",
-        reason="`BaseHTTPRequestHandler` dispatches the request to `do_<COMMAND>`",
-    ),
-    Allowance(
-        path="tools/identity_bakeoff/mock_providers.py",
-        name="log_message",
-        kind="method",
-        reason="`BaseHTTPRequestHandler`'s logging hook, overridden to stay quiet",
+        class_name="Handler",
+        reason="`BaseHTTPRequestHandler` dispatches the request to `do_<COMMAND>` by name",
     ),
     # Dispatch by name: `MockProviders.handle` builds the method name from the host
     # (`getattr(self, f"_route_{provider}"`), and `PROVIDER_OF_HOST` is what supplies
@@ -308,37 +279,53 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
         path="tools/identity_bakeoff/mock_providers.py",
         name="_route_google",
         kind="method",
+        class_name="Mock",
         reason='`getattr(self, f"_route_{provider}")` in `handle`',
     ),
     Allowance(
         path="tools/identity_bakeoff/mock_providers.py",
         name="_route_apple",
         kind="method",
+        class_name="Mock",
         reason='`getattr(self, f"_route_{provider}")` in `handle`',
     ),
     Allowance(
         path="tools/identity_bakeoff/mock_providers.py",
         name="_route_facebook",
         kind="method",
+        class_name="Mock",
         reason='`getattr(self, f"_route_{provider}")` in `handle`',
     ),
     Allowance(
         path="tools/identity_bakeoff/mock_providers.py",
         name="_route_microsoft",
         kind="method",
+        class_name="Mock",
         reason='`getattr(self, f"_route_{provider}")` in `handle`',
     ),
     Allowance(
         path="tools/identity_bakeoff/mock_providers.py",
         name="_route_x",
         kind="method",
+        class_name="Mock",
         reason='`getattr(self, f"_route_{provider}")` in `handle`',
     ),
     Allowance(
         path="tools/identity_bakeoff/mock_providers.py",
         name="_route_turnstile",
         kind="method",
+        class_name="Mock",
         reason='`getattr(self, f"_route_{provider}")` in `handle`',
+    ),
+    # Substituted for a module: `clock_ahead` does `setattr(IDENTITY, "time", _Time)`, so the
+    # verifier's own `time.monotonic()` reaches this one, through a name the checker types as
+    # the `time` module's.
+    Allowance(
+        path="tools/identity_bakeoff/eulen_verifier.py",
+        name="monotonic",
+        kind="method",
+        class_name="_Time",
+        reason="stands in for `time.monotonic` once `clock_ahead` replaces the module attribute",
     ),
     # The three below are the calibration's test-facing seams, and each is the *only*
     # reader of a committed artifact: `eval/economics/calibration.env` (the serving
@@ -373,6 +360,7 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
         path="tools/free_stack_trace.py",
         name="is_open",
         kind="method",
+        class_name="Circuit",
         reason="the only observation of the breaker's open state; `allow` mutates as it reads",
     ),
     # The same reading of a breaker, in the admission controller production runs:
@@ -384,6 +372,7 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
         path="eulen/inference/admission.py",
         name="breaker_state",
         kind="method",
+        class_name="AdmissionController",
         reason="the only observation of the breaker's state; the tests assert transitions",
     ),
     # §10.7.2's metered cost line: the counter behind it is incremented once per billed
@@ -395,29 +384,27 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
         path="eulen/knowledge/external/providers/openalex.py",
         name="searches",
         kind="property",
+        class_name="OpenAlexProvider",
         reason="the billed-search counter §10.7.2 records; read by the suite that pins it",
     ),
-    # The five below are found by the attribute check, not by vulture: a variable or argument of
-    # the same spelling kept vulture from reporting each, and nothing accesses any of them as an
-    # attribute. Each is kept for a reason that is written down rather than assumed.
-    #
-    # The notification channel's replay, as a list. The live stream is `StreamHub.follow` over
-    # `NotificationStream.key` (`GET /v1/events`, `Last-Event-ID`); this is how a suite reads
-    # what a job published to a student without opening a stream, and nothing else observes it.
+    # The two below are observations a suite makes of a stream the live path reads another
+    # way. A student's connection follows a generation's buffer and the notification channel
+    # through `StreamHub.follow` over the same keys (`GET /v1/events`, `Last-Event-ID`); these
+    # read the same entries as a list, which is how a suite checks what a job or a turn
+    # published without opening a stream, and nothing else observes it.
+    Allowance(
+        path="eulen/chat/streaming.py",
+        name="replay",
+        kind="method",
+        class_name="GenerationStream",
+        reason="the suite's reader of what a generation's buffer holds",
+    ),
     Allowance(
         path="eulen/chat/streaming.py",
         name="since",
         kind="method",
+        class_name="NotificationStream",
         reason="the suite's reader of what was published to a student's channel",
-    ),
-    # What the application wiring registered with `/health/ready`. `evaluate` returns the same
-    # names but runs every configured probe to do it, which is the thing the registration tests
-    # are not about.
-    Allowance(
-        path="eulen/observability/health.py",
-        name="names",
-        kind="property",
-        reason="the only observation of what the wiring registered, short of running the probes",
     ),
     # `LedgerLine`'s docstring states the audit property this serves: a line's `price_version`
     # is "resolvable with `PriceCatalog.by_version` forever, because the catalog is
@@ -427,23 +414,26 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
         path="eulen/accounts/pricing/catalog.py",
         name="by_version",
         kind="method",
+        class_name="PriceCatalog",
         reason="the audit lookup `LedgerLine` promises; the suite is its reader",
     ),
     # §10.3.3's published ratio is a pair, and `quality.score_triage` is the obligation that
     # publishes it (`OPERATIONS.md` names it): a labelled sample does not exist in production,
-    # so the suite is the caller until one does. `recall` is its other half.
+    # so the suite is the caller until one does. Each half is named, because a pair with one
+    # half deleted is not the ratio the architecture publishes.
     Allowance(
         path="eulen/knowledge/ingestion/quality.py",
         name="precision",
         kind="property",
+        class_name="TriageScore",
         reason="half of §10.3.3's published triage ratio; `score_triage` is the stated obligation",
     ),
-    # The `logging` module calls `emit` on every record a handler is attached to.
     Allowance(
-        path="tools/free_stack_rank.py",
-        name="emit",
-        kind="method",
-        reason="`logging.Handler` dispatch, called by the logging module for each record",
+        path="eulen/knowledge/ingestion/quality.py",
+        name="recall",
+        kind="property",
+        class_name="TriageScore",
+        reason="half of §10.3.3's published triage ratio; `score_triage` is the stated obligation",
     ),
 )
 
@@ -496,31 +486,30 @@ def _relative(path: Path, base: Path) -> str:
         return path.as_posix()
 
 
-def _attribute_names(base: Path) -> set[str]:
-    """Every name the scanned roots reach as `obj.name`, or look up as `getattr(obj, "name")`.
+def _unreached_members(base: Path) -> list[Member]:
+    """Methods and properties nothing reaches, by type — see `tools/member_reach.py`.
 
-    The question vulture cannot answer for a method or a property. A string constant on its own
-    is not a lookup — a dict key spelled like a method reaches nothing — so only the second
-    argument of `getattr`, `hasattr`, `setattr` and `delattr` counts.
+    `mypy` is the project's type checker and is installed wherever this runs, but a missing one
+    is reported the way a missing `vulture` is: as a failure with the command to fix it, and
+    never as a rule that passed because it could not look.
     """
-    names: set[str] = set()
-    for root in SCAN_ROOTS:
-        for path in sorted((base / root).rglob("*.py")):
-            if any(fnmatch(path.as_posix(), pattern) for pattern in EXCLUDED_PATHS):
-                continue
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), str(path))):
-                if isinstance(node, ast.Attribute):
-                    names.add(node.attr)
-                elif (
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Name)
-                    and node.func.id in NAME_LOOKUPS
-                    and len(node.args) >= 2
-                    and isinstance(node.args[1], ast.Constant)
-                    and isinstance(node.args[1].value, str)
-                ):
-                    names.add(node.args[1].value)
-    return names
+    if find_spec("mypy") is None:
+        raise UnusedCodeToolError(
+            "mypy is not installed, so the §8.9 dead-code rule cannot tell which method a call "
+            "reaches. It is a `dev` dependency: `uv sync --all-groups`, or "
+            "`uv run --frozen python -m tools.unused_code` from a synchronised environment."
+        )
+    from tools.member_reach import ReachAnalysisError, unreached_members
+
+    try:
+        return unreached_members(
+            base,
+            roots=SCAN_ROOTS,
+            excluded=EXCLUDED_PATHS,
+            ignored_decorators=IGNORED_DECORATORS,
+        )
+    except ReachAnalysisError as error:
+        raise UnusedCodeToolError(str(error)) from error
 
 
 def check(base: Path) -> list[Violation]:
@@ -546,64 +535,68 @@ def check(base: Path) -> list[Violation]:
         exclude=list(EXCLUDED_PATHS),
     )
 
-    allowances = {(item.path, item.name, item.kind): item for item in ALLOWANCES}
+    allowances = {(item.path, item.name, item.kind, item.class_name): item for item in ALLOWANCES}
     deferrals = {(item.path, item.name, item.kind): item for item in DEFERRALS}
     violations: list[Violation] = []
-    matched: set[tuple[str, str, str]] = set()
+    matched: set[tuple[str, str, str, str | None]] = set()
+    deferred: set[tuple[str, str, str]] = set()
 
-    unused = [
-        item
+    findings: list[tuple[Path, int, str, str, str | None, str]] = [
+        (
+            Path(item.filename),
+            item.first_lineno,
+            item.name,
+            item.typ,
+            None,
+            f"{item.message} ({item.confidence}% confidence)",
+        )
         for item in scanner.get_unused_code(min_confidence=MIN_CONFIDENCE)
         if item.typ in REPORTED_KINDS
     ]
-    listed = {(item.filename, item.first_lineno) for item in unused}
-    reached = _attribute_names(base)
-    # Vulture passed these because a bare name of the same spelling exists somewhere; nothing
-    # accesses them as an attribute, which is the only way either kind is reached.
-    hidden = [
-        item
-        for item in (*scanner.defined_methods, *scanner.defined_props)
-        if item.typ in ATTRIBUTE_REACHED_KINDS
-        and item.name not in reached
-        and (item.filename, item.first_lineno) not in listed
-    ]
-
-    for item in (*unused, *hidden):
-        key = (_relative(Path(item.filename), base), item.name, item.typ)
-        allowance = allowances.get(key)
-        if allowance is not None:
-            matched.add(key)
-            continue
-        if key in deferrals:
-            # Printed, not suppressed: the finding is real and its owner is named.
-            matched.add(key)
+    for member in _unreached_members(base):
         reason = (
-            f"{item.typ} {item.name!r} is never accessed as an attribute (a variable or "
-            "argument of the same spelling is what kept vulture from reporting it)"
-            if item in hidden
-            else f"{item.message} ({item.confidence}% confidence)"
+            f"{member.kind} {member.owner}.{member.name} is never accessed on an object of its "
+            "class or of a class related to it"
         )
-        violations.append(
-            Violation(
-                Path(item.filename),
-                f"{reason}. Nothing in {', '.join(SCAN_ROOTS)} references it. Delete it, or add "
-                "an allowance naming the reference vulture cannot see.",
-                item.first_lineno,
+        if member.unresolved:
+            reason += (
+                " (the class has a base the checker could not resolve; if a framework calls "
+                "it, say which in an allowance)"
             )
-        )
+        findings.append((member.path, member.line, member.name, member.kind, member.owner, reason))
+
+    for path, line, name, kind, owner, reason in findings:
+        relative = _relative(path, base)
+        for key in ((relative, name, kind, owner), (relative, name, kind, None)):
+            if key in allowances:
+                matched.add(key)
+                break
+        else:
+            if (relative, name, kind) in deferrals:
+                # Printed, not suppressed: the finding is real and its owner is named.
+                deferred.add((relative, name, kind))
+            violations.append(
+                Violation(
+                    path,
+                    f"{reason}. Nothing in {', '.join(SCAN_ROOTS)} references it. Delete it, "
+                    "or add an allowance naming the reference the analysis cannot see.",
+                    line,
+                )
+            )
 
     for key, allowance in allowances.items():
         if key not in matched:
             violations.append(
                 Violation(
                     base / allowance.path,
-                    f"allowance for {allowance.name!r} ({allowance.kind}) no longer matches a "
+                    f"allowance for {allowance.class_name + '.' if allowance.class_name else ''}"
+                    f"{allowance.name!r} ({allowance.kind}) no longer matches a "
                     f"finding, so its reason — {allowance.reason} — is no longer a claim about "
                     "this code. Remove the entry.",
                 )
             )
-    for key, deferral in deferrals.items():
-        if key not in matched:
+    for deferral_key, deferral in deferrals.items():
+        if deferral_key not in deferred:
             violations.append(
                 Violation(
                     base / deferral.path,

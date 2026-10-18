@@ -167,17 +167,6 @@ class CallRecord:
         takes to answer."""
         return self.attempts[-1].call_ms if self.attempts else None
 
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "provider": self.provider,
-            "outcome": self.outcome.value,
-            "started_at": self.started_at.isoformat() if self.started_at else None,
-            "wait_ms": self.wait_ms,
-            "call_ms": self.call_ms,
-            "note": self.note,
-            "attempts": [attempt.as_dict() for attempt in self.attempts],
-        }
-
 
 @dataclass(frozen=True, slots=True)
 class Retry:
@@ -240,10 +229,6 @@ class Pacer:
             self._next[name] = 0.0
             self._locks[name] = asyncio.Lock()
             self._flight[name] = asyncio.Semaphore(1) if policy.single_flight else None
-
-    def interval(self, provider: str) -> float:
-        """Seconds between call starts for `provider`."""
-        return self._interval[provider]
 
     async def acquire(self, provider: str) -> None:
         """Wait until `provider` may be called."""

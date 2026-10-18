@@ -173,12 +173,6 @@ class Redactor:
             redacted = pattern.sub(replacement, redacted)
         return redacted
 
-    def field(self, name: str, value: object) -> object:
-        """Redact one structured field, by its name and then by its contents."""
-        if is_credential_field(name) or is_content_field(name):
-            return REDACTED
-        return self.value(value)
-
     def value(self, value: object, _depth: int = 0) -> object:
         """Redact a structured value whose own name gave no reason to redact it."""
         if _depth >= _MAX_DEPTH:

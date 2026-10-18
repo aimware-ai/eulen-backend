@@ -170,15 +170,6 @@ class DevelopmentSpend:
         self._vendors: dict[Vendor, VendorTally] = {}
 
     @property
-    def activity(self) -> Activity:
-        return self._activity
-
-    @property
-    def total(self) -> Usage:
-        """Everything recorded so far, for the run report."""
-        return self._total
-
-    @property
     def calls(self) -> int:
         return self._calls
 

@@ -71,15 +71,17 @@ def test_content_matching_is_exact_not_substring() -> None:
 
 
 def test_credential_field_value_is_replaced(redactor: Redactor) -> None:
-    assert redactor.field("inference_api_key", "whatever-it-is") == REDACTED
+    assert redactor.mapping({"inference_api_key": "whatever-it-is"}) == {
+        "inference_api_key": REDACTED
+    }
 
 
 def test_content_field_value_is_replaced(redactor: Redactor) -> None:
-    assert redactor.field("content", "ما هي قوانين نيوتن؟") == REDACTED
+    assert redactor.mapping({"content": "ما هي قوانين نيوتن؟"}) == {"content": REDACTED}
 
 
 def test_ordinary_field_value_survives(redactor: Redactor) -> None:
-    assert redactor.field("thread_id", "01998f0e") == "01998f0e"
+    assert redactor.mapping({"thread_id": "01998f0e"}) == {"thread_id": "01998f0e"}
 
 
 def test_nested_mappings_are_walked(redactor: Redactor) -> None:

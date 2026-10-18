@@ -657,7 +657,7 @@ def test_the_pace_of_the_before_arm_is_the_campaigns_own_pacer() -> None:
     limiter = campaign.PacerLimiter(pacer, "arxiv")
 
     assert isinstance(limiter, grading.Limiter)
-    assert pacer.interval("arxiv") == pytest.approx(3.0)
+    assert pacer._interval["arxiv"] == pytest.approx(3.0)
 
 
 def test_the_recorder_says_what_the_pre_c4_gate_would_have_done_and_what_language_the_text_is() -> (

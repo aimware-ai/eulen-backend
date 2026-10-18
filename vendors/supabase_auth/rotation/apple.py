@@ -40,10 +40,6 @@ class ClientSecret:
     issued_at: int
     expires_at: int
 
-    @property
-    def seconds_left(self) -> int:
-        return self.expires_at - int(time.time())
-
 
 def fingerprint(private_key_pem: bytes) -> str:
     """A stable identity for the signing key, so a rotation is auditable without the key itself."""

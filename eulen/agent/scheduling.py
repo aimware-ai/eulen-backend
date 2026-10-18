@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from importlib.resources import files
@@ -345,20 +344,8 @@ def validate_recurrence(rrule_text: str, *, timezone_name: str, now: datetime) -
     _prove_interval(rule, zone, now)
 
 
-@dataclass(frozen=True, slots=True)
-class DeadlineWindow:
-    """A one-shot `deadline` task's own schedule (§14.2): due once, at the deadline
-    itself, never recurring."""
-
-    deadline_at: datetime
-
-    def next_run(self, *, after: datetime) -> datetime | None:
-        return self.deadline_at if self.deadline_at > after else None
-
-
 __all__ = [
     "MINIMUM_RECURRING_INTERVAL",
-    "DeadlineWindow",
     "IntervalTooShortError",
     "InvalidRecurrenceError",
     "InvalidTimezoneError",

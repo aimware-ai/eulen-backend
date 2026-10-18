@@ -123,7 +123,12 @@ class DependencyRegistry:
 
     @property
     def names(self) -> tuple[str, ...]:
-        """The registered names, in registration order."""
+        """The registered names, in registration order.
+
+        Read by the suites that pin what the application wiring registers (`test_health`,
+        `test_registration`), which is the only observation of it short of running every
+        configured probe through `evaluate`. Nothing in production reads it.
+        """
         return tuple(self._dependencies)
 
     async def evaluate(self) -> dict[str, DependencyState]:

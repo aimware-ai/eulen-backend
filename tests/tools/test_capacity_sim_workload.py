@@ -35,7 +35,6 @@ def test_every_scenario_is_well_formed() -> None:
     } <= set(SCENARIOS)
     for scenario in SCENARIOS.values():
         assert scenario.required_users() > 0
-        assert scenario.seconds == sum(phase.seconds for phase in scenario.phases)
         assert scenario.as_json()["name"] == scenario.name
 
 

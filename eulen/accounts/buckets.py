@@ -456,10 +456,6 @@ class SpendResult:
     overage_remaining: Decimal
 
     @property
-    def allowed(self) -> bool:
-        return self.outcome in (Outcome.ALLOWED_FROM_WINDOW, Outcome.ALLOWED_FROM_OVERAGE)
-
-    @property
     def from_overage(self) -> bool:
         """Whether purchased credits paid for this, which is what a refund must know."""
         return self.outcome is Outcome.ALLOWED_FROM_OVERAGE

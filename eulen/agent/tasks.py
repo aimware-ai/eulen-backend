@@ -516,9 +516,7 @@ def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
     first occurrence from the rule and every later one from the deadline.
 
     The one-shot occurrence is `deadline_at - prepare_before_minutes`, the same lead `create`
-    schedules the first one by, so a resumed or advanced one-shot lands where it would have
-    (`DeadlineWindow` is not used here for exactly that reason: its `next_run` returns the
-    deadline itself, without the lead).
+    schedules the first one by, so a resumed or advanced one-shot lands where it would have.
     """
     if task.rrule:
         scheduling.validate_recurrence(task.rrule, timezone_name=task.timezone, now=task.created_at)

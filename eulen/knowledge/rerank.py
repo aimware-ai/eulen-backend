@@ -81,11 +81,6 @@ class Reranker(Protocol):
     case be an ordinary implementation rather than a branch in the caller.
     """
 
-    @property
-    def is_configured(self) -> bool:
-        """Whether this deployment has a cross-encoder at all. No I/O."""
-        ...
-
     async def rerank(
         self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
     ) -> tuple[Passage, ...]:
@@ -106,10 +101,6 @@ class NoReranker:
     vector, silo boost, credibility — have already produced a real ordering, and a stage
     that refused would discard four stages' work over a model that is not installed.
     """
-
-    @property
-    def is_configured(self) -> bool:
-        return False
 
     async def rerank(
         self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
@@ -180,10 +171,6 @@ class HostedReranker:
         if self.http_client is None:
             self.http_client = httpx2.AsyncClient(timeout=self.timeout_seconds)
             self._owns_client = True
-
-    @property
-    def is_configured(self) -> bool:
-        return True
 
     async def rerank(
         self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
@@ -417,10 +404,6 @@ class CrossEncoderReranker:
         self._timeout = timeout_seconds
         self._ranker: Any | None = None
         self._unavailable = False
-
-    @property
-    def is_configured(self) -> bool:
-        return True
 
     def _load(self) -> Any | None:
         """The loaded cross-encoder, or `None` where it cannot be had.

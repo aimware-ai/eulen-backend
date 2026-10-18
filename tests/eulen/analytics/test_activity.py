@@ -436,7 +436,7 @@ async def test_an_unreachable_sink_is_swallowed_and_the_total_still_stands() -> 
 
     assert await recorder.record(Usage(input_tokens=10, output_tokens=5)) is False
     assert recorder.calls == 1
-    assert recorder.total.input_tokens == 10
+    assert recorder._total.input_tokens == 10
 
 
 async def test_an_empty_usage_block_records_nothing() -> None:
