@@ -753,7 +753,7 @@ how the lab itself talks.
 ### `EULEN_MEMORY_ARCHITECTURE.md`
 
 The contextual memory layer's architecture: a structured-fact-primary,
-vector-secondary hybrid built bespoke on the primary Postgres, with the storage
+vector-secondary hybrid built bespoke on Postgres, with the storage
 schema, the LLM-mediated ADD/UPDATE/DELETE/NOOP lifecycle, precedence
 handling, retrieval bounds, reliability posture, and the write-path security
 boundary. Synthesized from the five memory research passes in `doc/`.
