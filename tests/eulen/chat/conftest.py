@@ -32,9 +32,11 @@ from fastapi import FastAPI
 
 from config.base import AppSettings
 from eulen.chat import jobs
+from eulen.chat.compaction import SummaryCache
 from eulen.chat.conductor import RUN_TURN
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime, memory_lexing
 from eulen.chat.turn import TurnRunner
+from eulen.data.redis import Cache
 from eulen.inference.client import CredentialReference, InferenceClient
 from eulen.inference.metered import MeteredInference
 from eulen.inference.structured import StructuredOutput
@@ -277,6 +279,15 @@ class InlineQueue:
             raise AssertionError(f"A turn raised on the worker: {failures[0]!r}") from failures[0]
 
 
+def summaries_of(runtime: ChatRuntime) -> SummaryCache:
+    """A summary cache over the runtime's own Redis connection, for a runner a test rebuilds.
+
+    The same wrapper `build_chat_runtime` gives the runner it makes: a cache is a view of its
+    connection and holds no state of its own, so a second one reads what the first wrote.
+    """
+    return SummaryCache(Cache(runtime.redis))
+
+
 def install(app: FastAPI, handler: Transport) -> ChatRuntime:
     """Point the running application's provider at `handler`.
 
@@ -315,7 +326,7 @@ def install(app: FastAPI, handler: Transport) -> ChatRuntime:
             knowledge=runtime.knowledge,
             context_budget=262_144,
             memory_lexing=memory_lexing(runtime.settings),
-            summaries=runtime.summaries,
+            summaries=summaries_of(runtime),
             embed=None,
         ),
         # Turns run in-process; a turn's post-turn jobs are recorded and exercised
