@@ -288,13 +288,6 @@ class Mailpit:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def clear(self) -> None:
-        await self._client.delete(f"{self._base}/api/v1/messages")
-
-    async def count(self) -> int:
-        response = await self._client.get(f"{self._base}/api/v1/messages?limit=1")
-        return int(response.json().get("total", 0))
-
     async def wait_for(
         self, recipient: str, *, seen: int = 0, timeout: float = 30.0, interval: float = 0.4
     ) -> dict[str, Any]:

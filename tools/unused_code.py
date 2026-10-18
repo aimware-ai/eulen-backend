@@ -216,17 +216,6 @@ class Deferral:
 
 
 ALLOWANCES: Final[tuple[Allowance, ...]] = (
-    # Pydantic Settings calls this hook by name from the class it is defined on; the method
-    # name is the interface, and no call site exists to find (`config/base.py`'s own
-    # docstring on it records the same thing). Its base is `pydantic_settings.BaseSettings`,
-    # which the analysis does not follow, so it cannot see this is an override.
-    Allowance(
-        path="config/base.py",
-        name="settings_customise_sources",
-        kind="method",
-        class_name="AppSettings",
-        reason="`pydantic-settings` invokes it by name to build the sources list",
-    ),
     # Reached by uvicorn's import string, not by a call: `Procfile:53` and `railway.json:7`
     # both start `uvicorn eulen.main:create_app --factory`, and `eulen/main.py`'s docstring
     # states that the factory exists precisely so there is no module-level `app`.
@@ -235,16 +224,6 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
         name="create_app",
         kind="function",
         reason="the ASGI factory uvicorn imports by string (`eulen.main:create_app`)",
-    ),
-    # Pydantic v2 calls `model_post_init` from `__pydantic_post_init__` on every
-    # construction of `ChartSpec`; the body is the cross-field validation, so the model is
-    # the only caller and it is generated.
-    Allowance(
-        path="eulen/workspace/diagrams.py",
-        name="model_post_init",
-        kind="method",
-        class_name="ChartSpec",
-        reason="Pydantic v2's model hook, called by the generated constructor",
     ),
     # `http.server` dispatches by method name: `BaseHTTPRequestHandler` defines no `do_POST`
     # or `do_GET` to override, and calls whichever `do_<COMMAND>` the subclass has through
@@ -434,6 +413,38 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
         kind="property",
         class_name="TriageScore",
         reason="half of §10.3.3's published triage ratio; `score_triage` is the stated obligation",
+    ),
+    # The registry's two observation seams. `names` is the only side-effect-free reading of what
+    # the application wiring registered — `evaluate()` runs the probes, so it cannot pin a
+    # wiring — and two contract suites read it: `tests/eulen/observability/test_health.py:151`
+    # (registration order) and `tests/eulen/data/test_registration.py:51` (the set the data
+    # layer registers, §25.5's dependency map one layer down). `clear` resets the one global
+    # registry so cases cannot collide on registered names; its readers are
+    # `tests/conftest.py`'s isolation fixture and the router case in the same `test_health.py`.
+    Allowance(
+        path="eulen/observability/health.py",
+        name="names",
+        kind="property",
+        class_name="DependencyRegistry",
+        reason="the only probe-free reading of the registered set; `test_registration` pins it",
+    ),
+    Allowance(
+        path="eulen/observability/health.py",
+        name="clear",
+        kind="method",
+        class_name="DependencyRegistry",
+        reason="isolates cases on the one global registry; `tests/conftest.py` calls it",
+    ),
+    # The stored-state reading beside `replace`, which returns what it was handed rather than
+    # what it left behind: `tests/eulen/security/test_email_domains.py` asserts the idempotent
+    # and the empty-list replaces through it. The refresh job logs `replace`'s return, so this
+    # is the suite's reading and named here as one.
+    Allowance(
+        path="eulen/security/email_domains.py",
+        name="count",
+        kind="method",
+        class_name="DisposableDomainRepository",
+        reason="the suite's proof a replace changed what is stored; `test_email_domains` reads it",
     ),
 )
 

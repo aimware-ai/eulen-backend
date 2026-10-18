@@ -109,6 +109,8 @@ SHAPES: Final = '''\
 import logging
 from typing import Protocol
 
+from missing_dep_xyz.thing import Widget
+
 
 class Index:
     def lookup(self, key: str) -> str:
@@ -174,15 +176,64 @@ class Dynamic:
     def via_untyped(self) -> int:
         return 2
 
-    def never(self) -> int:
+    def via_payload(self) -> int:
+        """Reached only from inside a dict literal's comprehension — two levels down."""
         return 3
+
+    def never(self) -> int:
+        return 4
+
+
+class Registry:
+    """Shares `manager` with no reachable access: the one below is on a library's object."""
+
+    @property
+    def manager(self) -> str:
+        return ""
+
+
+class Plugin(Widget):
+    """An override of a base the checker cannot resolve, called through base-typed values."""
+
+    def hook(self) -> int:
+        return 1
+
+    def chain_hook(self) -> int:
+        return 2
+
+
+class Plain:
+    """Shares `hook` and `chain_hook` with `Plugin`; only `chain_hook` is read anywhere."""
+
+    def hook(self) -> int:
+        return 3
+
+    def chain_hook(self) -> int:
+        return 4
 '''
 """Every case the rule has to tell apart, in one project: see `EXPECTED_UNREACHED`."""
 
 USES: Final = """\
+import logging
 from typing import Any
 
-from config.shapes import Base, Cat, Child, Dog, Dynamic, Handler, Index, Other, Speaks, Sub
+from missing_dep_xyz.thing import Widget
+
+from config.shapes import (
+    Base,
+    Cat,
+    Child,
+    Dog,
+    Dynamic,
+    Handler,
+    Index,
+    Other,
+    Plain,
+    Plugin,
+    Registry,
+    Speaks,
+    Sub,
+)
 
 
 def use(untyped: Any) -> None:
@@ -197,10 +248,28 @@ def use(untyped: Any) -> None:
     animal.speak()
     getattr(Dynamic(), "by_string")
     untyped.via_untyped()
-    print(Other(), Cat(), Handler())
+    rows = [{"p": [Dynamic().via_payload() for _ in range(1)]}]  # buried in the payload shape
+    print(rows)
+    print(Other(), Cat(), Handler(), Plugin(), Plain(), Registry())
+
+
+def by_dependency(value: Widget) -> None:
+    value.hook()  # the subclass of the unanalyzable base is called through it
+
+
+def by_dependency_chain() -> None:
+    made = Widget()
+    made.attr.chain_hook()  # a dependency's slot can hold our object: matched by name
+
+
+def by_library_value(logger: logging.Logger) -> None:
+    logger.manager  # a library's object is no instance of anything defined here
 
 
 use(None)
+by_dependency(Widget())
+by_dependency_chain()
+by_library_value(logging.getLogger())
 """
 
 EXPECTED_UNREACHED: Final = {
@@ -211,6 +280,8 @@ EXPECTED_UNREACHED: Final = {
     ("Cat", "speak"),  # its signature does not satisfy `Speaks`, so a `Speaks` call is not its
     ("Handler", "stray"),
     ("Dynamic", "never"),
+    ("Registry", "manager"),  # read only on a library's object, which is no instance of it
+    ("Plain", "hook"),  # `hook` is reached through an unanalyzable base, which `Plain` lacks
 }
 
 
@@ -248,10 +319,11 @@ def findings(shapes: Path) -> list[Violation]:
 def test_a_method_is_reached_by_the_type_of_its_receiver_and_by_nothing_else(
     findings: list[Violation],
 ) -> None:
-    """The whole contract in one assertion: exactly the seven definitions below, and none of
-    the nine that are reached (`Index.lookup`, `Index.size`, `Base.run`, `Sub.run`, `Dog.speak`,
-    `Handler.emit`, `Dynamic.by_string`, `Dynamic.via_untyped`, and `Child` inheriting
-    `Base.run`)."""
+    """The whole contract in one assertion: exactly the nine definitions below, and none of
+    the thirteen that are reached (`Index.lookup`, `Index.size`, `Base.run`, `Sub.run`, `Child`
+    inheriting `Base.run`, `Dog.speak`, `Handler.emit`, `Dynamic.by_string`,
+    `Dynamic.via_untyped`, `Dynamic.via_payload`, `Plugin.hook`, `Plugin.chain_hook` and
+    `Plain.chain_hook`)."""
     assert _unreached(findings) == EXPECTED_UNREACHED, findings
     assert len(findings) == len(EXPECTED_UNREACHED), "nothing else is reported either"
 
@@ -312,6 +384,45 @@ def test_a_getattr_string_and_an_untyped_receiver_are_both_possible_reaches(
     assert ("Dynamic", "by_string") not in found
     assert ("Dynamic", "via_untyped") not in found
     assert ("Dynamic", "never") in found
+
+
+def test_an_access_buried_in_a_payload_dict_is_still_an_access(findings: list[Violation]) -> None:
+    """A dict literal's items are `list[tuple[...]]` and a comprehension adds another level
+    below that. An access there is live — `free_stack_v2.py` calls `attempt.as_dict()` in
+    exactly this shape — and the walk must find it."""
+    assert ("Dynamic", "via_payload") not in _unreached(findings)
+
+
+def test_a_library_object_reaches_nothing_defined_here(findings: list[Violation]) -> None:
+    """A typed third-party value is not an instance of any class here, so what is read off it
+    says nothing about these definitions. Before this, `logger.manager`-shaped reads were
+    matched by name like untyped ones, and `mypy`'s own `info.names` read that way concealed
+    `DependencyRegistry.names`."""
+    assert ("Registry", "manager") in _unreached(findings)
+
+
+def test_an_override_of_an_unanalyzable_base_is_called_through_that_base(
+    findings: list[Violation],
+) -> None:
+    """A dependency that ships no types leaves its class unresolved, and a repository subclass
+    of it is called through base-typed values — so an access there reaches the subclass's member
+    and not an identically named member of a class without that base."""
+    found = _unreached(findings)
+
+    assert ("Plugin", "hook") not in found
+    assert ("Plain", "hook") in found
+
+
+def test_a_dependency_slot_read_can_hold_our_object_and_stays_matched_by_name(
+    findings: list[Violation],
+) -> None:
+    """`made.attr.chain_hook` reads a dependency object's slot, and that is where the
+    application keeps its own runtimes (`app.state.database` is a `Database`). Both same-named
+    members stay reached: the one conservatism the rules refuse to give up."""
+    found = _unreached(findings)
+
+    assert ("Plugin", "chain_hook") not in found
+    assert ("Plain", "chain_hook") not in found
 
 
 def test_an_allowance_naming_a_class_silences_that_class_and_no_other(shapes: Path) -> None:
