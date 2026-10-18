@@ -25,12 +25,26 @@ render identically, and because chunking replaces a line break inside a sentence
 space that the model, quoting what it read, will not reproduce. Both are the same string
 by every standard except bytes, and a check that failed on them would send Eulen into a
 corrective regeneration (§18.9 Group B) over an encoding.
+
+**Where a chunk may be cut is that same question, asked on the way in.** A cut made at a
+character count lands inside a word about as often as not, and the pieces either side of it are
+joined with a blank line — which the normalisation below reads as a space. So the chunk holds a
+word the document does not contain, and a quotation of the text as printed fails the check this
+module exists to keep honest. **A cut lands between words or not at all**, in both chunkers:
+`knowledge/external/boundary.py` through `word_boundaries` and its query `word_boundary` below,
+and
+`knowledge/ingestion/chunking.py` through its own `_last_break`, which states the same rule at
+the other anchor — the index of the separating whitespace rather than the position a piece
+opens at. Their output is ranked in one merged list (§10.5), so the rule is one rule even where
+the two call sites spell it differently.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_right
+from collections.abc import Sequence
 from typing import Any, Final
 
 from sqlalchemy import Function, Text, cast, func, literal
@@ -211,6 +225,49 @@ def contains(haystack: str, needle: str) -> int:
     return comparable(haystack).find(comparable(needle))
 
 
+def word_boundaries(value: str) -> tuple[int, ...]:
+    """Where `value` may be cut: the end of every run of whitespace, in order.
+
+    **A cut anywhere else leaves a word the document does not contain.** The pieces either side
+    of it are joined with a blank line (`ingestion/chunking.py`) or repeated as a unit overlap
+    (`external/boundary.py`), and `comparable` above reads a blank line as a space — so the
+    chunk carries a word nobody wrote, and a model quoting the text as it is printed fails
+    §10.12's substring check and costs Eulen the corrective regeneration that pays for
+    (§18.9 Group B). This is that rule for this module's own caller; the corpus chunker states
+    the same one at the other anchor (`ingestion/chunking.py`'s `_last_break`, the index of the
+    separating whitespace), because the two chunkers' output is ranked in one merged list
+    (§10.5) and a cut is either between words in both or the two disagree about where a word
+    ends.
+
+    Collected once per string because a chunker asks for many cuts over the same text: a walk
+    of the whole text, then `word_boundary` below answers each question from what this returns.
+
+    **Both languages, one rule** (§22.1). Arabic prose has the same words and the same spaces;
+    what it does not have is a Latin word's width, so a character cut lands inside an Arabic
+    word for a different residue rather than less often.
+    """
+    return tuple(match.end() for match in _WHITESPACE.finditer(value))
+
+
+def word_boundary(value: str, boundaries: Sequence[int], position: int) -> int:
+    """The last word boundary at or before `position` — `word_boundaries` asked after one cut.
+
+    `value` is the string `boundaries` was collected from. A cut that does not advance is a
+    loop that does not end, so `position` itself is returned where no boundary stands before
+    it — one word longer than a whole chunk, which a pasted URL or an unbroken code line
+    really is — and `len(value)` where `position` runs past the text.
+    """
+    if position >= len(value):
+        return len(value)
+    if position > 0 and _WHITESPACE.match(value, position - 1):
+        # A run of whitespace stands just before `position`, so the cut there is between words
+        # whatever the run's own end turns out to be — which may lie past `position`, where a
+        # window opens inside the run.
+        return position
+    index = bisect_right(boundaries, position) - 1
+    return boundaries[index] if index >= 0 else position
+
+
 __all__ = [
     "ARABIC_LETTER",
     "ARABIC_SUBTAG",
@@ -224,4 +281,6 @@ __all__ = [
     "query_language",
     "to_tsquery",
     "to_tsvector",
+    "word_boundaries",
+    "word_boundary",
 ]

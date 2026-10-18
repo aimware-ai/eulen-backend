@@ -101,6 +101,7 @@ from trafilatura.metadata import examine_meta, extract_title
 
 from eulen.knowledge.external import antibot, sanitize
 from eulen.knowledge.external.antibot import BlockVerdict
+from eulen.knowledge.text import word_boundaries, word_boundary
 
 logger = logging.getLogger(__name__)
 
@@ -394,6 +395,13 @@ def chunk_text(text: str) -> tuple[str, ...]:
     A single paragraph longer than the target is split on character count rather than left
     whole: an unbroken wall of text is common in extracted HTML, and a chunk that is the
     whole document ranks against every query equally and cites nothing precisely.
+
+    **Both edges of every unit are moved to a word boundary** — `word_boundaries` in
+    `knowledge.text`, the same rule the corpus chunker cuts by. A cut at a character count
+    lands inside a word about as often as not, and a unit is joined to its neighbour with a
+    blank line below — which `comparable` reads as a space — so the chunk would hold the word
+    broken in two, and a model quoting the word the page printed would fail §10.12 over a
+    string the page never contained.
     """
     cleaned = text.strip()
     if not cleaned:
@@ -407,9 +415,16 @@ def chunk_text(text: str) -> tuple[str, ...]:
         if len(stripped) <= CHUNK_TARGET_CHARACTERS:
             units.append(stripped)
             continue
+        boundaries = word_boundaries(stripped)
         start = 0
         while start < len(stripped):
-            units.append(stripped[start : start + CHUNK_TARGET_CHARACTERS].strip())
+            # The window is measured from `begin` rather than from `start`: both edges have
+            # moved to a word boundary, and measuring from the stride's own position would let
+            # a unit run a whole word past the target.
+            begin = word_boundary(stripped, boundaries, start)
+            stop = word_boundary(stripped, boundaries, begin + CHUNK_TARGET_CHARACTERS)
+            if unit := stripped[begin:stop].strip():
+                units.append(unit)
             start += CHUNK_TARGET_CHARACTERS - CHUNK_OVERLAP_CHARACTERS
 
     chunks: list[str] = []

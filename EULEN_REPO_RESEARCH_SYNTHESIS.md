@@ -672,7 +672,7 @@ a recovered element or a logged, thresholded, honest warning.
 **Disposition:** adapt as idea, test experimentally, scoped narrowly to
 recurring monitoring only — do not wire it into Deep Research, where it has no
 target. **Effort:** low if used via Scrapling directly, medium if reimplemented
-against Supabase Postgres (Scrapling's own storage is a local SQLite file,
+against Eulen's Postgres (Scrapling's own storage is a local SQLite file,
 wrong shape for Railway's ephemeral containers). **Impact:** medium and narrow,
 but it is the only credible answer found anywhere in this research to a named
 UX contract Eulen has already committed to.

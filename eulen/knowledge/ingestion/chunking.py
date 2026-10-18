@@ -49,9 +49,20 @@ retrieval boundary sees the flag beside the text it describes.
 **Overlap exists for the citation guarantee, not for recall.** A claim that straddles a chunk
 boundary is quotable from neither side without it, and the model — having read two adjacent
 chunks — writes the sentence it saw, which then matches no single chunk and fails §10.12,
-paying for a corrective regeneration out of Eulen's own pocket (§18.9 Group B). Overlap is at
-*block* granularity rather than character granularity, because a chunk's rectangle is the
-union of its blocks' and half a block has no rectangle to contribute.
+paying for a corrective regeneration out of Eulen's own pocket (§18.9 Group B). The text
+carried forward is bounded by the overlap budget rather than by the block that ends the group,
+so a boundary between two long paragraphs is covered as well as one between two short ones;
+what is carried keeps the rectangle of the block it was cut from, which is true of it.
+
+**A cut falls between words, and a chunk's text is the document's own.** A cut inside a word
+puts half of it in one chunk and half in the next, so the word appears in **neither**, and a
+quotation containing it — including the document's own wording — matches no chunk and fails
+§10.12, at the same cost. The length cut is the *common* path rather than the rare one, not
+an edge case: `_SENTENCE` needs a sentence-final mark to split on, and a dense page of Arabic
+or a run-on English paragraph passes `DEFAULT_CHARACTERS` without one. Likewise a piece of a
+block that is rejoined to the next is rejoined with the whitespace the document had there
+rather than a blank line, because §10.12 compares a chunk's own words and a paragraph break
+the document does not have is not among them.
 """
 
 from __future__ import annotations
@@ -89,8 +100,9 @@ DEFAULT_OVERLAP: Final = 150
 """How much of the previous chunk the next one repeats, in characters.
 
 A little over a sentence — enough that a claim straddling a boundary is quotable from the
-later chunk. Expressed in characters and honoured at block granularity: a trailing block is
-carried forward only if it is no longer than this.
+later chunk. A trailing block no longer than this is carried forward whole; a longer one is
+carried as its closing fragment of about this length, so the carry is bounded by the budget
+rather than by the block that happens to end the group.
 """
 
 MINIMUM_CHARACTERS: Final = 120
@@ -129,6 +141,20 @@ class Chunk:
         return tuple(flag.value for flag in self.quality_flags)
 
 
+@dataclass(frozen=True, slots=True)
+class _Piece:
+    """One block, ready to be packed — possibly a fragment of a longer one.
+
+    `continues` says whether this piece was cut from the same block as the piece before it,
+    which is what `_chunks_from` rejoins them by. Two blocks that were separate in the
+    document are separated by a blank line; two pieces of one block are separated by the
+    whitespace the document had at the cut, because the document had no break there.
+    """
+
+    block: ParsedBlock
+    continues: bool
+
+
 def union(rects: Sequence[Rect]) -> Rect | None:
     """The smallest rectangle containing all of `rects`, or `None` for none.
 
@@ -139,12 +165,16 @@ def union(rects: Sequence[Rect]) -> Rect | None:
     """
     if not rects:
         return None
-    if len(rects) == 1:
+    first = rects[0]
+    if all(rect == first for rect in rects):
         # Returned unchanged rather than recomputed. The general path derives width from
         # `max(left + width) - min(left)`, and that subtraction moves the last bits of a float
         # -- so a chunk taken from one block would carry a rectangle a hair different from the
-        # block's own, for no reason a reader of the two could explain.
-        return rects[0]
+        # block's own, for no reason a reader of the two could explain. One block is the case
+        # this guard is written for, and it is not the same test as a one-element list: a chunk
+        # assembled from three pieces of one block, or from a fragment cut out of one and the
+        # rest of it, is still a chunk from one block.
+        return first
     left = min(rect.left for rect in rects)
     top = min(rect.top for rect in rects)
     right = max(rect.left + rect.width for rect in rects)
@@ -152,18 +182,90 @@ def union(rects: Sequence[Rect]) -> Rect | None:
     return Rect(top=top, left=left, width=right - left, height=bottom - top)
 
 
-def _split_oversized(block: ParsedBlock, limit: int) -> tuple[ParsedBlock, ...]:
-    """A block longer than one chunk, split on sentence boundaries.
+def _last_break(window: str) -> int:
+    """Where to cut `window` so that both sides break between words.
+
+    The index of its last whitespace, at which point everything before it ends a word and
+    everything after it begins one — or `window`'s own length where it holds none. That
+    second case is a run with no word boundary inside the limit at all: a URL, a base64
+    payload, a script that does not separate its words with spaces. Length is then the only
+    cut available, and a chunk bounded by nothing is worse than a severed word.
+    """
+    for index in range(len(window) - 1, -1, -1):
+        if window[index].isspace():
+            return index
+    return len(window)
+
+
+def _closing_fragment(text: str, overlap: int) -> str:
+    """`text`'s longest suffix no longer than `overlap` that begins a word.
+
+    `_last_break`'s mirror at the other end of the cut, for the same reason: a fragment that
+    began inside a word would put half of that word in the chunk that already has it whole and
+    half in the chunk that only borrows it, which is the defect this module's docstring opens
+    with. `overlap` at or above `len(text)` keeps the text whole; a budget with no word
+    boundary inside it carries nothing at all.
+    """
+    if overlap <= 0:
+        return ""
+    if len(text) <= overlap:
+        return text.strip()
+    start = len(text) - overlap
+    if not text[start - 1].isspace():
+        # The window opens inside a word, and that word belongs to the chunk that has it whole
+        # -- so the fragment begins at the next word, or there is nothing to carry.
+        boundary = next((index for index in range(start, len(text)) if text[index].isspace()), None)
+        if boundary is None:
+            return ""
+        start = boundary + 1
+    return text[start:].strip()
+
+
+def _carried_forward(tail: _Piece, overlap: int) -> _Piece | None:
+    """What the next group opens with, or `None` where nothing is carried.
+
+    The tail piece itself where it fits the overlap budget; otherwise its closing fragment. The
+    carry is what makes a claim straddling a chunk boundary quotable from the later chunk
+    (§10.12); carrying nothing is what left such a claim in neither, and carrying the whole
+    block is what would make the next chunk two-thirds a copy of the last.
+    """
+    if len(tail.block.text) <= overlap:
+        return tail
+    fragment = _closing_fragment(tail.block.text, overlap)
+    if not fragment:
+        return None
+    return _Piece(
+        block=ParsedBlock(
+            text=fragment,
+            kind=tail.block.kind,
+            page=tail.block.page,
+            bbox=tail.block.bbox,
+            confidence=tail.block.confidence,
+        ),
+        # `True` because the fragment was cut from the tail's own block. It is ignored where
+        # the fragment is the group's first piece, and it is right in the one case it is read:
+        # a trailing fragment folded back into its predecessor, where a blank line would put a
+        # paragraph break the document does not have.
+        continues=True,
+    )
+
+
+def _split_oversized(block: ParsedBlock, limit: int) -> tuple[_Piece, ...]:
+    """A block longer than one chunk, split on sentence boundaries and then on word ones.
 
     **Every piece keeps the whole block's rectangle**, and that is correct rather than
     approximate: the rectangle addresses the region the text was read from, and each piece
     genuinely came from inside it. Splitting the rectangle would require per-character
     geometry no parser reports, and a narrower rectangle that excluded part of the passage
     would be a highlight that misses the sentence it is pointing at.
+
+    **No piece begins or ends inside a word**, for the reason this module's docstring
+    records: a severed word is quotable from nothing, so a model that read it and wrote it
+    fails §10.12 and costs a corrective regeneration.
     """
     body = block.text.strip()
     if len(body) <= limit:
-        return (block,) if body else ()
+        return (_Piece(block=block, continues=False),) if body else ()
 
     pieces: list[str] = []
     current = ""
@@ -177,56 +279,81 @@ def _split_oversized(block: ParsedBlock, limit: int) -> tuple[ParsedBlock, ...]:
         # A single sentence longer than a whole chunk is a wall of text — common in extracted
         # slides and in OCR of a dense page — and is cut on length, because a chunk that is
         # the whole document ranks against every query equally and cites nothing precisely.
+        # It is cut at the last word boundary inside the limit, and that is what keeps the
+        # word that straddles it whole in the piece that carries it.
+        sentence = sentence.strip()
         while len(sentence) > limit:
-            pieces.append(sentence[:limit].strip())
-            sentence = sentence[limit:]
-        current = sentence.strip()
+            cut = _last_break(sentence[:limit])
+            pieces.append(sentence[:cut].strip())
+            sentence = sentence[cut:].lstrip()
+        current = sentence
     if current:
         pieces.append(current)
 
+    kept = [piece for piece in pieces if piece]
     return tuple(
-        ParsedBlock(
-            text=piece,
-            kind=block.kind,
-            page=block.page,
-            bbox=block.bbox,
-            confidence=block.confidence,
+        _Piece(
+            block=ParsedBlock(
+                text=piece,
+                kind=block.kind,
+                page=block.page,
+                bbox=block.bbox,
+                confidence=block.confidence,
+            ),
+            continues=index > 0,
         )
-        for piece in pieces
-        if piece
+        for index, piece in enumerate(kept)
     )
 
 
-def _pack(blocks: Sequence[ParsedBlock], *, target: int, overlap: int) -> list[list[ParsedBlock]]:
-    """Blocks into groups no longer than `target`, with `overlap` carried forward."""
-    prepared: list[ParsedBlock] = []
+def _pack(blocks: Sequence[ParsedBlock], *, target: int, overlap: int) -> list[list[_Piece]]:
+    """Blocks into groups of about `target` characters, with `overlap` carried forward.
+
+    **`target` is what a chunk aims at, not a ceiling it is cut to fit.** A group can run past
+    it by the overlap it carries: the tail of a full group opens the next, and that repetition
+    is the whole point rather than slop in the arithmetic — a claim straddling the boundary is
+    quotable from one chunk only because of it
+    (`test_overlap_makes_a_straddling_claim_quotable_from_one_chunk`). A hard ceiling would have
+    to drop the carried text to hold it, which trades §10.12's citation guarantee for a length
+    nobody promised.
+
+    **The carry is bounded by `overlap`, not by the length of the block that ends the group.**
+    A tail no longer than the budget travels whole; a longer one travels as its closing
+    fragment, so the next chunk opens with the last words the previous one ended on — which are
+    exactly the words a straddling claim needs — without a 900-character block making the next
+    chunk two-thirds a copy of the last. The fragment keeps its block's rectangle, which is
+    true of it: the text was cut from inside that rectangle.
+    """
+    prepared: list[_Piece] = []
     for block in blocks:
         prepared.extend(_split_oversized(block, target))
 
-    groups: list[list[ParsedBlock]] = []
-    current: list[ParsedBlock] = []
+    groups: list[list[_Piece]] = []
+    current: list[_Piece] = []
     length = 0
-    for block in prepared:
-        addition = len(block.text) + (2 if current else 0)
+    for piece in prepared:
+        # The separator a group will join this piece by: a blank line between two blocks the
+        # document had apart, and the single space it had at a cut inside one.
+        separator = 0 if not current else (1 if piece.continues else 2)
+        addition = len(piece.block.text) + separator
         if current and length + addition > target:
             groups.append(current)
-            tail = current[-1]
-            # Carried forward only where it fits inside the overlap budget: repeating a
-            # 900-character block would make the next chunk two-thirds a copy of the last.
-            current = [tail] if len(tail.text) <= overlap else []
-            length = len(tail.text) if current else 0
-            addition = len(block.text) + (2 if current else 0)
-        current.append(block)
+            carried = _carried_forward(current[-1], overlap)
+            current = [] if carried is None else [carried]
+            length = 0 if carried is None else len(carried.block.text)
+            separator = 0 if not current else (1 if piece.continues else 2)
+            addition = len(piece.block.text) + separator
+        current.append(piece)
         length += addition
     if current:
         groups.append(current)
 
-    if len(groups) > 1 and sum(len(block.text) for block in groups[-1]) < MINIMUM_CHARACTERS:
+    if len(groups) > 1 and sum(len(piece.block.text) for piece in groups[-1]) < MINIMUM_CHARACTERS:
         # A trailing fragment is folded back rather than dropped: it is real text from the
         # document, and §10.3.3's flag-rather-than-delete discipline resolves suspect content
         # at the retrieval boundary rather than discarding it at parse time.
         fragment = groups.pop()
-        groups[-1].extend(block for block in fragment if block not in groups[-1])
+        groups[-1].extend(piece for piece in fragment if piece not in groups[-1])
     return groups
 
 
@@ -235,6 +362,26 @@ def _content(blocks: Iterable[ParsedBlock]) -> list[ParsedBlock]:
     return [
         block for block in blocks if block.kind is not BlockKind.FURNITURE and block.text.strip()
     ]
+
+
+def _joined(group: Sequence[_Piece]) -> str:
+    """One chunk's text: the document's own words, joined the way the document had them.
+
+    Two blocks that were separate in the document are separated by a blank line. Two pieces cut
+    from one block are separated by the whitespace that stood at the cut — a single space —
+    because the document had no break there, and putting one in would make the chunk's own text
+    something the document never wrote. §10.12 compares a chunk's words literally, so that
+    is not cosmetic: it is the difference between a quotation from the document verifying and
+    not. (A `\\n\\n` also collapses to a space under `knowledge.text.comparable`, so the blank
+    line alone is harmless — which is exactly why the severed word beside it is the fatal half
+    of this and the two are fixed together.)
+    """
+    parts: list[str] = []
+    for piece in group:
+        if parts:
+            parts.append(" " if piece.continues else "\n\n")
+        parts.append(piece.block.text)
+    return "".join(parts).strip()
 
 
 def _chunks_from(
@@ -248,10 +395,10 @@ def _chunks_from(
 ) -> list[Chunk]:
     chunks: list[Chunk] = []
     for group in _pack(blocks, target=target, overlap=overlap):
-        body = "\n\n".join(block.text for block in group).strip()
+        body = _joined(group)
         if not body:
             continue
-        rect = union([block.bbox for block in group if block.bbox is not None])
+        rect = union([piece.block.bbox for piece in group if piece.block.bbox is not None])
         chunks.append(
             Chunk(
                 text=body,

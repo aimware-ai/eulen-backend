@@ -703,10 +703,12 @@ async def edit(
     them (§11.4, §11.7, §11.5).
 
     Changing the text clears the embedding rather than keeping it, because it now describes
-    different words. §11.4 says the row "remains readable and rankable with its previous
-    embedding in the interim", and this is the honest reading of that: rankable on the arms
-    that are still true, rather than on a vector that points at the sentence the student
-    just replaced. Changing only the anchors leaves it: the words are the same.
+    different words. The row stays rankable throughout — on the keyword and recency arms
+    until its new vector lands (§11.4) — and clearing is also what lets that vector arrive:
+    `knowledge.reembed` selects what to re-embed by `embedding_model` alone, so a vector
+    kept beside the words that replaced its own would be ranked on and be invisible to the
+    one pass that could repair it. Changing only the anchors leaves it: the words are the
+    same.
 
     `anchored_to` replaces both anchors together — including with none, which is how a
     fact stops depending on anything — so a caller names the whole dependency rather than

@@ -22,6 +22,24 @@ rejected: both need credentials or network at *use* time, which is the failure t
 removes. `CLAUDE.md` §1 and `EULEN_BACKEND_ARCHITECTURE.md`'s companion table cite this
 file.
 
+**Where it has already been superseded — recorded here because the copy is not this
+repository's to edit.** §4.4.3 ("Data layer: Supabase and Tinybird are retained as the
+backing infrastructure") and §4.5.3 ("built directly on the already-committed Supabase
+Postgres instance") name Supabase as the data layer. **That was superseded on 2026-10-06:**
+the primary store is Railway Postgres (the pgvector template, over its private network),
+and Supabase is the identity provider only — self-hosted Supabase Auth behind the
+§32.4 interface. The memory layer moved with it: §4.5.3's persistence mechanism is built
+on the committed Postgres (`EULEN_BACKEND_ARCHITECTURE.md` §11.1,
+`EULEN_MEMORY_ARCHITECTURE.md`). The governing statement is `EULEN_BACKEND_ARCHITECTURE.md`
+§32.67 (platform portability — no exclusive hosting dependency) and its "Precedence"
+table.
+
+The pinned bytes above are deliberately unchanged: the blob stays a verifiable copy of
+what the founders wrote at `a93edc9`, and this note — not an edit to the copy — is where
+the divergence is stated. A refresh of the pin from upstream that picks up the same
+correction makes this paragraph historical; until then, read the two lines named above as
+superseded rather than as decisions.
+
 **Verify the copy** — it must hash to the blob above:
 
 ```

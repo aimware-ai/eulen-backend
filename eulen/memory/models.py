@@ -294,8 +294,8 @@ class UserMemory(Base, UserScopedMixin):
 
     Nullable, and that is the whole reliability story of this column. A fact is written
     the moment it is known and embedded afterwards; an edit re-embeds asynchronously and
-    §11.4 says the row "remains readable and rankable with its previous embedding in the
-    interim". A null here means the vector arm cannot rank this row yet, which degrades
+    clears the vector in the meantime (§11.4), because a vector belongs to the words that
+    produced it. A null here means the vector arm cannot rank this row yet, which degrades
     the ranking rather than hiding the fact — the same posture §11.6 takes toward the
     store being unreachable entirely.
     """
