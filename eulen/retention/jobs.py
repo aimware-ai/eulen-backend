@@ -41,7 +41,7 @@ from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat.models import ANSWERED, Generation
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWorkRepository
-from eulen.inference.client import InferenceError
+from eulen.inference.client import InferenceError, answer_of
 from eulen.inference.metered import MeteredInference
 from eulen.retention import recap as recaps
 from eulen.retention import streak as streaks
@@ -307,10 +307,11 @@ async def _phrase(jobs: RetentionJobs, facts: recaps.Facts, language: Language) 
     try:
         async with jobs.metered.platform() as work:
             completion = await work.complete(recaps.build_request(facts, language))
+        phrased = answer_of(completion)
     except InferenceError:
         logger.warning("A weekly recap could not be phrased; none was stored", exc_info=True)
         return None
-    return recaps.clean(completion.message.content)
+    return recaps.clean(phrased)
 
 
 def _next_monday(now: datetime) -> datetime:

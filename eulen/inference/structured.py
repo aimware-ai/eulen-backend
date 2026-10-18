@@ -70,6 +70,7 @@ from eulen.inference.client import (
     ProviderTimeoutError,
     Usage,
     translate,
+    truncated,
     usage_from,
 )
 from eulen.inference.wire import Message
@@ -218,7 +219,7 @@ class StructuredOutput:
                 extra={"model_purpose": request.purpose.value},
             )
             return await self._retry(request, response_model, discarded=discarded)
-        except IncompleteOutputException as truncated:
+        except IncompleteOutputException as cut_off:
             # The answer was cut off at the call's output bound — reasoning counts against
             # it — so there is no complete instance to validate, and the tokens up to the
             # bound were spent. A retry would put the same prompt in front of the same
@@ -230,8 +231,8 @@ class StructuredOutput:
             raise StructuredOutputError(
                 f"The structured response was cut off at its output bound before it was "
                 f"a complete {response_model.__name__}.",
-                discarded=_discarded_usage(truncated),
-            ) from truncated
+                discarded=_discarded_usage(cut_off),
+            ) from cut_off
         except openai.OpenAIError as error:
             raise translate(error) from error
 
@@ -282,6 +283,17 @@ class StructuredOutput:
                 f"The retry produced no {response_model.__name__}.",
                 discarded=(*discarded, empty.usage),
             ) from empty
+        if truncated(completion.finish_reason):
+            # `json-repair` closes whatever the provider left open, so an answer that stopped
+            # at the output bound comes back as a complete-looking object: a field never
+            # reached takes its default, and a number stopped short ("9" for 95) validates as
+            # itself. Only `finish_reason` knows the difference, and the primary path already
+            # refuses the same case (`IncompleteOutputException`), so the two agree.
+            raise StructuredOutputError(
+                f"The retry was cut off at its output bound before it was a complete "
+                f"{response_model.__name__}.",
+                discarded=(*discarded, completion.usage),
+            )
         repaired = json_repair.repair_json(completion.message.content)
         try:
             # `repair_json` is typed as returning any JSON value because it can be asked

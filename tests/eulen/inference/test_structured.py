@@ -274,6 +274,105 @@ async def test_a_response_cut_off_at_its_output_bound_is_a_typed_failure_with_it
     assert len(attempts) == 1
 
 
+class Graded(BaseModel):
+    """A response model whose second field has a default, so a cut-off object validates.
+
+    That is the shape that makes truncation silent: `json-repair` closes the object where the
+    provider stopped, and a field the model never reached falls back to its default.
+    """
+
+    needs_grounding: bool
+    confidence: int = 0
+
+
+async def test_a_retry_cut_off_at_its_output_bound_is_not_repaired_into_an_instance() -> None:
+    """The JSON-object retry reads `finish_reason`, because `json-repair` cannot.
+
+    `{"needs_grounding": true, "confidence": 9` is what a provider that stopped at its bound
+    after the first digit of 95 sent; repaired it is a valid `Graded` with `confidence` 9,
+    which is a wrong value that validated. Both attempts were billed, so both reach the
+    ledger as Eulen's (§18.9).
+    """
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content).get("response_format", {}).get("type") == "json_schema":
+            return httpx.Response(
+                200,
+                json=completion_payload(
+                    content='{"needs_grounding": "not a boolean at all"}',
+                    prompt_tokens=120,
+                    completion_tokens=30,
+                ),
+            )
+        return httpx.Response(
+            200,
+            json=completion_payload(
+                content='{"needs_grounding": true, "confidence": 9',
+                prompt_tokens=150,
+                completion_tokens=16_000,
+                finish_reason="length",
+            ),
+        )
+
+    client = build_client(respond)
+
+    with pytest.raises(StructuredOutputError) as failed:
+        await StructuredOutput(client).parse(router_request(), Graded)
+
+    assert "output bound" in str(failed.value)
+    assert [(usage.input_tokens, usage.output_tokens) for usage in failed.value.discarded] == [
+        (120, 30),
+        (150, 16_000),
+    ]
+
+
+async def test_a_fallback_cut_off_at_its_bound_after_a_rejected_mode_is_not_repaired() -> None:
+    """The route that refuses `json_schema` reaches the retry with nothing discarded yet, and
+    the retry's own cut-off is then the only cost the failure carries."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content).get("response_format", {}).get("type") == "json_schema":
+            return httpx.Response(400, json={"error": {"message": "json_schema unsupported"}})
+        return httpx.Response(
+            200,
+            json=completion_payload(
+                content='{"needs_grounding": true, "confid',
+                prompt_tokens=150,
+                completion_tokens=16_000,
+                finish_reason="length",
+            ),
+        )
+
+    client = build_client(respond)
+
+    with pytest.raises(StructuredOutputError) as failed:
+        await StructuredOutput(client).parse(router_request(), Graded)
+
+    [spent] = failed.value.discarded
+    assert (spent.input_tokens, spent.output_tokens) == (150, 16_000)
+
+
+async def test_a_retry_that_stopped_of_its_own_accord_is_still_accepted() -> None:
+    """The guard is on `length` and nothing else: a `stop` is a finished answer."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content).get("response_format", {}).get("type") == "json_schema":
+            return httpx.Response(400, json={"error": {"message": "json_schema unsupported"}})
+        return httpx.Response(
+            200,
+            json=completion_payload(
+                content='{"needs_grounding": true, "confidence": 95}', finish_reason="stop"
+            ),
+        )
+
+    client = build_client(respond)
+
+    result = await StructuredOutput(client).parse(router_request(), Graded)
+
+    assert result.fallback_used is True
+    assert result.value == Graded(needs_grounding=True, confidence=95)
+
+
 async def test_the_structured_call_carries_the_same_purpose_header_as_any_other() -> None:
     """§9.3 applies to a structured call exactly as it does to a generation."""
     recorder = Recorder()
