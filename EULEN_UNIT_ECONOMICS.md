@@ -481,7 +481,7 @@ directly against the raw §1–§2 cost figures — it should include headroom f
   conservative-direction gap, not a risk-increasing one.
 - **Other operational costs not modeled here** — the web-search and attachment-processing APIs
   (§2.2) are the only non-chat costs priced in this document; Eulen's broader infrastructure
-  (Supabase, Tinybird, hosting, the memory layer's own LLM-mediated write path from
+  (Postgres, Tinybird, hosting, the memory layer's own LLM-mediated write path from
   `EULEN_MEMORY_ARCHITECTURE.md`) all draw real cost this document does not attempt to allocate
   into a per-credit figure.
 
@@ -780,7 +780,7 @@ university-affiliated cohorts are plausibly correlated toward heavier, more exam
 than the general individual population (the same correlated-demand concern §6 already raises for
 the aggregate case). A margin floor of **50% true margin** was chosen as the bar a discount level
 must clear to count as "defensible" — BEST-JUDGMENT, not externally sourced: comfortably above raw
-COGS breakeven, with real headroom for the uncosted operational overhead §8 already names (Supabase/
+COGS breakeven, with real headroom for the uncosted operational overhead §8 already names (Postgres/
 Tinybird/hosting, the memory layer's own LLM-mediated write path), against a retail heavy-usage
 baseline of 76.4% (Mach) / 89.1% (Escape).
 

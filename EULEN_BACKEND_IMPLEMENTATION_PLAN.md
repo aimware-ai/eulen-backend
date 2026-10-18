@@ -122,13 +122,13 @@ Established in Phase 1, and every later phase extends rather than re-litigates t
 
 **Scope.**
 - Postgres with `pgvector`, via **SQLAlchemy 2.x async** and **Alembic**. Base model conventions: `created_at` on every table, indexed `user_id` on every user-scoped table (§4.2).
-- **The portability constraints of §32.67, enforced and tested:** standard PostgreSQL and pgvector only; **no vendor extensions, no PostgREST, no vendor client library, no database function used as application logic**, and **RLS is not the authorization boundary** (§32.21). A test asserts the migration set applies cleanly to a plain Postgres instance carrying only `pgvector` — this is what makes "portable to Railway Postgres" a fact rather than a claim.
+- **The portability constraints of §32.67, enforced and tested:** standard PostgreSQL and pgvector only; **no vendor extensions, no PostgREST, no vendor client library, no database function used as application logic**, and **RLS is not the authorization boundary** (§32.21). A test asserts the migration set applies cleanly to a plain Postgres instance carrying only `pgvector` — this is what makes "portable to any managed Postgres" a fact rather than a claim.
 - Redis (TLS, `rediss://`) with the five key-prefix roles reserved: job queues, credit buckets, admission control, generation streams, application cache. **Every cached value carries an explicit TTL** (§4.4).
 - Object storage: S3-compatible via `boto3` on Cloudflare R2, **private buckets, short-lived presigned reads (default 300s)**, the four key prefixes (`att/`, `page/`, `exp/`, `tmp/`) with their lifecycle rules, and **content-addressing by SHA-256** so forks and duplicate uploads share one object (§4.3, §32.5, §32.22).
 - **ARQ** worker and the **Postgres-backed scheduler dispatcher** skeletons — the durable due-work table with `FOR UPDATE SKIP LOCKED` claiming, safe under two replicas (§24, §32.7, §32.8). No jobs yet; the mechanism only.
 - Migration discipline: expand-migrate-contract, run as a release step rather than at boot (§30.4).
 
-**Provisioning.** Supabase (or equivalent managed Postgres); Upstash Redis; Cloudflare R2.
+**Provisioning.** Railway Postgres (the pgvector template; any equivalent managed Postgres); Railway Redis on the private network (§32.6); Cloudflare R2.
 
 **Verification.**
 - Migrations apply and roll back cleanly against a real Postgres in CI, and against a **plain** Postgres to prove portability.
