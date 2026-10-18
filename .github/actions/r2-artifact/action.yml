@@ -69,7 +69,11 @@ runs:
         # Every caller-controlled input reaches the script as an environment variable, never
         # as an interpolated expression: `${{ }}` inside a `run:` block is expanded into the
         # shell script *text*, so an artifact named `$(...)` would be executed rather than
-        # argued about (zizmor's template-injection audit; numbat F3).
+        # argued about (zizmor's template-injection audit; numbat F3). The action's own path
+        # travels the same way — it is not caller-controlled (it is where the runner put this
+        # action), but it is the one remaining expression this block would otherwise expand,
+        # and the shell has no business re-parsing a path.
+        ACTION_PATH: ${{ github.action_path }}
         ARTIFACT_MODE: ${{ inputs.mode }}
         ARTIFACT_NAME: ${{ inputs.name }}
         ARTIFACT_PATH: ${{ inputs.path }}
@@ -84,7 +88,7 @@ runs:
         # one branch: it exits before importing boto3.
         python_bin="$RUNNER_TEMP/r2-venv/bin/python"
         [ -x "$python_bin" ] || python_bin="python3"
-        "$python_bin" "${{ github.action_path }}/r2.py" "$ARTIFACT_MODE" \
+        "$python_bin" "$ACTION_PATH/r2.py" "$ARTIFACT_MODE" \
           --name "$ARTIFACT_NAME" \
           --path "$ARTIFACT_PATH" \
           --pattern "$ARTIFACT_PATTERN" \

@@ -63,7 +63,11 @@ jobs:
     runs-on: namespace-profile-eulen
     timeout-minutes: 240
     permissions:
-      contents: write
+      # Raised from the workflow's read for exactly one step: "Preserve the evidence" commits
+      # this job's run to `capacity-evidence/<run>/<scenario>`. The raise replaces the
+      # workflow block rather than adding to it, so the write lives exactly as long as the job
+      # does and nothing else in the workflow inherits it.
+      contents: write # commit this run's evidence to its capacity-evidence/<run>/<scenario> branch
     strategy:
       fail-fast: false
       matrix:
@@ -71,7 +75,13 @@ jobs:
 
     services:
       postgres:
-        image: pgvector/pgvector:pg18
+        # Pinned by digest (zizmor's `unpinned-images` audit): the tag is kept beside the
+        # digest as the human-readable name, but the digest is what runs. A mutable tag on a
+        # runner that holds `contents: write` and the R2 credentials is the same supply-chain
+        # exposure SHA-pinned actions close, one layer down — a re-pointed tag would execute
+        # unreviewed code beside the evidence commits. To move the image, move the digest with
+        # it and say which build it is: this one is the `pg18` tag as published 2026-10-01.
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
         env:
           POSTGRES_USER: eulen
           POSTGRES_PASSWORD: eulen
@@ -85,7 +95,9 @@ jobs:
         ports:
           - 5432:5432
       redis:
-        image: redis:8-alpine
+        # Digest-pinned for the Postgres image's reason, the same comment up top: the `8-alpine`
+        # tag as published 2026-09-24.
+        image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -123,7 +135,7 @@ jobs:
       # default is the same, so the launch topology meets the same ceiling it would in production.
       - name: Postgres connection ceiling
         run: |
-          docker exec "$(docker ps -qf ancestor=pgvector/pgvector:pg18)" \
+          docker exec "$(docker ps -qf ancestor=pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11)" \
             psql -U eulen -tAc 'SHOW max_connections'
 
       # No tokenizer pre-fetch: the backend ships its encoding (`eulen/inference/tokens.py`,
@@ -210,7 +222,9 @@ jobs:
     runs-on: namespace-profile-eulen
     timeout-minutes: 60
     permissions:
-      contents: write
+      # Same raise for the same reason as the `scenario` job: the re-derived report is the
+      # job's whole output and it is committed, not uploaded.
+      contents: write # commit the re-derived report to its capacity-report/<run> branch
     env:
       REFS: ${{ needs.plan.outputs.reanalyse }}
     steps:

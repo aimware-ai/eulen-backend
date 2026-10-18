@@ -472,7 +472,13 @@ jobs:
       postgres:
         # Plain Postgres plus pgvector and nothing else -- the portability claim of
         # §32.67, exercised rather than asserted.
-        image: pgvector/pgvector:pg18
+        #
+        # Digest-pinned (zizmor's `unpinned-images` audit), like every `uses:` in this
+        # repository: a mutable tag executes whatever the registry last accepted beside a
+        # token that can write the repository, and the tag's name is no guarantee of the
+        # bytes. The digest is what runs; the tag beside it names the build and the comment
+        # dates it. Every later `image:` line in this file is pinned the same way.
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag, published 2026-10-01
         env:
           POSTGRES_USER: eulen
           POSTGRES_PASSWORD: eulen
@@ -493,7 +499,7 @@ jobs:
         # what §32.6 says the provider is. Upstash serves the same protocol over TLS;
         # running the suite against a shared free-tier database instead would make CI
         # depend on a third party for no additional coverage.
-        image: redis:8-alpine
+        image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0  # 8-alpine tag, published 2026-09-24
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -775,7 +781,7 @@ jobs:
 
     services:
       postgres:
-        image: pgvector/pgvector:pg18
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag, published 2026-10-01
         env:
           POSTGRES_USER: eulen
           POSTGRES_PASSWORD: eulen
@@ -790,7 +796,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:8-alpine
+        image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0  # 8-alpine tag, published 2026-09-24
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -867,7 +873,7 @@ jobs:
 
     services:
       postgres:
-        image: pgvector/pgvector:pg18
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag, published 2026-10-01
         env:
           POSTGRES_USER: eulen
           POSTGRES_PASSWORD: eulen
@@ -954,7 +960,7 @@ jobs:
 
     services:
       postgres:
-        image: pgvector/pgvector:pg18
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag, published 2026-10-01
         env:
           POSTGRES_USER: eulen
           POSTGRES_PASSWORD: eulen
@@ -969,7 +975,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:8-alpine
+        image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0  # 8-alpine tag, published 2026-09-24
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -1169,7 +1175,7 @@ jobs:
       contents: write
     services:
       postgres:
-        image: pgvector/pgvector:pg18
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag, published 2026-10-01
         env:
           POSTGRES_USER: eulen
           POSTGRES_PASSWORD: eulen
@@ -1180,7 +1186,7 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
         ports: ["5432:5432"]
       redis:
-        image: redis:8-alpine
+        image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0  # 8-alpine tag, published 2026-09-24
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 5s --health-retries 10
