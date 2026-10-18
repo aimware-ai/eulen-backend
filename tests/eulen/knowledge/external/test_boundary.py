@@ -23,6 +23,7 @@ from eulen.knowledge.external.antibot import BlockTier
 from eulen.knowledge.external.boundary import (
     CHUNK_TARGET_CHARACTERS,
     MAXIMUM_TITLE_CHARACTERS,
+    MINIMUM_CHUNK_CHARACTERS,
     MINIMUM_DOCUMENT_CHARACTERS,
     BlockedContentError,
     Disposition,
@@ -33,6 +34,7 @@ from eulen.knowledge.external.boundary import (
     disposition,
     extract,
     extract_all,
+    largest_chunk_characters,
 )
 
 ARTICLE_BODY = "Photosynthesis converts light energy into chemical energy in chloroplasts. "
@@ -412,6 +414,25 @@ def test_paragraph_boundaries_are_preferred_to_a_fixed_window() -> None:
 
 def test_empty_text_chunks_to_nothing() -> None:
     assert chunk_text("   ") == ()
+
+
+def test_the_fold_reaches_the_ceiling_and_never_passes_it() -> None:
+    """`largest_chunk_characters` is what bounds a fetched page's contribution to
+    `passages.token_ceiling`, so it has to be a number the packer attains rather than one
+    it merely respects.
+
+    The only thing that can push a chunk past the target is the fold at the end: a trailing
+    fragment shorter than `MINIMUM_CHUNK_CHARACTERS` joins its predecessor with a blank
+    line, and that predecessor is allowed to already be full.
+    """
+    full = "x" * CHUNK_TARGET_CHARACTERS
+    fragment = "y" * (MINIMUM_CHUNK_CHARACTERS - 1)
+
+    exact = chunk_text(f"{full}\n\n{fragment}")
+    roomy = chunk_text(ARTICLE_BODY * 500)
+
+    assert [len(chunk) for chunk in exact] == [largest_chunk_characters()]
+    assert all(len(chunk) <= largest_chunk_characters() for chunk in roomy)
 
 
 # --------------------------------------------------------------------- batch extract ---

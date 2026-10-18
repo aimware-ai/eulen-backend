@@ -434,6 +434,25 @@ def chunk_text(text: str) -> tuple[str, ...]:
     return tuple(chunks)
 
 
+def largest_chunk_characters() -> int:
+    """The longest chunk `chunk_text` can produce, in characters — a true ceiling.
+
+    Packing holds every chunk at `CHUNK_TARGET_CHARACTERS`, separators counted; the only
+    thing that can push a chunk past it is the fold at the end, which appends a
+    `MINIMUM_CHUNK_CHARACTERS`-short tail behind a two-character separator. Both constants
+    are fixed here rather than settings, so this bound is fixed too — unlike the corpus
+    chunker's, which follows `ingestion_chunk_characters` and
+    `ingestion_chunk_overlap_characters` and is `ingestion.chunking.largest_chunk_characters`.
+
+    Every external passage reaches the corpus through `chunk_text` (`materialise` writes
+    nothing else), so this is the number that bounds a fetched page's contribution to a
+    model-visible passage — and it is a floor under any bound computed from the corpus
+    settings: raise `ingestion_chunk_characters` and the corpus bound climbs, but a fetched
+    page is still cut by these constants.
+    """
+    return CHUNK_TARGET_CHARACTERS + 2 + MINIMUM_CHUNK_CHARACTERS - 1
+
+
 def extract(response: RawResponse) -> ExtractedDocument | None:
     """§21.4's pipeline, in §21.4's order. The only route from bytes to text.
 
@@ -696,5 +715,6 @@ __all__ = [
     "extract",
     "extract_all",
     "header_value",
+    "largest_chunk_characters",
     "media_type",
 ]

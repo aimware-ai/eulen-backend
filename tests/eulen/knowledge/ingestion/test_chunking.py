@@ -21,8 +21,10 @@ from eulen.knowledge.geometry import Rect
 from eulen.knowledge.ingestion.chunking import (
     DEFAULT_CHARACTERS,
     DEFAULT_OVERLAP,
+    MINIMUM_CHARACTERS,
     Chunk,
     chunk,
+    largest_chunk_characters,
     union,
 )
 from eulen.knowledge.ingestion.parsers import (
@@ -382,6 +384,112 @@ def test_an_overlap_of_zero_carries_nothing() -> None:
     chunks = chunk(document, target_characters=900, overlap_characters=0)
 
     assert [piece.text for piece in chunks] == [left, right]
+
+
+# ------------------------------------------- the ceiling: what a chunk can at most be ---
+
+
+def _whole_carry_then_fold(target: int, overlap: int) -> ParsedDocument:
+    """The document shape that reaches `largest_chunk_characters` exactly.
+
+    One block with no word boundary in its first `target` characters and a residue of
+    exactly `overlap` — so its length split leaves that residue to carry **whole** into a
+    full group, which is the one append `_pack` does not check against `target`. Then a
+    wall with no word boundary at its tail, so nothing is carried past it. Then a run of
+    distinct one-character blocks worth under `MINIMUM_CHARACTERS` between them, so the
+    fold appends every one of them to that already-full group.
+    """
+    residue = "y" * overlap
+    oversized = f"{'y' * (2 * target)} {residue}"
+    wall = "z" * target
+    tinies = tuple(_block(chr(0xE00 + index)) for index in range(MINIMUM_CHARACTERS - 1))
+    return ParsedDocument(
+        blocks=(_block(oversized), _block(wall), *tinies),
+    )
+
+
+def test_the_largest_chunk_is_reached_and_never_passed() -> None:
+    """`largest_chunk_characters` is a ceiling the chunker's own behaviour attains.
+
+    A prompt held against `passages.token_ceiling` is only a ceiling if this one is, and
+    the arithmetic is not obvious: `target` is what a group aims at, the carry-opened group
+    is the append that is never checked, and the fold is the trailing fragment that joins
+    rather than becoming a chunk of its own.
+    """
+    chunks = chunk(_whole_carry_then_fold(DEFAULT_CHARACTERS, DEFAULT_OVERLAP))
+
+    assert [len(piece.text) for piece in chunks][-1] == largest_chunk_characters()
+    assert all(len(piece.text) <= largest_chunk_characters() for piece in chunks)
+
+
+def test_the_ceiling_follows_the_settings_it_is_given() -> None:
+    """§10.4 makes the chunker's sizes tunable against §10.13, so the bound may not be a
+    number that only holds at the defaults — a tuning run that raises the target would
+    silently break a hold computed from a fixed figure."""
+    target, overlap = 1_000, 100
+
+    chunks = chunk(
+        _whole_carry_then_fold(target, overlap),
+        target_characters=target,
+        overlap_characters=overlap,
+    )
+
+    bound = largest_chunk_characters(target, overlap)
+    assert bound == target + overlap + 2 + 3 * (MINIMUM_CHARACTERS - 1)
+    assert max(len(piece.text) for piece in chunks) == bound
+
+
+def test_the_fold_may_take_a_chunk_past_target_and_no_further() -> None:
+    """A trailing fragment joins its predecessor rather than becoming a citable passage
+    that cannot support a citation — and the predecessor it joins may already be a
+    carry-opened full group, which is exactly the case a per-chunk size check at the
+    `target` would fail."""
+    wall = "z" * DEFAULT_CHARACTERS
+    tinies = tuple(_block(chr(0xE00 + index)) for index in range(MINIMUM_CHARACTERS - 1))
+    document = ParsedDocument(blocks=(_block(wall), *tinies))
+
+    sizes = [len(piece.text) for piece in chunk(document)]
+
+    assert len(sizes) == 1
+    assert DEFAULT_CHARACTERS < sizes[0] <= largest_chunk_characters()
+
+
+def test_the_fold_keeps_every_block_of_a_repeated_tail() -> None:
+    """The fold is "rather than dropped" for every block in it, not for the first of a kind.
+
+    A trailing run of identical short blocks is real text — a column of `§` marks, a form
+    of empty checkboxes — and comparing folded pieces by value against the predecessor
+    would keep one of them and throw away the rest. The comparison is against the carried
+    piece alone, by identity: two blocks the document really did repeat are equal as
+    values and are both kept.
+    """
+    body = " ".join(f"clause{index}" for index in range(80))
+    marks = tuple(_block("§") for _ in range(100))
+    document = ParsedDocument(blocks=(_block(body), *marks))
+
+    text = "".join(piece.text for piece in chunk(document))
+
+    assert text.count("§") == 100
+
+
+def test_a_padded_block_contributes_its_words_not_its_padding() -> None:
+    """A piece is the block's words. Padding is what an extractor left around them, and a
+    piece that kept it would open a chunk past the ceiling while reading as four words: the
+    padding of a piece that is not the group's first survives the join as interior text, so
+    it is counted and shown though nothing was said."""
+    document = ParsedDocument(
+        blocks=(
+            _block("A first block of ordinary words."),
+            _block(" " * 5_000 + "tail words here"),
+        ),
+    )
+
+    chunks = chunk(document)
+    text = "".join(piece.text for piece in chunks)
+
+    assert all(len(piece.text) <= largest_chunk_characters() for piece in chunks)
+    assert "tail words here" in text
+    assert "  " not in text
 
 
 # ------------------------------------------------------------------- quality flags ---
