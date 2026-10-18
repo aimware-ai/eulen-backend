@@ -304,6 +304,17 @@ def _check_ends_at_a_revision(data: bytes) -> None:
     `%%EOF`, where the reader still recovers every page and the file is refused only because it
     is visibly cut.
 
+    **That limit is the whole of what the file's bytes can say, not a weakness of this check.**
+    The file at a revision boundary is a complete, well-formed PDF: the reader opens it without
+    a repair or a warning, and it is the same bytes a student could legitimately hold as an
+    earlier version of their document. Any decision made from the bytes alone gives the same
+    answer for both. What would tell them apart is outside the file, and the upload already uses
+    it: the declared size is bound into the signed `PUT` and the digest is checked against the
+    declared one (`DIGEST_MISMATCH`), so a file damaged in transit never reaches this function.
+    What reaches it, and passes those, is a file that was already cut before the client hashed
+    it - a download that stopped, a copy that did not finish - and cut at exactly a revision
+    boundary, which is the one place nothing in the bytes distinguishes it.
+
     **A file with one revision needs none of this.** Cut at every byte (a generated 12-page file)
     and at about 2,350 points through 11 real PDFs (open papers, reports and course notes from
     Eulen's own evaluation corpora, two of them linearized), the reader either raised or

@@ -139,6 +139,29 @@ def test_no_cut_through_an_update_is_accepted_while_the_update_is_missing(
     assert refused_though_complete <= len(b"%%EOF")
 
 
+@pytest.mark.parametrize("kind", list(UPDATES))
+def test_the_end_of_a_revision_is_a_clean_complete_file_the_check_cannot_tell_from_one(
+    original: bytes, kind: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """**Why the one accepted cut cannot be refused.** The file cut where the previous revision
+    ends is a well-formed PDF: it ends in its own `%%EOF`, the reader opens it without a repair
+    or a warning, and sanitising it keeps every page it has. Nothing in its bytes marks it as
+    cut - which is the same thing as saying it is a file a student could simply have saved
+    earlier. (What reaches this check has already passed the upload's declared size and digest,
+    so the only such file left is one cut before the client hashed it.)"""
+    update = UPDATES[kind]
+    data, start = _updated(original, update)
+    earlier = data[:start]
+
+    with caplog.at_level(logging.WARNING, logger="pypdf"):
+        kept = sanitise_pdf(earlier)
+
+    assert [r for r in caplog.records if r.name.startswith("pypdf")] == []
+    assert earlier.rstrip(b"\r\n").endswith(b"%%EOF")
+    assert update.observe(kept) == update.observe(earlier)
+    assert update.observe(earlier) != update.observe(data)
+
+
 @pytest.mark.parametrize(
     ("tail", "refused"),
     [
