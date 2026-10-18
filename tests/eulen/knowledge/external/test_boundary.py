@@ -380,6 +380,41 @@ def test_chunks_stay_near_the_target_size() -> None:
     assert all(len(chunk) <= CHUNK_TARGET_CHARACTERS for chunk in chunks)
 
 
+def test_a_long_paragraph_is_cut_between_words_rather_than_inside_one() -> None:
+    """The same rule the corpus chunker cuts by, and it has to be the same rule.
+
+    A paragraph longer than the target is cut on character count, and a cut made there lands
+    inside a word about as often as not. A unit is joined to its neighbour with a blank line
+    below — which `comparable` reads as a space — so the chunk would carry half a word at each
+    side of the join: a word the page never printed, and a quotation of the word the page did
+    print would then fail §10.12 over it. Both chunkers cut through `knowledge/text.py` for the
+    reason the target is shared: a corpus chunk and a fetched one are ranked against each other
+    in one merged list (§10.5).
+    """
+    word = "chloroplasts"
+
+    chunks = chunk_text(" ".join([word] * 400))
+
+    assert len(chunks) > 1
+    assert all(set(chunk.split()) == {word} for chunk in chunks)
+
+
+def test_an_unbroken_run_longer_than_the_target_still_chunks_and_terminates() -> None:
+    """A cut has to advance even where there is no boundary to move it to.
+
+    A pasted URL, a base64 blob and a minified line are each one token longer than a chunk, and
+    a rule that looked for a boundary, found none, and moved the cut to it would not advance at
+    all — and this loop would not return. The cut stays where it was asked for, and falls back
+    to the end of the text once there is no whole window left.
+    """
+    chunks = chunk_text("X" * 3_000)
+
+    assert chunks
+    assert all(set(chunk) == {"X"} for chunk in chunks)
+    # Overlap repeats characters; nothing between two units was dropped.
+    assert sum(len(chunk) for chunk in chunks) >= 3_000
+
+
 def test_a_trailing_fragment_is_never_its_own_chunk() -> None:
     """§10.3.3's flag-rather-than-delete discipline, and the shape it actually takes here.
 
