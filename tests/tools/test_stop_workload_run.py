@@ -16,7 +16,6 @@ caused is charged once to that run's reservation — none to the platform, none 
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import struct
 from collections import Counter
@@ -37,11 +36,23 @@ from tools.stop_workload import CHAT, EMBEDDING, RERANKER
 
 SHA = "c" * 40
 REPORT = "## What the reading shows\n\nThe sources read so far address the question directly."
+SHARED_VECTOR: list[float] = [1.0] + [0.0] * 1023
 
 
 def _vector(text: str) -> list[float]:
-    seed = hashlib.sha256(text.encode()).digest()
-    return [((seed[index % 32] ^ index) % 23 - 11) / 11 for index in range(1024)]
+    """One shared unit vector for every text the stub embeds.
+
+    The retrieval ranking is not what this test scores — the docstring above names what is:
+    the receipt hooks and the rerank *charge*. The stub therefore claims every pair similar,
+    so candidates clear `retrieval_relevance_floor` and reach the reranker whose charging is
+    under test, whatever that floor is calibrated to. It used to return hash-derived noise,
+    which the absolute relevance gate (added with the trailhead evaluation's F1) correctly
+    reads as "nothing here matches" — measured: zero reranks across every run, and a
+    charging test that charged nothing. The unused `text` stays in the signature because
+    the embed route receives it and the fixture stands in for that route.
+    """
+    del text
+    return SHARED_VECTOR
 
 
 class _DeepInfra:
