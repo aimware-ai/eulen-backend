@@ -198,12 +198,15 @@ async def test_max_entries_bounds_one_import_run(session: AsyncSession) -> None:
 
 
 async def _import(
-    session: AsyncSession, user: User, *entries: ImportedEntry
+    session: AsyncSession,
+    user: User,
+    *entries: ImportedEntry,
+    vendor: ReferenceManagerVendor = ReferenceManagerVendor.ZOTERO,
 ) -> reference_service.ImportResult:
     return await reference_service.import_entries(
         session,
         owner_user_id=user.id,
-        vendor=ReferenceManagerVendor.ZOTERO,
+        vendor=vendor,
         entries=entries,
         max_entries=10,
         english_configuration="english",
@@ -344,3 +347,71 @@ async def test_an_imported_reference_is_recorded_as_a_preprint_when_its_doi_says
         await session.execute(select(CorpusDocument).where(CorpusDocument.owner_user_id == user.id))
     ).scalar_one()
     assert document.preprint is preprint
+
+
+# ------------------------------------- a record with nothing to be matched on but itself ---
+
+
+async def test_an_untitled_connected_item_is_recognised_on_the_next_sync(
+    session: AsyncSession,
+) -> None:
+    """With no title and no DOI the record has nothing else to be recognised by. Without its
+    vendor id every sync of a Zotero library added it again as a new Library entry."""
+    user = await _user(session)
+    item = ImportedEntry(title=UNTITLED, year=None, vendor_item_id="EFGH5678")
+
+    first = await _import(session, user, item)
+    again = await _import(session, user, item)
+
+    assert (first.imported, first.skipped_duplicates) == (1, 0)
+    assert (again.imported, again.skipped_duplicates) == (0, 1)
+
+
+async def test_two_untitled_connected_items_are_two_items(session: AsyncSession) -> None:
+    """The old behaviour merged every untitled record a student had into the first."""
+    user = await _user(session)
+
+    result = await _import(
+        session,
+        user,
+        ImportedEntry(title=UNTITLED, vendor_item_id="AAAA1111"),
+        ImportedEntry(title=UNTITLED, vendor_item_id="BBBB2222"),
+    )
+
+    assert (result.imported, result.skipped_duplicates) == (2, 0)
+
+
+async def test_a_vendor_item_id_means_nothing_to_another_vendor(session: AsyncSession) -> None:
+    user = await _user(session)
+    item = ImportedEntry(title=UNTITLED, vendor_item_id="same-id")
+
+    await _import(session, user, item, vendor=ReferenceManagerVendor.ZOTERO)
+    result = await _import(session, user, item, vendor=ReferenceManagerVendor.MENDELEY)
+
+    assert result.imported == 1
+
+
+async def test_the_same_untitled_file_record_uploaded_again_is_recognised(
+    session: AsyncSession,
+) -> None:
+    user = await _user(session)
+    record = ImportedEntry(
+        title=UNTITLED, authors=(Author(literal="Kuhn, T."),), raw={"type": "JOUR", "au": "Kuhn"}
+    )
+
+    await _import(session, user, record, vendor=ReferenceManagerVendor.ENDNOTE)
+    again = await _import(session, user, record, vendor=ReferenceManagerVendor.ENDNOTE)
+
+    assert (again.imported, again.skipped_duplicates) == (0, 1)
+
+
+async def test_a_file_counter_is_not_an_identity(session: AsyncSession) -> None:
+    """EndNote numbers the records of each export from 1, so two exports both contain a record
+    `1`. They are different records, and only a connected vendor's id may stand for an item."""
+    user = await _user(session)
+    first = ImportedEntry(title=UNTITLED, vendor_item_id="1", raw={"rec_number": "1", "year": "A"})
+    other = ImportedEntry(title=UNTITLED, vendor_item_id="1", raw={"rec_number": "1", "year": "B"})
+
+    result = await _import(session, user, first, other, vendor=ReferenceManagerVendor.ENDNOTE)
+
+    assert (result.imported, result.skipped_duplicates) == (2, 0)

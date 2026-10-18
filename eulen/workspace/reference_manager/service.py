@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Final
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -88,17 +89,61 @@ def _same_work(
     return not wanted or not held or not wanted.isdisjoint(held)
 
 
+_CONNECTED: Final = frozenset({ReferenceManagerVendor.ZOTERO, ReferenceManagerVendor.MENDELEY})
+"""The vendors whose own item id names one item in a student's library for good. EndNote's
+`rec-number` and BibTeX's citation key are only counters and labels within one file, and two
+different exports reuse them."""
+
+
+async def _same_record(
+    session: AsyncSession,
+    *,
+    owner_user_id: uuid.UUID,
+    entry: ImportedEntry,
+    vendor: ReferenceManagerVendor,
+) -> ReferenceImportRecord | None:
+    """The record this one already is, for an entry with nothing to dedup it by (§16.1).
+
+    Neither a DOI nor a title identifies it, yet a second sync of the same library must not add
+    it again. A connected vendor's own item id does that exactly. A file export has no such id,
+    so the same record uploaded again is recognised by being identical: a different untitled
+    record differs in some field, and so is not mistaken for it. Neither key is a guess about
+    what two records mean, which is what keeps this from re-creating the old behaviour of
+    merging every untitled record a student has into the first.
+    """
+    if vendor in _CONNECTED:
+        if not entry.vendor_item_id:
+            return None
+        same = ReferenceImportRecord.vendor_item_id == entry.vendor_item_id
+    elif entry.raw:
+        same = ReferenceImportRecord.raw_metadata == entry.raw
+    else:
+        return None
+    found = await session.execute(
+        select(ReferenceImportRecord)
+        .where(
+            ReferenceImportRecord.user_id == owner_user_id,
+            ReferenceImportRecord.vendor == vendor,
+            same,
+        )
+        .order_by(ReferenceImportRecord.id)
+        .limit(1)
+    )
+    return found.scalars().first()
+
+
 async def _existing(
     session: AsyncSession,
     *,
     owner_user_id: uuid.UUID,
+    vendor: ReferenceManagerVendor,
+    entry: ImportedEntry,
     doi: str | None,
     title: str,
-    year: int | None,
-    authors: Sequence[Author],
 ) -> ReferenceImportRecord | None:
     """§16.1's dedup: by DOI first, then by normalised title+year where `_same_work` allows —
-    both scoped to this student alone."""
+    both scoped to this student alone — and, for an entry that has no title to match on, by
+    the identity of the record itself (`_same_record`)."""
     if doi is not None:
         found = await session.execute(
             select(ReferenceImportRecord).where(
@@ -110,18 +155,22 @@ async def _existing(
         if row is not None:
             return row
     if not _is_title_key(title):
-        return None
+        return await _same_record(session, owner_user_id=owner_user_id, entry=entry, vendor=vendor)
     candidates = await session.execute(
         select(ReferenceImportRecord)
         .where(
             ReferenceImportRecord.user_id == owner_user_id,
             ReferenceImportRecord.normalised_title == title,
-            ReferenceImportRecord.year == year,
+            ReferenceImportRecord.year == entry.year,
         )
         .order_by(ReferenceImportRecord.id)
     )
     return next(
-        (record for record in candidates.scalars() if _same_work(record, doi=doi, authors=authors)),
+        (
+            record
+            for record in candidates.scalars()
+            if _same_work(record, doi=doi, authors=entry.authors)
+        ),
         None,
     )
 
@@ -185,10 +234,10 @@ async def import_entries(
         existing = await _existing(
             session,
             owner_user_id=owner_user_id,
+            vendor=vendor,
+            entry=entry,
             doi=doi,
             title=normalised,
-            year=entry.year,
-            authors=entry.authors,
         )
         if existing is not None:
             item = await _item_for_record(session, existing.id)
