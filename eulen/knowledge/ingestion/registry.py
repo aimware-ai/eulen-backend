@@ -150,8 +150,9 @@ class Mitigation(StrEnum):
     not carry it would be a type somebody had decided to trust."""
 
     PDF_STRUCTURAL_SANITISATION = "pdf_structural_sanitisation"
-    """`/OpenAction`, `/AA`, embedded files and JavaScript stripped with `pypdf`, and
-    encryption removed where the student supplied a password (§7.6)."""
+    """`/OpenAction`, `/AA`, embedded files and JavaScript stripped with `pypdf`, and an
+    encrypted file opened with the empty password only — one that needs a password to open is
+    refused, because there is no password in the upload contract to supply (§7.6)."""
 
     NOTEBOOK_OUTPUTS_STRIPPED = "notebook_outputs_stripped"
     """`.ipynb` parsed as JSON with `outputs` and `execution_count` discarded, so no stored
