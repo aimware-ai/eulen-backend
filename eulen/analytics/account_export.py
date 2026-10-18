@@ -303,6 +303,16 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
     ),
     "corpus_page_embeddings": "A vector, for the reason `EXCLUDED_COLUMNS` gives.",
     "corpus_chunk_embeddings": "A vector, for the reason `EXCLUDED_COLUMNS` gives.",
+    "corpus_lexeme_frequencies": (
+        "Corpus-wide statistics for retrieval's absolute match strength (the trailhead "
+        "evaluation's F1): how many current chunks carry each lexeme of a text-search "
+        "configuration. Keyed by configuration and lexeme with no account in it — a count of "
+        "words in the corpus, attributable to nobody."
+    ),
+    "corpus_lexeme_totals": (
+        "The denominator of the statistic beside it: how many current chunks each "
+        "configuration has lexed. Not this account's record, for the same reason."
+    ),
     "ocr_page_results": (
         "The OCR engine's checkpointed per-page work, whose text the archive already carries as "
         "`corpus_chunks` — the purchased artifact rather than the purchase."

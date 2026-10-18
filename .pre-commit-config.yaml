@@ -18,6 +18,14 @@ repos:
     rev: v6.0.0
     hooks:
       - id: check-added-large-files
+        # The repository deliberately commits measured evidence and its artefacts —
+        # recorded provider payloads (`eval/papers/free-stack-v2/works-*.jsonl.gz`, 8.3 MB),
+        # replayable vectors (`eval/gold/v2/evidence/`), and the demonstration captures
+        # under `assets/` — and those predate this hook rather than having been judged by
+        # it. The gate stays at its 500 KB default everywhere code and configuration live;
+        # the two trees where a large file *is* the deliverable are excluded, so what this
+        # hook still refuses is an accidental binary in the source.
+        exclude: ^(eval|assets)/
       - id: check-case-conflict
       - id: check-merge-conflict
       - id: check-toml

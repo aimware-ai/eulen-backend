@@ -8,11 +8,16 @@ cross-encoder unconfigured (as it was in this deployment) it was the *only* orde
 academic rung had. A student's results arrived in UUID order.
 
 **Why reciprocal rank and not the providers' own scores.** The six vendors do not publish
-comparable numbers: OpenAlex returns a `relevance_score`, Crossref returns nothing, DOAJ returns
-nothing, and the two that do publish a score are not on a common scale with each other. Rank
-position, by contrast, *is* comparable — every provider sorts its own results by its own notion
-of relevance, and position is the only claim they all make in the same units. RRF therefore sums
-`weight / (k + rank)` across the providers that returned a work.
+comparable numbers: OpenAlex returns a `relevance_score` with its search results, Crossref
+returns a per-item relevance `score`, DOAJ returns nothing, and the two that do publish a score
+are not on a common scale with each other. Crossref's `score` is an unbounded similarity number
+— probed 2026-10-18 against `api.crossref.org`, `query.bibliographic=transformer attention`
+returned `score: 21.126053` for its top work, and `select=score` is accepted rather than refused
+with `select-not-available` (this docstring said Crossref "returns nothing" until that probe) —
+while OpenAlex's is its own text score. Rank position, by contrast, *is* comparable — every
+provider sorts its own results by its own notion of relevance, and position is the only claim
+they all make in the same units. RRF therefore sums `weight / (k + rank)` across the providers
+that returned a work.
 
 **The fused score is an ordinal signal, and nothing may be added to it.** The sum orders works;
 its units are reciprocal ranks, not a relevance scale, and they share no scale with `[0, 1]`

@@ -37,6 +37,7 @@ def candidate(
     *,
     lexical: float = 1.0,
     vector: float = 0.0,
+    strength: float = 0.0,
     university: uuid.UUID | None = None,
     major: uuid.UUID | None = None,
     flags: tuple[str, ...] = (),
@@ -60,6 +61,7 @@ def candidate(
         parse_confidence=confidence,
         lexical_score=lexical,
         vector_score=vector,
+        match_strength=strength,
     )
 
 
@@ -229,6 +231,140 @@ async def test_the_floor_is_what_makes_empty_reachable() -> None:
     )
 
     assert ranked == ()
+
+
+def test_relevance_weighs_the_two_arms_on_absolute_scales() -> None:
+    """The gate's own definition, and its ceiling: two perfect arms agree at one — the
+    weights sum to one — and a one-arm match gets its weighted say (measured on the gold
+    set: the alternative, `max(strength, vector)`, let the vector arm's incidental-matches
+    band through the floor wholesale — `eval/launch/relevance_floor.json`)."""
+    assert ranking.relevance(candidate(strength=1.0, vector=1.0)) == 1.0
+    assert ranking.relevance(candidate(strength=0.4, vector=0.2)) == pytest.approx(0.29)
+    assert ranking.relevance(candidate(strength=0.0, vector=0.7)) == pytest.approx(0.385)
+    assert ranking.relevance(candidate(strength=0.7, vector=0.0)) == pytest.approx(0.315)
+    assert ranking.relevance(candidate(strength=0.0, vector=-0.2)) == 0.0
+
+
+def test_a_rung_degraded_to_its_lexical_arm_is_judged_on_its_own_scale() -> None:
+    """§11.6: no embedding model, or no embeddings yet, and the lexical arm ranks alone —
+    "less precise ranking, never absent ranking". The weights are shares of *present*
+    evidence, so a one-armed rung is judged on its own absolute scale instead of being
+    capped at `LEXICAL_WEIGHT` beneath a floor derived for two arms."""
+    assert ranking.relevance(candidate(strength=0.8), vector_arm=False) == 0.8
+    assert ranking.relevance(candidate(strength=0.8, vector=0.9)) == pytest.approx(0.855)
+
+
+async def test_the_floor_admits_a_strong_lexical_match_in_the_degraded_rung() -> None:
+    """The same candidate clears the floor with one arm running and fails it with two: the
+    weights say how much each present arm claims, and an absent arm claims nothing."""
+    degraded = await ranking.rank(
+        [candidate(lexical=0.0, strength=0.5)],
+        query="anything",
+        silo=Silo(),
+        reranker=NoReranker(),
+        disclosure="course material",
+        top_k=8,
+        floor=0.42,
+        vector_arm=False,
+    )
+    two_armed = await ranking.rank(
+        [candidate(lexical=0.0, strength=0.5)],
+        query="anything",
+        silo=Silo(),
+        reranker=NoReranker(),
+        disclosure="course material",
+        top_k=8,
+        floor=0.42,
+    )
+
+    assert len(degraded) == 1
+    assert two_armed == ()
+
+
+async def test_the_floor_reads_relevance_and_not_the_ordering_score() -> None:
+    """The defect Phase 2.1 names, in one assertion: a candidate the silo boost lifts to
+    the top of the ordering is still not a *result* when no arm claims it. Before this,
+    the floor compared the boosted, set-normalised score — a number the best hit cleared
+    at `0.45 + 0.55` for every query that matched anything — so `empty` was unreachable
+    and the descent never fell through to the academic and web rungs beneath."""
+    boosted = candidate(
+        lexical=0.1,
+        strength=0.02,
+        vector=0.03,
+        university=UNIVERSITY,
+        major=MAJOR,
+    )
+    silo = Silo(university_id=UNIVERSITY, major_id=MAJOR)
+    ordered = ranking.blend([boosted], silo=silo)
+    ranked = await ranking.rank(
+        [boosted],
+        query="anything",
+        silo=silo,
+        reranker=NoReranker(),
+        disclosure="course material",
+        top_k=8,
+        floor=0.05,
+    )
+
+    assert ordered[0][1] > 0.05, "the ordering score alone would have admitted it"
+    assert ranked == ()
+
+
+async def test_the_floor_rejects_the_best_hit_of_an_incidental_set() -> None:
+    """Two candidates sharing a rare query term with nothing else still carry the whole
+    set to `1.0` under set-normalisation — and are still not results. This is the
+    unanswerable condition §10.13's harness scores: the corpus matched incidentally, and
+    the honest outcome is `empty`, so the rung beneath gets its turn."""
+    incidental = [
+        candidate(lexical=0.0008, strength=0.02, vector=0.02),
+        candidate(lexical=0.0003, strength=0.01, vector=0.01),
+    ]
+    ranked = await ranking.rank(
+        incidental,
+        query="anything",
+        silo=Silo(),
+        reranker=NoReranker(),
+        disclosure="course material",
+        top_k=8,
+        floor=0.05,
+    )
+
+    assert ranked == ()
+
+
+async def test_a_paraphrase_match_is_admitted_on_its_vector_arm_alone() -> None:
+    """The end-to-end risk F1's lexical signal must not create: a genuinely relevant chunk
+    that shares no lexeme with the question has strength zero, and the floor still admits
+    it on the vector arm's absolute claim."""
+    ranked = await ranking.rank(
+        [candidate(lexical=0.0, strength=0.0, vector=0.62)],
+        query="anything",
+        silo=Silo(),
+        reranker=NoReranker(),
+        disclosure="course material",
+        top_k=8,
+        floor=0.3,
+    )
+
+    assert len(ranked) == 1
+
+
+async def test_a_penalty_down_weights_but_the_floor_never_hides() -> None:
+    """§10.3.3: *flag rather than delete*. The penalties shape the order; the gate sees
+    relevance before them, so a flagged chunk the floor would have passed unflagged is
+    still returned."""
+    flagged = candidate(strength=0.4, flags=("repetition", "script_mismatch", "low_confidence"))
+    ranked = await ranking.rank(
+        [flagged],
+        query="anything",
+        silo=Silo(),
+        reranker=NoReranker(),
+        disclosure="course material",
+        top_k=8,
+        floor=0.15,
+    )
+
+    assert len(ranked) == 1
 
 
 async def test_top_k_cuts_after_the_rerank() -> None:

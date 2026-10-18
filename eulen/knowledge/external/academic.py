@@ -64,9 +64,9 @@ never looked (§10.11).
 6. **Refine by credibility** (§10.7) — DOAJ membership, citation count and recency order the
    passages whose fused relevance scores are identical; they never reorder one the spine
    separates. There is deliberately no relevance floor here: a floor needs a calibrated
-   relevance scale (`retrieval_relevance_floor` governs the corpus rungs, whose lexical and
-   vector arms are normalised onto `[0, 1]`), and this rung's spine is a reciprocal-rank sum
-   whose units are not a threshold anybody could set.
+   relevance scale (`retrieval_relevance_floor` governs the corpus rungs, whose relevance is
+   an absolute `[0, 1]` claim per candidate — `ranking.relevance`), and this rung's spine is
+   a reciprocal-rank sum whose units are not a threshold anybody could set.
 7. **Rerank** with the same cross-encoder the internal rungs use, then cut to what was asked
    for.
 

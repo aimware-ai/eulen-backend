@@ -1141,6 +1141,7 @@ Retrieval is scored as retrieval, against a labelled gold set, with no model in 
 | `recall@k` and `nDCG@k` against labelled relevant chunks | A chunking, embedding, boost or reranker change that loses the right passage |
 | Silo-fallback correctness | A university+major query resolving to the global index when a specific silo existed |
 | Citation-verifiability rate | The share of gold answers whose supporting quote is a literal substring of a retrieved chunk — the §10.12 guarantee, measured at the retrieval layer rather than after generation |
+| Answerable-grounding and unanswerable-fallback rates at `retrieval_relevance_floor` | A scoring change that stops the floor rejecting incidental matches — the fallback to the academic and web rungs §10.1.1 depends on — or one that starts rejecting real ones. Measured over the same pairs with the labelled document excluded, which is the condition the floor exists for (the trailhead evaluation's F1 and Phase 2.1, 2026-10-18) |
 | Capability-state correctness | `absent` vs `empty` vs `error` returned correctly against fixtures that force each condition (§10.11) |
 | Per-language split on all of the above | An Arabic regression that an aggregate number would hide |
 

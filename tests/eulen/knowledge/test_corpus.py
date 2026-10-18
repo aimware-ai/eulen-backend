@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import math
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -33,6 +34,8 @@ from eulen.knowledge.models import (
     CapabilityState,
     CorpusChunk,
     CorpusDocument,
+    CorpusLexemeFrequency,
+    CorpusLexemeTotal,
     DocumentKind,
     NotCheckedReason,
     PageEmbeddingRole,
@@ -127,6 +130,72 @@ async def test_an_arabic_document_is_lexed_with_the_arabic_configuration(
 
     assert stored
     assert [candidate.chunk_id for candidate in found] == [chunk.id]
+
+
+async def test_a_chunks_lexemes_are_counted_in_on_the_way_in(session: AsyncSession) -> None:
+    """The corpus statistics `match_strength` weighs against (the trailhead evaluation's
+    F1). Two chunks sharing a word and each carrying another: the shared word is counted
+    once per chunk carrying it, and the totals count chunks rather than words."""
+    document = await _document(session)
+    await _chunk(session, document, "quantum entanglement")
+    await _chunk(session, document, "quantum mechanics")
+
+    counts = sorted(
+        (
+            await session.execute(
+                select(CorpusLexemeFrequency.chunk_count).where(
+                    CorpusLexemeFrequency.config_name == "english"
+                )
+            )
+        ).scalars()
+    )
+    total = await session.scalar(
+        select(CorpusLexemeTotal.chunk_count).where(CorpusLexemeTotal.config_name == "english")
+    )
+
+    assert counts == [1, 1, 2], "the shared word counts for both chunks, the singles for one"
+    assert total == 2
+
+
+async def test_match_strength_is_the_idf_weighted_share_of_the_querys_terms(
+    session: AsyncSession,
+) -> None:
+    """The definition, executed: `idf(l) = ln(1 + N / (1 + df(l)))` over the current chunks
+    of the lexing configuration, summed over the query's terms a chunk carries and divided
+    by the sum over all of them. Rare terms are the discriminating ones, so the chunk
+    carrying the rare term carries the whole share where it carries both."""
+    document = await _document(session)
+    both = await _chunk(session, document, "quantum entanglement")
+    partial = await _chunk(session, document, "quantum mechanics")
+    neither = await _chunk(session, document, "thermodynamics")
+    found = await ranking.lexical_arm(
+        session,
+        query="quantum entanglement",
+        configuration="english",
+        kinds=(DocumentKind.BOOK,),
+        user_id=None,
+        document_ids=None,
+        limit=10,
+    )
+    by_chunk = {candidate.chunk_id: candidate for candidate in found}
+    # `with_match_strengths` reads a candidate's `chunk_id` and nothing else — the third
+    # carries the unmatched chunk's id so the strength of a chunk no arm surfaced (the
+    # paraphrase case) is measurable here too.
+    candidates = [
+        by_chunk[both.id],
+        by_chunk[partial.id],
+        replace(by_chunk[both.id], chunk_id=neither.id, lexical_score=0.0),
+    ]
+    strengths = await ranking.with_match_strengths(
+        session, candidates, query="quantum entanglement", configuration="english"
+    )
+
+    # N = 3 current chunks; the shared term appears in 2 of them and the rare one in 1.
+    shared = math.log(1 + 3 / 3)
+    rare = math.log(1 + 3 / 2)
+    assert strengths[0].match_strength == pytest.approx(1.0)
+    assert strengths[1].match_strength == pytest.approx(shared / (shared + rare))
+    assert strengths[2].match_strength == 0.0
 
 
 async def test_a_token_count_is_measured_once_at_write_time(session: AsyncSession) -> None:

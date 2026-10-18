@@ -41,6 +41,7 @@ jobs:
   candidate:
     name: ${{ matrix.candidate }}
     runs-on: namespace-profile-eulen
+    environment: ci # the secret scope — see ci.yml's header
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -64,9 +65,13 @@ jobs:
           df -h / | tail -1
 
       - name: Run the suite
+        env:
+          # The candidate name is data to the shell, never interpolated into it — the same
+          # rule `capacity-sim.yml` states for its scenario names (numbat F3's fix).
+          CANDIDATE: ${{ matrix.candidate }}
         run: |
           uv run --no-project --python 3.13 --with "httpx2>=2.12" --with "pyjwt[crypto]>=2.10" \
-            python -m tools.identity_bakeoff.run ${{ matrix.candidate }} --out out
+            python -m tools.identity_bakeoff.run "$CANDIDATE" --out out
 
       - name: Keep the evidence
         if: always()
@@ -88,6 +93,7 @@ jobs:
     needs: candidate
     if: always()
     runs-on: namespace-profile-eulen
+    environment: ci # the secret scope — see ci.yml's header
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:

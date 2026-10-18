@@ -33,6 +33,16 @@ the whole corpus. Repeating the predicates in each arm is more text and lets the
 serve the lexical arm and the HNSW index serve the vector arm, which is the only shape
 that stays fast as the book library grows.
 
+**Two numbers, two jobs, and the floor must read the right one.** `blend`'s score is
+set-normalised and exists to *order* candidates; `relevance` is absolute — the same two
+arms in the same weights on absolute scales, the lexical one a corpus-rarity-weighted
+coverage of the query's own terms (`match_strength`) — and exists to *admit* them.
+`retrieval_relevance_floor` governs the second: a threshold under a set-normalised number
+is a threshold the set's own best hit always clears, which made `empty` unreachable and
+stopped the descent from ever falling through to the rungs beneath the corpus. The
+trailhead evaluation's F1, adopted 2026-10-18, is the absolute signal and the corpus
+statistics behind it.
+
 **The vector arm degrades rather than gating** (§11.6's posture, one layer out). No query
 embedding, or no embeddings written for this corpus yet, drops the arm and keeps the
 lexical one: less precise ranking, never absent ranking. The reverse also holds — a chunk
@@ -54,7 +64,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, Select, and_, false, func, literal, or_, select
+from sqlalchemy import ColumnElement, Select, and_, bindparam, false, func, literal, or_, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -183,6 +193,26 @@ class Candidate:
     preprint."""
     lexical_score: float = 0.0
     vector_score: float = 0.0
+    match_strength: float = 0.0
+    """This candidate's **absolute** match strength: the idf-weighted share of the query's
+    discriminating terms the chunk carries (the trailhead evaluation's F1, adopted
+    2026-10-18), in `[0, 1]`.
+
+    Absolute in the sense that fixes the relevance floor: computed from corpus statistics
+    (`corpus_lexeme_frequencies`) rather than from the other candidates in this set, so it
+    answers "how well does this passage match this query" instead of "how much better than
+    the set's own best hit", which every max-normalised score answers at exactly `1.0`
+    whatever the match. `idf(l) = ln(1 + N / (1 + df(l)))` over the current chunks of the
+    lexing configuration, summed over the query lexemes the chunk carries and divided by
+    the sum over all of them — a share, so the query's own rarity weighting is what
+    decides which of its terms count as discriminating.
+
+    **Attached once, per candidate, after `merge`** (`with_match_strengths`): it is a
+    property of the chunk against the query, not of the arm that surfaced it, so a chunk
+    the vector arm found on a paraphrase carries the same value the lexical arm would
+    have given it — zero, where the chunk shares no lexeme with the query, which is
+    exactly why `relevance` never gates on this alone.
+    """
 
 
 def _columns() -> tuple[Any, ...]:
@@ -413,6 +443,126 @@ def merge(lexical: Sequence[Candidate], vector: Sequence[Candidate]) -> list[Can
     return list(by_chunk.values())
 
 
+async def with_match_strengths(
+    session: AsyncSession,
+    candidates: Sequence[Candidate],
+    *,
+    query: str,
+    configuration: str,
+) -> list[Candidate]:
+    """Each candidate with its `match_strength` filled, whatever arm surfaced it.
+
+    One statement for the whole set, run after `merge`, because the strength is a
+    property of (chunk, query) and not of an arm: computing it inside the lexical arm
+    would leave every vector-only candidate at zero by construction, and computing it
+    twice would be two chances for the two arms to disagree about one number.
+
+    The statement is `match_strength`'s definition executed rather than described: the
+    query's lexemes — the same `to_tsvector` lexing `to_tsquery` matches with, so the
+    terms weighed are the terms the arm searches for — weighed by `idf` from
+    `corpus_lexeme_frequencies` and `corpus_lexeme_totals`, summed over the lexemes the
+    chunk's own `search_vector` carries, and divided by the sum over the query's. Both
+    divisions are `float8` on purpose: the counts are integers, and Postgres integer
+    division would truncate `ln(1 + N / (1 + df))` to `ln(1 + floor(N / (1 + df)))` —
+    measured: every idf collapsed onto `ln(2)` and the weights stopped being weights. A
+    candidate whose chunk carries none of the query's lexemes comes back absent from the
+    result and is filled at `0.0` — the honest value for a pure paraphrase match, which
+    `relevance` then reads alongside the vector arm rather than instead of it.
+
+    A query that lexes to nothing (every term a stop word) has no discriminating terms to
+    share; the denominator is guarded and every strength is `0.0`, which leaves the vector
+    arm ranking as it does today.
+    """
+    if not candidates:
+        return []
+    rows = await session.execute(
+        sql_text(
+            """
+            WITH q AS (
+                SELECT t.word AS lexeme
+                FROM unnest(to_tsvector(CAST(:cfg AS regconfig), :query))
+                    AS t(word, positions, weights)
+            ),
+            weights AS (
+                SELECT q.lexeme AS lexeme,
+                       ln(1 + COALESCE(
+                           (SELECT n.chunk_count FROM corpus_lexeme_totals AS n
+                            WHERE n.config_name = :name),
+                           0
+                       )::float8 / (1 + COALESCE(f.chunk_count, 0))::float8) AS idf
+                FROM q
+                LEFT JOIN corpus_lexeme_frequencies AS f
+                  ON f.config_name = :name AND f.lexeme = q.lexeme
+            ),
+            carried AS (
+                SELECT c.id AS chunk_id, SUM(w.idf) AS carried_idf
+                FROM (SELECT id, search_vector FROM corpus_chunks WHERE id IN :ids) AS c
+                JOIN unnest(c.search_vector) AS t(word, positions, weights) ON TRUE
+                JOIN weights AS w ON w.lexeme = t.word
+                GROUP BY c.id
+            )
+            SELECT carried.chunk_id,
+                   carried.carried_idf / NULLIF((SELECT SUM(idf) FROM weights), 0) AS strength
+            FROM carried
+            """
+        ).bindparams(bindparam("ids", expanding=True)),
+        {
+            "cfg": configuration,
+            "name": configuration,
+            "query": query,
+            "ids": [c.chunk_id for c in candidates],
+        },
+    )
+    strengths = {row.chunk_id: float(row.strength or 0.0) for row in rows}
+    return [
+        replace(candidate, match_strength=strengths.get(candidate.chunk_id, 0.0))
+        for candidate in candidates
+    ]
+
+
+def relevance(candidate: Candidate, *, vector_arm: bool = True) -> float:
+    """One candidate's **absolute** relevance, in `[0, 1]`: what
+    `retrieval_relevance_floor` governs.
+
+    `LEXICAL_WEIGHT * match_strength + VECTOR_WEIGHT * vector_score` — the same two arms
+    the ordering blends, in the same weights, on absolute scales instead of set-normalised
+    ones. The floor governs this and not `blend`'s score, which is the whole fix the
+    relevance floor needed: `blend`'s arms are normalised within the candidate set, so its
+    best hit was `0.45 + 0.55` for every query that matched anything and a floor beneath
+    that was a floor nothing could fall under — measured on the gold set, the old basis
+    rejected 0 of 211 unanswerable pairs at `0.05`, so `empty` was unreachable and the
+    descent never fell through to the academic and web rungs. An absolute number is what
+    makes "consulted, and genuinely nothing matched" reachable again
+    (`config/base.py`'s `retrieval_relevance_floor`, `ranking.rank`).
+
+    **The weighted sum, and not the maximum of the two arms — measured, not assumed.**
+    The maximum ("does any arm claim this passage") was the first design, and the gold-set
+    replay (`eval/launch/relevance_floor.json`, `tools/relevance_floor_eval.py`) rejects
+    it: the vector arm alone hands an incidental match a cosine in the same band as a real
+    one, so `max` admits nearly every unanswerable pair (fallback 0.024 at floor 0.36)
+    where the weighted sum demands aggregate evidence (0.630 at the same floor, at 0.991
+    grounding). Agreement between the arms is evidence in *both* directions — it orders
+    here and it admits here — and one strong arm still gets its weighted say.
+
+    **`vector_arm=False` renormalises onto the arms that ran** (§11.6's degradation: no
+    embedding model, or no embeddings yet, and the lexical arm ranks alone). The weights
+    are shares of *present* evidence, so a rung running one arm judges relevance on that
+    arm's own absolute scale — `match_strength` alone — instead of being capped at
+    `LEXICAL_WEIGHT` and failing a floor derived for two arms. A corpus rung degraded to
+    its lexical arm is "less precise ranking, never absent ranking", and the floor must
+    not make it absent.
+
+    Clamped at zero: a cosine similarity can be negative, and a passage no arm claims is
+    not a result — never a negative-scored one.
+    """
+    if not vector_arm:
+        return max(0.0, candidate.match_strength)
+    return max(
+        0.0,
+        LEXICAL_WEIGHT * candidate.match_strength + VECTOR_WEIGHT * candidate.vector_score,
+    )
+
+
 def _normalised(values: Sequence[float]) -> float:
     """The divisor that puts an arm's scores on `[0, 1]` within this candidate set.
 
@@ -422,6 +572,12 @@ def _normalised(values: Sequence[float]) -> float:
     Cosine similarity is already bounded and normalising it against its own maximum is
     harmless: the ordering is unchanged and the two arms end up comparable, which is what
     the weighted sum requires.
+
+    **This normalisation serves the ordering, and only the ordering.** A set-normalised
+    number cannot say anything about whether a match is good — the set's own best hit is
+    `1.0` whatever it matched — so it must never decide admission: `relevance` and the
+    floor beneath `rank` read absolute numbers (`match_strength`, raw `vector_score`) for
+    exactly this reason.
     """
     largest = max(values, default=0.0)
     return largest if largest > 0.0 else 1.0
@@ -434,6 +590,11 @@ def blend(candidates: Sequence[Candidate], *, silo: Silo) -> list[tuple[Candidat
     additive rather than multiplicative — the same reasoning governs the penalties, which
     subtract a fixed amount of relevance rather than scaling a good match more than a bad
     one.
+
+    **This score orders candidates and never admits them.** Its arms are normalised within
+    the set (`_normalised`), so the number is a *ranking* — "better than that one" — and
+    not a relevance a threshold could sit under. Admission is `relevance`'s absolute
+    number, applied in `rank`; keeping the two apart is what makes both honest.
 
     **Stage 3 is §10.5's credibility adjustment, and in this phase its content is §10.3.3's
     quality signals.** The credibility signals proper — DOAJ membership, retraction status,
@@ -495,6 +656,7 @@ async def rank(
     floor: float,
     rerank_ceiling: int = 0,
     charge: Charge | None = None,
+    vector_arm: bool = True,
 ) -> tuple[Passage, ...]:
     """Stages 2 through 4, and the relevance floor beneath them (§10.5, §10.11).
 
@@ -504,6 +666,18 @@ async def rank(
     §10.1.1's descent at the first rung and never fall through. Applying it first also keeps
     the cross-encoder's input to material that is plausibly relevant, which is where its
     compute is worth spending.
+
+    **The floor reads `relevance` — the absolute number — and never the blended score.**
+    The blend is normalised within the candidate set, so its top hit always scored as if it
+    were a perfect match and a floor beneath that admitted everything; the floor governs
+    the weighted arms' absolute claim (`relevance`), which is what lets a query the corpus
+    only incidentally matches fall through to the rungs beneath. `vector_arm` says which
+    arms this consult ran, so a rung degraded to its lexical arm is judged on that arm's
+    own scale (`relevance`'s renormalisation). The silo boost
+    and the §10.3.3 penalties stay out of the comparison as well, and for two reasons that
+    are one: a boost is a preference between matches, not evidence of a match, and a
+    flagged chunk is *down-weighted rather than hidden* (§10.3.3) — a penalty inside the
+    gate would be hiding with extra steps.
 
     **`rerank_ceiling` bounds what the reranker is asked to score, before the model sees it**
     (§10.5). Two arms at `retrieval_candidate_limit` each is up to a hundred merged
@@ -517,7 +691,11 @@ async def rank(
     is §10.5's "top ~50 → top k", with the candidate limit set by the caller's query and the
     cut set here.
     """
-    scored = [entry for entry in blend(candidates, silo=silo) if entry[1] >= floor]
+    scored = [
+        entry
+        for entry in blend(candidates, silo=silo)
+        if relevance(entry[0], vector_arm=vector_arm) >= floor
+    ]
     if not scored:
         return ()
     passages = [as_passage(candidate, score, disclosure=disclosure) for candidate, score in scored]
@@ -660,6 +838,12 @@ def blend_pages(
     already bounded in `[-1, 1]` and a real match sits well inside `[0, 1]`, which is what
     lets `retrieval_relevance_floor` govern this arm too rather than needing a second,
     unmeasured floor invented for it.
+
+    **The boost orders; it never admits.** `rank_pages` gates on the page's own
+    similarity, not on this score — the same split `rank` applies to chunks, for the same
+    reason: a boost is a preference between matches, and folding it into the gated number
+    is how a scoped student's irrelevant page (or chunk) rides its silo boost past a floor
+    it does not clear on relevance.
     """
     scored = [
         (
@@ -750,7 +934,9 @@ async def rank_pages(
 
     The floor is applied on page scores before resolution, for the same reason `rank`
     applies it before the rerank: without one, `empty` is unreachable, because an ANN
-    index answers every query with *something*. `top_k` here counts *passages*, not
+    index answers every query with *something*. It gates on the page's own similarity —
+    this arm's absolute relevance — and not on the boosted score it orders by (see
+    `blend_pages`). `top_k` here counts *passages*, not
     pages — a page contributing three short chunks is three passages toward the cut, so
     the caller's budget means the same thing this arm returns as it does everywhere else.
     """
@@ -764,7 +950,7 @@ async def rank_pages(
         document_ids=document_ids,
         limit=candidate_limit,
     )
-    scored = [entry for entry in blend_pages(candidates, silo=silo) if entry[1] >= floor]
+    scored = [entry for entry in blend_pages(candidates, silo=silo) if entry[0].similarity >= floor]
     if not scored:
         return ()
     passages = await resolve_page_passages(session, scored, disclosure=disclosure)
@@ -789,6 +975,8 @@ __all__ = [
     "page_vector_arm",
     "rank",
     "rank_pages",
+    "relevance",
     "resolve_page_passages",
     "vector_arm",
+    "with_match_strengths",
 ]

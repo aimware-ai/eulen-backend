@@ -586,16 +586,39 @@ class AppSettings(BaseSettings):
     budget. Eight seconds sits under the provider call it precedes rather than doubling a
     turn's latency."""
 
-    retrieval_relevance_floor: float = Field(default=0.05, ge=0.0, le=1.0)
-    """The score beneath which a candidate is not a result at all (§10.11).
+    retrieval_relevance_floor: float = Field(default=0.42, ge=0.0, le=1.0)
+    """The relevance beneath which a candidate is not a result at all (§10.11).
 
     Without a floor, `empty` becomes unreachable: a vector index answers every query with
-    *something*, and a rung that always returns its worst matches would satisfy the
+    *something*, and a rung that always returned its worst matches would satisfy the
     descent at rung one and never fall through. The floor is what makes "consulted, and
     genuinely nothing matched" a state the pipeline can reach.
 
-    **It governs the corpus rungs**, whose lexical and vector arms are normalised onto
-    `[0, 1]`. The external rungs take no floor: the academic rung's spine is a
+    **It governs `ranking.relevance` — the corpus rungs' absolute claim per candidate**,
+    the weighted arms on absolute scales: the lexical arm's corpus-rarity-weighted coverage
+    of the query's terms and the vector arm's raw cosine. It deliberately does not govern
+    `ranking.blend`'s score, which is normalised within the candidate set: a set-normalised
+    number cannot say whether a match is good — its best hit is `1.0` whatever it matched —
+    and a floor beneath it admitted everything. Measured on `eval/gold/v2`, the old basis
+    rejected 0 of 211 unanswerable pairs at `0.05`, so the descent never fell through to
+    the academic and web rungs at all (Phase 2.1).
+
+    **0.42, derived rather than chosen** (`tools/relevance_floor_eval.py`,
+    `eval/launch/relevance_floor.json`): the largest floor that still grounds at least 95%
+    of the labelled pairs in *both* languages on the hybrid pipeline — 0.952 Arabic, 0.991
+    English at this value — which buys fallback on 0.857/0.925 of the pairs whose own
+    document is excluded. The ≥95% rule guards the grounding side because the gold set's
+    title-queries share vocabulary with their passages and real student phrasing does so
+    less; the perfect-grounding operating point (0.28) and the equal-rates point (0.46)
+    are recorded beside it in the evidence, and moving this default means re-deriving
+    against that record, not retuning by feel. **Confirmed by the founders, 2026-10-18**, on
+    the per-hundred-pairs trade the same evidence states (`reconciliation.trade_off`) —
+    including the two Arabic grounding numbers it reconciles: 0.952 is this, the production
+    rung; 0.819 is the same criterion on §11.6's degraded one-armed rung, which the gold
+    manifest's own floors gate instead. The visual arm's single cosine arm is
+    governed by the same number (`ranking.rank_pages`).
+
+    The external rungs take no floor: the academic rung's spine is a
     reciprocal-rank sum of about `1/60`, whose units are not a threshold anybody could set,
     and both external rungs are bounded instead by the provider's own limit and the rung's
     `wanted` cut."""

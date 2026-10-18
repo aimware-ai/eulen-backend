@@ -109,6 +109,8 @@ def test_the_thresholds_ship_with_the_set(loaded: GoldSet) -> None:
         "ndcg_at_k",
         "silo_correctness",
         "citation_verifiability",
+        "answerable_grounding_rate",
+        "unanswerable_fallback_rate",
         "capability_correctness",
     }
 
@@ -422,6 +424,8 @@ def test_the_report_gates_per_language_rather_than_in_aggregate() -> None:
         "ndcg_at_k": 0.0,
         "silo_correctness": 0.0,
         "citation_verifiability": 0.0,
+        "answerable_grounding_rate": 0.0,
+        "unanswerable_fallback_rate": 0.0,
         "capability_correctness": 0.0,
     }
 
@@ -454,6 +458,43 @@ def test_tier_one_treats_a_missing_floor_as_a_breach() -> None:
     breaches = report.failures({})
 
     assert any("has no configured floor" in breach for breach in breaches)
+
+
+def test_the_two_relevance_rates_count_the_side_of_the_floor_they_name() -> None:
+    """The floor's contract in two inequalities: a pair grounds when its strongest absolute
+    relevance clears `RELEVANCE_FLOOR`, and falls through when the corpus without its own
+    document stays strictly beneath it. The boundary itself grounds (a score at the floor
+    is a result — `rank` gates with `>=`), which is what makes the two rates complements
+    of one decision rather than two views of a gap."""
+    scores = tier1._aggregate(
+        [
+            tier1.PairResult(
+                pair_id="a",
+                language="en",
+                found=True,
+                recall=1.0,
+                ndcg=1.0,
+                silo_correct=True,
+                quote_verifiable=True,
+                answerable_relevance=tier1.RELEVANCE_FLOOR,
+                unanswerable_relevance=tier1.RELEVANCE_FLOOR - 0.01,
+            ),
+            tier1.PairResult(
+                pair_id="b",
+                language="en",
+                found=False,
+                recall=0.0,
+                ndcg=0.0,
+                silo_correct=False,
+                quote_verifiable=False,
+                answerable_relevance=tier1.RELEVANCE_FLOOR - 0.01,
+                unanswerable_relevance=tier1.RELEVANCE_FLOOR,
+            ),
+        ]
+    )
+
+    assert scores.answerable_grounding_rate == 0.5
+    assert scores.unanswerable_fallback_rate == 0.5
 
 
 async def test_the_capability_fixtures_force_each_condition() -> None:

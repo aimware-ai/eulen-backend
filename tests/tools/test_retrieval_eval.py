@@ -238,6 +238,8 @@ TIER_ONE_FLOORS: dict[str, float] = {
     "ndcg_at_k": 0.0,
     "silo_correctness": 0.0,
     "citation_verifiability": 0.0,
+    "answerable_grounding_rate": 0.0,
+    "unanswerable_fallback_rate": 0.0,
     "capability_correctness": 1.0,
 }
 """Every floor Tier 1 checks.

@@ -53,6 +53,14 @@
 # and 38808243851) and a fraction of that in the parallel test step below. It has never
 # been a substitute for the full gate on a merge, and a named selection does not become
 # one by being cheaper.
+#
+# **Secrets live in the `ci` environment, and every job that reads one names it.** The
+# environment is the scope boundary: a job that does not declare `environment: ci` cannot
+# read these secrets at all, whatever workflow it sits in (zizmor's `secrets-outside-env`,
+# whose 109 findings this closes). The twelve secrets the workflows read are recorded
+# there — the four `R2_CI_*` values remaining at repository scope only until their
+# rotation, their jobs already named here so that rotation is a move and a delete, not
+# another change to this file.
 
 name: CI
 
@@ -174,7 +182,7 @@ jobs:
     runs-on: namespace-profile-eulen
     timeout-minutes: 90
     permissions:
-      contents: write
+      contents: write # commit the collected stop evidence to the branch its runs develop
     steps:
       - name: Require the authorized branch
         env:
@@ -512,7 +520,13 @@ jobs:
       postgres:
         # Plain Postgres plus pgvector and nothing else -- the portability claim of
         # §32.67, exercised rather than asserted.
-        image: pgvector/pgvector:pg18
+        #
+        # Digest-pinned (zizmor's `unpinned-images` audit), like every `uses:` in this
+        # repository: a mutable tag executes whatever the registry last accepted beside a
+        # token that can write the repository, and the tag's name is no guarantee of the
+        # bytes. The digest is what runs; the tag beside it names the build and the comment
+        # dates it. Every later `image:` line in this file is pinned the same way.
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag, published 2026-10-01
         env:
           POSTGRES_USER: eulen
           POSTGRES_PASSWORD: eulen
@@ -533,7 +547,7 @@ jobs:
         # what §32.6 says the provider is. Upstash serves the same protocol over TLS;
         # running the suite against a shared free-tier database instead would make CI
         # depend on a third party for no additional coverage.
-        image: redis:8-alpine
+        image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0  # 8-alpine tag, published 2026-09-24
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -841,11 +855,11 @@ jobs:
     environment: ci
     timeout-minutes: 360
     permissions:
-      contents: write
+      contents: write # commit the measurement and its derived record to calibration-evidence/<run>
 
     services:
       postgres:
-        image: pgvector/pgvector:pg18
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag, published 2026-10-01
         env:
           POSTGRES_USER: eulen
           POSTGRES_PASSWORD: eulen
@@ -860,7 +874,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:8-alpine
+        image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0  # 8-alpine tag, published 2026-09-24
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -936,11 +950,11 @@ jobs:
     environment: ci
     timeout-minutes: 120
     permissions:
-      contents: write
+      contents: write # commit the measurement and its decision record to memory-evidence/<run>
 
     services:
       postgres:
-        image: pgvector/pgvector:pg18
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag, published 2026-10-01
         env:
           POSTGRES_USER: eulen
           POSTGRES_PASSWORD: eulen
@@ -1026,11 +1040,11 @@ jobs:
     environment: ci
     timeout-minutes: 120
     permissions:
-      contents: write
+      contents: write # commit the judge evidence to judge-evidence/<run>
 
     services:
       postgres:
-        image: pgvector/pgvector:pg18
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag, published 2026-10-01
         env:
           POSTGRES_USER: eulen
           POSTGRES_PASSWORD: eulen
@@ -1045,7 +1059,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:8-alpine
+        image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0  # 8-alpine tag, published 2026-09-24
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -1109,6 +1123,7 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' }}
     needs: test
     runs-on: namespace-profile-eulen
+    environment: ci
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -1187,6 +1202,7 @@ jobs:
     name: Build
     needs: [test, audit]
     runs-on: namespace-profile-eulen
+    environment: ci
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -1245,10 +1261,10 @@ jobs:
     environment: ci
     timeout-minutes: 90
     permissions:
-      contents: write
+      contents: write # commit the workload and visual journals to the branch its runs develop
     services:
       postgres:
-        image: pgvector/pgvector:pg18
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag, published 2026-10-01
         env:
           POSTGRES_USER: eulen
           POSTGRES_PASSWORD: eulen
@@ -1259,7 +1275,7 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
         ports: ["5432:5432"]
       redis:
-        image: redis:8-alpine
+        image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0  # 8-alpine tag, published 2026-09-24
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 5s --health-retries 10

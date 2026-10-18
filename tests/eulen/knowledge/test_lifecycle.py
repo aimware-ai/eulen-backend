@@ -52,6 +52,8 @@ from eulen.knowledge.models import (
     CorpusChunk,
     CorpusChunkEmbedding,
     CorpusDocument,
+    CorpusLexemeFrequency,
+    CorpusLexemeTotal,
     CorpusPageEmbedding,
     CorpusPageImage,
     DocumentKind,
@@ -203,6 +205,81 @@ async def test_superseding_twice_does_not_restamp_the_first_retirement(
     chunk = await session.get(CorpusChunk, chunk_id)
     assert chunk is not None
     assert chunk.superseded_at == first
+
+
+async def _lexeme_statistics(session: AsyncSession) -> tuple[list[int], int]:
+    """`(per-lexeme counts, total chunks)` for the English configuration — the books
+    `corpus._count_in` opens and `retire_chunk_lexemes` closes."""
+    counts = sorted(
+        (
+            await session.execute(
+                select(CorpusLexemeFrequency.chunk_count).where(
+                    CorpusLexemeFrequency.config_name == "english"
+                )
+            )
+        ).scalars()
+    )
+    total = await session.scalar(
+        select(CorpusLexemeTotal.chunk_count).where(CorpusLexemeTotal.config_name == "english")
+    )
+    return counts, total or 0
+
+
+async def test_superseding_closes_the_lexeme_statistics_it_opened_at_write(
+    session: AsyncSession,
+) -> None:
+    """Retired words must not weigh down the words that replace them: the statistics
+    `match_strength` weighs against track the *current* corpus. The two chunks share a
+    word and retire together — its count must fall by two, which is the case one `UPDATE`
+    matching each row once would get wrong silently."""
+    document_id, _ = await _document(session, body="quantum entanglement")
+    document = await session.get(CorpusDocument, document_id)
+    assert document is not None
+    await corpus.add_chunk(
+        session,
+        document,
+        body="quantum mechanics",
+        order_index=1,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+    before = await _lexeme_statistics(session)
+
+    await lifecycle.supersede(session, document_id)
+    after = await _lexeme_statistics(session)
+
+    assert before == ([1, 1, 2], 2), "the shared word counted for both chunks"
+    assert after == ([], 0), "and every departure is counted out exactly once"
+
+
+async def test_purging_counts_out_the_current_chunks_and_only_those(
+    session: AsyncSession,
+) -> None:
+    """A purge meets chunks already counted out at supersession and chunks still current,
+    and only the second kind may be counted out now. A third chunk elsewhere shares the
+    word, so counting the retired one out again would take a live count to zero and the
+    check constraint would say so."""
+    document_id, _ = await _document(session, body="quantum entanglement")
+    await lifecycle.supersede(session, document_id)
+    document = await session.get(CorpusDocument, document_id)
+    assert document is not None
+    await corpus.add_chunk(
+        session,
+        document,
+        body="quantum entanglement",
+        order_index=1,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+    await _document(session, body="quantum entanglement")
+    before = await _lexeme_statistics(session)
+
+    removed = await lifecycle.purge(session, document_id)
+    after = await _lexeme_statistics(session)
+
+    assert removed == 2
+    assert before == ([2, 2], 2), "the replacement and the other document share both words"
+    assert after == ([1, 1], 1), "only the current chunk was counted out; the other stays"
 
 
 async def test_superseding_reports_how_many_retired_chunks_are_still_cited(

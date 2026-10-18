@@ -55,6 +55,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.data.engine import Database
 from eulen.data.objects import DELETE_BATCH, ObjectStorage, StoragePrefix
+from eulen.knowledge import corpus
 from eulen.knowledge.models import (
     CorpusChunk,
     CorpusChunkEmbedding,
@@ -145,6 +146,9 @@ async def supersede(
             )
         ).scalar_one()
     )
+    # The lexeme statistics close while the chunks are still current (the moment they
+    # leave the corpus is this one, and `retire_chunk_lexemes` selects current rows).
+    await corpus.retire_chunk_lexemes(session, chunk_ids)
     await session.execute(
         delete(CorpusChunkEmbedding).where(CorpusChunkEmbedding.chunk_id.in_(chunk_ids))
     )
@@ -264,6 +268,10 @@ async def purge(session: AsyncSession, document_id: uuid.UUID) -> int:
     if not chunk_ids:
         await session.flush()
         return 0
+    # The lexeme statistics, before the rows go: `retire_chunk_lexemes` takes the current
+    # half of this set (a superseded chunk was counted out at supersession) and nothing
+    # else, so the accounting closes exactly once per chunk's working life.
+    await corpus.retire_chunk_lexemes(session, chunk_ids)
     citations = int(
         (
             await session.execute(select(func.count()).where(_CITATIONS.c.chunk_id.in_(chunk_ids)))
