@@ -241,6 +241,18 @@ class SSRFRejectedError(ValueError):
         super().__init__(f"Refused to fetch {url!r}: {reason}.")
 
 
+def _bracketed(host: str) -> str:
+    """`host` as it is written where a colon would otherwise be ambiguous.
+
+    `urlsplit` hands back an IPv6 literal without its brackets, and a URL authority or a
+    libcurl `--resolve` entry is split on colons: unbracketed, `2606:4700::1111:8443` cannot
+    be told from an address followed by a port, and libcurl refuses the URL outright
+    (measured: "Port number was not a decimal number"). Only an IPv6 literal contains a colon
+    here, so the colon is the test.
+    """
+    return f"[{host}]" if ":" in host else host
+
+
 @dataclass(frozen=True, slots=True)
 class PinnedUrl:
     """A URL that has been validated, together with the addresses it must be fetched from.
@@ -283,14 +295,14 @@ class PinnedUrl:
         `host`. That is precisely the semantics the pin needs, and getting it from the
         transport rather than reimplementing it is what keeps the TLS half correct.
 
-        IPv6 literals are bracketed, the spelling libcurl documents. Both spellings were
-        measured to work; the documented one does not depend on how a given libcurl splits a
-        colon-separated string.
+        IPv6 literals are bracketed, the spelling libcurl documents — in the addresses, and
+        in `host` too when the URL named a literal, where the unbracketed form is a host token
+        full of colons that no libcurl can split from the port. Both spellings of an address
+        were measured to work; the documented one does not depend on how a given libcurl
+        splits a colon-separated string.
         """
-        rendered = ",".join(
-            f"[{address}]" if ":" in address else address for address in self.addresses
-        )
-        return f"{self.host}:{self.port}:{rendered}"
+        rendered = ",".join(_bracketed(address) for address in self.addresses)
+        return f"{_bracketed(self.host)}:{self.port}:{rendered}"
 
 
 Resolver = Callable[[str, int], Sequence[str]]
@@ -699,6 +711,10 @@ def normalise_url(url: str) -> str:
         raise SSRFRejectedError(url[:80], "the URL is malformed") from error
     with contextlib.suppress(ValueError):
         host = _normalise_host(host)
+    # `hostname` dropped an IPv6 literal's brackets; they go back on, around the address in its
+    # one compressed spelling so `[2606:4700:0:0:0:0:0:1111]` and `[2606:4700::1111]` are one page.
+    literal = _as_ip(host)
+    host = _bracketed(str(literal) if literal is not None else host)
     scheme = parts.scheme.lower()
     try:
         port = parts.port
