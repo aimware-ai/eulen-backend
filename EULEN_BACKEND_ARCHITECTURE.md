@@ -2558,7 +2558,7 @@ Organized by function. Version pinning is by lockfile (`uv.lock`), committed and
 
 ## 28. Licensing Risk Register
 
-Five real, verified licence facts about packages Eulen would otherwise adopt on capability alone. Recorded in one place so each is a decision made once, deliberately — not five separate surprises discovered by different engineers months apart. **[EVIDENCE — synthesis §2.8]**
+Nine real, verified licence facts about dependencies Eulen would otherwise adopt on capability alone. Recorded in one place so each is a decision made once, deliberately — not nine separate surprises discovered by different engineers months apart. **[EVIDENCE — synthesis §2.8]**
 
 | Package / service | Licence reality | Where it would enter Eulen | Disposition |
 |---|---|---|---|
@@ -2569,8 +2569,8 @@ Five real, verified licence facts about packages Eulen would otherwise adopt on 
 | **`llama-parse`** | Proprietary hosted service, per-page pricing | Document parsing | **Excluded on architecture** (§27) |
 | **Browserless** (self-hosted image) | **SSPL-1.0**; commercial use requires its paid licence | Rendering Mermaid for export (§16.4.1) | **Excluded.** Playwright's own server (Apache-2.0) is used instead |
 | **`nvidia/llama-nemotron-embed-vl-1b-v2`** | **NVIDIA Open Model License Agreement**, plus the **Llama 3.2 Community License** (built with Llama, per the model's own card) — "ready for commercial use" | Book-library page ranking, §33.1 item 5, `eulen/knowledge/library.py`'s `VisualPageSource` | **Adopted, hosted-inference only.** Called through DeepInfra (§10.7's existing provider relationship, same credential as every other inference call) — never downloaded or self-hosted, so no weights are redistributed and no NVIDIA/Llama licence obligation attaches to Eulen's own distribution. Confirmed the only production-viable candidate in its class on the served provider by exhaustive catalogue re-survey (`eval/launch/pixel_embedding_catalogue_survey.json`, 2026-09-17) |
-
 | **`pi-heif`** | Python code **BSD-3-Clause**; its binary wheels bundle `libheif` and `libde265`, **LGPL-3.0** (the wheel's own `LICENSES_bundled.txt`: *"License for pi-heif binary wheels: LGPLv3, due to base library licenses"*) | Decoding HEIC phone photographs for the image route (§7.6), `ingest` group only | **Adopted, decode-only, dynamically linked** — the libraries ship as separate shared objects inside the wheel and are replaceable by the user, which is what LGPL-3.0 asks of a dependent that does not modify them. Chosen over `pillow-heif` for exactly this: it is the decode-only build, with no encoder (x265, GPL) in it. **Accepted by the founders, 2026-10-12**, LGPL-3.0 included. An LGPL binary is a distribution-time obligation if an image is ever shipped outside Eulen's own infrastructure, which is the one event that would reopen it; the registry withdraws `image/heic` wherever it is not installed (§7.6) |
+| **Docling's model weights** (`docling-project/docling-layout-heron` — layout; `docling-project/docling-models`@`v2.3.0` — table structure) | **Apache-2.0** and **CDLA-Permissive-2.0**, at the revisions the build step fetches — permissive, neither excluded, no network-use clause | The ingestion image's build step (§32.89) | **Adopted — fetched at build, not at first use (§32.89).** Checked 2026-10-18 against the Hub's model cards, the check §28 asks at adoption; deferred until an environment could reach the Hub |
 
 Every dependency added after this document is written carries a licence check as part of its adoption, not after it.
 
