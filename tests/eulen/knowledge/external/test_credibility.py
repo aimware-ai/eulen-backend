@@ -199,6 +199,22 @@ def test_an_unknown_source_is_ordinary_rather_than_suspect() -> None:
         "http://dx.doi.org/10.1234/EXAMPLE",
         "doi:10.1234/example",
         "  10.1234/example  ",
+        # The spellings a reference manager writes into its own fields: found in Eulen's
+        # recorded provider output as `doi.org/10.36475/7.1.7`, the rest by the same route.
+        "doi.org/10.1234/example",
+        "dx.doi.org/10.1234/example",
+        "https://www.doi.org/10.1234/Example",
+        "HTTPS://DOI.ORG/10.1234/example",
+        "DOI: 10.1234/Example",
+        "doi: 10.1234/example",
+        "urn:doi:10.1234/example",
+        "https://doi.org/doi:10.1234/example",
+        "https://doi.org/https://doi.org/10.1234/example",
+        # A resolver link is a URL: its query and fragment are the link's, and a percent-encoded
+        # separator is the identifier's own.
+        "https://doi.org/10.1234/example?utm_source=newsletter",
+        "https://doi.org/10.1234/example#abstract",
+        "https://doi.org/10.1234%2Fexample",
     ],
 )
 def test_every_spelling_of_one_doi_normalises_to_one_key(raw: str) -> None:
@@ -214,6 +230,44 @@ def test_an_absent_doi_normalises_to_nothing() -> None:
     assert normalise_doi(None) is None
     assert normalise_doi("") is None
     assert normalise_doi("   ") is None
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "n/a",
+        "not a doi",
+        "doi:",
+        "https://doi.org/",
+        "https://example.org/papers/10",
+        "https://hdl.handle.net/10.1234/example",
+        "10.1234",
+        "10./x",
+    ],
+)
+def test_a_value_that_is_not_a_doi_is_not_one(raw: str) -> None:
+    """This used to return whatever was left once the known prefixes were gone, so a publisher
+    page or a free-text `n/a` came back as a "DOI" — and was stored, compared and looked up as
+    one, which for the Library's dedup key means every record carrying it was merged."""
+    assert normalise_doi(raw) is None
+
+
+@pytest.mark.parametrize(
+    "doi",
+    [
+        "10.1002/(sici)1097-4571(199806)49:8<693::aid-asi4>3.0.co;2-o",
+        "10.1000.10/abc",
+        "10.1/x",
+        "10.36475/6.2,13",
+        "10.59151/.vi4 & 5.72",
+    ],
+)
+def test_a_bare_doi_is_left_exactly_as_given(doi: str) -> None:
+    """The DOI syntax allows any printable character in the suffix, a space included, and
+    Eulen's recorded provider output carries registered DOIs that use one — so a bare DOI is
+    never trimmed, decoded or split, and only a resolver *link* is read as a URL."""
+    assert normalise_doi(doi) == doi
+    assert normalise_doi(doi.upper()) == doi
 
 
 # ------------------------------------------------------------------------- keying ---

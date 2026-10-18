@@ -13,9 +13,11 @@ call. That call succeeded and is not the supported production route: OpenAlex in
 usage-based pricing in February 2026, **an API key is mandatory for production**, each key
 carries **$1/day of free usage**, and **search is billed at $1 per 1,000 calls**. Lookup of a
 single work by DOI or ID is free. So `search` here is a metered cost line belonging to §18.9
-Group F, and `lookup` is not — a distinction this module keeps visible rather than averaging
-away, because §33.1 item 9 settles the metered-API-versus-bulk-snapshot question on measured
-search volume and the measurement has to distinguish the two.
+Group F, and it is the only call this module makes: `searches` counts it exactly, because
+§33.1 item 9 settles the metered-API-versus-bulk-snapshot question on measured search volume.
+Measured live on 2026-10-06 from the response's own `X-RateLimit-Credits-Used`, for whoever
+next looks a work up: `/works/doi:<doi>` and `/works/<W-id>` cost 0 credits, while
+`/works/https://doi.org/<doi>` costs 1.
 
 **Its `language` field is auto-detected and demonstrably wrong** (§10.7.1). It is
 `langdetect` run over the abstract, or over the title where there is no abstract, and **both
@@ -37,7 +39,10 @@ spacing or punctuation would produce text no quotation could match.
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Final
+from urllib.parse import quote
 
 import httpx2
 
@@ -112,6 +117,38 @@ def reconstruct_abstract(index: object) -> str:
     if not placed:
         return ""
     return " ".join(placed[position] for position in sorted(placed))
+
+
+def _absent(response: httpx2.Response) -> bool:
+    """Whether a `404` here is OpenAlex holding no such work, rather than a request that failed.
+
+    **The body is read as well as the status**, as `providers.get_json` requires: a predicate
+    on the status alone accepted OpenAlex's `{"message": "OpenAlex ID format not recognized"}`
+    — a request this adapter will never make correctly — as "OpenAlex said nothing about this
+    work", which is the one outcome a caller cannot distinguish from a real silence.
+
+    Measured 2026-10-18 against the live endpoint, with no contact address sent: OpenAlex
+    answers an unknown work in every identifier form asked (`W9999999999`, `doi:…`, a
+    resolver URL) with its **HTML** not-found document, and a badly formed request with a
+    **JSON** error object. The two are distinguishable, and the distinction is exactly the
+    shape of the body: no such work is never a JSON object here. That is what this checks.
+
+    The residue, stated rather than papered over: an intermediary's own HTML error page would
+    also not be a JSON object and would be read as silence. Nothing on this path can tell an
+    HTML page OpenAlex wrote from one an intermediary wrote, and this accepts the measured
+    document rather than pretend otherwise — see `datacite._absent`, which has the same limit
+    in the other direction.
+    """
+    return response.status_code == 404 and not _reports_an_error(response)
+
+
+def _reports_an_error(response: httpx2.Response) -> bool:
+    """Whether a body is a JSON error object rather than a document about an absent work."""
+    try:
+        body = response.json()
+    except Exception:
+        return False
+    return isinstance(body, dict)
 
 
 class OpenAlexProvider:
@@ -250,14 +287,107 @@ class OpenAlexProvider:
             if (candidate := _as_candidate(item, language=language)) is not None
         )
 
+    async def retraction_status(
+        self, *, dois: Sequence[str], ids: Sequence[str], timeout: float
+    ) -> RetractionAnswer:
+        """Whether OpenAlex now flags each of these works as retracted (§32.40).
+
+        **Half of what lets a stored flag be cleared.** OpenAlex's flag is a corroborating signal
+        and Crossref is the authority, but neither is complete: Crossref records no retraction
+        against some papers OpenAlex rightly flags, and OpenAlex marks the retraction *notices*
+        themselves. A flag is therefore cleared only when both now say the work is not retracted
+        (`jobs._withdrawn`), and this is the second voice. `ids` serves a flag with no DOI, which
+        Crossref cannot be asked about at all.
+
+        One billed list request for the DOIs and one for the ids, each at most fifty works. A
+        DOI or id that cannot be written into a filter — a comma or a bar is its separator — is
+        looked up on its own, which OpenAlex does not bill. Unkeyed, nothing is asked and nothing
+        is answered: the exclusion stays.
+        """
+        if not self.available():
+            return RetractionAnswer({}, 0)
+        found: dict[str, bool] = {}
+        billed = 0
+        for field, values in (("doi", dois), ("openalex", ids)):
+            wanted = sorted({value for value in values if value})
+            together = [value for value in wanted if "," not in value and "|" not in value]
+            if together:
+                params: dict[str, Any] = {
+                    "filter": f"{field}:{'|'.join(together)}",
+                    "per-page": len(together),
+                    "select": "id,doi,is_retracted",
+                    "api_key": self._api_key,
+                }
+                if self._mailto:
+                    params["mailto"] = self._mailto
+                payload = await get_json(
+                    self._client, NAME, WORKS_ENDPOINT, params=params, timeout=timeout
+                )
+                billed += 1
+                results = payload.get("results") if isinstance(payload, dict) else None
+                if not isinstance(results, list):
+                    raise ProviderError(NAME, "the response carried no results array")
+                for item in results:
+                    _answered(item, found)
+            for value in (value for value in wanted if value not in together):
+                single: dict[str, Any] = {"select": "id,doi,is_retracted", "api_key": self._api_key}
+                if self._mailto:
+                    single["mailto"] = self._mailto
+                reference = f"doi:{value}" if field == "doi" else value
+                alone = await get_json(
+                    self._client,
+                    NAME,
+                    # `:` is structural — this route is `doi:{doi}` — but the slash is encoded:
+                    # a DOI suffix may hold `../`, and left bare that climbs out of `/works/` to
+                    # any route on this host (measured 2026-10-18: `doi:10.1002/../../autocomplete/
+                    # works` was answered `200` at that other address). Encoded it is one segment
+                    # and a real DOI is answered `200` identically, so nothing is lost.
+                    f"{WORKS_ENDPOINT}/{quote(reference, safe=':')}",
+                    params=single,
+                    timeout=timeout,
+                    empty_when=_absent,
+                )
+                _answered(alone, found)
+        return RetractionAnswer(found, billed)
+
+
+@dataclass(frozen=True, slots=True)
+class RetractionAnswer:
+    """What OpenAlex said about a batch of works, and what asking cost."""
+
+    retracted: dict[str, bool]
+    """`is_retracted` for each work OpenAlex returned, under both of its keys — `doi:<doi>` where
+    it has one and `openalex:<id>` — so a caller finds it by whichever it asked with. A work not
+    returned is absent, and absence is not an answer."""
+
+    billed_calls: int
+    """The list requests made, each of which OpenAlex bills one credit for. A lookup of a single
+    work (`/works/doi:<doi>`) is free and is not counted."""
+
+
+def _answered(item: Any, found: dict[str, bool]) -> None:
+    """File one returned work's `is_retracted` under its DOI and its OpenAlex id."""
+    if not isinstance(item, dict) or not isinstance(item.get("is_retracted"), bool):
+        return
+    retracted: bool = item["is_retracted"]
+    doi = normalise_doi(text_field(item, "doi"))
+    if doi is not None:
+        found[f"doi:{doi}"] = retracted
+    identifier = text_field(item, "id").rsplit("/", 1)[-1]
+    if identifier:
+        found[f"openalex:{identifier}"] = retracted
+
 
 def _signals(item: dict[str, Any]) -> CredibilitySignals:
     """The credibility fields OpenAlex supplies (§10.7).
 
     `is_retracted` is read and carried, but OpenAlex is **not** the retraction authority
     here — §32.40 names Crossref/Retraction Watch, and this is a corroborating signal that
-    can only ever set the flag, never clear it (`CredibilityStore.upsert` is `True`-sticky
-    for exactly that reason).
+    can only ever set the flag (`CredibilityStore.upsert` is `True`-sticky for exactly that
+    reason). Clearing needs both voices: the sweep re-asks Crossref and OpenAlex
+    (`retraction_status`) and clears a flag only when neither holds it any more. OpenAlex marks
+    retraction *notices* retracted and keeps marking them, so they stay excluded; and it flags
+    papers Crossref records no retraction against, so Crossref's silence alone clears nothing.
     """
     identifier = text_field(item, "id")
     external: dict[str, str] = {}
@@ -306,4 +436,10 @@ def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
     )
 
 
-__all__ = ["NAME", "WORKS_ENDPOINT", "OpenAlexProvider", "reconstruct_abstract"]
+__all__ = [
+    "NAME",
+    "WORKS_ENDPOINT",
+    "OpenAlexProvider",
+    "RetractionAnswer",
+    "reconstruct_abstract",
+]

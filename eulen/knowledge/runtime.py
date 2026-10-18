@@ -61,10 +61,13 @@ from eulen.knowledge.external.firecrawl import NAME as FIRECRAWL
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.papers import PaperPassageSource
+from eulen.knowledge.external.preprint_resolution import PreprintResolver
 from eulen.knowledge.external.providers import AcademicProvider
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
 from eulen.knowledge.external.providers.core import CoreProvider
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
+from eulen.knowledge.external.providers.datacite import NAME as DATACITE
+from eulen.knowledge.external.providers.datacite import DataCiteProvider
 from eulen.knowledge.external.providers.doaj import DoajProvider
 from eulen.knowledge.external.providers.openalex import OpenAlexProvider
 from eulen.knowledge.external.providers.pubmed import PubMedProvider
@@ -93,6 +96,11 @@ class KnowledgeRuntime:
     """§32.40's retraction feed, held so the scheduled sweep can reach it without building a
     second Crossref client with a second contact address (§21.4's honest identification)."""
 
+    openalex: OpenAlexProvider
+    """The one OpenAlex provider the retrieval rung searches with, held so the sweep's
+    verification asks about a flag through the same key, contact address and billed-call counter
+    rather than a second instance that §33.1 item 9's measurement would not see."""
+
     firecrawl: FirecrawlClient
     """§10.9's hosted client, held for the same reason `crossref` is: the paper-passages rung,
     the fetch ladder's rung 2 and the monitoring task's configured-or-not answer all read the
@@ -102,6 +110,12 @@ class KnowledgeRuntime:
     pacer: pacing.ProviderPacer
     """§32.73's gate, held so §32.40's sweep paces its walk through the same object the
     request path uses rather than through a second one with a second set of counters."""
+
+    preprints: PreprintResolver
+    """§22.4's record rung — what the registrants say each work is — held so both rungs that
+    materialise external candidates and the Library's reference-manager import ask it through
+    one object. It is the same pair of clients and the same pacing gate the rest of the
+    retrieval layer uses, so a work's review status is decided one way wherever it is written."""
 
     ladder: FetchLadder
     """§32.43's fetch ladder, held so §14.3's recurring monitoring reads a student's page down
@@ -350,7 +364,12 @@ def build_knowledge_runtime(
         pdf_max_pages=settings.firecrawl_pdf_max_pages,
     )
     crossref = CrossrefProvider(client, contact_email=settings.crossref_contact_email)
+    # §22.4's record rung, over the same client and the same pacing gate as everything above.
+    # DataCite is keyless and free, which is what makes a registrant lookup affordable on a
+    # student's request path rather than something that has to be deferred to a sweep (§10.7).
+    preprints = PreprintResolver(crossref=crossref, datacite=DataCiteProvider(client), pacer=pacer)
     academic = build_academic_providers(settings, client)
+    openalex = next(provider for provider in academic if isinstance(provider, OpenAlexProvider))
     search = websearch.build_provider(
         settings.web_search_provider,
         api_key=settings.web_search_api_key,
@@ -360,7 +379,7 @@ def build_knowledge_runtime(
     # §32.73: a vendor with no row in the policy table would be unpaced, which is the defect
     # that table exists to close. A provider added to this function without one therefore
     # fails at construction rather than being discovered by the vendor it overloaded.
-    for vendor in (*[provider.name for provider in academic], search.name, FIRECRAWL):
+    for vendor in (*[provider.name for provider in academic], search.name, FIRECRAWL, DATACITE):
         pacer.policy(vendor)
     # §33.1 item 5's confirmed ranking signal, over the same INFERENCE_API_KEY credential
     # every other provider call resolves per request — a second route on one account, not
@@ -459,6 +478,7 @@ def build_knowledge_runtime(
             arabic_rerank_ceiling=settings.retrieval_rerank_candidates_arabic,
             enrichment=enrichment_providers(settings),
             enrichment_grace_seconds=settings.retrieval_enrichment_grace_seconds,
+            preprints=preprints,
         )
     )
     registry.register(
@@ -478,6 +498,7 @@ def build_knowledge_runtime(
             # takes one, rather than a second number this rung alone would need tuning.
             candidate_limit=settings.retrieval_candidate_limit,
             disabled=disabled,
+            preprints=preprints,
         )
     )
     registry.register(
@@ -505,8 +526,10 @@ def build_knowledge_runtime(
         rung_ceiling=settings.retrieval_rung_ceiling,
         descent_seconds=settings.retrieval_descent_timeout_seconds,
         crossref=crossref,
+        openalex=openalex,
         firecrawl=firecrawl,
         pacer=pacer,
+        preprints=preprints,
         ladder=ladder,
     )
 

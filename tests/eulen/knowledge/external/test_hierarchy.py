@@ -61,6 +61,7 @@ from eulen.knowledge.models import (
 )
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import (
+    PREPRINT_NOTE,
     DescentBudget,
     SourceKind,
     SourceRegistry,
@@ -511,6 +512,36 @@ async def test_the_answer_says_which_source_it_came_from(
     assert block is not None
     assert SourceKind.ACADEMIC.disclosure in block
     assert all(passage.disclosure == SourceKind.ACADEMIC.disclosure for passage in outcome.passages)
+
+
+async def test_a_preprint_says_so_beside_a_journal_article_in_the_same_answer(
+    session: AsyncSession, database: object
+) -> None:
+    """**The label says what each passage is, not what the set is.** Both passages come from
+    the one rung, which describes its result as peer-reviewed or preprint literature; only one
+    of them is a preprint, and the model reads which, directly above the text it may quote."""
+    preprint = ExternalCandidate(
+        canonical_id="arxiv:2403.00001",
+        title="A preprint",
+        text=RETRACTED_TEXT,
+        language="en",
+        kind=DocumentKind.PAPER,
+        url="https://arxiv.org/abs/2403.00001",
+        signals=CredibilitySignals(external_ids={"arxiv": "2403.00001"}, year=2024),
+    )
+    provider = StubProvider(
+        "arxiv",
+        candidates=(preprint, candidate(SOUND_DOI, "A replication", SOUND_TEXT)),
+    )
+
+    outcome = await academic(provider, database=database).search(request())
+
+    disclosures = {passage.text: passage.disclosure for passage in outcome.passages}
+    assert disclosures[RETRACTED_TEXT] == PREPRINT_NOTE
+    assert disclosures[SOUND_TEXT] == SourceKind.ACADEMIC.disclosure
+    block = passage_rendering.block(outcome.passages)
+    assert block is not None
+    assert PREPRINT_NOTE in block
 
 
 async def test_a_web_result_is_never_labelled_as_academic() -> None:

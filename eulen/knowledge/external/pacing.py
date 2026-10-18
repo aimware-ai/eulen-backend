@@ -244,8 +244,7 @@ POLICIES: Final[Mapping[str, ProviderPolicy]] = {
     # constraint that binds is the money: the key is mandatory and $1/day buys 1,000 search
     # calls at $0.001. So the allowance is the documented constraint and the rate is
     # §21.4's norm. 900 = 1,000 x 0.9, the margin covering counter-window differences, and
-    # it caps spend at $0.90/day. Identifier lookups are free and reserve with
-    # `metered=False`, so they never consume it (`openalex.py:140-145` against `:174-183`).
+    # it caps spend at $0.90/day.
     "openalex": ProviderPolicy(
         vendor="openalex",
         rate_per_second=EULEN_DEFAULT_REQUESTS_PER_SECOND,
@@ -268,6 +267,19 @@ POLICIES: Final[Mapping[str, ProviderPolicy]] = {
     # a turn's token.
     "crossref": ProviderPolicy(
         vendor="crossref", rate_per_second=EULEN_DEFAULT_REQUESTS_PER_SECOND, burst=2
+    ),
+    # DataCite's documentation states no numeric rate at all. Its only operational request is
+    # that a client identify itself with a `User-Agent` and a contact URL, which the shared
+    # client already sends (`config.fetch_user_agent`); measured 2026-10-18, its responses
+    # carried no `X-RateLimit-*` headers either, so there is no vendor-reported figure to take.
+    # This row is therefore the `eulen-default` derivation — §21.4's own norm rather than a
+    # number invented here — and it is deliberately equal to Crossref's: the two are consulted
+    # as one pair of lookups about the same work (`external.preprint_resolution`), so a tighter
+    # ceiling on the second would be a limit on the one answer Eulen has no other route to.
+    # Burst 2 for Crossref's stated reason: one token for the turn path, one a background
+    # caller may spend under `interactive_reserve`.
+    "datacite": ProviderPolicy(
+        vendor="datacite", rate_per_second=EULEN_DEFAULT_REQUESTS_PER_SECOND, burst=2
     ),
     # CORE's API documentation (api.core.ac.uk/docs/v3, "Rate limits", read 2026-10-06) states a
     # token allowance per registration tier: anonymous 100 a day and 10 a minute, a registered
@@ -466,14 +478,13 @@ local capacity = tonumber(ARGV[1])
 local refill = tonumber(ARGV[2])
 local daily_cap = tonumber(ARGV[3])
 local lease_ms = tonumber(ARGV[4])
-local metered = tonumber(ARGV[5])
-local background = tonumber(ARGV[6])
-local reserve = tonumber(ARGV[7])
-local slots = tonumber(ARGV[8])
-local slot_id = ARGV[9]
-local slot_ms = tonumber(ARGV[10])
-local monthly_cap = tonumber(ARGV[11])
-local credits = tonumber(ARGV[12])
+local background = tonumber(ARGV[5])
+local reserve = tonumber(ARGV[6])
+local slots = tonumber(ARGV[7])
+local slot_id = ARGV[8]
+local slot_ms = tonumber(ARGV[9])
+local monthly_cap = tonumber(ARGV[10])
+local credits = tonumber(ARGV[11])
 
 local t = redis.call('TIME')
 local seconds = tonumber(t[1])
@@ -551,7 +562,7 @@ elseif slots > 0 and in_flight >= slots then
   hint = soonest_slot - now
 elseif monthly_cap > 0 and credits > 0 and month_used + credits > monthly_cap then
   reason = 'monthly_budget'
-elseif metered == 1 and daily_cap > 0 and used >= daily_cap then
+elseif daily_cap > 0 and used >= daily_cap then
   reason = 'daily_budget'
 else
   local floor = 0
@@ -563,7 +574,7 @@ else
   else
     allowed = 1
     tokens = tokens - 1
-    if metered == 1 and daily_cap > 0 then
+    if daily_cap > 0 then
       used = used + 1
     end
     if lease_ms > 0 then
@@ -769,7 +780,6 @@ class ProviderPacer:
         vendor: str,
         *,
         timeout_seconds: float,
-        metered: bool = True,
         background: bool = False,
         authenticated: bool = False,
         credit_hold: int = 0,
@@ -816,7 +826,6 @@ class ProviderPacer:
         decision = await self._take(
             policy,
             timeout_seconds=timeout_seconds,
-            metered=metered,
             background=background,
             authenticated=authenticated,
             credit_hold=credit_hold,
@@ -854,7 +863,6 @@ class ProviderPacer:
         policy: ProviderPolicy,
         *,
         timeout_seconds: float,
-        metered: bool,
         background: bool,
         authenticated: bool,
         credit_hold: int,
@@ -873,7 +881,6 @@ class ProviderPacer:
                     fixed_decimal(policy.rate_for(authenticated=authenticated) / 1000.0),
                     policy.daily_calls or 0,
                     lease_ms,
-                    1 if metered else 0,
                     1 if background else 0,
                     policy.interactive_reserve,
                     policy.max_in_flight,

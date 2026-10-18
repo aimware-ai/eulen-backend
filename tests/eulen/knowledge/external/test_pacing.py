@@ -225,17 +225,6 @@ async def test_a_daily_allowance_binds_and_a_new_utc_day_resets_it(
     assert await field(redis, "used") == 1
 
 
-async def test_an_unmetered_call_ignores_the_allowance(redis: RedisConnection) -> None:
-    """OpenAlex bills searches and not identifier lookups, so a free call must not be capped."""
-    await fresh(redis)
-    gate = pacer(redis, rate=100.0, burst=10, daily=1)
-
-    async with gate.reserve(VENDOR, timeout_seconds=1.0, metered=False) as decision:
-        assert decision.allowed
-
-    assert await field(redis, "used") == 0
-
-
 async def test_background_work_cannot_spend_the_interactive_reserve(
     redis: RedisConnection,
 ) -> None:

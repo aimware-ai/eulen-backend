@@ -17,14 +17,16 @@ content and leaving the item unretrievable.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Final
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge import corpus
+from eulen.knowledge.external.preprints import is_preprint
 from eulen.knowledge.models import CorpusChunk, DocumentKind
 from eulen.workspace import library
 from eulen.workspace.indexing import Indexing
@@ -34,7 +36,13 @@ from eulen.workspace.models import (
     ReferenceImportRecord,
     ReferenceManagerVendor,
 )
-from eulen.workspace.reference_manager.entries import ImportedEntry, normalise_doi, normalise_title
+from eulen.workspace.reference_manager.entries import (
+    UNTITLED,
+    Author,
+    ImportedEntry,
+    normalise_doi,
+    normalise_title,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,16 +51,99 @@ class ImportResult:
     skipped_duplicates: int
 
 
+def _is_title_key(normalised_title: str) -> bool:
+    """Whether a normalised title identifies a work: it is not empty and not the placeholder an
+    adapter writes for a record that has none (`entries.UNTITLED`)."""
+    return bool(normalised_title) and normalised_title != normalise_title(UNTITLED)
+
+
+def _same_work(
+    record: ReferenceImportRecord, *, doi: str | None, authors: Sequence[Author]
+) -> bool:
+    """Whether a record that shares an entry's title and year is that entry's work.
+
+    Two checks, and each only vetoes. **A DOI names one work**, so two records that each carry
+    one and differ are two works however alike their titles — Shannon's 1948 paper has a DOI per
+    part, and a title and year are shared by every edition and part of a work. And **a title does
+    not name an author**: "Introduction" (2020) from two books is two records, so when both sides
+    list authors they must share a family name. Where either side has no DOI, or no authors, the
+    check has nothing to veto with and title and year decide, as §16.1 states.
+    """
+    # Read through the canonicaliser, because a row written before it learned every resolver
+    # spelling may hold one the incoming value no longer shares.
+    held_doi = normalise_doi(record.doi)
+    if doi is not None and held_doi is not None and held_doi != doi:
+        return False
+    wanted = {key for author in authors if (key := author.family_key())}
+    held = {
+        key
+        for stored in record.authors
+        if (
+            key := Author(
+                given=stored.get("given", ""),
+                family=stored.get("family", ""),
+                literal=stored.get("literal", ""),
+            ).family_key()
+        )
+    }
+    return not wanted or not held or not wanted.isdisjoint(held)
+
+
+_CONNECTED: Final = frozenset({ReferenceManagerVendor.ZOTERO, ReferenceManagerVendor.MENDELEY})
+"""The vendors whose own item id names one item in a student's library for good. EndNote's
+`rec-number` and BibTeX's citation key are only counters and labels within one file, and two
+different exports reuse them."""
+
+
+async def _same_record(
+    session: AsyncSession,
+    *,
+    owner_user_id: uuid.UUID,
+    entry: ImportedEntry,
+    vendor: ReferenceManagerVendor,
+) -> ReferenceImportRecord | None:
+    """The record this one already is, for an entry with nothing to dedup it by (§16.1).
+
+    Neither a DOI nor a title identifies it, yet a second sync of the same library must not add
+    it again. A connected vendor's own item id does that exactly. A file export has no such id,
+    so the same record uploaded again is recognised by being identical: a different untitled
+    record differs in some field, and so is not mistaken for it. Neither key is a guess about
+    what two records mean, which is what keeps this from re-creating the old behaviour of
+    merging every untitled record a student has into the first.
+    """
+    if vendor in _CONNECTED:
+        if not entry.vendor_item_id:
+            return None
+        same = ReferenceImportRecord.vendor_item_id == entry.vendor_item_id
+    elif entry.raw:
+        same = ReferenceImportRecord.raw_metadata == entry.raw
+    else:
+        return None
+    found = await session.execute(
+        select(ReferenceImportRecord)
+        .where(
+            ReferenceImportRecord.user_id == owner_user_id,
+            ReferenceImportRecord.vendor == vendor,
+            same,
+        )
+        .order_by(ReferenceImportRecord.id)
+        .limit(1)
+    )
+    return found.scalars().first()
+
+
 async def _existing(
     session: AsyncSession,
     *,
     owner_user_id: uuid.UUID,
+    vendor: ReferenceManagerVendor,
+    entry: ImportedEntry,
     doi: str | None,
     title: str,
-    year: int | None,
 ) -> ReferenceImportRecord | None:
-    """§16.1's dedup: by DOI first, then by normalised title+year — both scoped to this
-    student alone."""
+    """§16.1's dedup: by DOI first, then by normalised title+year where `_same_work` allows —
+    both scoped to this student alone — and, for an entry that has no title to match on, by
+    the identity of the record itself (`_same_record`)."""
     if doi is not None:
         found = await session.execute(
             select(ReferenceImportRecord).where(
@@ -63,14 +154,25 @@ async def _existing(
         row = found.scalars().first()
         if row is not None:
             return row
-    found = await session.execute(
-        select(ReferenceImportRecord).where(
+    if not _is_title_key(title):
+        return await _same_record(session, owner_user_id=owner_user_id, entry=entry, vendor=vendor)
+    candidates = await session.execute(
+        select(ReferenceImportRecord)
+        .where(
             ReferenceImportRecord.user_id == owner_user_id,
             ReferenceImportRecord.normalised_title == title,
-            ReferenceImportRecord.year == year,
+            ReferenceImportRecord.year == entry.year,
         )
+        .order_by(ReferenceImportRecord.id)
     )
-    return found.scalars().first()
+    return next(
+        (
+            record
+            for record in candidates.scalars()
+            if _same_work(record, doi=doi, authors=entry.authors)
+        ),
+        None,
+    )
 
 
 async def _item_for_record(session: AsyncSession, record_id: uuid.UUID) -> LibraryItem | None:
@@ -114,12 +216,19 @@ async def import_entries(
     english_configuration: str,
     arabic_configuration: str,
     indexing: Indexing | None = None,
+    preprints: Mapping[str, bool] | None = None,
 ) -> ImportResult:
     """Write every new entry as a Library item, skipping what this student already has
     (§16.1).
 
     The new entries are embedded together at the end, as one charged batch, through
     `indexing` (`eulen.workspace.indexing`); without it they are lexically rankable only.
+
+    `preprints` is §22.4's record rung, already asked — a bare DOI to the registrant's verdict
+    on it, looked up *before* the write rather than inside it, so an import that could not
+    reach a registrant writes its rows with the generic label instead of failing (§22.4,
+    §10.7). Absent, or silent about a DOI, the venue rung alone decides and the row is exactly
+    what it would have been.
     """
     imported = 0
     written: list[CorpusChunk] = []
@@ -130,7 +239,12 @@ async def import_entries(
         normalised = normalise_title(entry.title)
         doi = normalise_doi(entry.doi)
         existing = await _existing(
-            session, owner_user_id=owner_user_id, doi=doi, title=normalised, year=entry.year
+            session,
+            owner_user_id=owner_user_id,
+            vendor=vendor,
+            entry=entry,
+            doi=doi,
+            title=normalised,
         )
         if existing is not None:
             item = await _item_for_record(session, existing.id)
@@ -177,6 +291,17 @@ async def import_entries(
             language="",
             licence_cleared_at=now,
             owner_user_id=owner_user_id,
+            # An imported arXiv or SSRN record is the same kind of source whichever way it
+            # reached the Library, and is described as the preprint it is (§22.4). Both rungs
+            # of `external.preprints` decide which records those are: the venue from the
+            # identifier alone, and — where the venue is silent, as it is for a Zenodo deposit
+            # under a general repository — the registrant's own record. `is True` is
+            # deliberate: a DOI the registrant never spoke about is `None`, and silence must
+            # not decide the label either way, so such a row is written exactly as before.
+            preprint=doi is not None
+            and (
+                is_preprint(f"doi:{doi}") or (preprints is not None and preprints.get(doi) is True)
+            ),
             document_id=document_id,
         )
         chunk = await corpus.add_chunk(

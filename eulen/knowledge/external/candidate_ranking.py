@@ -24,8 +24,13 @@ extracted:**
    language from the question.
 2. **Exclude retracted sources** (§32.40) — before ranking, because exclusion is not a
    penalty and a retracted paper must not be able to rank at all.
-3. **Materialise** into `corpus_chunks`, so a passage can be cited and §10.12 can verify
-   against the stored text.
+3. **Ask the registrants what each work is, then materialise** into `corpus_chunks`, so a
+   passage can be cited and §10.12 can verify against the stored text — and so a preprint
+   under a general repository is described as the preprint it is (§22.4). The lookup runs
+   *before* the transaction opens, because it is network I/O and must not sit inside one
+   holding row locks, and most candidates never make it to the network at all: the venue rung
+   decides them offline, and a candidate Crossref's own search produced already carries the
+   answer it would be asked for.
 4. **Refine by credibility** (§10.7) — DOAJ membership, citation count and recency order the
    passages whose relevance scores are identical; they never reorder one the spine separates.
 5. **Rerank** with the cross-encoder, then cut to what was asked for.
@@ -46,6 +51,16 @@ imply full-text access that was not actually retrieved.* `ExternalCandidate.disc
 being an optional per-item override, resolved inside `materialise`, is what lets one
 candidate list carry both without a second call to this function and without every other
 caller changing.
+
+**A preprint is described as one, from the document** (`preprints`). A rung's batch disclosure
+cannot say it — the academic rung's covers peer-reviewed and preprint literature alike — so
+`materialise` records on the document that it is a preprint server's deposit and describes its
+passages accordingly, on top of whatever the rung had set. That is the same fact the Library
+reads when it serves the document back. Which works those are is decided by the two rungs of
+`external.preprints`, and the second of them — what the registrant says — is the `preprints`
+collaborator, consulted here rather than in each rung so both get the same answer for the same
+work. A caller without one gets the venue rung alone, which is where this was before, and a
+preprint under a general repository goes back to being unnamed.
 """
 
 from __future__ import annotations
@@ -61,6 +76,7 @@ from eulen.data.engine import Database
 from eulen.knowledge.external.credibility import CredibilityStore, adjustment, excluded
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
+from eulen.knowledge.external.preprint_resolution import PreprintResolver
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Charge, Reranker
 
@@ -81,6 +97,7 @@ async def rank(
     arabic_configuration: str,
     rerank_ceiling: int = 0,
     charge: Charge | None = None,
+    preprints: PreprintResolver | None = None,
 ) -> tuple[Passage, ...]:
     """§10.5's stages 3 through 7, over one rung's candidates.
 
@@ -88,6 +105,11 @@ async def rank(
     highest-scoring prefix of the ordered list. Zero means unbounded, which is right for a rung
     whose candidate set is small by construction and wrong for one that fans out to six
     providers at fifty candidates each.
+
+    `preprints` asks the registrants what the works are (§22.4), and is optional so a caller
+    that has no resolver still ranks — with the venue rung alone, which is the behaviour every
+    caller had before this existed. Both rungs pass one, because a work's review status is a
+    fact about the work and not about which rung happened to find it.
     """
     now = datetime.now(UTC)
 
@@ -98,6 +120,29 @@ async def rank(
     verified = _resolved(resolver, candidates)
     if not verified:
         return ()
+
+    # §22.4's record rung, and it runs **before** the session opens: asking a registrant is
+    # network I/O, and network I/O inside a transaction is a lock held for the length of a
+    # round trip to somebody else's server. Most candidates never reach the network at all —
+    # the venue rung decides them offline, and a candidate Crossref's own search produced
+    # already carries `registrant_preprint` — so what is left is the residue of works under
+    # mixed registrant prefixes, which is exactly the gap this closes.
+    #
+    # `background=False` because both of this stage's callers are the request path: a student
+    # is inside the turn, and this takes the token a student is waiting for rather than the one
+    # a sweep cannot spend (§32.73).
+    answers = (
+        await preprints.resolve(
+            [
+                candidate.canonical_id
+                for candidate in verified
+                if candidate.registrant_preprint is None
+            ]
+        )
+        if preprints is not None
+        else {}
+    )
+    labelled = _preprinted(verified, answers)
 
     async with database.session() as session:
         keys = [
@@ -123,7 +168,7 @@ async def rank(
         # flag, and it is skipped only for a paper the store already excludes, whose row is
         # neither news nor to be refreshed (its `fetched_at` orders the sweep).
         unexcluded = [
-            candidate for candidate in verified if not excluded(known.get(_key_of(candidate) or ""))
+            candidate for candidate in labelled if not excluded(known.get(_key_of(candidate) or ""))
         ]
         admissible = [
             candidate
@@ -231,6 +276,27 @@ def _resolved(
             },
         )
     return resolved
+
+
+def _preprinted(
+    candidates: Sequence[ExternalCandidate], answers: dict[str, bool]
+) -> list[ExternalCandidate]:
+    """`candidates`, each carrying what a registrant said about it where one spoke.
+
+    An identifier neither registrant spoke about keeps `None`, which is **not** `False`.
+    `materialise`'s `is True` test is what reads the difference, so a silence leaves the venue
+    rung's label alone rather than deciding against it — the asymmetry `external.preprints`
+    states, that a registrant's explicit type is evidence *for* a preprint and its absence is
+    evidence for nothing. This is the only place that answer is attached to a candidate.
+    """
+    if not answers:
+        return list(candidates)
+    return [
+        replace(candidate, registrant_preprint=answers[candidate.canonical_id])
+        if candidate.canonical_id in answers
+        else candidate
+        for candidate in candidates
+    ]
 
 
 def _key_of(candidate: ExternalCandidate) -> str | None:

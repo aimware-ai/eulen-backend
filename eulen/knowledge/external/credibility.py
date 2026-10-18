@@ -48,11 +48,13 @@ already answer.
 from __future__ import annotations
 
 import math
+import re
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
+from urllib.parse import unquote
 
 from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -134,35 +136,76 @@ class CredibilitySignals:
         return None
 
 
+@dataclass(frozen=True, slots=True)
+class FlaggedWork:
+    """A stored retraction flag, with the identifiers the sources that could withdraw it are
+    asked by: Crossref by DOI, OpenAlex by DOI or, where the work has none, by its own id."""
+
+    id: uuid.UUID
+    key: str
+    doi: str | None
+    openalex: str | None
+
+
+_RESOLVER_PREFIX: Final = re.compile(r"(?:https?://)?(?:(?:dx|www)\.)?doi\.org/", re.IGNORECASE)
+"""A DOI resolver's address, with or without a scheme and under any of its hosts.
+
+`dx.` is the legacy resolver host and `www.` is the one browsers are sent to; both, and the
+scheme-less form a reference manager writes into a `UR` or `url` field, name the same
+resolver as `https://doi.org/`."""
+
+_LABEL_PREFIX: Final = re.compile(r"(?:urn:)?doi:\s*", re.IGNORECASE)
+"""The `doi:` label (`DOI: 10.…`, `urn:doi:10.…`) a citation style or an export writes in front
+of a bare DOI. The space after the colon is the style's, not the identifier's."""
+
+_DOI_SHAPE: Final = re.compile(r"10\.\d+(?:\.\d+)*/.+")
+"""What a DOI is: the directory indicator `10.`, a registrant code of digits (which a registrant
+may subdivide with further dotted digits), a `/`, and a suffix. The DOI Handbook sets no bound
+on either part and allows any printable character in the suffix, a space included — Eulen's own
+provider records carry registered DOIs such as `10.59151/.vi4 & 5.72` — so none is imposed
+here; a value without this shape is not a DOI."""
+
+
 def normalise_doi(value: str | None) -> str | None:
-    """A DOI in the one form `source_records.doi` stores.
+    """A DOI in the one form `source_records.doi` stores, or `None` where `value` is not one.
 
     Lower-cased because a DOI is case-insensitive by specification, and stripped of every
-    wrapper providers put around it — Crossref returns the bare form, OpenAlex returns the
-    `https://doi.org/` form, and older records carry the `dx.doi.org` host under either
-    scheme. Storing two spellings would give one work two rows and make the retraction answer
-    depend on which provider found it, which is the one answer in this module that must be
+    wrapper providers and reference managers put around it — Crossref returns the bare form,
+    OpenAlex returns the `https://doi.org/` form, older records carry the `dx.doi.org` host,
+    and an export may write `doi.org/…` with no scheme, `DOI: …` with a space, or `urn:doi:…`.
+    Storing two spellings would give one work two rows and make the retraction answer depend on
+    which provider found it, which is the one answer in this module that must be
     single-valued.
 
-    **Every prefix is enumerated under both schemes, and a test covers each**, because the
-    failure mode is silent: a missed spelling does not raise, it creates a duplicate row that
-    §32.40's exclusion then only half applies to.
+    **A resolver link is a URL, and is read as one.** Its query and fragment are the link's, not
+    the identifier's (`doi.org` itself requires a `?` or `#` inside a DOI to be percent-encoded),
+    and what is left is percent-decoded, because `10.1000%2Fabc` is how a link spells
+    `10.1000/abc`. A bare DOI is not a URL and is left exactly as given, so a `?` or `%` that is
+    part of the identifier is kept.
+
+    **A value that is not a DOI is `None`, not a string that merely looks canonical.** This used
+    to return whatever was left once the known prefixes were gone, so a publisher URL or a
+    free-text `n/a` came back as a "DOI" and was stored, compared and looked up as one.
+
+    **Every spelling is enumerated by a test**, because the failure mode is silent: a missed
+    spelling does not raise, it creates a duplicate row that §32.40's exclusion then only half
+    applies to.
     """
     if not value:
         return None
-    candidate = value.strip().casefold()
-    for prefix in (
-        "https://doi.org/",
-        "http://doi.org/",
-        "https://dx.doi.org/",
-        "http://dx.doi.org/",
-        "doi:",
-    ):
-        if candidate.startswith(prefix):
-            candidate = candidate[len(prefix) :]
+    candidate = value.strip()
+    while True:
+        resolver = _RESOLVER_PREFIX.match(candidate)
+        label = _LABEL_PREFIX.match(candidate)
+        if resolver is not None:
+            candidate = candidate[resolver.end() :].partition("#")[0].partition("?")[0]
+            candidate = unquote(candidate).strip()
+        elif label is not None:
+            candidate = candidate[label.end() :].strip()
+        else:
             break
-    candidate = candidate.strip("/")
-    return candidate or None
+    candidate = candidate.casefold().strip("/")
+    return candidate if _DOI_SHAPE.fullmatch(candidate) else None
 
 
 def excluded(record: SourceRecord | None) -> bool:
@@ -261,7 +304,8 @@ class CredibilityStore:
 
         `retracted` is the one exception: it is `True`-sticky within a write, because a
         provider that does not mention a retraction has not withdrawn one. Clearing it is the
-        scheduled sweep's job, where a full re-read of Crossref's answer is the evidence.
+        scheduled sweep's job (`settle_retractions`), and only when every source that holds a view
+        on the work now says it is not retracted.
 
         **Two turns can meet one new paper at the same moment**, and both find nothing to
         merge into. The insert is therefore a SAVEPOINT: the second one waits on the unique
@@ -340,6 +384,90 @@ class CredibilityStore:
                 marked += 1
         return marked
 
+    async def oldest_retractions(
+        self, session: AsyncSession, *, before: datetime, limit: int
+    ) -> list[FlaggedWork]:
+        """The flags that have gone longest without being checked against their sources (§32.40).
+
+        What `fetched_at` is for (`SourceRecord.fetched_at`): the oldest belief is the next one
+        re-checked, so a flag's age is bounded by the pass's budget rather than by luck. A turn
+        never refreshes a flagged row — `candidate_ranking.rank` skips what the store already
+        excludes — so its `fetched_at` is when the flag was written or last confirmed.
+
+        `before` leaves out what the caller has itself just written or confirmed. A flag with
+        neither a DOI nor an OpenAlex id cannot be put to either source that sets one, and is not
+        returned; nothing here can settle it.
+        """
+        found = await session.execute(
+            select(SourceRecord)
+            .where(
+                SourceRecord.retracted.is_(True),
+                SourceRecord.fetched_at < before,
+                or_(
+                    SourceRecord.doi.is_not(None),
+                    SourceRecord.external_ids["openalex"].astext.is_not(None),
+                ),
+            )
+            .order_by(SourceRecord.fetched_at, SourceRecord.id)
+            .limit(limit)
+        )
+        flagged: list[FlaggedWork] = []
+        for record in found.scalars():
+            key = CredibilitySignals(doi=record.doi, external_ids=record.external_ids or {}).key
+            if key is None:
+                continue
+            openalex = (record.external_ids or {}).get("openalex")
+            flagged.append(
+                FlaggedWork(
+                    id=record.id,
+                    key=key,
+                    doi=record.doi,
+                    openalex=openalex if isinstance(openalex, str) and openalex else None,
+                )
+            )
+        return flagged
+
+    async def settle_retractions(
+        self,
+        session: AsyncSession,
+        asked: Iterable[FlaggedWork],
+        cleared: Collection[uuid.UUID],
+        *,
+        now: datetime,
+    ) -> int:
+        """Clear the flags the caller found withdrawn, and move every one asked about to the back
+        of the queue. Returns how many were cleared (§32.40).
+
+        **What counts as withdrawn is the caller's, and it is deliberately strict.** Silence from
+        one source is not withdrawal: Crossref lists no retraction against some works OpenAlex
+        rightly flags (an IEEE paper whose title begins "Retracted:", with no update relation
+        recorded), so a flag clears only when every source that holds a view on the work now
+        says it is not retracted (`jobs._withdrawn`). Anything less keeps the exclusion, the
+        direction a mistake costs the least in: a paper wrongly excluded is one source among
+        many, and a retracted one wrongly allowed is the failure §32.40 exists to prevent.
+
+        Every work asked about has its `fetched_at` moved to `now`, answered or not: it is what
+        takes it to the back of `oldest_retractions`' order, and a work no source can answer for
+        would otherwise be asked about first on every pass and starve those behind it.
+
+        In key order, for the reason `set_retracted` gives.
+        """
+        count = 0
+        for work in sorted(asked, key=lambda flagged: flagged.key):
+            record = (
+                await session.execute(
+                    select(SourceRecord).where(SourceRecord.id == work.id).with_for_update()
+                )
+            ).scalar_one_or_none()
+            if record is None:
+                continue
+            if record.retracted and work.id in cleared:
+                record.retracted = False
+                count += 1
+            record.fetched_at = now
+        await session.flush()
+        return count
+
 
 __all__ = [
     "CITATION_BOOST_CEILING",
@@ -349,6 +477,7 @@ __all__ = [
     "RECENCY_HALF_LIFE_YEARS",
     "CredibilitySignals",
     "CredibilityStore",
+    "FlaggedWork",
     "adjustment",
     "excluded",
     "normalise_doi",

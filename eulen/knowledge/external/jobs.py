@@ -24,7 +24,8 @@ difference is the difference between a stale exclusion list and no exclusion lis
 **Idempotent, as §24.3 requires.** Running it twice marks the same DOIs retracted twice,
 which is the same state; the successor insert is `ON CONFLICT DO NOTHING`; and
 `CredibilityStore.upsert` is `True`-sticky on `retracted`, so a re-run cannot un-retract
-anything.
+anything. The one thing that clears a flag is the verification pass below, and running that
+twice asks Crossref the same question twice.
 
 **Paced, and as background work** (§32.73). Every page passes the same gate every vendor call
 passes, and it passes it as *background*: the sweep has a schedule and no student waiting, so
@@ -34,23 +35,44 @@ unpaced — its convergence is already spread across runs by `BOOTSTRAP_PAGES`.
 
 **A failed sweep leaves the stored exclusions alone.** The list is never cleared and then
 rebuilt: a Crossref outage mid-rebuild would silently disarm the one hard gate in the
-credibility stack, which is far worse than a list that is a day stale. Marking is additive
-and only additive.
+credibility stack, which is far worse than a list that is a day stale. The walk above only
+adds.
+
+**Flags are checked against their sources too, because the walk can only ever add** (§32.40:
+"status refreshed on a schedule"). A notice that is withdrawn leaves the feed without a trace,
+and OpenAlex's `is_retracted` sets the flag without Crossref ever listing it. But neither source
+is complete, and silence from one is not evidence: of 300 abstract-bearing works OpenAlex flags,
+measured on 2026-10-18, Crossref lists a retraction against 153, records none against 30 that are
+plainly retracted (IEEE papers whose title begins "Retracted:", with no update relation), and
+the other 110 are retraction notices OpenAlex itself types `retraction`. A pass that cleared on
+Crossref's silence would have put the 30 back in front of students. So each run asks *both*
+sources about the flags it has gone longest without checking, and clears one only when every
+source that holds a view on the work now says it is not retracted (`_withdrawn`). A work a
+source does not return, a failed request, an unkeyed OpenAlex and a work either still flags all
+leave the flag as it was; this is the rule that keeps an outage from disarming the gate, applied
+to the one place the gate can be lowered. The notices stay excluded, and because they are never
+cleared they are never set again.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
+from eulen.accounts.credits import CreditService
+from eulen.accounts.ledger import Purpose
+from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWorkRepository
-from eulen.knowledge.external.credibility import CredibilityStore
+from eulen.knowledge.external.credibility import CredibilityStore, FlaggedWork
 from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.providers.crossref import NAME as CROSSREF
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
+from eulen.knowledge.external.providers.openalex import NAME as OPENALEX
+from eulen.knowledge.external.providers.openalex import OpenAlexProvider
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +89,11 @@ class RetractionSweep:
 
     database: Database
     crossref: CrossrefProvider
+    openalex: OpenAlexProvider
     pacer: ProviderPacer
+    metering: CreditService
+    """Where the verification's billed OpenAlex requests are recorded, as Eulen's: no student
+    caused them (`eulen.knowledge.charging`)."""
     interval: timedelta
     timeout_seconds: float
 
@@ -110,15 +136,125 @@ second, twenty pages is twenty seconds of wall clock even before Crossref answer
 reaches the ceiling stops cleanly and resumes the same window next time.
 """
 
+VERIFY_BATCH: Final = 50
+"""How many flagged works one verification round asks about.
+
+Every DOI or id is written into one request's filter, so this bounds its length; fifty keeps it a
+few kilobytes and the answer to one page. OpenAlex bills a list request one credit
+($0.0001) whatever it holds, so it is also the unit of cost."""
+
+VERIFY_BATCHES: Final = 80
+"""How many rounds one run may make: four thousand flags, the same ceiling as the walk's
+`BOOTSTRAP_PAGES`, for the same reason.
+
+The first sweep catalogues the whole retraction corpus, so the flags to verify number in the
+tens of thousands and a pass that tried them all would hit `JOB_TIMEOUT_SECONDS`. Oldest first
+(`CredibilityStore.oldest_retractions`), a flag's age is bounded by the corpus over this budget
+rather than being open-ended; and §32.73 paces each request as it does each page. A round is at
+most one Crossref request and two billed OpenAlex ones, so a run costs at most $0.016 and takes
+at most 160 of OpenAlex's 900 daily calls."""
+
+
+def _withdrawn(
+    work: FlaggedWork, crossref: Mapping[str, bool], openalex: Mapping[str, bool]
+) -> bool:
+    """Whether every source that holds a view on this work now says it is not retracted.
+
+    A work with a DOI has two: Crossref by DOI and OpenAlex by DOI. A work with none has one,
+    OpenAlex by its id, because Crossref cannot be asked about it at all. A source that did not
+    return the work has said nothing, and nothing is not "not retracted".
+    """
+    if work.doi is not None:
+        return crossref.get(work.doi) is False and openalex.get(f"doi:{work.doi}") is False
+    return openalex.get(f"openalex:{work.openalex}") is False
+
+
+async def _record_openalex_cost(sweep: RetractionSweep, calls: int) -> None:
+    """File the billed OpenAlex requests as Eulen's own spend (§18.9 Group F).
+
+    Recording never gates the work (§32.44): a verification that has already asked OpenAlex does
+    not lose its answers to a failed ledger write, and the nightly reconciliation is what makes a
+    persistent one visible.
+    """
+    if calls <= 0:
+        return
+    try:
+        await sweep.metering.record_vendor_call(
+            vendor=Vendor.OPENALEX, units=calls, purpose=Purpose.CHAT, at=datetime.now(UTC)
+        )
+    except Exception:
+        logger.warning(
+            "The retraction verification's OpenAlex spend could not be recorded", exc_info=True
+        )
+
+
+async def _verify_flags(sweep: RetractionSweep, *, started: datetime) -> int:
+    """Ask Crossref and OpenAlex about the oldest flags and clear what neither holds (§32.40).
+
+    `started` keeps the pass off what this run has itself just marked, which Crossref listed
+    minutes ago and has nothing to add about. Each round is committed on its own, so a failure
+    part-way costs the rounds not yet asked and leaves every flag as it was. A deployment with
+    no OpenAlex key asks nobody and clears nothing: with one voice missing, silence from the
+    other is exactly what must not be believed.
+    """
+    if not sweep.openalex.available():
+        logger.info("The retraction verification needs an OpenAlex key; no flag was checked")
+        return 0
+    store = CredibilityStore()
+    cleared = 0
+    for _ in range(VERIFY_BATCHES):
+        async with sweep.database.session() as session:
+            held = await store.oldest_retractions(session, before=started, limit=VERIFY_BATCH)
+        if not held:
+            return cleared
+        dois = [work.doi for work in held if work.doi is not None]
+        ids = [work.openalex for work in held if work.doi is None and work.openalex is not None]
+
+        crossref: dict[str, bool] = {}
+        if dois:
+            async with sweep.pacer.reserve(
+                CROSSREF, timeout_seconds=sweep.timeout_seconds, background=True
+            ) as decision:
+                if not decision.allowed:
+                    break
+                crossref = await sweep.crossref.retraction_status(
+                    dois, timeout=sweep.timeout_seconds
+                )
+        async with sweep.pacer.reserve(
+            OPENALEX, timeout_seconds=sweep.timeout_seconds, background=True
+        ) as decision:
+            if not decision.allowed:
+                break
+            answer = await sweep.openalex.retraction_status(
+                dois=dois, ids=ids, timeout=sweep.timeout_seconds
+            )
+        await _record_openalex_cost(sweep, answer.billed_calls)
+
+        withdrawn = {work.id for work in held if _withdrawn(work, crossref, answer.retracted)}
+        async with sweep.database.session() as session:
+            cleared += await store.settle_retractions(
+                session, held, withdrawn, now=datetime.now(UTC)
+            )
+    else:
+        return cleared
+    logger.info(
+        "The retraction verification reached a vendor's own ceiling; "
+        "the next run continues with the oldest flags",
+        extra={"cleared_so_far": cleared},
+    )
+    return cleared
+
 
 async def refresh_retractions(ctx: dict[str, Any]) -> int:
-    """Ask Crossref what has been retracted and record it (§32.40).
+    """Ask Crossref what has been retracted and record it, then check the flags held against
+    Crossref and OpenAlex (§32.40).
 
     Returns how many DOIs were marked, which is what ARQ records as the job's result and what
     makes "the sweep ran and found nothing new" distinguishable from "the sweep ran" in the
-    worker's own log.
+    worker's own log. The flags the verification pass cleared are logged beside it.
     """
     sweep: RetractionSweep = ctx[CONTEXT_KNOWLEDGE]
+    started = datetime.now(UTC)
 
     async with sweep.database.session() as session:
         await DueWorkRepository(session).ensure_scheduled(
@@ -153,15 +289,19 @@ async def refresh_retractions(ctx: dict[str, Any]) -> int:
         found.extend(page)
         cursor = next_cursor
 
-    if not found:
+    marked = 0
+    if found:
+        async with sweep.database.session() as session:
+            marked = await CredibilityStore().set_retracted(session, found, now=datetime.now(UTC))
+    else:
         logger.info("Retraction sweep found nothing new", extra={"retracted_count": 0})
-        return 0
 
-    store = CredibilityStore()
-    async with sweep.database.session() as session:
-        marked = await store.set_retracted(session, found, now=datetime.now(UTC))
+    cleared = await _verify_flags(sweep, started=started)
 
-    logger.info("Retraction sweep complete", extra={"retracted_count": marked})
+    logger.info(
+        "Retraction sweep complete",
+        extra={"retracted_count": marked, "cleared_count": cleared},
+    )
     return marked
 
 
@@ -193,6 +333,8 @@ __all__ = [
     "CONTEXT_KNOWLEDGE",
     "LOOKBACK_DAYS",
     "REFRESH_RETRACTIONS",
+    "VERIFY_BATCH",
+    "VERIFY_BATCHES",
     "RetractionSweep",
     "ensure_knowledge_schedules",
     "refresh_retractions",

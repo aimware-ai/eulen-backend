@@ -306,7 +306,11 @@ class ReferenceImportRecord(Base, UserScopedMixin):
     vendor_item_id: Mapped[str | None] = mapped_column(default=None)
     """The vendor's own identifier for this record, for diagnostics and re-sync. Not
     Eulen's dedup key — §16.1 specifies DOI then normalised title+year, not a vendor id,
-    because the same paper synced from two vendors must still dedupe to one entry."""
+    because the same paper synced from two vendors must still dedupe to one entry.
+
+    One narrow exception: a Zotero or Mendeley item with neither a title nor a DOI has nothing
+    else to be recognised by, and its id, which is unique per item in the student's library, is
+    how a second sync knows it already holds it (`reference_manager.service._same_record`)."""
 
     doi: Mapped[str | None] = mapped_column(default=None)
     normalised_title: Mapped[str] = mapped_column(nullable=False)

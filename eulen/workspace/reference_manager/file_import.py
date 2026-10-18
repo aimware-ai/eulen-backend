@@ -26,7 +26,12 @@ import rispy
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
-from eulen.workspace.reference_manager.entries import Author, ImportedEntry
+from eulen.workspace.reference_manager.entries import (
+    UNTITLED,
+    Author,
+    ImportedEntry,
+    normalise_doi,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,21 +55,39 @@ def parse_ris(data: bytes) -> tuple[ImportedEntry, ...]:
 
 
 def _from_ris(record: dict[str, object]) -> ImportedEntry:
-    # An empty `AU  -` line is no author, as it already is in the BibTeX and EndNote paths.
-    authors = tuple(
-        Author(literal=str(name).strip())
-        for name in _as_list(record.get("authors"))
-        if str(name).strip()
+    # `AU` and `A1` are both the RIS tag for an author; an exporter writes one or the other, so
+    # an `A1` name already listed under `AU` is the same author written twice. An empty
+    # `AU  -` line is no author, as it already is in the BibTeX and EndNote paths.
+    listed = [str(name).strip() for name in _as_list(record.get("authors"))]
+    listed.extend(
+        name
+        for name in (str(name).strip() for name in _as_list(record.get("first_authors")))
+        if name not in listed
     )
+    authors = tuple(Author(literal=name) for name in listed if name)
     year_raw = record.get("year") or record.get("publication_year")
+    # `UR` is a list tag, which `rispy` files under `urls`; the `url` this read before never
+    # existed, so no RIS entry ever carried a link.
+    urls = tuple(url for url in (str(url).strip() for url in _as_list(record.get("urls"))) if url)
+    # `AB` and `N2` are both the RIS abstract tag.
+    abstract = record.get("abstract") or record.get("notes_abstract")
+    venue = (
+        record.get("journal_name")
+        or record.get("alternate_title3")
+        or record.get("secondary_title")
+        or record.get("publisher")
+    )
     return ImportedEntry(
-        title=str(record.get("title") or record.get("primary_title") or "Untitled"),
+        title=str(record.get("title") or record.get("primary_title") or UNTITLED),
         authors=authors,
         year=_parse_year(str(year_raw) if year_raw is not None else None),
-        doi=str(record["doi"]) if record.get("doi") else None,
-        venue=str(record.get("journal_name") or record.get("secondary_title") or "") or None,
-        url=str(record["url"]) if record.get("url") else None,
-        abstract=str(record["abstract"]) if record.get("abstract") else None,
+        # `DO` is the DOI tag, but older EndNote exports and several publisher exports leave it
+        # out and carry the identifier in `UR` (as a resolver link) or in `M3` (the "type of
+        # work" tag, used as a free field).
+        doi=_first_doi(record.get("doi"), *urls, record.get("type_of_work")),
+        venue=str(venue) if venue else None,
+        url=urls[0] if urls else None,
+        abstract=str(abstract) if abstract else None,
         item_type=str(record.get("type_of_reference") or "") or None,
         raw=dict(record.items()),
     )
@@ -87,10 +110,10 @@ def _from_bibtex(entry: dict[str, str]) -> ImportedEntry:
         Author(literal=name.strip()) for name in author_field.split(" and ") if name.strip()
     )
     return ImportedEntry(
-        title=entry.get("title", "Untitled").strip("{}"),
+        title=entry.get("title", UNTITLED).strip("{}"),
         authors=authors,
         year=_parse_year(entry.get("year")),
-        doi=entry.get("doi") or None,
+        doi=_first_doi(entry.get("doi"), entry.get("url")),
         venue=entry.get("journal") or entry.get("booktitle") or entry.get("publisher") or None,
         url=entry.get("url") or None,
         abstract=entry.get("abstract") or None,
@@ -135,6 +158,7 @@ def _from_endnote_record(record: Element) -> ImportedEntry:
     url = _text(record.find("./urls/related-urls/url/style")) or _text(
         record.find("./urls/related-urls/url")
     )
+    doi = _first_doi(doi, url) or ""
     abstract = _text(record.find("./abstract/style")) or _text(record.find("./abstract"))
     item_type_element = record.find("./ref-type")
     item_type = item_type_element.get("name") if item_type_element is not None else None
@@ -147,7 +171,7 @@ def _from_endnote_record(record: Element) -> ImportedEntry:
             authors.append(Author(literal=name))
 
     return ImportedEntry(
-        title=title or "Untitled",
+        title=title or UNTITLED,
         authors=tuple(authors),
         year=_parse_year(year),
         doi=doi or None,
@@ -184,6 +208,22 @@ def parse(filename: str, data: bytes) -> tuple[ImportedEntry, ...]:
     raise UnrecognisedReferenceFileError(
         f"{filename!r} is not a .ris, .bib or .xml reference export"
     )
+
+
+def _first_doi(*candidates: object) -> str | None:
+    """The first of `candidates` that is a DOI, exactly as the vendor wrote it.
+
+    A field a vendor has no tag for is where its DOI ends up — a resolver link in the URL
+    field, a bare identifier in a free field — and a value that is not a DOI (a publisher page,
+    `n/a`) must not be taken for one: it would become the DOI dedup key (§16.1) and every record
+    sharing it would be merged. The caller decides the order, so the DOI field wins where it
+    holds one. The value is left as written because `service.import_entries` canonicalises it.
+    """
+    for candidate in candidates:
+        text = str(candidate).strip() if candidate is not None else ""
+        if text and normalise_doi(text) is not None:
+            return text
+    return None
 
 
 def _as_list(value: object) -> Sequence[str]:

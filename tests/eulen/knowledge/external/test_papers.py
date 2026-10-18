@@ -43,7 +43,7 @@ from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.papers import ABSTRACT_DISCLOSURE, MAX_PAPERS_READ, PaperPassageSource
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
-from eulen.knowledge.sources import SourceKind, SourceRequest
+from eulen.knowledge.sources import PREPRINT_NOTE, SourceKind, SourceRequest
 from tests.eulen.knowledge.external.conftest import RecordingCredits
 
 ABSTRACT = (
@@ -321,6 +321,22 @@ async def test_an_abstract_survives_with_no_passage_at_all(
     assert outcome.state is CapabilityState.OK
     assert outcome.passages
     assert all(p.disclosure == ABSTRACT_DISCLOSURE for p in outcome.passages)
+
+
+async def test_a_preprint_found_by_the_paper_index_is_an_abstract_that_says_it_is_a_preprint(
+    session: AsyncSession, database: object
+) -> None:
+    """Both labels survive: that this is an abstract and not a body passage (§10.8), and that the
+    paper is a preprint server's deposit and has not been peer reviewed (§22.4)."""
+    firecrawl = StubFirecrawl(
+        hits=(hit("p1", doi="10.48550/arxiv.2403.00001", abstract=ABSTRACT),),
+        reads={"p1": read(passages=())},
+    )
+
+    outcome = await rung(firecrawl, database=database).search(request())
+
+    assert outcome.passages
+    assert all(p.disclosure == f"{ABSTRACT_DISCLOSURE} ({PREPRINT_NOTE})" for p in outcome.passages)
 
 
 async def test_hits_with_nothing_quotable_and_no_passages_is_empty() -> None:

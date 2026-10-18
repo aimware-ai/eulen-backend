@@ -28,13 +28,16 @@ and is not relied on for coverage. What it is relied on for is the exclusion abo
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from typing import Any, Final
+from urllib.parse import quote
 
 import httpx2
 
 from eulen.knowledge.external.credibility import CredibilitySignals, normalise_doi
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.plans import ProviderPlan, members_for, rungs_for
+from eulen.knowledge.external.preprints import registrant_is_preprint
 from eulen.knowledge.external.providers import (
     ProviderError,
     clean_abstract,
@@ -85,6 +88,33 @@ Larger pages mean fewer round trips and a longer-held connection; two hundred is
 Crossref's own guidance and this backend's timeout budget meet. The sweep is a scheduled job
 (§24.1), so its latency is nobody's turn.
 """
+
+ABSENT_MARKER: Final = "Resource not found."
+"""What Crossref's body says when it holds no record of the work asked for.
+
+Measured against the live endpoint 2026-10-18, with no contact address sent: an unknown DOI is
+answered `404` as `text/plain` with exactly this body, while an unknown *route* is answered
+`404` as `application/json` with `{"status":"error","message-type":"route-not-found",…}`. The
+two are distinguishable, so the distinction is kept rather than discarded — see `_absent`.
+"""
+
+
+def _absent(response: httpx2.Response) -> bool:
+    """Whether a `404` here is Crossref holding no such work, rather than a request that failed.
+
+    **The body is read as well as the status**, as `providers.get_json` requires. A predicate
+    on the status alone accepted Crossref's `route-not-found` — a broken request — as "the
+    registrant said nothing about this work", which is the one outcome a caller cannot
+    distinguish from a real silence and which would quietly leave a work unlabelled.
+
+    Matched by containment rather than equality, for the reason `springer._matched_nothing`
+    matches that way: if Crossref ever appends a request id or a newline to this body, equality
+    would turn every honest "no such work" into a failure, and a failure is counted against the
+    vendor's `ProviderPolicy.failure_threshold` — the harm `springer.NO_DATA_MARKER`'s docstring
+    records. The phrase is Crossref's whole plain-text body today (measured), so a containing
+    match is exact in practice and fails safe.
+    """
+    return response.status_code == 404 and ABSENT_MARKER in response.text
 
 
 class CrossrefProvider:
@@ -180,6 +210,13 @@ class CrossrefProvider:
         returns the field on unselected records, so `_as_candidate` keeps its existing
         fallback to the requested language for the records that omit it — a placeholder the
         rung's `LanguageResolver` replaces with the language the abstract is written in.
+
+        **`type` *is* selected, and `subtype` is not.** The work's content type is what
+        §22.4's preprint decision reads when Crossref is the provider that found the work,
+        and discarding it made that decision a guess (`external.preprints`). `subtype` is
+        one of the fields outside the 59, so the same request cannot carry it; nothing
+        here needs it, because `posted-content` names unreviewed material whatever subtype
+        Crossref files it under.
         """
         payload = await get_json(
             self._client,
@@ -188,7 +225,7 @@ class CrossrefProvider:
             params=self._params(
                 **{"query.bibliographic": terms},
                 rows=max(1, min(limit, ROWS_MAXIMUM)),
-                select="DOI,title,abstract,issued,is-referenced-by-count,URL",
+                select="DOI,type,title,abstract,issued,is-referenced-by-count,URL",
             ),
             timeout=timeout,
         )
@@ -198,6 +235,126 @@ class CrossrefProvider:
             for item in items
             if (candidate := _as_candidate(item, language=language)) is not None
         )
+
+    async def retraction_status(self, dois: Sequence[str], *, timeout: float) -> dict[str, bool]:
+        """Whether Crossref lists a retraction against each of these works (§32.40).
+
+        **The answer that lets a stored flag be cleared.** The feed `retraction_page` walks only
+        ever adds: a work whose notice is later withdrawn, or that a provider flagged without
+        Crossref ever listing it, drops out of the feed without a trace. Asking about the work
+        itself is the only way to learn that nothing is held against it any more.
+
+        **A work Crossref does not return is absent from the result, and absence is not an
+        answer.** Crossref indexes what its members deposit; a DOI registered elsewhere (DataCite
+        issues the preprint servers' and the repositories') is simply not here, and "not here"
+        says nothing about whether it was retracted. The caller clears a flag only on a `False`
+        this method returns.
+
+        DOIs are asked in one request through the list route's `doi` filter, whose separator is
+        a comma: a DOI that contains one cannot be written into it, so it is asked for on its own
+        at the work's own address.
+        """
+        wanted = {doi for raw in dois if (doi := normalise_doi(raw)) is not None}
+        found: dict[str, bool] = {}
+        batch = sorted(doi for doi in wanted if "," not in doi)
+        if batch:
+            payload = await get_json(
+                self._client,
+                NAME,
+                WORKS_ENDPOINT,
+                params=self._params(
+                    filter=",".join(f"doi:{doi}" for doi in batch),
+                    rows=len(batch),
+                    select="DOI,updated-by",
+                ),
+                timeout=timeout,
+            )
+            message = payload.get("message") if isinstance(payload, dict) else None
+            if not isinstance(message, dict):
+                raise ProviderError(NAME, "the response carried no message")
+            for item in message.get("items") or ():
+                doi = normalise_doi(text_field(item, "DOI", "doi"))
+                if doi in wanted:
+                    found[doi] = _is_retracted(item)
+        for doi in sorted(doi for doi in wanted if "," in doi):
+            payload = await get_json(
+                self._client,
+                NAME,
+                # Every character of the DOI is encoded, the slash included: a suffix may hold
+                # `../`, and with the slash left bare that climbs out of `/works/` to any route
+                # on this host (measured 2026-10-18: `10.1002/../../v1/works/…` was answered
+                # `200` with the record at that other address). Encoded, the same suffix is one
+                # path segment and Crossref answers it `404`; a real DOI is answered `200`
+                # identically either way, so nothing is lost. `providers.datacite` encodes the
+                # same way for the same reason.
+                f"{WORKS_ENDPOINT}/{quote(doi, safe='')}",
+                params=self._params(),
+                timeout=timeout,
+                empty_when=_absent,
+            )
+            message = payload.get("message") if isinstance(payload, dict) else None
+            if isinstance(message, dict):
+                found[doi] = _is_retracted(message)
+        return found
+
+    async def content_types(self, dois: Sequence[str], *, timeout: float) -> dict[str, str]:
+        """Crossref's `type` for each of these works, as `type` strings (§22.4).
+
+        **What the §22.4 preprint decision reads when the work is not already in hand.** A
+        search that OpenAlex answered still leaves the registrant's own account of what the
+        work *is* unread; this asks for it in one request per batch, which is what keeps the
+        decision a metadata lookup rather than a second retrieval.
+
+        **A work Crossref does not return is absent from the result, and absence is not an
+        answer** — the same rule `retraction_status` holds. Crossref indexes what its members
+        deposit; a DOI registered at DataCite (Zenodo, the repositories) is simply not here,
+        and "not here" says nothing about what the work is. The caller leaves such a work as
+        it was and asks DataCite instead.
+
+        `subtype` is not asked for and not available through `select`; see `search`.
+        """
+        wanted = {doi for raw in dois if (doi := normalise_doi(raw)) is not None}
+        found: dict[str, str] = {}
+        batch = sorted(doi for doi in wanted if "," not in doi)
+        if batch:
+            payload = await get_json(
+                self._client,
+                NAME,
+                WORKS_ENDPOINT,
+                params=self._params(
+                    filter=",".join(f"doi:{doi}" for doi in batch),
+                    rows=len(batch),
+                    select="DOI,type",
+                ),
+                timeout=timeout,
+            )
+            message = payload.get("message") if isinstance(payload, dict) else None
+            if not isinstance(message, dict):
+                raise ProviderError(NAME, "the response carried no message")
+            for item in message.get("items") or ():
+                doi = normalise_doi(text_field(item, "DOI", "doi"))
+                if doi in wanted:
+                    found[doi] = text_field(item, "type").casefold()
+        for doi in sorted(doi for doi in wanted if "," in doi):
+            payload = await get_json(
+                self._client,
+                NAME,
+                # Every character of the DOI is encoded, the slash included: a suffix may hold
+                # `../`, and with the slash left bare that climbs out of `/works/` to any route
+                # on this host (measured 2026-10-18: `10.1002/../../v1/works/…` was answered
+                # `200` with the record at that other address). Encoded, the same suffix is one
+                # path segment and Crossref answers it `404`; a real DOI is answered `200`
+                # identically either way, so nothing is lost. `providers.datacite` encodes the
+                # same way for the same reason.
+                f"{WORKS_ENDPOINT}/{quote(doi, safe='')}",
+                params=self._params(),
+                timeout=timeout,
+                empty_when=_absent,
+            )
+            message = payload.get("message") if isinstance(payload, dict) else None
+            if isinstance(message, dict):
+                found[doi] = text_field(message, "type").casefold()
+        return found
 
     async def retraction_page(
         self, *, cursor: str, since: str | None, timeout: float
@@ -264,6 +421,21 @@ def _retracted_dois(item: object) -> tuple[str, ...]:
     return tuple(found)
 
 
+def _is_retracted(item: object) -> bool:
+    """Whether a work's own Crossref record lists a retraction notice against it.
+
+    The relation is recorded on both ends and in opposite directions: the notice carries the
+    work it retracts in `update-to` (which `_retracted_dois` reads, to enumerate them), and the
+    work carries the notices that retract it in `updated-by`. Only the second says anything
+    about *this* work — reading `update-to` here would mark a retraction notice retracted and
+    leave the retracted paper clean.
+    """
+    updates = item.get("updated-by") if isinstance(item, dict) else None
+    return isinstance(updates, list) and any(
+        text_field(update, "type").casefold() == "retraction" for update in updates
+    )
+
+
 def _items(payload: object) -> list[Any]:
     message = payload.get("message") if isinstance(payload, dict) else None
     items = message.get("items") if isinstance(message, dict) else None
@@ -286,7 +458,7 @@ def _signals(item: dict[str, Any]) -> CredibilitySignals:
         doi=normalise_doi(text_field(item, "DOI", "doi")),
         citation_count=int_field(item, "is-referenced-by-count"),
         year=_year(item),
-        retracted=bool(_retracted_dois(item)),
+        retracted=_is_retracted(item),
     )
 
 
@@ -305,6 +477,7 @@ def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
         return None
     titles = item.get("title")
     title = titles[0] if isinstance(titles, list) and titles else ""
+    content_type = text_field(item, "type")
     return ExternalCandidate(
         canonical_id=canonical,
         title=title.strip() if isinstance(title, str) and title.strip() else canonical,
@@ -313,6 +486,10 @@ def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
         kind=DocumentKind.PAPER,
         url=text_field(item, "URL", "url"),
         signals=signals,
+        # Crossref is the registrant for these DOIs and it has just said what the work is.
+        # Reading the type here is what makes the §22.4 decision free and in-band for every
+        # work this provider returns, rather than a second round trip (§10.7's preprint rule).
+        registrant_preprint=registrant_is_preprint(crossref_type=content_type),
     )
 
 

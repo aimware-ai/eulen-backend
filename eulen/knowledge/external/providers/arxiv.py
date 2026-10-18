@@ -13,10 +13,13 @@ through to `arxiv:2103.01234` and the GIN index on `external_ids` serves the loo
 
 **A preprint is labelled as one, in the passage the model reads.** §22.4's rule is that a
 non-academic source is never presented as an academic one; the finer distinction — that a
-preprint has not been peer reviewed — is carried by `SourceKind.ACADEMIC`'s disclosure,
-which says "peer-reviewed **or preprint** literature" rather than asserting review. That
-wording is already in `sources.py` and is load-bearing here: arXiv is the rung's largest
-un-reviewed contributor.
+preprint has not been peer reviewed — is made per candidate by `preprints`, which describes an
+`arxiv:` identity (and a DOI under arXiv's own prefix) as "a preprint, not peer reviewed".
+`SourceKind.ACADEMIC`'s "peer-reviewed **or preprint** literature" remains what the rung says
+of a candidate that is not recognisably one: arXiv is the rung's largest un-reviewed
+contributor, and the set-level wording is no longer the only thing standing between a student
+and a sentence that implies review. A record that carries the author's journal DOI is keyed by
+that DOI (`CredibilitySignals.key`), so it is not recognised and keeps the set-level wording.
 
 **Versioning is deliberately not tracked.** arXiv identifiers carry a version suffix
 (`2103.01234v3`), and the abstract Eulen stores is whichever version answered. Stripping the

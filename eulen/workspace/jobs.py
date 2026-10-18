@@ -29,6 +29,8 @@ from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.data.scheduling import DueWorkRepository
+from eulen.knowledge.external.credibility import normalise_doi
+from eulen.knowledge.external.preprint_resolution import PreprintResolver
 from eulen.knowledge.ingestion.upload import UploadJob
 from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.security.secretbox import SecretBox, SecretBoxError
@@ -111,6 +113,11 @@ class WorkspaceJobs:
     indexer: LibraryIndexer | None = None
     """Embeds and charges a reference-manager import's entries (`eulen.workspace.indexing`),
     or `None` where nothing may embed them — they are then lexically rankable only."""
+
+    preprints: PreprintResolver | None = None
+    """§22.4's record rung, asked before an import writes (`external.preprint_resolution`), or
+    `None` where this process built none. An import then labels its rows from the venue rung
+    alone — true of every row, and simply not reaching a general repository's deposit."""
 
     diagrams: diagrams.MermaidRenderer | None = None
     """The deployment's Mermaid renderer, for a DOCX, PDF or PPTX export to embed a diagram's
@@ -495,6 +502,33 @@ async def _import(
     return _summary(await _write_entries(jobs, owner_id, vendor, entries))
 
 
+async def _preprints_for(
+    jobs: WorkspaceJobs, entries: tuple[ImportedEntry, ...]
+) -> dict[str, bool]:
+    """What the registrants say these entries are, keyed by the bare DOI the write reads.
+
+    **Empty on every failure**, including no resolver at all, and that is the designed outcome
+    rather than a fallback: `external.preprint_resolution`'s standing rule is that a lookup
+    degrades to nothing, so an import that cannot reach a registrant writes its rows with the
+    generic label instead of failing. The label is still true of every row it writes; what is
+    lost is the specificity a general repository's deposit would otherwise have been given.
+
+    `background=True` because this is a queue job rather than a turn: it takes the pacing token
+    a sweep may spend, not the one a student is waiting on (§32.73).
+    """
+    if jobs.preprints is None:
+        return {}
+    ids = [f"doi:{doi}" for entry in entries if (doi := normalise_doi(entry.doi)) is not None]
+    if not ids:
+        return {}
+    answered = await jobs.preprints.resolve(ids, background=True)
+    return {
+        doi: verdict
+        for identity, verdict in answered.items()
+        if (doi := normalise_doi(identity)) is not None
+    }
+
+
 async def _write_entries(
     jobs: WorkspaceJobs,
     owner_id: uuid.UUID,
@@ -505,7 +539,13 @@ async def _write_entries(
 
     The action closes after the import's own transaction: an import whose write failed is
     released rather than charged for vectors nobody kept (`eulen.workspace.indexing`).
+
+    §22.4's record rung is asked **before** either session opens — "resolve, then write" — so
+    a registrant that is slow or unreachable costs these rows their specific label and never
+    the import itself. The lookup is bounded by the same `reference_manager_import_max_entries`
+    the write is, so a look-up is never spent on an entry that cannot be written.
     """
+    preprints = await _preprints_for(jobs, entries[: jobs.reference_manager_import_max_entries])
     if jobs.indexer is None:
         async with jobs.database.session() as session:
             await _one_import_at_a_time(session, owner_id)
@@ -517,6 +557,7 @@ async def _write_entries(
                 max_entries=jobs.reference_manager_import_max_entries,
                 english_configuration=jobs.english_configuration,
                 arabic_configuration=jobs.arabic_configuration,
+                preprints=preprints,
             )
     else:
         async with jobs.database.session() as session:
@@ -538,6 +579,7 @@ async def _write_entries(
                 english_configuration=jobs.english_configuration,
                 arabic_configuration=jobs.arabic_configuration,
                 indexing=indexing,
+                preprints=preprints,
             )
     logger.info(
         "Reference-manager import completed",

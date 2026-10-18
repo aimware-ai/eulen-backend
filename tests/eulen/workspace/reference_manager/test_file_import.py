@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 
 from eulen.workspace.reference_manager import file_import
+from eulen.workspace.reference_manager.entries import UNTITLED, normalise_doi
 
 RIS_SAMPLE = """TY  - JOUR
 TI  - The Structure of Scientific Revolutions
@@ -202,3 +203,109 @@ def test_an_author_field_of_any_shape_is_normalised_to_a_list() -> None:
     assert file_import._as_list("Kuhn, T.") == ("Kuhn, T.",)
     assert file_import._as_list(["A", 2]) == ("A", "2")
     assert file_import._as_list(1962) == ()
+
+
+# ------------------------------------------------------- a DOI the vendor has no tag for ---
+
+
+def _ris(*lines: str) -> bytes:
+    return (
+        "TY  - JOUR\nTI  - A title\n" + "".join(f"{line}\n" for line in lines) + "ER  - \n"
+    ).encode()
+
+
+def test_a_ris_doi_that_only_the_url_field_carries_is_recovered() -> None:
+    """EndNote and several publisher exports leave `DO` out and write the identifier as a
+    resolver link in `UR`. `rispy` files that tag under `urls`, a list — so the DOI was lost,
+    and the record then deduplicated on its title alone."""
+    [entry] = file_import.parse_ris(
+        _ris("UR  - https://example.org/landing", "UR  - https://doi.org/10.1234/ABC")
+    )
+
+    assert entry.doi == "https://doi.org/10.1234/ABC"
+    assert normalise_doi(entry.doi) == "10.1234/abc"
+
+
+def test_a_ris_doi_that_only_the_m3_field_carries_is_recovered() -> None:
+    """`M3` is RIS's "type of work", used as a free field by some exports to hold the DOI."""
+    [entry] = file_import.parse_ris(_ris("M3  - doi:10.1234/abc"))
+
+    assert entry.doi == "doi:10.1234/abc"
+
+
+def test_the_ris_doi_tag_wins_over_the_fields_that_may_also_hold_one() -> None:
+    [entry] = file_import.parse_ris(
+        _ris("DO  - 10.1/first", "UR  - https://doi.org/10.2/second", "M3  - 10.3/third")
+    )
+
+    assert entry.doi == "10.1/first"
+
+
+def test_a_value_that_is_not_a_doi_is_not_taken_for_one() -> None:
+    """`M3` is usually "Journal Article" and a `DO` is sometimes `n/a`. Taken as DOIs they
+    would become the dedup key, and every record that carried one would merge into the first."""
+    [entry] = file_import.parse_ris(
+        _ris("DO  - n/a", "M3  - Journal Article", "UR  - https://example.org/landing")
+    )
+
+    assert entry.doi is None
+
+
+def test_a_ris_url_is_read_from_the_tag_rispy_files_it_under() -> None:
+    """The `url` this read before never existed, so no RIS entry ever carried a link."""
+    [entry] = file_import.parse_ris(_ris("UR  - https://example.org/landing"))
+
+    assert entry.url == "https://example.org/landing"
+
+
+def test_a_ris_record_with_only_the_other_common_tags_is_read_whole() -> None:
+    """`A1` is the primary-author tag, `JF` the full journal name and `N2` the abstract; each
+    was dropped because only `AU`, `JO`/`T2` and `AB` were read. `PB` is where Eulen's own RIS
+    export writes a book's publisher, so a book it exported lost its venue on re-import."""
+    [entry] = file_import.parse_ris(
+        _ris("A1  - Kuhn, T.", "JF  - Journal of Examples", "N2  - An abstract.")
+    )
+    assert [author.literal for author in entry.authors] == ["Kuhn, T."]
+    assert entry.venue == "Journal of Examples"
+    assert entry.abstract == "An abstract."
+
+    [book] = file_import.parse_ris(b"TY  - BOOK\nTI  - A book\nPB  - University Press\nER  - \n")
+    assert book.venue == "University Press"
+
+
+def test_an_author_written_under_both_ris_author_tags_is_one_author() -> None:
+    [entry] = file_import.parse_ris(_ris("AU  - Kuhn, T.", "A1  - Kuhn, T.", "A1  - Popper, K."))
+
+    assert [author.literal for author in entry.authors] == ["Kuhn, T.", "Popper, K."]
+
+
+def test_a_bibtex_doi_that_only_the_url_field_carries_is_recovered() -> None:
+    """Google Scholar and several databases export `url = {https://doi.org/…}` and no `doi`."""
+    [entry] = file_import.parse_bibtex(
+        b"@article{k, title={A title}, url={https://doi.org/10.1234/abc}}"
+    )
+
+    assert entry.doi == "https://doi.org/10.1234/abc"
+    assert entry.url == "https://doi.org/10.1234/abc"
+
+
+def test_an_endnote_xml_doi_that_only_the_url_field_carries_is_recovered() -> None:
+    xml = ENDNOTE_XML_SAMPLE.replace(
+        "<electronic-resource-num><style>10.7208/chicago/9780226458106.001.0001"
+        "</style></electronic-resource-num>",
+        "<urls><related-urls><url>https://doi.org/10.1234/abc</url></related-urls></urls>",
+    )
+
+    [entry] = file_import.parse_endnote_xml(xml.encode())
+
+    assert entry.doi == "https://doi.org/10.1234/abc"
+
+
+def test_a_record_with_no_title_is_given_the_placeholder_dedup_ignores() -> None:
+    """Every adapter names a title-less record the same way, and `service.import_entries` knows
+    that name — which is how all of a student's untitled records stop collapsing into one."""
+    [ris] = file_import.parse_ris(b"TY  - JOUR\nER  - \n")
+    [bibtex] = file_import.parse_bibtex(b"@article{k, year={2020}}")
+    [endnote] = file_import.parse_endnote_xml(b"<xml><records><record></record></records></xml>")
+
+    assert ris.title == bibtex.title == endnote.title == UNTITLED

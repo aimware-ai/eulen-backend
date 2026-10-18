@@ -99,6 +99,15 @@ def canonical_type(raw: str | None) -> ItemType:
     return _TYPE_ALIASES.get(_TYPE_NORMALISER.sub("", raw.casefold()), ItemType.MISC)
 
 
+UNTITLED: Final = "Untitled"
+"""What a record that arrived with no title is called.
+
+A placeholder for display, not a title: every adapter writes it for the same reason, so it is
+the one string that all of a student's untitled records share. `service.import_entries` therefore
+never treats it as a dedup key (§16.1) — matching on it would merge every untitled record into
+the first."""
+
+
 @dataclass(frozen=True, slots=True)
 class Author:
     given: str = ""
@@ -112,6 +121,24 @@ class Author:
         if self.literal:
             return self.literal
         return f"{self.given} {self.family}".strip()
+
+    def family_key(self) -> str:
+        """The family name in its comparable form, or empty where none can be read.
+
+        Three sources write the same author three ways: Zotero and Mendeley split the name,
+        and a file import keeps it whole as `Kuhn, Thomas S.` or `Thomas S. Kuhn`. Before the
+        first comma (the Arabic one too), or else the last word, is the family name in each —
+        which also holds for an Arabic name, so no list of particles or honorifics is needed and
+        none favours a script.
+        """
+        if self.family:
+            name = self.family
+        elif _NAME_SEPARATOR.search(self.literal):
+            name = _NAME_SEPARATOR.split(self.literal, maxsplit=1)[0]
+        else:
+            words = self.literal.split()
+            name = words[-1] if words else ""
+        return normalise_title(name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +160,9 @@ class ImportedEntry:
     """The source record as the vendor gave it, kept whole for faithful BibTeX/RIS
     export (`eulen/workspace/bibliography.py`)."""
 
+
+_NAME_SEPARATOR = re.compile(r"[,\N{ARABIC COMMA}]")
+"""What ends a family name in a name written family-first: the comma, and the Arabic comma."""
 
 _PUNCTUATION_PATTERN = re.compile(r"[^\w\s]", re.UNICODE)
 _WHITESPACE_PATTERN = re.compile(r"\s+")
@@ -168,6 +198,7 @@ def normalise_doi(doi: str | None) -> str | None:
 
 
 __all__ = [
+    "UNTITLED",
     "Author",
     "ImportedEntry",
     "ItemType",

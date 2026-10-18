@@ -734,10 +734,14 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     # §32.40's retraction sweep runs here, on the scheduled queue. It is given the same
     # Crossref client the retrieval path uses rather than a second one, so both identify
     # Eulen with the same contact address in Crossref's polite pool (§21.4).
+    # Its verification also asks OpenAlex, through the retrieval path's own provider, and files
+    # the billed requests as Eulen's spend through the same metering service.
     ctx[CONTEXT_KNOWLEDGE] = RetractionSweep(
         database=ctx[CONTEXT_DATABASE],
         crossref=knowledge.crossref,
+        openalex=knowledge.openalex,
         pacer=knowledge.pacer,
+        metering=metering,
         interval=timedelta(hours=settings.retraction_refresh_hours),
         timeout_seconds=settings.fetch_timeout_seconds,
     )
@@ -886,6 +890,10 @@ async def on_startup(ctx: dict[str, Any]) -> None:
             embedding_model=settings.embedding_model,
             embed=embedder,
         ),
+        # §22.4's record rung, over the client and pacing gate `build_knowledge_runtime`
+        # already assembled, so an import's label comes from the same two registrants a turn's
+        # candidates do rather than from a second pair of clients (§21.4).
+        preprints=knowledge.preprints,
         # A Library upload's hold is closed by its job, and the last attempt has to recognise
         # itself to close it rather than raise into silence.
         max_tries=MAX_TRIES,

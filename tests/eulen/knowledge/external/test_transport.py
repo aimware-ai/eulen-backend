@@ -385,6 +385,348 @@ async def test_a_malformed_provider_envelope_raises() -> None:
         )
 
 
+# ------------------------------------------------------- Crossref retraction status ---
+
+
+def work(doi: str, *updates: str) -> dict[str, object]:
+    """A Crossref work as the list route returns it: the notices that retract it, if any, are
+    on `updated-by`, one entry per source that recorded it."""
+    return {"DOI": doi, "updated-by": [{"type": update} for update in updates]}
+
+
+async def test_a_batch_status_reports_each_work_crossref_returns() -> None:
+    """One request for the whole batch, and each work answered by what *its own* record lists."""
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        items = [work("10.1234/RETRACTED", "retraction", "erratum"), work("10.1234/CLEAN")]
+        return httpx2.Response(200, json={"message": {"items": items}})
+
+    provider = CrossrefProvider(client(handler), contact_email=None)
+
+    status = await provider.retraction_status(
+        ["https://doi.org/10.1234/Retracted", "10.1234/clean"], timeout=1.0
+    )
+
+    assert status == {"10.1234/retracted": True, "10.1234/clean": False}
+    [request] = seen
+    assert request.url.params["filter"] == "doi:10.1234/clean,doi:10.1234/retracted"
+    assert request.url.params["select"] == "DOI,updated-by"
+
+
+async def test_a_work_crossref_does_not_return_is_absent_not_clean() -> None:
+    """**"Not here" is not "not retracted".** A DOI registered elsewhere is simply not
+    Crossref's, and the caller clears a flag only on an explicit `False`."""
+    provider = CrossrefProvider(
+        client(lambda r: httpx2.Response(200, json={"message": {"items": []}})),
+        contact_email=None,
+    )
+
+    assert await provider.retraction_status(["10.48550/arxiv.2312.03607"], timeout=1.0) == {}
+
+
+async def test_a_retraction_notice_is_not_itself_reported_retracted() -> None:
+    """The relation is recorded in both directions: the notice carries the work it retracts on
+    `update-to`, the work carries the notice on `updated-by`. Only the second is about the work
+    asked for — reading the first would mark the announcement and miss the paper."""
+    notice = {"DOI": "10.1234/notice", "update-to": [{"type": "retraction", "DOI": "10.1234/x"}]}
+    provider = CrossrefProvider(
+        client(lambda r: httpx2.Response(200, json={"message": {"items": [notice]}})),
+        contact_email=None,
+    )
+
+    assert await provider.retraction_status(["10.1234/notice"], timeout=1.0) == {
+        "10.1234/notice": False
+    }
+
+
+async def test_a_doi_with_a_comma_is_asked_for_on_its_own() -> None:
+    """The list route's `doi` filter is comma-separated, so a DOI containing one cannot be
+    written into it; it is asked for at the work's own address, where a `404` is a work
+    Crossref does not hold."""
+    paths: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.raw_path.decode())
+        if "6.2" in request.url.path:
+            return httpx2.Response(200, json={"message": work("10.36475/6.2,13", "retraction")})
+        return httpx2.Response(404, text="Resource not found.")
+
+    provider = CrossrefProvider(client(handler), contact_email=None)
+
+    status = await provider.retraction_status(["10.36475/6.2,13", "10.36475/7,1"], timeout=1.0)
+
+    assert status == {"10.36475/6.2,13": True}
+    assert paths == ["/works/10.36475%2F6.2%2C13", "/works/10.36475%2F7%2C1"]
+
+
+async def test_a_doi_suffix_cannot_climb_out_of_its_own_segment() -> None:
+    """**Every character of the DOI is encoded, the slash included.**
+
+    A DOI suffix is free-form and `normalise_doi` keeps `..`, so with the slash left bare a
+    suffix of `/../../` climbed out of `/works/` to any route on this host — measured 2026-10-18,
+    with no contact address sent: `10.1002/../../v1/works/…` was answered `200` at that other
+    address, and its record was then read as the work asked for. The host is fixed, so this
+    reaches nowhere outside Crossref's own API, but it is a request for something this adapter
+    never asked for and an answer from a route it does not parse.
+
+    Encoded, the whole DOI is one path segment and a climbing suffix is a `404`; a real DOI is
+    answered `200` identically either way (measured). `retraction_status` builds the same address
+    the same way, and `providers.datacite` and `providers.openalex` for the same reason.
+    """
+    paths: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.raw_path.decode())
+        return httpx2.Response(404, text="Resource not found.")
+
+    provider = CrossrefProvider(client(handler), contact_email=None)
+
+    assert await provider.content_types(["10.1002/../../v1/works,1"], timeout=1.0) == {}
+    assert paths == ["/works/10.1002%2F..%2F..%2Fv1%2Fworks%2C1"]
+
+
+async def test_a_404_that_is_not_the_measured_marker_is_a_failure_not_silence() -> None:
+    """**The body is read as well as the status** — `providers.get_json`'s own rule.
+
+    Measured 2026-10-18, with no contact address sent: Crossref answers an unknown *work* `404`
+    as `text/plain` whose body is exactly `Resource not found.`, and an unknown *route* `404` as
+    `application/json` with `{"status":"error","message-type":"route-not-found",…}`. The two are
+    distinguishable, and only the first is Crossref holding no such work. A predicate on the
+    status alone would swallow the second — a request this adapter got wrong — into silence, the
+    one outcome a caller cannot tell from a real absence, and which here would leave a retraction
+    flag standing for a reason that never happened.
+    """
+    wrong_route = httpx2.Response(
+        404,
+        json={
+            "status": "error",
+            "message-type": "route-not-found",
+            "message-version": "1.0.0",
+            "message": "Route not found",
+        },
+    )
+    on_fire = httpx2.Response(404, text="<html><body>502 Bad Gateway</body></html>")
+
+    def always(answer: httpx2.Response) -> Callable[[httpx2.Request], httpx2.Response]:
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return answer
+
+        return handler
+
+    for answer in (wrong_route, on_fire):
+        provider = CrossrefProvider(client(always(answer)), contact_email=None)
+        with pytest.raises(ProviderError):
+            await provider.retraction_status(["10.36475/7,1"], timeout=1.0)
+
+
+async def test_a_status_request_with_nothing_to_ask_asks_nothing() -> None:
+    def unreachable(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError("no DOI was given, so nothing should have been asked")
+
+    provider = CrossrefProvider(client(unreachable), contact_email=None)
+
+    assert await provider.retraction_status(["", "not a doi"], timeout=1.0) == {}
+
+
+async def test_a_status_response_with_no_message_is_a_failure_not_an_empty_answer() -> None:
+    """An answer that cannot be read must not look like "nothing is retracted"."""
+    provider = CrossrefProvider(
+        client(lambda r: httpx2.Response(200, json={"nope": 1})), contact_email=None
+    )
+
+    with pytest.raises(ProviderError):
+        await provider.retraction_status(["10.1234/x"], timeout=1.0)
+
+
+# ----------------------------------------------------- OpenAlex retraction status ---
+
+
+def work_record(identifier: str, doi: str | None, *, retracted: bool) -> dict[str, object]:
+    record: dict[str, object] = {
+        "id": f"https://openalex.org/{identifier}",
+        "is_retracted": retracted,
+    }
+    if doi is not None:
+        record["doi"] = f"https://doi.org/{doi}"
+    return record
+
+
+async def test_a_batch_status_reports_each_work_under_both_of_its_keys() -> None:
+    """One billed list request for the DOIs; a caller finds a work by the DOI it asked with or by
+    the OpenAlex id, whichever it holds."""
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        results = [
+            work_record("W1", "10.1234/flagged", retracted=True),
+            work_record("W2", "10.1234/clean", retracted=False),
+        ]
+        return httpx2.Response(200, json={"results": results})
+
+    provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
+
+    answer = await provider.retraction_status(
+        dois=["10.1234/flagged", "10.1234/clean"], ids=[], timeout=1.0
+    )
+
+    assert answer.retracted == {
+        "doi:10.1234/flagged": True,
+        "openalex:W1": True,
+        "doi:10.1234/clean": False,
+        "openalex:W2": False,
+    }
+    assert answer.billed_calls == 1
+    [request] = seen
+    assert request.url.params["filter"] == "doi:10.1234/clean|10.1234/flagged"
+    assert request.url.params["select"] == "id,doi,is_retracted"
+    assert request.url.params["api_key"] == "k"
+
+
+async def test_a_flag_with_no_doi_is_asked_by_its_openalex_id() -> None:
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json={"results": [work_record("W77", None, retracted=False)]})
+
+    provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
+
+    answer = await provider.retraction_status(dois=[], ids=["W77"], timeout=1.0)
+
+    assert answer.retracted == {"openalex:W77": False}
+    assert [r.url.params["filter"] for r in seen] == ["openalex:W77"]
+
+
+async def test_dois_and_ids_are_two_requests_and_two_billed_calls() -> None:
+    provider = OpenAlexProvider(
+        client(lambda r: httpx2.Response(200, json={"results": []})), api_key="k", mailto=None
+    )
+
+    answer = await provider.retraction_status(dois=["10.1/a"], ids=["W1"], timeout=1.0)
+
+    assert (answer.retracted, answer.billed_calls) == ({}, 2)
+
+
+async def test_a_work_openalex_does_not_return_is_absent_not_clean() -> None:
+    provider = OpenAlexProvider(
+        client(lambda r: httpx2.Response(200, json={"results": []})), api_key="k", mailto=None
+    )
+
+    answer = await provider.retraction_status(dois=["10.1234/unknown"], ids=[], timeout=1.0)
+
+    assert answer.retracted == {}
+
+
+async def test_a_doi_with_a_comma_or_a_bar_is_looked_up_alone_and_for_free() -> None:
+    """Both are filter separators, so neither can be written into one. The single-work route is
+    OpenAlex's free one (measured 2026-10-06: 0 credits against 1 for a list), so it is not
+    counted as a billed call."""
+    paths: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.raw_path.decode().split("?")[0])
+        if "6.2" in request.url.path:
+            return httpx2.Response(200, json=work_record("W5", "10.36475/6.2,13", retracted=True))
+        return httpx2.Response(404, text="not found")
+
+    provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
+
+    answer = await provider.retraction_status(
+        dois=["10.36475/6.2,13", "10.1/a|b"], ids=[], timeout=1.0
+    )
+
+    assert answer.retracted == {"doi:10.36475/6.2,13": True, "openalex:W5": True}
+    assert answer.billed_calls == 0
+    assert paths == ["/works/doi:10.1%2Fa%7Cb", "/works/doi:10.36475%2F6.2%2C13"]
+
+
+async def test_a_doi_suffix_cannot_climb_out_of_its_own_segment_here_either() -> None:
+    """The same defect and the same rule as the Crossref case above, on the other adapter that
+    builds a work's address out of a DOI.
+
+    `:` stays bare because this route *is* `doi:{doi}` and the colon is structural to it; the
+    slash is encoded. Measured 2026-10-18 with no contact address sent: `doi:10.1002/../../
+    autocomplete/works` was answered `200` at `/autocomplete/works`, and encoded a real DOI is
+    answered `200` identically while a climbing suffix is left in its own segment.
+    """
+    paths: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.raw_path.decode().split("?")[0])
+        return httpx2.Response(404, text="not found")
+
+    provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
+
+    answer = await provider.retraction_status(
+        dois=["10.1002/../../autocomplete/works,1"], ids=[], timeout=1.0
+    )
+
+    assert answer.retracted == {}
+    assert paths == ["/works/doi:10.1002%2F..%2F..%2Fautocomplete%2Fworks%2C1"]
+
+
+async def test_a_404_that_reports_an_error_is_a_failure_not_silence() -> None:
+    """**The body is read as well as the status** — `providers.get_json`'s own rule.
+
+    Measured 2026-10-18: OpenAlex answers an unknown work in every identifier form with its
+    **HTML** not-found document, and a badly formed request with a **JSON** error object —
+    `{"message": "OpenAlex ID format not recognized"}` is one this adapter could produce by
+    quoting a reference wrongly. No such work is never a JSON object here, so that is what
+    `openalex._absent` checks; a status-only predicate would file a request this module got
+    wrong as "OpenAlex said nothing", which a caller cannot tell from a work it simply does not
+    flag — and which here would clear a retraction flag on the strength of a broken URL.
+    """
+    malformed = httpx2.Response(404, json={"message": "OpenAlex ID format not recognized"})
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return malformed
+
+    provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
+
+    with pytest.raises(ProviderError):
+        await provider.retraction_status(dois=["10.36475/7,1"], ids=[], timeout=1.0)
+
+
+async def test_an_unkeyed_openalex_asks_nothing_and_answers_nothing() -> None:
+    def unreachable(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError("an unkeyed OpenAlex must not be asked")
+
+    provider = OpenAlexProvider(client(unreachable), api_key=None, mailto=None)
+
+    answer = await provider.retraction_status(dois=["10.1/a"], ids=["W1"], timeout=1.0)
+
+    assert (answer.retracted, answer.billed_calls) == ({}, 0)
+
+
+async def test_an_openalex_status_failure_is_an_error_not_an_empty_answer() -> None:
+    down = OpenAlexProvider(
+        client(lambda r: httpx2.Response(503, text="unavailable")), api_key="k", mailto=None
+    )
+    garbled = OpenAlexProvider(
+        client(lambda r: httpx2.Response(200, json={"nope": 1})), api_key="k", mailto=None
+    )
+
+    with pytest.raises(ProviderError):
+        await down.retraction_status(dois=["10.1/a"], ids=[], timeout=1.0)
+    with pytest.raises(ProviderError):
+        await garbled.retraction_status(dois=["10.1/a"], ids=[], timeout=1.0)
+
+
+async def test_a_status_query_does_not_count_as_a_search() -> None:
+    """`searches` is the measurement §33.1 item 9 is settled on; a verification must not move
+    it."""
+    provider = OpenAlexProvider(
+        client(lambda r: httpx2.Response(200, json={"results": []})), api_key="k", mailto=None
+    )
+
+    await provider.retraction_status(dois=["10.1/a"], ids=["W1"], timeout=1.0)
+
+    assert provider.searches == 0
+
+
 def test_the_event_loop_is_not_left_holding_anything() -> None:
     """A guard that the module's own fixtures shut their server down: a leaked thread would
     make a later test's port binding intermittent."""

@@ -836,6 +836,9 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.calibrate }}
     needs: type-check
     runs-on: namespace-profile-eulen
+    # `INFERENCE_*` / `OBJECT_STORAGE_*` are secrets of the `ci` environment. A job that
+    # does not declare it sees them expand to the empty string.
+    environment: ci
     timeout-minutes: 360
     permissions:
       contents: write
@@ -928,6 +931,9 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.memory_eval != 'none' }}
     needs: type-check
     runs-on: namespace-profile-eulen
+    # `INFERENCE_*` / `OBJECT_STORAGE_*` are secrets of the `ci` environment. A job that
+    # does not declare it sees them expand to the empty string.
+    environment: ci
     timeout-minutes: 120
     permissions:
       contents: write
@@ -1015,6 +1021,9 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.judge_validation }}
     needs: type-check
     runs-on: namespace-profile-eulen
+    # `INFERENCE_*` / `OBJECT_STORAGE_*` are secrets of the `ci` environment. A job that
+    # does not declare it sees them expand to the empty string.
+    environment: ci
     timeout-minutes: 120
     permissions:
       contents: write
@@ -1231,6 +1240,9 @@ jobs:
       (inputs.stop_evaluation == 'workload' || inputs.stop_evaluation == 'visual')
     needs: [type-check, test]
     runs-on: namespace-profile-eulen
+    # `INFERENCE_*` / `OBJECT_STORAGE_*` are secrets of the `ci` environment. A job that
+    # does not declare it sees them expand to the empty string.
+    environment: ci
     timeout-minutes: 90
     permissions:
       contents: write

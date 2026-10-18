@@ -77,6 +77,7 @@ from eulen.knowledge.external.firecrawl import (
 from eulen.knowledge.external.language import ENGLISH_SUBTAG, LanguageResolver, primary
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.pacing import ProviderPacer
+from eulen.knowledge.external.preprint_resolution import PreprintResolver
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
@@ -123,6 +124,7 @@ class PaperPassageSource:
         arabic_configuration: str,
         candidate_limit: int,
         disabled: frozenset[str] = frozenset(),
+        preprints: PreprintResolver | None = None,
     ) -> None:
         self._firecrawl = firecrawl
         self._pacer = pacer
@@ -133,6 +135,7 @@ class PaperPassageSource:
         self._credits = metering
         self._reranker = reranker
         self._resolver = resolver
+        self._preprints = preprints
         self._english = english_configuration
         self._arabic = arabic_configuration
         self._candidate_limit = candidate_limit
@@ -205,6 +208,7 @@ class PaperPassageSource:
                     english_configuration=self._english,
                     arabic_configuration=self._arabic,
                     charge=charger(self._credits, request),
+                    preprints=self._preprints,
                 ),
                 timeout=remaining,
             )
