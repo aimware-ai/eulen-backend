@@ -38,6 +38,11 @@ was never written has no configuration to name and is left null.
 soft-deletion deliberately does not enter into it — these are corpus statistics, and
 §16.1's gate stays where the access decision lives.
 
+**And over documents that belong to no one** (`owner_user_id IS NULL`): a student's upload
+or imported reference is labelled like every chunk but never counted, so that one student's
+files can neither be probed through the weights every query reads nor lower them for
+everybody (`corpus._count_in`, founders 2026-10-18). Retirement skips them by the same test.
+
 **A chunk the *previous* application version writes during the upgrade window is
 unaccounted**, because that code writes `search_vector` without knowing these columns:
 its lexemes join the statistics at the document's next re-ingestion, and until then `df`
@@ -126,6 +131,7 @@ def upgrade() -> None:
             INSERT INTO corpus_lexeme_totals (config_name, chunk_count)
             SELECT c.search_config, count(*)
             FROM corpus_chunks AS c
+            JOIN corpus_documents AS d ON d.id = c.document_id AND d.owner_user_id IS NULL
             WHERE c.superseded_at IS NULL AND c.search_config IS NOT NULL
             GROUP BY c.search_config
             """
@@ -137,6 +143,7 @@ def upgrade() -> None:
             INSERT INTO corpus_lexeme_frequencies (config_name, lexeme, chunk_count)
             SELECT c.search_config, t.word, count(*)
             FROM corpus_chunks AS c
+            JOIN corpus_documents AS d ON d.id = c.document_id AND d.owner_user_id IS NULL
             JOIN unnest(c.search_vector) AS t(word, positions, weights) ON TRUE
             WHERE c.superseded_at IS NULL AND c.search_config IS NOT NULL
             GROUP BY c.search_config, t.word

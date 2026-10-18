@@ -268,13 +268,26 @@ async def add_chunk(
             search_config=configuration,
         )
     )
-    await _count_in(session, configuration=configuration, body=body)
+    if document.owner_user_id is None:
+        await _count_in(session, configuration=configuration, body=body)
     await session.refresh(chunk)
     return chunk
 
 
 async def _count_in(session: AsyncSession, *, configuration: str, body: str) -> None:
     """One chunk's lexemes, counted into `corpus_lexeme_frequencies` and its total.
+
+    **Called only for a document that belongs to no one** — a book, a cached page, a paper
+    a rung fetched; never a student's upload or imported reference (`owner_user_id` set).
+    The statistics weigh every student's query, and the relevance floor's fall-through is
+    something a student can observe, so a count that private material fed would let one
+    student probe whether a rare word (a name, an identifier) sits in another's files, and
+    let anyone lower a word's weight for everybody by uploading it over and over. A private
+    document's chunks are still ranked by strength, against the shared statistics; they
+    only never move them. The floor was measured on books alone, so this is the corpus it
+    was calibrated on (founders, 2026-10-18). `retire_chunk_lexemes` and migration 0043's
+    backfill apply the same test, and `owner_user_id` is never rewritten, so the three agree
+    for the life of a chunk.
 
     **An atomic counter upsert, deliberately unlike `add_embedding`'s hand-rolled one.**
     That upsert replaces a row, where a lost race means one of two writes wins and either
@@ -342,6 +355,7 @@ async def retire_chunk_lexemes(session: AsyncSession, chunk_ids: Sequence[uuid.U
     if not chunk_ids:
         return
     parameters = {"ids": list(chunk_ids)}
+    # Only chunks `_count_in` counted: those of a document that belongs to no one.
     # The lexemes being retired, one row per (configuration, lexeme) with the number of
     # departing chunks carrying it — the count matters because one `UPDATE` matches each
     # target row at most once, so a set of chunks sharing a lexeme would otherwise count
@@ -357,6 +371,7 @@ async def retire_chunk_lexemes(session: AsyncSession, chunk_ids: Sequence[uuid.U
     departing = (
         "SELECT c.search_config AS config_name, t.word AS lexeme, count(*) AS retiring "
         "FROM corpus_chunks AS c "
+        "JOIN corpus_documents AS d ON d.id = c.document_id AND d.owner_user_id IS NULL "
         "JOIN unnest(c.search_vector) AS t(word, positions, weights) ON TRUE "
         "WHERE c.id IN :ids AND c.superseded_at IS NULL AND c.search_config IS NOT NULL "
         "GROUP BY c.search_config, t.word"
@@ -387,6 +402,7 @@ async def retire_chunk_lexemes(session: AsyncSession, chunk_ids: Sequence[uuid.U
             "FROM ("
             "SELECT c.search_config AS config_name, count(*) AS retiring "
             "FROM corpus_chunks AS c "
+            "JOIN corpus_documents AS d ON d.id = c.document_id AND d.owner_user_id IS NULL "
             "WHERE c.id IN :ids AND c.superseded_at IS NULL AND c.search_config IS NOT NULL "
             "GROUP BY c.search_config"
             ") AS l WHERE t.config_name = l.config_name"

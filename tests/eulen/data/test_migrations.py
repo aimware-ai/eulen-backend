@@ -1471,7 +1471,8 @@ async def test_the_lexeme_statistics_migration_counts_the_corpus_it_finds(
     language. The seeded corpus holds both kinds, in both languages, plus the two rows the
     counts must *not* include: a superseded chunk (not retrievable, so its lexemes must
     not weigh down the ones that replaced it) and a chunk whose vector was never written
-    (no configuration to name, no lexemes to count).
+    (no configuration to name, no lexemes to count). A student's upload is labelled like any
+    chunk and counted nowhere (§32.97), so its word reaches neither table.
 
     The rollback drops the statistics and keeps the corpus: the two tables are derived and
     recomputable, and the chunks are not.
@@ -1579,6 +1580,27 @@ async def test_the_lexeme_statistics_migration_counts_the_corpus_it_finds(
                 ),
                 {"id": chunks["f"][0], "doc": chunks["f"][1], "body": chunks["f"][2]},
             )
+            owner, upload, private = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+            await connection.execute(
+                text("INSERT INTO users (id, email) VALUES (:id, 'owner@example.edu.jo')"),
+                {"id": owner},
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO corpus_documents (id, kind, title, language, owner_user_id) "
+                    "VALUES (:id, 'user_upload', 'my notes', 'en', :owner)"
+                ),
+                {"id": upload, "owner": owner},
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO corpus_chunks "
+                    "(id, document_id, text, token_count, order_index, search_vector) "
+                    "VALUES (:id, :doc, 'zanzibar', 1, 0, "
+                    "to_tsvector(CAST(:cfg AS regconfig), 'zanzibar'))"
+                ),
+                {"id": private, "doc": upload, "cfg": english},
+            )
 
             await connection.run_sync(_run, "0043")
             labels: dict[uuid.UUID, str | None] = {
@@ -1653,6 +1675,17 @@ async def test_the_lexeme_statistics_migration_counts_the_corpus_it_finds(
                 )
             ).scalar_one()
 
+            private_counted = (
+                await connection.execute(
+                    text(
+                        "SELECT count(*) FROM corpus_lexeme_frequencies "
+                        "WHERE lexeme = ANY(tsvector_to_array(to_tsvector(CAST(:cfg AS regconfig), "
+                        "'zanzibar')))"
+                    ),
+                    {"cfg": english},
+                )
+            ).scalar_one()
+
             await connection.run_sync(_run, "0042", downgrade=True)
             remaining = (
                 await connection.execute(text("SELECT count(*) FROM corpus_chunks"))
@@ -1668,13 +1701,15 @@ async def test_the_lexeme_statistics_migration_counts_the_corpus_it_finds(
     assert labels[chunks["d"][0]] == arabic, "and the Arabic side falls to Arabic"
     assert labels[chunks["e"][0]] == english, "a superseded chunk is still labelled honestly"
     assert labels[chunks["f"][0]] is None, "a vector never written has no configuration"
+    assert labels[private] == english, "a student's chunk is labelled like any other"
     assert totals == {english: 2, arabic: 2}, (
-        "current chunks only: `e` is superseded, `f` unlabeled"
+        "current shared chunks only: `e` is superseded, `f` unlabeled, the upload owned"
     )
+    assert private_counted == 0, "and its word reaches no count"
     assert uncounted_a == 0
     assert uncounted_b == 0
     assert uncounted_c == 0
     assert uncounted_d == 0
-    assert remaining == 6, "the rollback drops statistics, never corpus"
+    assert remaining == 7, "the rollback drops statistics, never corpus"
     assert "search_config" not in chunk_columns
     assert not {"corpus_lexeme_frequencies", "corpus_lexeme_totals"} & tables

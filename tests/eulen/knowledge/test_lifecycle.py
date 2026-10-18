@@ -282,6 +282,26 @@ async def test_purging_counts_out_the_current_chunks_and_only_those(
     assert after == ([1, 1], 1), "only the current chunk was counted out; the other stays"
 
 
+async def test_retiring_a_students_document_counts_nothing_out(session: AsyncSession) -> None:
+    """§32.97's other half: a document with an owner was never counted in, so neither its
+    supersession nor its purge may count anything out — a shared book carrying the same words
+    keeps its counts whole, and the check constraint would refuse a fall below them."""
+    owner = User(email=f"owner-{uuid.uuid4().hex[:8]}@example.test")
+    session.add(owner)
+    await session.flush()
+    await _document(session, body="quantum entanglement")
+    superseded, _ = await _document(session, body="quantum entanglement", owner=owner.id)
+    purged, _ = await _document(session, body="quantum entanglement", owner=owner.id)
+    before = await _lexeme_statistics(session)
+
+    await lifecycle.supersede(session, superseded)
+    await lifecycle.purge(session, purged)
+    after = await _lexeme_statistics(session)
+
+    assert before == ([1, 1], 1), "only the shared book was counted in"
+    assert after == before, "and a student's documents counted nothing out"
+
+
 async def test_superseding_reports_how_many_retired_chunks_are_still_cited(
     session: AsyncSession,
 ) -> None:

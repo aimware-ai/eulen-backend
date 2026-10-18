@@ -674,6 +674,12 @@ class CorpusLexemeFrequency(Base):
     view of it, and the licence/tenant/deleted gates remain predicates of retrieval
     (`ranking.eligible`) where they belong.
 
+    **"The corpus" is the shared one: chunks of a document with no `owner_user_id`.** A
+    student's upload or imported reference is never counted, because every query reads these
+    weights and the relevance floor's fall-through is observable — a count private material
+    fed would let one student probe whether a rare word is in another's files, and let anyone
+    lower a word's weight for everybody (`corpus._count_in`, founders 2026-10-18).
+
     Rows reaching zero are deleted rather than kept at zero: a lexeme no current chunk
     carries is indistinguishable from a lexeme never seen (`df` 0 in `idf`), and the
     table holds one row per lexeme a corpus has ever used.

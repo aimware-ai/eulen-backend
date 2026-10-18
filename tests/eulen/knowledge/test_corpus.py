@@ -157,6 +157,76 @@ async def test_a_chunks_lexemes_are_counted_in_on_the_way_in(session: AsyncSessi
     assert total == 2
 
 
+async def test_a_students_own_document_never_moves_the_shared_statistics(
+    session: AsyncSession,
+) -> None:
+    """§32.97: only a document that belongs to no one is counted. A student's upload feeds
+    nothing every other query reads — so nobody can probe it through the weights, or lower a
+    word's weight for everyone by uploading it — and is still ranked against the shared
+    weights: its rare word scores as the shared corpus has never seen it."""
+    from eulen.accounts.models import User
+
+    user = User(email=f"uploader-{uuid.uuid4().hex}@example.edu.jo")
+    session.add(user)
+    await session.flush()
+    book = await _document(session)
+    await _chunk(session, book, "quantum mechanics")
+    before = (
+        sorted(
+            (
+                await session.execute(
+                    select(CorpusLexemeFrequency.lexeme, CorpusLexemeFrequency.chunk_count)
+                )
+            ).tuples()
+        ),
+        await session.scalar(
+            select(CorpusLexemeTotal.chunk_count).where(CorpusLexemeTotal.config_name == "english")
+        ),
+    )
+
+    upload = await corpus.add_document(
+        session,
+        kind=DocumentKind.USER_UPLOAD,
+        title="My notes",
+        language="en",
+        licence_cleared_at=datetime.now(UTC),
+        owner_user_id=user.id,
+    )
+    private = await _chunk(session, upload, "quantum zanzibar")
+    after = (
+        sorted(
+            (
+                await session.execute(
+                    select(CorpusLexemeFrequency.lexeme, CorpusLexemeFrequency.chunk_count)
+                )
+            ).tuples()
+        ),
+        await session.scalar(
+            select(CorpusLexemeTotal.chunk_count).where(CorpusLexemeTotal.config_name == "english")
+        ),
+    )
+    found = await ranking.lexical_arm(
+        session,
+        query="quantum zanzibar",
+        configuration="english",
+        kinds=(DocumentKind.USER_UPLOAD,),
+        user_id=user.id,
+        document_ids=None,
+        limit=10,
+    )
+    [strength] = await ranking.with_match_strengths(
+        session,
+        [candidate for candidate in found if candidate.chunk_id == private.id],
+        query="quantum zanzibar",
+        configuration="english",
+    )
+
+    assert before == after, "the upload's words reached the shared statistics"
+    assert private.search_config == "english", "it is still lexed and labelled"
+    # N = 1 shared chunk; "quantum" is in it, "zanzibar" is in no counted chunk.
+    assert strength.match_strength == pytest.approx(1.0)
+
+
 async def test_match_strength_is_the_idf_weighted_share_of_the_querys_terms(
     session: AsyncSession,
 ) -> None:
