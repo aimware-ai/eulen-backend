@@ -34,13 +34,57 @@ from eulen.workspace.models import (
     ReferenceImportRecord,
     ReferenceManagerVendor,
 )
-from eulen.workspace.reference_manager.entries import ImportedEntry, normalise_doi, normalise_title
+from eulen.workspace.reference_manager.entries import (
+    UNTITLED,
+    Author,
+    ImportedEntry,
+    normalise_doi,
+    normalise_title,
+)
 
 
 @dataclass(frozen=True, slots=True)
 class ImportResult:
     imported: int
     skipped_duplicates: int
+
+
+def _is_title_key(normalised_title: str) -> bool:
+    """Whether a normalised title identifies a work: it is not empty and not the placeholder an
+    adapter writes for a record that has none (`entries.UNTITLED`)."""
+    return bool(normalised_title) and normalised_title != normalise_title(UNTITLED)
+
+
+def _same_work(
+    record: ReferenceImportRecord, *, doi: str | None, authors: Sequence[Author]
+) -> bool:
+    """Whether a record that shares an entry's title and year is that entry's work.
+
+    Two checks, and each only vetoes. **A DOI names one work**, so two records that each carry
+    one and differ are two works however alike their titles — Shannon's 1948 paper has a DOI per
+    part, and a title and year are shared by every edition and part of a work. And **a title does
+    not name an author**: "Introduction" (2020) from two books is two records, so when both sides
+    list authors they must share a family name. Where either side has no DOI, or no authors, the
+    check has nothing to veto with and title and year decide, as §16.1 states.
+    """
+    # Read through the canonicaliser, because a row written before it learned every resolver
+    # spelling may hold one the incoming value no longer shares.
+    held_doi = normalise_doi(record.doi)
+    if doi is not None and held_doi is not None and held_doi != doi:
+        return False
+    wanted = {key for author in authors if (key := author.family_key())}
+    held = {
+        key
+        for stored in record.authors
+        if (
+            key := Author(
+                given=stored.get("given", ""),
+                family=stored.get("family", ""),
+                literal=stored.get("literal", ""),
+            ).family_key()
+        )
+    }
+    return not wanted or not held or not wanted.isdisjoint(held)
 
 
 async def _existing(
@@ -50,9 +94,10 @@ async def _existing(
     doi: str | None,
     title: str,
     year: int | None,
+    authors: Sequence[Author],
 ) -> ReferenceImportRecord | None:
-    """§16.1's dedup: by DOI first, then by normalised title+year — both scoped to this
-    student alone."""
+    """§16.1's dedup: by DOI first, then by normalised title+year where `_same_work` allows —
+    both scoped to this student alone."""
     if doi is not None:
         found = await session.execute(
             select(ReferenceImportRecord).where(
@@ -63,14 +108,21 @@ async def _existing(
         row = found.scalars().first()
         if row is not None:
             return row
-    found = await session.execute(
-        select(ReferenceImportRecord).where(
+    if not _is_title_key(title):
+        return None
+    candidates = await session.execute(
+        select(ReferenceImportRecord)
+        .where(
             ReferenceImportRecord.user_id == owner_user_id,
             ReferenceImportRecord.normalised_title == title,
             ReferenceImportRecord.year == year,
         )
+        .order_by(ReferenceImportRecord.id)
     )
-    return found.scalars().first()
+    return next(
+        (record for record in candidates.scalars() if _same_work(record, doi=doi, authors=authors)),
+        None,
+    )
 
 
 async def _item_for_record(session: AsyncSession, record_id: uuid.UUID) -> LibraryItem | None:
@@ -130,7 +182,12 @@ async def import_entries(
         normalised = normalise_title(entry.title)
         doi = normalise_doi(entry.doi)
         existing = await _existing(
-            session, owner_user_id=owner_user_id, doi=doi, title=normalised, year=entry.year
+            session,
+            owner_user_id=owner_user_id,
+            doi=doi,
+            title=normalised,
+            year=entry.year,
+            authors=entry.authors,
         )
         if existing is not None:
             item = await _item_for_record(session, existing.id)

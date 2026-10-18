@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 import httpx2
 
 from eulen.knowledge.external.throttle import retry_after_delay
-from eulen.workspace.reference_manager.entries import Author, ImportedEntry
+from eulen.workspace.reference_manager.entries import UNTITLED, Author, ImportedEntry
 
 logger = logging.getLogger(__name__)
 
@@ -251,7 +251,7 @@ def _from_mendeley_document(document: dict[str, object]) -> ImportedEntry:
     websites = document.get("websites")
     url = str(websites[0]) if isinstance(websites, list) and websites else None
     return ImportedEntry(
-        title=str(document.get("title") or "Untitled"),
+        title=str(document.get("title") or UNTITLED),
         authors=authors,
         year=year,
         doi=str(doi) if doi else None,

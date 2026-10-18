@@ -27,7 +27,7 @@ from oauthlib.oauth1 import SIGNATURE_HMAC_SHA1, SIGNATURE_TYPE_QUERY
 from oauthlib.oauth1 import Client as OAuth1Client
 
 from eulen.knowledge.external.throttle import retry_after_delay
-from eulen.workspace.reference_manager.entries import Author, ImportedEntry
+from eulen.workspace.reference_manager.entries import UNTITLED, Author, ImportedEntry
 
 logger = logging.getLogger(__name__)
 
@@ -360,7 +360,7 @@ def _from_zotero_item(item: dict[str, object]) -> ImportedEntry:
     date = str(fields.get("date", ""))
     year = _year_from_date(date)
     return ImportedEntry(
-        title=str(fields.get("title") or "Untitled"),
+        title=str(fields.get("title") or UNTITLED),
         authors=authors,
         year=year,
         doi=str(fields["DOI"]) if fields.get("DOI") else None,

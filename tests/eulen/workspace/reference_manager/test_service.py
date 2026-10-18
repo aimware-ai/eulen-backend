@@ -19,7 +19,7 @@ from eulen.workspace.models import (
     ReferenceManagerVendor,
 )
 from eulen.workspace.reference_manager import service as reference_service
-from eulen.workspace.reference_manager.entries import Author, ImportedEntry
+from eulen.workspace.reference_manager.entries import UNTITLED, Author, ImportedEntry
 
 pytestmark = pytest.mark.usefixtures("database")
 
@@ -192,3 +192,130 @@ async def test_max_entries_bounds_one_import_run(session: AsyncSession) -> None:
     )
 
     assert result.imported == 2
+
+
+# ------------------------------------------------- when title and year are not enough ---
+
+
+async def _import(
+    session: AsyncSession, user: User, *entries: ImportedEntry
+) -> reference_service.ImportResult:
+    return await reference_service.import_entries(
+        session,
+        owner_user_id=user.id,
+        vendor=ReferenceManagerVendor.ZOTERO,
+        entries=entries,
+        max_entries=10,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+
+
+async def test_two_records_with_different_dois_are_two_works_however_alike_their_titles(
+    session: AsyncSession,
+) -> None:
+    """A DOI names one work, so when both records carry one the title and year have nothing to
+    add. Shannon's 1948 paper has a DOI per part, and the two parts share a title and a year."""
+    user = await _user(session)
+    part_one = ImportedEntry(
+        title="A Mathematical Theory of Communication",
+        authors=(Author(family="Shannon"),),
+        year=1948,
+        doi="10.1002/j.1538-7305.1948.tb00917.x",
+    )
+    part_two = ImportedEntry(
+        title="A Mathematical Theory of Communication",
+        authors=(Author(family="Shannon"),),
+        year=1948,
+        doi="10.1002/j.1538-7305.1948.tb01338.x",
+    )
+
+    result = await _import(session, user, part_one, part_two)
+
+    assert result.imported == 2
+    assert result.skipped_duplicates == 0
+
+
+async def test_a_record_with_a_doi_still_matches_one_without_by_title_and_year(
+    session: AsyncSession,
+) -> None:
+    """The same paper synced from two vendors must still be one entry when only one of them
+    knows its DOI — the DOI check vetoes a conflict, never the lack of a value."""
+    user = await _user(session)
+    with_doi = ImportedEntry(
+        title="Self-Efficacy: Toward a Unifying Theory", year=1977, doi="10.1037/0033-295x.84.2.191"
+    )
+    without_doi = ImportedEntry(title="Self-efficacy: toward a unifying theory", year=1977)
+
+    result = await _import(session, user, with_doi, without_doi)
+
+    assert result.imported == 1
+    assert result.skipped_duplicates == 1
+
+
+async def test_records_with_no_title_are_not_one_record(session: AsyncSession) -> None:
+    """Every adapter names a title-less record the same placeholder, so matching on it merged
+    every untitled record a student had into the first."""
+    user = await _user(session)
+    first = ImportedEntry(title=UNTITLED, authors=(Author(literal="Kuhn, T."),), year=2020)
+    second = ImportedEntry(title=UNTITLED, authors=(Author(literal="Popper, K."),), year=2020)
+    blank = ImportedEntry(title="  ??? ", year=2020)
+
+    result = await _import(session, user, first, second, blank)
+
+    assert result.imported == 3
+    assert result.skipped_duplicates == 0
+
+
+async def test_a_generic_title_from_two_different_authors_is_two_records(
+    session: AsyncSession,
+) -> None:
+    user = await _user(session)
+    one = ImportedEntry(
+        title="Introduction", authors=(Author(given="Thomas", family="Kuhn"),), year=2020
+    )
+    other = ImportedEntry(
+        title="Introduction", authors=(Author(literal="Popper, Karl"),), year=2020
+    )
+
+    result = await _import(session, user, one, other)
+
+    assert result.imported == 2
+    assert result.skipped_duplicates == 0
+
+
+@pytest.mark.parametrize(
+    ("held", "incoming"),
+    [
+        (Author(given="Thomas", family="Kuhn"), Author(literal="Kuhn, Thomas S.")),
+        (Author(literal="Thomas S. Kuhn"), Author(literal="Kuhn, T.")),
+        (Author(literal="محمد الغزالي"), Author(literal="الغزالي, محمد")),
+    ],
+    ids=["split-and-whole", "given-first-and-family-first", "arabic"],
+)
+async def test_one_work_written_three_ways_by_three_vendors_is_still_one_record(
+    session: AsyncSession, held: Author, incoming: Author
+) -> None:
+    """The author check is on the family name, which each vendor writes in its own order and
+    which needs no list of honorifics or particles — so it holds in either script."""
+    user = await _user(session)
+    first = ImportedEntry(title="A Title With No DOI", authors=(held,), year=2020)
+    second = ImportedEntry(title="A Title With No DOI", authors=(incoming,), year=2020)
+
+    result = await _import(session, user, first, second)
+
+    assert result.imported == 1
+    assert result.skipped_duplicates == 1
+
+
+async def test_a_record_with_no_authors_cannot_be_vetoed_by_them(session: AsyncSession) -> None:
+    """Hamlet has no DOI and a file import may name no author; title and year decide, as §16.1
+    states, because there is nothing for the author check to compare."""
+    user = await _user(session)
+    named = ImportedEntry(title="Hamlet", authors=(Author(family="Shakespeare"),), year=1603)
+    anonymous = ImportedEntry(title="Hamlet", year=1603)
+
+    result = await _import(session, user, named, anonymous)
+
+    assert result.imported == 1
+    assert result.skipped_duplicates == 1
