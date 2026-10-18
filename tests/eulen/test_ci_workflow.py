@@ -135,3 +135,19 @@ def test_the_jobs_that_read_migrated_secrets_name_the_environment_that_holds_the
     assert {"test", "stop-evaluation", "calibrate"} <= readers
     assert {name for name in readers if jobs[name].get("environment") != "ci"} == set()
     assert {job.get("environment") for job in jobs.values()} <= {None, "ci"}
+
+
+def test_every_job_that_reads_a_secret_in_any_workflow_names_the_ci_environment() -> None:
+    """The environment is the scope boundary for every secret, not only the migrated ones
+    (zizmor's `secrets-outside-env`, closed across all six workflows on 2026-10-18). The four
+    `R2_CI_*` values still sit at repository scope until their rotation, and their jobs
+    already name `ci` so that the rotation is a move and a delete, not a workflow change —
+    which holds only while no job that reads a secret is added without the declaration."""
+    outside = []
+    for path in sorted(WORKFLOW.parent.glob("*.yml")):
+        for name, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items():
+            read = set(re.findall(r"secrets\.([A-Z0-9_]+)", yaml.safe_dump(job)))
+            if read - {"GITHUB_TOKEN"} and job.get("environment") != "ci":
+                outside.append(f"{path.name}:{name}")
+
+    assert outside == []
