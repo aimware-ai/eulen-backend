@@ -32,7 +32,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
-from sqlalchemy import ColumnElement, literal, or_, select, update
+from sqlalchemy import ColumnElement, bindparam, literal, or_, select, update
+from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import ModelCall
@@ -260,10 +261,136 @@ async def add_chunk(
     await session.execute(
         update(CorpusChunk)
         .where(CorpusChunk.id == chunk.id)
-        .values(search_vector=text_config.to_tsvector(configuration, literal(body)))
+        .values(
+            search_vector=text_config.to_tsvector(configuration, literal(body)),
+            search_config=configuration,
+        )
     )
+    await _count_in(session, configuration=configuration, body=body)
     await session.refresh(chunk)
     return chunk
+
+
+async def _count_in(session: AsyncSession, *, configuration: str, body: str) -> None:
+    """One chunk's lexemes, counted into `corpus_lexeme_frequencies` and its total.
+
+    **An atomic counter upsert, deliberately unlike `add_embedding`'s hand-rolled one.**
+    That upsert replaces a row, where a lost race means one of two writes wins and either
+    is correct; here a lost race means one chunk's lexemes were silently never counted and
+    every strength computed afterwards is wrong in a direction nothing can see. So the
+    two `ON CONFLICT` clauses below — PostgreSQL's own atomic upsert, in a statement the
+    text-search surface around it already keeps PostgreSQL-specific (`ts_rank_cd`,
+    `unnest(tsvector)`, `set_config`).
+
+    One statement per table, and the lexemes come from the same `to_tsvector` call the
+    chunk's own `search_vector` does — one lexer, one dictionary, one stop-word list, so
+    the counts and the vectors can never describe different words (`text.py`).
+
+    The configuration travels as two parameters carrying one value — `:cfg` where a
+    `regconfig` cast is wanted, `:name` where a text value is — because one parameter used
+    in both positions is typed by the cast and then fails every text comparison beside it
+    (`operator does not exist: text = regconfig`, measured).
+    """
+    await session.execute(
+        sql_text(
+            """
+            INSERT INTO corpus_lexeme_frequencies (config_name, lexeme, chunk_count)
+            SELECT :name, t.word, 1
+            FROM unnest(to_tsvector(CAST(:cfg AS regconfig), :body)) AS t(word, positions, weights)
+            ON CONFLICT (config_name, lexeme) DO UPDATE
+            SET chunk_count = corpus_lexeme_frequencies.chunk_count + 1
+            """
+        ),
+        {"cfg": configuration, "name": configuration, "body": body},
+    )
+    await session.execute(
+        sql_text(
+            """
+            INSERT INTO corpus_lexeme_totals (config_name, chunk_count)
+            VALUES (:name, 1)
+            ON CONFLICT (config_name) DO UPDATE
+            SET chunk_count = corpus_lexeme_totals.chunk_count + 1
+            """
+        ),
+        {"name": configuration},
+    )
+
+
+async def retire_chunk_lexemes(session: AsyncSession, chunk_ids: Sequence[uuid.UUID]) -> None:
+    """One chunk's lexemes, counted back out — the mirror of `_count_in`.
+
+    **Called exactly once per chunk, at the moment it leaves the current corpus**: a
+    document's first supersession of it, or its purge while still current. The statement
+    selects only rows that are still `superseded_at IS NULL`, which is what makes the
+    contract self-enforcing — a caller that passes a mixed set retires exactly the current
+    half, and a caller that passes the same chunk twice counts it out once, because the
+    second call finds nothing current to retake.
+
+    `eulen/knowledge/lifecycle.py` calls this **before** it stamps `superseded_at` or
+    deletes rows, for the same reason: the counts are about the *current* corpus, and the
+    rows must still be current when the books close. `sweep` does not call it — the chunks
+    it finally deletes left the current corpus at supersession, and were counted out then.
+
+    A row that would fall to zero is deleted instead: zero rows would be indistinguishable
+    from a lexeme never seen, and the table's check constraint says a frequency is a
+    positive count. A phantom decrement — a chunk written around `add_chunk` and later
+    retired — can take a real row to zero early and no further, which is the smallest
+    distortion that invariant's violation can cause.
+    """
+    if not chunk_ids:
+        return
+    parameters = {"ids": list(chunk_ids)}
+    # The lexemes being retired, one row per (configuration, lexeme) with the number of
+    # departing chunks carrying it — the count matters because one `UPDATE` matches each
+    # target row at most once, so a set of chunks sharing a lexeme would otherwise count
+    # that lexeme out once instead of once per chunk. The rows must still be
+    # `superseded_at IS NULL` (see the docstring), which is also the filter that makes a
+    # repeated call harmless.
+    #
+    # **Delete first, then decrement, and the order is the correctness.** Both statements
+    # read the same threshold — a row whose count is at most what departs goes, the rest
+    # fall by what departs — and run the other way round the decrement would hand every
+    # row to the delete: a count of two with one departing becomes one, and one is at most
+    # one. Measured: a live lexeme shared with another document vanished.
+    departing = (
+        "SELECT c.search_config AS config_name, t.word AS lexeme, count(*) AS retiring "
+        "FROM corpus_chunks AS c "
+        "JOIN unnest(c.search_vector) AS t(word, positions, weights) ON TRUE "
+        "WHERE c.id IN :ids AND c.superseded_at IS NULL AND c.search_config IS NOT NULL "
+        "GROUP BY c.search_config, t.word"
+    )
+    await session.execute(
+        sql_text(
+            "DELETE FROM corpus_lexeme_frequencies AS f "
+            "USING ("
+            + departing
+            + ") AS l WHERE f.config_name = l.config_name AND f.lexeme = l.lexeme "
+            "AND f.chunk_count <= l.retiring"
+        ).bindparams(bindparam("ids", expanding=True)),
+        parameters,
+    )
+    await session.execute(
+        sql_text(
+            "UPDATE corpus_lexeme_frequencies AS f SET chunk_count = f.chunk_count - l.retiring "
+            "FROM ("
+            + departing
+            + ") AS l WHERE f.config_name = l.config_name AND f.lexeme = l.lexeme"
+        ).bindparams(bindparam("ids", expanding=True)),
+        parameters,
+    )
+    await session.execute(
+        sql_text(
+            "UPDATE corpus_lexeme_totals AS t "
+            "SET chunk_count = GREATEST(t.chunk_count - l.retiring, 0) "
+            "FROM ("
+            "SELECT c.search_config AS config_name, count(*) AS retiring "
+            "FROM corpus_chunks AS c "
+            "WHERE c.id IN :ids AND c.superseded_at IS NULL AND c.search_config IS NOT NULL "
+            "GROUP BY c.search_config"
+            ") AS l WHERE t.config_name = l.config_name"
+        ).bindparams(bindparam("ids", expanding=True)),
+        parameters,
+    )
 
 
 async def add_embedding(
@@ -500,5 +627,6 @@ __all__ = [
     "chunk_texts",
     "chunk_texts_readable",
     "coverage",
+    "retire_chunk_lexemes",
     "storable_embedding",
 ]

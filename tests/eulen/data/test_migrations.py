@@ -42,7 +42,7 @@ from eulen.accounts.models import User
 from eulen.chat.attachments import Attachment, IngestStatus, MessageAttachment
 from eulen.chat.models import Generation, Message, MessageRole, Thread
 from eulen.data.engine import DatabaseNotConfiguredError, normalise_database_url
-from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
+from eulen.knowledge.models import CorpusDocument, DocumentKind
 from eulen.workspace.models import (
     Export,
     ExportFormat,
@@ -355,6 +355,12 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         # 0040 - what each page of a document measured as and how it was read, kept
         # independent of its chunks so a page that read as nothing is still a row.
         "corpus_document_pages",
+        # 0042 — the corpus's own lexeme statistics: how many current chunks carry each
+        # lexeme per text-search configuration, and how many current chunks each
+        # configuration has lexed. `ranking.match_strengths`' absolute match strength is
+        # weighed from these, and `corpus.add_chunk`/`knowledge/lifecycle.py` keep them.
+        "corpus_lexeme_frequencies",
+        "corpus_lexeme_totals",
         # Phase 8 — the two §4.2 tables the external source stack populates: §10.7's
         # credibility signals, and §10.10's shared scraped-content cache.
         "source_records",
@@ -1119,17 +1125,21 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
             # Written in dependency order rather than left to the unit of work. `corpus_chunks`'
             # foreign key is a table constraint that the flush does not order on, so without this
             # the chunk is inserted before the document it names and the whole test fails on a
-            # foreign key rather than on anything the migration does.
+            # foreign key rather than on anything the migration does. Its columns are the ones
+            # 0033's schema has, written as SQL rather than through the head-time model map —
+            # the map knows `search_config` now and 0033 never will.
             await session.flush()
-            session.add(
-                CorpusChunk(
-                    id=orphan_chunk_id,
-                    document_id=duplicate_id,
-                    text="Mitosis separates the chromosomes into two identical sets.",
-                    token_count=9,
-                    order_index=0,
-                    quality_flags=[],
-                )
+            await session.execute(
+                text(
+                    "INSERT INTO corpus_chunks "
+                    "(id, document_id, text, token_count, order_index, quality_flags) "
+                    "VALUES (:id, :doc, :body, 9, 0, '{}')"
+                ),
+                {
+                    "id": orphan_chunk_id,
+                    "doc": duplicate_id,
+                    "body": "Mitosis separates the chromosomes into two identical sets.",
+                },
             )
             await session.flush()
 
@@ -1269,3 +1279,224 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
                 ).scalar_one() == 1
     finally:
         await engine.dispose()
+
+
+async def test_the_lexeme_statistics_migration_counts_the_corpus_it_finds(
+    unmigrated_url: str,
+) -> None:
+    """0042 labels each chunk with the configuration that lexed it and counts its lexemes.
+
+    The backfill replays every write it finds: a stored `search_vector` that today's two
+    configurations reproduce names itself — no guess, the write re-run over the stored
+    text — and only a vector neither reproduces (the shape of a chunk lexed under a
+    configuration this deployment has since renamed) falls to the document's declared
+    language. The seeded corpus holds both kinds, in both languages, plus the two rows the
+    counts must *not* include: a superseded chunk (not retrievable, so its lexemes must
+    not weigh down the ones that replaced it) and a chunk whose vector was never written
+    (no configuration to name, no lexemes to count).
+
+    The rollback drops the statistics and keeps the corpus: the two tables are derived and
+    recomputable, and the chunks are not.
+    """
+    settings = get_settings()
+    english = settings.retrieval_text_search_config_en
+    arabic = settings.retrieval_text_search_config_ar
+    engine = create_async_engine(unmigrated_url)
+    documents = {
+        "a": (uuid.uuid4(), "en"),
+        "b": (uuid.uuid4(), "ar"),
+        "c": (uuid.uuid4(), "en"),
+        "d": (uuid.uuid4(), "ar"),
+        "e": (uuid.uuid4(), "en"),
+        "f": (uuid.uuid4(), "en"),
+    }
+    chunks = {
+        "a": (uuid.uuid4(), documents["a"][0], "quantum physics"),
+        "b": (uuid.uuid4(), documents["b"][0], "الفيزياء الكمية"),
+        "c": (uuid.uuid4(), documents["c"][0], "running quickly"),
+        "d": (uuid.uuid4(), documents["d"][0], "نص عربي"),
+        "e": (uuid.uuid4(), documents["e"][0], "quantum physics"),
+        "f": (uuid.uuid4(), documents["f"][0], "never lexed"),
+    }
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, "0041")
+            for document_id, language in documents.values():
+                await connection.execute(
+                    text(
+                        "INSERT INTO corpus_documents (id, kind, title, language) "
+                        "VALUES (:id, 'book', 'a document', :language)"
+                    ),
+                    {"id": document_id, "language": language},
+                )
+            # `a`, `b` and `e` carry vectors their own configuration reproduces; `c` and `d`
+            # carry vectors nothing reproduces (a lexing under a since-renamed configuration),
+            # and `f` carries none at all. `e` is already superseded.
+            await connection.execute(
+                text(
+                    "INSERT INTO corpus_chunks "
+                    "(id, document_id, text, token_count, order_index, search_vector) "
+                    "VALUES (:id, :doc, :body, 2, 0, "
+                    "to_tsvector(CAST(:cfg AS regconfig), :body))"
+                ),
+                {
+                    "id": chunks["a"][0],
+                    "doc": chunks["a"][1],
+                    "body": chunks["a"][2],
+                    "cfg": english,
+                },
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO corpus_chunks "
+                    "(id, document_id, text, token_count, order_index, search_vector) "
+                    "VALUES (:id, :doc, :body, 2, 0, "
+                    "to_tsvector(CAST(:cfg AS regconfig), :body))"
+                ),
+                {
+                    "id": chunks["b"][0],
+                    "doc": chunks["b"][1],
+                    "body": chunks["b"][2],
+                    "cfg": arabic,
+                },
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO corpus_chunks "
+                    "(id, document_id, text, token_count, order_index, search_vector) "
+                    "VALUES (:id, :doc, :body, 2, 0, "
+                    "to_tsvector(CAST('simple' AS regconfig), 'stale lexemes'))"
+                ),
+                {"id": chunks["c"][0], "doc": chunks["c"][1], "body": chunks["c"][2]},
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO corpus_chunks "
+                    "(id, document_id, text, token_count, order_index, search_vector) "
+                    "VALUES (:id, :doc, :body, 2, 0, "
+                    "to_tsvector(CAST('simple' AS regconfig), 'ملف قديم'))"
+                ),
+                {"id": chunks["d"][0], "doc": chunks["d"][1], "body": chunks["d"][2]},
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO corpus_chunks "
+                    "(id, document_id, text, token_count, order_index, search_vector, "
+                    "superseded_at) "
+                    "VALUES (:id, :doc, :body, 2, 0, "
+                    "to_tsvector(CAST(:cfg AS regconfig), :body), now())"
+                ),
+                {
+                    "id": chunks["e"][0],
+                    "doc": chunks["e"][1],
+                    "body": chunks["e"][2],
+                    "cfg": english,
+                },
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO corpus_chunks "
+                    "(id, document_id, text, token_count, order_index) "
+                    "VALUES (:id, :doc, :body, 2, 0)"
+                ),
+                {"id": chunks["f"][0], "doc": chunks["f"][1], "body": chunks["f"][2]},
+            )
+
+            await connection.run_sync(_run, "0042")
+            labels: dict[uuid.UUID, str | None] = {
+                row.id: row.search_config
+                for row in (
+                    await connection.execute(
+                        text("SELECT id, search_config FROM corpus_chunks ORDER BY id")
+                    )
+                ).all()
+            }
+            totals: dict[str, int] = {
+                row.config_name: row.chunk_count
+                for row in (
+                    await connection.execute(
+                        text("SELECT config_name, chunk_count FROM corpus_lexeme_totals")
+                    )
+                ).all()
+            }
+            # Every lexeme `a`'s vector carries is counted exactly once: `e` carries the same
+            # words under the same configuration and is superseded, so counting it would be
+            # counting retired text against its replacements. (`:cfg` and `:name` carry one
+            # value in two roles — see `corpus._count_in`'s note on the `regconfig` cast.)
+            uncounted_a = (
+                await connection.execute(
+                    text(
+                        "SELECT count(*) FROM unnest(to_tsvector(CAST(:cfg AS regconfig), :body)) "
+                        "AS t(word, positions, weights) "
+                        "WHERE NOT EXISTS ("
+                        "SELECT 1 FROM corpus_lexeme_frequencies AS f "
+                        "WHERE f.config_name = :name AND f.lexeme = t.word AND f.chunk_count = 1)"
+                    ),
+                    {"cfg": english, "name": english, "body": chunks["a"][2]},
+                )
+            ).scalar_one()
+            uncounted_b = (
+                await connection.execute(
+                    text(
+                        "SELECT count(*) FROM unnest(to_tsvector(CAST(:cfg AS regconfig), :body)) "
+                        "AS t(word, positions, weights) "
+                        "WHERE NOT EXISTS ("
+                        "SELECT 1 FROM corpus_lexeme_frequencies AS f "
+                        "WHERE f.config_name = :name AND f.lexeme = t.word AND f.chunk_count = 1)"
+                    ),
+                    {"cfg": arabic, "name": arabic, "body": chunks["b"][2]},
+                )
+            ).scalar_one()
+            # The unreproducible vectors' own lexemes are counted under the label the
+            # language heuristic gave them — the accounting is consistent whatever the
+            # label's provenance, which is what retirement needs.
+            uncounted_c = (
+                await connection.execute(
+                    text(
+                        "SELECT count(*) FROM unnest(to_tsvector(CAST('simple' AS regconfig), "
+                        "'stale lexemes')) AS t(word, positions, weights) "
+                        "WHERE NOT EXISTS ("
+                        "SELECT 1 FROM corpus_lexeme_frequencies AS f "
+                        "WHERE f.config_name = :name AND f.lexeme = t.word AND f.chunk_count = 1)"
+                    ),
+                    {"name": english},
+                )
+            ).scalar_one()
+            uncounted_d = (
+                await connection.execute(
+                    text(
+                        "SELECT count(*) FROM unnest(to_tsvector(CAST('simple' AS regconfig), "
+                        "'ملف قديم')) AS t(word, positions, weights) "
+                        "WHERE NOT EXISTS ("
+                        "SELECT 1 FROM corpus_lexeme_frequencies AS f "
+                        "WHERE f.config_name = :name AND f.lexeme = t.word AND f.chunk_count = 1)"
+                    ),
+                    {"name": arabic},
+                )
+            ).scalar_one()
+
+            await connection.run_sync(_run, "0041", downgrade=True)
+            remaining = (
+                await connection.execute(text("SELECT count(*) FROM corpus_chunks"))
+            ).scalar_one()
+            chunk_columns = await connection.run_sync(_columns, "corpus_chunks")
+            tables = await connection.run_sync(_tables)
+    finally:
+        await engine.dispose()
+
+    assert labels[chunks["a"][0]] == english
+    assert labels[chunks["b"][0]] == arabic
+    assert labels[chunks["c"][0]] == english, "the document's language names the residue"
+    assert labels[chunks["d"][0]] == arabic, "and the Arabic side falls to Arabic"
+    assert labels[chunks["e"][0]] == english, "a superseded chunk is still labelled honestly"
+    assert labels[chunks["f"][0]] is None, "a vector never written has no configuration"
+    assert totals == {english: 2, arabic: 2}, (
+        "current chunks only: `e` is superseded, `f` unlabeled"
+    )
+    assert uncounted_a == 0
+    assert uncounted_b == 0
+    assert uncounted_c == 0
+    assert uncounted_d == 0
+    assert remaining == 6, "the rollback drops statistics, never corpus"
+    assert "search_config" not in chunk_columns
+    assert not {"corpus_lexeme_frequencies", "corpus_lexeme_totals"} & tables

@@ -1,0 +1,2049 @@
+{
+  "derived_at": "2026-10-18T06:00:56.090252+00:00",
+  "k": 8,
+  "languages": {
+    "all": {
+      "blend_max": [
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.0,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.02,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.04,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.06,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.08,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.1,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.12,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.14,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.16,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.18,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.2,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.22,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.24,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.26,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.28,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.3,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.32,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.34,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.36,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.38,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.4,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.42,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.44,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.46,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.48,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.5,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.52,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.54,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.56,
+          "unanswerable_fallback": 0.014218009478673022
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.58,
+          "unanswerable_fallback": 0.014218009478673022
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.6,
+          "unanswerable_fallback": 0.014218009478673022
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.62,
+          "unanswerable_fallback": 0.018957345971563955
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.64,
+          "unanswerable_fallback": 0.028436018957345932
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.66,
+          "unanswerable_fallback": 0.05213270142180093
+        },
+        {
+          "answerable_grounding": 0.995260663507109,
+          "floor": 0.68,
+          "unanswerable_fallback": 0.05213270142180093
+        },
+        {
+          "answerable_grounding": 0.995260663507109,
+          "floor": 0.7,
+          "unanswerable_fallback": 0.06161137440758291
+        },
+        {
+          "answerable_grounding": 0.995260663507109,
+          "floor": 0.72,
+          "unanswerable_fallback": 0.08056872037914697
+        },
+        {
+          "answerable_grounding": 0.995260663507109,
+          "floor": 0.74,
+          "unanswerable_fallback": 0.09952606635071093
+        },
+        {
+          "answerable_grounding": 0.990521327014218,
+          "floor": 0.76,
+          "unanswerable_fallback": 0.12322274881516593
+        },
+        {
+          "answerable_grounding": 0.981042654028436,
+          "floor": 0.78,
+          "unanswerable_fallback": 0.1563981042654028
+        },
+        {
+          "answerable_grounding": 0.976303317535545,
+          "floor": 0.8,
+          "unanswerable_fallback": 0.17061611374407581
+        },
+        {
+          "answerable_grounding": 0.9715639810426541,
+          "floor": 0.82,
+          "unanswerable_fallback": 0.19905213270142175
+        },
+        {
+          "answerable_grounding": 0.9715639810426541,
+          "floor": 0.84,
+          "unanswerable_fallback": 0.22274881516587675
+        }
+      ],
+      "defect": {
+        "blend_max_rejection_at_0.05": 0.0,
+        "blend_max_unanswerable_rejection_at_0.05": 0.0
+      },
+      "lexical_only": [
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.0,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.02,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.04,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.06,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 0.995260663507109,
+          "floor": 0.08,
+          "unanswerable_fallback": 0.014218009478673022
+        },
+        {
+          "answerable_grounding": 0.995260663507109,
+          "floor": 0.1,
+          "unanswerable_fallback": 0.042654028436018954
+        },
+        {
+          "answerable_grounding": 0.995260663507109,
+          "floor": 0.12,
+          "unanswerable_fallback": 0.09004739336492895
+        },
+        {
+          "answerable_grounding": 0.995260663507109,
+          "floor": 0.14,
+          "unanswerable_fallback": 0.15165876777251186
+        },
+        {
+          "answerable_grounding": 0.995260663507109,
+          "floor": 0.16,
+          "unanswerable_fallback": 0.2417061611374408
+        },
+        {
+          "answerable_grounding": 0.995260663507109,
+          "floor": 0.18,
+          "unanswerable_fallback": 0.3459715639810427
+        },
+        {
+          "answerable_grounding": 0.995260663507109,
+          "floor": 0.2,
+          "unanswerable_fallback": 0.4075829383886256
+        },
+        {
+          "answerable_grounding": 0.995260663507109,
+          "floor": 0.22,
+          "unanswerable_fallback": 0.5023696682464456
+        },
+        {
+          "answerable_grounding": 0.985781990521327,
+          "floor": 0.24,
+          "unanswerable_fallback": 0.6208530805687205
+        },
+        {
+          "answerable_grounding": 0.981042654028436,
+          "floor": 0.26,
+          "unanswerable_fallback": 0.6919431279620853
+        },
+        {
+          "answerable_grounding": 0.9715639810426541,
+          "floor": 0.28,
+          "unanswerable_fallback": 0.7251184834123223
+        },
+        {
+          "answerable_grounding": 0.9620853080568721,
+          "floor": 0.3,
+          "unanswerable_fallback": 0.7772511848341233
+        },
+        {
+          "answerable_grounding": 0.9383886255924171,
+          "floor": 0.32,
+          "unanswerable_fallback": 0.8293838862559242
+        },
+        {
+          "answerable_grounding": 0.9289099526066351,
+          "floor": 0.34,
+          "unanswerable_fallback": 0.8767772511848342
+        },
+        {
+          "answerable_grounding": 0.9146919431279621,
+          "floor": 0.36,
+          "unanswerable_fallback": 0.919431279620853
+        },
+        {
+          "answerable_grounding": 0.9052132701421801,
+          "floor": 0.38,
+          "unanswerable_fallback": 0.943127962085308
+        },
+        {
+          "answerable_grounding": 0.9004739336492891,
+          "floor": 0.4,
+          "unanswerable_fallback": 0.95260663507109
+        },
+        {
+          "answerable_grounding": 0.8862559241706162,
+          "floor": 0.42,
+          "unanswerable_fallback": 0.957345971563981
+        },
+        {
+          "answerable_grounding": 0.8862559241706162,
+          "floor": 0.44,
+          "unanswerable_fallback": 0.9620853080568721
+        },
+        {
+          "answerable_grounding": 0.8720379146919431,
+          "floor": 0.46,
+          "unanswerable_fallback": 0.976303317535545
+        },
+        {
+          "answerable_grounding": 0.8672985781990521,
+          "floor": 0.48,
+          "unanswerable_fallback": 0.981042654028436
+        },
+        {
+          "answerable_grounding": 0.8578199052132701,
+          "floor": 0.5,
+          "unanswerable_fallback": 0.981042654028436
+        },
+        {
+          "answerable_grounding": 0.8483412322274881,
+          "floor": 0.52,
+          "unanswerable_fallback": 0.985781990521327
+        },
+        {
+          "answerable_grounding": 0.8246445497630331,
+          "floor": 0.54,
+          "unanswerable_fallback": 0.990521327014218
+        },
+        {
+          "answerable_grounding": 0.8009478672985783,
+          "floor": 0.56,
+          "unanswerable_fallback": 0.990521327014218
+        },
+        {
+          "answerable_grounding": 0.7867298578199052,
+          "floor": 0.58,
+          "unanswerable_fallback": 0.990521327014218
+        },
+        {
+          "answerable_grounding": 0.7630331753554502,
+          "floor": 0.6,
+          "unanswerable_fallback": 0.995260663507109
+        },
+        {
+          "answerable_grounding": 0.7393364928909952,
+          "floor": 0.62,
+          "unanswerable_fallback": 0.995260663507109
+        },
+        {
+          "answerable_grounding": 0.7109004739336493,
+          "floor": 0.64,
+          "unanswerable_fallback": 0.995260663507109
+        },
+        {
+          "answerable_grounding": 0.6777251184834123,
+          "floor": 0.66,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.6255924170616114,
+          "floor": 0.68,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.5734597156398105,
+          "floor": 0.7,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.5497630331753555,
+          "floor": 0.72,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.5118483412322274,
+          "floor": 0.74,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.4786729857819905,
+          "floor": 0.76,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.4312796208530806,
+          "floor": 0.78,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.3981042654028436,
+          "floor": 0.8,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.36018957345971564,
+          "floor": 0.82,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.3175355450236967,
+          "floor": 0.84,
+          "unanswerable_fallback": 1.0
+        }
+      ],
+      "ordering": {
+        "absolute": {
+          "ndcg_at_k": 0.8706214997461145,
+          "recall_at_k": 0.976303317535545
+        },
+        "shipped": {
+          "ndcg_at_k": 0.8532011856579431,
+          "recall_at_k": 0.985781990521327
+        },
+        "shipped_lexical_only": {
+          "ndcg_at_k": 0.7512118439800431,
+          "recall_at_k": 0.9478672985781991
+        }
+      },
+      "pairs": 211,
+      "relevance": [
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.0,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.02,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.04,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.06,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.08,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.1,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.12,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.14,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.16,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.18,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.2,
+          "unanswerable_fallback": 0.004739336492891044
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.22,
+          "unanswerable_fallback": 0.014218009478673022
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.24,
+          "unanswerable_fallback": 0.05213270142180093
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.26,
+          "unanswerable_fallback": 0.08530805687203791
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.28,
+          "unanswerable_fallback": 0.17535545023696686
+        },
+        {
+          "answerable_grounding": 0.995260663507109,
+          "floor": 0.3,
+          "unanswerable_fallback": 0.2654028436018957
+        },
+        {
+          "answerable_grounding": 0.990521327014218,
+          "floor": 0.32,
+          "unanswerable_fallback": 0.39336492890995256
+        },
+        {
+          "answerable_grounding": 0.990521327014218,
+          "floor": 0.34,
+          "unanswerable_fallback": 0.5260663507109005
+        },
+        {
+          "answerable_grounding": 0.990521327014218,
+          "floor": 0.36,
+          "unanswerable_fallback": 0.6303317535545023
+        },
+        {
+          "answerable_grounding": 0.985781990521327,
+          "floor": 0.38,
+          "unanswerable_fallback": 0.7393364928909952
+        },
+        {
+          "answerable_grounding": 0.976303317535545,
+          "floor": 0.4,
+          "unanswerable_fallback": 0.8293838862559242
+        },
+        {
+          "answerable_grounding": 0.9715639810426541,
+          "floor": 0.42,
+          "unanswerable_fallback": 0.8909952606635071
+        },
+        {
+          "answerable_grounding": 0.9620853080568721,
+          "floor": 0.44,
+          "unanswerable_fallback": 0.919431279620853
+        },
+        {
+          "answerable_grounding": 0.95260663507109,
+          "floor": 0.46,
+          "unanswerable_fallback": 0.95260663507109
+        },
+        {
+          "answerable_grounding": 0.943127962085308,
+          "floor": 0.48,
+          "unanswerable_fallback": 0.976303317535545
+        },
+        {
+          "answerable_grounding": 0.9289099526066351,
+          "floor": 0.5,
+          "unanswerable_fallback": 0.981042654028436
+        },
+        {
+          "answerable_grounding": 0.9289099526066351,
+          "floor": 0.52,
+          "unanswerable_fallback": 0.985781990521327
+        },
+        {
+          "answerable_grounding": 0.909952606635071,
+          "floor": 0.54,
+          "unanswerable_fallback": 0.995260663507109
+        },
+        {
+          "answerable_grounding": 0.9004739336492891,
+          "floor": 0.56,
+          "unanswerable_fallback": 0.995260663507109
+        },
+        {
+          "answerable_grounding": 0.8767772511848341,
+          "floor": 0.58,
+          "unanswerable_fallback": 0.995260663507109
+        },
+        {
+          "answerable_grounding": 0.8625592417061612,
+          "floor": 0.6,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.8293838862559242,
+          "floor": 0.62,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.8104265402843602,
+          "floor": 0.64,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.7772511848341233,
+          "floor": 0.66,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.7345971563981043,
+          "floor": 0.68,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.6540284360189573,
+          "floor": 0.7,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.6255924170616114,
+          "floor": 0.72,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.5497630331753555,
+          "floor": 0.74,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.4928909952606635,
+          "floor": 0.76,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.41232227488151657,
+          "floor": 0.78,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.36018957345971564,
+          "floor": 0.8,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.2890995260663507,
+          "floor": 0.82,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.23222748815165878,
+          "floor": 0.84,
+          "unanswerable_fallback": 1.0
+        }
+      ]
+    },
+    "ar": {
+      "blend_max": [
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.0,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.02,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.04,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.06,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.08,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.1,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.12,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.14,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.16,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.18,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.2,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.22,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.24,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.26,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.28,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.3,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.32,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.34,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.36,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.38,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.4,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.42,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.44,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.46,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.48,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.5,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.52,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.54,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.56,
+          "unanswerable_fallback": 0.00952380952380949
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.58,
+          "unanswerable_fallback": 0.00952380952380949
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.6,
+          "unanswerable_fallback": 0.00952380952380949
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.62,
+          "unanswerable_fallback": 0.01904761904761909
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.64,
+          "unanswerable_fallback": 0.03809523809523807
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.66,
+          "unanswerable_fallback": 0.07619047619047614
+        },
+        {
+          "answerable_grounding": 0.9904761904761905,
+          "floor": 0.68,
+          "unanswerable_fallback": 0.07619047619047614
+        },
+        {
+          "answerable_grounding": 0.9904761904761905,
+          "floor": 0.7,
+          "unanswerable_fallback": 0.08571428571428574
+        },
+        {
+          "answerable_grounding": 0.9904761904761905,
+          "floor": 0.72,
+          "unanswerable_fallback": 0.11428571428571432
+        },
+        {
+          "answerable_grounding": 0.9904761904761905,
+          "floor": 0.74,
+          "unanswerable_fallback": 0.1333333333333333
+        },
+        {
+          "answerable_grounding": 0.9809523809523809,
+          "floor": 0.76,
+          "unanswerable_fallback": 0.17142857142857137
+        },
+        {
+          "answerable_grounding": 0.9714285714285714,
+          "floor": 0.78,
+          "unanswerable_fallback": 0.19047619047619047
+        },
+        {
+          "answerable_grounding": 0.9619047619047619,
+          "floor": 0.8,
+          "unanswerable_fallback": 0.20952380952380956
+        },
+        {
+          "answerable_grounding": 0.9523809523809523,
+          "floor": 0.82,
+          "unanswerable_fallback": 0.2666666666666667
+        },
+        {
+          "answerable_grounding": 0.9523809523809523,
+          "floor": 0.84,
+          "unanswerable_fallback": 0.2857142857142857
+        }
+      ],
+      "defect": {
+        "blend_max_rejection_at_0.05": 0.0,
+        "blend_max_unanswerable_rejection_at_0.05": 0.0
+      },
+      "lexical_only": [
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.0,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.02,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.04,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.06,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 0.9904761904761905,
+          "floor": 0.08,
+          "unanswerable_fallback": 0.02857142857142858
+        },
+        {
+          "answerable_grounding": 0.9904761904761905,
+          "floor": 0.1,
+          "unanswerable_fallback": 0.06666666666666665
+        },
+        {
+          "answerable_grounding": 0.9904761904761905,
+          "floor": 0.12,
+          "unanswerable_fallback": 0.09523809523809523
+        },
+        {
+          "answerable_grounding": 0.9904761904761905,
+          "floor": 0.14,
+          "unanswerable_fallback": 0.16190476190476188
+        },
+        {
+          "answerable_grounding": 0.9904761904761905,
+          "floor": 0.16,
+          "unanswerable_fallback": 0.24761904761904763
+        },
+        {
+          "answerable_grounding": 0.9904761904761905,
+          "floor": 0.18,
+          "unanswerable_fallback": 0.3142857142857143
+        },
+        {
+          "answerable_grounding": 0.9904761904761905,
+          "floor": 0.2,
+          "unanswerable_fallback": 0.34285714285714286
+        },
+        {
+          "answerable_grounding": 0.9904761904761905,
+          "floor": 0.22,
+          "unanswerable_fallback": 0.4476190476190476
+        },
+        {
+          "answerable_grounding": 0.9809523809523809,
+          "floor": 0.24,
+          "unanswerable_fallback": 0.5714285714285714
+        },
+        {
+          "answerable_grounding": 0.9714285714285714,
+          "floor": 0.26,
+          "unanswerable_fallback": 0.6666666666666667
+        },
+        {
+          "answerable_grounding": 0.9523809523809523,
+          "floor": 0.28,
+          "unanswerable_fallback": 0.6952380952380952
+        },
+        {
+          "answerable_grounding": 0.9333333333333333,
+          "floor": 0.3,
+          "unanswerable_fallback": 0.7428571428571429
+        },
+        {
+          "answerable_grounding": 0.8952380952380953,
+          "floor": 0.32,
+          "unanswerable_fallback": 0.7904761904761904
+        },
+        {
+          "answerable_grounding": 0.8761904761904762,
+          "floor": 0.34,
+          "unanswerable_fallback": 0.8380952380952381
+        },
+        {
+          "answerable_grounding": 0.8666666666666667,
+          "floor": 0.36,
+          "unanswerable_fallback": 0.8952380952380953
+        },
+        {
+          "answerable_grounding": 0.8476190476190476,
+          "floor": 0.38,
+          "unanswerable_fallback": 0.9238095238095239
+        },
+        {
+          "answerable_grounding": 0.8380952380952381,
+          "floor": 0.4,
+          "unanswerable_fallback": 0.9333333333333333
+        },
+        {
+          "answerable_grounding": 0.819047619047619,
+          "floor": 0.42,
+          "unanswerable_fallback": 0.9428571428571428
+        },
+        {
+          "answerable_grounding": 0.819047619047619,
+          "floor": 0.44,
+          "unanswerable_fallback": 0.9523809523809523
+        },
+        {
+          "answerable_grounding": 0.8095238095238095,
+          "floor": 0.46,
+          "unanswerable_fallback": 0.9619047619047619
+        },
+        {
+          "answerable_grounding": 0.8,
+          "floor": 0.48,
+          "unanswerable_fallback": 0.9714285714285714
+        },
+        {
+          "answerable_grounding": 0.7904761904761904,
+          "floor": 0.5,
+          "unanswerable_fallback": 0.9714285714285714
+        },
+        {
+          "answerable_grounding": 0.780952380952381,
+          "floor": 0.52,
+          "unanswerable_fallback": 0.9809523809523809
+        },
+        {
+          "answerable_grounding": 0.7619047619047619,
+          "floor": 0.54,
+          "unanswerable_fallback": 0.9904761904761905
+        },
+        {
+          "answerable_grounding": 0.7333333333333333,
+          "floor": 0.56,
+          "unanswerable_fallback": 0.9904761904761905
+        },
+        {
+          "answerable_grounding": 0.7238095238095238,
+          "floor": 0.58,
+          "unanswerable_fallback": 0.9904761904761905
+        },
+        {
+          "answerable_grounding": 0.7142857142857143,
+          "floor": 0.6,
+          "unanswerable_fallback": 0.9904761904761905
+        },
+        {
+          "answerable_grounding": 0.6952380952380952,
+          "floor": 0.62,
+          "unanswerable_fallback": 0.9904761904761905
+        },
+        {
+          "answerable_grounding": 0.6761904761904762,
+          "floor": 0.64,
+          "unanswerable_fallback": 0.9904761904761905
+        },
+        {
+          "answerable_grounding": 0.6666666666666666,
+          "floor": 0.66,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.5904761904761905,
+          "floor": 0.68,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.5523809523809524,
+          "floor": 0.7,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.5142857142857142,
+          "floor": 0.72,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.5047619047619047,
+          "floor": 0.74,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.4857142857142857,
+          "floor": 0.76,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.4380952380952381,
+          "floor": 0.78,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.41904761904761906,
+          "floor": 0.8,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.3904761904761905,
+          "floor": 0.82,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.34285714285714286,
+          "floor": 0.84,
+          "unanswerable_fallback": 1.0
+        }
+      ],
+      "ordering": {
+        "absolute": {
+          "ndcg_at_k": 0.8891117672789166,
+          "recall_at_k": 0.9619047619047619
+        },
+        "shipped": {
+          "ndcg_at_k": 0.8883562292952608,
+          "recall_at_k": 0.9809523809523809
+        },
+        "shipped_lexical_only": {
+          "ndcg_at_k": 0.7209516060502692,
+          "recall_at_k": 0.9238095238095239
+        }
+      },
+      "pairs": 105,
+      "relevance": [
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.0,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.02,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.04,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.06,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.08,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.1,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.12,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.14,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.16,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.18,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.2,
+          "unanswerable_fallback": 0.00952380952380949
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.22,
+          "unanswerable_fallback": 0.01904761904761909
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.24,
+          "unanswerable_fallback": 0.07619047619047614
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.26,
+          "unanswerable_fallback": 0.1428571428571429
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.28,
+          "unanswerable_fallback": 0.2761904761904762
+        },
+        {
+          "answerable_grounding": 0.9904761904761905,
+          "floor": 0.3,
+          "unanswerable_fallback": 0.38095238095238093
+        },
+        {
+          "answerable_grounding": 0.9809523809523809,
+          "floor": 0.32,
+          "unanswerable_fallback": 0.4666666666666667
+        },
+        {
+          "answerable_grounding": 0.9809523809523809,
+          "floor": 0.34,
+          "unanswerable_fallback": 0.5428571428571429
+        },
+        {
+          "answerable_grounding": 0.9809523809523809,
+          "floor": 0.36,
+          "unanswerable_fallback": 0.5904761904761905
+        },
+        {
+          "answerable_grounding": 0.9714285714285714,
+          "floor": 0.38,
+          "unanswerable_fallback": 0.7047619047619047
+        },
+        {
+          "answerable_grounding": 0.9619047619047619,
+          "floor": 0.4,
+          "unanswerable_fallback": 0.780952380952381
+        },
+        {
+          "answerable_grounding": 0.9523809523809523,
+          "floor": 0.42,
+          "unanswerable_fallback": 0.8571428571428572
+        },
+        {
+          "answerable_grounding": 0.9333333333333333,
+          "floor": 0.44,
+          "unanswerable_fallback": 0.8857142857142857
+        },
+        {
+          "answerable_grounding": 0.9142857142857143,
+          "floor": 0.46,
+          "unanswerable_fallback": 0.9333333333333333
+        },
+        {
+          "answerable_grounding": 0.8952380952380953,
+          "floor": 0.48,
+          "unanswerable_fallback": 0.9619047619047619
+        },
+        {
+          "answerable_grounding": 0.8666666666666667,
+          "floor": 0.5,
+          "unanswerable_fallback": 0.9714285714285714
+        },
+        {
+          "answerable_grounding": 0.8666666666666667,
+          "floor": 0.52,
+          "unanswerable_fallback": 0.9714285714285714
+        },
+        {
+          "answerable_grounding": 0.8476190476190476,
+          "floor": 0.54,
+          "unanswerable_fallback": 0.9904761904761905
+        },
+        {
+          "answerable_grounding": 0.8285714285714286,
+          "floor": 0.56,
+          "unanswerable_fallback": 0.9904761904761905
+        },
+        {
+          "answerable_grounding": 0.7904761904761904,
+          "floor": 0.58,
+          "unanswerable_fallback": 0.9904761904761905
+        },
+        {
+          "answerable_grounding": 0.7904761904761904,
+          "floor": 0.6,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.7619047619047619,
+          "floor": 0.62,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.7333333333333333,
+          "floor": 0.64,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.6857142857142857,
+          "floor": 0.66,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.6476190476190476,
+          "floor": 0.68,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.6095238095238096,
+          "floor": 0.7,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.580952380952381,
+          "floor": 0.72,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.5523809523809524,
+          "floor": 0.74,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.5047619047619047,
+          "floor": 0.76,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.4095238095238095,
+          "floor": 0.78,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.37142857142857144,
+          "floor": 0.8,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.34285714285714286,
+          "floor": 0.82,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.2761904761904762,
+          "floor": 0.84,
+          "unanswerable_fallback": 1.0
+        }
+      ]
+    },
+    "en": {
+      "blend_max": [
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.0,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.02,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.04,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.06,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.08,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.1,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.12,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.14,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.16,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.18,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.2,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.22,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.24,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.26,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.28,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.3,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.32,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.34,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.36,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.38,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.4,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.42,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.44,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.46,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.48,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.5,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.52,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.54,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.56,
+          "unanswerable_fallback": 0.018867924528301883
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.58,
+          "unanswerable_fallback": 0.018867924528301883
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.6,
+          "unanswerable_fallback": 0.018867924528301883
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.62,
+          "unanswerable_fallback": 0.018867924528301883
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.64,
+          "unanswerable_fallback": 0.018867924528301883
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.66,
+          "unanswerable_fallback": 0.028301886792452824
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.68,
+          "unanswerable_fallback": 0.028301886792452824
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.7,
+          "unanswerable_fallback": 0.037735849056603765
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.72,
+          "unanswerable_fallback": 0.047169811320754707
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.74,
+          "unanswerable_fallback": 0.06603773584905659
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.76,
+          "unanswerable_fallback": 0.07547169811320753
+        },
+        {
+          "answerable_grounding": 0.9905660377358491,
+          "floor": 0.78,
+          "unanswerable_fallback": 0.12264150943396224
+        },
+        {
+          "answerable_grounding": 0.9905660377358491,
+          "floor": 0.8,
+          "unanswerable_fallback": 0.13207547169811318
+        },
+        {
+          "answerable_grounding": 0.9905660377358491,
+          "floor": 0.82,
+          "unanswerable_fallback": 0.13207547169811318
+        },
+        {
+          "answerable_grounding": 0.9905660377358491,
+          "floor": 0.84,
+          "unanswerable_fallback": 0.160377358490566
+        }
+      ],
+      "defect": {
+        "blend_max_rejection_at_0.05": 0.0,
+        "blend_max_unanswerable_rejection_at_0.05": 0.0
+      },
+      "lexical_only": [
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.0,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.02,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.04,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.06,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.08,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.1,
+          "unanswerable_fallback": 0.018867924528301883
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.12,
+          "unanswerable_fallback": 0.08490566037735847
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.14,
+          "unanswerable_fallback": 0.14150943396226412
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.16,
+          "unanswerable_fallback": 0.23584905660377353
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.18,
+          "unanswerable_fallback": 0.37735849056603776
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.2,
+          "unanswerable_fallback": 0.4716981132075472
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.22,
+          "unanswerable_fallback": 0.5566037735849056
+        },
+        {
+          "answerable_grounding": 0.9905660377358491,
+          "floor": 0.24,
+          "unanswerable_fallback": 0.6698113207547169
+        },
+        {
+          "answerable_grounding": 0.9905660377358491,
+          "floor": 0.26,
+          "unanswerable_fallback": 0.7169811320754718
+        },
+        {
+          "answerable_grounding": 0.9905660377358491,
+          "floor": 0.28,
+          "unanswerable_fallback": 0.7547169811320755
+        },
+        {
+          "answerable_grounding": 0.9905660377358491,
+          "floor": 0.3,
+          "unanswerable_fallback": 0.8113207547169812
+        },
+        {
+          "answerable_grounding": 0.9811320754716981,
+          "floor": 0.32,
+          "unanswerable_fallback": 0.8679245283018868
+        },
+        {
+          "answerable_grounding": 0.9811320754716981,
+          "floor": 0.34,
+          "unanswerable_fallback": 0.9150943396226415
+        },
+        {
+          "answerable_grounding": 0.9622641509433962,
+          "floor": 0.36,
+          "unanswerable_fallback": 0.9433962264150944
+        },
+        {
+          "answerable_grounding": 0.9622641509433962,
+          "floor": 0.38,
+          "unanswerable_fallback": 0.9622641509433962
+        },
+        {
+          "answerable_grounding": 0.9622641509433962,
+          "floor": 0.4,
+          "unanswerable_fallback": 0.9716981132075472
+        },
+        {
+          "answerable_grounding": 0.9528301886792453,
+          "floor": 0.42,
+          "unanswerable_fallback": 0.9716981132075472
+        },
+        {
+          "answerable_grounding": 0.9528301886792453,
+          "floor": 0.44,
+          "unanswerable_fallback": 0.9716981132075472
+        },
+        {
+          "answerable_grounding": 0.9339622641509434,
+          "floor": 0.46,
+          "unanswerable_fallback": 0.9905660377358491
+        },
+        {
+          "answerable_grounding": 0.9339622641509434,
+          "floor": 0.48,
+          "unanswerable_fallback": 0.9905660377358491
+        },
+        {
+          "answerable_grounding": 0.9245283018867925,
+          "floor": 0.5,
+          "unanswerable_fallback": 0.9905660377358491
+        },
+        {
+          "answerable_grounding": 0.9150943396226415,
+          "floor": 0.52,
+          "unanswerable_fallback": 0.9905660377358491
+        },
+        {
+          "answerable_grounding": 0.8867924528301887,
+          "floor": 0.54,
+          "unanswerable_fallback": 0.9905660377358491
+        },
+        {
+          "answerable_grounding": 0.8679245283018868,
+          "floor": 0.56,
+          "unanswerable_fallback": 0.9905660377358491
+        },
+        {
+          "answerable_grounding": 0.8490566037735849,
+          "floor": 0.58,
+          "unanswerable_fallback": 0.9905660377358491
+        },
+        {
+          "answerable_grounding": 0.8113207547169812,
+          "floor": 0.6,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.7830188679245284,
+          "floor": 0.62,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.7452830188679245,
+          "floor": 0.64,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.6886792452830188,
+          "floor": 0.66,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.660377358490566,
+          "floor": 0.68,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.5943396226415094,
+          "floor": 0.7,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.5849056603773585,
+          "floor": 0.72,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.5188679245283019,
+          "floor": 0.74,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.4716981132075472,
+          "floor": 0.76,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.42452830188679247,
+          "floor": 0.78,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.37735849056603776,
+          "floor": 0.8,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.330188679245283,
+          "floor": 0.82,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.29245283018867924,
+          "floor": 0.84,
+          "unanswerable_fallback": 1.0
+        }
+      ],
+      "ordering": {
+        "absolute": {
+          "ndcg_at_k": 0.852305668699471,
+          "recall_at_k": 0.9905660377358491
+        },
+        "shipped": {
+          "ndcg_at_k": 0.8183777933756945,
+          "recall_at_k": 0.9905660377358491
+        },
+        "shipped_lexical_only": {
+          "ndcg_at_k": 0.7811866079670833,
+          "recall_at_k": 0.9716981132075472
+        }
+      },
+      "pairs": 106,
+      "relevance": [
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.0,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.02,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.04,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.06,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.08,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.1,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.12,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.14,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.16,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.18,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.2,
+          "unanswerable_fallback": 0.0
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.22,
+          "unanswerable_fallback": 0.009433962264150941
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.24,
+          "unanswerable_fallback": 0.028301886792452824
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.26,
+          "unanswerable_fallback": 0.028301886792452824
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.28,
+          "unanswerable_fallback": 0.07547169811320753
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.3,
+          "unanswerable_fallback": 0.15094339622641506
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.32,
+          "unanswerable_fallback": 0.3207547169811321
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.34,
+          "unanswerable_fallback": 0.5094339622641509
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.36,
+          "unanswerable_fallback": 0.6698113207547169
+        },
+        {
+          "answerable_grounding": 1.0,
+          "floor": 0.38,
+          "unanswerable_fallback": 0.7735849056603774
+        },
+        {
+          "answerable_grounding": 0.9905660377358491,
+          "floor": 0.4,
+          "unanswerable_fallback": 0.8773584905660378
+        },
+        {
+          "answerable_grounding": 0.9905660377358491,
+          "floor": 0.42,
+          "unanswerable_fallback": 0.9245283018867925
+        },
+        {
+          "answerable_grounding": 0.9905660377358491,
+          "floor": 0.44,
+          "unanswerable_fallback": 0.9528301886792453
+        },
+        {
+          "answerable_grounding": 0.9905660377358491,
+          "floor": 0.46,
+          "unanswerable_fallback": 0.9716981132075472
+        },
+        {
+          "answerable_grounding": 0.9905660377358491,
+          "floor": 0.48,
+          "unanswerable_fallback": 0.9905660377358491
+        },
+        {
+          "answerable_grounding": 0.9905660377358491,
+          "floor": 0.5,
+          "unanswerable_fallback": 0.9905660377358491
+        },
+        {
+          "answerable_grounding": 0.9905660377358491,
+          "floor": 0.52,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.9716981132075472,
+          "floor": 0.54,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.9716981132075472,
+          "floor": 0.56,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.9622641509433962,
+          "floor": 0.58,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.9339622641509434,
+          "floor": 0.6,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.8962264150943396,
+          "floor": 0.62,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.8867924528301887,
+          "floor": 0.64,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.8679245283018868,
+          "floor": 0.66,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.8207547169811321,
+          "floor": 0.68,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.6981132075471698,
+          "floor": 0.7,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.6698113207547169,
+          "floor": 0.72,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.5471698113207547,
+          "floor": 0.74,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.4811320754716981,
+          "floor": 0.76,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.41509433962264153,
+          "floor": 0.78,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.3490566037735849,
+          "floor": 0.8,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.2358490566037736,
+          "floor": 0.82,
+          "unanswerable_fallback": 1.0
+        },
+        {
+          "answerable_grounding": 0.18867924528301888,
+          "floor": 0.84,
+          "unanswerable_fallback": 1.0
+        }
+      ]
+    }
+  },
+  "model": "Qwen/Qwen3-Embedding-0.6B",
+  "pairs": 211,
+  "recommendation": {
+    "perfect": {
+      "answerable_grounding": {
+        "ar": 1.0,
+        "en": 1.0
+      },
+      "floor": 0.28,
+      "unanswerable_fallback": {
+        "ar": 0.2761904761904762,
+        "en": 0.07547169811320753
+      }
+    },
+    "point_95": {
+      "answerable_grounding": {
+        "ar": 0.9523809523809523,
+        "en": 0.9905660377358491
+      },
+      "floor": 0.42,
+      "unanswerable_fallback": {
+        "ar": 0.8571428571428572,
+        "en": 0.9245283018867925
+      }
+    }
+  },
+  "what": "The relevance floor's operating point on eval/gold/v2, per language, with the lexical and the hybrid pipelines. Answerable grounding is the share of labelled pairs still clearing the floor with their corpus present; unanswerable fallback is the share falling below it once the pair's own document is excluded \u2014 the rung reporting `empty` and the descent walking on. Derived by `tools/relevance_floor_eval.py analyse`; `record` filed the embedding spend."
+}

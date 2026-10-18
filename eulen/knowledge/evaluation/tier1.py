@@ -80,6 +80,16 @@ changes them changes what it ships, and §10.13 is where that change is scored: 
 this constant in the same pull request and reading the difference.
 """
 
+RELEVANCE_FLOOR: Final = 0.42
+"""The floor the two relevance rates are measured at — `config/base.py`'s shipped default.
+
+Fixed for the same reason the configurations are, and kept equal to the setting by hand
+because a gate that measured at a floor nobody ships would be gating a pipeline that does
+not exist. The value itself is derived, not chosen: `tools/relevance_floor_eval.py` swept
+the gold set with the recorded hybrid vectors and this is the largest floor holding at
+least 95% answerable grounding in both languages (`eval/launch/relevance_floor.json`).
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class Scores:
@@ -90,6 +100,13 @@ class Scores:
     ndcg_at_k: float
     silo_correctness: float
     citation_verifiability: float
+    answerable_grounding_rate: float = 0.0
+    """A labelled pair still clears `RELEVANCE_FLOOR` with its corpus in place."""
+
+    unanswerable_fallback_rate: float = 0.0
+    """A labelled pair falls below `RELEVANCE_FLOOR` once its own document is excluded —
+    the rung reporting `empty`, and §10.1.1's descent walking on to the academic and web
+    rungs. The rate the old, set-normalised floor could not produce at all."""
 
     def as_json(self) -> dict[str, float | int]:
         return {
@@ -98,6 +115,8 @@ class Scores:
             "ndcg_at_k": round(self.ndcg_at_k, 4),
             "silo_correctness": round(self.silo_correctness, 4),
             "citation_verifiability": round(self.citation_verifiability, 4),
+            "answerable_grounding_rate": round(self.answerable_grounding_rate, 4),
+            "unanswerable_fallback_rate": round(self.unanswerable_fallback_rate, 4),
         }
 
 
@@ -112,6 +131,11 @@ class PairResult:
     ndcg: float
     silo_correct: bool
     quote_verifiable: bool
+    answerable_relevance: float = 0.0
+    """The strongest absolute relevance in the candidate set, corpus in place."""
+
+    unanswerable_relevance: float = 0.0
+    """The same, with the pair's own documents excluded — the incidental-match ceiling."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +193,8 @@ class Report:
                 ("ndcg_at_k", scores.ndcg_at_k),
                 ("silo_correctness", scores.silo_correctness),
                 ("citation_verifiability", scores.citation_verifiability),
+                ("answerable_grounding_rate", scores.answerable_grounding_rate),
+                ("unanswerable_fallback_rate", scores.unanswerable_fallback_rate),
             ):
                 floor = thresholds.get(metric)
                 if floor is None:
@@ -358,6 +384,8 @@ def scope_id(name: str | None) -> uuid.UUID | None:
 async def score(session: AsyncSession, gold: GoldSet, *, k: int = DEFAULT_K) -> Report:
     """Run every pair and return the complete report (§10.13)."""
     chunks = tuple(gold.chunks().values())
+    owners = {chunk.id: document.id for document in gold.documents for chunk in document.chunks}
+    every_document = [document_uuid(document.id) for document in gold.documents]
     results: list[PairResult] = []
 
     for pair in gold.pairs:
@@ -365,14 +393,46 @@ async def score(session: AsyncSession, gold: GoldSet, *, k: int = DEFAULT_K) -> 
         configuration = (
             ARABIC_CONFIGURATION if pair.language == gold_set.ARABIC else ENGLISH_CONFIGURATION
         )
-        candidates = await ranking.lexical_arm(
+        candidates = await ranking.with_match_strengths(
             session,
+            await ranking.lexical_arm(
+                session,
+                query=pair.query,
+                configuration=configuration,
+                kinds=(DocumentKind.BOOK,),
+                user_id=None,
+                document_ids=None,
+                limit=max(k * 5, 50),
+            ),
             query=pair.query,
             configuration=configuration,
-            kinds=(DocumentKind.BOOK,),
-            user_id=None,
-            document_ids=None,
-            limit=max(k * 5, 50),
+        )
+        # The unanswerable condition: the same query against the corpus minus the pair's
+        # own documents, which is what the rung sees when the corpus genuinely lacks the
+        # answer and therefore what the floor has to reject (Phase 2.1). Excluded by an
+        # include-list of everything else rather than by deleting rows, so the corpus the
+        # next pair scores against is the same one.
+        excluded_documents = {
+            owners[chunk_id] for chunk_id in pair.relevant_chunk_ids if chunk_id in owners
+        }
+        remaining = [
+            identifier
+            for identifier, document in zip(every_document, gold.documents, strict=True)
+            if document.id not in excluded_documents
+        ]
+        unanswerable = await ranking.with_match_strengths(
+            session,
+            await ranking.lexical_arm(
+                session,
+                query=pair.query,
+                configuration=configuration,
+                kinds=(DocumentKind.BOOK,),
+                user_id=None,
+                document_ids=remaining,
+                limit=max(k * 5, 50),
+            ),
+            query=pair.query,
+            configuration=configuration,
         )
         passages = await ranking.rank(
             candidates,
@@ -382,6 +442,7 @@ async def score(session: AsyncSession, gold: GoldSet, *, k: int = DEFAULT_K) -> 
             disclosure=SourceKind.BOOK_LIBRARY.disclosure,
             top_k=k,
             floor=0.0,
+            vector_arm=False,
         )
         ranked = [passage.chunk_id for passage in passages]
         ranked_documents = gold_document_ids(gold, passages)
@@ -396,6 +457,14 @@ async def score(session: AsyncSession, gold: GoldSet, *, k: int = DEFAULT_K) -> 
                 quote_verifiable=any(
                     text_tools.contains(passage.text, pair.supporting_quote) >= 0
                     for passage in passages
+                ),
+                answerable_relevance=max(
+                    (ranking.relevance(candidate, vector_arm=False) for candidate in candidates),
+                    default=0.0,
+                ),
+                unanswerable_relevance=max(
+                    (ranking.relevance(candidate, vector_arm=False) for candidate in unanswerable),
+                    default=0.0,
                 ),
             )
         )
@@ -443,6 +512,8 @@ def _aggregate(results: Sequence[PairResult]) -> Scores:
             ndcg_at_k=0.0,
             silo_correctness=0.0,
             citation_verifiability=0.0,
+            answerable_grounding_rate=0.0,
+            unanswerable_fallback_rate=0.0,
         )
     count = len(results)
     return Scores(
@@ -451,6 +522,14 @@ def _aggregate(results: Sequence[PairResult]) -> Scores:
         ndcg_at_k=sum(result.ndcg for result in results) / count,
         silo_correctness=sum(1 for result in results if result.silo_correct) / count,
         citation_verifiability=sum(1 for result in results if result.quote_verifiable) / count,
+        answerable_grounding_rate=sum(
+            1 for result in results if result.answerable_relevance >= RELEVANCE_FLOOR
+        )
+        / count,
+        unanswerable_fallback_rate=sum(
+            1 for result in results if result.unanswerable_relevance < RELEVANCE_FLOOR
+        )
+        / count,
     )
 
 

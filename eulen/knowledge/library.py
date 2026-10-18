@@ -291,6 +291,11 @@ class CorpusSource:
                 floor=self._floor,
                 rerank_ceiling=self._rerank_ceiling,
                 charge=(charger(self._metering, request) if self._metering is not None else None),
+                # The floor judges relevance on the arms this consult actually ran
+                # (`ranking.relevance`'s renormalisation): a rung with no embedding model,
+                # or no embeddings yet, ranks on its lexical arm alone and must be scored
+                # on that arm's scale (§11.6 — less precise ranking, never absent).
+                vector_arm=request.embedding is not None and self._embedding_model is not None,
             )
             if passages or documents is not None:
                 return passages, False
@@ -344,7 +349,15 @@ class CorpusSource:
                 limit=self._candidate_limit,
                 owned_only=owned_only,
             )
-        return ranking.merge(lexical, vector)
+        # The absolute strength, attached after the merge and once per candidate: it is a
+        # property of the chunk against the query, whatever arm surfaced it, and the
+        # relevance floor downstream gates on it (`ranking.relevance`).
+        return await ranking.with_match_strengths(
+            session,
+            ranking.merge(lexical, vector),
+            query=lexical_text,
+            configuration=configuration,
+        )
 
     async def _holds_any(
         self,

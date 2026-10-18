@@ -54,6 +54,7 @@ from typing import Any, Final
 
 from pgvector.sqlalchemy import HALFVEC, Vector
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Enum,
@@ -610,6 +611,96 @@ class CorpusChunk(Base):
     arm then cannot rank, exactly as a null embedding drops the vector arm.
     """
 
+    search_config: Mapped[str | None] = mapped_column(Text, default=None)
+    """The configuration name that lexed `search_vector`, or null where nothing lexed it.
+
+    **The lexeme statistics beside it need a key, and this is the only honest one.** A
+    chunk's lexemes are the product of one configuration's dictionary, stop-word list and
+    stemmer (`eulen/knowledge/text.py`); the same word lexed under another configuration
+    is a different lexeme, so `corpus_lexeme_frequencies` counts `(config_name, lexeme)`
+    and retiring a chunk must decrement exactly the rows its write incremented — which
+    needs the configuration the row was written under, not one recomputed later from a
+    language guess. It is written in the same statement as `search_vector`, by the only
+    function that writes either (`corpus.add_chunk`), and the two can therefore never
+    disagree; a row with one null has the other null too.
+
+    Nullable, like `search_vector` and for the same reason: a chunk inserted without
+    going through `add_chunk` has no lexed vector to account for and no configuration to
+    name.
+    """
+
+
+class CorpusLexemeFrequency(Base):
+    """How many current chunks carry one lexeme, per text-search configuration.
+
+    **Corpus statistics for `ranking.match_strengths`, and nothing else** (the trailhead
+    evaluation's F1, adopted 2026-10-18). A candidate's absolute match strength is the
+    idf-weighted share of the query's lexemes it carries, and idf is only idf with a
+    document frequency behind it: `ln(1 + N / (1 + df))` over the current chunks of the
+    lexing configuration. Without this table the strength would have to be computed by
+    counting `search_vector` matches per query lexeme — a count the GIN index serves, but
+    at a cost that grows with how common the lexeme is, on the request path, on every turn.
+
+    **Maintained at the two points a chunk enters or leaves the current corpus**
+    (`corpus.add_chunk` counts a chunk in, `knowledge/lifecycle.py` counts it out at
+    supersession and at purge), and backfilled by migration `0042`. The invariant is the
+    same one `search_vector` itself rests on — every chunk is written through `add_chunk`
+    and retired through `supersede`/`purge` — and, like that vector, a row written around
+    those functions leaves the statistic wrong for its own lexemes and nothing else.
+
+    "Current" is `superseded_at IS NULL`: a superseded chunk is not retrievable
+    (`ranking.eligible`), so it must not inflate the frequency of the lexemes that
+    replaced it. `deleted_at` on the *document* deliberately does not enter into it —
+    these are corpus statistics about the text the corpus holds, not an access-control
+    view of it, and the licence/tenant/deleted gates remain predicates of retrieval
+    (`ranking.eligible`) where they belong.
+
+    Rows reaching zero are deleted rather than kept at zero: a lexeme no current chunk
+    carries is indistinguishable from a lexeme never seen (`df` 0 in `idf`), and the
+    table holds one row per lexeme a corpus has ever used.
+    """
+
+    __tablename__ = "corpus_lexeme_frequencies"
+    __table_args__ = (
+        PrimaryKeyConstraint("config_name", "lexeme", name="pk_corpus_lexeme_frequencies"),
+        CheckConstraint("chunk_count > 0", name="lexeme_frequency_is_positive"),
+    )
+
+    config_name: Mapped[str] = mapped_column(Text, nullable=False)
+    """The text-search configuration whose lexemes these are — `corpus_chunks.search_config`."""
+
+    lexeme: Mapped[str] = mapped_column(Text, nullable=False)
+    """One lexeme as that configuration's dictionary stems it, as it appears in a `tsvector`."""
+
+    chunk_count: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    """How many current chunks carry this lexeme. Never zero — see the class docstring."""
+
+
+class CorpusLexemeTotal(Base):
+    """How many current chunks each text-search configuration has lexed — `idf`'s `N`.
+
+    The denominator every strength is relative to, maintained beside
+    `corpus_lexeme_frequencies` by the same two write points and backfilled by the same
+    migration. Per configuration because the statistic it feeds is per configuration:
+    an Arabic query's discriminating terms are weighed against the Arabic corpus, and
+    §10.13 scores every metric per language for exactly this reason (§22.1).
+
+    A row of zero rather than a missing row is the ordinary state of a configuration
+    nothing has been written under yet.
+    """
+
+    __tablename__ = "corpus_lexeme_totals"
+    __table_args__ = (
+        PrimaryKeyConstraint("config_name", name="pk_corpus_lexeme_totals"),
+        CheckConstraint("chunk_count >= 0", name="lexeme_total_is_not_negative"),
+    )
+
+    config_name: Mapped[str] = mapped_column(Text, nullable=False)
+    """The text-search configuration these chunks were lexed under."""
+
+    chunk_count: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    """How many current chunks that configuration has lexed."""
+
 
 class CorpusChunkEmbedding(Base):
     """§4.2's `corpus_chunk_embeddings`: pgvector, in its own table (§10.4)."""
@@ -982,6 +1073,8 @@ __all__ = [
     "CorpusDocument",
     "CorpusDocumentPage",
     "CorpusDocumentReferences",
+    "CorpusLexemeFrequency",
+    "CorpusLexemeTotal",
     "CorpusPageEmbedding",
     "CorpusPageImage",
     "DocumentKind",
