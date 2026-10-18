@@ -221,6 +221,20 @@ def _closing_fragment(text: str, overlap: int) -> str:
     return text[start:].strip()
 
 
+def _cut(source: ParsedBlock, text: str, *, continues: bool) -> _Piece:
+    """`text` as a piece, keeping the rectangle of the block it was cut from."""
+    return _Piece(
+        block=ParsedBlock(
+            text=text,
+            kind=source.kind,
+            page=source.page,
+            bbox=source.bbox,
+            confidence=source.confidence,
+        ),
+        continues=continues,
+    )
+
+
 def _carried_forward(tail: _Piece, overlap: int) -> _Piece | None:
     """What the next group opens with, or `None` where nothing is carried.
 
@@ -234,20 +248,11 @@ def _carried_forward(tail: _Piece, overlap: int) -> _Piece | None:
     fragment = _closing_fragment(tail.block.text, overlap)
     if not fragment:
         return None
-    return _Piece(
-        block=ParsedBlock(
-            text=fragment,
-            kind=tail.block.kind,
-            page=tail.block.page,
-            bbox=tail.block.bbox,
-            confidence=tail.block.confidence,
-        ),
-        # `True` because the fragment was cut from the tail's own block. It is ignored where
-        # the fragment is the group's first piece, and it is right in the one case it is read:
-        # a trailing fragment folded back into its predecessor, where a blank line would put a
-        # paragraph break the document does not have.
-        continues=True,
-    )
+    # `True` because the fragment was cut from the tail's own block. It is ignored where
+    # the fragment is the group's first piece, and it is right in the one case it is read:
+    # a trailing fragment folded back into its predecessor, where a blank line would put a
+    # paragraph break the document does not have.
+    return _cut(tail.block, fragment, continues=True)
 
 
 def _split_oversized(block: ParsedBlock, limit: int) -> tuple[_Piece, ...]:
@@ -262,10 +267,18 @@ def _split_oversized(block: ParsedBlock, limit: int) -> tuple[_Piece, ...]:
     **No piece begins or ends inside a word**, for the reason this module's docstring
     records: a severed word is quotable from nothing, so a model that read it and wrote it
     fails §10.12 and costs a corrective regeneration.
+
+    **A piece is the block's words without their outer whitespace**, on both paths. Padding
+    is not part of the block's words, it is what the extractor left around them — and a piece
+    that kept it would be counted at its padded length while reading as its words, which is
+    how a block whose words fit the limit could still open a chunk past the size
+    `largest_chunk_characters` promises.
     """
     body = block.text.strip()
+    if not body:
+        return ()
     if len(body) <= limit:
-        return (_Piece(block=block, continues=False),) if body else ()
+        return (_cut(block, body, continues=False),)
 
     pieces: list[str] = []
     current = ""
@@ -291,19 +304,7 @@ def _split_oversized(block: ParsedBlock, limit: int) -> tuple[_Piece, ...]:
         pieces.append(current)
 
     kept = [piece for piece in pieces if piece]
-    return tuple(
-        _Piece(
-            block=ParsedBlock(
-                text=piece,
-                kind=block.kind,
-                page=block.page,
-                bbox=block.bbox,
-                confidence=block.confidence,
-            ),
-            continues=index > 0,
-        )
-        for index, piece in enumerate(kept)
-    )
+    return tuple(_cut(block, piece, continues=index > 0) for index, piece in enumerate(kept))
 
 
 def _pack(blocks: Sequence[ParsedBlock], *, target: int, overlap: int) -> list[list[_Piece]]:
@@ -353,7 +354,14 @@ def _pack(blocks: Sequence[ParsedBlock], *, target: int, overlap: int) -> list[l
         # document, and §10.3.3's flag-rather-than-delete discipline resolves suspect content
         # at the retrieval boundary rather than discarding it at parse time.
         fragment = groups.pop()
-        groups[-1].extend(piece for piece in fragment if piece not in groups[-1])
+        predecessor = groups[-1]
+        # The fragment may open on the predecessor's own tail, carried whole — that piece is
+        # already in the predecessor and is not added twice. The comparison is identity
+        # rather than equality on purpose: two blocks the document really did repeat are
+        # equal as values, and dropping one of them is the same discarding this fold exists
+        # to prevent.
+        carried = predecessor[-1]
+        predecessor.extend(piece for piece in fragment if piece is not carried)
     return groups
 
 
@@ -412,6 +420,33 @@ def _chunks_from(
             )
         )
     return chunks
+
+
+def largest_chunk_characters(
+    target: int = DEFAULT_CHARACTERS, overlap: int = DEFAULT_OVERLAP
+) -> int:
+    """The longest chunk `chunk` can produce, in characters — a true ceiling.
+
+    `target` is what a group aims at, not what it is cut to fit (`_pack`), so the arithmetic
+    has three terms. **`target`** is the longest a group can be when every append was checked
+    against it. **`overlap` + 2** is the one append that is not: a group opened by a carry is
+    full before the carried piece's separator is paid, so it can run `overlap` (the carry is
+    never longer, whole tail or closing fragment) plus the widest separator past what remains
+    of the target. **`3 * (MINIMUM_CHARACTERS - 1)`** is the fold: a trailing group of fewer
+    than `MINIMUM_CHARACTERS` characters joins its predecessor with a separator before each
+    of its pieces, and `n` pieces carrying under `MINIMUM_CHARACTERS` characters between them
+    add at most `2n + (MINIMUM_CHARACTERS - 1)` with `n <= MINIMUM_CHARACTERS - 1`.
+
+    At the shipped defaults that is 1,909 characters, and a document can reach it: a block
+    whose residue splits out at exactly `overlap` characters carries whole into a full group,
+    and a trailing run of distinct one-character blocks folds into it.
+
+    The caller that bounds a prompt with this number must not treat it as a token count.
+    Characters and tokens are not the same unit, and the setting is named
+    `ingestion_chunk_characters` for a reason; `passages.token_ceiling` is what turns a
+    character bound into the token bound a hold needs.
+    """
+    return target + max(overlap, 0) + 2 + 3 * (MINIMUM_CHARACTERS - 1)
 
 
 def chunk(
@@ -482,5 +517,6 @@ __all__ = [
     "MINIMUM_CHARACTERS",
     "Chunk",
     "chunk",
+    "largest_chunk_characters",
     "union",
 ]

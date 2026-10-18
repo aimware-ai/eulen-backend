@@ -1176,14 +1176,15 @@ The commit that records a re-measurement carries those bytes; `git show <that br
 against the working tree proves they arrived unaltered. Delete the evidence branch once the record
 it produced is committed here.
 
-**The measurement in force** is run `36949559917` — measured 2026-10-02 at `b6b49fc` with a clean
-tree, 108 units and 324 turns, 1,484 of the model calls §25.2's stream carries, **no failed unit** —
+**The measurement in force** is run `39096629453` — measured 2026-10-18 at `4fcea8e` with a clean
+tree, 108 units and 324 turns, 1,892 of the model calls §25.2's stream carries, **no failed unit** —
 for provider `deepinfra`, model `deepseek-ai/DeepSeek-V4-Flash-0731`, tier `standard`. It derives to
-holds of **3 / 5 / 6** credits at Low / Medium / High against 94 / 96 / 99 uncalibrated, and
-supersedes run `36799037141` (2026-10-01), whose Low hold was 4. The difference is the measured
-distribution and not a price: 108 real turns per dial put the 95th percentile between two of them,
-so it moves by up to a credit from one run to the next, and the committed record is the number in
-force rather than any figure quoted here.
+holds of **4 / 6 / 7** credits at Low / Medium / High against 94 / 96 / 99 uncalibrated, and
+supersedes run `36949559917` (2026-10-02), whose holds were 3 / 5 / 6. It is the first measurement
+after the chunking change that raises how much text a turn's passages carry, and 108 real turns per
+dial put the 95th percentile between two of them, so a hold moves by up to a credit from one run to
+the next on either count. The committed record is the number in force rather than any figure quoted
+here.
 
 **A record belongs to a configuration, not only to a model.** The key is `INFERENCE_PROVIDER` ×
 `INFERENCE_MODEL` × `INFERENCE_SERVICE_TIER` — the price catalog's key — and the record carries

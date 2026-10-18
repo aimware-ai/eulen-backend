@@ -1185,7 +1185,7 @@ async def _run_deadline_prep(
     )
     # Held before retrieval, so what the retrieval rungs spend is charged to this task too
     # (§18.9). The prompt is not assembled yet, so it is bounded by what it can at most
-    # contain: the instruction and `top_k` passages at the chunker's largest.
+    # contain: the instruction and the passage block at its most.
     admission = await _hold(
         collaborators,
         subscription,
@@ -1202,7 +1202,11 @@ async def _run_deadline_prep(
                     )
                 )
             )
-            + knowledge.top_k * PASSAGE_TOKEN_CEILING,
+            + passages.token_ceiling(
+                top_k=knowledge.top_k,
+                chunk_characters=collaborators.settings.ingestion_chunk_characters,
+                chunk_overlap_characters=collaborators.settings.ingestion_chunk_overlap_characters,
+            ),
             effort=effort_for(Purpose.AGENT_TASK, TASK_TEMPERATURE),
             at=datetime.now(UTC),
         ),
@@ -1395,11 +1399,6 @@ MINIMUM_HOLD: Final = Decimal(1)
 """The least a metered action holds. A hold is positive by contract
 (`CreditService.reserve`), and a check the cheap rung reads costs the student nothing — so it
 holds one credit and is settled, or released, at its exact cost."""
-
-PASSAGE_TOKEN_CEILING: Final = 1_600
-"""The most tokens one retrieved passage is taken to hold when bounding a prompt that does not
-exist yet — the chunker's largest chunk (`ingestion_chunk_characters` 1,400 plus its 150-
-character overlap) at one token per character, which no script's tokenisation exceeds."""
 
 
 async def _hold(
