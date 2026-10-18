@@ -86,7 +86,9 @@ peer-reviewed replication measured a comparable literature-search tool's real-wo
 averaging ~39.5% against a marketed ~95–97% — the same caution against implying completeness
 applies here, and no combination of these six providers is a complete view
 of the literature. Nothing this rung returns implies completeness, and `SourceKind.ACADEMIC`'s
-disclosure — "peer-reviewed **or preprint** literature" — is what the model reads.
+disclosure — "peer-reviewed **or preprint** literature" — is what the model reads, except for a
+candidate identified as a preprint server's deposit, which is described as a preprint
+(`preprints`).
 
 **Unavailable providers are skipped, not failed** (§10.1.1). An unset Springer key, an
 OpenAlex key that has not been provisioned and a provider an operator
@@ -874,7 +876,8 @@ class AcademicSource:
         This wrapper exists only to supply the collaborators `candidate_ranking.rank` needs
         as this rung's own fields, and `self.kind.disclosure` as the one disclosure string
         every candidate here shares — rung 3 has never had rung 4's abstract-versus-passage
-        distinction, so there is nothing for a candidate here to override it with.
+        distinction, so no candidate here arrives with its own. A preprint is the exception
+        the shared stage makes (`preprints`), not something this rung sets.
         """
         return await candidate_ranking.rank(
             database=self._database,

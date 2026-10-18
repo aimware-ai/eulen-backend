@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Environment, load_settings
 from eulen.data.redis import RedisConnection
+from eulen.knowledge.external import preprints
 from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.external.firecrawl import (
     PaperMetadata,
@@ -321,6 +322,24 @@ async def test_an_abstract_survives_with_no_passage_at_all(
     assert outcome.state is CapabilityState.OK
     assert outcome.passages
     assert all(p.disclosure == ABSTRACT_DISCLOSURE for p in outcome.passages)
+
+
+async def test_a_preprint_found_by_the_paper_index_is_an_abstract_that_says_it_is_a_preprint(
+    session: AsyncSession, database: object
+) -> None:
+    """Both labels survive: that this is an abstract and not a body passage (§10.8), and that the
+    paper is a preprint server's deposit and has not been peer reviewed (§22.4)."""
+    firecrawl = StubFirecrawl(
+        hits=(hit("p1", doi="10.48550/arxiv.2403.00001", abstract=ABSTRACT),),
+        reads={"p1": read(passages=())},
+    )
+
+    outcome = await rung(firecrawl, database=database).search(request())
+
+    assert outcome.passages
+    assert all(
+        p.disclosure == f"{ABSTRACT_DISCLOSURE} ({preprints.NOTE})" for p in outcome.passages
+    )
 
 
 async def test_hits_with_nothing_quotable_and_no_passages_is_empty() -> None:
