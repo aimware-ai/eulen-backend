@@ -723,7 +723,7 @@ than a preference.
 `Verdict` — `accept`, `retry` or `reject` — and the reasons behind it, from five locally computed
 signals: resolution (long and short edge in pixels), contrast, sharpness, underexposure, and — for
 lossy formats only — bytes-per-pixel as a compression proxy. `capture.measure(bytes)` returns the
-metrics alone. Nothing here needs the network or a model; it runs on bytes already in the process. **It is the requirement on the scanning operation at acquisition, and advice on a student's uploaded image** (§10.3.4): every uploaded image is assessed, and one below a floor is read anyway with its chunks flagged `low_extraction_confidence`, never refused. The floors were measured on dense full-page scans and would refuse legible screenshots and small notes; the evidence and the sources are in §10.3.4 and `tests/.../test_capture_advisory.py`.
+metrics alone. Nothing here needs the network or a model; it runs on bytes already in the process. **It is the requirement on the scanning operation at acquisition, and advice on a student's uploaded image** (§10.3.4): every uploaded image is assessed, and one below a floor is read anyway with its chunks flagged `low_extraction_confidence`, never refused. The floors were measured on dense full-page scans and would refuse legible screenshots and small notes; the evidence and the sources are in §10.3.4 and `tests/eulen/knowledge/ingestion/test_capture_advisory.py`.
 
 **Every threshold is measured, not chosen.** `tools/ocr_capture_quality.py` degrades the densest
 Arabic pages along each axis — resolution, JPEG compression, skew, contrast, blur and

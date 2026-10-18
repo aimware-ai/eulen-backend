@@ -2,6 +2,12 @@
 
 **Ladder:** DeepSeek → DeepInfra → OpenRouter. **Document date:** 2026-10-11.
 
+**Status: [OPEN] — a proposed specification awaiting a founder decision. It is neither adopted
+nor built.** The modules it names — `inference/lanes.py`, `inference/health.py`,
+`inference/ladder.py` and `inference/adapters/deepseek.py`, `adapters/deepinfra.py` and
+`adapters/openrouter.py` — do not exist. The Module column of the component table below marks
+each of them *not built*.
+
 This document specifies the inference provider ladder: how every model call Eulen makes is
 assigned to one of three provider lanes, admitted, executed, failed over, recovered, billed and
 observed. It extends `EULEN_BACKEND_ARCHITECTURE.md` §9 (provider and wire contract), §18
@@ -59,13 +65,13 @@ Components:
 
 | Component | Module | Replaces |
 |---|---|---|
-| `LaneSpec` | `eulen/inference/lanes.py` | — |
-| `ProviderAdapter` (one per provider) | `eulen/inference/adapters/{deepseek,deepinfra,openrouter}.py` | the single serialisation path in `client.py` |
+| `LaneSpec` | `eulen/inference/lanes.py` (not built) | — |
+| `ProviderAdapter` (one per provider) | `eulen/inference/adapters/{deepseek,deepinfra,openrouter}.py` (not built) | the single serialisation path in `client.py` |
 | `LaneClient` (one per lane) | `eulen/inference/client.py` | the single `InferenceClient` |
 | `LadderAdmission` | `eulen/inference/admission.py` | `AdmissionController` (single semaphore, global breaker) |
-| `LaneHealth` | `eulen/inference/health.py` | — |
-| `LadderRouter` | `eulen/inference/ladder.py` | — |
-| `RetryBudget` | `eulen/inference/ladder.py` | SDK-level retries |
+| `LaneHealth` | `eulen/inference/health.py` (not built) | — |
+| `LadderRouter` | `eulen/inference/ladder.py` (not built) | — |
+| `RetryBudget` | `eulen/inference/ladder.py` (not built) | SDK-level retries |
 
 `MeteredInference` keeps its public surface (`complete`, `stream`, `parse`, `embed`, `turn`,
 `adopt`); every method routes through `LadderRouter`. Callers do not name a lane.

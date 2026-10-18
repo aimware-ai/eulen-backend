@@ -17,7 +17,7 @@ from the raw evidence here.
 | `queries-v3.json` + `queries-v3.freeze.json` | The **sealed confirmation** set for CORE / Semantic Scholar (2026-10-01), pinned by digest | `tools/free_stack_split.py`, `tools/free_stack_manifest.py` |
 
 The `*.freeze.json` files pin their set: `python -m tools.free_stack_manifest check` (also
-a test) fails if a `queries-v2/v3.json` no longer matches its pin.
+a test) fails if `queries-v2.json` or `queries-v3.json` no longer matches its pin.
 
 ## Reproducing item 7
 
