@@ -132,6 +132,15 @@ higher recall@50 in every corpus it was measured on — 0.8871 against 0.8772 at
 latency. What this setting makes approximate is the *order*, not the membership: both arms'
 orders are re-derived downstream (`blend`, `blend_pages`), and the count is what the arm
 promises §10.5's pipeline.
+
+**The one bound left at its default is `hnsw.max_scan_tuples`** — 20,000, pgvector's own
+(founder's decision, 2026-10-18). This is the configuration E1–E3 measured, and raising it buys
+recall the measurements do not price against the latency it costs. **The bound is silent**: a
+scan that exhausts it returns fewer rows than the statement asked for and cannot tell that from
+an eligible set holding fewer, so a shortfall arrives at `merge` as ordinary candidates rather
+than as a signal. Left as measured rather than raised, because a short result is not evidence of
+exhaustion — a student's own material is often smaller than the limit, and there is nothing to
+fill.
 """
 
 
