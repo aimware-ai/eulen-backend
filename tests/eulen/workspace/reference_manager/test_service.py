@@ -319,3 +319,28 @@ async def test_a_record_with_no_authors_cannot_be_vetoed_by_them(session: AsyncS
 
     assert result.imported == 1
     assert result.skipped_duplicates == 1
+
+
+@pytest.mark.parametrize(
+    ("doi", "preprint"),
+    [
+        ("10.48550/arxiv.2403.00001", True),
+        ("https://doi.org/10.2139/SSRN.1234567", True),
+        ("10.1016/j.cell.2024.01.001", False),
+        (None, False),
+    ],
+    ids=["arxiv", "ssrn-in-resolver-form", "journal-article", "no-doi"],
+)
+async def test_an_imported_reference_is_recorded_as_a_preprint_when_its_doi_says_so(
+    session: AsyncSession, doi: str | None, preprint: bool
+) -> None:
+    """An imported arXiv record is the same kind of source as one an academic rung retrieved,
+    so the Library describes it the same way when it serves it back (§22.4)."""
+    user = await _user(session)
+
+    await _import(session, user, ImportedEntry(title="A reference", year=2024, doi=doi))
+
+    document = (
+        await session.execute(select(CorpusDocument).where(CorpusDocument.owner_user_id == user.id))
+    ).scalar_one()
+    assert document.preprint is preprint

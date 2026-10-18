@@ -242,7 +242,7 @@ Tables are grouped by the functional area that owns them. One package owns each 
 
 | Table | Purpose | Notable columns |
 |---|---|---|
-| `corpus_documents` | One source document (textbook, uploaded file, saved paper, cached page) | `id`, `kind enum('book','user_upload','paper','web')`, `title`, `language`, `university_id null`, `major_id null`, `licence_cleared_at null` (§10.3.1), `born_digital bool`, `parse_engine`, `parse_confidence` |
+| `corpus_documents` | One source document (textbook, uploaded file, saved paper, cached page) | `id`, `kind enum('book','user_upload','paper','web')`, `title`, `language`, `university_id null`, `major_id null`, `licence_cleared_at null` (§10.3.1), `born_digital bool`, `preprint bool` (§22.4: a preprint server's deposit, so every rung describes it as one), `parse_engine`, `parse_confidence` |
 | `corpus_chunks` | The retrieval unit (§10.4) | `id`, `document_id`, `page int null`, `bbox jsonb null`, `text`, `token_count`, `order_index`, `quality_flags text[]`, `superseded_at timestamptz null` (§10.3.6) |
 | `corpus_chunk_embeddings` | pgvector; separate table so re-embedding never rewrites chunk rows | `chunk_id`, `model`, `embedding vector(N)` |
 | `source_records` | Academic-source metadata + credibility signals (§10.7) | `id`, `doi null`, `external_ids jsonb`, `in_doaj bool null`, `retracted bool`, `citation_count null`, `year null`, `fetched_at` |

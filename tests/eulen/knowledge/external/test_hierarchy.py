@@ -37,7 +37,7 @@ from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.knowledge import passages as passage_rendering
 from eulen.knowledge import retrieval
-from eulen.knowledge.external import plans, preprints
+from eulen.knowledge.external import plans
 from eulen.knowledge.external.academic import AcademicSource
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
 from eulen.knowledge.external.language import LanguageResolver
@@ -61,6 +61,7 @@ from eulen.knowledge.models import (
 )
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import (
+    PREPRINT_NOTE,
     DescentBudget,
     SourceKind,
     SourceRegistry,
@@ -536,11 +537,11 @@ async def test_a_preprint_says_so_beside_a_journal_article_in_the_same_answer(
     outcome = await academic(provider, database=database).search(request())
 
     disclosures = {passage.text: passage.disclosure for passage in outcome.passages}
-    assert disclosures[RETRACTED_TEXT] == preprints.NOTE
+    assert disclosures[RETRACTED_TEXT] == PREPRINT_NOTE
     assert disclosures[SOUND_TEXT] == SourceKind.ACADEMIC.disclosure
     block = passage_rendering.block(outcome.passages)
     assert block is not None
-    assert preprints.NOTE in block
+    assert PREPRINT_NOTE in block
 
 
 async def test_a_web_result_is_never_labelled_as_academic() -> None:

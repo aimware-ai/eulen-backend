@@ -26,6 +26,7 @@ from eulen.knowledge.silos import (
     Coverage,
     Silo,
 )
+from eulen.knowledge.sources import PREPRINT_NOTE, SourceKind
 
 UNIVERSITY = uuid.uuid4()
 MAJOR = uuid.uuid4()
@@ -41,9 +42,11 @@ def candidate(
     flags: tuple[str, ...] = (),
     confidence: float | None = None,
     kind: DocumentKind = DocumentKind.BOOK,
+    preprint: bool = False,
 ) -> ranking.Candidate:
     return ranking.Candidate(
         document_kind=kind,
+        preprint=preprint,
         chunk_id=uuid.uuid4(),
         document_id=uuid.uuid4(),
         document_title="A textbook",
@@ -342,3 +345,34 @@ def test_documents_in_scope_that_did_not_match_read_as_empty() -> None:
     coverage = Coverage(any_document=True, scoped_document=True)
 
     assert not coverage.state_for_no_results(Silo(university_id=UNIVERSITY, major_id=MAJOR))
+
+
+async def test_a_saved_preprint_is_described_as_one_by_whichever_rung_serves_it() -> None:
+    """The Library path: the personal-material rung serves a paper the student saved, and the
+    document's own fact (`CorpusDocument.preprint`) decides the words, not the rung's — so the
+    same paper reads the same here as when an academic rung retrieves it."""
+    [passage] = await ranking.rank(
+        [candidate(kind=DocumentKind.PAPER, preprint=True)],
+        query="anything",
+        silo=Silo(),
+        reranker=NoReranker(),
+        disclosure="the student's own material",
+        top_k=8,
+        floor=0.0,
+    )
+
+    assert passage.disclosure == PREPRINT_NOTE
+
+
+async def test_a_paper_that_is_not_a_preprint_keeps_the_generic_description() -> None:
+    [passage] = await ranking.rank(
+        [candidate(kind=DocumentKind.PAPER)],
+        query="anything",
+        silo=Silo(),
+        reranker=NoReranker(),
+        disclosure="the student's own material",
+        top_k=8,
+        floor=0.0,
+    )
+
+    assert passage.disclosure == SourceKind.ACADEMIC.disclosure

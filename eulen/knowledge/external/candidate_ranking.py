@@ -47,10 +47,11 @@ being an optional per-item override, resolved inside `materialise`, is what lets
 candidate list carry both without a second call to this function and without every other
 caller changing.
 
-**A preprint is described as one, per candidate** (`preprints`). A rung's batch disclosure
+**A preprint is described as one, from the document** (`preprints`). A rung's batch disclosure
 cannot say it — the academic rung's covers peer-reviewed and preprint literature alike — so
-`_labelled` gives a candidate that is a preprint server's deposit its own disclosure before it
-is written, on top of whatever the rung had set.
+`materialise` records on the document that it is a preprint server's deposit and describes its
+passages accordingly, on top of whatever the rung had set. That is the same fact the Library
+reads when it serves the document back.
 """
 
 from __future__ import annotations
@@ -66,23 +67,10 @@ from eulen.data.engine import Database
 from eulen.knowledge.external.credibility import CredibilityStore, adjustment, excluded
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
-from eulen.knowledge.external.preprints import disclose, is_preprint
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Charge, Reranker
 
 logger = logging.getLogger(__name__)
-
-
-def _labelled(candidate: ExternalCandidate, default: str) -> ExternalCandidate:
-    """`candidate`, carrying its own disclosure where it is a preprint server's deposit.
-
-    The batch `default` describes a whole rung's output, and a preprint is the one kind of
-    academic passage that description gets wrong in front of the model (`preprints`). The
-    candidate's own disclosure, where a rung set one, is what is kept and extended.
-    """
-    if not is_preprint(candidate.canonical_id):
-        return candidate
-    return replace(candidate, disclosure=disclose(candidate.disclosure or default))
 
 
 async def rank(
@@ -165,7 +153,7 @@ async def rank(
 
         passages = await materialise_all(
             session,
-            [_labelled(candidate, disclosure) for candidate in admissible],
+            admissible,
             disclosure=disclosure,
             english_configuration=english_configuration,
             arabic_configuration=arabic_configuration,

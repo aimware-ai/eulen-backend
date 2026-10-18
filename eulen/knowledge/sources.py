@@ -130,13 +130,41 @@ differently by this.
 """
 
 
-def disclosure_for(kind: DocumentKind, *, default: str) -> str:
+PREPRINT_NOTE: Final = "a preprint, not peer reviewed"
+"""What a preprint server's deposit is, in the words the model reads (§22.4).
+
+The academic rung's own string says a passage is peer-reviewed *or* a preprint, which is true of
+a result set and of no particular passage in it. A preprint is the one kind of academic passage
+whose difference changes a sentence: it has not been through the review that "according to a
+study" implies."""
+
+
+def preprint_disclosure(held: str) -> str:
+    """`held`, the description a preprint would otherwise be given, said as the preprint it is.
+
+    The academic rung's generic string is settled outright by a known preprint, so it is
+    replaced. Any other string is already specific — "the abstract of an academic paper" is
+    the form that says an abstract is not a body passage (§10.8) — and keeps what it says, with
+    the note added.
+    """
+    if held == _DISCLOSURE[SourceKind.ACADEMIC]:
+        return PREPRINT_NOTE
+    return f"{held} ({PREPRINT_NOTE})"
+
+
+def disclosure_for(kind: DocumentKind, *, default: str, preprint: bool = False) -> str:
     """The §22.4 description for a document of `kind`, or `default` where the kind has none.
 
     `default` is the rung's own disclosure, so a kind this table does not name is described
-    exactly as it was before the table existed.
+    exactly as it was before the table existed. `preprint` is the document's own fact
+    (`corpus_documents.preprint`) and applies to a paper only: it is what makes a preprint
+    described as one whichever rung finds it, including the personal-material rung serving a
+    paper the student saved.
     """
-    return _KIND_DISCLOSURE.get(kind, default)
+    described = _KIND_DISCLOSURE.get(kind, default)
+    if preprint and kind is DocumentKind.PAPER:
+        return preprint_disclosure(described)
+    return described
 
 
 DEFAULT_HIERARCHY: Final[tuple[tuple[SourceKind, int], ...]] = (
@@ -572,6 +600,7 @@ def principal(request: SourceRequest) -> uuid.UUID | None:
 
 __all__ = [
     "DEFAULT_HIERARCHY",
+    "PREPRINT_NOTE",
     "Consultation",
     "DescentBudget",
     "DuplicateSourceError",
@@ -585,6 +614,7 @@ __all__ = [
     "UnknownSourceError",
     "default_rung",
     "disclosure_for",
+    "preprint_disclosure",
     "principal",
     "selected",
 ]

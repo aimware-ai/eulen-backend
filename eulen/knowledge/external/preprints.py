@@ -1,11 +1,13 @@
-"""Which candidates are preprints, and what the model is told about one (§22.4, §10.7).
+"""Which sources are preprints (§22.4, §10.7).
 
 **The academic rung's disclosure is a statement about a whole result set.** `SourceKind.ACADEMIC`
 describes every passage it returns as "peer-reviewed or preprint literature", which is true of
 the set and tells the model nothing about any one passage in it. §22.4's rule is that the label
 says what each passage *is* before the model writes about it, and a preprint is the one kind of
 academic passage whose difference matters to a sentence: it has not been through the review that
-"according to a study" implies.
+"according to a study" implies. What the model is told about one is `sources.preprint_disclosure`;
+this module decides which sources it applies to, and the answer is stored on the document
+(`corpus_documents.preprint`) so it holds wherever the document is read.
 
 **A candidate is a preprint when its identifier is one of a preprint server's, and only then.**
 The decision is made from what Eulen already holds for every candidate — its scheme-prefixed
@@ -28,8 +30,6 @@ from __future__ import annotations
 import re
 from typing import Final
 
-from eulen.knowledge.sources import SourceKind
-
 _ARXIV_KEY: Final = "arxiv:"
 """The scheme `CredibilitySignals.key` gives a preprint that has no DOI."""
 
@@ -49,29 +49,14 @@ _DOI_PREFIXES: Final[tuple[str, ...]] = (
 _BIORXIV_DEPOSIT: Final = re.compile(r"doi:10\.1101/\d{4}\.\d{2}\.\d{2}\.")
 """bioRxiv and medRxiv: the prefix is shared with reviewed journals, the posting date is not."""
 
-NOTE: Final = "a preprint, not peer reviewed"
-"""What a preprint is, in the words the model reads (§22.4)."""
-
 
 def is_preprint(canonical_id: str) -> bool:
-    """Whether a candidate with this scheme-prefixed identity is a preprint server's deposit."""
+    """Whether a source with this scheme-prefixed identity is a preprint server's deposit."""
+    identity = canonical_id.strip().casefold()
     return (
-        canonical_id.startswith((_ARXIV_KEY, *_DOI_PREFIXES))
-        or _BIORXIV_DEPOSIT.match(canonical_id) is not None
+        identity.startswith((_ARXIV_KEY, *_DOI_PREFIXES))
+        or _BIORXIV_DEPOSIT.match(identity) is not None
     )
 
 
-def disclose(held: str) -> str:
-    """The disclosure for a preprint whose candidate would otherwise be described as `held`.
-
-    The academic rung's own string says the passage is peer-reviewed *or* a preprint, which a
-    known preprint settles, so it is replaced outright. Any other string is already specific —
-    "the abstract of an academic paper" is the rung-4 form that says an abstract is not a body
-    passage (§10.8) — and keeps what it says, with the note added.
-    """
-    if held == SourceKind.ACADEMIC.disclosure:
-        return NOTE
-    return f"{held} ({NOTE})"
-
-
-__all__ = ["NOTE", "disclose", "is_preprint"]
+__all__ = ["is_preprint"]

@@ -30,7 +30,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Environment, load_settings
 from eulen.data.redis import RedisConnection
-from eulen.knowledge.external import preprints
 from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.external.firecrawl import (
     PaperMetadata,
@@ -44,7 +43,7 @@ from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.papers import ABSTRACT_DISCLOSURE, MAX_PAPERS_READ, PaperPassageSource
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
-from eulen.knowledge.sources import SourceKind, SourceRequest
+from eulen.knowledge.sources import PREPRINT_NOTE, SourceKind, SourceRequest
 from tests.eulen.knowledge.external.conftest import RecordingCredits
 
 ABSTRACT = (
@@ -337,9 +336,7 @@ async def test_a_preprint_found_by_the_paper_index_is_an_abstract_that_says_it_i
     outcome = await rung(firecrawl, database=database).search(request())
 
     assert outcome.passages
-    assert all(
-        p.disclosure == f"{ABSTRACT_DISCLOSURE} ({preprints.NOTE})" for p in outcome.passages
-    )
+    assert all(p.disclosure == f"{ABSTRACT_DISCLOSURE} ({PREPRINT_NOTE})" for p in outcome.passages)
 
 
 async def test_hits_with_nothing_quotable_and_no_passages_is_empty() -> None:

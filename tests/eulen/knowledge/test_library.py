@@ -25,7 +25,7 @@ from eulen.knowledge import corpus, library
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.scope import Scope, ScopeKind
-from eulen.knowledge.sources import SourceRequest
+from eulen.knowledge.sources import PREPRINT_NOTE, SourceRequest
 from eulen.workspace.models import LibraryItem, LibraryItemKind
 from tests.eulen.knowledge.test_corpus import unit_vector
 
@@ -607,6 +607,38 @@ async def test_an_imported_reference_is_read_without_the_turn_naming_it(
     assert outcome.state is CapabilityState.OK
     assert [passage.chunk_id for passage in outcome.passages] == [chunk]
     assert outcome.passages[0].disclosure == "peer-reviewed or preprint literature"
+
+
+async def test_a_saved_preprint_is_described_as_one_when_the_library_serves_it_back(
+    database: Database,
+) -> None:
+    """The defect: an academic rung described a preprint as one, and the personal-material rung
+    serving the same saved paper described it as "peer-reviewed or preprint literature", because
+    the fact was decided while fetching and never stored. It is a fact about the document."""
+    async with database.session() as session:
+        student = await _student(session, "preprint")
+        row = await corpus.add_document(
+            session,
+            kind=DocumentKind.PAPER,
+            title="A saved preprint",
+            language="en",
+            licence_cleared_at=datetime.now(UTC),
+            owner_user_id=student,
+            preprint=True,
+        )
+        chunk = await corpus.add_chunk(
+            session,
+            row,
+            body=PASSAGE,
+            order_index=0,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+
+    outcome = await _rung(database, owned=True).search(_request(user_id=student))
+
+    assert [passage.chunk_id for passage in outcome.passages] == [chunk.id]
+    assert outcome.passages[0].disclosure == PREPRINT_NOTE
 
 
 async def test_another_students_imported_reference_cannot_be_named(database: Database) -> None:

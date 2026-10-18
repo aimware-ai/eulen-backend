@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge import corpus
+from eulen.knowledge.external.preprints import is_preprint
 from eulen.knowledge.models import CorpusChunk, DocumentKind
 from eulen.workspace import library
 from eulen.workspace.indexing import Indexing
@@ -234,6 +235,9 @@ async def import_entries(
             language="",
             licence_cleared_at=now,
             owner_user_id=owner_user_id,
+            # An imported arXiv or SSRN record is the same kind of source whichever way it
+            # reached the Library, and is described as the preprint it is (§22.4).
+            preprint=doi is not None and is_preprint(f"doi:{doi}"),
             document_id=document_id,
         )
         chunk = await corpus.add_chunk(

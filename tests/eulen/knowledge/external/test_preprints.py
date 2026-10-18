@@ -1,22 +1,16 @@
-"""Which candidates are preprints, and what the model is told about one (§22.4).
+"""Which sources are preprints (§22.4).
 
 The academic rung describes its whole result set as "peer-reviewed or preprint literature",
-which is true of the set and of no particular passage in it. `preprints` is what lets a
-passage that is a preprint server's deposit say so.
+which is true of the set and of no particular passage in it. `preprints` decides which sources are
+a preprint server's deposit; `sources.preprint_disclosure` is what the model is then told, and is
+tested with `disclosure_for` in `tests/eulen/knowledge/test_sources.py`.
 """
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
 
 from eulen.knowledge.external import preprints
-from eulen.knowledge.external.candidate_ranking import _labelled
-from eulen.knowledge.external.credibility import CredibilitySignals
-from eulen.knowledge.external.materialise import ExternalCandidate
-from eulen.knowledge.models import DocumentKind
-from eulen.knowledge.sources import SourceKind
 
 
 @pytest.mark.parametrize(
@@ -59,46 +53,3 @@ def test_a_preprint_servers_deposit_is_a_preprint(canonical_id: str) -> None:
 )
 def test_anything_else_is_left_as_it_was(canonical_id: str) -> None:
     assert not preprints.is_preprint(canonical_id)
-
-
-def test_the_academic_rungs_generic_label_is_replaced_for_a_known_preprint() -> None:
-    """The generic string says peer-reviewed *or* preprint, which a known preprint settles."""
-    assert preprints.disclose(SourceKind.ACADEMIC.disclosure) == preprints.NOTE
-
-
-def test_a_more_specific_label_keeps_what_it_says() -> None:
-    """Rung 4's "the abstract of an academic paper" says an abstract is not a body passage
-    (§10.8); the note is added to it, not substituted for it."""
-    specific = "the abstract of an academic paper"
-
-    assert preprints.disclose(specific) == f"{specific} ({preprints.NOTE})"
-
-
-def candidate(canonical_id: str, *, disclosure: str | None = None) -> ExternalCandidate:
-    return ExternalCandidate(
-        canonical_id=canonical_id,
-        title="A paper",
-        text="An abstract.",
-        language="en",
-        kind=DocumentKind.PAPER,
-        signals=CredibilitySignals(),
-        disclosure=disclosure,
-    )
-
-
-def test_a_preprint_candidate_carries_its_own_label_and_another_is_untouched() -> None:
-    generic = SourceKind.ACADEMIC.disclosure
-    journal = candidate("doi:10.1016/j.cell.2024.01.001")
-
-    assert _labelled(candidate("arxiv:2103.01234"), generic).disclosure == preprints.NOTE
-    assert _labelled(journal, generic) is journal
-
-
-def test_a_preprint_found_by_the_paper_index_keeps_its_abstract_wording() -> None:
-    abstract = "the abstract of an academic paper"
-    labelled = _labelled(candidate("doi:10.48550/arxiv.2312.03607", disclosure=abstract), "ignored")
-
-    assert labelled.disclosure == f"{abstract} ({preprints.NOTE})"
-    assert replace(labelled, disclosure=abstract) == candidate(
-        "doi:10.48550/arxiv.2312.03607", disclosure=abstract
-    )

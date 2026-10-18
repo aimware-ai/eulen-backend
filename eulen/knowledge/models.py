@@ -389,6 +389,25 @@ class CorpusDocument(Base):
     """Whether the source carried a usable text layer, so no OCR was spent on it
     (§10.3.2). Recorded because it is the branch the ingestion cost model turns on."""
 
+    preprint: Mapped[bool] = mapped_column(
+        Boolean, server_default=sql_text("false"), nullable=False
+    )
+    """Whether this paper is a preprint server's deposit, and so has not been peer reviewed
+    (§22.4).
+
+    **A fact about the document, because its disclosure follows the document and not the rung
+    that found it** (`sources.disclosure_for`). It was decided per candidate while a passage was
+    being fetched, which left the same paper described as a preprint when an academic rung
+    retrieved it and as "peer-reviewed or preprint literature" when the personal-material rung
+    served it back from a student's Library. It is set where a paper document is written —
+    `external.materialise` from the source's canonical identifier, the reference import from the
+    record's DOI (`external.preprints.is_preprint`) — and is only ever read for a `paper`.
+
+    False is "not known to be a preprint", which is the generic description and is still true:
+    a preprint under a prefix `is_preprint` does not list stays unlabelled rather than
+    mislabelled.
+    """
+
     parse_engine: Mapped[str | None] = mapped_column(default=None)
     """Which engine produced this document's chunks (§10.3.4).
 

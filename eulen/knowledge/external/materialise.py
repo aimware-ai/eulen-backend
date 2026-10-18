@@ -60,8 +60,10 @@ from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.external.boundary import chunk_text
 from eulen.knowledge.external.credibility import CredibilitySignals
 from eulen.knowledge.external.models import document_identity
+from eulen.knowledge.external.preprints import is_preprint
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 from eulen.knowledge.passages import Passage
+from eulen.knowledge.sources import preprint_disclosure
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +172,7 @@ async def materialise(
 
     document_id = document_identity(candidate.canonical_id)
     document = await session.get(CorpusDocument, document_id)
+    preprint = is_preprint(candidate.canonical_id)
     chunks: Sequence[CorpusChunk]
 
     if document is None:
@@ -182,6 +185,7 @@ async def materialise(
             # §32.61's posture has its clearance question answered at retrieval; a textbook's
             # is answered elsewhere and this column stays null until it is.
             licence_cleared_at=now,
+            preprint=preprint,
             document_id=document_id,
         )
         chunks = await _write_chunks(
@@ -192,6 +196,11 @@ async def materialise(
             arabic_configuration=arabic_configuration,
         )
     else:
+        if document.preprint != preprint:
+            # A document written before the column existed, or before `is_preprint` named its
+            # server: meeting it again is what brings its description up to date.
+            document.preprint = preprint
+            await session.flush()
         chunks = await _existing_chunks(session, document_id)
         stored = "\n\n".join(chunk.text for chunk in chunks)
         if stored != body:
@@ -225,8 +234,14 @@ async def materialise(
             text=chunk.text,
             # The candidate's own disclosure wins where it set one; see
             # `ExternalCandidate.disclosure`. Every candidate before §33.1 item 6 leaves it
-            # `None`, so this is the batch default for all of them, unchanged.
-            disclosure=candidate.disclosure or disclosure,
+            # `None`, so this is the batch default for all of them, unchanged. A preprint is
+            # then described as one, from the document's own fact (`CorpusDocument.preprint`)
+            # so that it reads the same here as when the Library serves it back.
+            disclosure=(
+                preprint_disclosure(candidate.disclosure or disclosure)
+                if document.preprint
+                else candidate.disclosure or disclosure
+            ),
             score=candidate.score,
             page=None,
             bbox=None,
