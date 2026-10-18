@@ -44,7 +44,7 @@ from eulen.chat.turn import TurnRunner
 from eulen.knowledge.corpus import Embedded
 from eulen.worker import JobQueue
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
-from tests.eulen.chat.conftest import InlineQueue, answering, install, paused
+from tests.eulen.chat.conftest import InlineQueue, answering, install, paused, summaries_of
 
 TOKEN = "edges-student"
 
@@ -291,7 +291,7 @@ def _cramped(runtime: ChatRuntime) -> ChatRuntime:
             knowledge=runtime.knowledge,
             context_budget=32,
             memory_lexing=memory_lexing(runtime.settings),
-            summaries=runtime.summaries,
+            summaries=summaries_of(runtime),
             embed=None,
         ),
     )
@@ -589,7 +589,7 @@ def _embedding(runtime: ChatRuntime, embed: object) -> ChatRuntime:
             knowledge=runtime.knowledge,
             context_budget=262_144,
             memory_lexing=memory_lexing(runtime.settings),
-            summaries=runtime.summaries,
+            summaries=summaries_of(runtime),
             embed=embed,  # type: ignore[arg-type]
             embedding_model="test/embedding-model",
         ),

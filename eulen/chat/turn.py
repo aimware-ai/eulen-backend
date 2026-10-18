@@ -1082,7 +1082,9 @@ class TurnRunner:
         **A compaction that fails is not a failed turn.** A provider that refuses the call, or
         answers it with nothing, leaves the turn exactly as it would have been without one:
         the history goes out uncollapsed and the student is answered. Losing the economy is a
-        cost; losing the answer to keep it would be a defect.
+        cost; losing the answer to keep it would be a defect. A summary the provider stopped
+        at the output bound is refused the same way: it ends mid-thought, stands in for every
+        message it covers for the thirty days it is cached, and nobody has read it.
         """
         request = InferenceRequest(
             messages=compaction.request_messages(prepared.history[: pending.covers]),
@@ -1100,6 +1102,13 @@ class TurnRunner:
             logger.warning(
                 "Compaction failed; this turn answers from its history uncollapsed",
                 exc_info=True,
+                extra={"generation_id": str(prepared.generation_id)},
+            )
+            return replace(prepared, compaction=None)
+        if truncated(completion.finish_reason):
+            logger.warning(
+                "Compaction was cut off at its output bound; this turn answers from its "
+                "history uncollapsed",
                 extra={"generation_id": str(prepared.generation_id)},
             )
             return replace(prepared, compaction=None)

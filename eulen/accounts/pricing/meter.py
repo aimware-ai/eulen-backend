@@ -63,10 +63,6 @@ class Meter:
         self._provider = provider
         self._service_tier = service_tier
 
-    @property
-    def catalog(self) -> PriceCatalog:
-        return self._catalog
-
     def key(self, model: str) -> ModelKey:
         return ModelKey(provider=self._provider, model=model, service_tier=self._service_tier)
 

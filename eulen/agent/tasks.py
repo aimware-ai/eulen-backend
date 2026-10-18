@@ -9,7 +9,7 @@ scheduler** (§14.2, §32.8). That module's own due-work rows are ephemeral — 
 dispatcher deletes a row the instant it is successfully enqueued, well before the ARQ
 job it names actually runs, and the job receives only that row's own (now-meaningless)
 id. So `task_runs` and `due_work` are made to **share one id**: this module constructs
-the `DueWork` row directly (rather than through `DueWorkRepository.schedule`, which
+the `DueWork` row directly (rather than through `DueWorkRepository.ensure_scheduled`, which
 always mints its own id) with `DueWork.id` set to the `TaskRun.id` it is scheduling —
 `task_runs` is Phase 10's own durable table and survives the dispatch, so the job can
 look up everything it needs by the one id ARQ actually hands it.
@@ -411,7 +411,7 @@ async def create(
 async def _schedule_run(session: AsyncSession, task: ScheduledTask, *, at: datetime) -> TaskRun:
     """Open one `task_runs` row and the `due_work` row it shares an id with (§14.2).
 
-    Constructs `DueWork` directly rather than through `DueWorkRepository.schedule`,
+    Constructs `DueWork` directly rather than through `DueWorkRepository.ensure_scheduled`,
     which always mints its own id — see this module's docstring for why the id has to
     be shared. `reference` still carries `(task_id, scheduled_instant)` for the
     dispatcher's own idempotent-enqueue guarantee, layered on top of `task_runs`' own
@@ -516,9 +516,7 @@ def _next_for(task: ScheduledTask, *, after: datetime) -> datetime | None:
     first occurrence from the rule and every later one from the deadline.
 
     The one-shot occurrence is `deadline_at - prepare_before_minutes`, the same lead `create`
-    schedules the first one by, so a resumed or advanced one-shot lands where it would have
-    (`DeadlineWindow` is not used here for exactly that reason: its `next_run` returns the
-    deadline itself, without the lead).
+    schedules the first one by, so a resumed or advanced one-shot lands where it would have.
     """
     if task.rrule:
         scheduling.validate_recurrence(task.rrule, timezone_name=task.timezone, now=task.created_at)

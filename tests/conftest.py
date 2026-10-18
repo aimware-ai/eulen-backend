@@ -68,6 +68,7 @@ from eulen.data.base import Base
 from eulen.data.engine import Database, normalise_database_url
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import RedisConnection
+from eulen.data.scheduling import DueWork
 from eulen.main import create_app
 from eulen.observability.health import registry
 from eulen.security.turnstile import TurnstileVerifier
@@ -224,6 +225,29 @@ async def truncate_all(database: Database) -> None:
     tables = ", ".join(sorted(Base.metadata.tables))
     async with database.session() as session:
         await session.execute(text(TRUNCATE_STATEMENT.format(tables=tables)))
+
+
+async def schedule_due_work(
+    session: AsyncSession,
+    kind: str,
+    next_run_at: datetime,
+    *,
+    reference: str | None = None,
+    owner_user_id: uuid.UUID | None = None,
+) -> DueWork:
+    """Insert one `due_work` row that becomes due at `next_run_at`, and flush it.
+
+    A suite's way to set up a row with or without an idempotency key. Production inserts
+    through `DueWorkRepository.ensure_scheduled`, which always has one, or builds the row where
+    it needs more than the repository offers, so this lives here rather than as a repository
+    method nothing in `eulen/` calls. Does not commit: the caller's transaction decides.
+    """
+    work = DueWork(
+        kind=kind, reference=reference, owner_user_id=owner_user_id, next_run_at=next_run_at
+    )
+    session.add(work)
+    await session.flush()
+    return work
 
 
 @pytest.fixture

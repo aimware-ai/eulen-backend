@@ -142,11 +142,6 @@ class DrainResult:
 
     retrying: int = 0
 
-    @property
-    def configured(self) -> bool:
-        """Whether anything was attempted. See `OutboxSender.drain`."""
-        return self.claimed > 0
-
 
 class OutboxSender:
     """Claims due outbound events, signs them, and records what Track A said.

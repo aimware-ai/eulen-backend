@@ -301,14 +301,6 @@ def test_duplicate_ids_and_an_unlabelled_pair_are_refused_together() -> None:
     assert "the set holds no ar pairs" in message
 
 
-def test_a_chunk_is_traced_back_to_its_document() -> None:
-    loaded = _minimal()
-
-    [document] = loaded.documents
-    assert loaded.document_of("c1") is document
-    assert loaded.document_of("no-such-chunk") is None
-
-
 @pytest.mark.parametrize(
     ("pairs_file", "message"),
     [

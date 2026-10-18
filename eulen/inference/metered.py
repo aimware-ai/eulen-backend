@@ -50,7 +50,7 @@ from typing import Final
 
 from pydantic import BaseModel
 
-from eulen.accounts.credits import CreditService, Recorded, VendorUse, refusal_error
+from eulen.accounts.credits import CreditService, Recorded, refusal_error
 from eulen.accounts.entitlements import QueuePriority, entitlements_for
 from eulen.accounts.ledger import ModelCall, Purpose, Reservation, TurnDimensions
 from eulen.accounts.metering import ACTION_POOL, MESSAGE_DIAL, AbsorbedCause, Action, Attribution
@@ -229,7 +229,6 @@ class Turn:
         self._subscription = subscription
         self._reservation = reservation
         self._recorded: list[Recorded] = []
-        self._vendor: list[VendorUse] = []
         self._stepped = False
         self._protected = Decimal(0)
         self._write_ahead = False
@@ -266,15 +265,9 @@ class Turn:
         return tuple(r.call for r in self._recorded if r.attribution is Attribution.STUDENT)
 
     @property
-    def vendor_uses(self) -> tuple[VendorUse, ...]:
-        return tuple(self._vendor)
-
-    @property
     def performed(self) -> bool:
         """Whether any of the student's work has been recorded yet (§18.5)."""
-        return any(r.attribution is Attribution.STUDENT for r in self._recorded) or bool(
-            self._vendor
-        )
+        return any(r.attribution is Attribution.STUDENT for r in self._recorded)
 
     def spent_credits(self) -> Decimal:
         """What the student's calls so far have cost, at catalogued prices — those this
@@ -430,10 +423,6 @@ class Turn:
         student's query embedding, made before the turn's hold was open (§10.5) — like any
         other call."""
         self._recorded.append(Recorded(call=call))
-
-    def record_vendor(self, use: VendorUse) -> None:
-        """Charge a vendor call this turn caused, at its catalogued price."""
-        self._vendor.append(use)
 
     # ------------------------------------------------------------ the bounds ---
 
@@ -916,7 +905,6 @@ class MeteredInference:
                 subscription,
                 reservation=turn.reservation,
                 calls=turn.recorded,
-                vendor=turn.vendor_uses,
                 at=settled_at,
                 dimensions=turn.dimensions,
                 retain=retain,
@@ -931,7 +919,6 @@ class MeteredInference:
                 subscription,
                 reservation=turn.reservation,
                 calls=turn.recorded,
-                vendor=turn.vendor_uses,
                 at=released_at,
                 dimensions=turn.dimensions,
             )

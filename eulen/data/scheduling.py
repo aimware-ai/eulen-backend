@@ -159,29 +159,6 @@ class DueWorkRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def schedule(
-        self,
-        kind: str,
-        next_run_at: datetime,
-        *,
-        reference: str | None = None,
-        owner_user_id: uuid.UUID | None = None,
-    ) -> DueWork:
-        """Insert a row that becomes due at `next_run_at`.
-
-        Does not commit. The caller's transaction boundary decides whether this work
-        exists, which is the point of taking a session.
-        """
-        work = DueWork(
-            kind=kind,
-            reference=reference,
-            owner_user_id=owner_user_id,
-            next_run_at=next_run_at,
-        )
-        self._session.add(work)
-        await self._session.flush()
-        return work
-
     async def ensure_scheduled(
         self,
         kind: str,
@@ -192,18 +169,17 @@ class DueWorkRepository:
     ) -> bool:
         """Insert a row only if `(kind, reference)` is not already scheduled.
 
-        The idempotent counterpart to `schedule`, and the one recurring platform
-        maintenance needs (§24.4). A recurring system-owned row has exactly one
-        occurrence pending at a time, so the caller that wants the *next* one — the job
-        itself, scheduling its successor before it does any work — must not care whether
-        a concurrent worker already did. `ON CONFLICT DO NOTHING` against the unique
-        `(kind, reference)` constraint is what makes that true under the at-least-once
-        execution §24.3 assumes, rather than under an assumption that it will not
-        happen.
+        What recurring platform maintenance needs (§24.4). A recurring system-owned row
+        has exactly one occurrence pending at a time, so the caller that wants the *next*
+        one — the job itself, scheduling its successor before it does any work — must not
+        care whether a concurrent worker already did. `ON CONFLICT DO NOTHING` against
+        the unique `(kind, reference)` constraint is what makes that true under the
+        at-least-once execution §24.3 assumes, rather than under an assumption that it
+        will not happen.
 
-        `reference` is required here where `schedule` makes it optional: without an
-        idempotency key there is nothing for the conflict to be *on*, and the call would
-        silently degrade into an unconditional insert.
+        `reference` is required: without an idempotency key there is nothing for the
+        conflict to be *on*, and the call would silently degrade into an unconditional
+        insert.
 
         Returns whether a row was inserted. Does not commit.
         """

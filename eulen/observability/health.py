@@ -118,12 +118,25 @@ class DependencyRegistry:
         self._dependencies[dependency.name] = dependency
 
     def clear(self) -> None:
-        """Drop every registration. Used by tests to isolate cases from one another."""
+        """Drop every registration.
+
+        The one isolation seam on the global `registry` below: `tests/conftest.py` and the
+        router cases in `tests/eulen/observability/test_health.py` call it so one case's
+        registrations cannot answer the next. Nothing in production calls it — a process
+        registers once, for the life of the process.
+        """
         self._dependencies.clear()
 
     @property
     def names(self) -> tuple[str, ...]:
-        """The registered names, in registration order."""
+        """The registered names, in registration order.
+
+        The only reading of *what is registered* that runs no probe: `evaluate()` is the live
+        reading and answers a different question. `tests/eulen/observability/test_health.py`
+        pins the registration order with it, and `tests/eulen/data/test_registration.py` pins
+        the set the data layer wires (§25.5's dependency map one layer down). Nothing in
+        production reads it.
+        """
         return tuple(self._dependencies)
 
     async def evaluate(self) -> dict[str, DependencyState]:

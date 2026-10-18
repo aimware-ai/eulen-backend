@@ -74,7 +74,7 @@ pytestmark = pytest.mark.usefixtures("api_app")
 
 
 def _transport(
-    non_streamed: str, *, non_streamed_status: int = 200
+    non_streamed: str, *, non_streamed_status: int = 200, non_streamed_finish: str = "stop"
 ) -> Callable[[httpx.Request], httpx.Response]:
     """Streams an answer for a turn; returns `non_streamed` for an auxiliary call.
 
@@ -88,7 +88,10 @@ def _transport(
         if not body.get("stream"):
             if non_streamed_status != 200:
                 return httpx.Response(non_streamed_status, json={"error": "unavailable"})
-            return httpx.Response(200, json=completion_payload(content=non_streamed))
+            return httpx.Response(
+                200,
+                json=completion_payload(content=non_streamed, finish_reason=non_streamed_finish),
+            )
         return stream_response(
             [
                 chunk_payload(delta={"content": "an answer"}),
@@ -612,6 +615,22 @@ async def test_a_title_answer_of_whitespace_is_the_provider_answering_nothing(
     thread_id, _ = await _turn(api, identity, "what is mitosis?")
 
     assert await jobs.generate_title(_ctx(runtime), str(thread_id)) == "failed"
+
+
+async def test_a_title_cut_off_at_its_output_bound_leaves_the_thread_untitled(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """A name that stops mid-word would sit in the student's sidebar as if it were finished;
+    the thread stays untitled and nothing is marked generated, as for any other failed call."""
+    runtime = install(api_app, _transport("Mitosis and the", non_streamed_finish="length"))
+    thread_id, _ = await _turn(api, identity, "what is mitosis?")
+
+    assert await jobs.generate_title(_ctx(runtime), str(thread_id)) == "failed"
+
+    async with runtime.database.session() as session:
+        thread = await session.get(Thread, thread_id)
+        assert thread is not None
+        assert thread.title_generated is False
 
 
 async def test_a_thread_that_no_longer_exists_is_not_an_error(api_app: FastAPI) -> None:

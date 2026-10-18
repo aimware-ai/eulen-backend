@@ -522,7 +522,7 @@ async def test_a_clawback_may_go_negative_and_a_negative_balance_pays_for_nothin
         refused = await engine.spend(
             session, account, pool=Pool.GENERAL, cost=Decimal("1"), capacities=limits, now=now
         )
-    assert not refused.allowed
+    assert refused.outcome not in (Outcome.ALLOWED_FROM_WINDOW, Outcome.ALLOWED_FROM_OVERAGE)
 
     async with database.session() as session:
         assert await engine.adjust_overage(session, account, Decimal("100")) == Decimal("20")

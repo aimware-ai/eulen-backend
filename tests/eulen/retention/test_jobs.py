@@ -31,6 +31,8 @@ from eulen.accounts.subscriptions import (
 from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole, Thread
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
+from eulen.inference.client import Completion, Usage
+from eulen.inference.wire import Message as WireMessage
 from eulen.retention import jobs as retention_jobs
 from eulen.retention import recap as recaps
 from eulen.retention.models import DailyActivity, Notification, NotificationCategory, Recap
@@ -436,8 +438,11 @@ class PhrasingInference:
     around it.
     """
 
-    def __init__(self, summary: str = "You studied four days this week.") -> None:
+    def __init__(
+        self, summary: str = "You studied four days this week.", *, finish_reason: str = "stop"
+    ) -> None:
         self.summary = summary
+        self.finish_reason = finish_reason
         self.requests: list[Any] = []
 
     def platform(self) -> Any:
@@ -448,16 +453,14 @@ class PhrasingInference:
         @asynccontextmanager
         async def opened() -> Any:
             class Work:
-                async def complete(self, request: Any) -> Any:
+                async def complete(self, request: Any) -> Completion:
                     recorder.requests.append(request)
-
-                    class _Message:
-                        content = recorder.summary
-
-                    class _Completion:
-                        message = _Message()
-
-                    return _Completion()
+                    return Completion(
+                        message=WireMessage.assistant(recorder.summary),
+                        usage=Usage(input_tokens=0, cached_input_tokens=0, output_tokens=0),
+                        finish_reason=recorder.finish_reason,
+                        provider_request_id=None,
+                    )
 
             yield Work()
 
@@ -538,6 +541,33 @@ async def test_an_unusable_phrasing_stores_no_recap(
 
     assert result == "0"
     assert notifier.raised == []
+
+
+async def test_a_phrasing_cut_off_at_its_output_bound_stores_no_recap(
+    database: Database, session: AsyncSession
+) -> None:
+    """A recap that stops mid-sentence is not one the student should open: nobody has read it
+    yet, so silence — §17.3's default — is the honest outcome."""
+    user = await account(session)
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    await studied(session, user, week_start, days=2)
+    await session.commit()
+    notifier = RecordingNotifier()
+
+    result = await retention_jobs.generate_weekly_recaps(
+        context(
+            jobs(
+                database,
+                notifier,
+                PhrasingInference(summary="You studied two days and then", finish_reason="length"),
+            )
+        )
+    )
+
+    assert result == "0"
+    assert notifier.raised == []
+    async with database.session() as reread:
+        assert (await reread.execute(select(Recap))).scalars().all() == []
 
 
 async def test_a_deleted_account_is_skipped_by_the_sweep(

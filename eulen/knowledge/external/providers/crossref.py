@@ -199,23 +199,6 @@ class CrossrefProvider:
             if (candidate := _as_candidate(item, language=language)) is not None
         )
 
-    async def lookup(self, doi: str, *, timeout: float) -> CredibilitySignals | None:
-        """One work's credibility signals by DOI."""
-        normalised = normalise_doi(doi)
-        if normalised is None:
-            return None
-        payload = await get_json(
-            self._client,
-            NAME,
-            f"{WORKS_ENDPOINT}/{normalised}",
-            params=self._params(),
-            timeout=timeout,
-        )
-        message = payload.get("message") if isinstance(payload, dict) else None
-        if not isinstance(message, dict):
-            return None
-        return _signals(message)
-
     async def retraction_page(
         self, *, cursor: str, since: str | None, timeout: float
     ) -> tuple[tuple[str, ...], str | None]:

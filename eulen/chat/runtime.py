@@ -74,7 +74,6 @@ class ChatRuntime:
     stream, so they are read directly rather than through the hub."""
 
     settings: AppSettings
-    summaries: SummaryCache
     storage: ObjectStorage
     """§4.3's private bucket, for the attachment routes (§7.6, §26.2).
 
@@ -160,9 +159,7 @@ def build_chat_runtime(
     """
     embed = build_embedder(settings, inference)
     stream = GenerationStream(redis)
-    # §8.6's summary cache, shared: the runner is what computes and reads a compaction, and
-    # the runtime is where the object is assembled. One instance, because two would be two
-    # Redis wrapper objects over one connection and two places a summary could be missed.
+    # §8.6's summary cache: the runner is what computes and reads a compaction.
     summaries = SummaryCache(Cache(redis))
     return ChatRuntime(
         database=database,
@@ -186,7 +183,6 @@ def build_chat_runtime(
         hub=StreamHub(redis),
         redis=redis,
         settings=settings,
-        summaries=summaries,
         storage=storage,
         ingestion=ingestion,
         knowledge=knowledge,

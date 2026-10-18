@@ -10,15 +10,14 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from eulen.data.engine import normalise_database_url
 from tools import scratch
 from tools.scratch import ScratchDatabase
 
 
 async def _exists(database_url: str, name: str) -> bool:
-    engine = create_async_engine(
-        ScratchDatabase(database_url, prefix="probe")._admin_url,
-        connect_args=ScratchDatabase(database_url, prefix="probe").connect_args,
-    )
+    url, connect_args = normalise_database_url(database_url)
+    engine = create_async_engine(url, connect_args=connect_args)
     try:
         async with engine.connect() as connection:
             found = await connection.execute(
@@ -35,7 +34,9 @@ async def test_a_scratch_database_is_migrated_then_dropped(postgres_url: str) ->
     await database.create()
     try:
         assert await _exists(postgres_url, database.name)
-        engine = create_async_engine(database.url, connect_args=database.connect_args)
+        engine = create_async_engine(
+            database.url, connect_args=normalise_database_url(postgres_url)[1]
+        )
         try:
             async with engine.connect() as connection:
                 head = await connection.execute(text("SELECT version_num FROM alembic_version"))

@@ -1,0 +1,86 @@
+"""The dependency audit and the licence gate, as `ci.yml` wires them.
+
+Both are gates whose failure mode is silence: an audit that gained an exception for something that
+ships, or that skipped a package it could not check, still exits 0 and reads as coverage. What is
+asserted here is the shape that keeps a pass meaning something — the deployed set carries no
+exception, the exceptions that exist are dated, nothing the scanner cannot read is skipped — and
+that `build` cannot run without it.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+import yaml  # type: ignore[import-untyped]
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+
+
+def _jobs() -> dict[str, Any]:
+    jobs: dict[str, Any] = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    return jobs
+
+
+def _step(job: str, name: str) -> dict[str, Any]:
+    return next(step for step in _jobs()[job]["steps"] if step.get("name") == name)
+
+
+def _command(job: str, name: str) -> str:
+    return " ".join(str(_step(job, name)["run"]).split())
+
+
+def test_the_deployed_set_is_audited_with_no_exception() -> None:
+    command = _command("audit", "pip-audit the deployed set")
+
+    assert "audit-deployed.txt" in command
+    assert "--ignore-vuln" not in command
+
+
+def test_the_deployed_set_is_what_the_images_install() -> None:
+    """`Procfile` names the two installs; the export must be their union, not a guess."""
+    procfile = (ROOT / "Procfile").read_text(encoding="utf-8")
+    export = _command("audit", "Export the deployed set and every group")
+
+    assert "uv sync --frozen --group ingest" in procfile
+    assert "uv sync --frozen " in procfile
+    assert "--no-dev --group ingest" in export
+    assert "audit-deployed.txt" in export
+
+
+def test_both_audits_read_every_package_and_use_the_pinned_scanner() -> None:
+    """`--strict` makes a package the scanner cannot read a failure instead of a skipped line,
+    and OSV is the source that reads the CPU PyTorch wheels the default one cannot see."""
+    for name in ("pip-audit the deployed set", "pip-audit every dependency group"):
+        command = _command("audit", name)
+
+        assert 'pip-audit==2.10.1" pip-audit' in command, name
+        assert "--strict" in command, name
+        assert "-s osv" in command, name
+        assert "--no-deps --disable-pip" in command, name
+
+
+def test_the_exceptions_are_two_development_advisories_and_each_is_dated() -> None:
+    command = _command("audit", "pip-audit every dependency group")
+    ignored = re.findall(r"--ignore-vuln (\S+)", command)
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert ignored == ["PYSEC-2026-2447", "PYSEC-2026-3046"]
+    for advisory in ignored:
+        assert f"#   {advisory}" in text, f"{advisory} has no reason beside it"
+    assert re.search(r"Review both by 20\d\d-\d\d-\d\d", text), "the exceptions have no review date"
+
+
+def test_build_cannot_run_without_the_audit() -> None:
+    assert "audit" in _jobs()["build"]["needs"]
+
+
+def test_the_licence_gate_runs_after_everything_is_installed() -> None:
+    """The gate reads installed metadata, so it is only as wide as the environment it runs in."""
+    names = [step.get("name") for step in _jobs()["lint"]["steps"]]
+
+    assert names.index("Licences") > names.index("Install dependencies")
+    assert "--all-groups" in _command("lint", "Install dependencies")
+    assert _command("lint", "Licences").endswith("python -m tools.licences")

@@ -202,10 +202,6 @@ class Admission:
     held_credits: Decimal | None = None
     """What the action would have held, on a window refusal — what the student needs."""
 
-    @property
-    def allowed(self) -> bool:
-        return self.reservation is not None
-
 
 @dataclass(frozen=True, slots=True)
 class Recorded:
@@ -343,10 +339,6 @@ class CreditService:
         """The billing account a call is counted under: its vendor, or — for a model, an
         embedding or a transcription — the deployment's inference provider."""
         return self._settings.inference_provider if vendor is None else vendor.value
-
-    @property
-    def holds(self) -> HoldPolicy:
-        return self._holds
 
     @property
     def settings(self) -> AppSettings:

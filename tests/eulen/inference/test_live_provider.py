@@ -7,9 +7,11 @@ and §32.10 requires one thing that a fixture cannot give: *"reproduce the docum
 mode selection."* A recorded fixture answers whatever it was recorded to answer, so it can
 prove the fallback works and cannot prove which path the real route takes.
 
-Every test here **skips** unless a provider is configured in the ambient environment, and
-each one costs real tokens when it runs. That is deliberate and it is the point: the
-answer is only worth having when it came from the endpoint the product will actually use.
+Every test here **skips** unless a provider is configured in the ambient environment — and
+**fails instead under `CI`**, which injects the three variables from the `ci` environment's
+secrets, so a run that cannot reach the route is never read as one that passed. Each one
+costs real tokens when it runs. That is deliberate and it is the point: the answer is only
+worth having when it came from the endpoint the product will actually use.
 
 **What running these settles.** `StructuredResult.fallback_used` on the real route answers
 §32.10's open question with a measurement rather than an assumption: if it is always true,
@@ -26,7 +28,7 @@ import math
 import os
 import secrets
 from collections.abc import Mapping
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 
 import httpx
 import openai
@@ -85,10 +87,30 @@ fails.
 """
 
 
+def cannot_run(reason: str) -> NoReturn:
+    """End a test that could not reach the route: a skip on a developer's machine, a
+    failure under `CI`.
+
+    CI injects the provider from the `ci` environment's secrets (`ci.yml`'s "Inference provider"
+    step) and pays for the funding behind them, so there an unreachable route means a
+    reproduction that quietly stopped running — and a skip reads as a pass.
+    """
+    if os.environ.get("CI"):
+        pytest.fail(f"{reason} CI is configured to run this reproduction.")
+    pytest.skip(reason)
+
+
+def require_provider() -> None:
+    """Skip, or fail under `CI`, unless the three variables are in the ambient environment."""
+    missing = [name for name in REQUIRED if not AMBIENT_ENVIRONMENT.get(name)]
+    if missing:
+        cannot_run(f"No inference provider configured ({', '.join(missing)}).")
+
+
 def _skip_if_unfunded(error: BaseException) -> None:
-    """Skip on an unfunded account; re-raise anything else."""
+    """End the test on an unfunded account; re-raise anything else."""
     if isinstance(error, ProviderRejectedRequestError) and error.status_code == PAYMENT_REQUIRED:
-        pytest.skip(
+        cannot_run(
             "The provider account has no balance, so no generation can be performed. "
             "§32.10's reproduction stays outstanding until funds are added — this is a "
             "provisioning gap, not a passing test."
@@ -98,15 +120,13 @@ def _skip_if_unfunded(error: BaseException) -> None:
 
 @pytest.fixture
 def live_client() -> InferenceClient:
-    """A client against the configured provider, or a skip.
+    """A client against the configured provider, or a skip (a failure under `CI`).
 
     Read from the ambient environment rather than from settings, exactly as the Postgres
     and Redis fixtures are: `isolated_environment` strips every declared variable before
     each test, so a live endpoint cannot be reached by accident — only on purpose.
     """
-    missing = [name for name in REQUIRED if not AMBIENT_ENVIRONMENT.get(name)]
-    if missing:
-        pytest.skip(f"No inference provider configured ({', '.join(missing)}); skipping.")
+    require_provider()
 
     key = AMBIENT_ENVIRONMENT["INFERENCE_API_KEY"]
     return InferenceClient(

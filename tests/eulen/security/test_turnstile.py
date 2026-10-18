@@ -122,12 +122,7 @@ async def test_an_unconfigured_verifier_fails_the_challenge() -> None:
     themselves" would silently disarm §6.3's first rung."""
     verifier = _verifier(lambda _r: httpx2.Response(200, json={"success": True}), secret=None)
 
-    assert verifier.is_configured is False
     assert await verifier.verify("a-real-token") is False
-
-
-async def test_a_configured_verifier_reports_itself_configured() -> None:
-    assert _verifier(lambda _r: httpx2.Response(200, json={"success": True})).is_configured
 
 
 @pytest.mark.parametrize("token", [None, "", "x" * (MAX_TOKEN_LENGTH + 1)])

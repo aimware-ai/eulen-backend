@@ -72,12 +72,6 @@ class TurnstileVerifier:
         self._client = client
         self._secret_key = secret_key
 
-    @property
-    def is_configured(self) -> bool:
-        """Whether a verification secret exists. Costs no I/O, and says nothing about
-        whether Cloudflare answers."""
-        return self._secret_key is not None
-
     async def verify(self, token: str | None, remote_ip: str | None = None) -> bool:
         """Whether `token` is a genuine, unspent Turnstile response.
 

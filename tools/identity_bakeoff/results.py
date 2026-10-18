@@ -51,11 +51,6 @@ class CheckContext:
         self.verdict = UNSUPPORTED
         self.detail = detail
 
-    def fail(self, detail: str) -> None:
-        """The candidate did it wrongly; the check continues so evidence is still gathered."""
-        self.verdict = FAIL
-        self.detail = detail
-
 
 class Recorder:
     """The result file for one candidate in one run."""

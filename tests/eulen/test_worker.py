@@ -496,7 +496,7 @@ async def test_startup_builds_the_collaborators_a_job_needs(
         assert isinstance(context[CONTEXT_DATABASE], Database)
         assert isinstance(context[CONTEXT_HTTP], httpx2.AsyncClient)
         assert isinstance(context[CONTEXT_SETTINGS], AppSettings)
-        assert context[CONTEXT_DATABASE].is_configured
+        assert context[CONTEXT_DATABASE].engine is not None
     finally:
         await on_shutdown(context)
         get_settings.cache_clear()

@@ -78,12 +78,6 @@ def test_grounding_that_renders_nothing_emits_no_block_and_drops_nothing() -> No
     assert len(assembled.messages) == 2
 
 
-def test_the_assembly_serialises_to_its_wire_payload() -> None:
-    payload = _assemble(10**6).payload(attachment_byte_budget=65_536)
-
-    assert [message["role"] for message in payload] == ["system", "user"]
-
-
 def test_deleted_messages_never_reach_the_assembler() -> None:
     kept, deleted = Message.user("kept"), Message.user("deleted")
 

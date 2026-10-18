@@ -114,7 +114,6 @@ def test_an_unconfigured_database_is_built_but_refuses_to_be_used() -> None:
     """
     database = Database(load_settings(Environment.TEST))
 
-    assert not database.is_configured
     with pytest.raises(DatabaseNotConfiguredError):
         _ = database.engine
 

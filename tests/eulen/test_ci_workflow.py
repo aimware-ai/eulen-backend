@@ -113,3 +113,20 @@ def test_an_allowed_skip_states_what_was_excluded(tmp_path: Path) -> None:
     assert "Excluded from this run" in written
     assert "test_diagrams.py" in written
     assert "tests/eulen/knowledge/ingestion tests/eulen/test_worker.py" in written
+
+
+def test_the_jobs_that_read_migrated_secrets_name_the_environment_that_holds_them() -> None:
+    """The 2026-10-18 migration moved the object-storage, inference and web-search values
+    out of repository-level secrets into the `ci` environment's. A job sees an
+    environment's secrets only when it names the environment — a run without the
+    declaration stops at "Object storage" with every value blank — so the two jobs that
+    read them declare it, and no job names another environment."""
+    jobs = _workflow()["jobs"]
+
+    assert jobs["test"]["environment"] == "ci"
+    assert jobs["stop-evaluation"]["environment"] == "ci"
+    declared = {name: job.get("environment") for name, job in jobs.items()}
+    assert {name for name, env in declared.items() if env is not None} <= {
+        "test",
+        "stop-evaluation",
+    }

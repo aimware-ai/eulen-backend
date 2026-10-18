@@ -210,7 +210,6 @@ def test_an_unconfigured_deployment_gets_a_real_stage() -> None:
     stage = rerank.build(model=None)
 
     assert isinstance(stage, NoReranker)
-    assert not stage.is_configured
 
 
 async def test_the_absent_stage_returns_the_candidates_untouched() -> None:
@@ -226,7 +225,6 @@ def test_a_configured_model_gets_the_local_cross_encoder() -> None:
     stage = rerank.build(model="some/cross-encoder")
 
     assert isinstance(stage, CrossEncoderReranker)
-    assert stage.is_configured
 
 
 def test_a_configured_route_gets_the_hosted_reranker() -> None:
@@ -239,7 +237,6 @@ def test_a_configured_route_gets_the_hosted_reranker() -> None:
     )
 
     assert isinstance(stage, HostedReranker)
-    assert stage.is_configured
 
 
 def test_a_route_without_a_model_is_the_absent_state() -> None:

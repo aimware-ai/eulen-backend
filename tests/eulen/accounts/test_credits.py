@@ -372,7 +372,7 @@ async def test_council_is_escape_only(
             now=now,
             hold=Decimal(10),
         )
-    assert allowed.allowed
+    assert allowed.reservation is not None
 
 
 async def test_an_exhausted_window_says_which_one_when_and_what_was_needed(
@@ -453,7 +453,7 @@ async def test_the_concurrency_limit_refuses_the_next_action_until_one_closes(
 
     assert refused.refusal is Refusal.TOO_MANY_ACTIONS
     assert refusal_error(refused).status_code == 429
-    assert allowed.allowed
+    assert allowed.reservation is not None
 
 
 async def test_an_admission_reports_both_budgets(
@@ -896,7 +896,7 @@ async def test_an_overage_funded_action_returns_its_refund_to_overage(
         await metering.release(session, subscription, reservation=overage.reservation, at=now)
         usage = await metering.usage(session, subscription, now)
 
-    assert windows.allowed
+    assert windows.reservation is not None
     assert usage.overage_credits == Decimal(200)
 
 

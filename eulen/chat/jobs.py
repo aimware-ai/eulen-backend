@@ -45,7 +45,7 @@ from eulen.chat.models import Generation, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.runtime import ChatRuntime, memory_lexing
 from eulen.chat.turn import wire_history
-from eulen.inference.client import InferenceError, InferenceRequest
+from eulen.inference.client import InferenceError, InferenceRequest, answer_of
 from eulen.inference.reasoning import effort_for
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message as WireMessage
@@ -299,11 +299,12 @@ async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
             dimensions=_dimensions(path, language),
         ) as attributed:
             completion = await attributed.complete(request)
+        named = answer_of(completion)
     except InferenceError:
         logger.warning("Title generation failed; the thread stays untitled", exc_info=True)
         return "failed"
 
-    title = titles.clean(completion.message.content)
+    title = titles.clean(named)
     if title is None:
         return "unusable"
 

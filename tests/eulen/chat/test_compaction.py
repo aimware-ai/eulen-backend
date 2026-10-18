@@ -290,10 +290,13 @@ async def test_a_summary_whose_boundary_is_not_on_this_lineage_is_not_reused() -
 class _RecordingTurn:
     """A `MeteredTurn` double for the compaction call: records the request, answers once."""
 
-    def __init__(self, content: str = "a summary", *, fails: bool = False) -> None:
+    def __init__(
+        self, content: str = "a summary", *, fails: bool = False, finish_reason: str = "stop"
+    ) -> None:
         self.requests: list[InferenceRequest] = []
         self._content = content
         self._fails = fails
+        self._finish_reason = finish_reason
 
     async def complete(self, request: InferenceRequest, **_: object) -> Completion:
         self.requests.append(request)
@@ -302,7 +305,7 @@ class _RecordingTurn:
         return Completion(
             message=Message.assistant(self._content),
             usage=Usage(input_tokens=10, cached_input_tokens=0, output_tokens=3),
-            finish_reason="stop",
+            finish_reason=self._finish_reason,
             provider_request_id=None,
         )
 
@@ -402,6 +405,27 @@ async def test_a_compaction_that_answered_nothing_is_not_stored() -> None:
     )
 
     assert compacted.summary is None
+    assert await summaries.get(pending.span) is None
+
+
+async def test_a_compaction_cut_off_at_its_output_bound_is_not_stored() -> None:
+    """A summary that stopped mid-thought would stand in for every message it covers, and for
+    the thirty days it is cached; the turn answers from its history uncollapsed instead."""
+    rows = _thread(COMPACTION_THRESHOLD + 5)
+    summaries = _summaries()
+    _, _, pending = await _plan(rows, summaries)
+    assert pending is not None
+
+    compacted = await _runner(summaries)._compact(
+        _RecordingTurn("Notes: the student is revising the Krebs cy", finish_reason="length"),  # type: ignore[arg-type]
+        _prepared(rows, pending),
+        pending,
+        _no_queue,
+    )
+
+    assert compacted.summary is None
+    assert compacted.summarised_prefix == 0
+    assert compacted.compaction is None
     assert await summaries.get(pending.span) is None
 
 

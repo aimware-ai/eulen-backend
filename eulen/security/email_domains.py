@@ -168,8 +168,13 @@ class DisposableDomainRepository:
         return found is not None
 
     async def count(self) -> int:
-        """How many domains the list currently holds. Used by the refresh job's own
-        logging, and by the tests that assert a refresh actually changed something."""
+        """How many domains the list currently holds.
+
+        The only reading of what is *stored* after a `replace` — `replace` returns how many it
+        was handed, not how many it left behind — so the suite that proves a refresh changed
+        something reads this (`tests/eulen/security/test_email_domains.py`, the idempotency and
+        the empty-list cases). The refresh job logs `replace`'s own return instead.
+        """
         result = await self._session.scalars(select(DisposableDomain.domain))
         return len(result.all())
 

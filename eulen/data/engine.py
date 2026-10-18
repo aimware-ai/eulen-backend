@@ -172,12 +172,6 @@ class Database:
         )
 
     @property
-    def is_configured(self) -> bool:
-        """Whether a `DATABASE_URL` was supplied. Costs no I/O, and says nothing about
-        whether the database answers — that is what `probe` is for (§25.5)."""
-        return self._engine is not None
-
-    @property
     def engine(self) -> AsyncEngine:
         """The engine. Raises rather than returning `None`, so callers are not written
         against an optional they cannot do anything useful with."""
