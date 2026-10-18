@@ -734,10 +734,14 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     # §32.40's retraction sweep runs here, on the scheduled queue. It is given the same
     # Crossref client the retrieval path uses rather than a second one, so both identify
     # Eulen with the same contact address in Crossref's polite pool (§21.4).
+    # Its verification also asks OpenAlex, through the retrieval path's own provider, and files
+    # the billed requests as Eulen's spend through the same metering service.
     ctx[CONTEXT_KNOWLEDGE] = RetractionSweep(
         database=ctx[CONTEXT_DATABASE],
         crossref=knowledge.crossref,
+        openalex=knowledge.openalex,
         pacer=knowledge.pacer,
+        metering=metering,
         interval=timedelta(hours=settings.retraction_refresh_hours),
         timeout_seconds=settings.fetch_timeout_seconds,
     )

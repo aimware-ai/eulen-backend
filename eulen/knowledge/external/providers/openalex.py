@@ -39,7 +39,10 @@ spacing or punctuation would produce text no quotation could match.
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Final
+from urllib.parse import quote
 
 import httpx2
 
@@ -252,6 +255,91 @@ class OpenAlexProvider:
             if (candidate := _as_candidate(item, language=language)) is not None
         )
 
+    async def retraction_status(
+        self, *, dois: Sequence[str], ids: Sequence[str], timeout: float
+    ) -> RetractionAnswer:
+        """Whether OpenAlex now flags each of these works as retracted (§32.40).
+
+        **Half of what lets a stored flag be cleared.** OpenAlex's flag is a corroborating signal
+        and Crossref is the authority, but neither is complete: Crossref records no retraction
+        against some papers OpenAlex rightly flags, and OpenAlex marks the retraction *notices*
+        themselves. A flag is therefore cleared only when both now say the work is not retracted
+        (`jobs._withdrawn`), and this is the second voice. `ids` serves a flag with no DOI, which
+        Crossref cannot be asked about at all.
+
+        One billed list request for the DOIs and one for the ids, each at most fifty works. A
+        DOI or id that cannot be written into a filter — a comma or a bar is its separator — is
+        looked up on its own, which OpenAlex does not bill. Unkeyed, nothing is asked and nothing
+        is answered: the exclusion stays.
+        """
+        if not self.available():
+            return RetractionAnswer({}, 0)
+        found: dict[str, bool] = {}
+        billed = 0
+        for field, values in (("doi", dois), ("openalex", ids)):
+            wanted = sorted({value for value in values if value})
+            together = [value for value in wanted if "," not in value and "|" not in value]
+            if together:
+                params: dict[str, Any] = {
+                    "filter": f"{field}:{'|'.join(together)}",
+                    "per-page": len(together),
+                    "select": "id,doi,is_retracted",
+                    "api_key": self._api_key,
+                }
+                if self._mailto:
+                    params["mailto"] = self._mailto
+                payload = await get_json(
+                    self._client, NAME, WORKS_ENDPOINT, params=params, timeout=timeout
+                )
+                billed += 1
+                results = payload.get("results") if isinstance(payload, dict) else None
+                if not isinstance(results, list):
+                    raise ProviderError(NAME, "the response carried no results array")
+                for item in results:
+                    _answered(item, found)
+            for value in (value for value in wanted if value not in together):
+                single: dict[str, Any] = {"select": "id,doi,is_retracted", "api_key": self._api_key}
+                if self._mailto:
+                    single["mailto"] = self._mailto
+                reference = f"doi:{value}" if field == "doi" else value
+                alone = await get_json(
+                    self._client,
+                    NAME,
+                    f"{WORKS_ENDPOINT}/{quote(reference, safe='/:')}",
+                    params=single,
+                    timeout=timeout,
+                    empty_when=lambda response: response.status_code == 404,
+                )
+                _answered(alone, found)
+        return RetractionAnswer(found, billed)
+
+
+@dataclass(frozen=True, slots=True)
+class RetractionAnswer:
+    """What OpenAlex said about a batch of works, and what asking cost."""
+
+    retracted: dict[str, bool]
+    """`is_retracted` for each work OpenAlex returned, under both of its keys — `doi:<doi>` where
+    it has one and `openalex:<id>` — so a caller finds it by whichever it asked with. A work not
+    returned is absent, and absence is not an answer."""
+
+    billed_calls: int
+    """The list requests made, each of which OpenAlex bills one credit for. A lookup of a single
+    work (`/works/doi:<doi>`) is free and is not counted."""
+
+
+def _answered(item: Any, found: dict[str, bool]) -> None:
+    """File one returned work's `is_retracted` under its DOI and its OpenAlex id."""
+    if not isinstance(item, dict) or not isinstance(item.get("is_retracted"), bool):
+        return
+    retracted: bool = item["is_retracted"]
+    doi = normalise_doi(text_field(item, "doi"))
+    if doi is not None:
+        found[f"doi:{doi}"] = retracted
+    identifier = text_field(item, "id").rsplit("/", 1)[-1]
+    if identifier:
+        found[f"openalex:{identifier}"] = retracted
+
 
 def _signals(item: dict[str, Any]) -> CredibilitySignals:
     """The credibility fields OpenAlex supplies (§10.7).
@@ -259,8 +347,10 @@ def _signals(item: dict[str, Any]) -> CredibilitySignals:
     `is_retracted` is read and carried, but OpenAlex is **not** the retraction authority
     here — §32.40 names Crossref/Retraction Watch, and this is a corroborating signal that
     can only ever set the flag (`CredibilityStore.upsert` is `True`-sticky for exactly that
-    reason). Clearing is Crossref's to do: the sweep re-asks it about every flag, and a flag
-    only OpenAlex holds — it also marks retraction *notices* — lasts until it does.
+    reason). Clearing needs both voices: the sweep re-asks Crossref and OpenAlex
+    (`retraction_status`) and clears a flag only when neither holds it any more. OpenAlex marks
+    retraction *notices* retracted and keeps marking them, so they stay excluded; and it flags
+    papers Crossref records no retraction against, so Crossref's silence alone clears nothing.
     """
     identifier = text_field(item, "id")
     external: dict[str, str] = {}
@@ -309,4 +399,10 @@ def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
     )
 
 
-__all__ = ["NAME", "WORKS_ENDPOINT", "OpenAlexProvider", "reconstruct_abstract"]
+__all__ = [
+    "NAME",
+    "WORKS_ENDPOINT",
+    "OpenAlexProvider",
+    "RetractionAnswer",
+    "reconstruct_abstract",
+]

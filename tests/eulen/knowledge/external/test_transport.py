@@ -480,6 +480,146 @@ async def test_a_status_response_with_no_message_is_a_failure_not_an_empty_answe
         await provider.retraction_status(["10.1234/x"], timeout=1.0)
 
 
+# ----------------------------------------------------- OpenAlex retraction status ---
+
+
+def work_record(identifier: str, doi: str | None, *, retracted: bool) -> dict[str, object]:
+    record: dict[str, object] = {
+        "id": f"https://openalex.org/{identifier}",
+        "is_retracted": retracted,
+    }
+    if doi is not None:
+        record["doi"] = f"https://doi.org/{doi}"
+    return record
+
+
+async def test_a_batch_status_reports_each_work_under_both_of_its_keys() -> None:
+    """One billed list request for the DOIs; a caller finds a work by the DOI it asked with or by
+    the OpenAlex id, whichever it holds."""
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        results = [
+            work_record("W1", "10.1234/flagged", retracted=True),
+            work_record("W2", "10.1234/clean", retracted=False),
+        ]
+        return httpx2.Response(200, json={"results": results})
+
+    provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
+
+    answer = await provider.retraction_status(
+        dois=["10.1234/flagged", "10.1234/clean"], ids=[], timeout=1.0
+    )
+
+    assert answer.retracted == {
+        "doi:10.1234/flagged": True,
+        "openalex:W1": True,
+        "doi:10.1234/clean": False,
+        "openalex:W2": False,
+    }
+    assert answer.billed_calls == 1
+    [request] = seen
+    assert request.url.params["filter"] == "doi:10.1234/clean|10.1234/flagged"
+    assert request.url.params["select"] == "id,doi,is_retracted"
+    assert request.url.params["api_key"] == "k"
+
+
+async def test_a_flag_with_no_doi_is_asked_by_its_openalex_id() -> None:
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json={"results": [work_record("W77", None, retracted=False)]})
+
+    provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
+
+    answer = await provider.retraction_status(dois=[], ids=["W77"], timeout=1.0)
+
+    assert answer.retracted == {"openalex:W77": False}
+    assert [r.url.params["filter"] for r in seen] == ["openalex:W77"]
+
+
+async def test_dois_and_ids_are_two_requests_and_two_billed_calls() -> None:
+    provider = OpenAlexProvider(
+        client(lambda r: httpx2.Response(200, json={"results": []})), api_key="k", mailto=None
+    )
+
+    answer = await provider.retraction_status(dois=["10.1/a"], ids=["W1"], timeout=1.0)
+
+    assert (answer.retracted, answer.billed_calls) == ({}, 2)
+
+
+async def test_a_work_openalex_does_not_return_is_absent_not_clean() -> None:
+    provider = OpenAlexProvider(
+        client(lambda r: httpx2.Response(200, json={"results": []})), api_key="k", mailto=None
+    )
+
+    answer = await provider.retraction_status(dois=["10.1234/unknown"], ids=[], timeout=1.0)
+
+    assert answer.retracted == {}
+
+
+async def test_a_doi_with_a_comma_or_a_bar_is_looked_up_alone_and_for_free() -> None:
+    """Both are filter separators, so neither can be written into one. The single-work route is
+    OpenAlex's free one (measured 2026-10-06: 0 credits against 1 for a list), so it is not
+    counted as a billed call."""
+    paths: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.raw_path.decode().split("?")[0])
+        if "6.2" in request.url.path:
+            return httpx2.Response(200, json=work_record("W5", "10.36475/6.2,13", retracted=True))
+        return httpx2.Response(404, text="not found")
+
+    provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
+
+    answer = await provider.retraction_status(
+        dois=["10.36475/6.2,13", "10.1/a|b"], ids=[], timeout=1.0
+    )
+
+    assert answer.retracted == {"doi:10.36475/6.2,13": True, "openalex:W5": True}
+    assert answer.billed_calls == 0
+    assert paths == ["/works/doi:10.1/a%7Cb", "/works/doi:10.36475/6.2%2C13"]
+
+
+async def test_an_unkeyed_openalex_asks_nothing_and_answers_nothing() -> None:
+    def unreachable(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError("an unkeyed OpenAlex must not be asked")
+
+    provider = OpenAlexProvider(client(unreachable), api_key=None, mailto=None)
+
+    answer = await provider.retraction_status(dois=["10.1/a"], ids=["W1"], timeout=1.0)
+
+    assert (answer.retracted, answer.billed_calls) == ({}, 0)
+
+
+async def test_an_openalex_status_failure_is_an_error_not_an_empty_answer() -> None:
+    down = OpenAlexProvider(
+        client(lambda r: httpx2.Response(503, text="unavailable")), api_key="k", mailto=None
+    )
+    garbled = OpenAlexProvider(
+        client(lambda r: httpx2.Response(200, json={"nope": 1})), api_key="k", mailto=None
+    )
+
+    with pytest.raises(ProviderError):
+        await down.retraction_status(dois=["10.1/a"], ids=[], timeout=1.0)
+    with pytest.raises(ProviderError):
+        await garbled.retraction_status(dois=["10.1/a"], ids=[], timeout=1.0)
+
+
+async def test_a_status_query_does_not_count_as_a_search() -> None:
+    """`searches` is the measurement §33.1 item 9 is settled on; a verification must not move
+    it."""
+    provider = OpenAlexProvider(
+        client(lambda r: httpx2.Response(200, json={"results": []})), api_key="k", mailto=None
+    )
+
+    await provider.retraction_status(dois=["10.1/a"], ids=["W1"], timeout=1.0)
+
+    assert provider.searches == 0
+
+
 def test_the_event_loop_is_not_left_holding_anything() -> None:
     """A guard that the module's own fixtures shut their server down: a leaked thread would
     make a later test's port binding intermittent."""

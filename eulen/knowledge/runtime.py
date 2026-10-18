@@ -93,6 +93,11 @@ class KnowledgeRuntime:
     """§32.40's retraction feed, held so the scheduled sweep can reach it without building a
     second Crossref client with a second contact address (§21.4's honest identification)."""
 
+    openalex: OpenAlexProvider
+    """The one OpenAlex provider the retrieval rung searches with, held so the sweep's
+    verification asks about a flag through the same key, contact address and billed-call counter
+    rather than a second instance that §33.1 item 9's measurement would not see."""
+
     firecrawl: FirecrawlClient
     """§10.9's hosted client, held for the same reason `crossref` is: the paper-passages rung,
     the fetch ladder's rung 2 and the monitoring task's configured-or-not answer all read the
@@ -351,6 +356,7 @@ def build_knowledge_runtime(
     )
     crossref = CrossrefProvider(client, contact_email=settings.crossref_contact_email)
     academic = build_academic_providers(settings, client)
+    openalex = next(provider for provider in academic if isinstance(provider, OpenAlexProvider))
     search = websearch.build_provider(
         settings.web_search_provider,
         api_key=settings.web_search_api_key,
@@ -505,6 +511,7 @@ def build_knowledge_runtime(
         rung_ceiling=settings.retrieval_rung_ceiling,
         descent_seconds=settings.retrieval_descent_timeout_seconds,
         crossref=crossref,
+        openalex=openalex,
         firecrawl=firecrawl,
         pacer=pacer,
         ladder=ladder,
