@@ -512,7 +512,99 @@ def _summarise(model: str | None, pairs: list[dict[str, Any]]) -> dict[str, Any]
                 language: fallback_at(chosen, language) for language in languages
             },
         }
+    summary["reconciliation"] = _reconciliation(summary, languages)
+    summary["founder_decision"] = (
+        "F1 (2026-10-18): the floor ships at 0.42. The founders chose the production-balanced "
+        "operating point over the perfect-grounding point (0.28), the maximum-fallback point "
+        "(0.46), and separate per-pipeline floors, on the trade measured under `trade_off`."
+    )
     return summary
+
+
+CANDIDATE_FLOORS: Final = (0.28, 0.42, 0.46)
+"""The three operating points the founders chose between: 0.28 is the largest floor that
+grounds every labelled pair on both pipelines, 0.42 the largest holding ≥95% on the
+production one (the rule that shipped), and 0.46 the point where grounding and fallback
+rates meet."""
+
+TIER1_GROUNDING_FLOOR: Final = 0.78
+TIER1_FALLBACK_FLOOR: Final = 0.9
+"""The lexical pipeline's acceptance floors, kept in `eval/gold/v2/manifest.json` beside
+the pairs they were measured over. Restated here so the reconciliation can say *holds*
+without reaching into the gold set; the manifest is their home."""
+
+RECONCILIATION_NOTE: Final = (
+    "Two Arabic grounding numbers appear in this record and both are correct: 0.952 is the "
+    "production hybrid rung (relevance weighs the strength and cosine arms together) and "
+    "0.819 is the same criterion on the rung degraded to its lexical arm alone (§11.6 — no "
+    "embedder configured, or no vectors written yet), where relevance renormalises onto "
+    "`match_strength` and the vector arm's up-to-0.55 of claim is simply absent. Tier 1 "
+    "measures the lexical pipeline because it must stay deterministic and inference-free; "
+    "the derivation measures the hybrid because that is what production runs. Both are "
+    "gated: the hybrid by the ≥95%-grounding rule that chose 0.42, the lexical by the "
+    "manifest floors the tier-one gate enforces per language."
+)
+
+
+def _reconciliation(summary: dict[str, Any], languages: list[str]) -> dict[str, Any]:
+    """Why the two Arabic numbers both appear, which criteria each pipeline answers to, and
+    what each candidate floor costs in grounded pairs and in external consults.
+
+    Everything here is read out of the cells above rather than restated: a reconciliation
+    that carried its own numbers would be a second place for them to drift.
+    """
+
+    def row(language: str, basis: str, floor: float) -> dict[str, float]:
+        return next(r for r in summary["languages"][language][basis] if r["floor"] == floor)
+
+    acceptance: dict[str, Any] = {}
+    trade: dict[str, Any] = {}
+    for language in languages:
+        hybrid = row(language, "relevance", 0.42)
+        lexical = row(language, "lexical_only", 0.42)
+        acceptance[language] = {
+            "hybrid_grounding_at_0.42": round(float(hybrid["answerable_grounding"]), 4),
+            "hybrid_requires": 0.95,
+            "hybrid_holds": float(hybrid["answerable_grounding"]) >= 0.95,
+            "lexical_grounding_at_0.42": round(float(lexical["answerable_grounding"]), 4),
+            "lexical_grounding_requires": TIER1_GROUNDING_FLOOR,
+            "lexical_grounding_holds": float(lexical["answerable_grounding"])
+            >= TIER1_GROUNDING_FLOOR,
+            "lexical_fallback_at_0.42": round(float(lexical["unanswerable_fallback"]), 4),
+            "lexical_fallback_requires": TIER1_FALLBACK_FLOOR,
+            "lexical_fallback_holds": float(lexical["unanswerable_fallback"])
+            >= TIER1_FALLBACK_FLOOR,
+        }
+        trade[language] = {
+            f"{floor:.2f}": {
+                "hybrid_answerable_not_grounded_per_100": round(
+                    (1 - float(row(language, "relevance", floor)["answerable_grounding"])) * 100, 1
+                ),
+                "hybrid_unanswerable_falls_through_per_100": round(
+                    float(row(language, "relevance", floor)["unanswerable_fallback"]) * 100, 1
+                ),
+                "lexical_answerable_not_grounded_per_100": round(
+                    (1 - float(row(language, "lexical_only", floor)["answerable_grounding"])) * 100,
+                    1,
+                ),
+                "lexical_unanswerable_falls_through_per_100": round(
+                    float(row(language, "lexical_only", floor)["unanswerable_fallback"]) * 100, 1
+                ),
+            }
+            for floor in CANDIDATE_FLOORS
+        }
+    return {
+        "note": RECONCILIATION_NOTE,
+        "acceptance_criteria": acceptance,
+        "trade_off": trade,
+        "cost_of_a_fallthrough": (
+            "One fall-through per 100 unanswerable turns is one academic-rung consult "
+            "(OpenAlex metered at $1 per 1,000 searches; Crossref free) plus one web search "
+            "and the seconds they add inside the descent's eight-second budget. One "
+            "answerable pair not grounded per 100 is one question answered from the web that "
+            "the student's own material could have answered."
+        ),
+    }
 
 
 def _parser() -> argparse.ArgumentParser:

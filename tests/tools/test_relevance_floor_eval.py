@@ -55,6 +55,31 @@ def test_each_recommendation_rule_takes_the_largest_floor_its_bound_allows() -> 
     assert report["recommendation"]["point_95"]["answerable_grounding"] == {"en": 0.95}
 
 
+def test_the_reconciliation_flags_the_gates_from_the_same_cells_the_curves_carry() -> None:
+    """The two Arabic numbers are reconciled in prose; the acceptance flags are computed,
+    so a gate that stops holding says so in the record rather than in somebody's memory.
+    The trade states the choice the founders made per hundred pairs, at the three operating
+    points they chose between."""
+    strong = relevance_floor_eval._summarise(
+        "test-model", [_pair(f"strong-{index}", 0.6, 0.2) for index in range(3)]
+    )
+    weak = relevance_floor_eval._summarise("test-model", [_pair("weak", 0.1, 0.2)])
+
+    assert strong["reconciliation"]["acceptance_criteria"]["en"]["hybrid_holds"] is True
+    assert strong["reconciliation"]["acceptance_criteria"]["en"]["lexical_grounding_holds"] is True
+    assert weak["reconciliation"]["acceptance_criteria"]["en"]["hybrid_holds"] is False
+    assert sorted(strong["reconciliation"]["trade_off"]["en"]) == ["0.28", "0.42", "0.46"]
+    # The fixture's unanswerable stray sits at 0.2, beneath every candidate floor: each one
+    # sends all of them through, which is the number the trade records.
+    assert (
+        strong["reconciliation"]["trade_off"]["en"]["0.42"][
+            "hybrid_unanswerable_falls_through_per_100"
+        ]
+        == 100.0
+    )
+    assert "founder_decision" in strong
+
+
 def test_recorded_vectors_load_under_the_model_they_were_embedded_with(
     tmp_path: Path,
 ) -> None:

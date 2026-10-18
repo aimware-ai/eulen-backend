@@ -1,5 +1,6 @@
 {
-  "derived_at": "2026-10-18T06:00:56.090252+00:00",
+  "derived_at": "2026-10-18T13:28:32.070388+00:00",
+  "founder_decision": "F1 (2026-10-18): the floor ships at 0.42. The founders chose the production-balanced operating point over the perfect-grounding point (0.28), the maximum-fallback point (0.46), and separate per-pipeline floors, on the trade measured under `trade_off`.",
   "k": 8,
   "languages": {
     "all": {
@@ -2042,6 +2043,76 @@
       "unanswerable_fallback": {
         "ar": 0.8571428571428572,
         "en": 0.9245283018867925
+      }
+    }
+  },
+  "reconciliation": {
+    "acceptance_criteria": {
+      "ar": {
+        "hybrid_grounding_at_0.42": 0.9524,
+        "hybrid_holds": true,
+        "hybrid_requires": 0.95,
+        "lexical_fallback_at_0.42": 0.9429,
+        "lexical_fallback_holds": true,
+        "lexical_fallback_requires": 0.9,
+        "lexical_grounding_at_0.42": 0.819,
+        "lexical_grounding_holds": true,
+        "lexical_grounding_requires": 0.78
+      },
+      "en": {
+        "hybrid_grounding_at_0.42": 0.9906,
+        "hybrid_holds": true,
+        "hybrid_requires": 0.95,
+        "lexical_fallback_at_0.42": 0.9717,
+        "lexical_fallback_holds": true,
+        "lexical_fallback_requires": 0.9,
+        "lexical_grounding_at_0.42": 0.9528,
+        "lexical_grounding_holds": true,
+        "lexical_grounding_requires": 0.78
+      }
+    },
+    "cost_of_a_fallthrough": "One fall-through per 100 unanswerable turns is one academic-rung consult (OpenAlex metered at $1 per 1,000 searches; Crossref free) plus one web search and the seconds they add inside the descent's eight-second budget. One answerable pair not grounded per 100 is one question answered from the web that the student's own material could have answered.",
+    "note": "Two Arabic grounding numbers appear in this record and both are correct: 0.952 is the production hybrid rung (relevance weighs the strength and cosine arms together) and 0.819 is the same criterion on the rung degraded to its lexical arm alone (\u00a711.6 \u2014 no embedder configured, or no vectors written yet), where relevance renormalises onto `match_strength` and the vector arm's up-to-0.55 of claim is simply absent. Tier 1 measures the lexical pipeline because it must stay deterministic and inference-free; the derivation measures the hybrid because that is what production runs. Both are gated: the hybrid by the \u226595%-grounding rule that chose 0.42, the lexical by the manifest floors the tier-one gate enforces per language.",
+    "trade_off": {
+      "ar": {
+        "0.28": {
+          "hybrid_answerable_not_grounded_per_100": 0.0,
+          "hybrid_unanswerable_falls_through_per_100": 27.6,
+          "lexical_answerable_not_grounded_per_100": 4.8,
+          "lexical_unanswerable_falls_through_per_100": 69.5
+        },
+        "0.42": {
+          "hybrid_answerable_not_grounded_per_100": 4.8,
+          "hybrid_unanswerable_falls_through_per_100": 85.7,
+          "lexical_answerable_not_grounded_per_100": 18.1,
+          "lexical_unanswerable_falls_through_per_100": 94.3
+        },
+        "0.46": {
+          "hybrid_answerable_not_grounded_per_100": 8.6,
+          "hybrid_unanswerable_falls_through_per_100": 93.3,
+          "lexical_answerable_not_grounded_per_100": 19.0,
+          "lexical_unanswerable_falls_through_per_100": 96.2
+        }
+      },
+      "en": {
+        "0.28": {
+          "hybrid_answerable_not_grounded_per_100": 0.0,
+          "hybrid_unanswerable_falls_through_per_100": 7.5,
+          "lexical_answerable_not_grounded_per_100": 0.9,
+          "lexical_unanswerable_falls_through_per_100": 75.5
+        },
+        "0.42": {
+          "hybrid_answerable_not_grounded_per_100": 0.9,
+          "hybrid_unanswerable_falls_through_per_100": 92.5,
+          "lexical_answerable_not_grounded_per_100": 4.7,
+          "lexical_unanswerable_falls_through_per_100": 97.2
+        },
+        "0.46": {
+          "hybrid_answerable_not_grounded_per_100": 0.9,
+          "hybrid_unanswerable_falls_through_per_100": 97.2,
+          "lexical_answerable_not_grounded_per_100": 6.6,
+          "lexical_unanswerable_falls_through_per_100": 99.1
+        }
       }
     }
   },

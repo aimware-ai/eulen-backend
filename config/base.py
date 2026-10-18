@@ -611,7 +611,11 @@ class AppSettings(BaseSettings):
     title-queries share vocabulary with their passages and real student phrasing does so
     less; the perfect-grounding operating point (0.28) and the equal-rates point (0.46)
     are recorded beside it in the evidence, and moving this default means re-deriving
-    against that record, not retuning by feel. The visual arm's single cosine arm is
+    against that record, not retuning by feel. **Confirmed by the founders, 2026-10-18**, on
+    the per-hundred-pairs trade the same evidence states (`reconciliation.trade_off`) —
+    including the two Arabic grounding numbers it reconciles: 0.952 is this, the production
+    rung; 0.819 is the same criterion on §11.6's degraded one-armed rung, which the gold
+    manifest's own floors gate instead. The visual arm's single cosine arm is
     governed by the same number (`ranking.rank_pages`).
 
     The external rungs take no floor: the academic rung's spine is a
