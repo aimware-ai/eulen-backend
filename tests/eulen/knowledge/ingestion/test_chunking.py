@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import pytest
 
+from eulen.knowledge import text as text_tools
 from eulen.knowledge.geometry import Rect
 from eulen.knowledge.ingestion.chunking import (
     DEFAULT_CHARACTERS,
+    DEFAULT_OVERLAP,
     Chunk,
     chunk,
     union,
@@ -259,6 +261,127 @@ def test_a_trailing_fragment_is_folded_back_rather_than_dropped() -> None:
     chunks = chunk(document, target_characters=500, overlap_characters=0)
 
     assert "Q.E.D." in "".join(piece.text for piece in chunks)
+
+
+# ------------------------------------- §10.12: a cut falls between words, not inside one ---
+
+LONG_PARAGRAPH = " ".join(f"clause{index}" for index in range(200))
+"""One block longer than a chunk, with no sentence-final punctuation anywhere in it.
+
+That shape is not the exception: `_SENTENCE` needs a sentence-final mark to split on, so a
+dense page of Arabic and a run-on English paragraph both pass `DEFAULT_CHARACTERS` without one
+and are cut on length instead. Every word here is distinct, so a word that survived is the word
+that survived rather than a substring of its neighbour.
+"""
+
+
+def _long_paragraph() -> ParsedDocument:
+    return ParsedDocument(
+        pages=(ParsedPage(number=1, blocks=(_block(LONG_PARAGRAPH, page=1, top=0.2),)),)
+    )
+
+
+def test_a_cut_falls_between_words_and_never_inside_one() -> None:
+    """A severed word is in *neither* chunk, so a quotation containing it matches no chunk.
+
+    This is the reported Arabic case — `تطوير` cut as `ت` | `طوير` — and the English one beside
+    it, `expressing` cut as `exp` | `ressing`. §10.12 reads the cited chunk's own text, so each
+    becomes `Verdict.QUOTE_NOT_FOUND`: a wasted turn and a corrective regeneration charged to
+    Eulen (§18.9 Group B).
+    """
+    chunks = chunk(_long_paragraph())
+
+    assert len(chunks) > 1
+    for piece in chunks:
+        start = LONG_PARAGRAPH.index(piece.text)
+        end = start + len(piece.text)
+        assert start == 0 or LONG_PARAGRAPH[start - 1] == " "
+        assert end == len(LONG_PARAGRAPH) or LONG_PARAGRAPH[end] == " "
+
+
+def test_every_word_of_the_document_survives_in_some_chunk() -> None:
+    seen: set[str] = set()
+    for piece in chunk(_long_paragraph()):
+        seen |= set(piece.text.split())
+
+    assert seen == set(LONG_PARAGRAPH.split())
+
+
+def test_a_cut_is_rejoined_without_inventing_a_paragraph_break() -> None:
+    """The document had one block and one run of words; a chunk may not add a break to it.
+
+    §10.12 compares a chunk's own words, so a paragraph break the document never wrote puts the
+    chunk's text somewhere other than where the document's is — and it lands mid-sentence, at
+    exactly the seam a quotation is most likely to straddle.
+    """
+    assert all("\n\n" not in piece.text for piece in chunk(_long_paragraph()))
+
+
+def test_every_quotation_the_document_supports_verifies_against_some_chunk() -> None:
+    """§10.12's guarantee, held across every seam the document is cut at.
+
+    `citations.verify` runs `knowledge.text.contains` against the cited chunk's body alone, with
+    no adjacent-chunk fallback, so a quotation that is in no chunk is `QUOTE_NOT_FOUND`. This
+    walks the document's own words and requires every window to be quotable from somewhere —
+    including the windows that straddle a boundary.
+    """
+    bodies = [piece.text for piece in chunk(_long_paragraph())]
+    words = LONG_PARAGRAPH.split()
+    windows = [" ".join(words[start : start + 8]) for start in range(len(words) - 8)]
+
+    unverified = [
+        window
+        for window in windows
+        if not any(text_tools.contains(body, window) >= 0 for body in bodies)
+    ]
+
+    assert bodies and unverified == []
+
+
+def test_a_block_longer_than_the_overlap_travels_as_its_closing_fragment() -> None:
+    """The carry is bounded by the budget, not by the length of the block that ends the group.
+
+    Carrying nothing is what left a claim straddling a boundary in neither chunk (§10.12);
+    carrying the whole block is what would make the next chunk two-thirds a copy of the last.
+    """
+    left = " ".join(f"alpha{index}" for index in range(70))
+    right = " ".join(f"beta{index}" for index in range(70))
+    document = ParsedDocument(
+        pages=(
+            ParsedPage(
+                number=1,
+                blocks=(_block(left, page=1, top=0.1), _block(right, page=1, top=0.5)),
+            ),
+        )
+    )
+
+    chunks = chunk(document, target_characters=900, overlap_characters=DEFAULT_OVERLAP)
+
+    assert len(chunks) == 2
+    head, _, rest = chunks[1].text.partition("\n\n")
+    assert left.endswith(head), "the later chunk does not open on the earlier block"
+    assert 0 < len(head) <= DEFAULT_OVERLAP, "the carry is not bounded by the budget"
+    assert rest == right
+    seam = " ".join((*left.split()[-4:], *right.split()[:4]))
+    assert text_tools.contains(chunks[1].text, seam) >= 0
+
+
+def test_an_overlap_of_zero_carries_nothing() -> None:
+    """`ingestion_chunk_overlap_characters` is `ge=0`, so zero has to mean zero."""
+    left = " ".join(f"alpha{index}" for index in range(70))
+    right = " ".join(f"beta{index}" for index in range(70))
+    document = ParsedDocument(
+        pages=(
+            ParsedPage(
+                number=1,
+                blocks=(_block(left, page=1, top=0.1), _block(right, page=1, top=0.5)),
+            ),
+        )
+    )
+
+    chunks = chunk(document, target_characters=900, overlap_characters=0)
+
+    assert [piece.text for piece in chunks] == [left, right]
 
 
 # ------------------------------------------------------------------- quality flags ---
