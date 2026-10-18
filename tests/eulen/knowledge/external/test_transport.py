@@ -385,64 +385,99 @@ async def test_a_malformed_provider_envelope_raises() -> None:
         )
 
 
-# --------------------------------------------------------------- Crossref lookup ---
+# ------------------------------------------------------- Crossref retraction status ---
 
 
-async def test_a_doi_lookup_returns_credibility_signals() -> None:
-    """The refresh path reads signals rather than another copy of an abstract already in the
-    corpus."""
-    payload = {
-        "message": {
-            "DOI": "10.1234/x",
-            "is-referenced-by-count": 42,
-            "issued": {"date-parts": [[2021, 5, 3]]},
-        }
-    }
-    provider = CrossrefProvider(
-        client(lambda r: httpx2.Response(200, json=payload)), contact_email=None
+def work(doi: str, *updates: str) -> dict[str, object]:
+    """A Crossref work as the list route returns it: the notices that retract it, if any, are
+    on `updated-by`, one entry per source that recorded it."""
+    return {"DOI": doi, "updated-by": [{"type": update} for update in updates]}
+
+
+async def test_a_batch_status_reports_each_work_crossref_returns() -> None:
+    """One request for the whole batch, and each work answered by what *its own* record lists."""
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        items = [work("10.1234/RETRACTED", "retraction", "erratum"), work("10.1234/CLEAN")]
+        return httpx2.Response(200, json={"message": {"items": items}})
+
+    provider = CrossrefProvider(client(handler), contact_email=None)
+
+    status = await provider.retraction_status(
+        ["https://doi.org/10.1234/Retracted", "10.1234/clean"], timeout=1.0
     )
 
-    signals = await provider.lookup("https://doi.org/10.1234/X", timeout=1.0)
-
-    assert signals is not None
-    assert signals.doi == "10.1234/x"
-    assert signals.citation_count == 42
-    assert signals.year == 2021
-    assert not signals.retracted
+    assert status == {"10.1234/retracted": True, "10.1234/clean": False}
+    [request] = seen
+    assert request.url.params["filter"] == "doi:10.1234/clean,doi:10.1234/retracted"
+    assert request.url.params["select"] == "DOI,updated-by"
 
 
-async def test_a_lookup_of_a_retracted_doi_reports_it() -> None:
-    payload = {
-        "message": {
-            "DOI": "10.1234/x",
-            "update-to": [{"type": "retraction", "DOI": "10.1234/x"}],
-        }
-    }
+async def test_a_work_crossref_does_not_return_is_absent_not_clean() -> None:
+    """**"Not here" is not "not retracted".** A DOI registered elsewhere is simply not
+    Crossref's, and the caller clears a flag only on an explicit `False`."""
     provider = CrossrefProvider(
-        client(lambda r: httpx2.Response(200, json=payload)), contact_email=None
+        client(lambda r: httpx2.Response(200, json={"message": {"items": []}})),
+        contact_email=None,
     )
 
-    signals = await provider.lookup("10.1234/x", timeout=1.0)
-
-    assert signals is not None
-    assert signals.retracted
+    assert await provider.retraction_status(["10.48550/arxiv.2312.03607"], timeout=1.0) == {}
 
 
-async def test_a_lookup_without_a_doi_asks_nothing() -> None:
+async def test_a_retraction_notice_is_not_itself_reported_retracted() -> None:
+    """The relation is recorded in both directions: the notice carries the work it retracts on
+    `update-to`, the work carries the notice on `updated-by`. Only the second is about the work
+    asked for — reading the first would mark the announcement and miss the paper."""
+    notice = {"DOI": "10.1234/notice", "update-to": [{"type": "retraction", "DOI": "10.1234/x"}]}
+    provider = CrossrefProvider(
+        client(lambda r: httpx2.Response(200, json={"message": {"items": [notice]}})),
+        contact_email=None,
+    )
+
+    assert await provider.retraction_status(["10.1234/notice"], timeout=1.0) == {
+        "10.1234/notice": False
+    }
+
+
+async def test_a_doi_with_a_comma_is_asked_for_on_its_own() -> None:
+    """The list route's `doi` filter is comma-separated, so a DOI containing one cannot be
+    written into it; it is asked for at the work's own address, where a `404` is a work
+    Crossref does not hold."""
+    paths: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.raw_path.decode())
+        if "6.2" in request.url.path:
+            return httpx2.Response(200, json={"message": work("10.36475/6.2,13", "retraction")})
+        return httpx2.Response(404, text="Resource not found.")
+
+    provider = CrossrefProvider(client(handler), contact_email=None)
+
+    status = await provider.retraction_status(["10.36475/6.2,13", "10.36475/7,1"], timeout=1.0)
+
+    assert status == {"10.36475/6.2,13": True}
+    assert paths == ["/works/10.36475/6.2%2C13", "/works/10.36475/7%2C1"]
+
+
+async def test_a_status_request_with_nothing_to_ask_asks_nothing() -> None:
     def unreachable(request: httpx2.Request) -> httpx2.Response:
-        raise AssertionError("an absent DOI should not have been looked up")
+        raise AssertionError("no DOI was given, so nothing should have been asked")
 
     provider = CrossrefProvider(client(unreachable), contact_email=None)
 
-    assert await provider.lookup("", timeout=1.0) is None
+    assert await provider.retraction_status(["", "not a doi"], timeout=1.0) == {}
 
 
-async def test_a_lookup_with_no_message_returns_nothing() -> None:
+async def test_a_status_response_with_no_message_is_a_failure_not_an_empty_answer() -> None:
+    """An answer that cannot be read must not look like "nothing is retracted"."""
     provider = CrossrefProvider(
         client(lambda r: httpx2.Response(200, json={"nope": 1})), contact_email=None
     )
 
-    assert await provider.lookup("10.1/x", timeout=1.0) is None
+    with pytest.raises(ProviderError):
+        await provider.retraction_status(["10.1234/x"], timeout=1.0)
 
 
 # ------------------------------------------------------------- OpenAlex lookup ---

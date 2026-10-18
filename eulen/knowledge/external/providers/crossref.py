@@ -28,7 +28,9 @@ and is not relied on for coverage. What it is relied on for is the exclusion abo
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from typing import Any, Final
+from urllib.parse import quote
 
 import httpx2
 
@@ -199,22 +201,59 @@ class CrossrefProvider:
             if (candidate := _as_candidate(item, language=language)) is not None
         )
 
-    async def lookup(self, doi: str, *, timeout: float) -> CredibilitySignals | None:
-        """One work's credibility signals by DOI."""
-        normalised = normalise_doi(doi)
-        if normalised is None:
-            return None
-        payload = await get_json(
-            self._client,
-            NAME,
-            f"{WORKS_ENDPOINT}/{normalised}",
-            params=self._params(),
-            timeout=timeout,
-        )
-        message = payload.get("message") if isinstance(payload, dict) else None
-        if not isinstance(message, dict):
-            return None
-        return _signals(message)
+    async def retraction_status(self, dois: Sequence[str], *, timeout: float) -> dict[str, bool]:
+        """Whether Crossref lists a retraction against each of these works (§32.40).
+
+        **The answer that lets a stored flag be cleared.** The feed `retraction_page` walks only
+        ever adds: a work whose notice is later withdrawn, or that a provider flagged without
+        Crossref ever listing it, drops out of the feed without a trace. Asking about the work
+        itself is the only way to learn that nothing is held against it any more.
+
+        **A work Crossref does not return is absent from the result, and absence is not an
+        answer.** Crossref indexes what its members deposit; a DOI registered elsewhere (DataCite
+        issues the preprint servers' and the repositories') is simply not here, and "not here"
+        says nothing about whether it was retracted. The caller clears a flag only on a `False`
+        this method returns.
+
+        DOIs are asked in one request through the list route's `doi` filter, whose separator is
+        a comma: a DOI that contains one cannot be written into it, so it is asked for on its own
+        at the work's own address.
+        """
+        wanted = {doi for raw in dois if (doi := normalise_doi(raw)) is not None}
+        found: dict[str, bool] = {}
+        batch = sorted(doi for doi in wanted if "," not in doi)
+        if batch:
+            payload = await get_json(
+                self._client,
+                NAME,
+                WORKS_ENDPOINT,
+                params=self._params(
+                    filter=",".join(f"doi:{doi}" for doi in batch),
+                    rows=len(batch),
+                    select="DOI,updated-by",
+                ),
+                timeout=timeout,
+            )
+            message = payload.get("message") if isinstance(payload, dict) else None
+            if not isinstance(message, dict):
+                raise ProviderError(NAME, "the response carried no message")
+            for item in message.get("items") or ():
+                doi = normalise_doi(text_field(item, "DOI", "doi"))
+                if doi in wanted:
+                    found[doi] = _is_retracted(item)
+        for doi in sorted(doi for doi in wanted if "," in doi):
+            payload = await get_json(
+                self._client,
+                NAME,
+                f"{WORKS_ENDPOINT}/{quote(doi, safe='/')}",
+                params=self._params(),
+                timeout=timeout,
+                empty_when=lambda response: response.status_code == 404,
+            )
+            message = payload.get("message") if isinstance(payload, dict) else None
+            if isinstance(message, dict):
+                found[doi] = _is_retracted(message)
+        return found
 
     async def retraction_page(
         self, *, cursor: str, since: str | None, timeout: float
@@ -281,6 +320,21 @@ def _retracted_dois(item: object) -> tuple[str, ...]:
     return tuple(found)
 
 
+def _is_retracted(item: object) -> bool:
+    """Whether a work's own Crossref record lists a retraction notice against it.
+
+    The relation is recorded on both ends and in opposite directions: the notice carries the
+    work it retracts in `update-to` (which `_retracted_dois` reads, to enumerate them), and the
+    work carries the notices that retract it in `updated-by`. Only the second says anything
+    about *this* work — reading `update-to` here would mark a retraction notice retracted and
+    leave the retracted paper clean.
+    """
+    updates = item.get("updated-by") if isinstance(item, dict) else None
+    return isinstance(updates, list) and any(
+        text_field(update, "type").casefold() == "retraction" for update in updates
+    )
+
+
 def _items(payload: object) -> list[Any]:
     message = payload.get("message") if isinstance(payload, dict) else None
     items = message.get("items") if isinstance(message, dict) else None
@@ -303,7 +357,7 @@ def _signals(item: dict[str, Any]) -> CredibilitySignals:
         doi=normalise_doi(text_field(item, "DOI", "doi")),
         citation_count=int_field(item, "is-referenced-by-count"),
         year=_year(item),
-        retracted=bool(_retracted_dois(item)),
+        retracted=_is_retracted(item),
     )
 
 

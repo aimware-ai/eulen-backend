@@ -293,7 +293,8 @@ class CredibilityStore:
 
         `retracted` is the one exception: it is `True`-sticky within a write, because a
         provider that does not mention a retraction has not withdrawn one. Clearing it is the
-        scheduled sweep's job, where a full re-read of Crossref's answer is the evidence.
+        scheduled sweep's job (`settle_retractions`), where Crossref's own answer about the
+        work is the evidence.
 
         **Two turns can meet one new paper at the same moment**, and both find nothing to
         merge into. The insert is therefore a SAVEPOINT: the second one waits on the unique
@@ -371,6 +372,75 @@ class CredibilityStore:
             if record is not None:
                 marked += 1
         return marked
+
+    async def oldest_retractions(
+        self, session: AsyncSession, *, before: datetime, limit: int
+    ) -> list[str]:
+        """The DOIs of the flags that have gone longest without Crossref being asked (§32.40).
+
+        What `fetched_at` is for (`SourceRecord.fetched_at`): the oldest belief is the next one
+        re-checked, so a flag's age is bounded by the pass's budget rather than by luck. A turn
+        never refreshes a flagged row — `candidate_ranking.rank` skips what the store already
+        excludes — so its `fetched_at` is when the flag was written or last confirmed.
+
+        `before` leaves out what the caller has itself just written or confirmed. A flag with no
+        DOI cannot be put to Crossref and is not returned; nothing here can settle it.
+        """
+        found = await session.execute(
+            select(SourceRecord.doi)
+            .where(
+                SourceRecord.retracted.is_(True),
+                SourceRecord.doi.is_not(None),
+                SourceRecord.fetched_at < before,
+            )
+            .order_by(SourceRecord.fetched_at, SourceRecord.id)
+            .limit(limit)
+        )
+        return [doi for doi in found.scalars() if doi]
+
+    async def settle_retractions(
+        self,
+        session: AsyncSession,
+        asked: Iterable[str],
+        verdicts: Mapping[str, bool],
+        *,
+        now: datetime,
+    ) -> int:
+        """Record what Crossref said when these flagged DOIs were asked about. Returns how many
+        flags were cleared (§32.40).
+
+        **A flag is cleared on a `False` and on nothing else.** `verdicts` holds an entry only
+        for a work Crossref returned, so a DOI it does not hold, a request that failed and a
+        work still listed as retracted all keep the exclusion — the direction a mistake costs
+        the least in, since a paper wrongly excluded is one source among many and a retracted
+        one wrongly allowed is the failure §32.40 exists to prevent.
+
+        Every DOI asked about has its `fetched_at` moved to `now`, answered or not: it is what
+        takes the DOI to the back of `oldest_retractions`' order, and a DOI Crossref cannot answer
+        for would otherwise be asked about first on every pass and starve those behind it.
+
+        A cleared flag is not a settled fact: a provider that reports the work retracted again
+        — OpenAlex flags retraction *notices*, which Crossref never lists as retracted — sets it
+        on the next turn that meets the work, and the next pass clears it once more. Until then
+        it excludes, which is the safe side of the same asymmetry.
+
+        In DOI order, for the reason `set_retracted` gives.
+        """
+        cleared = 0
+        for doi in sorted(set(asked)):
+            record = (
+                await session.execute(
+                    select(SourceRecord).where(SourceRecord.doi == doi).with_for_update()
+                )
+            ).scalar_one_or_none()
+            if record is None:
+                continue
+            if record.retracted and verdicts.get(doi) is False:
+                record.retracted = False
+                cleared += 1
+            record.fetched_at = now
+        await session.flush()
+        return cleared
 
 
 __all__ = [

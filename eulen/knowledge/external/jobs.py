@@ -24,7 +24,8 @@ difference is the difference between a stale exclusion list and no exclusion lis
 **Idempotent, as §24.3 requires.** Running it twice marks the same DOIs retracted twice,
 which is the same state; the successor insert is `ON CONFLICT DO NOTHING`; and
 `CredibilityStore.upsert` is `True`-sticky on `retracted`, so a re-run cannot un-retract
-anything.
+anything. The one thing that clears a flag is the verification pass below, and running that
+twice asks Crossref the same question twice.
 
 **Paced, and as background work** (§32.73). Every page passes the same gate every vendor call
 passes, and it passes it as *background*: the sweep has a schedule and no student waiting, so
@@ -34,8 +35,18 @@ unpaced — its convergence is already spread across runs by `BOOTSTRAP_PAGES`.
 
 **A failed sweep leaves the stored exclusions alone.** The list is never cleared and then
 rebuilt: a Crossref outage mid-rebuild would silently disarm the one hard gate in the
-credibility stack, which is far worse than a list that is a day stale. Marking is additive
-and only additive.
+credibility stack, which is far worse than a list that is a day stale. The walk above only
+adds.
+
+**Flags are checked against Crossref too, because the walk can only ever add** (§32.40:
+"status refreshed on a schedule against Crossref"). A notice that is withdrawn leaves the
+feed without a trace, and OpenAlex's `is_retracted` — a corroborating signal, not the
+authority — sets the flag on retraction *notices* that Crossref never lists as retracted. So
+each run also asks Crossref about the flags it has gone longest without asking about, and
+clears one only when Crossref returns the work and lists no retraction against it. A work it
+does not return, a failed request and a work still listed all leave the flag as it was; this
+is the same rule that keeps an outage from disarming the gate, applied to the one place the
+gate can be lowered.
 """
 
 from __future__ import annotations
@@ -110,15 +121,64 @@ second, twenty pages is twenty seconds of wall clock even before Crossref answer
 reaches the ceiling stops cleanly and resumes the same window next time.
 """
 
+VERIFY_BATCH: Final = 50
+"""How many flagged DOIs one verification request asks Crossref about.
+
+Every DOI is written into one request's filter, so this bounds its length; fifty keeps it a few
+kilobytes and the answer to one page."""
+
+VERIFY_BATCHES: Final = 80
+"""How many verification requests one run may make: four thousand DOIs, the same ceiling as the
+walk's `BOOTSTRAP_PAGES`, for the same reason.
+
+The first sweep catalogues the whole retraction corpus, so the flags to verify number in the
+tens of thousands and a pass that tried them all would hit `JOB_TIMEOUT_SECONDS`. Oldest first
+(`CredibilityStore.oldest_retractions`), a flag's age is bounded by the corpus over this budget
+rather than being open-ended; and §32.73 paces each request as it does each page."""
+
+
+async def _verify_flags(sweep: RetractionSweep, *, started: datetime) -> int:
+    """Ask Crossref about the oldest flags and clear what it no longer lists (§32.40).
+
+    `started` keeps the pass off what this run has itself just marked, which Crossref listed
+    minutes ago and has nothing to add about. Each batch is committed on its own, so a failure
+    part-way costs the batches not yet asked and leaves every flag as it was.
+    """
+    store = CredibilityStore()
+    cleared = 0
+    for _ in range(VERIFY_BATCHES):
+        async with sweep.database.session() as session:
+            held = await store.oldest_retractions(session, before=started, limit=VERIFY_BATCH)
+        if not held:
+            break
+        async with sweep.pacer.reserve(
+            CROSSREF, timeout_seconds=sweep.timeout_seconds, background=True
+        ) as decision:
+            if not decision.allowed:
+                logger.info(
+                    "The retraction verification reached the vendor's own ceiling; "
+                    "the next run continues with the oldest flags",
+                    extra={"cleared_so_far": cleared},
+                )
+                break
+            verdicts = await sweep.crossref.retraction_status(held, timeout=sweep.timeout_seconds)
+        async with sweep.database.session() as session:
+            cleared += await store.settle_retractions(
+                session, held, verdicts, now=datetime.now(UTC)
+            )
+    return cleared
+
 
 async def refresh_retractions(ctx: dict[str, Any]) -> int:
-    """Ask Crossref what has been retracted and record it (§32.40).
+    """Ask Crossref what has been retracted and record it, then check the flags it holds
+    against Crossref (§32.40).
 
     Returns how many DOIs were marked, which is what ARQ records as the job's result and what
     makes "the sweep ran and found nothing new" distinguishable from "the sweep ran" in the
-    worker's own log.
+    worker's own log. The flags the verification pass cleared are logged beside it.
     """
     sweep: RetractionSweep = ctx[CONTEXT_KNOWLEDGE]
+    started = datetime.now(UTC)
 
     async with sweep.database.session() as session:
         await DueWorkRepository(session).ensure_scheduled(
@@ -153,15 +213,19 @@ async def refresh_retractions(ctx: dict[str, Any]) -> int:
         found.extend(page)
         cursor = next_cursor
 
-    if not found:
+    marked = 0
+    if found:
+        async with sweep.database.session() as session:
+            marked = await CredibilityStore().set_retracted(session, found, now=datetime.now(UTC))
+    else:
         logger.info("Retraction sweep found nothing new", extra={"retracted_count": 0})
-        return 0
 
-    store = CredibilityStore()
-    async with sweep.database.session() as session:
-        marked = await store.set_retracted(session, found, now=datetime.now(UTC))
+    cleared = await _verify_flags(sweep, started=started)
 
-    logger.info("Retraction sweep complete", extra={"retracted_count": marked})
+    logger.info(
+        "Retraction sweep complete",
+        extra={"retracted_count": marked, "cleared_count": cleared},
+    )
     return marked
 
 
@@ -193,6 +257,8 @@ __all__ = [
     "CONTEXT_KNOWLEDGE",
     "LOOKBACK_DAYS",
     "REFRESH_RETRACTIONS",
+    "VERIFY_BATCH",
+    "VERIFY_BATCHES",
     "RetractionSweep",
     "ensure_knowledge_schedules",
     "refresh_retractions",

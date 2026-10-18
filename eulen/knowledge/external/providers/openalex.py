@@ -288,8 +288,9 @@ def _signals(item: dict[str, Any]) -> CredibilitySignals:
 
     `is_retracted` is read and carried, but OpenAlex is **not** the retraction authority
     here — §32.40 names Crossref/Retraction Watch, and this is a corroborating signal that
-    can only ever set the flag, never clear it (`CredibilityStore.upsert` is `True`-sticky
-    for exactly that reason).
+    can only ever set the flag (`CredibilityStore.upsert` is `True`-sticky for exactly that
+    reason). Clearing is Crossref's to do: the sweep re-asks it about every flag, and a flag
+    only OpenAlex holds — it also marks retraction *notices* — lasts until it does.
     """
     identifier = text_field(item, "id")
     external: dict[str, str] = {}

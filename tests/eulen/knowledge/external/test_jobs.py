@@ -25,10 +25,12 @@ from config import Environment, load_settings
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.data.scheduling import DueWork
-from eulen.knowledge.external.credibility import CredibilityStore, excluded
+from eulen.knowledge.external import jobs as sweep_jobs
+from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore, excluded
 from eulen.knowledge.external.jobs import (
     CONTEXT_KNOWLEDGE,
     REFRESH_RETRACTIONS,
+    VERIFY_BATCH,
     RetractionSweep,
     ensure_knowledge_schedules,
     refresh_retractions,
@@ -171,8 +173,8 @@ async def test_a_failed_sweep_leaves_the_stored_exclusions_alone(
     """**The property that makes the gate safe to depend on.**
 
     A sweep that cleared the list and rebuilt it would, on a Crossref outage mid-rebuild,
-    silently disarm the only hard gate in the credibility stack. Marking is additive and only
-    additive, so a failure costs freshness rather than the exclusion.
+    silently disarm the only hard gate in the credibility stack. The walk only adds, so a
+    failure costs freshness rather than the exclusion.
     """
     await CredibilityStore().set_retracted(session, [RETRACTED], now=NOW)
     await session.commit()
@@ -249,3 +251,167 @@ def test_the_dispatcher_seeds_this_schedule_at_startup() -> None:
     from eulen import scheduler
 
     assert "ensure_knowledge_schedules" in inspect.getsource(scheduler.serve)
+
+
+# ------------------------------------------------------- flags are checked, not just set ---
+
+
+FLAGGED = "10.1016/j.flagged.2019.02"
+OLD = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def crossref_answering(
+    works: dict[str, list[str]], *, feed: tuple[dict[str, Any], ...] = ()
+) -> tuple[CrossrefProvider, list[httpx2.Request]]:
+    """Crossref as the two routes the sweep uses answer it.
+
+    The feed walk (`filter=update-type:retraction`) returns `feed`, one page. The verification
+    (`filter=doi:…`) returns, for each DOI asked about that is in `works`, its record with the
+    notices that retract it on `updated-by`; a DOI not in `works` is one Crossref does not hold.
+    """
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        filters = request.url.params.get("filter", "")
+        if filters.startswith("update-type:retraction"):
+            return httpx2.Response(200, json={"message": {"items": list(feed)}})
+        asked = [part.removeprefix("doi:") for part in filters.split(",")]
+        items = [
+            {"DOI": doi, "updated-by": [{"type": kind} for kind in works[doi]]}
+            for doi in asked
+            if doi in works
+        ]
+        return httpx2.Response(200, json={"message": {"items": items}})
+
+    provider = CrossrefProvider(
+        httpx2.AsyncClient(transport=httpx2.MockTransport(handler)), contact_email=None
+    )
+    return provider, seen
+
+
+async def flag(session: AsyncSession, doi: str, *, at: datetime = OLD) -> None:
+    """A retraction flag a provider set, as a turn would have stored it."""
+    await CredibilityStore().upsert(session, CredibilitySignals(doi=doi, retracted=True), now=at)
+    await session.commit()
+
+
+async def stored(session: AsyncSession, doi: str) -> SourceRecord:
+    session.expire_all()
+    return (await session.execute(select(SourceRecord).where(SourceRecord.doi == doi))).scalar_one()
+
+
+async def test_a_flag_crossref_no_longer_lists_is_cleared(
+    session: AsyncSession, database: Database
+) -> None:
+    """**What the sweep could not do before.** A flag set by OpenAlex alone, or by a notice
+    since withdrawn, stayed for ever: nothing in the code set `retracted` back to false."""
+    await flag(session, FLAGGED)
+    crossref, _ = crossref_answering({FLAGGED: []})
+
+    await refresh_retractions(sweep(database, crossref))
+
+    assert not excluded(await stored(session, FLAGGED))
+
+
+async def test_a_flag_crossref_still_lists_is_kept_and_counts_as_checked(
+    session: AsyncSession, database: Database
+) -> None:
+    await flag(session, FLAGGED)
+    crossref, _ = crossref_answering({FLAGGED: ["retraction"]})
+
+    await refresh_retractions(sweep(database, crossref))
+
+    record = await stored(session, FLAGGED)
+    assert excluded(record)
+    assert record.fetched_at > OLD
+
+
+async def test_a_notice_of_another_kind_does_not_keep_a_flag(
+    session: AsyncSession, database: Database
+) -> None:
+    """The sweep's feed is `update-type:retraction` and nothing else, so what keeps a flag is the
+    same thing: an erratum on the work is not a retraction of it."""
+    await flag(session, FLAGGED)
+    crossref, _ = crossref_answering({FLAGGED: ["erratum", "expression_of_concern"]})
+
+    await refresh_retractions(sweep(database, crossref))
+
+    assert not excluded(await stored(session, FLAGGED))
+
+
+async def test_a_flag_on_a_work_crossref_does_not_hold_is_kept(
+    session: AsyncSession, database: Database
+) -> None:
+    """**"Not here" is not "not retracted".** A DOI registered with DataCite is not Crossref's
+    to answer for, and the exclusion holds — but the DOI is still marked as asked about, or the
+    oldest unanswerable flags would be asked first on every run and starve the rest."""
+    await flag(session, FLAGGED)
+    crossref, _ = crossref_answering({})
+
+    await refresh_retractions(sweep(database, crossref))
+
+    record = await stored(session, FLAGGED)
+    assert excluded(record)
+    assert record.fetched_at > OLD
+
+
+async def test_a_crossref_outage_while_checking_clears_nothing(
+    session: AsyncSession, database: Database
+) -> None:
+    """The property that makes it safe to lower the gate at all: an answer that did not arrive
+    is not an answer, and every flag is exactly as it was."""
+    await flag(session, FLAGGED)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.params.get("filter", "").startswith("update-type:retraction"):
+            return httpx2.Response(200, json={"message": {"items": []}})
+        return httpx2.Response(503, text="unavailable")
+
+    broken = CrossrefProvider(
+        httpx2.AsyncClient(transport=httpx2.MockTransport(handler)), contact_email=None
+    )
+
+    with pytest.raises(ProviderError):
+        await refresh_retractions(sweep(database, broken))
+
+    record = await stored(session, FLAGGED)
+    assert excluded(record)
+    assert record.fetched_at == OLD
+
+
+async def test_what_the_feed_just_marked_is_not_asked_about_again(
+    session: AsyncSession, database: Database
+) -> None:
+    """Crossref listed it minutes ago and has nothing to add; asking would spend the pass on
+    what the walk has already confirmed."""
+    crossref, seen = crossref_answering({RETRACTED: []}, feed=(notice(RETRACTED),))
+
+    await refresh_retractions(sweep(database, crossref))
+
+    assert excluded(await stored(session, RETRACTED))
+    assert [r for r in seen if "doi:" in r.url.params.get("filter", "")] == []
+
+
+async def test_the_oldest_flags_are_asked_first_and_the_pass_moves_on(
+    session: AsyncSession, database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With one request a run, a batch of flags Crossref cannot answer for must not be asked
+    about again before the flags behind it are reached."""
+    monkeypatch.setattr(sweep_jobs, "VERIFY_BATCHES", 1)
+    unanswerable = [f"10.1000/unanswerable.{index:03d}" for index in range(VERIFY_BATCH)]
+    for index, doi in enumerate(unanswerable):
+        await flag(session, doi, at=OLD + timedelta(minutes=index))
+    await flag(session, FLAGGED, at=OLD + timedelta(hours=1))
+    crossref, seen = crossref_answering({FLAGGED: []})
+
+    await refresh_retractions(sweep(database, crossref))
+    assert excluded(await stored(session, FLAGGED))
+
+    await refresh_retractions(sweep(database, crossref))
+
+    assert not excluded(await stored(session, FLAGGED))
+    asked = [r.url.params["filter"] for r in seen if "doi:" in r.url.params.get("filter", "")]
+    assert f"doi:{unanswerable[0]}" in asked[0].split(",")
+    assert f"doi:{FLAGGED}" not in asked[0].split(",")
+    assert f"doi:{FLAGGED}" in asked[1].split(",")
