@@ -1364,6 +1364,21 @@ async def test_existing_preprints_are_flagged_by_the_migration_and_nothing_else_
                     "doi:10.1101/2024.03.01.123456",
                     True,
                 ),
+                ("bioRxiv, first years", "10.1101/006098", {}, "doi:10.1101/006098", True),
+                (
+                    "bioRxiv under openRxiv",
+                    "10.64898/2025.10.01.123456",
+                    {},
+                    "doi:10.64898/2025.10.01.123456",
+                    True,
+                ),
+                (
+                    "Cold Spring Harbor book chapter",
+                    "10.1101/087969672.42.605",
+                    {},
+                    "doi:10.1101/087969672.42.605",
+                    False,
+                ),
                 (
                     "Cold Spring Harbor journal article",
                     "10.1101/gr.123456.121",

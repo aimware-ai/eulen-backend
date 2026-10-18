@@ -54,8 +54,9 @@ DOCUMENT_NAMESPACE = uuid.UUID("6f4d1f2c-9c1e-5c3a-9b7e-7a1d0c5e8f42")
 """`external.models.DOCUMENT_NAMESPACE`, as it was when this migration was written."""
 
 PREPRINT_DOI = (
-    r"^10\.(48550|2139|21203|20944|26434|31223|31219|36227)/"
-    r"|^10\.1101/[0-9]{4}\.[0-9]{2}\.[0-9]{2}\."
+    r"^10\.(48550|2139|21203|20944|26434|31223|31219|36227|64898|31234|31235|35542|31224"
+    r"|31730|31222|31228|31237|31221|22541)/"
+    r"|^10\.1101/([0-9]{4}\.[0-9]{2}\.[0-9]{2}\.|[0-9]{6}$)"
 )
 """A DOI under the prefix of a preprint server (`external.preprints`), as a Postgres regular
 expression over the canonical, lower-cased DOI `source_records` and the import store hold."""

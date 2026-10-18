@@ -25,7 +25,19 @@ from eulen.knowledge.external import preprints
         "doi:10.31223/x5abcd",  # EarthArXiv
         "doi:10.31219/osf.io/abcde",  # OSF Preprints
         "doi:10.36227/techrxiv.12345678.v1",  # TechRxiv
-        "doi:10.1101/2024.03.01.123456",  # bioRxiv / medRxiv
+        "doi:10.1101/2024.03.01.123456",  # bioRxiv / medRxiv, dated
+        "doi:10.1101/006098",  # bioRxiv, the first years' six digits (Crossref: posted-content)
+        "doi:10.64898/2025.10.01.123456",  # bioRxiv / medRxiv since openRxiv took them over
+        "doi:10.31234/osf.io/abcde",  # PsyArXiv
+        "doi:10.31235/osf.io/abcde",  # SocArXiv
+        "doi:10.35542/osf.io/abcde",  # EdArXiv
+        "doi:10.31224/12345",  # engrXiv
+        "doi:10.31730/osf.io/abcde",  # AfricArXiv
+        "doi:10.31222/osf.io/abcde",  # MetaArXiv
+        "doi:10.31228/osf.io/abcde",  # LawArXiv
+        "doi:10.31237/osf.io/abcde",  # Center for Open Science
+        "doi:10.31221/osf.io/abcde",  # Center for Open Science
+        "doi:10.22541/au.171234567.12345678/v1",  # Authorea
     ],
 )
 def test_a_preprint_servers_deposit_is_a_preprint(canonical_id: str) -> None:
@@ -42,6 +54,20 @@ def test_a_preprint_servers_deposit_is_a_preprint(canonical_id: str) -> None:
         "doi:10.1101/gr.123456.121",
         "doi:10.1101/cshperspect.a001234",
         "doi:10.1101/2024.03",
+        # A Cold Spring Harbor book chapter is dotted digits, and neither of the two shapes a
+        # deposit has; OpenAlex wrongly types the journal articles above as preprints, Crossref
+        # (the registrant) says `journal-article`.
+        "doi:10.1101/087969672.42.605",
+        "doi:10.1101/gad.13.22.3027",
+        "doi:10.1101/12345",
+        "doi:10.1101/1234567",
+        # Prefixes whose DOIs are mostly not preprints, measured on 2026-10-18: Zenodo 9.5%, the
+        # Open Science Framework's project DOIs 71%, Qeios 4.4%, eLife 10.7%, figshare 1.1%.
+        "doi:10.5281/zenodo.123456",
+        "doi:10.17605/osf.io/abcde",
+        "doi:10.32388/abcde",
+        "doi:10.7554/elife.12345",
+        "doi:10.6084/m9.figshare.123456",
         "openalex:w123456789",
         "pmid:12345678",
         "url:0123abcd",
