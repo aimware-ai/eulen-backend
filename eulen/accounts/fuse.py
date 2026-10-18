@@ -92,11 +92,6 @@ class SpendFuse:
         self._connection = connection
         self._ceilings = {account: micros(usd) for account, usd in ceilings.items()}
 
-    def ceiling(self, account: str) -> Decimal | None:
-        """The account's daily ceiling in dollars, or `None` where none is configured."""
-        limit = self._ceilings.get(account)
-        return None if limit is None else Decimal(limit) / MICRO
-
     def _key(self, account: str, at: datetime) -> str:
         return namespaced_key(KeyRole.CREDIT_BUCKET, SEGMENT, account, at.strftime("%Y%m%d"))
 

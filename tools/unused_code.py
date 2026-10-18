@@ -49,6 +49,20 @@ reports as dead whose only removal path runs through a file another workstream o
 are printed on every run rather than suppressed, and an entry that stops matching a finding
 fails the build so it cannot outlive the code it describes.
 
+**A name is not a reach, and vulture cannot tell them apart.** Vulture counts every occurrence
+of a spelling as a use of every definition spelled that way, so a local variable, a parameter or
+a dict named `document_of` anywhere in the scanned roots keeps a dead `GoldSet.document_of`
+alive. A method or a property is reached only as `obj.name` (or by `getattr(obj, "name")`), so
+for those two kinds the rule also asks the question vulture does not: is the name ever accessed
+as an attribute? A definition nothing accesses is reported even though vulture passed it.
+Measured the first time this ran, that was seventeen definitions: four with no reference at all,
+and thirteen reached by nothing but their own tests or a framework's dispatch — among them
+`GoldSet.document_of`, hidden by a local variable of that name in `tools/stop_pilot_report.py`.
+It is still a check by name: two classes that share a method name cover for each other
+(`TriageScore.recall` is reached because other classes have a `recall`), and closing that needs
+the type information `mypy` has, not an AST walk. What it removes is the far commoner cover, a
+bare variable, which is not even the same kind of name.
+
 Two failure modes that a bare invocation of vulture would leave open are closed here, in the
 same shape `tools/model_experience` closes its own:
 
@@ -82,8 +96,10 @@ in the lint job beside `tools/model_experience`.
 
 from __future__ import annotations
 
+import ast
 import sys
 from dataclasses import dataclass
+from fnmatch import fnmatch
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
@@ -122,6 +138,15 @@ library, which is the noise the allow-list would have to absorb.
 REPORTED_KINDS: Final[frozenset[str]] = frozenset({"class", "function", "method", "property"})
 """The vulture item kinds this rule fails on. See the module docstring for why `variable`
 and `attribute` are not among them."""
+
+ATTRIBUTE_REACHED_KINDS: Final[frozenset[str]] = frozenset({"method", "property"})
+"""The kinds only an attribute access can reach, so a bare name of the same spelling is no use.
+
+A `function` or a `class` is reached by a bare name (or imported under it), so vulture's reading
+is right for them; a `method` or a `property` is `obj.name`, and nothing else."""
+
+NAME_LOOKUPS: Final[frozenset[str]] = frozenset({"getattr", "hasattr", "setattr", "delattr"})
+"""The builtins whose second argument, written as a string, reaches an attribute by name."""
 
 IGNORED_DECORATORS: Final[tuple[str, ...]] = (
     "@router.*",  # FastAPI: `@router.get(...)`, `@router.post(...)` — reached by the router.
@@ -372,19 +397,53 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
         kind="property",
         reason="the billed-search counter §10.7.2 records; read by the suite that pins it",
     ),
-    # §20.5's circuit breaker, read after `allow` and `record` have been exercised. The suite
-    # asserts that three rate-limited outcomes open the breaker for a provider, and there is
-    # no other way to observe it: `allow` mutates the probing set as it answers, so the state
-    # has to be read from the store rather than inferred from a sequence of calls. This is
-    # `is_open`'s case above, one namespace over — `admission.py`'s own docstring says the
-    # method is "read by tests and by nothing on the hot path", which is what makes keeping
-    # it honest rather than convenient: deleting it would remove the only observation of a
-    # mechanism every provider call in this product is gated on.
+    # The five below are found by the attribute check, not by vulture: a variable or argument of
+    # the same spelling kept vulture from reporting each, and nothing accesses any of them as an
+    # attribute. Each is kept for a reason that is written down rather than assumed.
+    #
+    # The notification channel's replay, as a list. The live stream is `StreamHub.follow` over
+    # `NotificationStream.key` (`GET /v1/events`, `Last-Event-ID`); this is how a suite reads
+    # what a job published to a student without opening a stream, and nothing else observes it.
     Allowance(
-        path="eulen/inference/admission.py",
-        name="breaker_state",
+        path="eulen/chat/streaming.py",
+        name="since",
         kind="method",
-        reason="the only observation of §20.5's breaker state; the suite is its reader",
+        reason="the suite's reader of what was published to a student's channel",
+    ),
+    # What the application wiring registered with `/health/ready`. `evaluate` returns the same
+    # names but runs every configured probe to do it, which is the thing the registration tests
+    # are not about.
+    Allowance(
+        path="eulen/observability/health.py",
+        name="names",
+        kind="property",
+        reason="the only observation of what the wiring registered, short of running the probes",
+    ),
+    # `LedgerLine`'s docstring states the audit property this serves: a line's `price_version`
+    # is "resolvable with `PriceCatalog.by_version` forever, because the catalog is
+    # append-only", so any historical charge can be recomputed. The suite proves the lookup;
+    # nothing yet recomputes a charge, and deleting the lookup would leave the sentence false.
+    Allowance(
+        path="eulen/accounts/pricing/catalog.py",
+        name="by_version",
+        kind="method",
+        reason="the audit lookup `LedgerLine` promises; the suite is its reader",
+    ),
+    # §10.3.3's published ratio is a pair, and `quality.score_triage` is the obligation that
+    # publishes it (`OPERATIONS.md` names it): a labelled sample does not exist in production,
+    # so the suite is the caller until one does. `recall` is its other half.
+    Allowance(
+        path="eulen/knowledge/ingestion/quality.py",
+        name="precision",
+        kind="property",
+        reason="half of §10.3.3's published triage ratio; `score_triage` is the stated obligation",
+    ),
+    # The `logging` module calls `emit` on every record a handler is attached to.
+    Allowance(
+        path="tools/free_stack_rank.py",
+        name="emit",
+        kind="method",
+        reason="`logging.Handler` dispatch, called by the logging module for each record",
     ),
 )
 
@@ -437,6 +496,33 @@ def _relative(path: Path, base: Path) -> str:
         return path.as_posix()
 
 
+def _attribute_names(base: Path) -> set[str]:
+    """Every name the scanned roots reach as `obj.name`, or look up as `getattr(obj, "name")`.
+
+    The question vulture cannot answer for a method or a property. A string constant on its own
+    is not a lookup — a dict key spelled like a method reaches nothing — so only the second
+    argument of `getattr`, `hasattr`, `setattr` and `delattr` counts.
+    """
+    names: set[str] = set()
+    for root in SCAN_ROOTS:
+        for path in sorted((base / root).rglob("*.py")):
+            if any(fnmatch(path.as_posix(), pattern) for pattern in EXCLUDED_PATHS):
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), str(path))):
+                if isinstance(node, ast.Attribute):
+                    names.add(node.attr)
+                elif (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in NAME_LOOKUPS
+                    and len(node.args) >= 2
+                    and isinstance(node.args[1], ast.Constant)
+                    and isinstance(node.args[1].value, str)
+                ):
+                    names.add(node.args[1].value)
+    return names
+
+
 def check(base: Path) -> list[Violation]:
     """Run the rule against the project rooted at `base`, and return every failure."""
     missing = [root for root in SCAN_ROOTS if not (base / root).is_dir()]
@@ -465,9 +551,24 @@ def check(base: Path) -> list[Violation]:
     violations: list[Violation] = []
     matched: set[tuple[str, str, str]] = set()
 
-    for item in scanner.get_unused_code(min_confidence=MIN_CONFIDENCE):
-        if item.typ not in REPORTED_KINDS:
-            continue
+    unused = [
+        item
+        for item in scanner.get_unused_code(min_confidence=MIN_CONFIDENCE)
+        if item.typ in REPORTED_KINDS
+    ]
+    listed = {(item.filename, item.first_lineno) for item in unused}
+    reached = _attribute_names(base)
+    # Vulture passed these because a bare name of the same spelling exists somewhere; nothing
+    # accesses them as an attribute, which is the only way either kind is reached.
+    hidden = [
+        item
+        for item in (*scanner.defined_methods, *scanner.defined_props)
+        if item.typ in ATTRIBUTE_REACHED_KINDS
+        and item.name not in reached
+        and (item.filename, item.first_lineno) not in listed
+    ]
+
+    for item in (*unused, *hidden):
         key = (_relative(Path(item.filename), base), item.name, item.typ)
         allowance = allowances.get(key)
         if allowance is not None:
@@ -476,12 +577,17 @@ def check(base: Path) -> list[Violation]:
         if key in deferrals:
             # Printed, not suppressed: the finding is real and its owner is named.
             matched.add(key)
+        reason = (
+            f"{item.typ} {item.name!r} is never accessed as an attribute (a variable or "
+            "argument of the same spelling is what kept vulture from reporting it)"
+            if item in hidden
+            else f"{item.message} ({item.confidence}% confidence)"
+        )
         violations.append(
             Violation(
                 Path(item.filename),
-                f"{item.message} ({item.confidence}% confidence). Nothing in "
-                f"{', '.join(SCAN_ROOTS)} references it. Delete it, or add an allowance "
-                "naming the reference vulture cannot see.",
+                f"{reason}. Nothing in {', '.join(SCAN_ROOTS)} references it. Delete it, or add "
+                "an allowance naming the reference vulture cannot see.",
                 item.first_lineno,
             )
         )

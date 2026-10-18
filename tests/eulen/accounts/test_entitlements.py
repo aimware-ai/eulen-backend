@@ -47,12 +47,9 @@ def subscription(tier: Tier, status: SubscriptionStatus) -> Subscription:
 
 def test_tiers_are_compared_by_rank_not_alphabetically() -> None:
     """`Tier` is a `StrEnum`, so `<` compares strings — and alphabetically Escape sorts
-    below Idle. `rank` and `at_least` are the only correct comparison, and this asserts
-    the ladder they encode is the one §19.2 describes."""
+    below Idle. `rank` is the only correct comparison, and this asserts the ladder it
+    encodes is the one §19.2 describes."""
     assert Tier.IDLE.rank < Tier.MACH.rank < Tier.ESCAPE.rank
-    assert Tier.ESCAPE.at_least(Tier.MACH)
-    assert Tier.MACH.at_least(Tier.MACH)
-    assert not Tier.IDLE.at_least(Tier.MACH)
 
     # The trap this exists to avoid, stated as an assertion: the inherited string
     # comparison disagrees with the ladder, so nothing may use it.

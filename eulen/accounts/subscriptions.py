@@ -48,7 +48,7 @@ logger = logging.getLogger(__name__)
 class Tier(StrEnum):
     """§19.2's three plans.
 
-    **Compare tiers with `rank` or `at_least`, never with `<` and `>`.** This is a
+    **Compare tiers with `rank`, never with `<` and `>`.** This is a
     `StrEnum`, so the inherited comparison operators compare the *strings* — and
     alphabetically `escape < idle < mach`, which is the tier ladder in neither direction
     and would silently entitle an Idle account above an Escape one. The operators are
@@ -65,14 +65,6 @@ class Tier(StrEnum):
     def rank(self) -> int:
         """Position in the tier ladder, least entitled first."""
         return _TIER_ORDER.index(self)
-
-    def at_least(self, required: Tier) -> bool:
-        """Whether this tier entitles everything `required` does.
-
-        The one question every tier gate actually asks, named so the gate reads as the
-        rule rather than as arithmetic on an index.
-        """
-        return self.rank >= required.rank
 
 
 _TIER_ORDER: tuple[Tier, ...] = (Tier.IDLE, Tier.MACH, Tier.ESCAPE)

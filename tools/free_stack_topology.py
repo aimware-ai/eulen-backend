@@ -236,10 +236,6 @@ class Plan:
     def size(self) -> int:
         return len(self.providers)
 
-    @property
-    def native(self) -> frozenset[str]:
-        return frozenset(s for s in self.arabic.primary if s.endswith("-ar"))
-
 
 def joint_plans(arabic: Iterable[str], english: Iterable[str]) -> list[Plan]:
     """Every Arabic shortlist member that has an English half in the English shortlist (§8)."""

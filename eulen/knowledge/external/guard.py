@@ -270,11 +270,6 @@ class PinnedUrl:
     scheme: str
 
     @property
-    def address(self) -> str:
-        """The first validated address — the one a single-address consumer pins."""
-        return self.addresses[0]
-
-    @property
     def resolve_directive(self) -> str:
         """The pin, in libcurl's `--resolve` vocabulary: `host:port:addr[,addr…]`.
 

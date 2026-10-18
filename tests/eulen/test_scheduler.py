@@ -34,7 +34,7 @@ from sqlalchemy import select
 from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
 from eulen.data.engine import Database
-from eulen.data.scheduling import DueWork, DueWorkRepository
+from eulen.data.scheduling import DueWork
 from eulen.scheduler import (
     MAX_BACKOFF_DOUBLINGS,
     POLL_INTERVAL,
@@ -48,7 +48,7 @@ from eulen.scheduler import (
     serve,
 )
 from eulen.worker import JobQueue, redis_settings
-from tests.conftest import REPOSITORY_ROOT
+from tests.conftest import REPOSITORY_ROOT, schedule_due_work
 
 NOW = datetime(2026, 8, 22, 12, 0, tzinfo=UTC)
 PAST = NOW - timedelta(minutes=1)
@@ -167,7 +167,7 @@ async def test_due_work_is_enqueued_and_the_row_dropped(
     second answer to "did this run" that could disagree with the first.
     """
     async with database.session() as session:
-        await DueWorkRepository(session).schedule("memory.consolidate", PAST)
+        await schedule_due_work(session, "memory.consolidate", PAST)
 
     dispatched = await Dispatcher(database, queue, "dispatcher-a").poll_once(NOW)
 
@@ -184,7 +184,7 @@ async def test_a_jobs_reference_travels_with_it_because_the_row_does_not(
     fact — the usage rollup's cursor between passes — can only reach it in the call."""
     reference = f"task-{uuid.uuid4()}"
     async with database.session() as session:
-        await DueWorkRepository(session).schedule("task.run", PAST, reference=reference)
+        await schedule_due_work(session, "task.run", PAST, reference=reference)
 
     await Dispatcher(database, queue, "dispatcher-a").poll_once(NOW)
 
@@ -195,7 +195,7 @@ async def test_a_jobs_reference_travels_with_it_because_the_row_does_not(
 
 async def test_work_that_is_not_yet_due_is_left_alone(database: Database, queue: ArqRedis) -> None:
     async with database.session() as session:
-        await DueWorkRepository(session).schedule("memory.consolidate", FUTURE)
+        await schedule_due_work(session, "memory.consolidate", FUTURE)
 
     assert await Dispatcher(database, queue, "dispatcher-a").poll_once(NOW) == 0
     assert await queue.zcard(JobQueue.SCHEDULED.value) == 0
@@ -211,13 +211,13 @@ async def test_a_redelivered_row_produces_one_job(database: Database, queue: Arq
     """
     reference = f"task-{uuid.uuid4()}"
     async with database.session() as session:
-        await DueWorkRepository(session).schedule("task.run", PAST, reference=reference)
+        await schedule_due_work(session, "task.run", PAST, reference=reference)
 
     await Dispatcher(database, queue, "dispatcher-a").poll_once(NOW)
 
     # The same row, scheduled again exactly as a retry would produce it.
     async with database.session() as session:
-        await DueWorkRepository(session).schedule("task.run", PAST, reference=reference)
+        await schedule_due_work(session, "task.run", PAST, reference=reference)
     await Dispatcher(database, queue, "dispatcher-b").poll_once(NOW)
 
     assert await queue.zcard(JobQueue.SCHEDULED.value) == 1
@@ -233,7 +233,7 @@ async def test_a_failed_dispatch_releases_the_row_with_a_reason(
     dispatching does not look identical to one with nothing to do.
     """
     async with database.session() as session:
-        await DueWorkRepository(session).schedule("memory.consolidate", PAST)
+        await schedule_due_work(session, "memory.consolidate", PAST)
 
     dispatched = await Dispatcher(database, unreachable_queue, "dispatcher-a").poll_once(NOW)
 
@@ -252,7 +252,7 @@ async def test_a_released_row_is_retried_on_the_next_poll(
 ) -> None:
     """The point of releasing rather than dropping: the work still happens, later."""
     async with database.session() as session:
-        await DueWorkRepository(session).schedule("memory.consolidate", PAST)
+        await schedule_due_work(session, "memory.consolidate", PAST)
 
     await Dispatcher(database, unreachable_queue, "dispatcher-a").poll_once(NOW)
     later = NOW + retry_delay(0) + timedelta(seconds=1)
@@ -281,7 +281,7 @@ async def test_the_loop_polls_and_then_stops_without_waiting_out_the_interval(
     the interval and this would fail.
     """
     async with database.session() as session:
-        await DueWorkRepository(session).schedule("memory.consolidate", PAST)
+        await schedule_due_work(session, "memory.consolidate", PAST)
 
     dispatcher = Dispatcher(database, queue, "dispatcher-a")
     running = asyncio.create_task(dispatcher.run())

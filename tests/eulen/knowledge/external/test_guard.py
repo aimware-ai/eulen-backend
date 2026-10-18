@@ -173,9 +173,9 @@ def test_the_pinned_address_survives_a_rebinding_resolver() -> None:
 
     pinned = resolve_and_pin("https://rebind.example.com/paper", resolver=rebinding)
 
-    assert pinned.address == PUBLIC
+    assert pinned.addresses == (PUBLIC,)
     assert rebinding("rebind.example.com", 443) == ("169.254.169.254",)
-    assert pinned.address == PUBLIC
+    assert pinned.addresses == (PUBLIC,)
     assert pinned.resolve_directive == f"rebind.example.com:443:{PUBLIC}"
 
 
@@ -352,7 +352,7 @@ def test_a_nat64_address_embedding_a_public_ipv4_is_admitted() -> None:
     """The unwrapping is a check, not a ban: `64:ff9b::5db8:d822` is `93.184.216.34`."""
     pinned = resolve_and_pin("http://[64:ff9b::5db8:d822]/", resolver=public_resolver)
 
-    assert pinned.address == "64:ff9b::5db8:d822"
+    assert pinned.addresses == ("64:ff9b::5db8:d822",)
 
 
 @pytest.mark.parametrize(
@@ -502,7 +502,6 @@ def test_every_validated_address_is_pinned_not_only_the_first() -> None:
     )
 
     assert pinned.addresses == ("93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946")
-    assert pinned.address == "93.184.216.34"
     assert pinned.resolve_directive == (
         "example.com:443:93.184.216.34,[2606:2800:220:1:248:1893:25c8:1946]"
     )
@@ -592,7 +591,7 @@ async def test_resolution_runs_off_the_event_loop() -> None:
 
     pinned = await resolve_and_pin_async("http://example.com/", resolver=resolver)
 
-    assert pinned.address == PUBLIC
+    assert pinned.addresses == (PUBLIC,)
     assert seen and seen[0] != loop_thread
 
 
@@ -608,7 +607,7 @@ async def test_a_slow_resolver_does_not_stall_the_loop() -> None:
     assert not task.done()
     gate.set()
 
-    assert (await task).address == PUBLIC
+    assert (await task).addresses == (PUBLIC,)
 
 
 # ------------------------------------------------------- malformed spellings (F2, X9) ---

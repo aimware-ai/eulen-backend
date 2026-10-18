@@ -198,10 +198,6 @@ class Outcome:
     dry_run: bool = False
 
     @property
-    def changed(self) -> bool:
-        return bool(self.steps)
-
-    @property
     def ok(self) -> bool:
         return not self.failures
 

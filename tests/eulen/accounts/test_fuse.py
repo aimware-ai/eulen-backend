@@ -105,7 +105,6 @@ async def test_an_account_with_no_ceiling_is_counted_and_never_closed(
 
     await fuse.spend(account, Decimal("1000"), NOW)
 
-    assert fuse.ceiling(account) is None
     assert not await fuse.closed(account, NOW)
 
 

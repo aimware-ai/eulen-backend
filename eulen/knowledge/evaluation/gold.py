@@ -207,12 +207,6 @@ class GoldSet:
         """Every labelled chunk, by its gold id."""
         return {chunk.id: chunk for document in self.documents for chunk in document.chunks}
 
-    def document_of(self, chunk_id: str) -> GoldDocument | None:
-        for document in self.documents:
-            if any(chunk.id == chunk_id for chunk in document.chunks):
-                return document
-        return None
-
     def by_language(self, language: str) -> tuple[GoldPair, ...]:
         return tuple(pair for pair in self.pairs if pair.language == language)
 

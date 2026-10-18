@@ -77,7 +77,7 @@ def test_a_plan_is_the_english_sources_asked_of_everyone_plus_the_arabic_ones_as
     item = plan({"openalex-en", "crossref-en", "core-ar", "openalex-ar"})
 
     assert item.english.primary == {"openalex-en", "crossref-en"}
-    assert item.native == {"core-ar", "openalex-ar"}
+    assert item.arabic.primary == {"openalex-en", "crossref-en", "core-ar", "openalex-ar"}
     assert item.providers == {"openalex", "crossref", "core"}
     assert item.size == 3
 

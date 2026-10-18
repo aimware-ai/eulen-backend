@@ -317,12 +317,6 @@ class Mailpit:
             await asyncio.sleep(interval)
         raise TimeoutError(f"no mail for {recipient} within {timeout:.0f}s")
 
-    async def received(self, recipient: str) -> int:
-        response = await self._client.get(
-            f"{self._base}/api/v1/search", params={"query": f"to:{recipient}"}
-        )
-        return len(response.json().get("messages", []))
-
 
 _LINK = re.compile(r"https?://[^\s\"'<>)]+")
 _CODE = re.compile(r"(?<!\d)(\d{6})(?!\d)")

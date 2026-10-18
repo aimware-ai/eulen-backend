@@ -82,10 +82,6 @@ class TinybirdStream:
         """Whether both the endpoint and the token were supplied. No I/O."""
         return self._api_url is not None and self._token is not None
 
-    @property
-    def datasource(self) -> str:
-        return self._datasource
-
     async def append(self, *rows: StreamRow) -> bool:
         """Append rows. Returns whether they were sent, and **never raises**.
 

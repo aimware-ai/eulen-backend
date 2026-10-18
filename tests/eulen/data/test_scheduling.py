@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork, DueWorkRepository
+from tests.conftest import schedule_due_work
 
 NOW = datetime(2026, 8, 22, 12, 0, tzinfo=UTC)
 PAST = NOW - timedelta(minutes=1)
@@ -42,7 +43,7 @@ async def _schedule(
     database: Database, kind: str, next_run_at: datetime, **kwargs: object
 ) -> uuid.UUID:
     async with database.session() as session:
-        work = await DueWorkRepository(session).schedule(kind, next_run_at, **kwargs)  # type: ignore[arg-type]
+        work = await schedule_due_work(session, kind, next_run_at, **kwargs)  # type: ignore[arg-type]
         return work.id
 
 

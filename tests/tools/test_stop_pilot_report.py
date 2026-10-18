@@ -67,7 +67,7 @@ def run(case: str, arm: str, rounds: list[list[str]], stop: str, seconds: float)
 def pilot(tmp_path: Path) -> tuple[Path, Path, str]:
     english = next(case for case in CASES if case.language == "en")
     arabic = next(case for case in CASES if case.language == "ar")
-    first, second = english.document_ids()[:2]
+    first, second = (source.document for source in english.sources[:2])
     rows = [
         *call("a", f"{english.id}:candidate", "0.002"),
         *call("b", f"{english.id}:baseline", "0.003"),

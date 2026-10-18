@@ -22,8 +22,9 @@ from pathlib import Path
 from typing import Final
 
 import pytest
+import vulture  # type: ignore[import-untyped]
 
-from tools.unused_code import SCAN_ROOTS, Allowance, check
+from tools.unused_code import SCAN_ROOTS, Allowance, Violation, check
 
 DEAD: Final = "def orphaned() -> int:\n    return 1\n"
 """One module-level definition, and nothing in the project that references it."""
@@ -102,6 +103,136 @@ def test_an_allowance_that_no_longer_matches_is_reported(
 
     assert any("no longer matches a finding" in violation.message for violation in found), found
     assert any("orphaned" in violation.message for violation in found), found
+
+
+INDEX: Final = (
+    "class Index:\n"
+    "    def lookup(self, key: str) -> str:\n"
+    "        return key\n"
+    "\n"
+    "    @property\n"
+    "    def size(self) -> int:\n"
+    "        return 0\n"
+)
+"""A class whose method and property are the definitions under test."""
+
+
+def _attribute_project(root: Path, monkeypatch: pytest.MonkeyPatch, *, other: str) -> None:
+    """`INDEX` in one scan root and `other` in another, with the allow-list emptied.
+
+    `other` always constructs `Index`, so the class itself is used and the only candidates are
+    the method and the property.
+    """
+    for scanned in SCAN_ROOTS:
+        (root / scanned).mkdir(parents=True, exist_ok=True)
+    (root / SCAN_ROOTS[0] / "index.py").write_text(INDEX, encoding="utf-8")
+    (root / SCAN_ROOTS[1] / "other.py").write_text(
+        f"from config.index import Index\n\nindex = Index()\n{other}", encoding="utf-8"
+    )
+    monkeypatch.setattr("tools.unused_code.ALLOWANCES", ())
+
+
+def _names(violations: list[Violation]) -> set[str]:
+    return {
+        name for violation in violations for name in ("lookup", "size") if name in violation.message
+    }
+
+
+def test_a_method_hidden_by_a_variable_of_the_same_name_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Vulture counts the variable as a use of the method; nothing can call it that way.
+
+    This is the case that kept `GoldSet.document_of` alive: a local named `document_of` in
+    another module. The property is hidden by a variable the same way.
+    """
+    _attribute_project(
+        tmp_path,
+        monkeypatch,
+        other="lookup = {'a': 1}\nsize = len(lookup)\nprint(lookup, size)\n",
+    )
+
+    found = check(tmp_path)
+
+    assert _names(found) == {"lookup", "size"}, found
+    assert all("never accessed as an attribute" in violation.message for violation in found)
+
+
+def test_a_method_and_a_property_that_are_accessed_are_not_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _attribute_project(tmp_path, monkeypatch, other="print(index.lookup('a'), index.size)\n")
+
+    assert check(tmp_path) == []
+
+
+def test_a_name_looked_up_with_getattr_is_a_reach(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _attribute_project(
+        tmp_path,
+        monkeypatch,
+        other="print(getattr(index, 'lookup')('a'), getattr(index, 'size', None))\n",
+    )
+
+    assert check(tmp_path) == []
+
+
+def test_a_string_that_is_not_a_lookup_is_not_a_reach(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dict key spelled like a method reaches nothing, so it must not keep the method alive."""
+    _attribute_project(
+        tmp_path,
+        monkeypatch,
+        other="lookup = 1\nsize = 2\nprint({'lookup': lookup, 'size': size})\n",
+    )
+
+    assert _names(check(tmp_path)) == {"lookup", "size"}
+
+
+def test_an_allowance_covers_a_method_the_attribute_check_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same allow-list serves both checks, and its stale-entry rule applies to it."""
+    _attribute_project(tmp_path, monkeypatch, other="lookup = 1\nsize = 2\nprint(lookup, size)\n")
+    monkeypatch.setattr(
+        "tools.unused_code.ALLOWANCES",
+        tuple(
+            Allowance(
+                path=f"{SCAN_ROOTS[0]}/index.py", name=name, kind=kind, reason="a written reason"
+            )
+            for name, kind in (("lookup", "method"), ("size", "property"))
+        ),
+    )
+
+    assert check(tmp_path) == []
+
+    _attribute_project(tmp_path, monkeypatch, other="print(index.lookup('a'), index.size)\n")
+    monkeypatch.setattr(
+        "tools.unused_code.ALLOWANCES",
+        (
+            Allowance(
+                path=f"{SCAN_ROOTS[0]}/index.py",
+                name="lookup",
+                kind="method",
+                reason="now accessed, so no longer a claim about this code",
+            ),
+        ),
+    )
+
+    stale = check(tmp_path)
+    assert len(stale) == 1 and "no longer matches a finding" in stale[0].message, stale
+
+
+def test_the_analyser_still_exposes_the_definitions_the_attribute_check_reads() -> None:
+    """`defined_methods` and `defined_props` are attributes of `vulture.Vulture`, not documented
+    API, and the check cannot run without them. A release that moved them must fail here by
+    name instead of passing a rule that has stopped looking."""
+    analyser = vulture.Vulture()
+
+    assert isinstance(analyser.defined_methods, list)
+    assert isinstance(analyser.defined_props, list)
 
 
 def test_a_scan_root_that_moved_is_reported(tmp_path: Path) -> None:

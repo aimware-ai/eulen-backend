@@ -166,9 +166,6 @@ class CuratedCase:
     query: str
     sources: tuple[SourceLabel, ...]
 
-    def document_ids(self) -> tuple[str, ...]:
-        return tuple(source.document for source in self.sources)
-
 
 def load_cases(directory: Path) -> tuple[gold_set.GoldSet, tuple[CuratedCase, ...]]:
     """The curated multi-source set, checked against the corpus it draws from.

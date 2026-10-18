@@ -13,7 +13,6 @@ behind whenever the migration failed, because the drop only guarded what came af
 from __future__ import annotations
 
 import uuid
-from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy import Connection, text
@@ -30,11 +29,6 @@ class ScratchDatabase:
         self._admin_url, self._connect_args = normalise_database_url(database_url)
         self.name = f"{prefix}_{uuid.uuid4().hex}"
         self.url = _with_database(self._admin_url, self.name)
-
-    @property
-    def connect_args(self) -> dict[str, Any]:
-        """The driver arguments the configured URL carried, for an engine over `url`."""
-        return dict(self._connect_args)
 
     async def create(self) -> None:
         """Create the database and migrate it to head, dropping it again if that fails."""
