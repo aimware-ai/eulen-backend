@@ -1,22 +1,27 @@
 """A PDF cut off inside an incremental update is refused, not read as the older revision (§7.6).
 
 An incremental update is appended after the previous `%%EOF`. A transfer that stopped part-way
-through one leaves a file that still ends in the earlier, complete revision — which every reader,
-`pypdf` included, opens at without an error or a warning, so the pages the update added are
-simply not there. Reproduced on the pinned `pypdf`: an eight-page file cut inside its update is
-read as five pages.
+through one leaves a file that still ends in the earlier, complete revision - which every reader,
+`pypdf` included, opens at without an error or a warning, so what the update added is simply not
+there. Reproduced on the pinned `pypdf`: an eight-page file cut inside its update is read as five
+pages.
 
-What is refused is the shape that cut leaves — the start of the update's own objects after the
-last `%%EOF`. Other bytes there are carried by files that read to their last page, and are not.
+What is refused is the shape that cut leaves - the start of the update's own objects after the
+last `%%EOF`, or a header cut short. Other bytes there are carried by files that read to their
+last page, and are not. The boundary test cuts three kinds of update at **every** byte and says
+exactly what is and is not seen.
 """
 
 from __future__ import annotations
 
 import io
 import logging
+from collections.abc import Callable
+from dataclasses import dataclass
 
 import pytest
 from pypdf import PdfReader, PdfWriter
+from pypdf.annotations import FreeText
 
 from eulen.knowledge.ingestion.hardening import SanitisationError, sanitise_pdf
 from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf
@@ -29,70 +34,156 @@ def _pages(data: bytes) -> int:
     return len(PdfReader(io.BytesIO(data)).pages)
 
 
+def _title(data: bytes) -> str | None:
+    metadata = PdfReader(io.BytesIO(data)).metadata
+    return str(metadata.title) if metadata and metadata.title else None
+
+
+def _annotations(data: bytes) -> int:
+    return len(PdfReader(io.BytesIO(data)).pages[0].get("/Annots") or [])
+
+
+def _add_pages(writer: PdfWriter) -> None:
+    for _ in range(ADDED_PAGES):
+        writer.add_blank_page(612, 792)
+
+
+def _retitle(writer: PdfWriter) -> None:
+    writer.add_metadata({"/Title": "Edited title"})
+
+
+def _annotate(writer: PdfWriter) -> None:
+    writer.add_annotation(0, FreeText(text="A note the student added", rect=(50, 550, 200, 700)))
+
+
+@dataclass(frozen=True)
+class Update:
+    """One kind of edit, and the one thing about a file that shows whether it was applied."""
+
+    apply: Callable[[PdfWriter], None]
+    observe: Callable[[bytes], object]
+
+
+UPDATES = {
+    "pages added": Update(_add_pages, _pages),
+    "metadata changed": Update(_retitle, _title),
+    "annotation added": Update(_annotate, _annotations),
+}
+
+
 @pytest.fixture(scope="module")
 def original() -> bytes:
     return born_digital_pdf(["Page marker one", "Page marker two"], pages=ORIGINAL_PAGES)
 
 
-@pytest.fixture(scope="module")
-def updated(original: bytes) -> bytes:
-    """The original with three pages added by an incremental update — two `%%EOF` markers."""
+def _updated(original: bytes, update: Update) -> tuple[bytes, int]:
+    """`original` with `update` appended, and the offset at which the update proper begins.
+
+    `pypdf` writes an incremental update to an in-memory stream as a complete copy of the
+    original, with its own `%%EOF`, followed by the new objects - so the update proper starts after
+    the second marker, and cutting before it would test the copy, not the update.
+    """
     source = io.BytesIO(original)
     writer = PdfWriter(fileobj=source, incremental=True)
-    for _ in range(ADDED_PAGES):
-        writer.add_blank_page(612, 792)
+    update.apply(writer)
     writer.write(source)
-    return source.getvalue()
+    data = source.getvalue()
+    end_of_copy = data.find(b"%%EOF", len(original)) + len(b"%%EOF")
+    return data, end_of_copy + (1 if data[end_of_copy : end_of_copy + 1] == b"\n" else 0)
 
 
-def test_the_fixture_is_a_two_revision_file(original: bytes, updated: bytes) -> None:
+@pytest.fixture(scope="module")
+def updated(original: bytes) -> bytes:
+    return _updated(original, UPDATES["pages added"])[0]
+
+
+def test_a_complete_incremental_update_is_sanitised_whole(original: bytes, updated: bytes) -> None:
     assert _pages(original) == ORIGINAL_PAGES
     assert _pages(updated) == ORIGINAL_PAGES + ADDED_PAGES
-    assert updated.count(b"%%EOF") > original.count(b"%%EOF")
-
-
-def test_a_complete_incremental_update_is_sanitised_whole(updated: bytes) -> None:
     assert _pages(sanitise_pdf(updated)) == ORIGINAL_PAGES + ADDED_PAGES
 
 
-@pytest.mark.parametrize("percent", [1, 10, 25, 50, 75, 90, 99])
-def test_a_file_cut_inside_its_update_is_refused(
-    original: bytes, updated: bytes, percent: int
+@pytest.mark.parametrize("kind", list(UPDATES))
+def test_no_cut_through_an_update_is_accepted_while_the_update_is_missing(
+    original: bytes, kind: str
 ) -> None:
-    """Without the check, every one of these is read as the five-page original with no error:
-    the pages the update added are gone and nothing says so."""
-    cut = updated[: len(original) + (len(updated) - len(original)) * percent // 100]
-    assert _pages(cut) == ORIGINAL_PAGES  # the silent failure this guards against
+    """**The whole boundary, byte by byte.** For every point at which the update can be cut, the
+    result is refused, or it reads exactly as the complete file does, or it is the one cut that
+    no file can show: the end of the previous revision.
 
-    with pytest.raises(SanitisationError, match="part-way through an update"):
-        sanitise_pdf(cut)
+    That last case is the honest limit. A file cut exactly where a revision ends is byte for byte
+    a complete earlier revision, with nothing after its `%%EOF` to say a later one was begun.
+    """
+    update = UPDATES[kind]
+    data, start = _updated(original, update)
+    complete = update.observe(data)
+    assert update.observe(data[:start]) != complete, "the update must change what is observed"
+
+    accepted_but_short: list[int] = []
+    refused_though_complete = 0
+    for cut in range(start, len(data)):
+        try:
+            sanitise_pdf(data[:cut])
+        except SanitisationError:
+            if update.observe(data[:cut]) == complete:
+                refused_though_complete += 1
+            continue
+        if update.observe(data[:cut]) != complete:
+            accepted_but_short.append(cut - start)
+
+    assert accepted_but_short == [0], (
+        f"{kind}: cuts accepted although the update is missing, by offset into the update"
+    )
+    # The last few bytes of the final marker: `pypdf` recovers everything, and the file is
+    # still refused because it is visibly cut. Bounded by the marker's own length.
+    assert refused_though_complete <= len(b"%%EOF")
 
 
 @pytest.mark.parametrize(
-    "tail",
+    ("tail", "refused"),
     [
-        b"\x00" * 512,
-        b"\r\n",
-        b"\n\nserved by a proxy that appends a banner\n",
-        b"PK\x03\x04" + b"x" * 100,
-        bytes(range(1, 200)),
+        (b"1", True),
+        (b"12 0", True),
+        (b"\n12 0 o", True),
+        (b"12 0 ob", True),
+        (b"12 0 obj", True),
+        (b"12 0 obj\n<< /Type /Page", True),
+        (b"12 0 ox", False),
+        (b"\r\n", False),
+        (b"\x00" * 512, False),
+        (b"served by a proxy", False),
+        (b"PK\x03\x04" + b"x" * 100, False),
     ],
-    ids=["nul-padding", "line-ending", "text-banner", "zip-tail", "binary-noise"],
+    ids=[
+        "number",
+        "number-and-generation",
+        "header-without-b",
+        "header-without-j",
+        "header",
+        "header-and-body",
+        "not-a-header",
+        "line-ending",
+        "nul-padding",
+        "text-banner",
+        "zip-tail",
+    ],
 )
-def test_other_bytes_after_the_last_marker_do_not_cost_a_complete_file(
-    updated: bytes, tail: bytes
+def test_what_follows_the_last_marker_decides_whether_the_file_is_cut(
+    updated: bytes, tail: bytes, refused: bool
 ) -> None:
-    """Each of these is read to the last page, so refusing it would turn away a whole document
-    for carrying something after it."""
-    assert _pages(updated + tail) == ORIGINAL_PAGES + ADDED_PAGES
-
-    assert _pages(sanitise_pdf(updated + tail)) == ORIGINAL_PAGES + ADDED_PAGES
+    """A header begun or complete is the shape of a cut; padding, a banner and a ZIP tail are
+    carried by files that read to their last page."""
+    if refused:
+        with pytest.raises(SanitisationError, match="part-way through an update"):
+            sanitise_pdf(updated + tail)
+    else:
+        assert _pages(sanitise_pdf(updated + tail)) == ORIGINAL_PAGES + ADDED_PAGES
 
 
 def test_bytes_after_the_last_marker_are_counted_in_the_log(
     updated: bytes, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The one trace of a cut that fell before the update's first complete object."""
+    """The one trace of a tail that is let through."""
     with caplog.at_level(logging.INFO, logger="eulen.knowledge.ingestion.hardening"):
         sanitise_pdf(updated + b"\nserved by a proxy\n")
 
