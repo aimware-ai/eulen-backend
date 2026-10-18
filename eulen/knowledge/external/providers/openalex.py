@@ -13,9 +13,11 @@ call. That call succeeded and is not the supported production route: OpenAlex in
 usage-based pricing in February 2026, **an API key is mandatory for production**, each key
 carries **$1/day of free usage**, and **search is billed at $1 per 1,000 calls**. Lookup of a
 single work by DOI or ID is free. So `search` here is a metered cost line belonging to §18.9
-Group F, and `lookup` is not — a distinction this module keeps visible rather than averaging
-away, because §33.1 item 9 settles the metered-API-versus-bulk-snapshot question on measured
-search volume and the measurement has to distinguish the two.
+Group F, and it is the only call this module makes: `searches` counts it exactly, because
+§33.1 item 9 settles the metered-API-versus-bulk-snapshot question on measured search volume.
+Measured live on 2026-10-06 from the response's own `X-RateLimit-Credits-Used`, for whoever
+next looks a work up: `/works/doi:<doi>` and `/works/<W-id>` cost 0 credits, while
+`/works/https://doi.org/<doi>` costs 1.
 
 **Its `language` field is auto-detected and demonstrably wrong** (§10.7.1). It is
 `langdetect` run over the abstract, or over the title where there is no abstract, and **both
@@ -249,38 +251,6 @@ class OpenAlexProvider:
             for item in results
             if (candidate := _as_candidate(item, language=language)) is not None
         )
-
-    async def lookup(self, doi: str, *, timeout: float) -> CredibilitySignals | None:
-        """One work by DOI. **Free** — §10.7.2 bills search, not identifier lookup.
-
-        **Free only in the `doi:` form.** Measured live on 2026-10-06 from the response's own
-        `X-RateLimit-Credits-Used`: `/works/doi:<doi>` and `/works/<W-id>` cost 0, while
-        `/works/https://doi.org/<doi>` — the form this method used — cost 1 credit ($0.0001),
-        so a "free" lookup was billed and spent the day's budget the pacer counts only
-        searches against. Both forms return the same work.
-
-        Used by the credibility refresh rather than by retrieval, which is why it returns
-        signals rather than a candidate: what a refresh needs is a citation count and a year,
-        not another copy of an abstract already in the corpus.
-        """
-        if not self.available():
-            return None
-        normalised = normalise_doi(doi)
-        if normalised is None:
-            return None
-        params: dict[str, Any] = {"api_key": self._api_key}
-        if self._mailto:
-            params["mailto"] = self._mailto
-        payload = await get_json(
-            self._client,
-            NAME,
-            f"{WORKS_ENDPOINT}/doi:{normalised}",
-            params=params,
-            timeout=timeout,
-        )
-        if not isinstance(payload, dict):
-            return None
-        return _signals(payload)
 
 
 def _signals(item: dict[str, Any]) -> CredibilitySignals:

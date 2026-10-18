@@ -480,60 +480,6 @@ async def test_a_status_response_with_no_message_is_a_failure_not_an_empty_answe
         await provider.retraction_status(["10.1234/x"], timeout=1.0)
 
 
-# ------------------------------------------------------------- OpenAlex lookup ---
-
-
-async def test_an_openalex_lookup_is_free_and_needs_a_key() -> None:
-    """§10.7.2 bills *search*, not identifier lookup — so this path exists separately and does
-    not advance the billed counter that §33.1 item 9 is settled on."""
-    payload = {"id": "https://openalex.org/W1", "doi": "10.1/x", "cited_by_count": 7}
-    provider = OpenAlexProvider(
-        client(lambda r: httpx2.Response(200, json=payload)), api_key="k", mailto="a@b.test"
-    )
-
-    signals = await provider.lookup("10.1/x", timeout=1.0)
-
-    assert signals is not None
-    assert signals.citation_count == 7
-    assert provider.searches == 0
-
-
-async def test_an_openalex_lookup_asks_for_the_doi_form_that_is_not_billed() -> None:
-    """`/works/https://doi.org/<doi>` costs a credit and `/works/doi:<doi>` costs none, measured
-    from the response's `X-RateLimit-Credits-Used` (2026-10-06) — so the "free" in
-    `OpenAlexProvider.lookup` holds only for the second form."""
-    paths: list[str] = []
-
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        paths.append(request.url.path)
-        return httpx2.Response(200, json={"id": "https://openalex.org/W1", "cited_by_count": 7})
-
-    provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
-
-    assert await provider.lookup("https://doi.org/10.1234/X", timeout=1.0) is not None
-    assert paths == ["/works/doi:10.1234/x"]
-
-
-async def test_an_unkeyed_openalex_lookup_returns_nothing() -> None:
-    provider = OpenAlexProvider(client(lambda r: httpx2.Response(200)), api_key=None, mailto=None)
-
-    assert await provider.lookup("10.1/x", timeout=1.0) is None
-
-
-async def test_an_openalex_lookup_of_a_blank_doi_returns_nothing() -> None:
-    provider = OpenAlexProvider(client(lambda r: httpx2.Response(200)), api_key="k", mailto=None)
-
-    assert await provider.lookup("  ", timeout=1.0) is None
-
-
-async def test_an_openalex_lookup_with_an_unrecognised_body_returns_nothing() -> None:
-    provider = OpenAlexProvider(
-        client(lambda r: httpx2.Response(200, json=[1, 2, 3])), api_key="k", mailto=None
-    )
-
-    assert await provider.lookup("10.1/x", timeout=1.0) is None
-
-
 def test_the_event_loop_is_not_left_holding_anything() -> None:
     """A guard that the module's own fixtures shut their server down: a leaked thread would
     make a later test's port binding intermittent."""
