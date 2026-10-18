@@ -9,6 +9,7 @@ exclusion is stated and checked rather than left to look like a pass.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -115,18 +116,22 @@ def test_an_allowed_skip_states_what_was_excluded(tmp_path: Path) -> None:
     assert "tests/eulen/knowledge/ingestion tests/eulen/test_worker.py" in written
 
 
+MIGRATED_SECRET = re.compile(
+    r"secrets\.((?:INFERENCE|OBJECT_STORAGE)_[A-Z_]+|WEB_SEARCH_API_KEY)\b"
+)
+"""The values the 2026-10-18 migration moved out of repository-level secrets into `ci`'s."""
+
+
 def test_the_jobs_that_read_migrated_secrets_name_the_environment_that_holds_them() -> None:
     """The 2026-10-18 migration moved the object-storage, inference and web-search values
     out of repository-level secrets into the `ci` environment's. A job sees an
     environment's secrets only when it names the environment — a run without the
-    declaration stops at "Object storage" with every value blank — so the two jobs that
-    read them declare it, and no job names another environment."""
+    declaration stops at "Object storage" with every value blank, and a paid evaluation
+    calls the provider with an empty key — so every job that reads one declares it, and no
+    job names another environment."""
     jobs = _workflow()["jobs"]
+    readers = {name for name, job in jobs.items() if MIGRATED_SECRET.search(yaml.safe_dump(job))}
 
-    assert jobs["test"]["environment"] == "ci"
-    assert jobs["stop-evaluation"]["environment"] == "ci"
-    declared = {name: job.get("environment") for name, job in jobs.items()}
-    assert {name for name, env in declared.items() if env is not None} <= {
-        "test",
-        "stop-evaluation",
-    }
+    assert {"test", "stop-evaluation", "calibrate"} <= readers
+    assert {name for name in readers if jobs[name].get("environment") != "ci"} == set()
+    assert {job.get("environment") for job in jobs.values()} <= {None, "ci"}
