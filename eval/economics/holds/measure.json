@@ -16,7 +16,7 @@
   "scenarios": 18,
   "units": 108,
   "turns_indexed": 324,
-  "calls_collected": 1910,
+  "calls_collected": 1892,
   "calls_refused": 0,
   "seed": 20260921,
   "concurrency": 10,
@@ -24,10 +24,10 @@
   "service_tier": "standard",
   "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
   "revision": {
-    "commit": "878f779b2e10e8ac7c649602ed47a57dd5f6be06",
+    "commit": "4fcea8e2c74f0736d50e5c1b429d8d246ca9fbe6",
     "dirty": false
   },
-  "run": "39049308017",
+  "run": "39096629453",
   "inputs": {
     "configuration": {
       "provider": "deepinfra",
@@ -83,15 +83,15 @@
       },
       {
         "path": "eulen/knowledge/external/boundary.py",
-        "sha256": "ffc724873f59a0140d795ca90a643f71ce90786b159b012027e32f572b45ab95"
+        "sha256": "481d8571ed8ec92d34482cf4339a8635bf20e6328556fca706f0c8fde61d1886"
       },
       {
         "path": "eulen/knowledge/ingestion/chunking.py",
-        "sha256": "7506d46acefdef0c092c85401c24b084f118860dbe6c126cf795ab3aa1cac2ee"
+        "sha256": "dd5e95254fe5197b3c584d5ae7693f4a576ca0a334e50aea281bd3f463dd20f9"
       },
       {
         "path": "eulen/knowledge/passages.py",
-        "sha256": "b6cae07c71b2c328f3c198ccb65a388829df03fe921d3c1788dfdeedd7ef72ac"
+        "sha256": "2eeddc635b111c69cea1ba0fc4bbc39d9195dd1660fb6054342f41acf7802209"
       },
       {
         "path": "eulen/knowledge/routing.py",
