@@ -58,6 +58,7 @@ def candidate(
     title: str = "A replication",
     language: str = "en",
     kind: DocumentKind = DocumentKind.PAPER,
+    registrant_preprint: bool | None = None,
 ) -> ExternalCandidate:
     return ExternalCandidate(
         canonical_id=canonical_id,
@@ -66,6 +67,7 @@ def candidate(
         language=language,
         kind=kind,
         url="https://doi.org/10.1/x",
+        registrant_preprint=registrant_preprint,
     )
 
 
@@ -223,6 +225,69 @@ async def test_meeting_a_stored_paper_again_brings_its_description_up_to_date(
 
     passages = await write(session, candidate("doi:10.2139/ssrn.1234567"))
 
+    assert document.preprint
+    assert all(p.disclosure == PREPRINT_NOTE for p in passages)
+
+
+async def test_a_registrant_that_says_preprint_labels_what_the_venue_cannot(
+    session: AsyncSession,
+) -> None:
+    """The record rung, where it is the only one that can speak.
+
+    `10.5281` is Zenodo, a general repository holding datasets, software and registrations
+    beside its preprints, so the identifier says nothing and only DataCite's `Preprint` does.
+    This is the whole of the gap the record rung closes, asserted at the write rather than at
+    the rule, because the rule's own cases are offline (`test_preprints.py`).
+    """
+    canonical_id = "doi:10.5281/zenodo.23451666"
+
+    passages = await write(session, candidate(canonical_id, registrant_preprint=True))
+
+    document = await session.get(CorpusDocument, document_identity(canonical_id))
+    assert document is not None
+    assert document.preprint
+    assert all(p.disclosure == PREPRINT_NOTE for p in passages)
+
+
+async def test_a_mixed_prefix_without_a_registrant_assertion_is_left_unlabelled(
+    session: AsyncSession,
+) -> None:
+    """Both non-assertions leave the source as it was, and both keep the generic disclosure.
+
+    `False` means a registrant was consulted and said this is something else — a Zenodo dataset
+    beside the preprint above, which must not be described as unreviewed literature. `None`
+    means none was consulted at all, which is not an answer and is never read as a denial. The
+    two reach the same label and are kept apart upstream by keying only on what was answered
+    (`preprint_resolution`); here they must not diverge.
+    """
+    for canonical_id, declared in (
+        ("doi:10.5281/zenodo.123456", False),
+        ("doi:10.5281/zenodo.654321", None),
+    ):
+        passages = await write(session, candidate(canonical_id, registrant_preprint=declared))
+
+        document = await session.get(CorpusDocument, document_identity(canonical_id))
+        assert document is not None
+        assert not document.preprint
+        assert all(p.disclosure == SourceKind.ACADEMIC.disclosure for p in passages)
+
+
+async def test_the_venue_rung_wins_over_a_registrant_that_denies_it(
+    session: AsyncSession,
+) -> None:
+    """**The precedence regression.** SSRN files 16.08% of its deposits `journal-article`, in
+    its own "SSRN Electronic Journal" container, and arXiv registers at DataCite as
+    `Text`/`Article`. A materialiser that read `registrant_preprint` as *the* answer rather than
+    as a second rung consulted only where the venue is silent would strip the preprint label
+    from the two largest preprint servers in the corpus. `is True` on the record rung is what
+    makes this read as "the venue is decisive, the registrant only ever adds".
+    """
+    canonical_id = "doi:10.2139/ssrn.4711723"
+
+    passages = await write(session, candidate(canonical_id, registrant_preprint=False))
+
+    document = await session.get(CorpusDocument, document_identity(canonical_id))
+    assert document is not None
     assert document.preprint
     assert all(p.disclosure == PREPRINT_NOTE for p in passages)
 

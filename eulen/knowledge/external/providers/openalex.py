@@ -119,6 +119,38 @@ def reconstruct_abstract(index: object) -> str:
     return " ".join(placed[position] for position in sorted(placed))
 
 
+def _absent(response: httpx2.Response) -> bool:
+    """Whether a `404` here is OpenAlex holding no such work, rather than a request that failed.
+
+    **The body is read as well as the status**, as `providers.get_json` requires: a predicate
+    on the status alone accepted OpenAlex's `{"message": "OpenAlex ID format not recognized"}`
+    — a request this adapter will never make correctly — as "OpenAlex said nothing about this
+    work", which is the one outcome a caller cannot distinguish from a real silence.
+
+    Measured 2026-10-18 against the live endpoint, with no contact address sent: OpenAlex
+    answers an unknown work in every identifier form asked (`W9999999999`, `doi:…`, a
+    resolver URL) with its **HTML** not-found document, and a badly formed request with a
+    **JSON** error object. The two are distinguishable, and the distinction is exactly the
+    shape of the body: no such work is never a JSON object here. That is what this checks.
+
+    The residue, stated rather than papered over: an intermediary's own HTML error page would
+    also not be a JSON object and would be read as silence. Nothing on this path can tell an
+    HTML page OpenAlex wrote from one an intermediary wrote, and this accepts the measured
+    document rather than pretend otherwise — see `datacite._absent`, which has the same limit
+    in the other direction.
+    """
+    return response.status_code == 404 and not _reports_an_error(response)
+
+
+def _reports_an_error(response: httpx2.Response) -> bool:
+    """Whether a body is a JSON error object rather than a document about an absent work."""
+    try:
+        body = response.json()
+    except Exception:
+        return False
+    return isinstance(body, dict)
+
+
 class OpenAlexProvider:
     """OpenAlex search, keyed and metered (§10.7.2).
 
@@ -308,7 +340,7 @@ class OpenAlexProvider:
                     f"{WORKS_ENDPOINT}/{quote(reference, safe='/:')}",
                     params=single,
                     timeout=timeout,
-                    empty_when=lambda response: response.status_code == 404,
+                    empty_when=_absent,
                 )
                 _answered(alone, found)
         return RetractionAnswer(found, billed)

@@ -268,6 +268,19 @@ POLICIES: Final[Mapping[str, ProviderPolicy]] = {
     "crossref": ProviderPolicy(
         vendor="crossref", rate_per_second=EULEN_DEFAULT_REQUESTS_PER_SECOND, burst=2
     ),
+    # DataCite's documentation states no numeric rate at all. Its only operational request is
+    # that a client identify itself with a `User-Agent` and a contact URL, which the shared
+    # client already sends (`config.fetch_user_agent`); measured 2026-10-18, its responses
+    # carried no `X-RateLimit-*` headers either, so there is no vendor-reported figure to take.
+    # This row is therefore the `eulen-default` derivation — §21.4's own norm rather than a
+    # number invented here — and it is deliberately equal to Crossref's: the two are consulted
+    # as one pair of lookups about the same work (`external.preprint_resolution`), so a tighter
+    # ceiling on the second would be a limit on the one answer Eulen has no other route to.
+    # Burst 2 for Crossref's stated reason: one token for the turn path, one a background
+    # caller may spend under `interactive_reserve`.
+    "datacite": ProviderPolicy(
+        vendor="datacite", rate_per_second=EULEN_DEFAULT_REQUESTS_PER_SECOND, burst=2
+    ),
     # CORE's API documentation (api.core.ac.uk/docs/v3, "Rate limits", read 2026-10-06) states a
     # token allowance per registration tier: anonymous 100 a day and 10 a minute, a registered
     # personal user 1,000 a day and 25 a minute, a registered academic user outside a supporting

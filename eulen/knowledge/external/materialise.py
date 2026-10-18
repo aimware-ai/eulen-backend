@@ -102,6 +102,15 @@ class ExternalCandidate:
 
     external_ids: dict[str, str] = field(default_factory=dict)
 
+    registrant_preprint: bool | None = None
+    """What the registrant's own record asserts about this work's content type, where a
+    registrant was consulted — `True` only on an explicit `posted-content` (Crossref) or
+    `Preprint` (DataCite), `False` on an explicit answer of anything else, and **`None`
+    where none was consulted, which is not an answer** (`external.preprints`). Eulen never
+    decides a source's review status from absence: a registrant that cannot be reached, or
+    that holds no record, has said nothing, and the source keeps whatever label the venue
+    rung gives it."""
+
     disclosure: str | None = None
     """This candidate's own §22.4 disclosure, overriding whatever `materialise_all`'s
     caller passed as the batch default — or `None` to take that default, which is every
@@ -172,7 +181,11 @@ async def materialise(
 
     document_id = document_identity(candidate.canonical_id)
     document = await session.get(CorpusDocument, document_id)
-    preprint = is_preprint(candidate.canonical_id)
+    # Venue first, record only where the venue is silent (§22.4). `is_preprint` is decisive
+    # wherever it fires; the registrant's own type is what reaches the preprints a general
+    # repository holds. `is True` is deliberate: an unconsulted registrant is `None`, and
+    # silence must not decide the label either way.
+    preprint = is_preprint(candidate.canonical_id) or candidate.registrant_preprint is True
     chunks: Sequence[CorpusChunk]
 
     if document is None:

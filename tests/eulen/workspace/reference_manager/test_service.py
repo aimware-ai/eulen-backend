@@ -5,6 +5,7 @@ title+year, both scoped to the importing student alone.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 
 import pytest
 from sqlalchemy import select
@@ -202,6 +203,7 @@ async def _import(
     user: User,
     *entries: ImportedEntry,
     vendor: ReferenceManagerVendor = ReferenceManagerVendor.ZOTERO,
+    preprints: Mapping[str, bool] | None = None,
 ) -> reference_service.ImportResult:
     return await reference_service.import_entries(
         session,
@@ -211,6 +213,7 @@ async def _import(
         max_entries=10,
         english_configuration="english",
         arabic_configuration="arabic",
+        preprints=preprints,
     )
 
 
@@ -347,6 +350,90 @@ async def test_an_imported_reference_is_recorded_as_a_preprint_when_its_doi_says
         await session.execute(select(CorpusDocument).where(CorpusDocument.owner_user_id == user.id))
     ).scalar_one()
     assert document.preprint is preprint
+
+
+async def test_a_registrant_verdict_labels_a_reference_under_a_mixed_prefix(
+    session: AsyncSession,
+) -> None:
+    """The record rung, on the import path. `10.5281` is Zenodo, a general repository whose
+    DOIs are 9.5% preprints, so the identifier alone cannot say which and `import_entries` is
+    handed the registrant's own verdict — looked up *before* the write, so a registrant that
+    cannot be reached writes its rows with the generic label instead of failing the import.
+    """
+    user = await _user(session)
+
+    await _import(
+        session,
+        user,
+        ImportedEntry(title="A deposit", year=2024, doi="10.5281/zenodo.23451666"),
+        preprints={"10.5281/zenodo.23451666": True},
+    )
+
+    document = (
+        await session.execute(select(CorpusDocument).where(CorpusDocument.owner_user_id == user.id))
+    ).scalar_one()
+    assert document.preprint is True
+
+
+async def test_only_an_assertion_keyed_by_the_bare_doi_labels_the_reference(
+    session: AsyncSession,
+) -> None:
+    """Four ways of not asserting, one label — and one spelling that would silently miss.
+
+    `False` is a verdict: a Zenodo dataset filed beside the preprint above must not be described
+    as unreviewed literature. A key naming some other DOI is silence about this one. `None`
+    means no lookup was made at all, which is what an import does when it could not reach a
+    registrant. And a key carrying the `doi:` scheme would miss the lookup entirely — the map is
+    keyed by the bare DOI `entries.normalise_doi` produced, and a miss here is indistinguishable
+    from a registrant that said nothing, so the two ends of this cannot be allowed to drift.
+    """
+    shapes: tuple[tuple[str, dict[str, bool] | None], ...] = (
+        ("10.5281/zenodo.111111", {"10.5281/zenodo.111111": False}),
+        ("10.5281/zenodo.222222", {"10.5281/zenodo.333333": True}),
+        ("10.5281/zenodo.444444", None),
+        ("10.5281/zenodo.555555", {"doi:10.5281/zenodo.555555": True}),
+    )
+
+    for doi, verdicts in shapes:
+        user = await _user(session)
+
+        await _import(
+            session,
+            user,
+            ImportedEntry(title="A deposit", year=2024, doi=doi),
+            preprints=verdicts,
+        )
+
+        document = (
+            await session.execute(
+                select(CorpusDocument).where(CorpusDocument.owner_user_id == user.id)
+            )
+        ).scalar_one()
+        assert document.preprint is False
+
+
+async def test_a_registrant_that_denies_it_does_not_unlabel_an_arxiv_reference(
+    session: AsyncSession,
+) -> None:
+    """**The precedence regression, on the import path.** SSRN files 16.08% of its deposits
+    `journal-article` and arXiv registers at DataCite as `Text`/`Article`, so a verdict map that
+    *denied* both is exactly what a record-only rule would build — and reading it as the answer
+    would strip the preprint label from the two largest preprint servers in the corpus. The
+    venue rung decides first, and alone, wherever it fires.
+    """
+    user = await _user(session)
+
+    await _import(
+        session,
+        user,
+        ImportedEntry(title="A working paper", year=2024, doi="10.2139/ssrn.4711723"),
+        preprints={"10.2139/ssrn.4711723": False},
+    )
+
+    document = (
+        await session.execute(select(CorpusDocument).where(CorpusDocument.owner_user_id == user.id))
+    ).scalar_one()
+    assert document.preprint is True
 
 
 # ------------------------------------- a record with nothing to be matched on but itself ---

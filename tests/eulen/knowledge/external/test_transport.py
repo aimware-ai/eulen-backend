@@ -461,6 +461,40 @@ async def test_a_doi_with_a_comma_is_asked_for_on_its_own() -> None:
     assert paths == ["/works/10.36475/6.2%2C13", "/works/10.36475/7%2C1"]
 
 
+async def test_a_404_that_is_not_the_measured_marker_is_a_failure_not_silence() -> None:
+    """**The body is read as well as the status** — `providers.get_json`'s own rule.
+
+    Measured 2026-10-18, with no contact address sent: Crossref answers an unknown *work* `404`
+    as `text/plain` whose body is exactly `Resource not found.`, and an unknown *route* `404` as
+    `application/json` with `{"status":"error","message-type":"route-not-found",…}`. The two are
+    distinguishable, and only the first is Crossref holding no such work. A predicate on the
+    status alone would swallow the second — a request this adapter got wrong — into silence, the
+    one outcome a caller cannot tell from a real absence, and which here would leave a retraction
+    flag standing for a reason that never happened.
+    """
+    wrong_route = httpx2.Response(
+        404,
+        json={
+            "status": "error",
+            "message-type": "route-not-found",
+            "message-version": "1.0.0",
+            "message": "Route not found",
+        },
+    )
+    on_fire = httpx2.Response(404, text="<html><body>502 Bad Gateway</body></html>")
+
+    def always(answer: httpx2.Response) -> Callable[[httpx2.Request], httpx2.Response]:
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return answer
+
+        return handler
+
+    for answer in (wrong_route, on_fire):
+        provider = CrossrefProvider(client(always(answer)), contact_email=None)
+        with pytest.raises(ProviderError):
+            await provider.retraction_status(["10.36475/7,1"], timeout=1.0)
+
+
 async def test_a_status_request_with_nothing_to_ask_asks_nothing() -> None:
     def unreachable(request: httpx2.Request) -> httpx2.Response:
         raise AssertionError("no DOI was given, so nothing should have been asked")
@@ -581,6 +615,28 @@ async def test_a_doi_with_a_comma_or_a_bar_is_looked_up_alone_and_for_free() -> 
     assert answer.retracted == {"doi:10.36475/6.2,13": True, "openalex:W5": True}
     assert answer.billed_calls == 0
     assert paths == ["/works/doi:10.1/a%7Cb", "/works/doi:10.36475/6.2%2C13"]
+
+
+async def test_a_404_that_reports_an_error_is_a_failure_not_silence() -> None:
+    """**The body is read as well as the status** — `providers.get_json`'s own rule.
+
+    Measured 2026-10-18: OpenAlex answers an unknown work in every identifier form with its
+    **HTML** not-found document, and a badly formed request with a **JSON** error object —
+    `{"message": "OpenAlex ID format not recognized"}` is one this adapter could produce by
+    quoting a reference wrongly. No such work is never a JSON object here, so that is what
+    `openalex._absent` checks; a status-only predicate would file a request this module got
+    wrong as "OpenAlex said nothing", which a caller cannot tell from a work it simply does not
+    flag — and which here would clear a retraction flag on the strength of a broken URL.
+    """
+    malformed = httpx2.Response(404, json={"message": "OpenAlex ID format not recognized"})
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return malformed
+
+    provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
+
+    with pytest.raises(ProviderError):
+        await provider.retraction_status(dois=["10.36475/7,1"], ids=[], timeout=1.0)
 
 
 async def test_an_unkeyed_openalex_asks_nothing_and_answers_nothing() -> None:

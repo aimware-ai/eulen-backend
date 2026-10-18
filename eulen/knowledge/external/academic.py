@@ -123,6 +123,7 @@ from eulen.knowledge.external.language import LanguageResolver, primary
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.pacing import PacingRefusal, ProviderPacer
 from eulen.knowledge.external.plans import ProviderPlan
+from eulen.knowledge.external.preprint_resolution import PreprintResolver
 from eulen.knowledge.external.providers import (
     AcademicProvider,
     ProviderError,
@@ -329,6 +330,7 @@ class AcademicSource:
         arabic_rerank_ceiling: int | None = None,
         enrichment: frozenset[str] = frozenset(),
         enrichment_grace_seconds: float = 0.0,
+        preprints: PreprintResolver | None = None,
     ) -> None:
         self._providers = tuple(providers)
         self._pacer = pacer
@@ -339,6 +341,7 @@ class AcademicSource:
         self._credits = metering
         self._reranker = reranker
         self._resolver = resolver
+        self._preprints = preprints
         self._english = english_configuration
         self._arabic = arabic_configuration
         self._candidate_limit = candidate_limit
@@ -892,6 +895,7 @@ class AcademicSource:
             arabic_configuration=self._arabic,
             rerank_ceiling=self._ceiling_for(request.language),
             charge=charger(self._credits, request),
+            preprints=self._preprints,
         )
 
     def _ceiling_for(self, language: str) -> int:

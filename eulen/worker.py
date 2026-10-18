@@ -890,6 +890,10 @@ async def on_startup(ctx: dict[str, Any]) -> None:
             embedding_model=settings.embedding_model,
             embed=embedder,
         ),
+        # §22.4's record rung, over the client and pacing gate `build_knowledge_runtime`
+        # already assembled, so an import's label comes from the same two registrants a turn's
+        # candidates do rather than from a second pair of clients (§21.4).
+        preprints=knowledge.preprints,
         # A Library upload's hold is closed by its job, and the last attempt has to recognise
         # itself to close it rather than raise into silence.
         max_tries=MAX_TRIES,

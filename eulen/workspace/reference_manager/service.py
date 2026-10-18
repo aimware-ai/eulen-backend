@@ -17,7 +17,7 @@ content and leaving the item unretrievable.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
@@ -216,12 +216,19 @@ async def import_entries(
     english_configuration: str,
     arabic_configuration: str,
     indexing: Indexing | None = None,
+    preprints: Mapping[str, bool] | None = None,
 ) -> ImportResult:
     """Write every new entry as a Library item, skipping what this student already has
     (§16.1).
 
     The new entries are embedded together at the end, as one charged batch, through
     `indexing` (`eulen.workspace.indexing`); without it they are lexically rankable only.
+
+    `preprints` is §22.4's record rung, already asked — a bare DOI to the registrant's verdict
+    on it, looked up *before* the write rather than inside it, so an import that could not
+    reach a registrant writes its rows with the generic label instead of failing (§22.4,
+    §10.7). Absent, or silent about a DOI, the venue rung alone decides and the row is exactly
+    what it would have been.
     """
     imported = 0
     written: list[CorpusChunk] = []
@@ -285,8 +292,16 @@ async def import_entries(
             licence_cleared_at=now,
             owner_user_id=owner_user_id,
             # An imported arXiv or SSRN record is the same kind of source whichever way it
-            # reached the Library, and is described as the preprint it is (§22.4).
-            preprint=doi is not None and is_preprint(f"doi:{doi}"),
+            # reached the Library, and is described as the preprint it is (§22.4). Both rungs
+            # of `external.preprints` decide which records those are: the venue from the
+            # identifier alone, and — where the venue is silent, as it is for a Zenodo deposit
+            # under a general repository — the registrant's own record. `is True` is
+            # deliberate: a DOI the registrant never spoke about is `None`, and silence must
+            # not decide the label either way, so such a row is written exactly as before.
+            preprint=doi is not None
+            and (
+                is_preprint(f"doi:{doi}") or (preprints is not None and preprints.get(doi) is True)
+            ),
             document_id=document_id,
         )
         chunk = await corpus.add_chunk(
