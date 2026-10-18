@@ -167,6 +167,10 @@ jobs:
       inputs.stop_evaluation != 'none' && inputs.stop_evaluation != '' &&
       inputs.stop_evaluation != 'workload' && inputs.stop_evaluation != 'visual'
     needs: type-check
+    # The inference credential this job reads lives in the `ci` environment's secrets (the
+    # 2026-10-18 migration off repository-level secrets); a job sees an environment's
+    # secrets only when it names the environment.
+    environment: ci
     runs-on: namespace-profile-eulen
     timeout-minutes: 90
     permissions:
@@ -490,6 +494,10 @@ jobs:
   test:
     name: Test
     needs: type-check
+    # The object-storage and inference secrets this job exports live in the `ci`
+    # environment's secrets (the 2026-10-18 migration off repository-level secrets); a job
+    # sees an environment's secrets only when it names the environment.
+    environment: ci
     runs-on: namespace-profile-eulen
     # The per-test ceiling (`timeout` in pyproject.toml) is what turns a hang into a named
     # failure; this bounds the job as a whole, so a hang the ceiling cannot interrupt ends
@@ -551,8 +559,9 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --all-groups
 
-      # Object storage is exported from the repository's secrets, and **a run without them
-      # stops here**. Two things are true at once, and both shaped this step:
+      # Object storage is exported from the `ci` environment's secrets (the 2026-10-18
+      # migration off repository-level ones), and **a run without them stops here**. Two
+      # things are true at once, and both shaped this step:
       #
       # - A job-level `env:` mapping an unset secret expands it to the empty string, and
       #   §32.66 refuses a blank value by design ("a blank value is never treated as an

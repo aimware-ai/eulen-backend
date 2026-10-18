@@ -8,10 +8,10 @@ mode selection."* A recorded fixture answers whatever it was recorded to answer,
 prove the fallback works and cannot prove which path the real route takes.
 
 Every test here **skips** unless a provider is configured in the ambient environment — and
-**fails instead under `CI`**, which injects the three variables from the repository's secrets,
-so a run that cannot reach the route is never read as one that passed. Each one costs real
-tokens when it runs. That is deliberate and it is the point: the answer is only worth having
-when it came from the endpoint the product will actually use.
+**fails instead under `CI`**, which injects the three variables from the `ci` environment's
+secrets, so a run that cannot reach the route is never read as one that passed. Each one
+costs real tokens when it runs. That is deliberate and it is the point: the answer is only
+worth having when it came from the endpoint the product will actually use.
 
 **What running these settles.** `StructuredResult.fallback_used` on the real route answers
 §32.10's open question with a measurement rather than an assumption: if it is always true,
@@ -91,7 +91,7 @@ def cannot_run(reason: str) -> NoReturn:
     """End a test that could not reach the route: a skip on a developer's machine, a
     failure under `CI`.
 
-    CI injects the provider from the repository's secrets (`ci.yml`'s "Inference provider"
+    CI injects the provider from the `ci` environment's secrets (`ci.yml`'s "Inference provider"
     step) and pays for the funding behind them, so there an unreachable route means a
     reproduction that quietly stopped running — and a skip reads as a pass.
     """
