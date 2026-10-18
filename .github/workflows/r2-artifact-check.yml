@@ -19,6 +19,14 @@ on:
       - .github/actions/r2-artifact/**
       - .github/workflows/r2-artifact-check.yml
 
+# One check at a time per ref (zizmor's `concurrency-limits`): the only cost of two
+# concurrent runs is billed runner time, but a check whose whole subject is one shared
+# store should never race itself, and a newer run of the same ref supersedes the older —
+# the older one's answer is no longer the question.
+concurrency:
+  group: r2-artifact-check-${{ github.ref }}
+  cancel-in-progress: true
+
 # Least privilege: the token reads the repository and nothing else. What this workflow
 # proves is the store's behaviour, and every byte it writes or reads moves through R2 with
 # the bucket's own credentials rather than through this token.
@@ -32,6 +40,7 @@ jobs:
   upload:
     name: Upload
     runs-on: namespace-profile-eulen
+    environment: ci # the secret scope — see ci.yml's header
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -99,13 +108,19 @@ jobs:
           secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
 
       - name: Confirm the empty upload failed
+        env:
+          # The outcome reaches the shell as data, never as expanded script — the
+          # `r2-artifact` action's own rule, applied to this check's own steps. The value is
+          # a fixed enum whatever happens; the run block is still not the place to expand it.
+          EMPTY_UPLOAD: ${{ steps.empty.outcome }}
         run: |
-          test "${{ steps.empty.outcome }}" = "failure" || { echo "an empty upload with if-no-files-found=error must fail"; exit 1; }
+          test "$EMPTY_UPLOAD" = "failure" || { echo "an empty upload with if-no-files-found=error must fail"; exit 1; }
 
   download:
     name: Download on another runner and compare
     needs: upload
     runs-on: namespace-profile-eulen
+    environment: ci # the secret scope — see ci.yml's header
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -160,8 +175,11 @@ jobs:
           secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
 
       - name: Confirm the missing download failed
+        env:
+          # As the empty upload's confirmation: data to the shell, not script in it.
+          MISSING_DOWNLOAD: ${{ steps.missing.outcome }}
         run: |
-          test "${{ steps.missing.outcome }}" = "failure" || { echo "a download that matches nothing must fail"; exit 1; }
+          test "$MISSING_DOWNLOAD" = "failure" || { echo "a download that matches nothing must fail"; exit 1; }
 
       - name: Retrieve over a presigned URL with no S3 client
         env:
