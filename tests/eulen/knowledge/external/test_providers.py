@@ -575,7 +575,7 @@ async def test_crossref_does_not_ask_for_a_select_the_route_rejects() -> None:
 
     selected = seen[0].split("select=")[1].split("&")[0]
     assert "language" not in selected
-    assert selected == "DOI%2Ctitle%2Cabstract%2Cissued%2Cis-referenced-by-count%2CURL"
+    assert selected == "DOI%2Ctype%2Ctitle%2Cabstract%2Cissued%2Cis-referenced-by-count%2CURL"
 
 
 async def test_crossref_falls_back_to_the_requested_language() -> None:

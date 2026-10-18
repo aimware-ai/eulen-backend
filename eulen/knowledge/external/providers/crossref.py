@@ -280,7 +280,14 @@ class CrossrefProvider:
             payload = await get_json(
                 self._client,
                 NAME,
-                f"{WORKS_ENDPOINT}/{quote(doi, safe='/')}",
+                # Every character of the DOI is encoded, the slash included: a suffix may hold
+                # `../`, and with the slash left bare that climbs out of `/works/` to any route
+                # on this host (measured 2026-10-18: `10.1002/../../v1/works/…` was answered
+                # `200` with the record at that other address). Encoded, the same suffix is one
+                # path segment and Crossref answers it `404`; a real DOI is answered `200`
+                # identically either way, so nothing is lost. `providers.datacite` encodes the
+                # same way for the same reason.
+                f"{WORKS_ENDPOINT}/{quote(doi, safe='')}",
                 params=self._params(),
                 timeout=timeout,
                 empty_when=_absent,
@@ -332,7 +339,14 @@ class CrossrefProvider:
             payload = await get_json(
                 self._client,
                 NAME,
-                f"{WORKS_ENDPOINT}/{quote(doi, safe='/')}",
+                # Every character of the DOI is encoded, the slash included: a suffix may hold
+                # `../`, and with the slash left bare that climbs out of `/works/` to any route
+                # on this host (measured 2026-10-18: `10.1002/../../v1/works/…` was answered
+                # `200` with the record at that other address). Encoded, the same suffix is one
+                # path segment and Crossref answers it `404`; a real DOI is answered `200`
+                # identically either way, so nothing is lost. `providers.datacite` encodes the
+                # same way for the same reason.
+                f"{WORKS_ENDPOINT}/{quote(doi, safe='')}",
                 params=self._params(),
                 timeout=timeout,
                 empty_when=_absent,

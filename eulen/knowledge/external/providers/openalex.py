@@ -337,7 +337,12 @@ class OpenAlexProvider:
                 alone = await get_json(
                     self._client,
                     NAME,
-                    f"{WORKS_ENDPOINT}/{quote(reference, safe='/:')}",
+                    # `:` is structural — this route is `doi:{doi}` — but the slash is encoded:
+                    # a DOI suffix may hold `../`, and left bare that climbs out of `/works/` to
+                    # any route on this host (measured 2026-10-18: `doi:10.1002/../../autocomplete/
+                    # works` was answered `200` at that other address). Encoded it is one segment
+                    # and a real DOI is answered `200` identically, so nothing is lost.
+                    f"{WORKS_ENDPOINT}/{quote(reference, safe=':')}",
                     params=single,
                     timeout=timeout,
                     empty_when=_absent,

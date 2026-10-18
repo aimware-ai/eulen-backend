@@ -458,7 +458,33 @@ async def test_a_doi_with_a_comma_is_asked_for_on_its_own() -> None:
     status = await provider.retraction_status(["10.36475/6.2,13", "10.36475/7,1"], timeout=1.0)
 
     assert status == {"10.36475/6.2,13": True}
-    assert paths == ["/works/10.36475/6.2%2C13", "/works/10.36475/7%2C1"]
+    assert paths == ["/works/10.36475%2F6.2%2C13", "/works/10.36475%2F7%2C1"]
+
+
+async def test_a_doi_suffix_cannot_climb_out_of_its_own_segment() -> None:
+    """**Every character of the DOI is encoded, the slash included.**
+
+    A DOI suffix is free-form and `normalise_doi` keeps `..`, so with the slash left bare a
+    suffix of `/../../` climbed out of `/works/` to any route on this host — measured 2026-10-18,
+    with no contact address sent: `10.1002/../../v1/works/…` was answered `200` at that other
+    address, and its record was then read as the work asked for. The host is fixed, so this
+    reaches nowhere outside Crossref's own API, but it is a request for something this adapter
+    never asked for and an answer from a route it does not parse.
+
+    Encoded, the whole DOI is one path segment and a climbing suffix is a `404`; a real DOI is
+    answered `200` identically either way (measured). `retraction_status` builds the same address
+    the same way, and `providers.datacite` and `providers.openalex` for the same reason.
+    """
+    paths: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.raw_path.decode())
+        return httpx2.Response(404, text="Resource not found.")
+
+    provider = CrossrefProvider(client(handler), contact_email=None)
+
+    assert await provider.content_types(["10.1002/../../v1/works,1"], timeout=1.0) == {}
+    assert paths == ["/works/10.1002%2F..%2F..%2Fv1%2Fworks%2C1"]
 
 
 async def test_a_404_that_is_not_the_measured_marker_is_a_failure_not_silence() -> None:
@@ -614,7 +640,32 @@ async def test_a_doi_with_a_comma_or_a_bar_is_looked_up_alone_and_for_free() -> 
 
     assert answer.retracted == {"doi:10.36475/6.2,13": True, "openalex:W5": True}
     assert answer.billed_calls == 0
-    assert paths == ["/works/doi:10.1/a%7Cb", "/works/doi:10.36475/6.2%2C13"]
+    assert paths == ["/works/doi:10.1%2Fa%7Cb", "/works/doi:10.36475%2F6.2%2C13"]
+
+
+async def test_a_doi_suffix_cannot_climb_out_of_its_own_segment_here_either() -> None:
+    """The same defect and the same rule as the Crossref case above, on the other adapter that
+    builds a work's address out of a DOI.
+
+    `:` stays bare because this route *is* `doi:{doi}` and the colon is structural to it; the
+    slash is encoded. Measured 2026-10-18 with no contact address sent: `doi:10.1002/../../
+    autocomplete/works` was answered `200` at `/autocomplete/works`, and encoded a real DOI is
+    answered `200` identically while a climbing suffix is left in its own segment.
+    """
+    paths: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.raw_path.decode().split("?")[0])
+        return httpx2.Response(404, text="not found")
+
+    provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
+
+    answer = await provider.retraction_status(
+        dois=["10.1002/../../autocomplete/works,1"], ids=[], timeout=1.0
+    )
+
+    assert answer.retracted == {}
+    assert paths == ["/works/doi:10.1002%2F..%2F..%2Fautocomplete%2Fworks%2C1"]
 
 
 async def test_a_404_that_reports_an_error_is_a_failure_not_silence() -> None:
