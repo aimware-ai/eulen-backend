@@ -220,8 +220,16 @@ dependencies = [
     #
     # Licences, per §28's standing check: `rispy` MIT; `bibtexparser` BSD-3-Clause OR LGPL-3.0
     # at the user's choice, used under BSD-3-Clause (it is not MIT, as this comment once said).
+    #
+    # **Held below 2.0, on measurement.** 2.x is a rewrite whose default parse no longer
+    # resolves BibTeX's `#` concatenation — `@string{m={M}}` then `title = m # { x}` comes
+    # back as the literal `m # { x}`, where 1.x gives `M x` — and no longer refuses a value
+    # built from an undefined macro, which it returns as the macro's name, so a title of
+    # `undefined` would be imported as a title (`test_a_bibtex_file_that_cannot_be_read_is_
+    # refused` holds the refusal). Reproducing either on top of 2.x is a hand-written
+    # resolver, which this file adopts parsers to avoid. Revisit when 2.x resolves both.
     "rispy>=0.9",
-    "bibtexparser>=1.4",
+    "bibtexparser>=1.4,<2",
     # Zotero's Web API is OAuth 1.0a (§16.1, §32.53), and correctly implementing its
     # HMAC-SHA1 request signing — nonce/timestamp handling, the signature base string,
     # percent-encoding — is exactly the kind of correctness-critical cryptographic
@@ -610,19 +618,18 @@ torchvision = [{ index = "pytorch-cpu" }]
 #
 # `opencv-python`, `opencv-python-headless` and `opencv-contrib-python` are three
 # distributions that all install into the same `cv2` package directory, and the ingestion
-# and bake-off stacks pull all three: `rapidocr` wants `opencv-python`, `easyocr` wants the
-# headless build, and `paddlex` hard-pins `opencv-contrib-python==4.10.0.84`. Resolved
+# and bake-off stacks pull them: `rapidocr` (from 3.10; `opencv-python` before) and `easyocr`
+# want the headless build, and `paddlex` hard-pins `opencv-contrib-python==4.10.0.84`. Resolved
 # independently they land on different **major** versions, and the last one unpacked wins
 # the shared directory — which surfaces as `partially initialized module 'cv2' ... has no
 # attribute 'gapi_wip_gst_GStreamerPipeline'` from whichever library imports it first, a
 # message that names nothing useful about the actual cause.
 #
-# 4.10.0.84 rather than a 5.x line, and this is not a downgrade to accommodate the
-# bake-off: `docling-ibm-models` declares `opencv-python<5.0.0.0`, so the 5.0.0.93 that
-# resolution reached was already **outside** the range the structural parser asks for and
-# happened to work. Pinning brings every distribution onto one version that satisfies every
-# declared requirement in the tree — `paddlex`'s exact pin, docling's upper bound,
-# `rapidocr`'s floor and `easyocr`'s unbounded ask — rather than leaving three to race.
+# 4.10.0.84 rather than a 5.x line: `paddlex`'s exact pin decides it. Pinning brings every
+# distribution onto one version that satisfies every declared requirement in the tree —
+# `paddlex`'s exact pin and `rapidocr`'s and `easyocr`'s asks — rather than leaving them to
+# race. Nothing requires `opencv-python` itself any more; its pin stays so that the day
+# something does, it arrives at the same version as the other two instead of a third.
 [tool.uv]
 constraint-dependencies = [
     "opencv-python==4.10.0.84",

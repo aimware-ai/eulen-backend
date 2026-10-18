@@ -32,11 +32,12 @@ server, PyMuPDF, MinerU and Browserless, and any proprietary grant. A package th
 one of them fails even with an `Accepted` entry, because reopening an exclusion is a founder
 decision made in §28 first and not a line in this file.
 
-A stale entry fails, in the same shape `tools/unused_code.py` closes: an `Accepted` or
-`Verified` entry whose package is no longer installed, or no longer resolves to what it
-records, is a claim about the dependency graph that has stopped being true. Run it from a
-fully synchronised environment (`uv sync --frozen --all-groups`, as CI does); against a partial
-one, an entry for an absent group reads as stale.
+A stale entry fails, in the same shape `tools/unused_code.py` closes: an `Accepted` entry
+whose package is no longer installed or no longer resolves to what it records, or a `Verified`
+entry whose package is no longer installed or is installed at a release other than the one
+whose files were read, is a claim about the dependency graph that has stopped being true. Run
+it from a fully synchronised environment (`uv sync --frozen --all-groups`, as CI does); against
+a partial one, an entry for an absent group reads as stale.
 """
 
 from __future__ import annotations
@@ -167,9 +168,16 @@ class Verified:
     read to arrive at it — the file, the line, the date — so the entry is a statement a
     reviewer can check rather than a verdict. It supplies the licence and nothing else: the
     result still goes through `ALLOWED`, `FORBIDDEN` and `Accepted` like any other.
+
+    `version` is the release whose files were read, and the entry applies to that release
+    only. What was read is a file inside one wheel, and the next release can carry another:
+    `bibtexparser` went from "LGPLv3 or BSD" at 1.4.4 to MIT at 2.x, and an entry that
+    outlived the upgrade would have gone on substituting the old text for the new. A
+    different installed version fails until the files are read again.
     """
 
     package: str
+    version: str
     licence: str
     evidence: str
 
@@ -203,6 +211,7 @@ class Violation:
 VERIFIED: Final[tuple[Verified, ...]] = (
     Verified(
         package="bibtexparser",
+        version="1.4.4",
         licence="BSD-3-Clause OR LGPL-3.0-only",
         evidence=(
             "1.4.4's COPYING: 'distributed under a dual license (at your choice)' — the "
@@ -212,6 +221,7 @@ VERIFIED: Final[tuple[Verified, ...]] = (
     ),
     Verified(
         package="crc32c",
+        version="2.9",
         licence="LGPL-2.1-or-later",
         evidence=(
             "2.9's LICENSE is the LGPL v2.1 text and its License field says "
@@ -221,18 +231,22 @@ VERIFIED: Final[tuple[Verified, ...]] = (
     ),
     Verified(
         package="pypdfium2",
+        version="5.14.0",
         licence="Apache-2.0 AND BSD-3-Clause",
         evidence=(
-            "5.13.0's License field is 'BSD-3-Clause, Apache-2.0, dependency licenses'; "
-            "LICENSES/ holds Apache-2.0 and BSD-3-Clause, and every file under "
-            "BUILD_LICENSES/ was read (read 2026-10-18): abseil and llvm-libc Apache-2.0, "
-            "fast_float, simdutf and pdfium-binaries MIT, pdfium and openjpeg BSD, freetype "
-            "FTL, ICU Unicode-3.0, libjpeg-turbo IJG and BSD, libpng, libtiff and zlib — all "
-            "permissive"
+            "5.14.0's License field is 'BSD-3-Clause, Apache-2.0, dependency licenses'; "
+            "every file under licenses/ in the manylinux_2_17_x86_64 wheel the lock pins was "
+            "read (read 2026-10-18): LICENSES/ holds Apache-2.0 and BSD-3-Clause for the code "
+            "and CC-BY-4.0 for the data files its REUSE.toml names; BUILD_LICENSES/ holds "
+            "abseil and llvm-libc Apache-2.0, fast_float, simdutf, pdfium-binaries and lcms "
+            "MIT, pdfium and openjpeg BSD, freetype FTL, ICU Unicode-3.0, libjpeg-turbo IJG "
+            "and BSD, libpng, zlib, and Anti-Grain Geometry 2.3's notice-only grant — all "
+            "permissive. 5.13.0 bundled libtiff as well; 5.14.0 does not"
         ),
     ),
     Verified(
         package="pyphen",
+        version="0.18.1",
         licence="GPL-2.0-or-later OR LGPL-2.1-or-later OR MPL-1.1",
         evidence=(
             "0.18.1's LICENSE: 'released under the GPL 2.0+/LGPL 2.1+/MPL 1.1 tri-license', "
@@ -242,6 +256,7 @@ VERIFIED: Final[tuple[Verified, ...]] = (
     ),
     Verified(
         package="python-bidi",
+        version="0.6.11",
         licence="LGPL-3.0-only",
         evidence=(
             "0.6.11 ships COPYING.LESSER (LGPL v3) beside COPYING (GPL v3), the layout of an "
@@ -251,6 +266,7 @@ VERIFIED: Final[tuple[Verified, ...]] = (
     ),
     Verified(
         package="ragas",
+        version="0.4.3",
         licence="Apache-2.0",
         evidence=(
             "0.4.3 carries its LICENSE as the License field: the Apache License, Version 2.0, "
@@ -259,6 +275,7 @@ VERIFIED: Final[tuple[Verified, ...]] = (
     ),
     Verified(
         package="rerankers",
+        version="0.10.0",
         licence="Apache-2.0",
         evidence=(
             "0.10.0 carries its LICENSE as the License field: the Apache License, Version "
@@ -267,6 +284,7 @@ VERIFIED: Final[tuple[Verified, ...]] = (
     ),
     Verified(
         package="tiktoken",
+        version="0.14.0",
         licence="MIT",
         evidence=(
             "0.14.0 carries its LICENSE as the License field: 'MIT License, Copyright (c) "
@@ -601,12 +619,21 @@ def check(
         subject = f"{evidence.name} {evidence.version}"
 
         verification = verifications.get(key)
+        if verification is not None:
+            used_verifications.add(key)
+            if verification.version != evidence.version:
+                violations.append(
+                    Violation(
+                        subject,
+                        f"a `Verified` entry read at {verification.version}, and "
+                        f"{evidence.version} is installed. Its evidence "
+                        f"({verification.evidence}) describes another release's files; read "
+                        "this release's and update the entry.",
+                    )
+                )
+                continue
         try:
-            if verification is not None:
-                node = parse(verification.licence)
-                used_verifications.add(key)
-            else:
-                node = resolve(evidence)
+            node = parse(verification.licence) if verification is not None else resolve(evidence)
         except (UnresolvedError, LicenceSyntaxError) as error:
             violations.append(Violation(subject, str(error)))
             continue

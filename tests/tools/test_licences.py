@@ -246,21 +246,50 @@ def test_an_accepted_entry_for_an_absent_package_is_reported() -> None:
 
 def test_a_verified_entry_replaces_the_metadata_and_is_still_judged() -> None:
     """It supplies the licence and nothing else: the result goes through the same allow-list."""
-    permissive = Verified(package="sample", licence="Apache-2.0", evidence="LICENSE, read")
+    permissive = Verified(
+        package="sample", version="1.0", licence="Apache-2.0", evidence="LICENSE, read"
+    )
     assert check([_package(field="UNKNOWN")], verified=(permissive,), accepted=()) == []
 
-    copyleft = Verified(package="sample", licence="AGPL-3.0-only", evidence="LICENSE, read")
+    copyleft = Verified(
+        package="sample", version="1.0", licence="AGPL-3.0-only", evidence="LICENSE, read"
+    )
     found = check([_package(field="UNKNOWN")], verified=(copyleft,), accepted=())
     assert any("§28 excludes" in violation.message for violation in found), found
 
 
 def test_a_verified_entry_for_an_absent_package_is_reported() -> None:
-    entry = Verified(package="gone", licence="MIT", evidence="LICENSE, read")
+    entry = Verified(package="gone", version="1.0", licence="MIT", evidence="LICENSE, read")
 
     found = check([_package(expression="MIT")], verified=(entry,), accepted=())
 
     assert len(found) == 1
     assert "not installed" in found[0].message
+
+
+def test_a_verified_entry_applies_only_to_the_release_whose_files_were_read() -> None:
+    """The next release can carry another licence file, as `bibtexparser` did between 1.4.4
+    ("LGPLv3 or BSD") and 2.x (MIT): an entry read at one version fails at any other rather
+    than go on substituting the old text for the new."""
+    entry = Verified(
+        package="sample", version="0.9", licence="BSD-3-Clause", evidence="0.9's COPYING, read"
+    )
+
+    found = check([_package(expression="GPL-3.0-only")], verified=(entry,), accepted=())
+
+    assert len(found) == 1, found
+    assert "read at 0.9, and 1.0 is installed" in found[0].message
+    assert "not installed" not in found[0].message
+
+
+def test_a_verified_entry_at_another_release_does_not_admit_its_old_licence() -> None:
+    """A mismatched entry admits nothing: its licence is not substituted, so a package that
+    became copyleft is not passed on the strength of what an older release said."""
+    entry = Verified(package="sample", version="0.9", licence="MIT", evidence="0.9, read")
+
+    found = check([_package(field="UNKNOWN")], verified=(entry,), accepted=())
+
+    assert [violation.subject for violation in found] == ["sample 1.0"]
 
 
 def test_a_dual_licence_with_a_permissive_side_needs_no_entry() -> None:
@@ -278,6 +307,7 @@ def test_the_recorded_entries_are_consistent() -> None:
     for verified in VERIFIED:
         parse(verified.licence)
         assert verified.evidence.strip(), verified.package
+        assert verified.version.strip(), verified.package
     for accepted in ACCEPTED:
         node = parse(accepted.licence)
         assert render(node) == accepted.licence, f"{accepted.package} is not written as printed"
