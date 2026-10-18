@@ -584,6 +584,32 @@ jobs:
             echo "OBJECT_STORAGE_BUCKET=$BUCKET"
           } >> "$GITHUB_ENV"
 
+      # The live-provider module (`tests/eulen/inference/test_live_provider.py`) is §32.10's
+      # reproduction against the real route, and it skips when the three variables are absent.
+      # It is exported the way object storage is, for the same two reasons: an unset secret
+      # expands to the empty string, which §32.66 refuses, so nothing is exported until all
+      # three are known to exist; and a run without them stops here, by name, because a skipped
+      # reproduction reads as a passed one and no aggregate number notices. The module itself
+      # fails rather than skips under `CI`. `isolated_environment` strips these from every other
+      # test, and a secret written to `$GITHUB_ENV` stays masked in the log.
+      - name: Inference provider
+        env:
+          BASE_URL: ${{ secrets.INFERENCE_BASE_URL }}
+          API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          MODEL: ${{ secrets.INFERENCE_MODEL }}
+        run: |
+          if [ -z "$BASE_URL" ] || [ -z "$API_KEY" ] || [ -z "$MODEL" ]; then
+            echo "::error::Inference-provider secrets are missing. Set INFERENCE_BASE_URL,"
+            echo "::error::INFERENCE_API_KEY and INFERENCE_MODEL: the live-provider tests"
+            echo "::error::would otherwise skip, and nothing else in the gate would notice."
+            exit 1
+          fi
+          {
+            echo "INFERENCE_BASE_URL=$BASE_URL"
+            echo "INFERENCE_API_KEY=$API_KEY"
+            echo "INFERENCE_MODEL=$MODEL"
+          } >> "$GITHUB_ENV"
+
       # WeasyPrint shapes PDF text through Pango and HarfBuzz, which are system libraries, and
       # Arabic needs a font that carries it (§32.18) — `fonts-noto-core` supplies Noto Sans and
       # Noto Naskh Arabic, the faces `pdf_export.py` names. The same engine rasterises a
