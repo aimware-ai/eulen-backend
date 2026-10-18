@@ -31,6 +31,8 @@ from eulen.accounts.subscriptions import (
 from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole, Thread
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
+from eulen.inference.client import Completion, Usage
+from eulen.inference.wire import Message as WireMessage
 from eulen.retention import jobs as retention_jobs
 from eulen.retention import recap as recaps
 from eulen.retention.models import DailyActivity, Notification, NotificationCategory, Recap
@@ -451,17 +453,14 @@ class PhrasingInference:
         @asynccontextmanager
         async def opened() -> Any:
             class Work:
-                async def complete(self, request: Any) -> Any:
+                async def complete(self, request: Any) -> Completion:
                     recorder.requests.append(request)
-
-                    class _Message:
-                        content = recorder.summary
-
-                    class _Completion:
-                        message = _Message()
-                        finish_reason = recorder.finish_reason
-
-                    return _Completion()
+                    return Completion(
+                        message=WireMessage.assistant(recorder.summary),
+                        usage=Usage(input_tokens=0, cached_input_tokens=0, output_tokens=0),
+                        finish_reason=recorder.finish_reason,
+                        provider_request_id=None,
+                    )
 
             yield Work()
 
