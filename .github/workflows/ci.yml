@@ -394,6 +394,14 @@ jobs:
       - name: Unused code
         run: uv run --frozen python -m tools.unused_code
 
+      # §28's "every dependency carries a licence check" as a gate rather than a sentence.
+      # It reads the licence each installed distribution declares about itself, so it runs
+      # here, where `uv sync --frozen --all-groups` has just installed all of them; the
+      # allow-list, the packages admitted outside it and the reason for each are in
+      # `tools/licences.py`, and the decisions behind them are §28's register.
+      - name: Licences
+        run: uv run --frozen python -m tools.licences
+
   # numbat F1: the locked set is audited on every run, at a pinned scanner version, so a new
   # advisory against a package already in the tree fails this gate rather than being found by
   # an incident. Dependabot (`.github/dependabot.yml`) is the other half — it proposes the
@@ -412,26 +420,50 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
 
+      # Two sets, because an advisory means different things in each. `Procfile` installs
+      # `uv sync --frozen` or `uv sync --frozen --group ingest` into every deployed image, so
+      # the base dependencies plus `ingest` are what runs for students; `dev` and `bakeoff`
+      # run on a developer's machine and in CI and nowhere else. The deployed set is audited
+      # with no exceptions at all, so an advisory that reaches a student cannot be waved
+      # through by an entry written for a development tree.
+      #
       # The scanner is pinned by version for the same reason the lockfile is pinned by hash:
       # an audit whose findings move with the tool is not one whose pass means anything.
-      - name: Export the locked dependency set
+      - name: Export the deployed set and every group
+        run: |
+          uv export --frozen --no-dev --group ingest --no-hashes --no-emit-project \
+            --output-file "$RUNNER_TEMP/audit-deployed.txt"
+          uv export --frozen --all-groups --no-hashes --no-emit-project \
+            --output-file "$RUNNER_TEMP/audit-all-groups.txt"
+
+      # **OSV, and `--strict`, for both runs.** pip-audit's default source is PyPI's own
+      # advisory feed, and measured against this lock it is the weaker one twice over: it did
+      # not yet carry PYSEC-2026-4243 against Mako (published 2026-10-15), which OSV reported
+      # for the same pin, and it cannot see a package on the CPU PyTorch index at all
+      # (`torch 2.14.1+cpu` is "not found on PyPI") — so without `--strict` it skips `torch`
+      # silently and with it fails. `--strict` here turns "could not be audited" into a
+      # failure rather than a warning, which is what makes a pass mean the whole set.
+      - name: pip-audit the deployed set
         run: >-
-          uv export --frozen --all-groups --no-hashes --no-emit-project
-          --output-file "$RUNNER_TEMP/audit-requirements.txt"
+          uvx --from "pip-audit==2.10.1" pip-audit
+          --requirement "$RUNNER_TEMP/audit-deployed.txt"
+          --no-deps --disable-pip --strict -s osv
 
       # The two ignores below are the only accepted advisories, both without a published fix
-      # and both reachable only from development trees:
+      # and both reachable only from development trees (neither package is in the deployed
+      # set above, which is what lets that run carry no ignores):
       #   PYSEC-2026-2447  diskcache 5.6.3 — pickle RCE that needs write access to the cache
       #                    directory; a transitive development dependency.
       #   PYSEC-2026-3046  ragas 0.4.3 — SSRF in an evaluation-only metric module; ragas is
       #                    held outside `eulen/` by tests/eulen/knowledge/test_evaluation.py.
       # Any other finding, and any new advisory against a package already in the lock, fails
-      # this job. Re-examine both when either project ships a fixed release.
-      - name: pip-audit the locked set
+      # this job. Review both by 2026-11-18, or as soon as either project ships a fixed
+      # release: an exception without a date is a decision nobody is asked to revisit.
+      - name: pip-audit every dependency group
         run: >-
           uvx --from "pip-audit==2.10.1" pip-audit
-          --requirement "$RUNNER_TEMP/audit-requirements.txt"
-          --no-deps --disable-pip
+          --requirement "$RUNNER_TEMP/audit-all-groups.txt"
+          --no-deps --disable-pip --strict -s osv
           --ignore-vuln PYSEC-2026-2447
           --ignore-vuln PYSEC-2026-3046
 
