@@ -134,13 +134,22 @@ orders are re-derived downstream (`blend`, `blend_pages`), and the count is what
 promises §10.5's pipeline.
 
 **The one bound left at its default is `hnsw.max_scan_tuples`** — 20,000, pgvector's own
-(founder's decision, 2026-10-18). This is the configuration E1–E3 measured, and raising it buys
-recall the measurements do not price against the latency it costs. **The bound is silent**: a
-scan that exhausts it returns fewer rows than the statement asked for and cannot tell that from
-an eligible set holding fewer, so a shortfall arrives at `merge` as ordinary candidates rather
-than as a signal. Left as measured rather than raised, because a short result is not evidence of
-exhaustion — a student's own material is often smaller than the limit, and there is nothing to
-fill.
+(founder's decision, 2026-10-18). E1–E3 vary `hnsw.ef_search` and the two iterative modes;
+they never sweep this bound, so nothing in them prices raising it. E14 measures it instead
+(`tessera/EVALUATION.md` §3.4): the real `vector_arm` over 100,400 chunks in 103 documents,
+eight filter shapes down to one 50-chunk eligible document, PostgreSQL 18.4 with pgvector
+0.8.1. **The bound does not bind.** Every query filled 50 of 50 at every density; EXPLAIN
+ANALYZE shows the index scan delivering 52–278 rows to fill `LIMIT` 50; and per-query recall
+is identical at 20,000, 200,000 and 1,000,000 — a 50× larger budget moves not one query. The
+student-material shapes never reach the index: owned and document-scoped statements take an
+exact plan (`Gather Merge`, or `Seq Scan → Hash Join → Sort top-N`) with recall 1.0, the
+non-HNSW plan E2 already recorded, and the memory stop (`hnsw.scan_mem_multiplier` ×
+`work_mem`, 4 MB here) leaves fill and latency flat across multipliers 1, 4 and 16. **The
+bound is silent**: a scan that exhausts it returns fewer rows than the statement asked for and
+cannot tell that from an eligible set holding fewer, so a shortfall arrives at `merge` as
+ordinary candidates rather than as a signal. Left as measured rather than raised: a short
+result is not evidence of exhaustion — a student's own material is often smaller than the
+limit, and there is nothing to fill — and at these densities nothing comes close.
 """
 
 

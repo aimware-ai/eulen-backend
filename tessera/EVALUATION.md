@@ -1,6 +1,6 @@
 # Tessera — source evaluation of StarTrail-org/PixelRAG and pixelrag.ai against eulen-backend
 
-Base: `aimware-ai/eulen-backend` `origin/main` = `6e97525fdd88f49730d69082d7fad23a363eec60`. Source 1: https://github.com/StarTrail-org/PixelRAG at `7fef9d8e8c3db3fd3ef7c1c3cf7d1ab54d106031`. Source 2: https://pixelrag.ai/ (not reachable; see §3.1). Run identifiers E1–E13 are defined in §3.4.
+Base: `aimware-ai/eulen-backend` `origin/main` = `6e97525fdd88f49730d69082d7fad23a363eec60`. Source 1: https://github.com/StarTrail-org/PixelRAG at `7fef9d8e8c3db3fd3ef7c1c3cf7d1ab54d106031`. Source 2: https://pixelrag.ai/ (not reachable; see §3.1). Run identifiers E1–E14 are defined in §3.4.
 
 ## 1. Findings
 
@@ -353,3 +353,4 @@ Other source units examined: the paper `assets/pixelrag-paper.pdf` text-extracte
 | E11 | `pg_relation_size` / `pg_total_relation_size` on the E1 database (60,000 pages) and the E2 database (100,600 chunks: index 786 MB) | R5 |
 | E12 | PNG vs JPEG sizes of the 35 rendered pages (PNG 692.9 KiB, JPEG q90 586.1 KiB, JPEG q85 progressive 425.0 KiB); installed-package licence metadata of `pymupdf`, `cef-capi-py`, `pyturbojpeg` | R15, R21 |
 | E13 | pdfium raster 95.2 ms + JPEG q90 encode 14.3 ms per page against `pdftoppm` 132.8 ms per page | R6 |
+| E14 | Real `ranking.vector_arm`; 100 documents × 1,000 chunks + three documents of 250 / 100 / 50 = 100,400 synthetic `vector(1024)` chunk vectors in 103 documents (seed 20261018, document-clustered centres, licence-uncleared documents carrying vectors and rejected by `eligible()`), the scales of E2 with the density edges added; eight filter shapes — whole corpus (95,400 eligible), kind `paper` (23,050), `owned_only` (10,000), `document_ids` scope of 10 documents (10,000) and of 1 (1,000), single documents of 250 / 100 / 50 chunks; 10 queries per shape (5 near an eligible document's centre, 5 near a licence-uncleared one), limit 50; `hnsw.max_scan_tuples` 20,000 / 200,000 / 1,000,000 at `hnsw.iterative_scan` = `relaxed_order`, EXPLAIN ANALYZE of the arm's own statement, and `hnsw.scan_mem_multiplier` 1 / 4 / 16 at 20,000; PostgreSQL 18.4, pgvector 0.8.1, `work_mem` 4 MB, `hnsw.ef_search` 40 | `ITERATIVE_SCAN_MODE` residual note (`eulen/knowledge/ranking.py`) |
