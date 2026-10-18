@@ -93,7 +93,7 @@ This is deliberately **a modular monolith, not a service mesh**. The eleven func
               ┌─────────────────────┼──────────────────────┬───────────────────┐
               ▼                     ▼                      ▼                   ▼
      ┌────────────────┐   ┌──────────────────┐   ┌──────────────────┐  ┌──────────────┐
-     │ Supabase       │   │ Redis            │   │ S3-compatible    │  │ Tinybird     │
+     │ Railway        │   │ Redis            │   │ S3-compatible    │  │ Tinybird     │
      │ Postgres       │   │ queues, buckets, │   │ object storage   │  │ append-only  │
      │ + pgvector     │   │ cache, streams   │   │ (private)        │  │ events       │
      └────────────────┘   └──────────────────┘   └──────────────────┘  └──────────────┘
@@ -1169,7 +1169,7 @@ This tier runs in seconds, costs nothing per run, is fully deterministic, and is
 
 ### 11.1 What is already decided
 
-The persistence mechanism is `[DECIDED]`: a **structured-fact-primary, vector-secondary hybrid**, built directly on the committed Supabase Postgres instance — not a new database, not a third-party memory framework. `EULEN_MEMORY_ARCHITECTURE.md` is authoritative for this layer; this section restates it in backend terms and adds only what an implementation needs beyond it. **[DECIDED — §4.5.3; `EULEN_MEMORY_ARCHITECTURE.md`]**
+The persistence mechanism is `[DECIDED]`: a **structured-fact-primary, vector-secondary hybrid**, built directly on the committed Postgres instance — not a new database, not a third-party memory framework. `EULEN_MEMORY_ARCHITECTURE.md` is authoritative for this layer; this section restates it in backend terms and adds only what an implementation needs beyond it. **[DECIDED — §4.5.3; `EULEN_MEMORY_ARCHITECTURE.md`]**
 
 **TencentDB-Agent-Memory, LangChain/LangGraph/LangMem and LlamaIndex are explicitly not adopted as dependencies**, each for a recorded reason. That decision is not revisited. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2]**
 
@@ -2698,7 +2698,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 35 | Scraped cache | Shared, content-scoped, freshness via Firecrawl `changeTracking` | DECIDED §4.10.2 |
 | 36 | Academic sources | Free/open-access only at MVP; **OpenAlex added**; JSTOR excluded outright; Semantic Scholar and CORE built as best-effort enrichment, off until named (2026-10-01) | DECIDED blueprint §12.7 / EVIDENCE §10.7.1 |
 | 37 | Credibility | DOAJ positive signal, Crossref/Retraction Watch exclusion, citation/recency re-ranking | DECIDED blueprint §12.7 / ARCHITECTURE §32.40 |
-| 38 | Memory layer | Structured-primary, vector-secondary, on Supabase; bespoke, no framework | DECIDED memory arch |
+| 38 | Memory layer | Structured-primary, vector-secondary, on **the primary Postgres** (Supabase was the original plan); bespoke, no framework | DECIDED memory arch |
 | 39 | Memory on context change | **Each fact records the university and major it depends on; whether it applies is computed from the profile at read time. A change writes nothing; changing back restores; nothing is deleted, superseded or blended.** Resolved 2026-09-29 | ARCHITECTURE §32.46 |
 | 40 | Memory write path | Security boundary; external content never a memory candidate | DECIDED memory arch §2.7 |
 | 41 | Deep Research stop condition | Statistical (`0.4·coverage + 0.3·consistency + 0.3·saturation`), calibrated per language; hard batch and credit ceilings | ARCHITECTURE §32.47 |
