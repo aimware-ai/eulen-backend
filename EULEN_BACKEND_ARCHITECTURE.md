@@ -1637,7 +1637,7 @@ Backend responsibilities: validate the emitted specification against a schema be
 |---|---|---|---|
 | Chat, Council, Deep Research, agent-task results | A fenced block in the answer's Markdown, language `mermaid` or `chart` — the format region A's `DIAGRAMS` clause teaches every surface (`eulen/inference/prompt.py`) | Server-side, on the whole answer: `MessageResponse.diagrams` / `CouncilTakeResponse.diagrams`, and the `diagrams` SSE event before `done` | A client draws a block **only if its entry is `valid`**; every other block is shown as code |
 | Writer documents and slides | A `DiagramBlock` — in a document's blocks, or as a slide's one `diagram` | On every write (`writer_content.validate`), and live by `POST /v1/diagrams/preview` | By the client, as in chat |
-| DOCX, PDF, PPTX exports | The same blocks; a report's fenced diagrams become `DiagramBlock`s (`export/message_content.py`) | At render | By the server, embedded as a picture — or, where there is none, as the diagram's labelled source |
+| DOCX, PDF, PPTX exports | The same blocks; a report's fenced diagrams become `DiagramBlock`s (`workspace/export/message_content.py`) | At render | By the server, embedded as a picture — or, where there is none, as the diagram's labelled source |
 
 **A malformed specification never reaches a client as a drawing.** In chat the text has already streamed by the time the answer can be judged whole, so the guarantee is carried by the judgment rather than by withholding the text: a block whose entry is `invalid` (with a typed `reason`) or `incomplete` (the answer stopped before the block closed) is shown as code, never drawn. A truncated diagram is `incomplete` even when what survived would parse, because it would draw a different diagram than the one the answer meant.
 
@@ -2905,7 +2905,7 @@ Each record states the decision, the constraint that determines it, the alternat
 
 ### 32.20 One store for transactional data and vectors
 **Decision.** Corpus chunks, embeddings, memory and transactional tables share one Postgres instance.
-**Constraint.** Supabase ships pgvector natively; a dedicated vector database would add a second stateful service, a second consistency story, and a synchronization job between a chunk and its embedding — for a corpus whose scale (hundreds of thousands of chunks, not billions) pgvector handles.
+**Constraint.** The primary Postgres carries pgvector as an extension; a dedicated vector database would add a second stateful service, a second consistency story, and a synchronization job between a chunk and its embedding — for a corpus whose scale (hundreds of thousands of chunks, not billions) pgvector handles.
 **Ruled out.** A dedicated vector service (new infrastructure against the memory architecture's own explicit "no new database technology" reasoning).
 **Revisit trigger.** Measured ANN latency at the p95 target failing at real corpus size.
 **Governs.** §4.1, §4.2.
@@ -3206,7 +3206,7 @@ Two costs of the adopted model were examined and accepted: a member reading a lo
 ### 32.67 Platform portability — no exclusive hosting dependency
 **Decision.** No vendor may become the platform Eulen is built into. Concretely: the schema uses **only standard PostgreSQL plus pgvector**; identity sits behind an interface (§32.4); `users.id` is Eulen's own UUID with external subjects isolated in `user_identities`; every managed dependency is addressed by a **provider-agnostic connection string**; and no vendor SDK, PostgREST surface, database-function-as-application-logic, or vendor-specific extension appears anywhere in the application. **[DECIDED — founder, 2026-08-21]**
 **Constraint.** `AIMWARE_CONCEPT.md` §4.4.3 commits Supabase as the data layer and Railway as the preferred application host, but says nothing about what happens if either becomes unsuitable. Portability is cheap to preserve at design time and expensive to recover afterwards — a schema using vendor extensions, or a `users` table keyed to a provider's subject, cannot be moved without a migration touching every foreign key in the database.
-**What this permits concretely.** Running the same application against Railway Postgres instead of Supabase Postgres is a `DATABASE_URL` change plus the same Alembic migrations. Running against a different OIDC provider is one interface implementation plus a `user_identities` backfill.
+**What this permits concretely.** Running the same application against any other managed Postgres is a `DATABASE_URL` change plus the same Alembic migrations — which is how it moved to Railway Postgres on 2026-10-06. Running against a different OIDC provider is one interface implementation plus a `user_identities` backfill.
 **Ruled out.** Supabase client libraries for data access; RLS as the authorization boundary (§32.21 already rules this out on testability grounds — portability is a second, independent reason); vendor-named environment variables.
 **Residual dependency, stated honestly.** Password-credentialed accounts still need a hash export or a reset flow on an identity-provider migration (§32.4), and pgvector must exist on whatever Postgres is targeted. Neither is a platform lock-in; both are real work.
 **Governs.** §3, §4.1, §4.2, §5.2, §5.3, §30.2, §30.3.

@@ -593,7 +593,7 @@ architecture and audience.
    Anara demonstrates one concrete shape memory/context can take on the *product* side
    (durable, user-organized structure the AI can reference), which is a separate question from
    the *storage* side — `EULEN_MEMORY_ARCHITECTURE.md`'s structured-fact-primary,
-   vector-secondary layer on Supabase. Worth keeping as a UX reference for how memory is
+   vector-secondary layer on the primary Postgres. Worth keeping as a UX reference for how memory is
    surfaced and organized.
 
 7. **Artifact generation — pairing a chat surface with a genuinely separate editor/output

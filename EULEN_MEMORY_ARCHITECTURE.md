@@ -48,7 +48,7 @@ from different angles:
 as a direct dependency for Eulen's memory layer.** All three carry real, specific
 costs the research surfaced — TencentDB's production mode requires Tencent Cloud's
 proprietary TCVDB/COS (real lock-in against Eulen's committed
-Supabase/Railway stack) and is a 15-day-old architecture that already
+Railway Postgres stack) and is a 15-day-old architecture that already
 needed two bug-fix patches for memory-loss and empty-retrieval issues; LangGraph
 would pull Eulen's clean, bespoke academic-rung routing logic toward a graph-execution
 model it doesn't need; LlamaIndex has visibly pivoted away from being primarily a
