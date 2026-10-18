@@ -218,7 +218,8 @@ dependencies = [
     # standard library's `xml.etree.ElementTree`, which resolves no external entities and
     # needs no additional dependency to be safe against a hostile upload.
     #
-    # Licences: `rispy` MIT, `bibtexparser` MIT (§28's standing check).
+    # Licences, per §28's standing check: `rispy` MIT; `bibtexparser` BSD-3-Clause OR LGPL-3.0
+    # at the user's choice, used under BSD-3-Clause (it is not MIT, as this comment once said).
     "rispy>=0.9",
     "bibtexparser>=1.4",
     # Zotero's Web API is OAuth 1.0a (§16.1, §32.53), and correctly implementing its
@@ -363,7 +364,9 @@ ingest = [
     "azure-ai-documentintelligence>=1.0.2",
     # Reads an uploaded recording's duration before it is transcribed, so the transcription
     # — billed per second of audio — can be held at its exact bound first (§18.5). Pure
-    # Python, and it reads every audio container the registry accepts.
+    # Python, and it reads every audio container the registry accepts. Licence: GPL-2.0-or-later,
+    # accepted hosted-only by the founders on 2026-10-18 and reopened by any shipment of an image
+    # outside Eulen's own infrastructure (§28, §32.95).
     "mutagen>=1.47",
     # HEIC is what an iPhone writes by default and §7.6 accepts it by name; Pillow decodes none
     # of the HEIF family itself. `pi-heif` is the decode-only build of `pillow-heif`: the
