@@ -151,7 +151,8 @@ class Mitigation(StrEnum):
 
     PDF_STRUCTURAL_SANITISATION = "pdf_structural_sanitisation"
     """`/OpenAction`, `/AA`, embedded files and JavaScript stripped with `pypdf`, and
-    encryption removed where the student supplied a password (§7.6)."""
+    encryption removed from a PDF that opens with an empty user password (§7.6). One that
+    needs a password to open is refused — the upload contract carries none to supply."""
 
     NOTEBOOK_OUTPUTS_STRIPPED = "notebook_outputs_stripped"
     """`.ipynb` parsed as JSON with `outputs` and `execution_count` discarded, so no stored
