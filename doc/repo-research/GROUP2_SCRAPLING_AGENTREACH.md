@@ -200,7 +200,7 @@ warning. That is a genuine fit.
 - **Recommendation:** *adapt as an idea, test experimentally* for recurring
   monitoring only. Do **not** wire it into Deep Research.
 - **Effort:** Low if used via Scrapling directly (`Selector(..., adaptive=True)` +
-  `save()`/`css(..., adaptive=True)`); Medium if reimplemented against Supabase
+  `save()`/`css(..., adaptive=True)`); Medium if reimplemented against Eulen's
   Postgres instead of its SQLite file (which you would want, since Railway
   containers are ephemeral).
 - **Impact:** Medium, and narrow. **Cost-efficiency:** Good — no LLM tokens are
@@ -368,7 +368,7 @@ development", not production.
   has no TTL, no invalidation, and no multi-tenant key. But the fingerprint→body
   contract and the atomic-write discipline are the right primitives.
 - **Recommendation:** **retain as reference.** Eulen's shared cache belongs in
-  Supabase Postgres + object storage with an explicit TTL and a
+  Eulen's Postgres + object storage with an explicit TTL and a
   content-hash-plus-normalized-URL key, not in this class.
 - **Effort (Eulen's own):** Medium. **Impact:** High (it is a stated requirement).
   **Cost-efficiency:** Excellent — a shared scrape cache is one of the largest

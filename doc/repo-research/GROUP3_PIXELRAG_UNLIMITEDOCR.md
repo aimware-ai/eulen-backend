@@ -330,13 +330,14 @@ the same rectangle, and show the crop alongside — is a genuinely attractive de
 PixelRAG nor a plain OCR pipeline gives you for free.
 
 **Infrastructure — two concrete, checkable frictions.**
-1. Eulen's data layer is Supabase + Tinybird (`AIMWARE_CONCEPT.md` §4.4). PixelRAG ships FAISS
+1. Eulen's data layer is Postgres + Tinybird (`AIMWARE_CONCEPT.md` §4.4; the host moved from
+   Supabase to Railway Postgres, founder 2026-10-06). PixelRAG ships FAISS
    `IndexIVFFlat` and Qdrant — a **third** stateful component. **[VERIFIED]** repo side;
    **[INFERRED]** the cost/ops implication.
 2. **Dimension trap:** Qwen3-VL-Embedding-2B is natively **2048-dim** **[VERIFIED]**, and
    pgvector's HNSW/IVFFlat indexes cap at **2,000 dims for `vector`** (4,000 for `halfvec`)
    **[VERIFIED]**. A 2048-dim vector therefore *cannot* be HNSW-indexed as `vector` in
-   Supabase Postgres. MRL truncation to 1024 or 1536, or `halfvec`, is required. This is a
+   Postgres. MRL truncation to 1024 or 1536, or `halfvec`, is required. This is a
    five-line decision that is very easy to discover the hard way in month three.
    **[INFERRED — from two verified facts]**
 3. **Storage arithmetic for a book-library-sized corpus.** From PixelRAG's verified figures
@@ -929,7 +930,7 @@ as designed and shipping as a title list.
 
 1. **pgvector's HNSW ceiling is 2,000 dims (`vector`) / 4,000 (`halfvec`)** **[VERIFIED]**, and
    Qwen3-VL-Embedding-2B is natively **2048** **[VERIFIED]** — so any visual-embedding
-   experiment on Supabase must use **MRL truncation to ≤1024/1536** or `halfvec`.
+   experiment on Eulen's Postgres must use **MRL truncation to ≤1024/1536** or `halfvec`.
    **[INFERRED conclusion]**
 2. **Add repetition/degeneracy detection to "text cleaning."** Unlimited-OCR ships
    `no_repeat_ngram_size=35` for a reason; a silently duplicated paragraph poisons a retrieval

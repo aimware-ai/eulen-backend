@@ -420,7 +420,7 @@ the `wall_seconds` vs `busy_seconds` concurrency signal. Eulen's credit system
 telemetry, and Council/Deep Research fan-out needs exactly that overlap signal
 to size its semaphore.
 
-**Recommendation: adapt as an idea** — Eulen is FastAPI + Supabase + Tinybird,
+**Recommendation: adapt as an idea** — Eulen is FastAPI + Postgres + Tinybird,
 not the OpenAI Agents SDK, so the mechanism transfers, not the code. The
 "only sum leaf spans, never aggregate spans" rule is the transferable part and
 is a very easy double-counting bug to ship.
@@ -1287,7 +1287,7 @@ distinct from) the `[OPEN]` Arabic-academic-source gap.
 |---|---|---|---|
 | **`ragas`** | 0.4.3 (`>=3.9`) | "Evaluation framework for RAG and LLM applications." Deps include `datasets>=4`, `pydantic>=2`, `openai>=1`, langchain-core, `tiktoken`, `sentence-transformers`, `scikit-network`, `networkx`, **`instructor`**; extras for Langfuse/MLflow tracing, DSPy, Haystack, LlamaIndex. | **The most relevant evaluation package for Eulen.** Faithfulness / answer-relevancy / context-precision / context-recall are exactly the metrics for a product whose core promise is grounded citation. Also the natural metric source for a DSPy optimization loop (§3.2). **Recommendation: adopt for the retrieval eval harness**, effort medium, impact high. Caution: its LLM-judge metrics cost inference — budget them as a CI expense, and be aware that judging Arabic answers with a judge model tuned on English is not obviously sound `[SPECULATIVE]`. |
 | **`lm-eval`** (EleutherAI harness) | 0.4.12 (`>=3.10`) | 60+ academic benchmarks, hundreds of subtasks; backends `hf`, `vllm`, **`api`** (OpenAI/Anthropic-compatible); recent additions include YAML task config and CoT-trace stripping. | **Low direct fit — and worth stating plainly to correct a likely assumption.** This measures a *model*; Eulen cannot change its model's weights. Its one genuinely useful role is as a **fixed yardstick when the `[OPEN]` provider/model pairing is revisited**: run the same task subset against candidate provider/model routes via the `api` backend to compare them on equal footing. That is a real use, but it is provider-selection tooling, not product-quality tooling. **Recommendation: retain as reference**, deploy only when the provider question is actually reopened. |
-| **`langfuse`** | — (a `litellm` and `ragas` extra) | LLM tracing/observability with cost accounting. | **Evaluate.** Eulen's declared data layer is Supabase + Tinybird, and Tinybird is genuinely good at this, so Langfuse may be redundant. Its value would be per-trace prompt/response inspection during development. |
+| **`langfuse`** | — (a `litellm` and `ragas` extra) | LLM tracing/observability with cost accounting. | **Evaluate.** Eulen's declared data layer is Postgres + Tinybird, and Tinybird is genuinely good at this, so Langfuse may be redundant. Its value would be per-trace prompt/response inspection during development. |
 | **`promptfoo`** | — (Node/TS, not Python) `[VERIFIED]` by absence from the Python ecosystem | Prompt/eval regression testing, red-teaming. | The Python-native equivalents are `ragas` (RAG metrics) and `deepeval` (pytest-style LLM assertions, **not verified in this research**). Prefer `ragas` given the confirmed metadata. |
 
 ### 3.7 DeepSeek-specific tooling

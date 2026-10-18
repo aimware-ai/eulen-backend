@@ -55,7 +55,7 @@ model it doesn't need; LlamaIndex has visibly pivoted away from being primarily 
 retrieval/memory library. None of the three has a data model that satisfies the
 editable-panel requirement without still being built by Eulen's own team on top.
 
-**Build a bespoke memory layer directly on Supabase Postgres — no new
+**Build a bespoke memory layer directly on the committed Postgres — no new
 infrastructure.** Concretely:
 
 ### 2.1 Storage: one table, on the database Eulen already has
@@ -92,7 +92,7 @@ and every preference, behaves exactly as this document describes.
 written, refuses a student's own entry, and lets the extraction judge give up only a fact
 the system wrote and the student never touched.*
 
-Supabase already ships pgvector natively — this requires zero new database
+The committed Postgres already ships pgvector natively — this requires zero new database
 technology, no new deployment target, no new service to operate. This is the
 single biggest practical advantage over every evaluated alternative, each of
 which is either a separate service (TencentDB) or a library pulling in its own
@@ -177,14 +177,14 @@ suited to append-only event ingestion, not frequent single-row updates. Its
 natural role here is a **memory event log** (fact created/edited/deleted,
 timestamped) feeding the same kind of internal reporting the rest of the platform
 already does — not the live table the panel reads and writes against. This keeps
-Supabase and Tinybird doing exactly the jobs they already do elsewhere in this
+the primary Postgres and Tinybird doing exactly the jobs they already do elsewhere in this
 architecture.
 
 ## 3. What this resolves, and what's still genuinely open
 
 This proposal answers `AIMWARE_CONCEPT.md` §4.5.3's "embedding store, structured
 extraction, or hybrid" question: **structured-primary, vector-secondary hybrid**,
-on Supabase, with the lifecycle/precedence/reliability design above. What it does
+on the primary Postgres, with the lifecycle/precedence/reliability design above. What it does
 **not** resolve, and shouldn't be assumed by anyone reading this later: the exact
 embedding model/dimensionality, the specific relevance-scoring weights, numeric
 caps on stored-fact count per user, and the exact extraction-prompt design — all

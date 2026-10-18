@@ -128,7 +128,7 @@ Established in Phase 1, and every later phase extends rather than re-litigates t
 - **ARQ** worker and the **Postgres-backed scheduler dispatcher** skeletons — the durable due-work table with `FOR UPDATE SKIP LOCKED` claiming, safe under two replicas (§24, §32.7, §32.8). No jobs yet; the mechanism only.
 - Migration discipline: expand-migrate-contract, run as a release step rather than at boot (§30.4).
 
-**Provisioning.** Supabase (or equivalent managed Postgres); Upstash Redis; Cloudflare R2.
+**Provisioning.** Railway Postgres (the `pgvector` template) over its private network; Railway Redis; Cloudflare R2.
 
 **Verification.**
 - Migrations apply and roll back cleanly against a real Postgres in CI, and against a **plain** Postgres to prove portability.
