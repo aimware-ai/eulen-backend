@@ -338,8 +338,8 @@ async def _latest_turn(
 async def embed_memory(ctx: dict[str, Any], memory_id: str, *, panel: bool = False) -> str:
     """Attach a vector to a fact written or edited without one (§11.4).
 
-    Asynchronous by design: §11.4 says the row "remains readable and rankable with its
-    previous embedding in the interim", and this is what closes that interim. An
+    Asynchronous by design: §11.4 makes the row rankable on its keyword and recency arms
+    until this runs, and this is what closes that interim. An
     unconfigured or unreachable embedding model leaves the row rankable on its other two
     arms (§11.5), which is degradation rather than failure (§11.6).
 
