@@ -34,6 +34,7 @@ from eulen.knowledge.external.boundary import (
     extract,
     extract_all,
 )
+from eulen.knowledge.text import word_boundaries, word_boundary
 
 ARTICLE_BODY = "Photosynthesis converts light energy into chemical energy in chloroplasts. "
 
@@ -413,6 +414,53 @@ def test_an_unbroken_run_longer_than_the_target_still_chunks_and_terminates() ->
     assert all(set(chunk) == {"X"} for chunk in chunks)
     # Overlap repeats characters; nothing between two units was dropped.
     assert sum(len(chunk) for chunk in chunks) >= 3_000
+
+
+def test_a_cut_is_the_end_of_the_last_whitespace_run_before_the_position() -> None:
+    """The rule's query form: where the text may be cut, asked after one position."""
+    value = "one two three four"
+
+    boundaries = word_boundaries(value)
+
+    assert boundaries == (4, 8, 14)
+    assert word_boundary(value, boundaries, 17) == 14
+    assert word_boundary(value, boundaries, 10) == 8
+    assert word_boundary(value, boundaries, 8) == 8
+
+
+def test_a_window_that_opens_inside_a_whitespace_run_cuts_at_the_window_edge() -> None:
+    """The run a window cuts through ends past the position asked about.
+
+    A run of whitespace can straddle the window edge, and its end as the window sees it is
+    the edge itself — the cut is still between words. Reading only the runs that end before
+    the position would answer with an earlier cut and a window that reaches a word past the
+    one it ends on.
+    """
+    value = "a b  c"
+
+    boundaries = word_boundaries(value)
+
+    assert boundaries == (2, 5)
+    assert word_boundary(value, boundaries, 4) == 4
+    assert word_boundary(value, boundaries, 3) == 2
+    assert word_boundary(value, boundaries, 5) == 5
+
+
+def test_a_position_without_a_boundary_before_it_stays_where_it_is() -> None:
+    """One word longer than a whole chunk really is a pasted URL or an unbroken code line.
+
+    Nothing before the position breaks the words, so the cut stays where it was asked for,
+    and where the position runs past the text the cut is the end of it. A cut that moved to
+    a boundary that is not there would not advance, and the loop that strides over these
+    windows would not return.
+    """
+    unbroken = "X" * 50
+    past = "one two"
+
+    assert word_boundaries(unbroken) == ()
+    assert word_boundary(unbroken, (), 25) == 25
+    assert word_boundary(past, word_boundaries(past), 99) == 7
+    assert word_boundary(past, word_boundaries(past), 7) == 7
 
 
 def test_a_trailing_fragment_is_never_its_own_chunk() -> None:
