@@ -21,6 +21,7 @@ import ipaddress
 import string
 import threading
 from collections.abc import Sequence
+from urllib.parse import urljoin, urlsplit
 
 import pytest
 from hypothesis import given, settings
@@ -304,6 +305,8 @@ def test_the_default_port_follows_the_scheme() -> None:
         ("http://example.com:80/", "http://example.com/"),
         ("https://example.com", "https://example.com/"),
         ("https://example.com/a#only-a-fragment", "https://example.com/a"),
+        ("http://[2606:2800:220:1::1]:80/a", "http://[2606:2800:220:1::1]/a"),
+        ("https://[2606:2800:220:1::1]:8443/a", "https://[2606:2800:220:1::1]:8443/a"),
     ],
 )
 def test_normalisation_collapses_the_spellings_that_mean_one_page(raw: str, expected: str) -> None:
@@ -519,7 +522,73 @@ def test_duplicate_answers_are_pinned_once() -> None:
 def test_an_ip_literal_pins_itself_bracketed_where_it_is_v6() -> None:
     pinned = resolve_and_pin("http://[2606:2800:220:1::1]:8080/", resolver=public_resolver)
 
-    assert pinned.resolve_directive == "2606:2800:220:1::1:8080:[2606:2800:220:1::1]"
+    assert pinned.resolve_directive == "[2606:2800:220:1::1]:8080:[2606:2800:220:1::1]"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected_url", "address", "port"),
+    [
+        (
+            "http://[2606:2800:220:1::1]/a?b=1#f",
+            "http://[2606:2800:220:1::1]/a?b=1",
+            "2606:2800:220:1::1",
+            80,
+        ),
+        (
+            "https://[2606:2800:220:1::1]:8443/a",
+            "https://[2606:2800:220:1::1]:8443/a",
+            "2606:2800:220:1::1",
+            8443,
+        ),
+        (
+            "http://[2606:2800:220:1::1]:80/",
+            "http://[2606:2800:220:1::1]/",
+            "2606:2800:220:1::1",
+            80,
+        ),
+        (
+            "https://[2606:2800:220:1::1]:443/x",
+            "https://[2606:2800:220:1::1]/x",
+            "2606:2800:220:1::1",
+            443,
+        ),
+        (
+            "https://[2606:2800:0220:0001:0:0:0:0001]/",
+            "https://[2606:2800:220:1::1]/",
+            "2606:2800:220:1::1",
+            443,
+        ),
+        (
+            "http://[2606:2800:220:1::ABCD]:8080/",
+            "http://[2606:2800:220:1::abcd]:8080/",
+            "2606:2800:220:1::abcd",
+            8080,
+        ),
+    ],
+)
+def test_an_ipv6_literal_keeps_its_brackets_in_the_url_that_is_fetched(
+    raw: str, expected_url: str, address: str, port: int
+) -> None:
+    """`urlsplit(...).hostname` drops the brackets, and rebuilding the URL from it produced
+    `https://2606:2800:220:1::1:8443/a` — an address with a port glued on that libcurl refuses
+    outright and a redirect hop cannot be resolved against. The pin's URL must parse back to
+    the same literal and the same port, and every spelling of one literal is one page."""
+    pinned = resolve_and_pin(raw, resolver=public_resolver)
+
+    assert pinned.url == expected_url
+    reparsed = urlsplit(pinned.url)
+    assert reparsed.hostname == address
+    assert (reparsed.port or (443 if reparsed.scheme == "https" else 80)) == port
+    assert pinned.port == port
+    assert pinned.addresses == (address,)
+
+
+def test_a_redirect_from_an_ipv6_literal_resolves_against_a_well_formed_base() -> None:
+    """The ladder resolves a relative `Location` against the pinned URL, so a base without its
+    brackets sends the next hop to a different, unparseable authority."""
+    pinned = resolve_and_pin("https://[2606:2800:220:1::1]:8443/a/b", resolver=public_resolver)
+
+    assert urljoin(pinned.url, "/next") == "https://[2606:2800:220:1::1]:8443/next"
 
 
 # ------------------------------------------------- a URL accepted now and fetched later ---
