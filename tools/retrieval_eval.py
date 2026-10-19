@@ -26,6 +26,11 @@ green.
 `eulen/knowledge/evaluation/tier2.py`: an unvalidated Arabic judge produces numbers that look
 like evidence and are not, so the run errors rather than footnoting them.
 
+**Tier 2 gates on how much was scored as well as on what the scores say.** A mean over the
+few samples a failing judge answered clears every floor, so the manifest's `tier2_min_coverage`
+sets the smallest share of a metric's eligible samples that must be scored, per language and
+per metric; a run below it exits `1` like any other breach.
+
 **Tier 2's spend is §18.9 Group D, and it reaches §25.2's stream through the
 *in-application* path** (§32.72). Unlike the offline scripts in `tools/spend.py`, Tier 2
 drives the configured provider, so its cost is recorded through the same
@@ -187,12 +192,18 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
     """
     gold = gold_set.load(directory)
     settings = load_settings(Environment.LOCAL)
-    agreement = tier2.require_validated_judge(
-        directory,
-        languages,
-        judge_model=settings.inference_model,
-        embedding_model=tier2.JUDGE_EMBEDDING_MODEL,
-    )
+    try:
+        agreement = tier2.require_validated_judge(
+            directory,
+            languages,
+            judge_model=settings.inference_model,
+            embedding_model=tier2.JUDGE_EMBEDDING_MODEL,
+        )
+    except (AttributeError, TypeError, ValueError) as malformed:
+        return EXIT_UNRUNNABLE, {
+            "tier": 2,
+            "error": f"{tier2.AGREEMENT_FILE} could not be read: {malformed!r}",
+        }
 
     samples_path = directory / "answers.jsonl"
     if not samples_path.exists():
@@ -224,22 +235,30 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
         model=settings.inference_model,
         embedding_model=tier2.JUDGE_EMBEDDING_MODEL,
     )
-    samples = tuple(
-        tier2.Sample(
-            pair_id=str(row["pair_id"]),
-            language=str(row["language"]),
-            question=str(row["question"]),
-            answer=str(row["answer"]),
-            retrieved_contexts=tuple(str(value) for value in row["retrieved_contexts"]),
-            reference=str(row["reference"]),
+    # A file the gate cannot read is a broken gate, not a quality regression: an uncaught
+    # exception exits `1`, which is `EXIT_BREACH`.
+    try:
+        samples = tuple(
+            tier2.Sample(
+                pair_id=str(row["pair_id"]),
+                language=str(row["language"]),
+                question=str(row["question"]),
+                answer=str(row["answer"]),
+                retrieved_contexts=tuple(str(value) for value in row["retrieved_contexts"]),
+                reference=str(row["reference"]),
+            )
+            for row in (
+                json.loads(line)
+                for line in samples_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            )
+            if row["language"] in languages
         )
-        for row in (
-            json.loads(line)
-            for line in samples_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        )
-        if row["language"] in languages
-    )
+    except (KeyError, TypeError, ValueError) as malformed:
+        return EXIT_UNRUNNABLE, {
+            "tier": 2,
+            "error": f"{samples_path.name} could not be read as answers: {malformed!r}",
+        }
     report = await tier2.judge(
         samples,
         metrics=metrics,
@@ -369,6 +388,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_UNRUNNABLE
     except (
         tier2.ArabicJudgeUnvalidatedError,
+        tier2.JudgeConfigurationChangedError,
         tier2.JudgeNotCalibratedError,
         tier2.MetricsUnavailableError,
     ) as unvalidated:
