@@ -1,7 +1,7 @@
 """Which attempt a review was a retake of, so its scope is a fact rather than an inference
 
-Revision ID: 0044
-Revises: 0043
+Revision ID: 0045
+Revises: 0044
 Created: 2026-10-19
 
 **Expand-only** (§30.4). One nullable column, and the previous application version runs
@@ -36,8 +36,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0044"
-down_revision: str | None = "0043"
+revision: str = "0045"
+down_revision: str | None = "0044"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
