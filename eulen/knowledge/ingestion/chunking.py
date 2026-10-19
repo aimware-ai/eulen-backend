@@ -120,6 +120,12 @@ makes the two languages equal, and splitting Arabic prose on Latin punctuation a
 wherever a Latin character happened to appear.
 """
 
+_THROUGH_LAST_SPACE: Final = re.compile(r".*\s", re.DOTALL)
+"""A window up to and including its last whitespace character (`_last_break`)."""
+
+_LEADING_BLANK_LINES: Final = re.compile(r"\A(?:[^\S\n]*\n)+")
+"""The blank lines before a text's first real line, and nothing of that line."""
+
 
 @dataclass(frozen=True, slots=True)
 class Chunk:
@@ -130,10 +136,22 @@ class Chunk:
     page: int | None = None
     bbox: Rect | None = None
     quality_flags: tuple[QualityFlag, ...] = ()
+    carried: int = 0
+    """How many of `text`'s leading characters repeat the end of the chunk before it — the
+    overlap (`corpus_chunks.carried_characters`).
+
+    Recorded rather than rediscovered, because a reader putting the chunks back together
+    (`chat.attachment_context.reassemble`) cannot tell a repeat from text the document
+    really does say twice: a closing fragment equals no whole paragraph, and in source code
+    a line like `}` or `pass` recurs everywhere. `text[carried:]` begins with exactly the
+    whitespace the document had after the repeated text.
+    """
 
     def __post_init__(self) -> None:
         if (self.page is None) != (self.bbox is None):
             raise ValueError("A chunk carries a page and a rectangle together or neither (§10.4).")
+        if not 0 <= self.carried <= len(self.text):
+            raise ValueError("A chunk's carried overlap is a prefix of its own text.")
 
     @property
     def flag_values(self) -> tuple[str, ...]:
@@ -146,13 +164,18 @@ class _Piece:
     """One block, ready to be packed — possibly a fragment of a longer one.
 
     `continues` says whether this piece was cut from the same block as the piece before it,
-    which is what `_chunks_from` rejoins them by. Two blocks that were separate in the
+    which is what `_separator` rejoins them by. Two blocks that were separate in the
     document are separated by a blank line; two pieces of one block are separated by the
     whitespace the document had at the cut, because the document had no break there.
+
+    `carried` marks the piece a group opens with because the group before it ended on it —
+    the overlap. It is the previous chunk's text, so a fold never adds it back to that chunk
+    and `Chunk.carried` counts it.
     """
 
     block: ParsedBlock
     continues: bool
+    carried: bool = False
 
 
 def union(rects: Sequence[Rect]) -> Rect | None:
@@ -190,14 +213,29 @@ def _last_break(window: str) -> int:
     second case is a run with no word boundary inside the limit at all: a URL, a base64
     payload, a script that does not separate its words with spaces. Length is then the only
     cut available, and a chunk bounded by nothing is worse than a severed word.
+
+    Found by one backward regular-expression match rather than a character loop, so a window
+    is scanned once in C whatever it holds.
     """
-    for index in range(len(window) - 1, -1, -1):
-        if window[index].isspace():
-            return index
-    return len(window)
+    found = _THROUGH_LAST_SPACE.match(window)
+    return found.end() - 1 if found is not None else len(window)
 
 
-def _closing_fragment(text: str, overlap: int) -> str:
+def _without_leading_blank_lines(text: str) -> str:
+    """`text` from its first line that holds something, that line's indentation included.
+
+    What `str.strip` does at the front of prose, and what it must not do at the front of
+    code: the blank lines go, the spaces that indent the first real line stay.
+    """
+    return _LEADING_BLANK_LINES.sub("", text)
+
+
+def _trim(text: str) -> str:
+    """`text` without the blank lines before it or the whitespace after it."""
+    return _without_leading_blank_lines(text).rstrip()
+
+
+def _closing_fragment(text: str, overlap: int, *, preformatted: bool = False) -> str:
     """`text`'s longest suffix no longer than `overlap` that begins a word.
 
     `_last_break`'s mirror at the other end of the cut, for the same reason: a fragment that
@@ -205,12 +243,20 @@ def _closing_fragment(text: str, overlap: int) -> str:
     half in the chunk that only borrows it, which is the defect this module's docstring opens
     with. `overlap` at or above `len(text)` keeps the text whole; a budget with no word
     boundary inside it carries nothing at all.
+
+    For `preformatted` text the suffix begins a *line* where one begins inside the budget, and
+    keeps that line's indentation and every line end after it: a carried `return` repeated
+    at column zero is a line of the next chunk that is not the line the document wrote.
     """
     if overlap <= 0:
         return ""
     if len(text) <= overlap:
-        return text.strip()
+        return _trim(text) if preformatted else text.strip()
     start = len(text) - overlap
+    if preformatted:
+        line_end = text.find("\n", start - 1)
+        if line_end != -1 and text[line_end + 1 :].strip():
+            return _without_leading_blank_lines(text[line_end + 1 :])
     if not text[start - 1].isspace():
         # The window opens inside a word, and that word belongs to the chunk that has it whole
         # -- so the fragment begins at the next word, or there is nothing to carry.
@@ -218,10 +264,15 @@ def _closing_fragment(text: str, overlap: int) -> str:
         if boundary is None:
             return ""
         start = boundary + 1
+    if preformatted:
+        # Inside one line: what precedes the first word is the space between two words, not
+        # an indentation, and what follows the last is the line end the next piece needs.
+        fragment = text[start:].lstrip(" \t")
+        return fragment if fragment.strip() else ""
     return text[start:].strip()
 
 
-def _cut(source: ParsedBlock, text: str, *, continues: bool) -> _Piece:
+def _cut(source: ParsedBlock, text: str, *, continues: bool, carried: bool = False) -> _Piece:
     """`text` as a piece, keeping the rectangle of the block it was cut from."""
     return _Piece(
         block=ParsedBlock(
@@ -232,6 +283,7 @@ def _cut(source: ParsedBlock, text: str, *, continues: bool) -> _Piece:
             confidence=source.confidence,
         ),
         continues=continues,
+        carried=carried,
     )
 
 
@@ -244,15 +296,55 @@ def _carried_forward(tail: _Piece, overlap: int) -> _Piece | None:
     block is what would make the next chunk two-thirds a copy of the last.
     """
     if len(tail.block.text) <= overlap:
-        return tail
-    fragment = _closing_fragment(tail.block.text, overlap)
+        return _Piece(block=tail.block, continues=tail.continues, carried=True)
+    fragment = _closing_fragment(
+        tail.block.text, overlap, preformatted=tail.block.kind is BlockKind.PREFORMATTED
+    )
     if not fragment:
         return None
-    # `True` because the fragment was cut from the tail's own block. It is ignored where
-    # the fragment is the group's first piece, and it is right in the one case it is read:
-    # a trailing fragment folded back into its predecessor, where a blank line would put a
-    # paragraph break the document does not have.
-    return _cut(tail.block, fragment, continues=True)
+    return _cut(tail.block, fragment, continues=True, carried=True)
+
+
+def _separator(previous: _Piece, piece: _Piece) -> str:
+    """What stands between two adjacent pieces of one group: what the document had there.
+
+    Nothing after a piece that ends its own line, and nothing between two cuts of one
+    preformatted block — those are exact, contiguous slices, so the document's own line end
+    and indentation are already in them. Otherwise a single space inside a block (the prose
+    cut fell on whitespace) and a blank line between two blocks.
+    """
+    if previous.block.text.endswith("\n") or (
+        piece.continues and piece.block.kind is BlockKind.PREFORMATTED
+    ):
+        return ""
+    return " " if piece.continues else "\n\n"
+
+
+def _preformatted_cuts(text: str, limit: int) -> list[str]:
+    """`text` as contiguous slices of at most `limit` characters, each cut at a line end.
+
+    Where a single line is longer than `limit` it is cut after the last whitespace inside the
+    limit, and where it holds none, at the limit — `_last_break`'s rule. Laid end to end the
+    slices are `text`, so a reader who joins them gets the file back; a slice that is only
+    whitespace is dropped, since it holds nothing to read or quote.
+
+    Each cut looks back from the limit only, and nothing is copied but the slice it keeps, so
+    the whole is linear in the length of `text`.
+    """
+    pieces: list[str] = []
+    start = 0
+    while len(text) - start > limit:
+        end = start + limit
+        line_end = text.rfind("\n", start, end)
+        if line_end != -1:
+            cut = line_end + 1
+        else:
+            space = _last_break(text[start:end])
+            cut = start + space + 1 if space < limit else end
+        pieces.append(text[start:cut])
+        start = cut
+    pieces.append(text[start:])
+    return [piece for piece in pieces if piece.strip()]
 
 
 def _split_oversized(block: ParsedBlock, limit: int) -> tuple[_Piece, ...]:
@@ -273,7 +365,19 @@ def _split_oversized(block: ParsedBlock, limit: int) -> tuple[_Piece, ...]:
     that kept it would be counted at its padded length while reading as its words, which is
     how a block whose words fit the limit could still open a chunk past the size
     `largest_chunk_characters` promises.
+
+    **A preformatted block is the exception to both of those**, and on purpose: it is cut at
+    line ends into exact slices and keeps its indentation, because its whitespace is part of
+    what it says (`BlockKind.PREFORMATTED`).
     """
+    if block.kind is BlockKind.PREFORMATTED:
+        if not block.text.strip():
+            return ()
+        if len(block.text) <= limit:
+            return (_cut(block, block.text, continues=False),)
+        slices = _preformatted_cuts(block.text, limit)
+        return tuple(_cut(block, piece, continues=index > 0) for index, piece in enumerate(slices))
+
     body = block.text.strip()
     if not body:
         return ()
@@ -293,13 +397,20 @@ def _split_oversized(block: ParsedBlock, limit: int) -> tuple[_Piece, ...]:
         # slides and in OCR of a dense page — and is cut on length, because a chunk that is
         # the whole document ranks against every query equally and cites nothing precisely.
         # It is cut at the last word boundary inside the limit, and that is what keeps the
-        # word that straddles it whole in the piece that carries it.
+        # word that straddles it whole in the piece that carries it. The cut advances an
+        # index and copies only the window it inspects: slicing the remainder off at every
+        # cut copied the rest of the sentence each time, which is quadratic in its length —
+        # 35 s of a worker's CPU for one 16-million-character line.
         sentence = sentence.strip()
-        while len(sentence) > limit:
-            cut = _last_break(sentence[:limit])
-            pieces.append(sentence[:cut].strip())
-            sentence = sentence[cut:].lstrip()
-        current = sentence
+        start = 0
+        while len(sentence) - start > limit:
+            window = sentence[start : start + limit]
+            cut = _last_break(window)
+            pieces.append(window[:cut].strip())
+            start += cut
+            while start < len(sentence) and sentence[start].isspace():
+                start += 1
+        current = sentence[start:]
     if current:
         pieces.append(current)
 
@@ -333,17 +444,17 @@ def _pack(blocks: Sequence[ParsedBlock], *, target: int, overlap: int) -> list[l
     current: list[_Piece] = []
     length = 0
     for piece in prepared:
-        # The separator a group will join this piece by: a blank line between two blocks the
-        # document had apart, and the single space it had at a cut inside one.
-        separator = 0 if not current else (1 if piece.continues else 2)
-        addition = len(piece.block.text) + separator
+        # The separator a group will join this piece by: what the document had between it and
+        # the piece before (`_separator`).
+        addition = len(piece.block.text) + (len(_separator(current[-1], piece)) if current else 0)
         if current and length + addition > target:
             groups.append(current)
             carried = _carried_forward(current[-1], overlap)
             current = [] if carried is None else [carried]
             length = 0 if carried is None else len(carried.block.text)
-            separator = 0 if not current else (1 if piece.continues else 2)
-            addition = len(piece.block.text) + separator
+            addition = len(piece.block.text) + (
+                len(_separator(carried, piece)) if carried is not None else 0
+            )
         current.append(piece)
         length += addition
     if current:
@@ -354,14 +465,11 @@ def _pack(blocks: Sequence[ParsedBlock], *, target: int, overlap: int) -> list[l
         # document, and §10.3.3's flag-rather-than-delete discipline resolves suspect content
         # at the retrieval boundary rather than discarding it at parse time.
         fragment = groups.pop()
-        predecessor = groups[-1]
-        # The fragment may open on the predecessor's own tail, carried whole — that piece is
-        # already in the predecessor and is not added twice. The comparison is identity
-        # rather than equality on purpose: two blocks the document really did repeat are
-        # equal as values, and dropping one of them is the same discarding this fold exists
-        # to prevent.
-        carried = predecessor[-1]
-        predecessor.extend(piece for piece in fragment if piece is not carried)
+        # The fragment may open on what it carried from the predecessor — the predecessor's
+        # own tail, whole or as its closing words — which the predecessor already holds, so
+        # it is not added twice. Only the carry is left out: two blocks the document really
+        # did repeat are both kept, since dropping one is the discarding this fold prevents.
+        groups[-1].extend(piece for piece in fragment if not piece.carried)
     return groups
 
 
@@ -383,13 +491,16 @@ def _joined(group: Sequence[_Piece]) -> str:
     not. (A `\\n\\n` also collapses to a space under `knowledge.text.comparable`, so the blank
     line alone is harmless — which is exactly why the severed word beside it is the fatal half
     of this and the two are fixed together.)
+
+    Preformatted pieces are joined with nothing, because each already ends with the line end
+    the document had, and the chunk keeps the indentation its first line opens with.
     """
     parts: list[str] = []
-    for piece in group:
-        if parts:
-            parts.append(" " if piece.continues else "\n\n")
+    for index, piece in enumerate(group):
+        if index:
+            parts.append(_separator(group[index - 1], piece))
         parts.append(piece.block.text)
-    return "".join(parts).strip()
+    return _trim("".join(parts))
 
 
 def _chunks_from(
@@ -410,6 +521,9 @@ def _chunks_from(
         chunks.append(
             Chunk(
                 text=body,
+                # The group's first piece is the repeat where it was carried, and `_joined`
+                # trims the chunk exactly as `_trim` trims that piece, so the chunk opens with it.
+                carried=len(_trim(group[0].block.text)) if group[0].carried else 0,
                 order_index=start_index + len(chunks),
                 # A page without a rectangle cannot be highlighted, and a rectangle without a
                 # page addresses nothing — so the pair travels or neither does, which is the

@@ -315,6 +315,51 @@ def test_an_unserved_route_refuses_rather_than_crashing() -> None:
         pipeline.extract(png(), declared_mime=PNG)
 
 
+_FUNCTIONS = "".join(
+    f"def step_{index}(value):\n"
+    f"    first = value + {index}  # the first half of the body\n"
+    f"    second = first * {index}  # still the first half\n\n"
+    f"    third = second - {index}  # the second half of the body\n"
+    f"    return third\n\n\n"
+    for index in range(12)
+)
+"""Functions that each hold a blank line, several to a chunk of `_TARGET`."""
+
+_TARGET = 600
+
+
+def _functions_read(filename: str | None, mime: str = "text/x-source") -> tuple[str, ...]:
+    pipeline = Pipeline(parsers={IngestionRoute.TEXT: TextParser()}, chunk_characters=_TARGET)
+    extraction = pipeline.extract(_FUNCTIONS.encode(), declared_mime=mime, filename=filename)
+    return tuple(piece.text for piece in extraction.chunks)
+
+
+def test_a_python_upload_is_chunked_along_its_definitions() -> None:
+    """The name the file was uploaded under reaches the text route, and a `.py` file is cut
+    between definitions, at the chunk target the pipeline packs to."""
+    chunks = _functions_read("solver.py")
+
+    for index in range(12):
+        function = _FUNCTIONS.split("\n\n\n")[index]
+        assert any(function in chunk for chunk in chunks), f"step_{index} was divided"
+
+
+def test_a_source_upload_keeps_its_indentation_whatever_its_name() -> None:
+    for filename in ("solver.go", None):
+        chunks = _functions_read(filename)
+
+        lines = set(_FUNCTIONS.splitlines())
+        assert all(line in lines for chunk in chunks for line in chunk.splitlines())
+
+
+def test_a_plain_text_upload_is_still_read_as_prose() -> None:
+    """Only the verified type decides the structure: a `.py` name on plain text is prose."""
+    chunks = _functions_read("solver.py", mime=TEXT)
+
+    assert chunks
+    assert all(not chunk.startswith(" ") for chunk in chunks)
+
+
 # ----------------------------------------------------------------- what comes out ---
 
 

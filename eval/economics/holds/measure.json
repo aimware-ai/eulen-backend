@@ -16,7 +16,7 @@
   "scenarios": 18,
   "units": 108,
   "turns_indexed": 324,
-  "calls_collected": 1869,
+  "calls_collected": 1899,
   "calls_refused": 0,
   "seed": 20260921,
   "concurrency": 10,
@@ -24,10 +24,10 @@
   "service_tier": "standard",
   "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
   "revision": {
-    "commit": "95436e6c0f499cacbb20d30354231aefc67fdf85",
+    "commit": "93e0ab0a67d9685b435d70b376f329a9d2a77665",
     "dirty": false
   },
-  "run": "39175787830",
+  "run": "39292889874",
   "inputs": {
     "configuration": {
       "provider": "deepinfra",
@@ -55,7 +55,7 @@
     "modules": [
       {
         "path": "eulen/chat/attachment_context.py",
-        "sha256": "57b01ef7ba3a20c802469701ae3a54f59ad3dea206f0cddb8e0b779a556e1da7"
+        "sha256": "23862d8dff010cf23c068bb16b7e0a4f7d43a0bed4be4c47fd2717834aca0c9d"
       },
       {
         "path": "eulen/inference/context.py",
@@ -87,7 +87,7 @@
       },
       {
         "path": "eulen/knowledge/ingestion/chunking.py",
-        "sha256": "dd5e95254fe5197b3c584d5ae7693f4a576ca0a334e50aea281bd3f463dd20f9"
+        "sha256": "dc3e55c906311e1e2c92db7c84c15b9f5b22f8fd24b5bcedf730004fa68e0ca2"
       },
       {
         "path": "eulen/knowledge/passages.py",

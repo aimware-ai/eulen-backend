@@ -32,9 +32,10 @@ it."* This module is that promise.
 **The text a model reads is the chunks ingestion wrote, put back in order.** There is one
 extraction of a file and it is the one retrieval ranks and §10.12 verifies a quotation against;
 storing a second copy of the text to inline would be a second thing that could disagree with the
-first. Chunks overlap by up to one trailing block so that a claim straddling a boundary is
-quotable from one side (`ingestion/chunking.py`); that block is repeated at the start of the next
-chunk, and `reassemble` removes the repeat so the model is not read the same paragraph twice.
+first. Chunks overlap so that a claim straddling a boundary is quotable from one side
+(`ingestion/chunking.py`); the end of each chunk is repeated at the start of the next, the chunk
+records how much (`corpus_chunks.carried_characters`), and `reassemble` removes exactly that so
+the model is not read the same words twice.
 
 **Only what fits is loaded.** Sizes are read first, in SQL, and attachments are admitted newest
 first against the byte budget — the order `wire.displaced_attachments` displaces in, so the file a
@@ -85,23 +86,24 @@ class _Row:
     status: IngestStatus
 
 
-def reassemble(texts: Sequence[str]) -> str:
-    """Chunk texts in document order, without the block each repeats from the one before.
+def reassemble(chunks: Sequence[tuple[str, int]]) -> str:
+    """Chunk texts in document order, `(text, carried_characters)` each, without the overlap.
 
-    The overlap is one whole trailing block (`chunking._pack`), so a chunk whose first block is
-    identical to the previous chunk's last block begins with the repeat. Exact equality only: a
-    near-match is a different paragraph, and dropping it would drop text.
+    A chunk opens with the `carried_characters` it repeats from the end of the chunk before
+    it (`chunking.Chunk.carried`), and what follows them is exactly the whitespace the
+    document had there — so the rest is appended as it stands, and a function split across
+    two chunks comes back with its line ends and indentation where the file had them. A chunk
+    that repeats nothing is set off from the one before by a blank line.
     """
-    kept: list[str] = []
-    previous: list[str] = []
-    for text in texts:
-        blocks = text.split("\n\n")
-        if previous and blocks and blocks[0] == previous[-1]:
-            blocks = blocks[1:]
-        previous = text.split("\n\n")
-        if blocks:
-            kept.append("\n\n".join(blocks))
-    return "\n\n".join(piece for piece in kept if piece)
+    parts: list[str] = []
+    for text, carried in chunks:
+        if not parts:
+            parts.append(text)
+        elif carried:
+            parts.append(text[carried:])
+        else:
+            parts.append(f"\n\n{text}")
+    return "".join(parts)
 
 
 async def attached_ids(session: AsyncSession, message_id: uuid.UUID) -> list[uuid.UUID]:
@@ -212,8 +214,12 @@ async def wire_attachments(
     ready = {row.attachment_id for row in rows if row.status is IngestStatus.READY}
     sizes: dict[uuid.UUID, int] = {}
     if ready:
+        # Measured as `reassemble` will render it — each chunk without the overlap it repeats
+        # — because summing whole chunks counts every overlap twice and refuses as too large a
+        # file whose text fits.
+        rendered = func.substr(CorpusChunk.text, CorpusChunk.carried_characters + 1)
         measured = await session.execute(
-            select(CorpusChunk.document_id, func.sum(func.octet_length(CorpusChunk.text)))
+            select(CorpusChunk.document_id, func.sum(func.octet_length(rendered)))
             .where(CorpusChunk.document_id.in_(ready), CorpusChunk.superseded_at.is_(None))
             .group_by(CorpusChunk.document_id)
         )
@@ -235,13 +241,13 @@ async def wire_attachments(
     texts: dict[uuid.UUID, str] = {}
     if included:
         chunks = await session.execute(
-            select(CorpusChunk.document_id, CorpusChunk.text)
+            select(CorpusChunk.document_id, CorpusChunk.text, CorpusChunk.carried_characters)
             .where(CorpusChunk.document_id.in_(included), CorpusChunk.superseded_at.is_(None))
             .order_by(CorpusChunk.document_id, CorpusChunk.order_index)
         )
-        pieces: dict[uuid.UUID, list[str]] = {}
-        for document_id, text in chunks.all():
-            pieces.setdefault(document_id, []).append(text)
+        pieces: dict[uuid.UUID, list[tuple[str, int]]] = {}
+        for document_id, text, carried in chunks.all():
+            pieces.setdefault(document_id, []).append((text, carried))
         texts = {document_id: reassemble(parts) for document_id, parts in pieces.items()}
 
     grouped: dict[uuid.UUID, list[WireAttachment]] = {}
