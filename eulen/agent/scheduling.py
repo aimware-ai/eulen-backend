@@ -63,6 +63,23 @@ class InvalidRecurrenceError(ValueError):
         super().__init__(reason)
 
 
+class NonexistentLocalTimeError(ValueError):
+    """A one-shot deadline names a wall-clock time its timezone skips (§14.2).
+
+    The spring-forward hour never happens, so a deadline typed inside it has no instant to
+    mean. Refused rather than moved to the nearest real one: the student asked for a time
+    that does not exist, and a silent shift is the once-a-year misfire §14.2 rejects.
+    """
+
+    def __init__(self, local: datetime, timezone_name: str) -> None:
+        self.local = local
+        self.timezone_name = timezone_name
+        super().__init__(
+            f"{local:%Y-%m-%d %H:%M} does not exist in {timezone_name}: the clocks move "
+            "forward past it. Choose a time before or after."
+        )
+
+
 class IntervalTooShortError(ValueError):
     """A recurring task's own rule produces occurrences closer together than
     `MINIMUM_RECURRING_INTERVAL` (§14.2)."""
@@ -290,10 +307,17 @@ def normalize_deadline(deadline_at: datetime, *, timezone_name: str) -> datetime
     make unambiguous — never as UTC, which would silently misfire for anyone not on it.
     An aware deadline is already an absolute instant and is converted as-is. Both are
     returned in UTC, the only form this backend stores (§14.2).
+
+    **A naive deadline inside a spring-forward gap is refused** (`NonexistentLocalTimeError`),
+    the rule `next_occurrence` applies to a recurrence by skipping and a one-shot has no
+    later occurrence to skip to. An ambiguous (fall-back) time resolves to the earlier
+    instant, as everywhere else in this module.
     """
     zone = resolve_zone(timezone_name)
     if deadline_at.tzinfo is None:
-        return deadline_at.replace(tzinfo=zone, fold=0).astimezone(UTC)
+        if not _exists(deadline_at, zone):
+            raise NonexistentLocalTimeError(deadline_at, timezone_name)
+        return _to_utc(deadline_at, zone)
     return deadline_at.astimezone(UTC)
 
 
@@ -349,6 +373,7 @@ __all__ = [
     "IntervalTooShortError",
     "InvalidRecurrenceError",
     "InvalidTimezoneError",
+    "NonexistentLocalTimeError",
     "is_finite",
     "next_occurrence",
     "normalize_deadline",

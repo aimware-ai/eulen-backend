@@ -198,6 +198,17 @@ async def test_a_task_that_cannot_run_is_refused_with_the_reason(
         ({"timezone": "Mars/Olympus_Mons"}, "IANA"),
         ({"rrule": "EVERY SO OFTEN"}, "could not be parsed"),
         ({"rrule": "FREQ=MINUTELY;INTERVAL=1"}, "floor"),
+        (
+            {
+                "kind": TaskKind.DEADLINE_PREP.value,
+                "schedule_kind": ScheduleKind.DEADLINE.value,
+                "rrule": None,
+                "monitoring_target_url": None,
+                "timezone": "America/New_York",
+                "deadline_at": "2027-03-14T02:30:00",
+            },
+            "does not exist in America/New_York",
+        ),
     ],
 )
 async def test_a_schedule_breaking_a_stated_rule_is_a_validation_refusal_not_a_500(
@@ -217,6 +228,36 @@ async def test_a_schedule_breaking_a_stated_rule_is_a_validation_refusal_not_a_5
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert reason in response.json()["error"]["details"]["reason"]
+
+
+async def test_a_deadline_the_clocks_skip_is_refused_and_one_they_repeat_takes_the_earlier_instant(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+) -> None:
+    """§14.2: a spring-forward gap is rejected -- nothing is stored for 02:30 that was
+    silently moved to 03:30 -- while a fall-back overlap resolves to the earlier instant."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    deadline = _monitoring(
+        thread_id,
+        kind=TaskKind.DEADLINE_PREP.value,
+        schedule_kind=ScheduleKind.DEADLINE.value,
+        rrule=None,
+        monitoring_target_url=None,
+        timezone="America/New_York",
+    )
+
+    skipped = await _create(api, {**deadline, "deadline_at": "2037-03-08T02:30:00"})
+    repeated = await _create(api, {**deadline, "deadline_at": "2037-11-01T01:30:00"})
+
+    assert skipped.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert repeated.status_code == status.HTTP_200_OK, repeated.text
+    assert datetime.fromisoformat(repeated.json()["deadline_at"]) == datetime(
+        2037, 11, 1, 5, 30, tzinfo=UTC
+    )
+    listed = await api.get("/v1/tasks", headers=bearer(TOKEN))
+    assert [entry["id"] for entry in listed.json()] == [repeated.json()["id"]]
 
 
 async def test_agent_tasks_are_escape_only(

@@ -590,6 +590,37 @@ def test_a_redirect_from_an_ipv6_literal_resolves_against_a_well_formed_base() -
     assert urljoin(pinned.url, "/next") == "https://[2606:2800:220:1::1]:8443/next"
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        # IPvFuture: `urlsplit` accepts it and `.hostname` hands back `v1.fe`, a DNS name.
+        "https://[v1.fe]/",
+        "https://[v1.example.edu]/paper",
+        "http://[vF.2606:2800:220:1::1]/",
+        # A zone identifier names an interface on whichever host reads it.
+        "https://[2606:2800:220:1::1%25eth0]/",
+        "https://[2606:2800:220:1::1%eth0]/",
+        "https://[2606:2800:220:1::1%251]:8443/a",
+    ],
+)
+def test_a_bracketed_host_that_is_not_a_plain_ipv6_address_is_refused_not_unbracketed(
+    url: str,
+) -> None:
+    """Brackets are a claim that the host is an IPv6 literal. Normalising `[v1.fe]` to `v1.fe`
+    turned that claim into a DNS name the guard then resolved and fetched -- a host the URL
+    never named -- so each entry point refuses the spelling instead of rewriting it."""
+
+    def unreachable(host: str, port: int) -> Sequence[str]:
+        raise AssertionError(f"{host} reached the resolver; the bracketed host was rewritten")
+
+    with pytest.raises(SSRFRejectedError):
+        normalise_url(url)
+    with pytest.raises(SSRFRejectedError):
+        admissible_url(url)
+    with pytest.raises(SSRFRejectedError):
+        resolve_and_pin(url, resolver=unreachable)
+
+
 # ------------------------------------------------- a URL accepted now and fetched later ---
 
 
