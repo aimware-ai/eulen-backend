@@ -1,14 +1,37 @@
 """Source text into blocks along its own structure: Python statements, Markdown blocks, and
 indented source (§7.6, §7.7, §10.4; `cocoindex/EVALUATION.md` F1).
 
+## Model Experience
+
+**Model-visible text:** none of its own — this module authors no strings. What it decides is
+the *units* a text-route upload reaches the model in: every block of a Python, Markdown,
+source, configuration or notebook file is drawn here, and `ingestion/chunking.py` packs those
+blocks into the passages `knowledge/passages.py` renders and the attachment path inlines. It
+is in the registry for the reason `chunking.py` is: a module that decides how much of
+somebody else's text reaches the model, and in what pieces, contributes model-visible content
+whether or not it wrote any.
+
+**Token effect:** neutral in volume, by construction. Every block is an exact slice and the
+blocks laid end to end are the file, so nothing is added or dropped; chunk size stays
+`chunking.DEFAULT_CHARACTERS` and the overlap `chunking.DEFAULT_OVERLAP`. What moves is where
+a chunk ends — between definitions rather than at blank lines — and kept indentation counts
+toward the same character target, so a source passage holds slightly fewer words of code.
+
+**KV cache effect:** none directly. Passages enter region B after the stable prefix (§32.29),
+and an inlined attachment is rendered identically on every turn of its thread, since a file
+is divided the same way each time it is read.
+
+---
+
 **A block boundary is where the file's own structure has one.** The text route used to divide
 everything on blank lines, so a function, a class or a fenced block holding a blank line
 became several blocks the packer could place in different chunks — and a definition split
 over two chunks is quotable from neither as a whole and retrieved as half of itself. Here a
 definition is one block while it fits a chunk, and only a definition longer than a chunk is
-divided, at its header and then at the statements its body holds. Measured on 28 standard
-library modules (695 definitions) and 113 Markdown files (708 fenced blocks), the share of
-units kept whole in one chunk rose from 94.0 % to 99.6 % and from 90.5 % to 100 %.
+divided, at its header and then at the statements its body holds. Measured with this module
+on the evaluation's corpus definitions (§32.98), the share of units of at most 1,400
+characters kept whole in one chunk rose from 94.3 % to 100 % (759 standard-library
+definitions) and from 90.6 % to 100 % (647 fenced blocks in 113 Markdown files).
 
 **Every block is an exact slice of the source, indentation and line ends included**
 (`BlockKind.PREFORMATTED`). Laid end to end, the blocks are the file; nothing is stripped from
