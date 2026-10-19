@@ -102,7 +102,7 @@ from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.external import sanitize as boundary_sanitize
 from eulen.knowledge.geometry import Rect
-from eulen.knowledge.ingestion import parsers
+from eulen.knowledge.ingestion import chunking, parsers
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.knowledge.sources import SourceKind
@@ -620,6 +620,60 @@ def _chunking_sends(module: Any) -> dict[str, Any]:
     }
 
 
+_SOURCE_FILES: Final[tuple[tuple[str, str], ...]] = (
+    (
+        "python",
+        '"""A module."""\n\nimport math\n\n\n# The area of a ring.\n@cache\n'
+        "def ring(outer, inner):\n    big = math.pi * outer**2\n\n"
+        "    return big - math.pi * inner**2\n\n\nclass Circle:\n"
+        + "".join(
+            f"    def scaled_{index}(self, factor):\n        radius = self.radius * factor\n\n"
+            f"        return Circle(radius + {index})\n\n"
+            for index in range(24)
+        ),
+    ),
+    (
+        "markdown",
+        "[ref]: https://example.org/a\n\n# Mitosis\n\nCells divide in four phases.\n\n"
+        "```python\ndef phase(cell):\n\n    return cell.split()\n```\n\n"
+        "- prophase\n  - chromatin condenses\n- metaphase\n",
+    ),
+    ("source", "server:\n  port: 80\n\n  host: example\n  limits:\n    cpu: 2\n"),
+    ("python", 'def unfinished(value):\n    first = value\n\n    return """never closed\n'),
+)
+"""The files `source.py` is read over: a Python module with a decorated, commented function
+and a class longer than a chunk, a Markdown file with a reference definition, a heading, a
+paragraph, a fenced block and a nested list, an indented YAML file, and a Python file the
+tokenizer refuses — one per branch the module takes."""
+
+
+def _source_sends(module: Any) -> dict[str, Any]:
+    """What `eulen/knowledge/ingestion/source.py` puts in front of a model.
+
+    The blocks each file is divided into, with the kind the chunker reads them as: the units
+    `chunking.py` packs, and therefore where every passage of a text-route upload begins and
+    ends. Which syntax a file is read along is part of it, so the type-and-name decision is
+    recorded too.
+    """
+    syntaxes = {syntax.value: syntax for syntax in parsers.TextSyntax}
+    return {
+        "files": [
+            [
+                {"text": block.text, "kind": block.kind.value}
+                for block in module.structured_blocks(
+                    text, syntaxes[syntax], target_characters=chunking.DEFAULT_CHARACTERS
+                )
+            ]
+            for syntax, text in _SOURCE_FILES
+        ],
+        "syntax": {
+            f"{mime} {name}": module.syntax_for(mime, name).value
+            for mime in ("text/plain", "text/markdown", "text/x-source")
+            for name in ("notes.md", "solver.py", "config.yaml", None)
+        },
+    }
+
+
 _MODEL_FACING: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {
     "eulen/knowledge/routing.py": _routing_sends,
     "eulen/inference/structured.py": _structured_sends,
@@ -627,6 +681,7 @@ _MODEL_FACING: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {
     "eulen/knowledge/external/boundary.py": _boundary_sends,
     "eulen/retention/recap.py": _recap_sends,
     "eulen/knowledge/ingestion/chunking.py": _chunking_sends,
+    "eulen/knowledge/ingestion/source.py": _source_sends,
 }
 """What each module a reconciliation covers sends, as the proof recomputes it.
 
