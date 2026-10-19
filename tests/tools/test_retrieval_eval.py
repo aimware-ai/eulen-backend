@@ -19,6 +19,7 @@ from pathlib import Path
 import httpx2
 import pytest
 
+from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier2
@@ -441,7 +442,7 @@ def test_a_judge_that_answers_nothing_usable_is_a_breach_and_its_spend_is_filed(
     _minimal_gold(tmp_path)
     _answers(tmp_path)
     # Every floor configured, so what the run reports is the missing scores themselves.
-    floors = {f"tier2_{metric}": 0.5 for metric in tier2.METRICS}
+    floors = {f"tier2_{metric}": 0.5 for metric in tier2.METRICS} | {tier2.MINIMUM_COVERAGE: 0.9}
     (tmp_path / gold_set.MANIFEST_FILE).write_text(
         json.dumps({"version": "v", "description": "d", "thresholds": floors}), encoding="utf-8"
     )
@@ -476,3 +477,294 @@ def test_a_judge_that_answers_nothing_usable_is_a_breach_and_its_spend_is_filed(
     assert row["activity"] == "retrieval_eval_tier2"
     assert row["user_id"] is None
     assert row["input_tokens"] == spend["input_tokens"]
+
+
+# ---------------------------------------- Tier 2's release gate, through the command ---
+
+FLOORS = {
+    **{f"tier2_{metric}": 0.5 for metric in tier2.METRICS},
+    tier2.MINIMUM_COVERAGE: 0.9,
+}
+
+
+class _Scripted:
+    """A `ragas` metric that scores 0.95, except for the samples it is told to fail."""
+
+    def __init__(self, failing: set[str]) -> None:
+        self.failing = failing
+
+    async def ascore(self, **kwargs: object) -> object:
+        if str(kwargs["user_input"]).removeprefix("q ") in self.failing:
+            raise RuntimeError("the judge could not answer")
+        return type("MetricResult", (), {"value": 0.95})()
+
+
+def _tier_two_run(
+    directory: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    count: int,
+    empty: int = 0,
+    failing: dict[str, set[str]] | None = None,
+    thresholds: dict[str, float] | None = None,
+) -> None:
+    """A complete two-language Tier-2 run over a judge that fails exactly where told.
+
+    Arabic is validated for the configuration under test, so what the command decides is the
+    run itself; `build_judge` is replaced because the metrics' behaviour is the variable, and
+    the spend is not recorded because no provider was called.
+    """
+    _minimal_gold(directory)
+    (directory / gold_set.MANIFEST_FILE).write_text(
+        json.dumps(
+            {
+                "version": "v",
+                "description": "d",
+                "thresholds": FLOORS if thresholds is None else thresholds,
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings = _tier_two_settings(load_settings(Environment.TEST))
+    (directory / tier2.AGREEMENT_FILE).write_text(
+        json.dumps(
+            {
+                "agreement": {"ar": 0.9},
+                "judge_model": settings.inference_model,
+                "embedding_model": tier2.JUDGE_EMBEDDING_MODEL,
+            }
+        ),
+        encoding="utf-8",
+    )
+    rows = [
+        {
+            "pair_id": f"{language}-{number}",
+            "language": language,
+            "question": f"q {language}-{number}",
+            "answer": "an answer",
+            "retrieved_contexts": [] if number < empty else ["a passage"],
+            "reference": "r",
+        }
+        for language in ("en", "ar")
+        for number in range(count)
+    ]
+    (directory / "answers.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+    )
+    scripted = failing or {}
+
+    async def no_spend(_settings: object, _usage: object) -> dict[str, object]:
+        return {}
+
+    monkeypatch.setattr(retrieval_eval, "load_settings", lambda environment: settings)
+    monkeypatch.setattr(retrieval_eval, "record_tier2_spend", no_spend)
+    monkeypatch.setattr(
+        tier2,
+        "build_judge",
+        lambda **_: {metric: _Scripted(scripted.get(metric, set())) for metric in tier2.METRICS},
+    )
+
+
+def _everything(count: int = 100) -> set[str]:
+    return {f"{language}-{number}" for language in ("en", "ar") for number in range(count)}
+
+
+def test_a_complete_tier_two_run_over_its_floors_exits_zero(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Turns that retrieved nothing are not judge failures, so they cannot block a release."""
+    _tier_two_run(tmp_path, monkeypatch, count=20, empty=5)
+
+    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path)])
+
+    assert status == retrieval_eval.EXIT_OK
+    assert payload["breaches"] == []
+    english = payload["per_language"]["en"]  # type: ignore[index]
+    assert english["eligible"] == {
+        "answer_relevancy": 20,
+        "context_precision": 15,
+        "context_recall": 15,
+        "faithfulness": 15,
+    }
+    assert english["scored"] == english["eligible"]
+    assert payload["judge_calls"] == 2 * (20 + 3 * 15)
+
+
+def test_a_tier_two_run_that_lost_nine_in_ten_judge_calls_blocks_the_release(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """**The reproduced defect, end to end.** Ten of a hundred samples scored per language and
+    metric, every surviving mean over its floor, and the command used to exit zero."""
+    survivors = {
+        f"{language}-{number}" for language in ("en", "ar") for number in range(0, 100, 10)
+    }
+    _tier_two_run(
+        tmp_path,
+        monkeypatch,
+        count=100,
+        failing=dict.fromkeys(tier2.METRICS, _everything() - survivors),
+    )
+
+    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path)])
+
+    assert status == retrieval_eval.EXIT_BREACH
+    assert payload["breaches"] == [
+        f"{language}.{metric} scored 10 of 100 eligible samples (0.1000) < 0.9000 minimum coverage"
+        for language in ("ar", "en")
+        for metric in sorted(tier2.METRICS)
+    ]
+
+
+def test_a_tier_two_run_in_which_nothing_scored_blocks_the_release(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _tier_two_run(
+        tmp_path,
+        monkeypatch,
+        count=20,
+        failing=dict.fromkeys(tier2.METRICS, _everything(20)),
+    )
+
+    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path)])
+
+    assert status == retrieval_eval.EXIT_BREACH
+    assert payload["breaches"] == [
+        f"{language}.{metric} produced no score"
+        for language in ("ar", "en")
+        for metric in sorted(tier2.METRICS)
+    ]
+    assert payload["per_language"]["ar"]["scored"] == dict.fromkeys(  # type: ignore[index]
+        tier2.METRICS, 0
+    )
+
+
+def test_one_language_and_metric_short_of_the_minimum_blocks_the_release(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Each cell is held to the minimum alone: Arabic faithfulness at 50% fails the run while
+    English and the other three Arabic metrics sit at full coverage."""
+    _tier_two_run(
+        tmp_path,
+        monkeypatch,
+        count=20,
+        failing={tier2.FAITHFULNESS: {f"ar-{number}" for number in range(10)}},
+    )
+
+    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path)])
+
+    assert status == retrieval_eval.EXIT_BREACH
+    assert payload["breaches"] == [
+        "ar.faithfulness scored 10 of 20 eligible samples (0.5000) < 0.9000 minimum coverage"
+    ]
+
+
+def test_a_manifest_without_the_coverage_minimum_blocks_the_release(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    quality_only = {name: floor for name, floor in FLOORS.items() if name != tier2.MINIMUM_COVERAGE}
+    _tier_two_run(tmp_path, monkeypatch, count=20, thresholds=quality_only)
+
+    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path)])
+
+    assert status == retrieval_eval.EXIT_BREACH
+    assert payload["breaches"] == [
+        f"ar has no configured {tier2.MINIMUM_COVERAGE} minimum",
+        f"en has no configured {tier2.MINIMUM_COVERAGE} minimum",
+    ]
+
+
+def test_a_judge_validated_on_another_configuration_is_unrunnable_rather_than_a_breach(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The exception went uncaught, and Python exits `1` on one: a broken gate read as a quality
+    regression, which is the confusion `EXIT_UNRUNNABLE` exists to prevent."""
+    _tier_two_run(tmp_path, monkeypatch, count=2)
+    (tmp_path / tier2.AGREEMENT_FILE).write_text(
+        json.dumps(
+            {
+                "agreement": {"ar": 0.9},
+                "judge_model": "another/judge",
+                "embedding_model": tier2.JUDGE_EMBEDDING_MODEL,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path)])
+
+    assert status == retrieval_eval.EXIT_UNRUNNABLE
+    assert "another configuration" in str(payload["error"])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "this is not json",
+        json.dumps({"pair_id": "en-0", "language": "en"}),
+        json.dumps(
+            {
+                "pair_id": "en-0",
+                "language": "en",
+                "question": "q",
+                "answer": "a",
+                "retrieved_contexts": None,
+                "reference": "r",
+            }
+        ),
+    ],
+    ids=["not-json", "missing-fields", "contexts-not-a-list"],
+)
+def test_a_malformed_answers_file_is_unrunnable_rather_than_a_breach(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    line: str,
+) -> None:
+    """A traceback exits `1`, which reads as a breach; a file the gate cannot read is a broken
+    gate, and says so."""
+    _tier_two_run(tmp_path, monkeypatch, count=2)
+    with (tmp_path / "answers.jsonl").open("a", encoding="utf-8") as answers:
+        answers.write(line + "\n")
+
+    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path)])
+
+    assert status == retrieval_eval.EXIT_UNRUNNABLE
+    assert "answers.jsonl" in str(payload["error"])
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "this is not json",
+        "[]",
+        json.dumps({"agreement": []}),
+        json.dumps({"agreement": {"ar": "high"}}),
+    ],
+    ids=["not-json", "not-an-object", "agreement-not-an-object", "rate-not-a-number"],
+)
+def test_a_malformed_judge_agreement_file_is_unrunnable_rather_than_a_breach(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    content: str,
+) -> None:
+    """The same confusion from the other file the gate reads: a traceback exits `1`."""
+    _tier_two_run(tmp_path, monkeypatch, count=2)
+    (tmp_path / tier2.AGREEMENT_FILE).write_text(content, encoding="utf-8")
+
+    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path)])
+
+    assert status == retrieval_eval.EXIT_UNRUNNABLE
+    assert tier2.AGREEMENT_FILE in str(payload["error"])
