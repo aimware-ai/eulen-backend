@@ -16,7 +16,7 @@
   "scenarios": 18,
   "units": 108,
   "turns_indexed": 324,
-  "calls_collected": 1892,
+  "calls_collected": 1869,
   "calls_refused": 0,
   "seed": 20260921,
   "concurrency": 10,
@@ -24,10 +24,10 @@
   "service_tier": "standard",
   "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
   "revision": {
-    "commit": "4fcea8e2c74f0736d50e5c1b429d8d246ca9fbe6",
+    "commit": "95436e6c0f499cacbb20d30354231aefc67fdf85",
     "dirty": false
   },
-  "run": "39096629453",
+  "run": "39175787830",
   "inputs": {
     "configuration": {
       "provider": "deepinfra",
@@ -59,7 +59,7 @@
       },
       {
         "path": "eulen/inference/context.py",
-        "sha256": "364356ca1abf6cfab01729a03e51d14fd44ff30f167f88d46930de6e223b6ad2"
+        "sha256": "7bbe4520ceb4c641010931ff718e257114f8e20b3caf775fd6437149921dc7db"
       },
       {
         "path": "eulen/inference/prompt.py",
@@ -67,7 +67,7 @@
       },
       {
         "path": "eulen/inference/structured.py",
-        "sha256": "28b0694ced6c7a4f35c2e0f4d1f8bd20e6b46ef31a226d0e422a28f38e96344a"
+        "sha256": "523e99cde8d2e4c35ee9508a561cf82223c7c16903312628251b471c0402e902"
       },
       {
         "path": "eulen/inference/tools.py",
@@ -83,7 +83,7 @@
       },
       {
         "path": "eulen/knowledge/external/boundary.py",
-        "sha256": "481d8571ed8ec92d34482cf4339a8635bf20e6328556fca706f0c8fde61d1886"
+        "sha256": "8058c5f251f5da0f69870d8740fa8d803374dc0ec531081af3e2fac68a8cb242"
       },
       {
         "path": "eulen/knowledge/ingestion/chunking.py",
