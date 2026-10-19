@@ -214,8 +214,12 @@ async def wire_attachments(
     ready = {row.attachment_id for row in rows if row.status is IngestStatus.READY}
     sizes: dict[uuid.UUID, int] = {}
     if ready:
+        # Measured as `reassemble` will render it — each chunk without the overlap it repeats
+        # — because summing whole chunks counts every overlap twice and refuses as too large a
+        # file whose text fits.
+        rendered = func.substr(CorpusChunk.text, CorpusChunk.carried_characters + 1)
         measured = await session.execute(
-            select(CorpusChunk.document_id, func.sum(func.octet_length(CorpusChunk.text)))
+            select(CorpusChunk.document_id, func.sum(func.octet_length(rendered)))
             .where(CorpusChunk.document_id.in_(ready), CorpusChunk.superseded_at.is_(None))
             .group_by(CorpusChunk.document_id)
         )

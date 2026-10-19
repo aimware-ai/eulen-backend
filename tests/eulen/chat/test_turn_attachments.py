@@ -183,6 +183,37 @@ async def test_a_file_read_back_from_overlapping_chunks_shows_each_line_once(
     assert shown[0].count(_escaped(repeated)) == 1
 
 
+async def test_a_file_is_measured_against_the_budget_without_its_overlap(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """The budget (65,536 bytes here) is a bound on what the model reads, and it reads each
+    overlap once: two chunks of 40,000 bytes that share 30,000 are a 50,000-byte file, which
+    fits — counted twice it was 80,000 and the file was withheld as too large."""
+    recorder = _Recorder()
+    runtime = install(api_app, recorder)
+    shared = "s" * 30_000
+    attachment = await _file(
+        runtime.database,
+        uuid.UUID(student),
+        IngestStatus.READY,
+        filename="notes.txt",
+        chunks=(
+            ("OPENING-MARKER " + "a" * 9_985 + shared, 0),
+            (shared + "b" * 9_985 + " CLOSING-MARKER", len(shared)),
+        ),
+    )
+    thread_id = await _thread(api)
+
+    response = await _post(api, thread_id, "Summarise the attached notes", attachment)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    shown = recorder.streamed()
+    assert len(shown) == 1
+    assert "OPENING-MARKER" in shown[0]
+    assert "CLOSING-MARKER" in shown[0]
+    assert shown[0].count(shared) == 1
+
+
 async def test_the_file_belongs_to_the_message_and_stays_with_the_thread(
     api: httpx2.AsyncClient, api_app: FastAPI, student: str
 ) -> None:
