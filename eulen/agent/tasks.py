@@ -355,11 +355,13 @@ async def create(
         scheduling.InvalidTimezoneError,
         scheduling.InvalidRecurrenceError,
         scheduling.IntervalTooShortError,
+        scheduling.NonexistentLocalTimeError,
     ) as error:
         # §14.2's refusals are the student's schedule failing a stated rule, not a fault:
         # an unknown zone, a rule that does not parse, one denser than the five-minute
-        # floor. Raised as the validation error the route answers with a typed `422`;
-        # left as themselves they escaped the route as a `500`.
+        # floor, a deadline in the hour the clocks skip. Raised as the validation error the
+        # route answers with a typed `422`; left as themselves they escaped the route as a
+        # `500`.
         raise TaskValidationError(str(error)) from error
 
     # A deadline already behind us is no future occurrence either: scheduled as given, it
