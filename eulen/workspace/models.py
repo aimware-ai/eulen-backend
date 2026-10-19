@@ -727,9 +727,24 @@ class CardSetAttempt(Base, UserScopedMixin):
     score: Mapped[int] = mapped_column(Integer, nullable=False)
     """How many cards were answered correctly."""
     total: Mapped[int] = mapped_column(Integer, nullable=False)
-    """How many the set held when the attempt was made. Recorded rather than counted later,
-    because a set can grow: an old attempt's score out of a *new* total would be a different
-    fact from the one the student was shown."""
+    """How many cards this attempt covered. Recorded rather than counted later, because a
+    set can grow: an old attempt's score out of a *new* total would be a different fact from
+    the one the student was shown.
+
+    It is the set's size for a pass through the whole set, and the size of the missed scope
+    for a retake (`retake_of_attempt_id`) — which is why the count is recorded here and the
+    cards it covered are recorded as rows, rather than either being re-derived later."""
+    retake_of_attempt_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The attempt this pass was a retake of, or null for a pass through the whole set.
+
+    **The scope is that attempt's stored incorrect cards**, so `score` is out of a `total`
+    that is the scope's size rather than the set's. Historical verdicts stay immutable: a
+    retake adds a row and never edits the one it names.
+
+    **Deliberately not a foreign key**, for the reason `document_edit_requests.revision_id`
+    carries none: the only deletion path takes a set's attempts together, and a cascade from
+    the attempt named here would take the retake with it — a rule this record does not want.
+    The link is validated at write (`cards.record_attempt`)."""
 
 
 class CardAttempt(Base):

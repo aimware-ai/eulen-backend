@@ -63,12 +63,13 @@ class DuplicateSetError(RuntimeError):
 
 
 class AttemptError(ValueError):
-    """A submitted review does not answer the set it was made against.
+    """A submitted review is not one this surface can record.
 
-    A verdict for a card the set does not hold, a missing verdict for one it does, or a quiz
-    card answered with nothing is a request the student can fix — and a *partial* attempt is
-    refused rather than scored, because `score` out of `total` is only a fact when the whole
-    set was answered.
+    A verdict for a card the set does not hold, a missing verdict for one the attempt covers,
+    an answer to a card outside a retake's scope, or a quiz card answered with nothing is a
+    request the student can fix — and a *partial* attempt is refused rather than scored,
+    because `score` out of `total` is only a fact when every card the attempt covers was
+    answered.
     """
 
 
@@ -299,37 +300,79 @@ async def record_attempt(
     owner_user_id: uuid.UUID,
     card_set_id: uuid.UUID,
     submitted: Mapping[uuid.UUID, Submitted],
+    *,
+    retake_of: uuid.UUID | None = None,
 ) -> tuple[CardSetAttempt, tuple[CardAttempt, ...]]:
-    """Grade one full pass through a set, store it, and return it (§16.3).
+    """Grade one pass through a set — the whole of it, or one attempt's missed cards — and
+    store it (§16.3).
 
-    **Every card, or none.** A partial attempt is refused: `score` out of `total` is only a
-    fact about the set when the whole set was answered, and a stored 3/10 that meant "answered
-    three" would be a worse record than no record.
+    **Every card the attempt covers, or none.** A partial attempt is refused: `score` out of
+    `total` is only a fact when every card in scope was answered, and a stored 3/10 that meant
+    "answered three" would be a worse record than no record.
+
+    **`retake_of` names the prior attempt being retaken, and that decides the scope.** The
+    scope is exactly that attempt's stored `correct = false` cards — the ones the student got
+    wrong, whatever the card's kind, and never a card they already had. The review must answer
+    every one of them and nothing else, and the new attempt's `score` is out of a `total` that
+    is the scope's size rather than the set's, which is what `retake_of_attempt_id` on the row
+    records. The prior attempt is left exactly as it was: its verdicts are a fact about what
+    the student answered then, and a later pass must not rewrite them.
+
+    A prior attempt that does not exist, or is not this student's own attempt at this set, does
+    not exist here either — `errors.not_found()`, the same refusal `get_set` gives, rather than
+    a scope error that would tell a student the attempt is real but not theirs. A prior attempt
+    with nothing wrong on it is refused as an empty scope (`AttemptError`): there is no retake
+    to sit.
 
     The attempt and its per-card verdicts are written in the caller's transaction, so a failure
     anywhere leaves neither.
     """
     cards = await list_cards(session, owner_user_id, card_set_id)
     by_id = {card.id: card for card in cards}
+
+    if retake_of is None:
+        scope = set(by_id)
+    else:
+        prior = await session.execute(
+            select(CardSetAttempt).where(
+                CardSetAttempt.id == retake_of,
+                CardSetAttempt.user_id == owner_user_id,
+                CardSetAttempt.card_set_id == card_set_id,
+            )
+        )
+        if prior.scalars().first() is None:
+            raise errors.not_found()
+        rows = await session.execute(select(CardAttempt).where(CardAttempt.attempt_id == retake_of))
+        scope = {row.card_id for row in rows.scalars().all() if not row.correct}
+        if not scope:
+            raise AttemptError("the attempt named by `retake_of` has no incorrect cards to retake.")
+
     unknown = set(submitted) - set(by_id)
     if unknown:
         raise AttemptError("the review names a card this set does not hold.")
-    missing = set(by_id) - set(submitted)
+    missing = scope - set(submitted)
     if missing:
-        raise AttemptError("the review must answer every card in the set.")
+        if retake_of is None:
+            raise AttemptError("the review must answer every card in the set.")
+        raise AttemptError("the review must answer every card the attempt it retakes got wrong.")
+    outside = set(submitted) - scope
+    if outside:
+        raise AttemptError("the review answers a card the attempt it retakes did not get wrong.")
 
+    covered = [card for card in cards if card.id in scope]
     attempt = CardSetAttempt(
         id=uuid.uuid4(),
         user_id=owner_user_id,
         card_set_id=card_set_id,
         score=0,
-        total=len(cards),
+        total=len(covered),
+        retake_of_attempt_id=retake_of,
     )
     session.add(attempt)
     await session.flush()
 
     results: list[CardAttempt] = []
-    for card in cards:
+    for card in covered:
         answer, correct = verdict(card, submitted[card.id])
         results.append(
             CardAttempt(
