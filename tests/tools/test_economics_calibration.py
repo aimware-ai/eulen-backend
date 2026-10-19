@@ -532,6 +532,22 @@ def test_a_reconciled_module_still_sends_what_the_record_was_measured_with() -> 
         )
 
 
+def test_a_revision_this_checkout_does_not_hold_is_refused_by_name() -> None:
+    """A proof that cannot see its revision says so, rather than dying on a subprocess.
+
+    The commit an entry names has to be materialised to be scored, and a shallow clone —
+    CI's default, and the state that gate actually failed in — does not carry it. The
+    failure that produced was a bare `CalledProcessError` for exit 128, whose message named
+    neither the revision nor the fact that history was missing; a reader had to read the
+    traceback to learn what was absent. Refusal is right — scoring from a partial tree is
+    exactly what this refuses — but it names its cause, and this holds the name there.
+    """
+    with pytest.raises(ValueError, match="is not in this checkout's history") as failure:
+        calibration.surface_at_revision("eulen/knowledge/ingestion/chunking.py", "d" * 40)
+
+    assert "d" * 40 in str(failure.value)
+
+
 def test_every_measured_turn_still_retrieves_in_its_own_language() -> None:
     """The property the measured turns rest on, now that the router reads a language (§10.7.1).
 

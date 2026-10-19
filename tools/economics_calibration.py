@@ -704,7 +704,18 @@ def surface_at_revision(path: str, commit: str) -> str | None:
             check=True,
         ).stdout
 
-    resolved = git("rev-parse", "--verify", f"{commit}^{{commit}}").decode().strip()
+    try:
+        resolved = git("rev-parse", "--verify", f"{commit}^{{commit}}").decode().strip()
+    except subprocess.CalledProcessError as error:
+        # The whole gate died here as a bare exit 128 when CI's checkout did not carry the
+        # revision: the name of what was missing was in a subprocess traceback rather than
+        # in the failure. A proof that cannot see its revision is a fact about the checkout,
+        # and the reader is told which it is.
+        raise ValueError(
+            f"{commit} is not in this checkout's history, so its surface cannot be recomputed "
+            f"from it: a shallow clone does not carry that revision — fetch it, or re-measure "
+            f"and record the revision the new measurement was taken at"
+        ) from error
     if (
         subprocess.run(
             ["git", "merge-base", "--is-ancestor", resolved, "HEAD"],
