@@ -15,7 +15,6 @@ from eulen.inference.context import (
     Turn,
     assemble,
     ensure_floor_fits,
-    strip_deleted,
 )
 from eulen.inference.wire import Message
 
@@ -76,9 +75,3 @@ def test_grounding_that_renders_nothing_emits_no_block_and_drops_nothing() -> No
 
     assert assembled.dropped_passages == 0
     assert len(assembled.messages) == 2
-
-
-def test_deleted_messages_never_reach_the_assembler() -> None:
-    kept, deleted = Message.user("kept"), Message.user("deleted")
-
-    assert strip_deleted((kept, deleted), (False, True)) == (kept,)

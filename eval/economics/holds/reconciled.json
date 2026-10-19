@@ -21,5 +21,12 @@
     "name the record's digest and the tree's exactly is inert, so it cannot outlive the state it",
     "describes or be widened to cover an edit it was not reviewed for."
   ],
-  "modules": {}
+  "modules": {
+    "eulen/inference/context.py": {
+      "measured": "7bbe4520ceb4c641010931ff718e257114f8e20b3caf775fd6437149921dc7db",
+      "current": "4e14da9be5a898e24b635827de2547453385e99c715199bad6b93a5be4e98995",
+      "commit": "95436e6c0f499cacbb20d30354231aefc67fdf85",
+      "surface": "33389bdb630a1ef4896bea6b5790977422f02ecc9f6a1346075ee04577280916"
+    }
+  }
 }

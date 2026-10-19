@@ -80,10 +80,11 @@ the current turn will not fit, `ContextTooLargeError` is raised: an explicit fai
 a truncated safety layer. That is the one branch here that must never be "improved" into
 a fallback.
 
-**Deleted messages never reach the model** (§7.4, §4.6). The filter is in `history()`
-below rather than in the caller, because a deleted message that kept influencing answers
-is exactly the failure soft delete exists to prevent, and a rule enforced at one call site
-is a rule the second call site will miss.
+**Deleted messages never reach the model** (§7.4, §4.6). The filter is in
+`chat/service.py`'s `active_path` and `lineage` rather than repeated at every reader,
+because a deleted message that kept influencing answers is exactly the failure soft delete
+exists to prevent, and a rule enforced at one call site is a rule the second call site will
+miss. What reaches this module is already an active path, so nothing here filters again.
 """
 
 from __future__ import annotations
@@ -836,18 +837,6 @@ def _digest(snapshot: Message | None) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
-def strip_deleted(messages: Sequence[Message], deleted: Sequence[bool]) -> tuple[Message, ...]:
-    """Drop soft-deleted messages before they can reach the assembler (§7.4, §4.6).
-
-    Takes the flags alongside rather than reading a database row, so the rule is testable
-    without one and so this module keeps knowing nothing about persistence. The caller
-    that loads a thread pairs them; `chat/service.py` is the only one that does.
-    """
-    return tuple(
-        message for message, is_deleted in zip(messages, deleted, strict=True) if not is_deleted
-    )
-
-
 __all__ = [
     "ABOUT_THE_STUDENT",
     "CLOCK_CLOSE",
@@ -877,5 +866,4 @@ __all__ = [
     "ensure_floor_fits",
     "history",
     "region_b",
-    "strip_deleted",
 ]
