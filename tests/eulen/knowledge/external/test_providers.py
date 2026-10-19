@@ -495,6 +495,9 @@ async def test_error_statuses_are_typed_by_what_they_mean() -> None:
         return raised.value
 
     assert isinstance(await ask(429), ProviderRateLimitedError)
+    # arXiv answers `406` as well as `429` when it wants to be left alone (measured, see
+    # `raise_for_status`): it must stay a slow-down and never become a rejection.
+    assert isinstance(await ask(406), ProviderRateLimitedError)
     assert isinstance(await ask(401), ProviderRejectedError)
     assert isinstance(await ask(403), ProviderRejectedError)
     assert isinstance(await ask(503), ProviderError)
