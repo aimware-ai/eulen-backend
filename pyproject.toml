@@ -980,6 +980,10 @@ paths = [
     # go **down** -- §10.3.1's furniture discard removes text that would otherwise be indexed,
     # retrieved and paid for on every turn that matched it.
     "eulen/knowledge/ingestion/chunking.py",
+    # The chunker's structure-aware input (§32.98): `source.py` draws the blocks a Python,
+    # Markdown, source or notebook upload is packed from, so it decides the units those files
+    # reach the model in — the reason `chunking.py` is listed, one step earlier in the path.
+    "eulen/knowledge/ingestion/source.py",
     # The attachment path's one entry. `attachment_context.py` authors no strings of its own —
     # the delimiters and placeholders are `inference/wire.py`'s — but it decides which of a
     # thread's files reach the model at all and how much of each: every attachment's text was

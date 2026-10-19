@@ -313,6 +313,9 @@ class UploadIngestor:
                 self.pipeline.extract,
                 data,
                 declared_mime=subject.mime,
+                # The title is the name the file was uploaded under — an attachment's filename,
+                # a Library item's first 200 characters of it — and tells a `.py` file apart.
+                filename=subject.title,
                 hardened=bound.hardened,
                 keep_page_images=True,
                 cancel=cancel,
@@ -498,6 +501,7 @@ class UploadIngestor:
                         # Lexed under its own text's language: a bilingual document's English
                         # paragraph is not stemmed as Arabic because its title page was.
                         language=text_config.dominant_language(piece.text) or language,
+                        carried=piece.carried,
                     )
                 )
 

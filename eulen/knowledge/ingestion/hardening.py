@@ -152,6 +152,9 @@ _REMOVED_ANNOTATION_SUBTYPES: Final = frozenset(
 _OUTLINE_KEYS: Final = ("/A", "/AA")
 _ENDLESS_TREE: Final = 100_000
 
+_LEADING_BLANK_LINES: Final = re.compile(r"\A(?:[^\S\n]*\n)+")
+"""The blank lines that open a notebook cell, and nothing of the line after them."""
+
 
 class SanitisationError(Exception):
     """A file could not be sanitised, so it is not parsed.
@@ -462,7 +465,9 @@ def strip_notebook_outputs(source: str) -> str:
     structure a reader has no use for and tokens a turn would pay for.
 
     Markdown cells keep their text and code cells keep their code. Neither is executed,
-    interpreted, or written to a path (§7.6's third mitigation).
+    interpreted, or written to a path (§7.6's third mitigation). A cell loses only the blank
+    lines around it: the indentation of its first line is part of what it says — four spaces
+    open a Markdown code block — and is kept.
     """
     try:
         notebook = json.loads(source)
@@ -486,7 +491,7 @@ def strip_notebook_outputs(source: str) -> str:
             else body
         )
         if isinstance(text, str) and text.strip():
-            pieces.append(text.strip())
+            pieces.append(_LEADING_BLANK_LINES.sub("", text).rstrip())
     return "\n\n".join(pieces)
 
 

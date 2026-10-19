@@ -63,6 +63,16 @@ class BlockKind(StrEnum):
     decision made where the whole document is visible, and a parser that dropped page
     furniture itself would also drop the evidence that it did.
     """
+    PREFORMATTED = "preformatted"
+    """Text whose line breaks and indentation are part of what it says: source code, a
+    configuration file, a fenced block, a Markdown list.
+
+    The chunker treats it as the exact slice it is — never stripped of its leading
+    indentation, cut at a line end before anywhere else, and rejoined with nothing added —
+    because the prose rules (outer whitespace trimmed, a cut rejoined with a space) re-indent
+    Python and move a YAML key to another parent, which changes what the file means rather
+    than how it is laid out.
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,6 +303,51 @@ class Warmable(Protocol):
         ...
 
 
+class TextSyntax(StrEnum):
+    """How a text file's own structure divides it, for the route that reads text as text.
+
+    Decided by the pipeline from what it knows of the file — the accepted type's MIME and
+    the name it was uploaded under — because the bytes alone cannot settle it: a JSON file
+    is a valid Python expression, and Markdown is indistinguishable from prose until a
+    parser has read it.
+    """
+
+    PROSE = "prose"
+    """Paragraphs separated by blank lines, read by the prose rules."""
+    MARKDOWN = "markdown"
+    """CommonMark block structure: a heading, a paragraph, a fenced block, a list."""
+    PYTHON = "python"
+    """Python statements, a definition with everything its body holds."""
+    SOURCE = "source"
+    """Any other source or configuration file: blank-line blocks with their indentation."""
+
+
+@runtime_checkable
+class SyntaxAware(Protocol):
+    """A parser that reads text along the structure `syntax` names (`TextSyntax`).
+
+    The capability rather than a change to `DocumentParser.parse`, because only the
+    text route has a syntax to be told about, and every other engine would be accepting
+    an argument it can only ignore.
+    """
+
+    def parse_text(
+        self,
+        data: bytes,
+        *,
+        syntax: TextSyntax,
+        target_characters: int,
+        language: str | None = None,
+    ) -> ParsedDocument:
+        """`DocumentParser.parse`, with the file's structure named.
+
+        `target_characters` is the chunk target the pipeline will pack to: a unit of the
+        file's structure at or under it is kept whole as one block, and only a longer one is
+        divided along the structure inside it.
+        """
+        ...
+
+
 @runtime_checkable
 class OcrEngine(Protocol):
     """A parser that reads pixels, and the one extra thing §7.6 requires it to declare.
@@ -355,5 +410,7 @@ __all__ = [
     "ParsedBlock",
     "ParsedDocument",
     "ParsedPage",
+    "SyntaxAware",
+    "TextSyntax",
     "Warmable",
 ]

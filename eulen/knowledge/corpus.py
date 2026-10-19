@@ -218,8 +218,13 @@ async def add_chunk(
     english_configuration: str,
     arabic_configuration: str,
     language: str | None = None,
+    carried: int = 0,
 ) -> CorpusChunk:
     """Write one retrieval unit, lexed and measured (§10.4, §10.5).
+
+    `carried` is how many of `body`'s leading characters repeat the chunk before it
+    (`chunking.Chunk.carried`): what ingestion's chunker carried forward as overlap, and zero
+    for any chunk written whole.
 
     **`page` and `bbox` travel together.** The schema's check constraint says so and this
     is where a caller finds out: §10.4 makes `(document_id, page, bbox)` the addressing
@@ -257,6 +262,7 @@ async def add_chunk(
         token_count=count_text(body),
         order_index=order_index,
         quality_flags=list(quality_flags),
+        carried_characters=carried,
     )
     session.add(chunk)
     await session.flush()

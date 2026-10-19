@@ -19,7 +19,12 @@
     "`surface` is reproduced with `tools/economics_calibration.py`'s `_model_facing_surface` (the",
     "function the proof test calls) applied to `git show <commit>:<path>`. An entry that does not",
     "name the record's digest and the tree's exactly is inert, so it cannot outlive the state it",
-    "describes or be widened to cover an edit it was not reviewed for."
+    "describes or be widened to cover an edit it was not reviewed for.",
+    "",
+    "`measured` is null for a module the registry did not list when the record was measured, so",
+    "the record holds no digest for it. Its proof is unchanged: the module was in the measured tree,",
+    "and the surface recomputed from that revision's module must equal the one the tree's module",
+    "produces now."
   ],
   "modules": {
     "eulen/inference/context.py": {
@@ -27,6 +32,13 @@
       "current": "7470a30b821a7120b2f8a432a39d0d35528347c8175b6db9e260d5a1900e6f83",
       "commit": "95436e6c0f499cacbb20d30354231aefc67fdf85",
       "surface": "33389bdb630a1ef4896bea6b5790977422f02ecc9f6a1346075ee04577280916"
+    },
+    "eulen/knowledge/ingestion/source.py": {
+      "measured": null,
+      "current": "7a4a0702ae55629487f904896d7e548889b0bcd4618853b1bc71c327d75ff8c5",
+      "commit": "93e0ab0a67d9685b435d70b376f329a9d2a77665",
+      "surface": "e8db6b39dd6dec2cb30d4a2f8337362c6bffc15ddd0763504e5c928018baedb1",
+      "reason": "Registered in [tool.eulen.model_experience] after the record was measured (founder, 2026-10-19); this change adds its Model Experience block and corrects its measured figures, which are docstring-only, so what it sends is unchanged."
     }
   }
 }

@@ -8,7 +8,7 @@
 | Target | `aimware-ai/eulen-backend` `main` at `6e97525fdd88f49730d69082d7fad23a363eec60` (fetched 2026-10-16) |
 | Runtime | CPython 3.13.16; dependencies exactly as `uv.lock` (`uv sync --frozen --group dev --group ingest`) |
 | Date | 2026-10-16 |
-| Result | 2 findings (F1 native rewrite, F2 deep engineering); 24 rejected items (R1–R24) |
+| Result | 2 findings (F1 native rewrite, F2 deep engineering); 24 rejected items (R1–R24). Adoption: F1 adopted 2026-10-19, F2 deferred to a sandboxed follow-up (§1, "Adoption") |
 | Decision check | Neither finding conflicts with a `[DECIDED]` item or closes an `[OPEN]` item of `EULEN_BACKEND_ARCHITECTURE.md` §33 (checks recorded per finding) |
 
 ## 1. Findings
@@ -104,6 +104,14 @@ Eulen's current path, run on the seven H2/H3 inputs of the table that are not ab
 **Decision check.** `EULEN_BACKEND_ARCHITECTURE.md` §28 requires a licence check per added dependency — met by the licence facts; no `[DECIDED]` item is touched.
 
 **Adoption type.** Deep engineering. The work entails a process boundary with CPU and memory limits and abort containment between `Pipeline.extract` and the parse step (absent today), a filename-to-language path through the `DocumentParser` protocol and `Pipeline.extract` callers (three modules), a per-document bytes/characters conversion, and a base-runtime dependency with a 60 MB native extension (`site-packages/cocoindex` 60 MB installed). It exceeds an enhancement, optimisation or native rewrite because H1 is a process abort that in-process code cannot catch and because the isolation layer is a new subsystem.
+
+### Adoption (2026-10-19)
+
+| Item | Outcome |
+|---|---|
+| F1 | **Adopted** natively — `eulen/knowledge/ingestion/source.py`, `EULEN_BACKEND_ARCHITECTURE.md` §32.98. Three departures from the measured prototype, each on a measurement taken during adoption: Python structure comes from `tokenize` rather than `ast` (`ast` peaked at 344 MiB on 4 MiB of source and 375 MiB on a 1 MiB list literal; `tokenize` read 25 MiB in 3.4 s within 100 MiB); Markdown is parsed for its block structure only, with the inline stage disabled (inline parsing was super-linear: 64 KiB of `[` in 1.28 s, 256 KiB in 5.98 s; block-only parsing was linear on every shape tried); and both readers stop at 1 MiB, beyond which a file is read as indentation-preserving blank-line blocks (at 25 MiB a run of fences peaked at 2.1 GB, and a one-line statement took 36 s to tokenize). Re-measured with the shipped code on the §1 corpus definitions: Python 759 of 759 definitions whole (100.0 %) against 716 (94.3 %) on the prose route (30 files from the local CPython 3.13.9 standard library, which differs from 3.13.16's 28); Markdown 647 of 647 fenced blocks (100.0 %) against 586 (90.6 %), in the same 113 files of Source 1 at `439b785` (the fence regex requires a matching closing fence, hence 647 rather than 708). |
+| F2 | **Adopt in a follow-up** (founders, 2026-10-19): only behind a sandboxed parse process, tracked in https://github.com/aimware-ai/eulen-backend/issues/11. H1 reproduced independently on Windows with the `cocoindex==1.0.25` `win_amd64` wheel, one subprocess per case: a Markdown block quote of 300 levels (306 bytes), a Markdown nested list of 300 levels and YAML nested 270 levels each terminated the interpreter with `Assertion failed: length <= 1024 … tree-sitter-0.25.10/src/parser.c, line 415`; the same shapes at 250 levels completed. |
+| R1–R24 | Unchanged; nothing rejected was implemented. |
 
 ## 2. Rejected
 

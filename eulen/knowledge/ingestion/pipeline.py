@@ -87,6 +87,7 @@ from eulen.knowledge.ingestion.parsers import (
     PageImage,
     ParsedDocument,
     ParsedPage,
+    SyntaxAware,
     Warmable,
 )
 from eulen.knowledge.ingestion.quality import DEFAULT_THRESHOLDS, GateThresholds, QualityFlag
@@ -97,6 +98,7 @@ from eulen.knowledge.ingestion.registry import (
     for_routes,
 )
 from eulen.knowledge.ingestion.sniff import Sniffed, sniff
+from eulen.knowledge.ingestion.source import syntax_for
 
 logger = logging.getLogger(__name__)
 
@@ -394,6 +396,7 @@ class Pipeline:
         *,
         declared_mime: str,
         language: str | None = None,
+        filename: str | None = None,
         hardened: bytes | None = None,
         keep_page_images: bool = True,
         cancel: threading.Event | None = None,
@@ -401,6 +404,10 @@ class Pipeline:
         page_sink: RenderedPageSink | None = None,
     ) -> Extraction:
         """Run one file through the whole pipeline (§7.7).
+
+        `filename` is the name the file was uploaded under. Only the text route reads it, and
+        only to tell Python apart from the other languages that share its accepted type
+        (`source.syntax_for`); every decision about what the bytes *are* is the sniffer's.
 
         `language` is the language the *document* is declared to be in — the book library's
         manifest says so — and `None` for an upload, which declares nothing. It is a claim the
@@ -445,7 +452,15 @@ class Pipeline:
             )
 
         assessment = capture.assess(data) if route is IngestionRoute.IMAGE else None
-        document = parser.parse(data, language=language)
+        if isinstance(parser, SyntaxAware):
+            document = parser.parse_text(
+                data,
+                syntax=syntax_for(entry.mime, filename),
+                target_characters=self._chunk_characters,
+                language=language,
+            )
+        else:
+            document = parser.parse(data, language=language)
         return self._finish(
             document,
             entry=entry,

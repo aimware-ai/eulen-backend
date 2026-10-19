@@ -337,6 +337,44 @@ async def test_a_page_without_a_rectangle_is_refused_by_the_schema(
             await _chunk(session, document, ENGLISH, page=3)
 
 
+async def test_a_chunk_records_the_overlap_it_repeats(session: AsyncSession) -> None:
+    """What the chunker carried forward is stored beside the text, and a chunk written whole
+    repeats nothing."""
+    document = await _document(session)
+    carried = await _chunk(session, document, ENGLISH, carried=7)
+    whole = await _chunk(session, document, ARABIC)
+
+    stored = dict(
+        (
+            await session.execute(
+                select(CorpusChunk.id, CorpusChunk.carried_characters).where(
+                    CorpusChunk.id.in_((carried.id, whole.id))
+                )
+            )
+        )
+        # Materialised first: a `Result` has `keys()`, so `dict` would read it as a mapping.
+        .tuples()
+        .all()
+    )
+
+    assert stored == {carried.id: 7, whole.id: 0}
+
+
+@pytest.mark.parametrize("carried", [-1, len(ENGLISH) + 1])
+async def test_an_overlap_that_is_not_a_prefix_of_the_text_is_refused_by_the_schema(
+    session: AsyncSession, carried: int
+) -> None:
+    """A reader removes `carried_characters` from the front of the text, so a value outside
+    the text would remove nothing it should or more than the chunk holds."""
+    from sqlalchemy.exc import IntegrityError
+
+    document = await _document(session)
+
+    with pytest.raises(IntegrityError):
+        async with session.begin_nested():
+            await _chunk(session, document, ENGLISH, carried=carried)
+
+
 async def test_an_unpaginated_chunk_stores_sql_null_rather_than_json_null(
     session: AsyncSession,
 ) -> None:
