@@ -351,7 +351,10 @@ async def test_a_chunk_records_the_overlap_it_repeats(session: AsyncSession) -> 
                     CorpusChunk.id.in_((carried.id, whole.id))
                 )
             )
-        ).tuples()
+        )
+        # Materialised first: a `Result` has `keys()`, so `dict` would read it as a mapping.
+        .tuples()
+        .all()
     )
 
     assert stored == {carried.id: 7, whole.id: 0}
