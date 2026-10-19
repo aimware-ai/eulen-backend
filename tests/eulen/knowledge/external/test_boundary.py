@@ -36,7 +36,7 @@ from eulen.knowledge.external.boundary import (
     extract_all,
     largest_chunk_characters,
 )
-from eulen.knowledge.text import word_boundaries, word_boundary
+from eulen.knowledge.text import contains, word_boundaries, word_boundary
 
 ARTICLE_BODY = "Photosynthesis converts light energy into chemical energy in chloroplasts. "
 
@@ -414,8 +414,74 @@ def test_an_unbroken_run_longer_than_the_target_still_chunks_and_terminates() ->
 
     assert chunks
     assert all(set(chunk) == {"X"} for chunk in chunks)
-    # Overlap repeats characters; nothing between two units was dropped.
-    assert sum(len(chunk) for chunk in chunks) >= 3_000
+    # Overlap repeats characters, so a length sum is satisfied by repetition as easily as by
+    # coverage. The property is §10.12's: every span of the source still verifies against some
+    # chunk, which is what the old sum could not see.
+    assert spans_no_chunk_holds("X" * 3_000, chunks) == []
+
+
+def spans_no_chunk_holds(source: str, chunks: tuple[str, ...], width: int = 12) -> list[str]:
+    """Windows of `source` that §10.12's check rejects against every chunk.
+
+    The check itself rather than a proxy for it: a quotation is a literal substring of a chunk
+    under `knowledge.text.comparable`, so a span is lost exactly when no chunk holds it. A unit
+    that overlaps its neighbour repeats characters and satisfies a length sum while the text
+    between two cuts is in neither of them.
+    """
+    return [
+        source[index : index + width]
+        for index in range(len(source) - width + 1)
+        if not any(contains(body, source[index : index + width]) >= 0 for body in chunks)
+    ]
+
+
+def test_a_unit_that_stops_short_does_not_let_the_stride_skip_the_text_between() -> None:
+    """A full-length stride is the right step only for a unit that covered a full target.
+
+    Where the unit closed at a word boundary short of it — or closed at the target with no
+    boundary inside the window at all — the stride still stepped a whole `target - overlap`
+    forward, and the run from that cut to the next unit's opening was in neither unit. A pasted
+    URL, a base64 payload and a script that does not separate its words with spaces are all this
+    shape, and they are the text most likely to be quoted whole: on the old stride this input
+    chunked to `("word",)` and dropped the entire run behind it.
+
+    Every window of the run is asserted, not a length sum — a unit overlapping its neighbour
+    repeats characters and satisfies a length sum while a span is in neither of them.
+    """
+    run = "".join(f"{index:05d}" for index in range(400))
+    assert not any(character.isspace() for character in run)
+    source = f"word {run}"
+
+    chunks = chunk_text(source)
+
+    assert chunks
+    assert all(chunk in source for chunk in chunks)
+    assert spans_no_chunk_holds(run, chunks) == []
+
+
+def test_a_short_unit_cannot_lend_the_overlap_to_the_run_behind_it() -> None:
+    """Where the seam this leaves is, stated so it is a bound rather than a surprise.
+
+    The lead-in word is its own unit — the only word boundary in the whole source stands at its
+    end — and a unit of five characters has no `CHUNK_OVERLAP_CHARACTERS` of tail to lend the
+    unit behind it, so a quotation spanning that particular seam is in neither chunk. This is
+    the price of `test_a_long_paragraph_is_cut_between_words_rather_than_inside_one`: the
+    alternative is cutting the run mid-token to widen the unit, which puts half a word in each
+    side and fails §10.12 on the word the page did print. Every window that stays inside the
+    run verifies; only the ones crossing the lead-in seam do not.
+    """
+    run = "".join(f"{index:05d}" for index in range(400))
+    source = f"word {run}"
+
+    chunks = chunk_text(source)
+
+    crossing = [
+        source[index : index + 12]
+        for index in range(len("word") - 11, len("word") + 1)
+        if not any(contains(body, source[index : index + 12]) >= 0 for body in chunks)
+    ]
+    assert crossing != []
+    assert spans_no_chunk_holds(run, chunks) == []
 
 
 def test_a_cut_is_the_end_of_the_last_whitespace_run_before_the_position() -> None:
