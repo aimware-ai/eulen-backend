@@ -205,6 +205,39 @@ class Moment:
     timezone_name: str | None = None
 
 
+_WEEKDAYS: Final = (
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+)
+_MONTHS: Final = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+"""The clock line's weekday and month, written out rather than read from `strftime('%A %B')`.
+
+For `_utc_offset`'s reason, stated there: `strftime` renders those names in the *process's*
+locale, which would put a German or an Arabic weekday in front of the model and would render
+one turn's prompt two ways depending on where the process happened to run — and a prompt is
+what the provider's prefix cache is keyed on. Model-visible text is English (§22.1 governs
+only what a student reads), so the names are stated here and the locale never enters it.
+"""
+
+
 def clock_message(moment: Moment) -> Message:
     """The turn's instant as a user-role message (§8.2, §14.2).
 
@@ -239,7 +272,8 @@ def clock_message(moment: Moment) -> Message:
         "\n".join(
             (
                 CLOCK_OPEN,
-                f"{local.day} {local.strftime('%A %B %Y')}, {local.strftime('%H:%M')} "
+                f"{local.day} {_WEEKDAYS[local.weekday()]} {_MONTHS[local.month - 1]} "
+                f"{local.year}, {local.hour:02d}:{local.minute:02d} "
                 f"({named}, UTC{_utc_offset(local)}).",
                 CLOCK_CLOSE,
             )

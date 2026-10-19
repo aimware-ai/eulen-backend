@@ -24,7 +24,7 @@
   "modules": {
     "eulen/inference/context.py": {
       "measured": "7bbe4520ceb4c641010931ff718e257114f8e20b3caf775fd6437149921dc7db",
-      "current": "4e14da9be5a898e24b635827de2547453385e99c715199bad6b93a5be4e98995",
+      "current": "7470a30b821a7120b2f8a432a39d0d35528347c8175b6db9e260d5a1900e6f83",
       "commit": "95436e6c0f499cacbb20d30354231aefc67fdf85",
       "surface": "33389bdb630a1ef4896bea6b5790977422f02ecc9f6a1346075ee04577280916"
     }

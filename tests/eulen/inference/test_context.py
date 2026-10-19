@@ -55,6 +55,7 @@ from eulen.inference.context import (
     Turn,
     assemble,
     attributed,
+    clock_message,
     ensure_floor_fits,
     history,
     region_b,
@@ -483,6 +484,29 @@ def test_no_clock_is_emitted_where_the_caller_has_no_account_behind_it() -> None
     assembled = _assemble(moment=None)
 
     assert not any(CLOCK_OPEN in message.content for message in assembled.messages)
+
+
+def test_the_clock_line_is_english_and_reads_nothing_from_the_process_locale() -> None:
+    """Model-visible text is English — §22.1 governs only what a *student* reads — and a
+    prompt must not render two ways depending on where the process happened to run.
+
+    `strftime('%A %B')` reads the process locale, so a worker started under a German or an
+    Arabic one would put those names in front of the model and would cost the provider's
+    prefix cache a miss on every deployment that differed. `_utc_offset` already refuses
+    `strftime('%z')` for exactly that reason and writes the offset out; the weekday and the
+    month follow it. The subclass below makes that check deterministic — it fails wherever
+    the line consults `strftime`, whatever locale the host has.
+    """
+
+    class _ReadsNoLocale(datetime):
+        def strftime(self, fmt: str) -> str:
+            raise AssertionError(f"the clock line read the process locale: strftime({fmt!r})")
+
+    moment = Moment(at=datetime(2026, 10, 16, 11, 37, tzinfo=UTC), timezone_name="Asia/Amman")
+    blind = Moment(at=_ReadsNoLocale(2026, 10, 16, 11, 37, tzinfo=UTC), timezone_name="Asia/Amman")
+
+    assert clock_message(blind).content == clock_message(moment).content
+    assert "16 Friday October 2026, 14:37 (Asia/Amman, UTC+03:00)." in clock_message(moment).content
 
 
 def test_a_compaction_summary_leads_the_history_it_stands_in_for() -> None:
