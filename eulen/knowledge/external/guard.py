@@ -22,7 +22,9 @@ it.**
   one thing and a parser reads as another.
 - **Host syntax** — legacy IPv4 spellings (`2130706433`, `0x7f.1`, `017700000001`, `127.1`)
   that `ipaddress.ip_address()` rejects while `inet_aton`, and therefore `getaddrinfo`,
-  happily accepts as loopback.
+  happily accepts as loopback. Brackets are the same kind of claim: a bracketed host that is
+  not a plain IPv6 address (an IPvFuture literal, or one with a zone identifier) is refused,
+  because stripping its brackets would name a different host.
 - **Resolved address** — every address the name answers with must be globally routable; one
   private answer among several rejects the whole name.
 
@@ -709,6 +711,16 @@ def normalise_url(url: str) -> str:
     # `hostname` dropped an IPv6 literal's brackets; they go back on, around the address in its
     # one compressed spelling so `[2606:4700:0:0:0:0:0:1111]` and `[2606:4700::1111]` are one page.
     literal = _as_ip(host)
+    if parts.netloc.rpartition("@")[2].startswith("[") and not (
+        isinstance(literal, ipaddress.IPv6Address) and literal.scope_id is None
+    ):
+        # Brackets delimit an IPv6 literal and nothing else this guard fetches. `urlsplit` also
+        # accepts an IPvFuture literal (`[v1.fe]`) and a zone-identified one
+        # (`[2606:4700::1%25eth0]`): the first would leave here as the DNS name `v1.fe` -- a
+        # different host, resolved and fetched as if the URL had named it -- and the second
+        # carries the name of an interface on whichever host reads it, which no public
+        # destination has.
+        raise SSRFRejectedError(url[:80], "the host is a bracketed literal but not an IPv6 address")
     host = _bracketed(str(literal) if literal is not None else host)
     scheme = parts.scheme.lower()
     try:

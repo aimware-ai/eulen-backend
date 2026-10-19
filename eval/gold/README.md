@@ -24,7 +24,7 @@ uv run python -m tools.retrieval_eval --tier 2     # nightly and per release can
 
 | File | What it holds |
 |---|---|
-| `manifest.json` | The version, what the set is, and the thresholds **Tier 1 and Tier 2** gate on |
+| `manifest.json` | The version, what the set is, and the thresholds **Tier 1 and Tier 2** gate on — for Tier 2 the four quality floors and `tier2_min_coverage`, the smallest share of a metric's eligible samples that must be scored (0.90, per language and metric; founder decision, 2026-10-19) |
 | `corpus.jsonl` | One document per line, with its chunks, its real source and its licence |
 | `pairs.jsonl` | One labelled query per line: the query, its relevant chunks, and a verbatim supporting quote |
 | `judge_agreement.json` | Written by the Arabic judge validation (§32.45). Tier 2 refuses to score Arabic while it is absent, or while the recorded rate is below 0.70. **The `v1` file predates the `embedding_model` field** (added at B6, 2026-10-03, when the judge was pinned to the model it was validated on); the 2026-09-09 measurement it summarises was on `BAAI/bge-m3`, recorded beside it in `v1/validation/judge_scores.json` and `v1/validation/generation.json`, carried forward by the same measurement in the `v2` file, and documented in `evaluation/relevancy.py`'s calibration |

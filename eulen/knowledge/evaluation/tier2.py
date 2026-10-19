@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -124,6 +125,24 @@ METRICS: Final[tuple[str, ...]] = (
     CONTEXT_PRECISION,
     CONTEXT_RECALL,
 )
+
+CONTEXT_METRICS: Final = frozenset({FAITHFULNESS, CONTEXT_PRECISION, CONTEXT_RECALL})
+"""The metrics that read the retrieved passages, and so cannot be asked about a turn with none.
+
+`ragas` refuses such a sample outright ("retrieved_contexts cannot be empty") before any judge
+call is made. It is a property of the sample, known before the judge runs, which is what lets
+coverage separate a turn that retrieved nothing from a judge call that failed.
+"""
+
+MINIMUM_COVERAGE: Final = "tier2_min_coverage"
+"""The manifest key for the smallest share of a metric's eligible samples that must be scored.
+
+**[DECIDED — founder, 2026-10-19]:** 0.90, held per language and per metric, and read from the
+gold set's manifest beside the other `tier2_*` floors so that lowering it is a visible edit to a
+data file. §10.13 and §32.45 fix no number; without one a mean over the survivors of a mostly
+failed run passed the gate, because a floor on a mean says nothing about how many samples it is
+the mean of.
+"""
 
 
 class ArabicJudgeUnvalidatedError(RuntimeError):
@@ -226,32 +245,62 @@ class Sample:
     corpus is chunked at.
     """
 
+    def can_be_asked(self, metric: str) -> bool:
+        """Whether `metric` can be put to the judge for this sample at all.
+
+        False only for a context metric over a turn that retrieved nothing. Decided from the
+        sample and never from what the judge returned, so a provider failure cannot reclassify
+        itself as a sample that was never going to be scored.
+        """
+        return bool(self.retrieved_contexts) or metric not in CONTEXT_METRICS
+
 
 @dataclass(frozen=True, slots=True)
 class LanguageScores:
-    """One language's judged means, each beside the count it was computed over.
+    """One language's judged means, each beside the counts it was computed over.
 
     **`samples` is not the denominator of any mean, and conflating the two was a real
-    reporting defect.** A metric is skipped for a sample the judge could not score — most
-    often a turn that retrieved nothing, which `ragas` refuses outright with
-    "retrieved_contexts cannot be empty". Reporting `samples: 106` beside a mean taken
-    over 67 invites exactly the wrong reading of a release gate, so the count each mean
-    was actually computed over travels with it in `scored`.
+    reporting defect.** A metric is skipped for a sample it cannot be asked about — a turn
+    that retrieved nothing — and a sample the judge failed on is unscored. Reporting
+    `samples: 106` beside a mean taken over 67 invites exactly the wrong reading of a
+    release gate, so the counts each mean was actually computed over travel with it:
+    `eligible` is what the metric could be asked about and `scored` is what it answered.
     """
 
     samples: int
     """Samples offered to the judge for this language — the run's size, not a denominator."""
 
     scores: dict[str, float] = field(default_factory=dict)
+    """Per metric, the mean over its scored samples. Absent for a metric nothing scored."""
+
     scored: dict[str, int] = field(default_factory=dict)
     """Per metric, how many samples produced a score. The denominator of `scores`."""
 
+    eligible: dict[str, int] = field(default_factory=dict)
+    """Per metric, how many samples it could be asked about. The denominator of coverage."""
+
+    def eligible_count(self, metric: str) -> int:
+        """How many samples `metric` could be asked about.
+
+        A report that does not say is read as every sample offered, the stricter reading: a
+        larger denominator can only lower coverage, never excuse a shortfall.
+        """
+        return self.eligible.get(metric, self.samples)
+
     def as_json(self) -> dict[str, object]:
+        """Every metric the run asked about, scored or not.
+
+        Listed from `eligible` as well as `scores`: a metric nothing scored has no mean, and
+        keyed on `scores` alone it also had no count, so total scoring loss left no trace in
+        the report that named it as a breach.
+        """
+        names = sorted(self.eligible.keys() | self.scores.keys())
         return {
             "samples": self.samples,
-            "scored": {name: self.scored.get(name, 0) for name in sorted(self.scores)},
+            "eligible": {name: self.eligible_count(name) for name in names},
+            "scored": {name: self.scored.get(name, 0) for name in names},
             "unscored": {
-                name: self.samples - self.scored.get(name, 0) for name in sorted(self.scores)
+                name: self.eligible_count(name) - self.scored.get(name, 0) for name in names
             },
             **{name: round(value, 4) for name, value in sorted(self.scores.items())},
         }
@@ -274,37 +323,55 @@ class Report:
     """
 
     @property
-    def sample_count(self) -> int:
-        """The run's size — the honest statement of what it cost (§18.9 Group D).
+    def judge_calls(self) -> int:
+        """Metric evaluations this run put to the judge — the honest statement of what it cost
+        (§18.9 Group D).
 
-        Samples times four metrics is the number of judge calls this run made, which is
-        what the spend is proportional to. See this module's docstring for why the figure
-        is reported here rather than tagged into §25.2's per-call stream.
+        A sample a metric could not be asked about costs nothing, so the figure counts only
+        the eligible ones. See this module's docstring for why it is reported here rather
+        than tagged into §25.2's per-call stream.
         """
-        return sum(scores.samples for scores in self.per_language.values())
+        return sum(
+            scores.eligible_count(metric)
+            for scores in self.per_language.values()
+            for metric in self.metrics
+        )
 
     def failures(self, thresholds: dict[str, float]) -> tuple[str, ...]:
         """Everything that makes this run not a pass, per language (§22.1, §10.13).
 
-        **Three distinct ways to fail, and silence used to mean only the first.** A metric
-        below its floor is the obvious one. The other two are absences, and a gate that
+        **Four distinct ways to fail, and silence used to mean only the first.** A metric
+        below its floor is the obvious one. The others are absences, and a gate that
         reported them as green is a gate that opens when it stops measuring:
 
-        - a metric the run was configured to score that produced no number at all, and
-        - a metric with no configured floor.
+        - a metric the run was configured to score that produced no number at all,
+        - a metric with no configured floor, and
+        - a metric scored over too small a share of the samples it could be asked about.
 
         The second is what made §32.45's "gates releases" untrue in practice: the manifest
         carried no `tier2_*` key, every lookup returned `None`, and `breaches: []` meant
-        "nothing was checked" while reading as "everything passed". §22.1 makes the two
-        languages equal, so each is required to carry every metric independently — an
-        English-only pass is not a pass.
+        "nothing was checked" while reading as "everything passed". The third is the same
+        shape one level down: a floor on a mean says nothing about how many samples it is
+        the mean of, so a run in which nine judge calls in ten failed passed on the tenth.
+        `score_one` tolerates an isolated failure by design; `MINIMUM_COVERAGE` is how much
+        of that tolerance the gate allows. §22.1 makes the two languages equal, so each is
+        required to carry every metric, at that coverage, independently — an English-only
+        pass is not a pass.
         """
         breaches: list[str] = []
+        minimum = thresholds.get(MINIMUM_COVERAGE)
+        required = minimum if minimum is not None and 0.0 < minimum <= 1.0 else None
         for language in sorted(self.per_language):
             scores = self.per_language[language]
             if scores.samples == 0:
                 breaches.append(f"{language} has no samples; §22.1 requires both languages")
                 continue
+            if minimum is None:
+                breaches.append(f"{language} has no configured {MINIMUM_COVERAGE} minimum")
+            elif required is None:
+                breaches.append(
+                    f"{language} {MINIMUM_COVERAGE} {minimum!r} is not a fraction in (0, 1]"
+                )
             for metric in sorted(self.metrics):
                 floor = thresholds.get(f"tier2_{metric}")
                 if floor is None:
@@ -316,6 +383,14 @@ class Report:
                 value = scores.scores[metric]
                 if value < floor:
                     breaches.append(f"{language}.{metric} {value:.4f} < {floor:.4f}")
+                eligible = scores.eligible_count(metric)
+                scored = scores.scored.get(metric, 0)
+                coverage = scored / eligible if eligible else 0.0
+                if required is not None and coverage < required:
+                    breaches.append(
+                        f"{language}.{metric} scored {scored} of {eligible} eligible samples "
+                        f"({coverage:.4f}) < {required:.4f} minimum coverage"
+                    )
         return tuple(breaches)
 
     def as_json(self) -> dict[str, object]:
@@ -324,7 +399,7 @@ class Report:
             "at": self.at.isoformat(),
             "judge_model": self.judge_model,
             "metrics": list(self.metrics),
-            "judge_calls": self.sample_count * len(self.metrics),
+            "judge_calls": self.judge_calls,
             "agreement": {
                 language: round(rate, 4) for language, rate in sorted(self.agreement.items())
             },
@@ -525,7 +600,12 @@ async def score_one(name: str, metric: Any, sample: Sample) -> float | None:
     A judge failure costs one sample's contribution to one metric, never the run. A nightly
     evaluation that aborted on the first provider hiccup would produce no number at all,
     which is strictly worse than a number over slightly fewer samples — as long as the
-    sample count is reported, which `LanguageScores` does.
+    counts are reported, which `LanguageScores` does, and the shortfall is bounded, which
+    `MINIMUM_COVERAGE` does.
+
+    **A score that is not a finite number is not a score.** `ragas` returns NaN from
+    `Faithfulness` when it extracts no statements from an answer; averaged in, it makes the
+    mean NaN, which is false against every floor and so passed the gate.
     """
     try:
         if name == FAITHFULNESS:
@@ -556,7 +636,7 @@ async def score_one(name: str, metric: Any, sample: Sample) -> float | None:
         )
         return None
     value = getattr(result, "value", result)
-    return float(value) if isinstance(value, int | float) else None
+    return float(value) if isinstance(value, int | float) and math.isfinite(value) else None
 
 
 async def judge(
@@ -567,7 +647,12 @@ async def judge(
     judge_model: str,
     agreement: dict[str, float],
 ) -> Report:
-    """Score every sample with every configured metric, reported per language (§10.13)."""
+    """Score every sample each metric can be asked about, reported per language (§10.13).
+
+    A metric is never put a sample it cannot answer (`Sample.can_be_asked`), and `eligible`
+    records how many it was put, which is what makes the gap between that and `scored` a
+    measure of judge failures and nothing else.
+    """
     per_language: dict[str, LanguageScores] = {}
     for language in gold_set.LANGUAGES:
         subset = [sample for sample in samples if sample.language == language]
@@ -575,15 +660,20 @@ async def judge(
             per_language[language] = LanguageScores(samples=0)
             continue
         totals: dict[str, list[float]] = {name: [] for name in metrics}
+        eligible = dict.fromkeys(metrics, 0)
         for sample in subset:
             for name, metric in metrics.items():
+                if not sample.can_be_asked(name):
+                    continue
+                eligible[name] += 1
                 value = await score_one(name, metric, sample)
                 if value is not None:
                     totals[name].append(value)
         per_language[language] = LanguageScores(
             samples=len(subset),
             scores={name: sum(values) / len(values) for name, values in totals.items() if values},
-            scored={name: len(values) for name, values in totals.items() if values},
+            scored={name: len(values) for name, values in totals.items()},
+            eligible=eligible,
         )
     return Report(
         metrics=tuple(sorted(metrics)),
@@ -604,6 +694,7 @@ __all__ = [
     "JUDGE_EMBEDDING_MODEL",
     "METRICS",
     "MINIMUM_AGREEMENT",
+    "MINIMUM_COVERAGE",
     "ArabicJudgeUnvalidatedError",
     "JudgeConfigurationChangedError",
     "JudgeNotCalibratedError",

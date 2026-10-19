@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import random
 import zoneinfo
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -16,6 +16,7 @@ from eulen.agent.scheduling import (
     IntervalTooShortError,
     InvalidRecurrenceError,
     InvalidTimezoneError,
+    NonexistentLocalTimeError,
     is_finite,
     next_occurrence,
     normalize_deadline,
@@ -597,6 +598,60 @@ def test_an_aware_deadline_is_taken_as_the_instant_it_names() -> None:
     aware = datetime(2026, 1, 1, 9, 0, tzinfo=ZoneInfo("Asia/Amman"))
 
     assert normalize_deadline(aware, timezone_name="UTC") == datetime(2026, 1, 1, 6, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("zone", "local"),
+    [
+        (NEW_YORK, datetime(2027, 3, 14, 2, 0)),
+        (NEW_YORK, datetime(2027, 3, 14, 2, 30)),
+        (NEW_YORK, datetime(2027, 3, 14, 2, 59, 59)),
+        ("Europe/Berlin", datetime(2027, 3, 28, 2, 30)),
+        ("Australia/Lord_Howe", datetime(2027, 10, 3, 2, 15)),
+        # Not a clock change but a skipped calendar day: every time on it is a gap.
+        ("Pacific/Apia", datetime(2011, 12, 30, 12, 0)),
+    ],
+)
+def test_a_naive_deadline_in_a_spring_forward_gap_is_refused_not_moved(
+    zone: str, local: datetime
+) -> None:
+    """§14.2: DST gaps are rejected. `fold=0` alone maps the missing 02:30 through the offset
+    that has just ended and stores 03:30 -- a deadline the student never named."""
+    with pytest.raises(NonexistentLocalTimeError) as refused:
+        normalize_deadline(local, timezone_name=zone)
+
+    assert refused.value.local == local
+    assert refused.value.timezone_name == zone
+    assert zone in str(refused.value)
+    assert f"{local:%Y-%m-%d %H:%M}" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("local", "expected"),
+    [
+        (datetime(2027, 3, 14, 1, 59), datetime(2027, 3, 14, 6, 59, tzinfo=UTC)),
+        (datetime(2027, 3, 14, 3, 0), datetime(2027, 3, 14, 7, 0, tzinfo=UTC)),
+        (datetime(2027, 3, 14, 3, 30), datetime(2027, 3, 14, 7, 30, tzinfo=UTC)),
+        # Fall-back: 01:30 happens twice, and the earlier instant (EDT) is the one named.
+        (datetime(2027, 11, 7, 1, 30), datetime(2027, 11, 7, 5, 30, tzinfo=UTC)),
+        (datetime(2027, 11, 7, 0, 59), datetime(2027, 11, 7, 4, 59, tzinfo=UTC)),
+        (datetime(2027, 11, 7, 2, 0), datetime(2027, 11, 7, 7, 0, tzinfo=UTC)),
+    ],
+)
+def test_a_naive_deadline_beside_a_clock_change_keeps_its_meaning(
+    local: datetime, expected: datetime
+) -> None:
+    assert normalize_deadline(local, timezone_name=NEW_YORK) == expected
+
+
+def test_an_aware_deadline_on_a_gap_reading_is_still_the_instant_it_names() -> None:
+    """An explicit offset names an instant outright; there is no wall-clock reading to
+    disambiguate, so the gap rule applies to naive deadlines alone."""
+    aware = datetime(2027, 3, 14, 2, 30, tzinfo=timezone(timedelta(hours=-5)))
+
+    assert normalize_deadline(aware, timezone_name=NEW_YORK) == datetime(
+        2027, 3, 14, 7, 30, tzinfo=UTC
+    )
 
 
 def test_a_schedule_is_finite_when_it_is_one_shot_or_bounded() -> None:

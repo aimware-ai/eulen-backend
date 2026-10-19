@@ -212,7 +212,7 @@ def raise_for_status(provider: str, response: httpx2.Response) -> None:
         raise ProviderRateLimitedError(provider, status=status, retry_after=retry_after)
     if status in (401, 403):
         raise ProviderRejectedError(provider, status)
-    if status == 429 or (status >= 500 and retry_after):
+    if status >= 500 and retry_after:
         raise ProviderRateLimitedError(provider, status=status, retry_after=retry_after)
     raise ProviderError(provider, f"HTTP {status}")
 
