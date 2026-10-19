@@ -638,6 +638,142 @@ def test_a_span_that_overflows_never_puts_nan_in_the_drawing() -> None:
     assert "inf" not in svg
 
 
+# ------------------------------------------------------ signed values on a Cartesian chart ---
+
+_RECT = re.compile(r'<rect x="(-?[\d.]+)" y="(-?[\d.]+)" width="([\d.]+)" height="([\d.]+)"')
+_AXIS_RULE = re.compile(
+    r'<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="([\d.]+)" stroke="black"'
+)
+# The series legend draws fixed 10x10 swatches after the plot has been drawn, and those are
+# not bars. The plot's own rects all come before the first of them.
+_LEGEND_SWATCH = 'width="10" height="10"'
+
+
+def _bars(svg: str) -> list[tuple[float, float]]:
+    """Every drawn bar as its top y and its height, in series-then-category order."""
+    body, _, _ = svg.partition(_LEGEND_SWATCH)
+    return [(float(y), float(height)) for _, y, _, height in _RECT.findall(body)]
+
+
+def _zero_line(svg: str) -> float:
+    """Where the value axis's black rule sits — the zero a bar's length is measured from."""
+    for _, y1, _, y2 in _AXIS_RULE.findall(svg):
+        if y1 == y2:
+            return float(y1)
+    raise AssertionError("the drawing has no horizontal value axis")
+
+
+def test_bar_lengths_are_magnitudes_from_zero_however_the_signs_mix() -> None:
+    """A bar's length is its value's magnitude from the zero line.
+
+    Measured from the bottom of the plot instead, a zero drew a visible bar, a negative drew
+    nothing at all, and a positive drew its own value *plus* whatever the negative part of
+    the domain sat underneath it — so on a mixed-sign chart every magnitude was wrong.
+    """
+    chart = diagrams.validate_chart(
+        {
+            "kind": "bar",
+            "categories": ["down", "up", "nil", "half"],
+            "series": [{"name": "s", "values": [-5.0, 5.0, 0.0, 2.5]}],
+        }
+    )
+    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    zero = _zero_line(svg)
+    down, up, nil, half = _bars(svg)
+
+    # Equal magnitudes either side of zero are equal lengths, mirrored about the zero line.
+    assert up[0] + up[1] == pytest.approx(zero), "a positive bar grows up to the zero line"
+    assert down[0] == pytest.approx(zero), "a negative bar hangs down from it"
+    assert up[1] == pytest.approx(down[1])
+    # Half the magnitude is half the length — the property the old geometry broke by
+    # measuring from the plot bottom.
+    assert half[0] + half[1] == pytest.approx(zero)
+    assert half[1] == pytest.approx(up[1] / 2)
+    # And zero is no bar at all.
+    assert nil[1] == pytest.approx(0.0)
+
+
+def test_an_all_negative_chart_still_measures_its_bars_from_zero() -> None:
+    """A value axis a bar is measured from has to contain zero.
+
+    The floor was pinned to it and the ceiling was left at the data's own maximum, so an
+    all-negative chart put zero off the top of the plot: the most negative value drew a
+    full-height bar and the least negative one drew nothing, both measured from a baseline
+    that was not zero.
+    """
+    chart = diagrams.validate_chart(
+        {
+            "kind": "bar",
+            "categories": ["deep", "shallow"],
+            "series": [{"name": "s", "values": [-5.0, -2.0]}],
+        }
+    )
+    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    zero = _zero_line(svg)
+    deep, shallow = _bars(svg)
+
+    assert deep[0] == pytest.approx(zero), "the deepest bar starts on the zero line"
+    assert shallow[0] == pytest.approx(zero)
+    assert deep[1] == pytest.approx(2.5 * shallow[1]), "|-5| is 2.5 times |-2| on one scale"
+
+
+def test_a_chart_with_no_negatives_draws_exactly_as_it_did() -> None:
+    """Where zero is the floor of the domain the geometry is unchanged — every bar still
+    stands on the axis, and the axis is still the bottom rule it always was. The fix had to
+    leave this case alone, and this is what says it did."""
+    chart = diagrams.validate_chart(
+        {
+            "kind": "bar",
+            "categories": ["low", "high"],
+            "series": [{"name": "s", "values": [2.0, 5.0]}],
+        }
+    )
+    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+    zero = _zero_line(svg)
+    low, high = _bars(svg)
+
+    assert low[0] + low[1] == pytest.approx(zero)
+    assert high[0] + high[1] == pytest.approx(zero)
+    assert high[1] == pytest.approx(low[1] * 2.5)
+
+
+def test_a_signed_bar_chart_is_the_same_drawing_wherever_it_is_shown() -> None:
+    """Writer previews, inline charts and exports all embed `render_chart_svg`'s output.
+
+    Asserted on a signed chart specifically: a geometry fix that reached one of the three
+    paths and not the others would look like a correct unit test and ship a chart whose bars
+    disagree with the same numbers in an exported PDF.
+    """
+    chart = diagrams.validate_chart(
+        {
+            "kind": "bar",
+            "title": "Net",
+            "categories": ["Q1", "Q2"],
+            "series": [{"name": "s", "values": [-4.0, 6.0]}],
+        }
+    )
+    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+
+    # What an export embeds.
+    assert diagrams.render_chart(chart).data.decode("utf-8") == svg
+    # What an inline chart in an answer carries.
+    (inline,) = diagrams.inline_diagrams(
+        "```chart\n"
+        + json.dumps(
+            {
+                "kind": "bar",
+                "title": "Net",
+                "categories": ["Q1", "Q2"],
+                "series": [{"name": "s", "values": [-4.0, 6.0]}],
+            }
+        )
+        + "\n```",
+        max_characters=10_000,
+    )
+    assert inline.status == "valid"
+    assert inline.svg == svg
+
+
 def test_more_series_than_fit_on_one_row_wrap_inside_the_canvas() -> None:
     """Unbounded spacing put a fifth series past the right edge; the legend wraps and the
     canvas grows so nothing is clipped."""
