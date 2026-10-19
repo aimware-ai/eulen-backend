@@ -184,7 +184,9 @@ Phase 7 added grounding, and the citation promise stopped being a prompt:
   refusing to score Arabic until the judge's agreement is recorded and refusing
   to run at all if it cannot produce every metric. Both tiers gate on floors in
   `eval/gold/v2/manifest.json`, and a **missing** floor is a breach rather than
-  a pass, so a gate cannot go green by ceasing to measure. The versioned gold
+  a pass, so a gate cannot go green by ceasing to measure; Tier 2 also requires
+  each metric to have scored 0.90 of the samples it can be asked about, per
+  language, so a mean over a mostly failed run cannot pass. The versioned gold
   set in `eval/gold/v2` holds 211 pairs over 215 real open-access documents,
   balanced English and Arabic (106/105), with the answers Tier 2 judges, the
   Arabic judge's agreement rate and its raw evidence committed beside them;
