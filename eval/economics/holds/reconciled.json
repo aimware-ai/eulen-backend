@@ -21,5 +21,18 @@
     "name the record's digest and the tree's exactly is inert, so it cannot outlive the state it",
     "describes or be widened to cover an edit it was not reviewed for."
   ],
-  "modules": {}
+  "modules": {
+    "eulen/knowledge/external/boundary.py": {
+      "measured": "8058c5f251f5da0f69870d8740fa8d803374dc0ec531081af3e2fac68a8cb242",
+      "current": "31e6f61418158841e13eb61f6d603a483618a28f463b958800ba09ef89b59f8e",
+      "commit": "95436e6c0f499cacbb20d30354231aefc67fdf85",
+      "surface": "e34907c8cdb5837b475dc877bd50943cbc86c7e1a9246a768cb9bec949aa097a"
+    },
+    "eulen/knowledge/ingestion/chunking.py": {
+      "measured": "dd5e95254fe5197b3c584d5ae7693f4a576ca0a334e50aea281bd3f463dd20f9",
+      "current": "9a9bcab815696a6d81c5866a2dd5f507ec89d19bbc157d6b4c15c63546bd4db2",
+      "commit": "95436e6c0f499cacbb20d30354231aefc67fdf85",
+      "surface": "237c04c9619e0f44bdf2fe5607ea0912d6603cfa700174a8ac8b83ea1ad27c7c"
+    }
+  }
 }
