@@ -46,8 +46,8 @@ RUN set -eux; \
 # `test_image_pins.py` holds each of these to `uv.lock`. `--break-system-packages` because Alpine
 # marks its interpreter as externally managed; nothing else in this image uses it.
 ARG PYJWT_VERSION=2.15.1
-ARG CRYPTOGRAPHY_VERSION=50.0.0
-ARG HTTPX2_VERSION=2.12.0
+ARG CRYPTOGRAPHY_VERSION=50.0.2
+ARG HTTPX2_VERSION=2.13.1
 ARG SENTRY_SDK_VERSION=2.68.0
 RUN python3 -m pip install --no-cache-dir --break-system-packages \
         "pyjwt[crypto]==${PYJWT_VERSION}" \
