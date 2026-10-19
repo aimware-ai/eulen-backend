@@ -15,11 +15,14 @@
     "",
     "`measured` is the digest the shipped record holds for the module; `current` is the digest the",
     "tree must have for this entry to apply at all; `commit` is the revision the evidence was",
-    "measured at; `surface` is the model-facing digest computed from that revision's module.",
-    "`surface` is reproduced with `tools/economics_calibration.py`'s `_model_facing_surface` (the",
-    "function the proof test calls) applied to `git show <commit>:<path>`. An entry that does not",
-    "name the record's digest and the tree's exactly is inert, so it cannot outlive the state it",
-    "describes or be widened to cover an edit it was not reviewed for."
+    "measured at; `surface` is the model-facing digest computed at that revision.",
+    "`surface` is reproduced with `tools/economics_calibration.py`'s `surface_at_revision`, which",
+    "scores the whole tree at `commit` with that tree's own `_model_facing_surface` — what a module",
+    "sent is a property of the revision's helpers as well as the module. The proof test derives it",
+    "from `commit` rather than accepting the entry's word for it, so an entry cannot record a",
+    "surface nothing in this history sent. An entry that does not name the record's digest and the",
+    "tree's exactly is inert, so it cannot outlive the state it describes or be widened to cover an",
+    "edit it was not reviewed for."
   ],
   "modules": {
     "eulen/knowledge/external/boundary.py": {
