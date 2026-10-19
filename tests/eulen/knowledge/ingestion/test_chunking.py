@@ -340,6 +340,119 @@ def test_every_quotation_the_document_supports_verifies_against_some_chunk() -> 
     assert bodies and unverified == []
 
 
+# ------------------------- a chunk's text is the document's own, however it was cut ---
+
+
+def _words(count: int, start: int = 1) -> str:
+    """Distinct words, so an invented space or a duplicated run is unmistakable."""
+    return " ".join(f"w{index:04d}" for index in range(start, start + count))
+
+
+def _one_page(*blocks: str) -> ParsedDocument:
+    return ParsedDocument(
+        pages=(
+            ParsedPage(
+                number=1,
+                blocks=tuple(_block(text, page=1, top=index) for index, text in enumerate(blocks)),
+            ),
+        )
+    )
+
+
+def test_a_forced_cut_inside_a_token_rejoins_without_a_space_the_document_never_wrote() -> None:
+    """A URL, a base64 payload, an unspaced script: the limit holds no word boundary at all.
+
+    `_last_break` falls back to the limit and severs the run mid-token. Nothing stood between
+    the two halves — they are contiguous in the document — so a rejoin that puts a space there
+    invents a character the document never wrote. §10.12 compares a quotation against the
+    chunk's own body literally, so every quotation straddling the seam then matches nothing and
+    the corrective regeneration is charged to Eulen (§18.9 Group B).
+
+    The run is built from a counter rather than a repeated pattern on purpose: a periodic
+    payload satisfies a seam-spanning window from *any* piece long enough to hold one period,
+    which would leave this test passing over a seam that was never preserved. The `count`
+    assertion is what makes the fixture honest — if the window is not unique here, nothing
+    below can be about the seam.
+    """
+    token = "".join(f"{index:05d}" for index in range(60))
+    assert not any(character.isspace() for character in token)
+    seam = token[95:105]
+    assert token.count(seam) == 1
+
+    chunks = chunk(_one_page(token), target_characters=100, overlap_characters=20)
+
+    assert len(chunks) > 1
+    assert all(piece.text in token for piece in chunks)
+    assert any(seam in piece.text for piece in chunks)
+
+
+def test_a_quotation_crossing_a_group_seam_in_an_unspaced_run_is_still_quotable() -> None:
+    """The carry, not the rejoin, is what makes a straddling claim findable later (§10.12).
+
+    A forced cut and a group seam are different seams. This one is where one packed group ends
+    and the next begins, and the carry is the only thing that repeats the predecessor's tail
+    into the later chunk. `_closing_fragment` finds no word to begin on inside an unspaced run,
+    so a carry that gave up there left every window crossing the seam in *neither* chunk — a
+    pasted URL is one word longer than a whole chunk, and quoting it then fails
+    `QUOTE_NOT_FOUND` for text sitting right there on the page. The raw closing span travels
+    instead, contiguous with what follows, so the window is still on the page of some chunk.
+    """
+    run = "".join(f"{index:05d}" for index in range(100))
+    chunks = chunk(_one_page(run), target_characters=200, overlap_characters=20)
+    bodies = [piece.text for piece in chunks]
+
+    assert run.count(run[195:205]) == 1
+    assert len(chunks) > 1
+    assert all(body in run for body in bodies)
+    windows = [run[start : start + 12] for start in range(len(run) - 12)]
+    unverified = [window for window in windows if not any(window in body for body in bodies)]
+
+    assert unverified == []
+
+
+def test_the_fold_does_not_write_a_carried_tail_twice() -> None:
+    """`test_the_fold_keeps_every_block_of_a_repeated_tail` is the other half of this.
+
+    That one keeps two blocks the document really did repeat, comparing by identity rather than
+    equality. This is the opposite: a carry is not a block, it is the closing fragment of the
+    piece the predecessor already ends on, so folding a trailing fragment back must drop that
+    copy — writing it again produces a chunk that is the document's text at no offset.
+    """
+    left, right = _words(400), _words(3, 9000)
+    chunks = chunk(_one_page(left, right), target_characters=200, overlap_characters=20)
+
+    source = text_tools.comparable(f"{left}\n\n{right}")
+    assert chunks
+    assert all(text_tools.comparable(piece.text) in source for piece in chunks)
+
+
+def test_every_chunk_is_the_document_s_own_text_whatever_the_split() -> None:
+    """The invariant across the whole grid, not at one seam.
+
+    Sentence cuts, length cuts at a word boundary, forced cuts mid-token, carries whole and as
+    a closing fragment, and the fold that joins a trailing fragment back — every path. A chunk
+    that is not the document's own text is not quotable from the document at all, which is
+    §10.12's `QUOTE_NOT_FOUND`.
+    """
+    shapes = (
+        (_words(400),),
+        (_words(400), _words(3, 9000)),
+        (_words(200), "Q.E.D."),
+        ("x" * 500, _words(30)),
+        (_words(30), "y" * 500),
+        (_words(200), "§" * 3, _words(200, 500)),
+        (PARAGRAPH * 4, _words(2, 7000)),
+    )
+    for target in (200, 400, DEFAULT_CHARACTERS):
+        for overlap in (0, 20, DEFAULT_OVERLAP):
+            for blocks in shapes:
+                source = text_tools.comparable("\n\n".join(blocks))
+                for piece in chunk(
+                    _one_page(*blocks), target_characters=target, overlap_characters=overlap
+                ):
+                    assert text_tools.comparable(piece.text) in source
+
+
 def test_a_block_longer_than_the_overlap_travels_as_its_closing_fragment() -> None:
     """The carry is bounded by the budget, not by the length of the block that ends the group.
 
@@ -395,9 +508,10 @@ def _whole_carry_then_fold(target: int, overlap: int) -> ParsedDocument:
     One block with no word boundary in its first `target` characters and a residue of
     exactly `overlap` — so its length split leaves that residue to carry **whole** into a
     full group, which is the one append `_pack` does not check against `target`. Then a
-    wall with no word boundary at its tail, so nothing is carried past it. Then a run of
-    distinct one-character blocks worth under `MINIMUM_CHARACTERS` between them, so the
-    fold appends every one of them to that already-full group.
+    wall with no word boundary at its tail, whose carry is therefore a raw span of
+    `overlap` rather than a word-aligned fragment. Then a run of distinct one-character
+    blocks worth under `MINIMUM_CHARACTERS` of their own, so the fold appends every one of
+    them to that already-full group and drops the carry they open on.
     """
     residue = "y" * overlap
     oversized = f"{'y' * (2 * target)} {residue}"

@@ -55,7 +55,7 @@ def page_records(
     document: ParsedDocument,
     *,
     language: str | None,
-    ocr_pages: Collection[int] = (),
+    ocr_pages: Collection[int] | None = None,
     extra_flags: Sequence[QualityFlag] = (),
     thresholds: GateThresholds = DEFAULT_THRESHOLDS,
 ) -> tuple[PageRecord, ...]:
@@ -67,6 +67,14 @@ def page_records(
     `chunking.chunk` computes a chunk's (`extra_flags` being what the pipeline adds to chunks
     afterwards), so a page and its chunks never disagree.
 
+    `ocr_pages` names the pages an OCR engine read, for a document read by two engines (§10.3.2's
+    mixed case, whose `born_digital` is `False` for the whole of it). Without it, the document
+    decides for every page alike - the rule `chunking.chunk` applies, and this signature mirrors
+    so that the two cannot drift apart again. **A page is judged by who read it, not by how the
+    document was labelled**: §10.3.3's repetition gate exists for a generative decoder's silent
+    repetition collapse, and a textbook's repeated worked example is real repetition in a text
+    layer, so a native page carries no flag for a failure mode it cannot have.
+
     An unpaginated source - a Word file - has no pages and gets no records. A paginated one whose
     every block lost its rectangle (`document.blocks` only) still has the pages its source
     counted, and gets a row for each.
@@ -75,10 +83,10 @@ def page_records(
         return ()
     held = {page.number: page for page in document.pages}
     numbers = sorted({*held, *range(1, (document.page_count or 0) + 1)})
-    from_ocr = not document.born_digital
     records: list[PageRecord] = []
     for number in numbers:
         page = held.get(number) or ParsedPage(number=number)
+        from_ocr = (not document.born_digital) if ocr_pages is None else number in ocr_pages
         flags = dict.fromkeys(
             (
                 *flags_for_page(page, language=language, from_ocr=from_ocr, thresholds=thresholds),
@@ -90,7 +98,7 @@ def page_records(
                 page=number,
                 character_count=page.character_count,
                 quality_flags=tuple(flags),
-                from_ocr=number in ocr_pages,
+                from_ocr=from_ocr,
                 recovered_characters=page.recovered_characters,
             )
         )

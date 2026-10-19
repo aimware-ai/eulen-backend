@@ -27,6 +27,7 @@ from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.data.engine import Database
 from eulen.knowledge import corpus, ranking
 from eulen.knowledge.external import materialise as materialise_module
+from eulen.knowledge.external.boundary import chunk_text
 from eulen.knowledge.external.materialise import (
     ExternalCandidate,
     materialise,
@@ -319,6 +320,152 @@ async def test_re_encountering_a_source_updates_rather_than_duplicates(
     documents = await session.scalar(select(func.count()).select_from(CorpusDocument))
     assert documents == 1
     assert {p.chunk_id for p in first} == {p.chunk_id for p in second}
+
+
+LONG_BODY = " ".join(f"w{index:04d}" for index in range(1, 1200))
+"""One paragraph far past the 1,400-character window, so `boundary.chunk_text` advances by its
+1,250-character stride and the retrieval windows it cuts **overlap**.
+
+That overlap is deliberate — a claim straddling a boundary has to be quotable from one side
+(§10.12) — and it is exactly why the old identity check could not work: reassembling the body
+out of the stored chunks concatenated the overlap twice and matched the body on no re-encounter
+at all."""
+
+
+def test_a_body_cannot_be_reassembled_out_of_the_chunks_cut_from_it() -> None:
+    """Why the identity check is a hash rather than a join.
+
+    `boundary.chunk_text` cuts **overlapping** retrieval windows — deliberately, so a claim
+    straddling a boundary is quotable from one side (§10.12) — so concatenating them back
+    duplicates every overlap and equals the body on no document long enough to overlap. A
+    check built on that join reports "changed" on every meeting of an unchanged source,
+    which is what this module used to do.
+    """
+    pieces = chunk_text(LONG_BODY)
+
+    assert len(pieces) > 1
+    assert sum(len(piece) for piece in pieces) > len(LONG_BODY)
+    assert "\n\n".join(pieces) != LONG_BODY
+
+
+async def test_re_encountering_an_unchanged_body_changes_nothing(session: AsyncSession) -> None:
+    """§10.10's `Same` applied to the corpus: an unchanged source is a no-op.
+
+    The old check rebuilt the body as `"\\n\\n".join(chunk.text …)` and compared strings. The
+    chunks are overlapping retrieval windows, so the rebuild duplicated every overlap and never
+    equalled the body — and every meeting of an unchanged source therefore superseded: the
+    embeddings deleted, the chunk ids churned, and a citation a released answer already carried
+    left pointing at retired rows while fresh ones were written beside them.
+    """
+    first = await write(session, candidate(text=LONG_BODY))
+    second = await write(session, candidate(text=LONG_BODY))
+
+    assert first
+    assert {passage.chunk_id for passage in first} == {passage.chunk_id for passage in second}
+    rows = list(
+        (
+            await session.execute(
+                select(CorpusChunk).where(
+                    CorpusChunk.document_id == document_identity("doi:10.1/x")
+                )
+            )
+        ).scalars()
+    )
+    assert rows and all(row.superseded_at is None for row in rows)
+
+
+async def test_a_changed_body_of_the_same_shape_still_retires_the_old_chunks(
+    session: AsyncSession,
+) -> None:
+    """The other half: making the check cheap must not make it blind."""
+    await write(session, candidate(text=LONG_BODY))
+    revised = LONG_BODY.replace("w0001 w0002", "w0001 w0002 revised")
+
+    await write(session, candidate(text=revised))
+
+    rows = list(
+        (
+            await session.execute(
+                select(CorpusChunk).where(
+                    CorpusChunk.document_id == document_identity("doi:10.1/x")
+                )
+            )
+        ).scalars()
+    )
+    current = [row for row in rows if row.superseded_at is None]
+    retired = [row for row in rows if row.superseded_at is not None]
+    assert retired and current
+    assert any("revised" in row.text for row in current)
+    assert all("revised" not in row.text for row in retired)
+
+
+async def test_a_body_met_before_its_digest_was_recorded_is_still_recognised_as_unchanged(
+    session: AsyncSession,
+) -> None:
+    """The derivation fallback, and that it costs only once.
+
+    A row written before anything recorded a digest has no hash to compare, and its body is not
+    recoverable from its chunks — so the check derives `chunk_text(body)` and compares units,
+    which is the only faithful answer available. It then records the digest, so the next meeting
+    compares two hashes rather than re-chunking the body again.
+    """
+    first = await write(session, candidate(text=LONG_BODY))
+    document = await session.get(CorpusDocument, document_identity("doi:10.1/x"))
+    assert document is not None and document.content_sha256 is not None
+    document.content_sha256 = None
+    await session.flush()
+
+    second = await write(session, candidate(text=LONG_BODY))
+
+    assert {passage.chunk_id for passage in first} == {passage.chunk_id for passage in second}
+    reread = await session.get(CorpusDocument, document_identity("doi:10.1/x"))
+    assert reread is not None and reread.content_sha256 is not None
+    rows = list(
+        (
+            await session.execute(
+                select(CorpusChunk).where(
+                    CorpusChunk.document_id == document_identity("doi:10.1/x")
+                )
+            )
+        ).scalars()
+    )
+    assert rows and all(row.superseded_at is None for row in rows)
+
+
+async def test_a_body_revised_before_its_digest_was_recorded_still_retires_the_old_chunks(
+    session: AsyncSession,
+) -> None:
+    """The other half of the derivation fallback: a revision is not the same body.
+
+    With no digest to compare, the check derives `chunk_text(body)` and compares units. Two
+    bodies that cut into the same number of units of the same shape are still two bodies, and
+    calling them one would leave the retired text retrievable beside its replacement — the
+    failure `test_changed_source_text_retires_the_old_chunks_rather_than_appending` exists to
+    prevent, reached here through the fallback rather than through a hash.
+    """
+    await write(session, candidate(text=LONG_BODY))
+    document = await session.get(CorpusDocument, document_identity("doi:10.1/x"))
+    assert document is not None and document.content_sha256 is not None
+    document.content_sha256 = None
+    await session.flush()
+    revised = LONG_BODY.replace("w0001 w0002", "w0001 w0002 revised")
+
+    await write(session, candidate(text=revised))
+
+    rows = list(
+        (
+            await session.execute(
+                select(CorpusChunk).where(
+                    CorpusChunk.document_id == document_identity("doi:10.1/x")
+                )
+            )
+        ).scalars()
+    )
+    current = [row for row in rows if row.superseded_at is None]
+    retired = [row for row in rows if row.superseded_at is not None]
+    assert retired and current
+    assert any("revised" in row.text for row in current)
+    assert all("revised" not in row.text for row in retired)
 
 
 async def test_changed_source_text_retires_the_old_chunks_rather_than_appending(

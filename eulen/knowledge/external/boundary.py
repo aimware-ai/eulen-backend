@@ -418,14 +418,21 @@ def chunk_text(text: str) -> tuple[str, ...]:
         boundaries = word_boundaries(stripped)
         start = 0
         while start < len(stripped):
-            # The window is measured from `begin` rather than from `start`: both edges have
-            # moved to a word boundary, and measuring from the stride's own position would let
-            # a unit run a whole word past the target.
-            begin = word_boundary(stripped, boundaries, start)
-            stop = word_boundary(stripped, boundaries, begin + CHUNK_TARGET_CHARACTERS)
+            # Both edges snap to a word boundary inside their own window, or fall where the
+            # window holds none — `_last_break`'s rule at the corpus chunker. `begin` may reach
+            # back only as far as the overlap the next stride re-reads: further back and the
+            # unit re-covers text the stride already advanced past, `stop` lands at or before
+            # it, and the run between those two cuts is dropped without ever being emitted.
+            begin = word_boundary(
+                stripped, boundaries, start, after=start - CHUNK_OVERLAP_CHARACTERS
+            )
+            stop = word_boundary(stripped, boundaries, begin + CHUNK_TARGET_CHARACTERS, after=begin)
             if unit := stripped[begin:stop].strip():
                 units.append(unit)
-            start += CHUNK_TARGET_CHARACTERS - CHUNK_OVERLAP_CHARACTERS
+            # Never past where this unit actually closed. A unit that stopped at a boundary
+            # short of the target has not covered what a full-length stride would skip over —
+            # and a run with no boundary inside the target closes there for exactly that reason.
+            start = min(start + CHUNK_TARGET_CHARACTERS - CHUNK_OVERLAP_CHARACTERS, stop)
 
     chunks: list[str] = []
     current = ""

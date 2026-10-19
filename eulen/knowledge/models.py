@@ -420,20 +420,25 @@ class CorpusDocument(Base):
     """
 
     content_sha256: Mapped[str | None] = mapped_column(default=None)
-    """The SHA-256 of the bytes this document was ingested from, or null where nothing
+    """The SHA-256 of the content this document was ingested from, or null where nothing
     recorded one.
 
-    **What makes the batch pipeline incremental** (§10.3, plan §0.5). The book library is
-    ingested from a manifest that is appended to as universities are scanned, and a run
-    that could not tell an unchanged document from a new one would re-OCR the entire
+    **What makes an incremental re-run incremental** (§10.3, plan §0.5, §10.10). The book
+    library is ingested from a manifest that is appended to as universities are scanned, and
+    a run that could not tell an unchanged document from a new one would re-OCR the entire
     corpus every time — the largest single item on §18.9's platform-cost register, paid
     again for nothing. Comparing this against the manifest's own digest answers "is this
-    document current" without transferring the file to find out.
+    document current" without transferring the file to find out. The external rungs ask the
+    same question on every meeting of a source (`external/materialise`): for a document
+    materialised from text there is no file whose bytes it would be the digest of, so the
+    digest is of the text itself — the same one `boundary.ExtractedDocument.content_hash`
+    takes, and for the same reason, which is §10.10's `Same`-versus-`Changed`.
 
     Not named by §4.2's column list, for the reason `corpus_chunks.search_vector` is not:
     §4.2 names what a table is *for*, and this is what an incremental re-run needs to
-    exist. Nullable because the external rungs materialise documents from text rather than
-    from a file (§10.10), and there is no file whose bytes it would be the digest of.
+    exist. Nullable for a document ingested before anything recorded one; the caller that
+    cannot answer "is this document current" without it derives the answer once and writes
+    the digest, so the column is a cache of a fact about the content rather than the fact.
     """
 
     parse_confidence: Mapped[float | None] = mapped_column(Float, default=None)

@@ -16,6 +16,16 @@ documents, two chunk sets and two embeddings — turning §10.10's *"shared cach
 fetch-per-user-per-query"* into a statement that holds for the extracted text and is false
 for everything downstream of it. A derived id makes re-encounter an update.
 
+**Whether the update is needed is a hash, not a reassembly** (`CorpusDocument.content_sha256`).
+§10.10's `Same`-versus-`Changed` is the same question here as in the cache: an unchanged body
+must leave the corpus exactly as it found it, or every meeting of a popular source deletes its
+embeddings and mints new chunk ids — which loses a citation a released answer already carries
+and pays for a re-embed of text nothing changed. The obvious test, joining the stored chunks
+back into one string, cannot work: those chunks are **overlapping retrieval windows**
+(`boundary.chunk_text`), deliberately, so a claim straddling a boundary is quotable from one
+side (§10.12) — so the join duplicates every overlap and matched the body on no re-encounter
+at all.
+
 **`licence_cleared_at` is set at write time, and §29.2's gate is unaffected.** §10.3.1's
 sourcing principle governs *textbooks*: clearance is recorded by an external legal process
 this backend cannot see, so the column stays null until that process reports in, and
@@ -46,6 +56,7 @@ paginated corpus Phase 9 ingests.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import uuid
 from collections.abc import Sequence
@@ -140,11 +151,9 @@ class MaterialisedPassage:
 async def _existing_chunks(session: AsyncSession, document_id: uuid.UUID) -> list[CorpusChunk]:
     """The document's **current** chunks, in order.
 
-    `superseded_at IS NULL` is load-bearing rather than tidy: the caller joins these into
-    one string and compares it against the incoming body to decide whether the source
-    changed. Including superseded chunks would concatenate every historical version of the
-    document into that comparison, so it could never match, and every turn would supersede
-    the text again.
+    `superseded_at IS NULL` is load-bearing rather than tidy: these are what the passages
+    point at and what the derivation fallback compares against. Including superseded chunks
+    would mix every historical version of the document into either use.
     """
     rows = await session.execute(
         select(CorpusChunk)
@@ -152,6 +161,16 @@ async def _existing_chunks(session: AsyncSession, document_id: uuid.UUID) -> lis
         .order_by(CorpusChunk.order_index)
     )
     return list(rows.scalars())
+
+
+def _digest(body: str) -> str:
+    """§10.10's content hash of a body — the same digest `boundary.ExtractedDocument.content_hash`
+    takes of the text a rung retrieved.
+
+    Stored on `CorpusDocument.content_sha256`, which is what makes an external document as
+    incremental as the book library already is: "is this document current" answered from the
+    row, without re-chunking the body to find out."""
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
 async def materialise(
@@ -180,6 +199,7 @@ async def materialise(
         return ()
 
     document_id = document_identity(candidate.canonical_id)
+    digest = _digest(body)
     document = await session.get(CorpusDocument, document_id)
     # Venue first, record only where the venue is silent (§22.4). `is_preprint` is decisive
     # wherever it fires; the registrant's own type is what reaches the preprints a general
@@ -199,6 +219,7 @@ async def materialise(
             # is answered elsewhere and this column stays null until it is.
             licence_cleared_at=now,
             preprint=preprint,
+            content_sha256=digest,
             document_id=document_id,
         )
         chunks = await _write_chunks(
@@ -215,8 +236,17 @@ async def materialise(
             document.preprint = preprint
             await session.flush()
         chunks = await _existing_chunks(session, document_id)
-        stored = "\n\n".join(chunk.text for chunk in chunks)
-        if stored != body:
+        if document.content_sha256 is None:
+            # A row written before anything recorded a digest. Its body is not recoverable
+            # from its chunks — they are overlapping retrieval windows (§10.12), so joining
+            # them back duplicated every overlap and matched the body on no re-encounter at
+            # all — so derive the chunks `body` would cut to and compare those instead. That
+            # is the only faithful answer available here, and it is paid once: the digest is
+            # recorded below, so the next meeting compares two hashes.
+            unchanged = tuple(piece.text for piece in chunks) == chunk_text(body)
+        else:
+            unchanged = document.content_sha256 == digest
+        if not unchanged:
             # The source changed. The old chunks are superseded rather than deleted
             # (`knowledge/lifecycle.py`): they stop being retrievable, so nothing can ground
             # on text the document no longer contains, and they stay resolvable, so a
@@ -235,9 +265,10 @@ async def materialise(
                 english_configuration=english_configuration,
                 arabic_configuration=arabic_configuration,
             )
+        document.content_sha256 = digest
         if candidate.title.strip() and document.title != candidate.title.strip():
             document.title = candidate.title.strip()
-            await session.flush()
+        await session.flush()
 
     return tuple(
         Passage(
