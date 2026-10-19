@@ -472,6 +472,14 @@ async def with_match_strengths(
     A query that lexes to nothing (every term a stop word) has no discriminating terms to
     share; the denominator is guarded and every strength is `0.0`, which leaves the vector
     arm ranking as it does today.
+
+    **A configuration whose shared corpus is empty weighs every query term equally.** The
+    statistics count only documents that belong to no one (§32.97), so `N` is `0` wherever no
+    book, cached page or fetched paper exists yet in a language — and there `ln(1 + N / (1 +
+    df))` is `0` for every term, which would score a student's own upload `0.0` and let it fall
+    under the floor however well it matched. Every `df` is at most `N`, so at `N = 0` all of them
+    are `0`, and the normalised weights tend to equal shares as `N` falls to it; a weight of `1`
+    per term is that limit, and it changes nothing wherever a shared corpus exists.
     """
     if not candidates:
         return []
@@ -483,14 +491,20 @@ async def with_match_strengths(
                 FROM unnest(to_tsvector(CAST(:cfg AS regconfig), :query))
                     AS t(word, positions, weights)
             ),
+            total AS (
+                SELECT COALESCE(
+                    (SELECT n.chunk_count FROM corpus_lexeme_totals AS n
+                     WHERE n.config_name = :name),
+                    0
+                )::float8 AS n
+            ),
             weights AS (
                 SELECT q.lexeme AS lexeme,
-                       ln(1 + COALESCE(
-                           (SELECT n.chunk_count FROM corpus_lexeme_totals AS n
-                            WHERE n.config_name = :name),
-                           0
-                       )::float8 / (1 + COALESCE(f.chunk_count, 0))::float8) AS idf
+                       CASE WHEN total.n = 0 THEN 1.0::float8
+                            ELSE ln(1 + total.n / (1 + COALESCE(f.chunk_count, 0))::float8)
+                       END AS idf
                 FROM q
+                CROSS JOIN total
                 LEFT JOIN corpus_lexeme_frequencies AS f
                   ON f.config_name = :name AND f.lexeme = q.lexeme
             ),

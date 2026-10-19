@@ -227,6 +227,49 @@ async def test_a_students_own_document_never_moves_the_shared_statistics(
     assert strength.match_strength == pytest.approx(1.0)
 
 
+async def test_with_no_shared_corpus_every_query_term_weighs_the_same(
+    session: AsyncSession,
+) -> None:
+    """A language with no book, page or paper yet has `N = 0`, where every idf would be
+    `ln(1) = 0` and a student's own upload would score nothing. The weights take their limit
+    instead — equal shares — so the upload is scored by how many of the query's terms it
+    carries."""
+    from eulen.accounts.models import User
+
+    user = User(email=f"first-{uuid.uuid4().hex}@example.edu.jo")
+    session.add(user)
+    await session.flush()
+    upload = await corpus.add_document(
+        session,
+        kind=DocumentKind.USER_UPLOAD,
+        title="My notes",
+        language="en",
+        licence_cleared_at=datetime.now(UTC),
+        owner_user_id=user.id,
+    )
+    both = await _chunk(session, upload, "quantum entanglement")
+    half = await _chunk(session, upload, "quantum mechanics")
+    found = await ranking.lexical_arm(
+        session,
+        query="quantum entanglement",
+        configuration="english",
+        kinds=(DocumentKind.USER_UPLOAD,),
+        user_id=user.id,
+        document_ids=None,
+        limit=10,
+    )
+    strengths = {
+        candidate.chunk_id: candidate.match_strength
+        for candidate in await ranking.with_match_strengths(
+            session, found, query="quantum entanglement", configuration="english"
+        )
+    }
+
+    assert await session.scalar(select(CorpusLexemeTotal.chunk_count)) is None, "N is 0"
+    assert strengths[both.id] == pytest.approx(1.0)
+    assert strengths[half.id] == pytest.approx(0.5)
+
+
 async def test_match_strength_is_the_idf_weighted_share_of_the_querys_terms(
     session: AsyncSession,
 ) -> None:
