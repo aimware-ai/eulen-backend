@@ -156,20 +156,38 @@ def test_no_chunks_is_not_a_paper() -> None:
 # ------------------------------------------------------------- reading a file back ---
 
 
-def test_the_overlap_block_each_chunk_repeats_is_dropped_once() -> None:
-    texts = ["alpha\n\nbeta", "beta\n\ngamma", "gamma\n\ndelta"]
+def test_the_overlap_each_chunk_records_is_dropped_once() -> None:
+    chunks = [("alpha\n\nbeta", 0), ("beta\n\ngamma", 4), ("gamma\n\ndelta", 5)]
 
-    assert reassemble(texts) == "alpha\n\nbeta\n\ngamma\n\ndelta"
+    assert reassemble(chunks) == "alpha\n\nbeta\n\ngamma\n\ndelta"
 
 
-def test_a_near_match_is_a_different_paragraph_and_is_kept() -> None:
-    assert reassemble(["alpha\n\nbeta", "beta.\n\ngamma"]) == "alpha\n\nbeta\n\nbeta.\n\ngamma"
+def test_a_closing_fragment_is_dropped_as_exactly_as_a_whole_block() -> None:
+    """The case the paragraph comparison missed: the carry is the last words of a paragraph,
+    equal to no whole paragraph, and every boundary read them twice."""
+    chunks = [("one two three four five", 0), ("four five six seven", 9)]
+
+    assert reassemble(chunks) == "one two three four five six seven"
+
+
+def test_text_the_document_repeats_is_kept_when_nothing_was_carried() -> None:
+    """Without a recorded carry nothing is removed, however alike the seam looks: a document
+    can say `beta` twice, and source code says `}` on line after line."""
+    chunks = [("alpha\n\nbeta", 0), ("beta\n\ngamma", 0)]
+
+    assert reassemble(chunks) == "alpha\n\nbeta\n\nbeta\n\ngamma"
+
+
+def test_code_comes_back_with_its_line_ends_and_indentation() -> None:
+    chunks = [("def f():\n    a = 1\n    b = 2", 0), ("    b = 2\n    return a + b", 9)]
+
+    assert reassemble(chunks) == "def f():\n    a = 1\n    b = 2\n    return a + b"
 
 
 def test_a_single_chunk_and_no_chunks_round_trip() -> None:
-    assert reassemble(["only\n\ntext"]) == "only\n\ntext"
+    assert reassemble([("only\n\ntext", 0)]) == "only\n\ntext"
     assert reassemble([]) == ""
 
 
 def test_a_chunk_that_is_only_the_repeat_adds_nothing() -> None:
-    assert reassemble(["alpha\n\nbeta", "beta"]) == "alpha\n\nbeta"
+    assert reassemble([("alpha\n\nbeta", 0), ("beta", 4)]) == "alpha\n\nbeta"

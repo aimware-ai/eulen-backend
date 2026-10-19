@@ -41,14 +41,17 @@ from decimal import Decimal
 from itertools import islice
 from typing import Any, Final
 
+from eulen.knowledge.ingestion.chunking import DEFAULT_CHARACTERS
 from eulen.knowledge.ingestion.hardening import strip_notebook_outputs
 from eulen.knowledge.ingestion.parsers import (
     BlockKind,
     DocumentParseError,
     ParsedBlock,
     ParsedDocument,
+    TextSyntax,
 )
 from eulen.knowledge.ingestion.sniff import decode, is_zip
+from eulen.knowledge.ingestion.source import source_blocks, structured_blocks
 
 logger = logging.getLogger(__name__)
 
@@ -109,9 +112,14 @@ class TextParser:
 
     **Read as text and never executed, interpreted, or written to a path** (§7.6). Nothing
     here opens a file, imports a module or shells out; the bytes were already decoded by the
-    sniffer and what happens to them is `str` operations. That is true of every parser in
-    this package and is stated for this one because here it is the load-bearing property
-    rather than an incidental one.
+    sniffer and what happens to them is `str` operations — and, for Python and Markdown, a
+    tokenizer and a Markdown block parser reading those strings, neither of which runs
+    anything (`source.py`). That is true of every parser in this package and is stated for
+    this one because here it is the load-bearing property rather than an incidental one.
+
+    **Prose is divided into paragraphs; everything else along its own structure**
+    (`parse_text`). A `.py` file, a Markdown file and a YAML file keep their indentation and
+    line ends exactly, because there they are what the text means.
     """
 
     @property
@@ -123,10 +131,25 @@ class TextParser:
         return True
 
     def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
+        return self.parse_text(data, syntax=TextSyntax.PROSE, language=language)
+
+    def parse_text(
+        self,
+        data: bytes,
+        *,
+        syntax: TextSyntax,
+        target_characters: int = DEFAULT_CHARACTERS,
+        language: str | None = None,
+    ) -> ParsedDocument:
         text = decode(data)
         if text is None:
             raise DocumentParseError(TEXT_ENGINE, "the bytes are not text")
-        return ParsedDocument(blocks=_paragraph_blocks(text), engine=TEXT_ENGINE)
+        if syntax is TextSyntax.PROSE:
+            return ParsedDocument(blocks=_paragraph_blocks(text), engine=TEXT_ENGINE)
+        return ParsedDocument(
+            blocks=structured_blocks(text, syntax, target_characters=target_characters),
+            engine=TEXT_ENGINE,
+        )
 
 
 class NotebookParser:
@@ -135,6 +158,9 @@ class NotebookParser:
     A malformed notebook is a `SanitisationError` — the file could not be reduced to what the
     model may read — and ends the ingestion as `not_sanitisable`, not as a parse failure and
     never as a raw-text read of the same bytes.
+
+    Its cells are code as often as prose, so they are read as indented source: a blank line
+    inside a function no longer re-indents the rest of it to column zero.
     """
 
     @property
@@ -149,7 +175,7 @@ class NotebookParser:
         if text is None:
             raise DocumentParseError(NOTEBOOK_ENGINE, "the bytes are not text")
         return ParsedDocument(
-            blocks=_paragraph_blocks(strip_notebook_outputs(text)), engine=NOTEBOOK_ENGINE
+            blocks=source_blocks(strip_notebook_outputs(text)), engine=NOTEBOOK_ENGINE
         )
 
 
