@@ -140,6 +140,41 @@ def test_how_a_page_was_read_and_what_was_recovered_are_recorded() -> None:
     assert (second.from_ocr, second.recovered_characters) == (True, len(PROSE))
 
 
+def test_a_mixed_document_judges_each_page_by_who_read_it() -> None:
+    """A page the structural parser read is not OCR output, however the document was labelled.
+
+    §10.3.2's mixed case is one document read by two engines: `born_digital` is `False` for the
+    document because any of it was scanned, and `ocr_pages` names the scanned ones. Gate 2 exists
+    for a generative decoder's silent repetition collapse (§10.3.3), so it runs on the pages an
+    engine read and not on the native ones — a textbook's repeated worked example is real
+    repetition in a text layer. Judging every page by the document-wide flag marks the native
+    ones for a failure mode they cannot have, and the record then disagrees with the chunks cut
+    from the same page, which is the invariant this table exists to hold.
+    """
+    repeated = "the same worked example appears again here in this textbook page. " * 8
+    document = _document(
+        _page(1, repeated),
+        _page(2, PROSE),
+        _page(3, repeated),
+        page_count=3,
+        born_digital=False,
+    )
+
+    records = {
+        record.page: record
+        for record in pages.page_records(document, language="en", ocr_pages=(3,))
+    }
+    chunks = chunking.chunk(document, language="en", ocr_pages=(3,))
+
+    assert [records[number].from_ocr for number in (1, 2, 3)] == [False, False, True]
+    assert QualityFlag.REPETITION_COLLAPSE not in records[1].quality_flags
+    assert QualityFlag.REPETITION_COLLAPSE in records[3].quality_flags
+    assert chunks
+    for piece in chunks:
+        assert piece.page is not None
+        assert piece.quality_flags == records[piece.page].quality_flags
+
+
 def test_a_flag_added_to_the_chunks_afterwards_is_added_to_the_page_once() -> None:
     document = _document(_page(1, ""), page_count=1)
 

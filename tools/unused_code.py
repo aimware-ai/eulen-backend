@@ -446,6 +446,19 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
         class_name="DisposableDomainRepository",
         reason="the suite's proof a replace changed what is stored; `test_email_domains` reads it",
     ),
+    # The derivation a reconciliation is proved by rather than asserted with:
+    # `tests/tools/test_economics_calibration.py:518` recomputes an entry's `surface` from its
+    # `commit` through this, so a dishonest entry cannot record a surface nothing in the
+    # history sent. Reached only from that test, which `SCAN_ROOTS` does not cover by design.
+    Allowance(
+        path="tools/economics_calibration.py",
+        name="surface_at_revision",
+        kind="function",
+        reason=(
+            "the suite's derivation of a reconciliation's surface from its commit; "
+            "test_economics_calibration recomputes it"
+        ),
+    ),
 )
 
 DEFERRALS: Final[tuple[Deferral, ...]] = ()
