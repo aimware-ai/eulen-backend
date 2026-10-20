@@ -442,7 +442,10 @@ def test_a_judge_that_answers_nothing_usable_is_a_breach_and_its_spend_is_filed(
     _minimal_gold(tmp_path)
     _answers(tmp_path)
     # Every floor configured, so what the run reports is the missing scores themselves.
-    floors = {f"tier2_{metric}": 0.5 for metric in tier2.METRICS} | {tier2.MINIMUM_COVERAGE: 0.9}
+    floors = {f"tier2_{metric}": 0.5 for metric in tier2.METRICS} | {
+        tier2.MINIMUM_COVERAGE: 0.9,
+        tier2.MINIMUM_RETRIEVAL: 0.5,
+    }
     (tmp_path / gold_set.MANIFEST_FILE).write_text(
         json.dumps({"version": "v", "description": "d", "thresholds": floors}), encoding="utf-8"
     )
@@ -484,6 +487,7 @@ def test_a_judge_that_answers_nothing_usable_is_a_breach_and_its_spend_is_filed(
 FLOORS = {
     **{f"tier2_{metric}": 0.5 for metric in tier2.METRICS},
     tier2.MINIMUM_COVERAGE: 0.9,
+    tier2.MINIMUM_RETRIEVAL: 0.5,
 }
 
 
@@ -666,20 +670,47 @@ def test_one_language_and_metric_short_of_the_minimum_blocks_the_release(
     ]
 
 
-def test_a_manifest_without_the_coverage_minimum_blocks_the_release(
+def test_a_tier_two_run_in_which_most_turns_retrieved_nothing_blocks_the_release(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    quality_only = {name: floor for name, floor in FLOORS.items() if name != tier2.MINIMUM_COVERAGE}
+    """**The hole coverage leaves, end to end.** Fifteen of twenty turns per language retrieved
+    nothing, the five that did were all scored and sat over every floor, and the command exited
+    zero. The report still states what was asked: five eligible, five scored."""
+    _tier_two_run(tmp_path, monkeypatch, count=20, empty=15)
+
+    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path)])
+
+    assert status == retrieval_eval.EXIT_BREACH
+    assert payload["breaches"] == [
+        f"{language} retrieved passages for 5 of 20 samples (0.2500) < 0.5000 minimum retrieval"
+        for language in ("ar", "en")
+    ]
+    english = payload["per_language"]["en"]  # type: ignore[index]
+    assert english["retrieved"] == 5
+    assert english["scored"]["faithfulness"] == english["eligible"]["faithfulness"] == 5
+
+
+def test_a_manifest_without_the_minimums_blocks_the_release(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    quality_only = {
+        name: floor
+        for name, floor in FLOORS.items()
+        if name not in (tier2.MINIMUM_COVERAGE, tier2.MINIMUM_RETRIEVAL)
+    }
     _tier_two_run(tmp_path, monkeypatch, count=20, thresholds=quality_only)
 
     status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path)])
 
     assert status == retrieval_eval.EXIT_BREACH
     assert payload["breaches"] == [
-        f"ar has no configured {tier2.MINIMUM_COVERAGE} minimum",
-        f"en has no configured {tier2.MINIMUM_COVERAGE} minimum",
+        f"{language} has no configured {key} minimum"
+        for language in ("ar", "en")
+        for key in (tier2.MINIMUM_COVERAGE, tier2.MINIMUM_RETRIEVAL)
     ]
 
 
