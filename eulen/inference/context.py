@@ -30,21 +30,24 @@ principle — putting per-turn-varying content before shared content invalidates
 — and it applies at every boundary, not only at the system prompt's.
 
 The stable part is longer than it first looks. Region A is byte-identical for a given
-student; so is the skill catalog; so is the student-knowledge snapshot, which is why memory
-selection is capped and stable-ordered rather than re-ranked freely. **And so is the
-history**, because it is append-only: turn k+1's history is turn k's with two messages
-added, which is exactly the shape a prefix cache rewards.
+student; so is the skill catalog; **and so is the history**, because it is append-only:
+turn k+1's history is turn k's with two messages added, which is exactly the shape a
+prefix cache rewards. The student-knowledge snapshot is *not* among them — it carries
+§11.5's per-message ranking, so on a student with a memory it changes whenever they say
+anything (§32.93).
 
-**Region B is two messages with opposite cache properties, and they are emitted in
-different places.** The student-knowledge snapshot is stable, so it goes early, right after
-region A. The retrieved-passage block changes on every grounded turn, so it goes **after
-the history**, immediately before the question it was retrieved to answer.
+**Region B is two messages, and neither is emitted where it once was.** The
+student-knowledge snapshot and the turn's own instant change from turn to turn, so both
+sit **after the history**, in front of the retrieved passages. The retrieved-passage block
+changes on every grounded turn and goes **last**, immediately before the question it was
+retrieved to answer. Everything byte-stable — region A, the catalog, the append-only
+history — stays in front of all three.
 
 That placement was measured rather than reasoned into. With the passages emitted before the
 history, a grounded turn invalidated the entire conversation behind them: grounded turns
 cached **9.6%** of their input against **34.6%** for ungrounded ones, over 756 settled turns
-(`eval/economics/REPORT.md`). The passages were the only volatile thing in the prompt and
-they sat in front of everything stable.
+(`eval/economics/REPORT.md`). Per-turn-varying content was sitting in front of everything
+stable.
 
 `generations.context_hash` still digests the snapshot alone, so it still answers the
 question it was added for — whether region B's stable half was byte-identical to last
@@ -77,10 +80,11 @@ the current turn will not fit, `ContextTooLargeError` is raised: an explicit fai
 a truncated safety layer. That is the one branch here that must never be "improved" into
 a fallback.
 
-**Deleted messages never reach the model** (§7.4, §4.6). The filter is in `history()`
-below rather than in the caller, because a deleted message that kept influencing answers
-is exactly the failure soft delete exists to prevent, and a rule enforced at one call site
-is a rule the second call site will miss.
+**Deleted messages never reach the model** (§7.4, §4.6). The filter is in
+`chat/service.py`'s `active_path` and `lineage` rather than repeated at every reader,
+because a deleted message that kept influencing answers is exactly the failure soft delete
+exists to prevent, and a rule enforced at one call site is a rule the second call site will
+miss. What reaches this module is already an active path, so nothing here filters again.
 """
 
 from __future__ import annotations
@@ -201,6 +205,39 @@ class Moment:
     timezone_name: str | None = None
 
 
+_WEEKDAYS: Final = (
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+)
+_MONTHS: Final = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+"""The clock line's weekday and month, written out rather than read from `strftime('%A %B')`.
+
+For `_utc_offset`'s reason, stated there: `strftime` renders those names in the *process's*
+locale, which would put a German or an Arabic weekday in front of the model and would render
+one turn's prompt two ways depending on where the process happened to run — and a prompt is
+what the provider's prefix cache is keyed on. Model-visible text is English (§22.1 governs
+only what a student reads), so the names are stated here and the locale never enters it.
+"""
+
+
 def clock_message(moment: Moment) -> Message:
     """The turn's instant as a user-role message (§8.2, §14.2).
 
@@ -235,7 +272,8 @@ def clock_message(moment: Moment) -> Message:
         "\n".join(
             (
                 CLOCK_OPEN,
-                f"{local.day} {local.strftime('%A %B %Y')}, {local.strftime('%H:%M')} "
+                f"{local.day} {_WEEKDAYS[local.weekday()]} {_MONTHS[local.month - 1]} "
+                f"{local.year}, {local.hour:02d}:{local.minute:02d} "
                 f"({named}, UTC{_utc_offset(local)}).",
                 CLOCK_CLOSE,
             )
@@ -583,11 +621,15 @@ def assemble(
 
     **The fitting order is the priority order; the emission order is not.** Passages are
     fitted before memory because §8.4 ranks them above it, and emitted **last of everything
-    except the question itself** because they are the only part of the prompt that changes
-    on every grounded turn. Everything stable — region A, the catalog, the snapshot, and
-    the append-only history — is emitted in front of them, so the prefix a cache can reuse
-    grows with the conversation instead of being invalidated by it. Those are two different
-    questions and this function answers both.
+    except the question itself** because they are what changes on every grounded turn.
+    Emission is decided by cache property instead (§32.93): everything byte-stable for a
+    given student — region A, the catalog, the append-only history — is emitted first, and
+    everything that changes from turn to turn is emitted behind the history and in front of
+    the passages, which is first the snapshot (it carries §11.5's per-message ranking, so on
+    a student with a memory it changes whenever they say anything) and then the turn's
+    instant. The prefix a cache can reuse therefore grows with the conversation instead of
+    being invalidated by it. Those are two different questions and this function answers
+    both.
 
     **`catalog` is §15.3's stable skill catalog, optional and additive** (Phase 10). It
     sits in region A's own row of §8.2's table — "never evictable", per-user but
@@ -829,18 +871,6 @@ def _digest(snapshot: Message | None) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
-def strip_deleted(messages: Sequence[Message], deleted: Sequence[bool]) -> tuple[Message, ...]:
-    """Drop soft-deleted messages before they can reach the assembler (§7.4, §4.6).
-
-    Takes the flags alongside rather than reading a database row, so the rule is testable
-    without one and so this module keeps knowing nothing about persistence. The caller
-    that loads a thread pairs them; `chat/service.py` is the only one that does.
-    """
-    return tuple(
-        message for message, is_deleted in zip(messages, deleted, strict=True) if not is_deleted
-    )
-
-
 __all__ = [
     "ABOUT_THE_STUDENT",
     "CLOCK_CLOSE",
@@ -870,5 +900,4 @@ __all__ = [
     "ensure_floor_fits",
     "history",
     "region_b",
-    "strip_deleted",
 ]

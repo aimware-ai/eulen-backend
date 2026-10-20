@@ -620,6 +620,171 @@ def _chunking_sends(module: Any) -> dict[str, Any]:
     }
 
 
+_PROFILES: Final[tuple[dict[str, str], ...]] = (
+    {
+        "display_name": "Rana",
+        "role": "pharmacy student",
+        "university": "Jordan University",
+        "major": "Pharmacy",
+        "residence": "Irbid",
+    },
+    {"major": "Pharmacy"},
+    {"university": "Jordan University"},
+    {"major": "Pharmacy", "university": "Jordan University"},
+    {},
+)
+"""Every shape `Profile.lines()` phrases: all five fields at once, the major and the
+university each alone and together (the three sentences that pair can produce), and the
+empty profile that yields no region B at all."""
+
+_PARTICIPANTS: Final = (
+    {"label": "Rana", "role": "owner", "started_thread": True, "asking": True},
+    {"label": "Yousef", "role": "contributor"},
+    {"label": "Sara", "role": "reader", "started_thread": True},
+    {"label": "Omar", "role": "contributor", "asking": True},
+)
+"""Every note a participant line can carry, so each combination is phrased once."""
+
+_MANY_PARTICIPANTS: Final = tuple(
+    {"label": f"member {index}", "role": "reader"} for index in range(52)
+)
+"""More than `MAX_LISTED_PARTICIPANTS`, so the overflow summary is exercised rather than
+only the cap that produces it."""
+
+_CLOCK_INSTANT: Final = datetime(2026, 3, 15, 14, 37, tzinfo=UTC)
+"""One instant, so the clock fixtures differ only in the zone — the one thing they exist
+to vary."""
+
+
+def _context_sends(module: Any) -> dict[str, Any]:
+    """What `eulen/inference/context.py` puts in front of a model (§8.2, §8.3, §16.5.1).
+
+    Every framing string this module authors, as its own builders compose it: region B in
+    both of its shapes — the private block one student gets alone, and the shared block
+    whose first half the whole group reads and whose second is marked private to the
+    asker — region C with and without a compaction summary, the turn's clock line, and the
+    `[from …]` mark a shared history carries. The fixtures reach every branch those
+    builders have, including the zone that does not resolve and the crowd past the
+    listing cap, so a sentence added to any of them moves this digest while a docstring
+    rewritten beside them does not.
+
+    The three caps that bound how much of somebody else's content reaches a model are
+    named as bounds: `MEMORY_TOP_K` and `VERBATIM_TAIL` are applied before this module is
+    ever called, so no fixture can exercise them, while `MAX_LISTED_PARTICIPANTS` is
+    exercised by the crowd above and is recorded anyway because it is a cap a reader of
+    this surface will want to see stated.
+
+    Not here, and each for its own reason: `assemble`'s priority order and the budget
+    arithmetic beneath it emit no text of their own and are sized by the configuration the
+    record carries beside the modules; region A is `prompt.py`'s, the retrieved-passage
+    block is `knowledge/passages.py`'s, and how a message is carried is `wire.py`'s —
+    three modules that declare their own surface.
+    """
+    profiles = [module.Profile(**shape) for shape in _PROFILES]
+    full, major_only, university_only, both, _bare = profiles
+    participants = tuple(module.Participant(**shape) for shape in _PARTICIPANTS)
+    crowd = tuple(module.Participant(**shape) for shape in _MANY_PARTICIPANTS)
+
+    def content(message: Any) -> str | None:
+        return None if message is None else message.content
+
+    return {
+        "bounds": {
+            "memory_top_k": module.MEMORY_TOP_K,
+            "verbatim_tail": module.VERBATIM_TAIL,
+            "max_listed_participants": module.MAX_LISTED_PARTICIPANTS,
+        },
+        "profile_lines": [list(profile.lines()) for profile in profiles],
+        "attributed": [
+            module.attributed("ما هو الانقسام؟", "Rana"),
+            module.attributed("Where am I?", "Rana"),
+        ],
+        "region_b_private": [
+            content(module.region_b(profile, memories, situation))
+            for profile, memories, situation in (
+                (
+                    full,
+                    ("Prefers worked examples.",),
+                    module.Situation(redirected_by="Yousef"),
+                ),
+                (full, (), None),
+                (module.Profile(), ("Prefers worked examples.",), None),
+                (module.Profile(), (), module.Situation(redirected_by="Yousef")),
+                (module.Profile(), (), None),
+                (major_only, (), None),
+                (university_only, (), None),
+                (both, (), None),
+            )
+        ],
+        "region_b_shared": [
+            content(module.region_b(profile, (), situation))
+            for profile, situation in (
+                (
+                    full,
+                    module.Situation(
+                        group="Pharmacology 201 study group",
+                        participants=participants,
+                        asker="Rana",
+                        redirected_by="Yousef",
+                    ),
+                ),
+                (
+                    full,
+                    module.Situation(
+                        group="Pharmacology 201 study group",
+                        participants=participants,
+                    ),
+                ),
+                (
+                    module.Profile(),
+                    module.Situation(
+                        group="Pharmacology 201 study group",
+                        participants=participants,
+                        asker="Rana",
+                    ),
+                ),
+                (
+                    full,
+                    module.Situation(
+                        group="A very large cohort",
+                        participants=crowd,
+                        asker="Rana",
+                    ),
+                ),
+            )
+        ],
+        "history": [
+            [
+                {"role": str(message.role), "content": message.content}
+                for message in module.history(messages, summary)
+            ]
+            for messages, summary in (
+                (
+                    (
+                        module.Message.user("ما هو الانقسام؟"),
+                        module.Message.assistant("الانقسام هو ..."),
+                        module.Message.user("And meiosis?"),
+                    ),
+                    None,
+                ),
+                (
+                    (module.Message.user("And meiosis?"),),
+                    "The student asked how mitosis and meiosis differ.",
+                ),
+            )
+        ],
+        "clock": [
+            content(module.clock_message(module.Moment(at=at, timezone_name=zone)))
+            for at, zone in (
+                (_CLOCK_INSTANT, None),
+                (_CLOCK_INSTANT, "UTC"),
+                (_CLOCK_INSTANT, "Asia/Amman"),
+                (_CLOCK_INSTANT, "Not/AZone"),
+            )
+        ],
+    }
+
+
 _SOURCE_FILES: Final[tuple[tuple[str, str], ...]] = (
     (
         "python",
@@ -681,6 +846,7 @@ _MODEL_FACING: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {
     "eulen/knowledge/external/boundary.py": _boundary_sends,
     "eulen/retention/recap.py": _recap_sends,
     "eulen/knowledge/ingestion/chunking.py": _chunking_sends,
+    "eulen/inference/context.py": _context_sends,
     "eulen/knowledge/ingestion/source.py": _source_sends,
 }
 """What each module a reconciliation covers sends, as the proof recomputes it.
