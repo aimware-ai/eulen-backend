@@ -53,7 +53,6 @@ import hashlib
 import importlib
 import io
 import json
-import os
 import random
 import subprocess
 import sys
@@ -71,7 +70,7 @@ from typing import Any, Final
 
 import httpx2
 
-from config import Environment, load_settings
+from config import Environment, described_environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
@@ -945,34 +944,38 @@ A child, never the session: importing a past revision replaces `eulen` and `tool
 in `sys.modules`, and a pytest session holds live references to both.
 """
 
-_CHILD_ENVIRONMENT: Final[dict[str, str]] = {
-    name: os.environ[name]
-    for name in (
-        "PATH",
-        "SYSTEMROOT",
-        "SYSTEMDRIVE",
-        "WINDIR",
-        "TEMP",
-        "TMP",
-        "HOME",
-        "USERPROFILE",
-        "PATHEXT",
-        "COMSPEC",
-        "NUMBER_OF_PROCESSORS",
-        "PROCESSOR_ARCHITECTURE",
-        "PYTHONIOENCODING",
-        "PYTHONUTF8",
-    )
-    if name in os.environ
-}
-"""The environment the scoring child runs in: enough to start an interpreter, nothing more.
+_CHILD_VARIABLE_NAMES: Final[tuple[str, ...]] = (
+    "PATH",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "PATHEXT",
+    "COMSPEC",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+)
+"""The names the scoring child's environment may hold: enough to start an interpreter, nothing more.
+
+Handed to `config.described_environment`, which is the one place this process reads its own
+environment (§30.3) — an allowlist rather than a list of variables to strip, because settings
+are added over time and the next credential added would otherwise be inherited without anyone
+deciding it should be. A name this tuple does not hold is absent.
+"""
+
+_CHILD_ENVIRONMENT: Final[dict[str, str]] = described_environment(only_names=_CHILD_VARIABLE_NAMES)
+"""The environment the scoring child runs in.
 
 The child **imports a past revision's code and runs its extractors**, and that revision is
 any ancestor of HEAD — so a commit reachable from a pull request's history reaches this
-process, and in the gate it would otherwise inherit every credential the job exports. An
-allowlist rather than a list of variables to strip: settings are added over time, and the
-next credential added would be inherited without anyone deciding it should be. A name this
-list does not hold is absent, so the default is that the child cannot read it.
+process, and in the gate it would otherwise inherit every credential the job exports. The
+allowlist above is what it holds instead, and the default is that a name the child did not
+ask for is one it cannot read.
 
 What the child needs is nothing but an interpreter: the extractors are pure functions over a
 module and their fixtures are literals in this file, so no configuration belongs to the

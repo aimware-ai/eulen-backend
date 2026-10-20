@@ -96,6 +96,23 @@ def inherited_environment(*, without_prefixes: tuple[str, ...] = ()) -> dict[str
     }
 
 
+def described_environment(*, only_names: tuple[str, ...]) -> dict[str, str]:
+    """This process's environment as a child process should inherit it, holding only the
+    variables named in `only_names` that are actually set.
+
+    The allowlist counterpart to `inherited_environment`, for a child that should hold
+    *nothing* it was not explicitly granted: a strip-list enumerates what to remove and so
+    grants the next variable added by default, while a name this function does not hold is
+    simply absent. Prefer this whenever the child did not itself ask for its surroundings —
+    in particular for one that runs code this process did not write.
+
+    Like `inherited_environment` it is not a way to read a setting; it is a way to *not*
+    hand one on. Keep `only_names` to what an interpreter needs to start (`PATH`,
+    `SYSTEMROOT`), because a variable left in is one a child can act on.
+    """
+    return {name: os.environ[name] for name in only_names if name in os.environ}
+
+
 def default_third_party_variable(name: str, value: str) -> None:
     """Point a library that reads its own environment variable at `value`, unless the
     operator set that variable already.
@@ -120,6 +137,7 @@ __all__ = [
     "UnknownEnvironmentError",
     "WebSearchProvider",
     "default_third_party_variable",
+    "described_environment",
     "get_settings",
     "inherited_environment",
     "load_settings",
