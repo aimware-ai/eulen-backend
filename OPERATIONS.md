@@ -686,7 +686,7 @@ the vendors whose spend the dollar total omits.
 | Embedding-model change | `python -m eulen.knowledge.reembed`, from the `ingest` image, after the deploy that changes `EMBEDDING_MODEL` | Gives every stored fact and current corpus chunk the configured model's vector, as Eulen's cost (§18.9 Group C). Until it has run, those vectors are never ranked with: facts rank on keyword and recency, chunks on the lexical arm. Safe to re-run |
 | §32.45 generation pass | `uv run python -m tools.gold_answers` | Writes `answers.jsonl` — the answers Tier 2 judges |
 | §32.45 judge validation | `uv run python -m tools.judge_validation emit` then `agree` | The Arabic judge's agreement rate |
-| §10.13 Tier 2 | `uv run python -m tools.retrieval_eval --tier 2` | Release gate; **refuses Arabic until the judge is validated**, and exits `1` when a metric scored under 0.90 of its eligible samples in either language (`tier2_min_coverage`); exits `2` for an unreadable `answers.jsonl` or a judge validated on another configuration |
+| §10.13 Tier 2 | `uv run python -m tools.retrieval_eval --tier 2` | Release gate; **refuses Arabic until the judge is validated**, and exits `1` when a metric scored under 0.90 of its eligible samples in either language (`tier2_min_coverage`) or fewer than 0.78 of a language's samples retrieved a passage (`tier2_min_retrieval`); exits `2` for an unreadable `answers.jsonl` or a judge validated on another configuration |
 
 **What returns to the founders rather than being applied:** any outcome that would change
 a user-visible entitlement or price, which is outside the standing selection rule's

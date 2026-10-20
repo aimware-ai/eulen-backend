@@ -1,0 +1,77 @@
+{
+  "tier": 2,
+  "kind": "retrieval_share",
+  "at": "2026-10-20T06:46:07.586023+00:00",
+  "decision": "founder, 2026-10-20: gate the share of turns that retrieved nothing; floor from a fresh generation, 0.10 beneath the lower language",
+  "gold": "eval/gold/v2 (v1 differs by the one removed Persian pair, ar-065; the same floor is carried to it)",
+  "generation": {
+    "command": "python -m tools.gold_answers --gold <scratch copy of eval/gold/v2> --language en|ar --resume",
+    "judge_pass": false,
+    "relevance_floor": 0.42,
+    "descent_timeout_seconds": 8.0,
+    "embedding_model": "BAAI/bge-m3",
+    "inference_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+    "note": "Each language ran as its own process and was resumed after being stopped (the local machine ran out of memory under other work); a row is written only when its turn finishes, so a resume repeats nothing and skips nothing."
+  },
+  "retrieved_a_passage": {
+    "en": {
+      "samples": 106,
+      "retrieved": 96,
+      "empty_pair_ids": [
+        "en-022",
+        "en-038",
+        "en-041",
+        "en-058",
+        "en-062",
+        "en-064",
+        "en-065",
+        "en-074",
+        "en-091",
+        "en-094"
+      ],
+      "share": 0.9057
+    },
+    "ar": {
+      "samples": 105,
+      "retrieved": 93,
+      "empty_pair_ids": [
+        "ar-003",
+        "ar-005",
+        "ar-006",
+        "ar-008",
+        "ar-010",
+        "ar-013",
+        "ar-027",
+        "ar-037",
+        "ar-057",
+        "ar-066",
+        "ar-074",
+        "ar-075"
+      ],
+      "share": 0.8857
+    }
+  },
+  "lowest_share": 0.8857,
+  "margin": 0.1,
+  "tier2_min_retrieval": 0.78,
+  "derivation": "floor((lowest_share - margin) * 100) / 100",
+  "committed_answers_for_comparison": {
+    "generated": "2026-09-09, before the 2026-10-18 relevance-floor rework (floor 0.05, library vector arm inactive)",
+    "retrieved_a_passage": {
+      "en": {
+        "samples": 106,
+        "retrieved": 82,
+        "share": 0.7736
+      },
+      "ar": {
+        "samples": 105,
+        "retrieved": 91,
+        "share": 0.8667
+      }
+    },
+    "clears_tier2_min_retrieval": {
+      "en": false,
+      "ar": true
+    }
+  }
+}
