@@ -52,7 +52,17 @@ def _round_trip(text: str, syntax: TextSyntax) -> str:
         ("text/x-source", "solver.py", TextSyntax.PYTHON),
         ("text/x-source", "SOLVER.PY ", TextSyntax.PYTHON),
         ("text/x-source", "config.yaml", TextSyntax.SOURCE),
-        ("text/x-source", "main.go", TextSyntax.SOURCE),
+        ("text/x-source", "main.go", TextSyntax.GO),
+        ("text/x-source", "lib.RS", TextSyntax.RUST),
+        ("text/x-source", "app.tsx", TextSyntax.SCRIPT),
+        ("text/x-source", "Main.kt", TextSyntax.JVM),
+        ("text/x-source", "vector.hpp", TextSyntax.C_LIKE),
+        ("text/x-source", "Program.cs", TextSyntax.C_LIKE),
+        ("text/x-source", "index.php", TextSyntax.PHP),
+        ("text/x-source", "site.css", TextSyntax.CSS),
+        ("text/x-source", "deploy.sh", TextSyntax.SOURCE),
+        ("text/x-source", "data.json", TextSyntax.SOURCE),
+        ("text/x-source", "README", TextSyntax.SOURCE),
         ("text/x-source", None, TextSyntax.SOURCE),
         ("text/plain", "essay.py", TextSyntax.PROSE),
         ("text/plain", "essay.txt", TextSyntax.PROSE),
@@ -323,3 +333,177 @@ def test_a_notebook_cell_keeps_its_indentation() -> None:
 def test_prose_is_not_a_structure_to_follow() -> None:
     with pytest.raises(ValueError, match="prose"):
         structured_blocks("words", TextSyntax.PROSE, target_characters=TARGET)
+
+
+# ------------------------------------------------------------- the bracket languages ---
+
+
+SAMPLES: dict[TextSyntax, str] = {
+    TextSyntax.C_LIKE: (
+        "#include <stdio.h>\n\n"
+        "/* Opens { but is a comment. */\n"
+        "int close(void) {\n"
+        "    char brace = '}';\n\n"
+        '    return puts("} not a bracket");  // nor this }\n'
+        "}\n\n"
+        "int next(void) {\n    return 1;\n}\n"
+    ),
+    TextSyntax.RUST: (
+        "fn longest<'a>(left: &'a str, right: &'a str) -> &'a str {\n"
+        '    let raw = r#"} "quoted" {"#;\n\n'
+        "    if left.len() > right.len() { left } else { right }\n"
+        "}\n\n"
+        "fn next() -> char {\n    '{'\n}\n"
+    ),
+    TextSyntax.GO: (
+        "package main\n\n"
+        "func pattern() string {\n"
+        "\traw := `} not a bracket {`\n\n"
+        "\treturn raw\n"
+        "}\n\n"
+        "func next() int {\n\treturn 1\n}\n"
+    ),
+    TextSyntax.JVM: (
+        "class Shapes {\n"
+        "    String block() {\n"
+        '        String text = """\n            } a text block {\n            """;\n\n'
+        "        return text;\n"
+        "    }\n"
+        "}\n\n"
+        "class Next {\n}\n"
+    ),
+    TextSyntax.SCRIPT: (
+        "function match(value) {\n"
+        "  const opener = /[{(]/;\n\n"
+        "  return `${value} }` + '}' + \"{\";\n"
+        "}\n\n"
+        "const next = () => {\n  return 1;\n};\n"
+    ),
+    TextSyntax.PHP: (
+        "<?php\n\n"
+        "function render($x) {\n"
+        "    # a comment holding {\n\n"
+        "    return '}' . \"{\";\n"
+        "}\n\n"
+        "function next() {\n    return 1;\n}\n"
+    ),
+    TextSyntax.CSS: (
+        '.quote::after {\n  content: "}";\n\n  color: red;\n}\n\n'
+        "/* { */\n.next {\n  margin: 0;\n}\n"
+    ),
+}
+"""One file per family: a first unit holding a blank line and brackets inside strings and
+comments of every kind that family has, then a second unit."""
+
+
+@pytest.mark.parametrize("syntax", list(SAMPLES))
+def test_a_bracketed_unit_holding_a_blank_line_is_one_block(syntax: TextSyntax) -> None:
+    """A blank line inside a function is not a boundary, and a bracket inside a string, a
+    comment, a character literal, a raw string, a text block or a regex literal does not
+    move the depth — so the first unit ends where its own brace closes."""
+    text = SAMPLES[syntax]
+
+    blocks = structured_blocks(text, syntax, target_characters=TARGET)
+
+    first = next(block.text for block in blocks if "\n\n" in block.text.strip("\n"))
+    assert first.rstrip().endswith(("}", "};"))
+    assert {block.kind for block in blocks} == {BlockKind.PREFORMATTED}
+    assert "".join(block.text for block in blocks) == text
+    assert len(blocks) >= 2
+
+
+@pytest.mark.parametrize("syntax", list(SAMPLES))
+def test_bracketed_chunks_reassemble_to_the_exact_file(syntax: TextSyntax) -> None:
+    text = SAMPLES[syntax] * 40
+
+    assert _round_trip(text, syntax) == text.rstrip()
+
+
+def _go_method(index: int) -> str:
+    return (
+        f"\t// Method {index} scales the value.\n"
+        f"\tfunc (s *Service) Scale{index}(value int) int {{\n"
+        f"\t\tfirst := value * {index}\n\n"
+        f"\t\treturn first + {index}\n"
+        f"\t}}\n\n"
+    )
+
+
+def test_a_bracketed_unit_longer_than_a_chunk_is_divided_at_its_members() -> None:
+    """The bracket languages' version of a Python class divided at its methods: the outer
+    unit is too long for a chunk, so it is divided one level inside it, and every member —
+    the comment written over it included — is still whole."""
+    text = "type Service struct {\n" + "".join(_go_method(index) for index in range(40)) + "}\n"
+    assert len(text) > TARGET
+
+    blocks = [
+        block.text for block in structured_blocks(text, TextSyntax.GO, target_characters=TARGET)
+    ]
+
+    for index in range(40):
+        assert _go_method(index) in blocks, f"member {index} was divided"
+    assert "".join(blocks) == text
+
+
+def test_every_bracketed_definition_that_fits_lands_whole_in_one_chunk() -> None:
+    """The measurement behind §32.99, on a file whose functions each hold a blank line and
+    whose halves are each longer than the overlap budget. Their lengths vary, so a chunk
+    boundary falls inside a function as often as between two."""
+    text = "".join(
+        f"func step{index}(value int) int {{\n"
+        + "".join(
+            f"\tfirst{line} := value + {line} // the first half\n" for line in range(4 + index % 3)
+        )
+        + "\n"
+        + "".join(
+            f"\tsecond{line} := first{line} * 2 // the second half\n"
+            for line in range(4 + index % 4)
+        )
+        + f"\treturn second{index % 4}\n}}\n\n"
+        for index in range(60)
+    )
+    units = [unit + "}" for unit in text.split("}\n\n") if unit.strip()]
+
+    def whole(syntax: TextSyntax) -> int:
+        document = TextParser().parse_text(text.encode(), syntax=syntax)
+        bodies = [re.sub(r"\s+", "", piece.text) for piece in chunking.chunk(document)]
+        return sum(any(re.sub(r"\s+", "", unit) in body for body in bodies) for unit in units)
+
+    assert whole(TextSyntax.GO) == len(units)
+    assert whole(TextSyntax.SOURCE) < len(units)
+
+
+def test_brackets_that_do_not_balance_are_read_as_indented_source() -> None:
+    unbalanced = "int broken(void) {\n    if (x) {\n\n    return 1;\n}\n"
+
+    blocks = _blocks(unbalanced, TextSyntax.C_LIKE)
+
+    assert blocks == [block.text for block in source_blocks(unbalanced)]
+
+
+@pytest.mark.parametrize(
+    ("syntax", "text"),
+    [
+        (TextSyntax.SCRIPT, "x = /[" * 170_000),
+        (TextSyntax.C_LIKE, "/* a\n" * 200_000),
+        (TextSyntax.RUST, 'r#"' * 330_000),
+        (TextSyntax.JVM, '"""' * 330_000),
+        (TextSyntax.C_LIKE, "{\n" * 250_000 + "}\n" * 250_000),
+    ],
+    ids=["regex-bait", "unterminated-comments", "raw-string-bait", "text-block-bait", "nesting"],
+)
+def test_a_megabyte_built_to_stall_a_lexer_is_read_in_linear_time(
+    syntax: TextSyntax, text: str
+) -> None:
+    """Every lexer pattern is possessive and always matches once started, so nothing is
+    retried: a regex-literal pattern that could fail used to rescan the line from every `/`
+    (a 1 MiB line timed out), and a repeated group kept a backtracking stack the size of the
+    match. Nesting deeper than `MAXIMUM_DESCENT` stops being followed instead of recursing."""
+    import time
+
+    started = time.perf_counter()
+    blocks = structured_blocks(text, syntax, target_characters=TARGET)
+    elapsed = time.perf_counter() - started
+
+    assert "".join(block.text for block in blocks) == text
+    assert elapsed < 30

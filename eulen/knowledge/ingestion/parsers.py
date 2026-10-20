@@ -321,6 +321,24 @@ class TextSyntax(StrEnum):
     SOURCE = "source"
     """Any other source or configuration file: blank-line blocks with their indentation."""
 
+    # The bracket languages, one member per lexical family: what differs between them is only
+    # which spans are strings and comments, whose brackets do not count (`source.py`).
+    C_LIKE = "c_like"
+    """C, C++ and C#: `//` and `/* */` comments, `"…"` strings, `'x'` character literals."""
+    RUST = "rust"
+    """Rust: C's lexing plus raw strings (`r#"…"#`); a lifetime (`'a`) is not a literal."""
+    GO = "go"
+    """Go: C's lexing plus backquoted raw strings."""
+    JVM = "jvm"
+    """Java, Kotlin and Swift: C's lexing plus `\"\"\"…\"\"\"` text blocks."""
+    SCRIPT = "script"
+    """JavaScript and TypeScript (and JSX/TSX): `'…'`, `"…"` and template strings, and regex
+    literals where a value is expected."""
+    PHP = "php"
+    """PHP: C's comments plus `#` line comments, and `'…'`/`"…"` strings."""
+    CSS = "css"
+    """CSS: `/* */` comments and quoted strings around rule blocks."""
+
 
 @runtime_checkable
 class SyntaxAware(Protocol):

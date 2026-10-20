@@ -1,5 +1,6 @@
-"""Source text into blocks along its own structure: Python statements, Markdown blocks, and
-indented source (§7.6, §7.7, §10.4; `cocoindex/EVALUATION.md` F1).
+"""Source text into blocks along its own structure: Python statements, Markdown blocks, the
+bracketed units of twelve more languages, and indented source (§7.6, §7.7, §10.4, §32.98,
+§32.99; `cocoindex/EVALUATION.md` F1, F2).
 
 ## Model Experience
 
@@ -33,6 +34,19 @@ on the evaluation's corpus definitions (§32.98), the share of units of at most 
 characters kept whole in one chunk rose from 94.3 % to 100 % (759 standard-library
 definitions) and from 90.6 % to 100 % (647 fenced blocks in 113 Markdown files).
 
+**The bracket languages are divided where their brackets close** (§32.99): C, C++, C#, Rust,
+Go, Java, Kotlin, Swift, JavaScript, TypeScript, PHP and CSS. A unit is a run of lines that
+opens at bracket depth zero — after a blank line, or after a line that closed back to depth
+zero — so a function holding a blank line is one block, and a unit longer than a chunk is
+divided at the depth one level inside it, as a Python class is divided at its members. Only
+brackets outside strings and comments count, which is all the lexing a family needs. Measured
+on 4,503 units in these twelve languages against tree-sitter's own trees, the share kept
+whole in one chunk rose from 90.9 % to 99.5 % — 99.5 % both on the four languages the lexer
+was written against and on the eight held out from it — above the `cocoindex` package's
+tree-sitter splitter on the same files (99.0 %), with neither its native code nor its process
+boundary. Shell is not among them: its blocks are keywords, not brackets, and reading it this
+way measured below the blank-line read.
+
 **Every block is an exact slice of the source, indentation and line ends included**
 (`BlockKind.PREFORMATTED`). Laid end to end, the blocks are the file; nothing is stripped from
 the start of a line, because a Python body re-indented to column zero, or a YAML key moved to
@@ -51,9 +65,16 @@ not run at all — boundaries need only the block structure, and inline parsing 
 line where it was. A file either reader refuses — a tokenizer error, an unclosed string — is
 read the same way: structure is an improvement on a correct read, never a precondition for one.
 
-**Native, not the `cocoindex` package**, whose tree-sitter build reads 39 languages and aborts
-the interpreter on a 303-byte Markdown block quote (`EVALUATION.md` F2, H1). Adopting it waits
-on a process boundary that can contain such an abort.
+**Every lexer pattern is possessive and, once started, always matches** — at its closing
+delimiter, or at the end of its line or of the text — so nothing backtracks and the scan is
+linear whatever the input: at the 1 MiB bound, nested brackets, unterminated comments and
+strings, and regex-literal bait each read within 2.75 s and 98 MiB. A file whose brackets do
+not balance is read as indented source.
+
+**Native, not the `cocoindex` package**, whose tree-sitter build aborts the interpreter on a
+306-byte Markdown block quote — as tree-sitter's own Python bindings segfault on it — and spent
+107 s on 1 MiB of nested HTML (`EVALUATION.md` F2). Bracket depth measured as well as its
+syntax trees on every language here, so nothing needs the process boundary it would require.
 """
 
 from __future__ import annotations
@@ -70,7 +91,7 @@ from markdown_it import MarkdownIt
 from eulen.knowledge.ingestion.parsers import BlockKind, ParsedBlock, TextSyntax
 
 MAXIMUM_STRUCTURED_CHARACTERS: Final = 1_048_576
-"""The longest Python or Markdown file read for its structure, in characters.
+"""The longest Python, Markdown or bracket-language file read for its structure, in characters.
 
 Both readers cost what the file's *tokens* cost, not what its bytes do, and a file at the
 25 MiB upload cap is generated rather than written. `markdown-it-py` keeps a token per block:
@@ -92,20 +113,102 @@ a lone `\\r` is part of the line it sits on, as it is to the tokenizer."""
 _MARKDOWN_LINE: Final = re.compile(r"[^\r\n]*(?:\r\n?|\n)|[^\r\n]+")
 """A line as `markdown-it-py` numbers it: it normalises `\\r\\n` and `\\r` to `\\n` first."""
 
+MAXIMUM_DESCENT: Final = 16
+"""How many levels inside a bracketed unit a long one is divided at.
+
+Real code is divided at a class's members or an `impl`'s functions, two or three levels in. A
+unit still too long sixteen levels down is a constructed input, and is left to the chunker's
+line cuts rather than followed one bracket at a time.
+"""
+
+# Every token pattern is possessive and, once started, always matches — at its closing
+# delimiter, or at the end of its line or of the text where it has none. Nothing backtracks,
+# so the scan is linear and keeps no backtracking stack whatever the input.
+_LINE_COMMENT: Final = r"//[^\n]*+"
+_BLOCK_COMMENT: Final = r"/\*[^*]*+(?:\*(?!/)[^*]*+)*+(?:\*/|\Z)"
+_DOUBLE_QUOTED: Final = r'"(?:[^"\\\n]++|\\.)*+"?'
+_CHARACTER: Final = r"'(?:[^'\\\n]|\\.)'"
+_SINGLE_QUOTED: Final = r"'(?:[^'\\\n]++|\\.)*+'?"
+_BACKQUOTED: Final = r"`(?:[^`\\]++|\\.)*+(?:`|\Z)"
+_TEXT_BLOCK: Final = r'"""[^"]*+(?:"(?!"")[^"]*+)*+(?:"""|\Z)'
+_RUST_RAW: Final = (
+    r'r"[^"]*+(?:"|\Z)'
+    r'|r#"[^"]*+(?:"(?!#)[^"]*+)*+(?:"#|\Z)'
+    r'|r##"[^"]*+(?:"(?!##)[^"]*+)*+(?:"##|\Z)'
+)
+# A regex literal opens only where a value is expected — after an operator, a bracket or
+# `return` — so `a / b` is division. Its character classes may hold `/` and brackets; one left
+# open runs to the end of its line rather than failing, so it is never retried.
+_REGEX_LITERAL: Final = (
+    r"(?:(?<=[(,=:\[!&|?{};+\-*%<>~^])|(?<=\breturn))[ \t]*+"
+    r"/(?![/*])(?:[^/\\\n\[]++|\\.|\[(?:[^\]\\\n]++|\\.)*+(?:\]|(?=\n)|\Z))*+"
+    r"(?:/[A-Za-z]*+|(?=\n)|\Z)"
+)
+
+_FAMILIES: Final[dict[TextSyntax, tuple[str, ...]]] = {
+    # A single quote is a character literal here, so a Rust lifetime (`'a`) is never a string.
+    TextSyntax.C_LIKE: (_LINE_COMMENT, _BLOCK_COMMENT, _DOUBLE_QUOTED, _CHARACTER),
+    TextSyntax.RUST: (_LINE_COMMENT, _BLOCK_COMMENT, _RUST_RAW, _DOUBLE_QUOTED, _CHARACTER),
+    TextSyntax.GO: (_LINE_COMMENT, _BLOCK_COMMENT, _DOUBLE_QUOTED, _BACKQUOTED, _CHARACTER),
+    TextSyntax.JVM: (_LINE_COMMENT, _BLOCK_COMMENT, _TEXT_BLOCK, _DOUBLE_QUOTED, _CHARACTER),
+    TextSyntax.SCRIPT: (
+        _LINE_COMMENT,
+        _BLOCK_COMMENT,
+        _REGEX_LITERAL,
+        _DOUBLE_QUOTED,
+        _SINGLE_QUOTED,
+        _BACKQUOTED,
+    ),
+    TextSyntax.PHP: (
+        _LINE_COMMENT,
+        r"#(?!\[)[^\n]*+",
+        _BLOCK_COMMENT,
+        _DOUBLE_QUOTED,
+        _SINGLE_QUOTED,
+    ),
+    TextSyntax.CSS: (_BLOCK_COMMENT, _DOUBLE_QUOTED, _SINGLE_QUOTED),
+}
+"""Per family, the spans whose brackets do not count: its comments and its string forms."""
+
+_LEXERS: Final[dict[TextSyntax, re.Pattern[str]]] = {
+    syntax: re.compile("|".join([*(f"(?:{part})" for part in parts), r"([{}()\[\]])", r"(\n)"]))
+    for syntax, parts in _FAMILIES.items()
+}
+"""Each family's lexer: a string or comment, else a bracket (group 1), else a line end (group 2)."""
+
+_BRACKETED: Final[dict[str, TextSyntax]] = {
+    **dict.fromkeys((".c", ".h", ".cpp", ".hpp", ".cs"), TextSyntax.C_LIKE),
+    ".rs": TextSyntax.RUST,
+    ".go": TextSyntax.GO,
+    **dict.fromkeys((".java", ".kt", ".swift"), TextSyntax.JVM),
+    **dict.fromkeys((".js", ".jsx", ".ts", ".tsx"), TextSyntax.SCRIPT),
+    ".php": TextSyntax.PHP,
+    ".css": TextSyntax.CSS,
+}
+"""The `text/x-source` extensions read by bracket depth, each with its family (§32.99).
+
+The rest of that type — shell, Ruby, R, SQL, HTML, XML, JSON, YAML, TOML and `.m` — stays on
+indented source: shell measured worse by bracket depth than by blank lines, and the others
+were not measured.
+"""
+
 
 def syntax_for(mime: str, filename: str | None) -> TextSyntax:
     """The structure a text-route file is read along, from its accepted type and its name.
 
-    The MIME type is the sniffed, verified one and decides Markdown on its own. Python shares
-    `text/x-source` with every other language, so only the name can tell it apart; a file
-    whose name was lost or cut short is read as source, which is what it is.
+    The MIME type is the sniffed, verified one and decides Markdown on its own. Python and the
+    bracket languages share `text/x-source` with every other language, so only the name can
+    tell them apart; a file whose name was lost or cut short is read as source, which is what
+    it is.
     """
     if mime == MARKDOWN_MIME:
         return TextSyntax.MARKDOWN
     if mime == SOURCE_MIME:
-        if filename is not None and filename.strip().lower().endswith(".py"):
+        name = (filename or "").strip().lower()
+        if name.endswith(".py"):
             return TextSyntax.PYTHON
-        return TextSyntax.SOURCE
+        suffix = name[name.rfind(".") :] if "." in name else ""
+        return _BRACKETED.get(suffix, TextSyntax.SOURCE)
     return TextSyntax.PROSE
 
 
@@ -114,9 +217,9 @@ def structured_blocks(
 ) -> tuple[ParsedBlock, ...]:
     """`text` as exact, preformatted slices along `syntax`'s structure.
 
-    `target_characters` is the chunk target: a Python definition at or under it stays one
-    block, and only a longer one is divided. `TextSyntax.PROSE` has no structure to follow
-    here and is the caller's to read.
+    `target_characters` is the chunk target: a Python definition or a bracketed unit at or
+    under it stays one block, and only a longer one is divided. `TextSyntax.PROSE` has no
+    structure to follow here and is the caller's to read.
     """
     if syntax is TextSyntax.PROSE:
         raise ValueError("prose has no structure to follow; it is read as paragraphs")
@@ -132,6 +235,8 @@ def structured_blocks(
             return source_blocks(text)
     if syntax is TextSyntax.MARKDOWN:
         return _markdown_blocks(text)
+    if syntax in _LEXERS:
+        return _bracketed_blocks(text, syntax, target_characters)
     return source_blocks(text)
 
 
@@ -251,6 +356,85 @@ def _lifted(statement: _Statement, comments: dict[int, int], floor: int) -> int:
     return row
 
 
+def _bracket_depths(text: str, syntax: TextSyntax) -> tuple[list[int], list[str]] | None:
+    """Per line: the bracket depth it opens at, and the last bracket it holds (or `s` for a
+    string or comment, `""` for neither). `None` where the brackets do not balance."""
+    depths = [0]
+    ends: list[str] = []
+    depth = 0
+    last = ""
+    for match in _LEXERS[syntax].finditer(text):
+        bracket, newline = match.group(1), match.group(2)
+        if newline:
+            ends.append(last)
+            depths.append(depth)
+            last = ""
+        elif bracket:
+            depth += 1 if bracket in "{([" else -1
+            if depth < 0:
+                return None
+            last = bracket
+        else:
+            last = "s"
+            # A comment or a string can span lines; each line it crosses keeps the depth.
+            for _ in range(match.group(0).count("\n")):
+                ends.append(last)
+                depths.append(depth)
+    ends.append(last)
+    return (depths, ends) if depth == 0 else None
+
+
+def _closes(line: str, end: str) -> bool:
+    """Whether `line` ends a statement, so the line after it may open a unit of its own."""
+    return end in ("}", "]") or line.rstrip().endswith((";", "}", "},", "];"))
+
+
+def _bracketed_blocks(text: str, syntax: TextSyntax, target: int) -> tuple[ParsedBlock, ...]:
+    """`text` divided where its bracket depth returns to a unit's own level.
+
+    A unit opens at a non-blank line at the level that follows a blank line or a line that
+    closed a statement; one longer than `target` is divided the same way one level inside it,
+    to `MAXIMUM_DESCENT` levels. A file whose brackets do not balance is read as indented
+    source.
+    """
+    lines = _LINE.findall(text)
+    measured = _bracket_depths(text, syntax)
+    if measured is None:
+        return source_blocks(text)
+    depths, ends = measured
+    starts: set[int] = {0}
+
+    def units(low: int, high: int, level: int, descent: int) -> None:
+        heads = [
+            index
+            for index in range(low, high)
+            if lines[index].strip()
+            and depths[index] == level
+            and (
+                index == low
+                or not lines[index - 1].strip()
+                or _closes(lines[index - 1], ends[index - 1])
+            )
+        ]
+        starts.update(heads)
+        for head, end in zip(heads, [*heads[1:], high], strict=True):
+            if descent >= MAXIMUM_DESCENT or sum(len(line) for line in lines[head:end]) <= target:
+                continue
+            # Found by scanning rather than collected: a list per level, held through the
+            # recursion beneath it, measured 438 MiB on a megabyte of nested braces.
+            first = next(
+                (i for i in range(head + 1, end) if depths[i] > level and lines[i].strip()), None
+            )
+            if first is not None:
+                inner = min(
+                    depths[i] for i in range(first, end) if depths[i] > level and lines[i].strip()
+                )
+                units(first, end, inner, descent + 1)
+
+    units(0, len(lines), 0, 0)
+    return _slices(lines, [(start, BlockKind.PREFORMATTED) for start in sorted(starts)])
+
+
 def _markdown_blocks(text: str) -> tuple[ParsedBlock, ...]:
     # Constructed per call rather than shared: a parser instance holds mutable rule state,
     # and extraction runs on worker threads.
@@ -292,6 +476,7 @@ def _slices(
 
 __all__ = [
     "MARKDOWN_MIME",
+    "MAXIMUM_DESCENT",
     "MAXIMUM_STRUCTURED_CHARACTERS",
     "SOURCE_MIME",
     "source_blocks",

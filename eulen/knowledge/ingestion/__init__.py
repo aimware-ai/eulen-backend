@@ -30,7 +30,7 @@ unreachable by a student.
 
 from typing import Final
 
-INGESTION_VERSION: Final = 4
+INGESTION_VERSION: Final = 5
 """The version of the pipeline whose output a `corpus_documents` row records
 (`corpus_documents.ingestion_version`).
 
@@ -72,4 +72,9 @@ retry policy, a log line, a limit) leaves it alone.
   column zero at each block (`source.py`). A book is read again once; as for `3`, its scanned
   pages come from the OCR checkpoint, and no production corpus existed when this shipped
   (2026-10-19).
+- `5` — on the text route, C, C++, C#, Rust, Go, Java, Kotlin, Swift, JavaScript, TypeScript, PHP
+  and CSS files are divided where their brackets close instead of at every blank line, so a
+  function holding a blank line stays one block (§32.99). Only text-route uploads change; a book
+  is read again once under the same terms as `4`, and no production corpus existed when this
+  shipped (2026-10-20).
 """
