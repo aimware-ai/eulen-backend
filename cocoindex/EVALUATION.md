@@ -114,6 +114,28 @@ Eulen's current path, run on the seven H2/H3 inputs of the table that are not ab
 | F2, superseded (2026-10-20) | **Not adopted; its capability delivered natively** (founders, 2026-10-20; `EULEN_BACKEND_ARCHITECTURE.md` §32.99; issue #11 closed). A bracket-depth splitter in `source.py` — a linear, possessive regex lexer per family that counts only brackets outside strings and comments — keeps 99.5 % of 4,503 tree-sitter units whole in one chunk across C, C++, C#, Rust, Go, Java, Kotlin, Swift, JavaScript, TypeScript, PHP and CSS, against 99.0 % for `RecursiveSplitter` on the same files (99.5 % on the four languages it was written against and on the eight held out), with no dependency, no native code and no process boundary. tree-sitter's own Python bindings were also run on the H1 inputs and segfault (exit 139), so the hazard is in tree-sitter's external scanners, not in this package's build. |
 | R1–R24 | Unchanged; nothing rejected was implemented. |
 
+### Future evaluation backlog — unverified coverage gap (recorded 2026-10-20)
+
+**Classification: an unverified coverage gap — not a proven defect, and not a mandatory implementation task.** The nine `text/x-source` types below were never measured, by this evaluation or by the adoption work. Each is read today as indented source (`EULEN_BACKEND_ARCHITECTURE.md` §32.98: blank-line blocks, exact slices, indentation and line ends kept), and that read is not known to be wrong for any of them. Nobody has measured how often a unit is split across chunks, so there is no evidence that a structure-aware read would gain anything, nor that it would justify its cost. The entries are research questions for a later evaluation, decided on measurement as F1 and §32.99 were. None of them reopens a `[DECIDED]` item or §32.99's choices. Shell is not listed: it was measured, and stays on the indented-source read by decision (§32.99, ruled-out item (e)).
+
+| Type (extensions) | Read today | What an evaluation would have to establish |
+|---|---|---|
+| Ruby (`.rb`) | indented source | Whether `def`/`class`/`module` … `end` units holding blank lines are split across chunks, and how often. Ruby blocks are delimited by keywords as well as braces, so bracket depth alone is not expected to apply; this is the shell case, which measured worse by bracket depth. |
+| R (`.r`) | indented source | Whether functions (`name <- function(…) { … }`) holding blank lines are split. R is brace-delimited with `#` comments, so a bracket family might apply, but no family was measured for it. |
+| SQL (`.sql`) | indented source | Whether statements and procedure bodies (`BEGIN … END`, dialect-specific) holding blank lines are split. The natural unit is the `;`-terminated statement; dialect variation (PL/pgSQL, T-SQL) is the open question. |
+| HTML (`.html`) | indented source | Whether elements spanning blank lines are split. Units would follow tag nesting, which needs a tag-aware read (void elements, unclosed tags, embedded `<script>`/`<style>`), not bracket depth. |
+| XML (`.xml`) | indented source | As HTML, with well-formed nesting. Whether element-depth units improve on blank-line blocks for the files students actually upload is unmeasured. |
+| JSON (`.json`) | indented source | Whether top-level members or array elements are split across chunks. JSON is bracket-delimited with only `"…"` strings, so it is the closest to §32.99's method, but no corpus was run. |
+| YAML (`.yaml`, `.yml`) | indented source | Whether top-level mappings holding blank lines are split. Units follow indentation, not brackets. tree-sitter's YAML grammar crashes on deep nesting (F2, H1), so it is unfit as an in-process reader or ground truth on untrusted input. |
+| TOML (`.toml`) | indented source | Whether `[table]` sections are split. Tables usually hold no blank lines, so the blank-line read may already keep them whole; that is unmeasured. |
+| `.m` | indented source | Which language the files are first: Objective-C (brace-delimited) or MATLAB/Octave (`function` … `end`). The extension alone cannot tell, so any routing would need content evidence. |
+
+**Method, if the backlog is taken up:** the §32.99 protocol.
+- Score per type against independent ground truth: the share of units of at most 1,400 characters kept whole in one chunk.
+- Compare against the indented-source read, on a corpus drawn from public projects, with a held-out split.
+- Run adversarial inputs at the 1 MiB structure bound.
+- Change a type's read only where the measured gain is material and the reader is linear and native.
+
 ## 2. Rejected
 
 | ID | Item and source location | Proof of rejection |
