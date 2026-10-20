@@ -38,7 +38,7 @@
     },
     "eulen/knowledge/ingestion/chunking.py": {
       "measured": "dc3e55c906311e1e2c92db7c84c15b9f5b22f8fd24b5bcedf730004fa68e0ca2",
-      "current": "fb01b5fdf400bac46315366c1cf85e74c65b0852c2c5bece05b99b701acf3f61",
+      "current": "6640c39e5e6c894f53affaeed52d1ba0fd73f0620310ff10fe2eb774acfd0c14",
       "commit": "4c2f3180f86d9dcf552f3449c252c8550ca3cc47",
       "surface": "237c04c9619e0f44bdf2fe5607ea0912d6603cfa700174a8ac8b83ea1ad27c7c"
     }

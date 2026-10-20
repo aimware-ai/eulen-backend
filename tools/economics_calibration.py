@@ -53,6 +53,7 @@ import hashlib
 import importlib
 import io
 import json
+import os
 import random
 import subprocess
 import sys
@@ -944,6 +945,41 @@ A child, never the session: importing a past revision replaces `eulen` and `tool
 in `sys.modules`, and a pytest session holds live references to both.
 """
 
+_CHILD_ENVIRONMENT: Final[dict[str, str]] = {
+    name: os.environ[name]
+    for name in (
+        "PATH",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "HOME",
+        "USERPROFILE",
+        "PATHEXT",
+        "COMSPEC",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        "PYTHONIOENCODING",
+        "PYTHONUTF8",
+    )
+    if name in os.environ
+}
+"""The environment the scoring child runs in: enough to start an interpreter, nothing more.
+
+The child **imports a past revision's code and runs its extractors**, and that revision is
+any ancestor of HEAD — so a commit reachable from a pull request's history reaches this
+process, and in the gate it would otherwise inherit every credential the job exports. An
+allowlist rather than a list of variables to strip: settings are added over time, and the
+next credential added would be inherited without anyone deciding it should be. A name this
+list does not hold is absent, so the default is that the child cannot read it.
+
+What the child needs is nothing but an interpreter: the extractors are pure functions over a
+module and their fixtures are literals in this file, so no configuration belongs to the
+computation. A revision that reads a credential while scoring fails here rather than being
+scored with one.
+"""
+
 
 def surface_at_revision(path: str, commit: str) -> str | None:
     """The model-facing digest `path` sent at `commit`, recomputed rather than believed.
@@ -1012,6 +1048,7 @@ def surface_at_revision(path: str, commit: str) -> str | None:
             cwd=root,
             capture_output=True,
             text=True,
+            env=_CHILD_ENVIRONMENT,
         )
     if result.returncode != 0:
         raise RuntimeError(f"scoring {path} as it was at {commit} failed: {result.stderr}")
