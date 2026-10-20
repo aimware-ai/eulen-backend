@@ -29,7 +29,9 @@ like evidence and are not, so the run errors rather than footnoting them.
 **Tier 2 gates on how much was scored as well as on what the scores say.** A mean over the
 few samples a failing judge answered clears every floor, so the manifest's `tier2_min_coverage`
 sets the smallest share of a metric's eligible samples that must be scored, per language and
-per metric; a run below it exits `1` like any other breach.
+per metric; a run below it exits `1` like any other breach. A turn that retrieved nothing is not
+asked about on the context metrics, so their coverage cannot see it: `tier2_min_retrieval` sets
+the smallest share of a language's samples that must have retrieved a passage at all.
 
 **Tier 2's spend is §18.9 Group D, and it reaches §25.2's stream through the
 *in-application* path** (§32.72). Unlike the offline scripts in `tools/spend.py`, Tier 2
