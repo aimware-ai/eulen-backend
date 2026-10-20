@@ -41,6 +41,19 @@ def test_the_scanner_is_pinned_to_an_exact_version_and_reads_offline() -> None:
     assert "--no-exit-codes" not in command, "a finding must fail the job"
 
 
+def test_the_scanner_loads_no_configuration_the_reviewed_tree_supplies() -> None:
+    """A `zizmor.yml` in the tree is attacker-controlled input to the gate.
+
+    zizmor discovers its configuration from the scanned paths, so a pull request could add
+    one that disables audits and have the gate pass over its own changes. `--no-config`
+    reads none of it; ignore comments are honoured from the source instead, which is what
+    the seven calibrated suppressions rely on.
+    """
+    command = " ".join(str(_step()["run"]).split())
+
+    assert "--no-config" in command
+
+
 def test_the_gate_publishes_nothing_and_needs_no_credential() -> None:
     job = _jobs()["workflow-security"]
 
@@ -54,12 +67,29 @@ def test_build_cannot_run_without_the_workflow_gate() -> None:
 
 SUPPRESSION = re.compile(r"#\s*zizmor: ignore\[(\w+)\]")
 
+ACCEPTED_AUDITS = {"artipacked"}
+"""The only audit id the calibration accepted a suppression for: a checkout whose token must
+persist because the job commits its evidence to a branch of its own. A suppression for any
+other audit is a new decision, and it has to be made deliberately rather than inherited."""
 
-def test_every_suppression_states_its_audit_and_carries_a_reason() -> None:
-    """A suppression is a decision. Each names the audit it silences, and the comment block
-    above it says why the finding is not a defect — never a bare marker."""
+
+def test_no_configuration_file_could_disable_an_audit_from_inside_the_tree() -> None:
+    """`--no-config` is what makes this safe, but a config file in the tree is still a trap
+    for anyone who runs zizmor by hand: they would audit under settings the code supplied."""
+    configs = [
+        path.relative_to(ROOT)
+        for path in ROOT.rglob("zizmor.y*ml")
+        if path.is_file() and ".git" not in path.parts
+    ]
+
+    assert configs == []
+
+
+def test_every_suppression_is_one_the_calibration_approved_and_states_a_reason() -> None:
+    """A suppression is a decision. Each names an audit the calibration accepted, and the
+    comment block above it says why the finding is not a defect — never a bare marker."""
     offenders: list[str] = []
-    for path in sorted((ROOT / ".github").rglob("*.yml")):
+    for path in sorted((ROOT / ".github").rglob("*.y*ml")):
         lines = path.read_text(encoding="utf-8").splitlines()
         for index, line in enumerate(lines):
             found = SUPPRESSION.search(line)
@@ -67,7 +97,7 @@ def test_every_suppression_states_its_audit_and_carries_a_reason() -> None:
                 continue
             above = [text.strip() for text in lines[max(0, index - 4) : index] if text.strip()]
             reasoning = " ".join(text.lstrip("# ").strip() for text in above)
-            if len(reasoning.split()) < 8:
+            if found.group(1) not in ACCEPTED_AUDITS or len(reasoning.split()) < 8:
                 offenders.append(f"{path.relative_to(ROOT)}:{index + 1}")
 
     assert offenders == []

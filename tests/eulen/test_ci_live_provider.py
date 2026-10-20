@@ -52,24 +52,68 @@ def test_the_step_stops_the_run_when_any_is_missing() -> None:
     assert "secrets." not in script, "a secret interpolated into a script is script, not data"
 
 
-def test_the_check_exports_nothing_to_the_job_wide_environment() -> None:
-    """`$GITHUB_ENV` is job-wide: a credential written there is readable by every later step.
+CREDENTIALS = {
+    "INFERENCE_BASE_URL",
+    "INFERENCE_API_KEY",
+    "INFERENCE_MODEL",
+    "OBJECT_STORAGE_ENDPOINT",
+    "OBJECT_STORAGE_ACCESS_KEY_ID",
+    "OBJECT_STORAGE_SECRET_ACCESS_KEY",
+    "OBJECT_STORAGE_BUCKET",
+}
+"""Both credential sets the `test` job holds: the live provider's and object storage's."""
 
-    The presence check proves the secrets exist; the pytest step is what names them, in
-    its own `env:`, so the other steps of the job hold no key at all.
+PRESENCE_CHECKS = {"Inference provider", "Object storage"}
+
+
+def _secret_readers() -> dict[str, set[str]]:
+    """Every step that can read a secret, by step name, from any field that reaches a shell.
+
+    `env:` and `with:` are interpolated into the step and `run:` is the script itself, so
+    all three are scanned — a guard that looked only at `env:` would miss a secret passed to
+    an action's input or interpolated into a command.
     """
-    assert '>> "$GITHUB_ENV"' not in str(_step()["run"])
+    readers: dict[str, set[str]] = {}
+    for step in _steps():
+        surface = str({key: step.get(key) for key in ("env", "with", "run")})
+        found = set(re.findall(r"secrets\.([A-Z0-9_]+)", surface)) & CREDENTIALS
+        if found:
+            readers[str(step.get("name"))] = found
+    return readers
 
 
-def test_the_credentials_are_named_only_by_the_step_that_runs_the_tests() -> None:
-    secret_names = {"INFERENCE_BASE_URL", "INFERENCE_API_KEY", "INFERENCE_MODEL"}
-    holders = sorted(
-        str(step["name"])
+def test_the_credentials_are_read_only_by_their_presence_check_and_the_tests() -> None:
+    """A credential reaches the run by two routes and no others.
+
+    The presence check proves it exists, failing by name when it does not; the pytest step
+    is what gives it to the tests, in its own `env:`. Every other step of the job reaches
+    neither — which is the whole point of narrowing it from the job-wide `$GITHUB_ENV`.
+    """
+    provider = {"INFERENCE_BASE_URL", "INFERENCE_API_KEY", "INFERENCE_MODEL"}
+    storage = {
+        "OBJECT_STORAGE_ENDPOINT",
+        "OBJECT_STORAGE_ACCESS_KEY_ID",
+        "OBJECT_STORAGE_SECRET_ACCESS_KEY",
+        "OBJECT_STORAGE_BUCKET",
+    }
+
+    assert _secret_readers() == {
+        "Inference provider": provider,
+        "Object storage": storage,
+        "pytest": provider | storage,
+    }
+
+
+def test_no_step_writes_a_credential_into_the_job_wide_environment() -> None:
+    """`$GITHUB_ENV` outlives the step that writes it, and is readable by every later one."""
+    writers = [
+        str(step.get("name"))
         for step in _steps()
-        if secret_names & set(re.findall(r"secrets\.([A-Z0-9_]+)", str(step.get("env", {}))))
-    )
+        if "$GITHUB_ENV" in str(step.get("run", ""))
+        and re.search(r"OBJECT_STORAGE_|INFERENCE_", str(step.get("run", "")))
+    ]
 
-    assert holders == ["Inference provider", "pytest"]
+    assert writers == []
 
 
 def test_the_variables_exist_before_pytest_reads_them() -> None:

@@ -421,15 +421,26 @@ jobs:
   # nobody noticing. `zizmor` is that gate.
   #
   # **Pinned, and auditing offline.** A scanner whose findings move with its version is one
-  # whose pass means nothing, so the version is exact. `--offline` means the audit itself
-  # makes no GitHub API call: it reads the files in this checkout, so the gate's answer is a
-  # property of the commit rather than of a remote service's availability on the day. (The
-  # tool itself is still fetched from the index, at that pinned version.) The calibration
-  # that fixed both was made with this exact command over every workflow here and the
-  # `r2-artifact` action: zero findings, seven `artipacked` suppressions each carrying its
-  # reason inline. Each is a checkout whose token must persist because the job commits its
-  # evidence to a branch of its own, and none uploads anything containing `.git` — that
-  # sentence is the whole justification, and it is written at each site.
+  # whose pass means nothing, so the version is exact — and it covers the whole resolved set,
+  # not only the named package: `zizmor` is a binary wheel with no runtime dependencies at
+  # all (`requires_dist: None` on its 1.31.1 metadata), so there is no transitive graph left
+  # unpinned behind the `==`. `--offline` means the audit itself makes no GitHub API call:
+  # it reads the files in this checkout, so the gate's answer is a property of the commit
+  # rather than of a remote service's availability on the day.
+  #
+  # **`--no-config` is the security half, not a convenience.** Configuration is discovered
+  # from the scanned tree, so without it a pull request could add a `zizmor.yml` that turns
+  # audits off and have the gate pass over its own changes — the scanner would be reading
+  # instructions the code under review supplied. Ignore comments still apply (they are
+  # honoured from the source, not from configuration), which is why the seven `artipacked`
+  # suppressions keep working.
+  #
+  # The calibration that fixed the version and the suppressions was made with this exact
+  # command over every workflow here and the `r2-artifact` action: zero findings, seven
+  # `artipacked` suppressions each carrying its reason inline. Each is a checkout whose
+  # token must persist because the job commits its evidence to a branch of its own, and
+  # none uploads anything containing `.git` — that sentence is the whole justification, and
+  # it is written at each site.
   #
   # It runs beside `lint` rather than behind it, like `audit`: it reads YAML, installs
   # nothing, and a workflow defect is not made clearer by a lint failure reported first.
@@ -452,7 +463,7 @@ jobs:
       # calibrated against; `--no-exit-codes` is deliberately not passed, so a finding fails
       # this job. A new suppression is a decision, and it has to be written at the site.
       - name: Audit the workflows and composite actions
-        run: uvx --from "zizmor==1.31.1" zizmor --offline --persona=regular .github/
+        run: uvx --from "zizmor==1.31.1" zizmor --offline --no-config --persona=regular .github/
 
   # numbat F1: the locked set is audited on every run, at a pinned scanner version, so a new
   # advisory against a package already in the tree fails this gate rather than being found by
