@@ -805,11 +805,46 @@ _SOURCE_FILES: Final[tuple[tuple[str, str], ...]] = (
     ),
     ("source", "server:\n  port: 80\n\n  host: example\n  limits:\n    cpu: 2\n"),
     ("python", 'def unfinished(value):\n    first = value\n\n    return """never closed\n'),
+    (
+        "go",
+        "package main\n\ntype Service struct {\n"
+        + "".join(
+            f"\t// Scale{index} scales by {index}.\n"
+            f"\tfunc (s *Service) Scale{index}(v int) int {{\n"
+            f"\t\traw := `}} {{`\n\n\t\treturn v * {index}\n\t}}\n\n"
+            for index in range(24)
+        )
+        + "}\n",
+    ),
+    (
+        "script",
+        "function match(value) {\n  const opener = /[{(]/;\n\n  return `${value} }` + '}';\n}\n\n"
+        "const next = () => {\n  return 1;\n};\n",
+    ),
+    (
+        "rust",
+        "fn longest<'a>(a: &'a str, b: &'a str) -> &'a str {\n    let raw = r#\"} {\"#;\n\n"
+        "    if a.len() > b.len() { a } else { b }\n}\n",
+    ),
+    (
+        "c_like",
+        "int close(void) {\n    char brace = '}';\n\n    return puts(\"}\");  /* { */\n}\n",
+    ),
+    (
+        "jvm",
+        'class Shapes {\n    String block() {\n        String t = """\n  } {\n  """;\n\n'
+        "        return t;\n    }\n}\n",
+    ),
+    ("php", "<?php\n\nfunction render($x) {\n    # {\n\n    return '}';\n}\n"),
+    ("css", '.quote::after {\n  content: "}";\n\n  color: red;\n}\n'),
+    ("c_like", "int broken(void) {\n    if (x) {\n\n    return 1;\n}\n"),
 )
 """The files `source.py` is read over: a Python module with a decorated, commented function
 and a class longer than a chunk, a Markdown file with a reference definition, a heading, a
 paragraph, a fenced block and a nested list, an indented YAML file, and a Python file the
-tokenizer refuses — one per branch the module takes."""
+tokenizer refuses; then one file per bracket family, holding brackets in each string and
+comment form that family has (the Go one longer than a chunk, so divided at its members), and
+a C file whose brackets do not balance — one per branch the module takes."""
 
 
 def _source_sends(module: Any) -> dict[str, Any]:
@@ -834,7 +869,20 @@ def _source_sends(module: Any) -> dict[str, Any]:
         "syntax": {
             f"{mime} {name}": module.syntax_for(mime, name).value
             for mime in ("text/plain", "text/markdown", "text/x-source")
-            for name in ("notes.md", "solver.py", "config.yaml", None)
+            for name in (
+                "notes.md",
+                "solver.py",
+                "config.yaml",
+                "main.go",
+                "app.tsx",
+                "lib.rs",
+                "Main.kt",
+                "vector.hpp",
+                "index.php",
+                "site.css",
+                "deploy.sh",
+                None,
+            )
         },
     }
 

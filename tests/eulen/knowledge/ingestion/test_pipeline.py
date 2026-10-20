@@ -344,6 +344,40 @@ def test_a_python_upload_is_chunked_along_its_definitions() -> None:
         assert any(function in chunk for chunk in chunks), f"step_{index} was divided"
 
 
+_GO = "".join(
+    f"func step{index}(value int) int {{\n"
+    + "".join(
+        f"\tfirst{line} := value + {line} // the first half\n" for line in range(3 + index % 3)
+    )
+    + "\n"
+    + "".join(
+        f"\tsecond{line} := first{line} * 2 // the second half\n" for line in range(3 + index % 4)
+    )
+    + "\treturn value\n}\n\n"
+    for index in range(16)
+)
+"""Go functions that each hold a blank line, of varied length, several to a chunk."""
+
+
+def _go_read(filename: str | None) -> tuple[str, ...]:
+    pipeline = Pipeline(parsers={IngestionRoute.TEXT: TextParser()}, chunk_characters=_TARGET)
+    extraction = pipeline.extract(_GO.encode(), declared_mime="text/x-source", filename=filename)
+    return tuple(piece.text for piece in extraction.chunks)
+
+
+def test_a_go_upload_is_chunked_where_its_brackets_close() -> None:
+    """A bracket language's name routes it to its family (§32.99), and each function lands
+    whole in a chunk — which blank-line blocks, under a name the route does not know, do not
+    manage."""
+    functions = [function + "}" for function in _GO.split("}\n\n") if function.strip()]
+
+    def whole(chunks: tuple[str, ...]) -> int:
+        return sum(any(function in chunk for chunk in chunks) for function in functions)
+
+    assert whole(_go_read("main.go")) == len(functions)
+    assert whole(_go_read("main.unknown")) < len(functions)
+
+
 def test_a_source_upload_keeps_its_indentation_whatever_its_name() -> None:
     for filename in ("solver.go", None):
         chunks = _functions_read(filename)
