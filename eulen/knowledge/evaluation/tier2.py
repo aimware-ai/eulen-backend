@@ -144,6 +144,19 @@ failed run passed the gate, because a floor on a mean says nothing about how man
 the mean of.
 """
 
+MINIMUM_RETRIEVAL: Final = "tier2_min_retrieval"
+"""The manifest key for the smallest share of a language's samples that must have retrieved.
+
+**[DECIDED — founder, 2026-10-20]:** a floor on the share of turns whose retrieval put at least
+one passage in region B, held per language and read from the gold set's manifest beside the
+other `tier2_*` floors. Every gold pair is answerable from the corpus, so a turn that retrieved
+nothing is a retrieval miss; the context metrics leave it out of their denominator (`ragas`
+refuses it), which let their means rise as retrieval got worse. Tier 1 gates the same property
+on the lexical arm alone, and cannot see the turn path — assembly, the descent, live sources —
+that this reads. The number is derived from a fresh generation, not from the 2026-09-09 one,
+which predates the relevance floor's rework (`eval/gold/v2/validation/generation.json`).
+"""
+
 
 class ArabicJudgeUnvalidatedError(RuntimeError):
     """An Arabic Tier-2 run was requested without a recorded judge agreement rate.
@@ -287,6 +300,19 @@ class LanguageScores:
         """
         return self.eligible.get(metric, self.samples)
 
+    def retrieved(self, metrics: Sequence[str]) -> int | None:
+        """How many samples retrieved at least one passage, or `None` where the report cannot say.
+
+        Read off the context metrics' `eligible` counts, which `Sample.can_be_asked` defines as
+        exactly those samples, so the two cannot disagree. Unlike `eligible_count` there is no
+        fallback to `samples`: an unrecorded count read as "all of them" would excuse a
+        shortfall, and a gate on retrieval has to be able to refuse a report that omits it.
+        """
+        counted = [name for name in metrics if name in CONTEXT_METRICS]
+        if not counted or any(name not in self.eligible for name in counted):
+            return None
+        return min(self.eligible[name] for name in counted)
+
     def as_json(self) -> dict[str, object]:
         """Every metric the run asked about, scored or not.
 
@@ -295,8 +321,10 @@ class LanguageScores:
         the report that named it as a breach.
         """
         names = sorted(self.eligible.keys() | self.scores.keys())
+        retrieved = self.retrieved(names)
         return {
             "samples": self.samples,
+            **({} if retrieved is None else {"retrieved": retrieved}),
             "eligible": {name: self.eligible_count(name) for name in names},
             "scored": {name: self.scored.get(name, 0) for name in names},
             "unscored": {
@@ -304,6 +332,25 @@ class LanguageScores:
             },
             **{name: round(value, 4) for name, value in sorted(self.scores.items())},
         }
+
+
+def _minimum_fraction(
+    thresholds: Mapping[str, float], key: str, language: str, breaches: list[str]
+) -> float | None:
+    """A configured minimum that is a fraction in (0, 1], or `None` after recording why not.
+
+    A missing minimum is a breach, as a missing floor is, and so is one no run could be held
+    to — zero, negative, above one, NaN or infinite — because a gate set so that it cannot
+    fail reads as a gate that passed.
+    """
+    value = thresholds.get(key)
+    if value is None:
+        breaches.append(f"{language} has no configured {key} minimum")
+        return None
+    if not 0.0 < value <= 1.0:
+        breaches.append(f"{language} {key} {value!r} is not a fraction in (0, 1]")
+        return None
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,13 +387,15 @@ class Report:
     def failures(self, thresholds: dict[str, float]) -> tuple[str, ...]:
         """Everything that makes this run not a pass, per language (§22.1, §10.13).
 
-        **Four distinct ways to fail, and silence used to mean only the first.** A metric
+        **Five distinct ways to fail, and silence used to mean only the first.** A metric
         below its floor is the obvious one. The others are absences, and a gate that
         reported them as green is a gate that opens when it stops measuring:
 
         - a metric the run was configured to score that produced no number at all,
-        - a metric with no configured floor, and
-        - a metric scored over too small a share of the samples it could be asked about.
+        - a metric with no configured floor,
+        - a metric scored over too small a share of the samples it could be asked about, and
+        - a language in which too few turns retrieved a passage for the context metrics to
+          have anything to say about.
 
         The second is what made §32.45's "gates releases" untrue in practice: the manifest
         carried no `tier2_*` key, every lookup returned `None`, and `breaches: []` meant
@@ -354,23 +403,28 @@ class Report:
         shape one level down: a floor on a mean says nothing about how many samples it is
         the mean of, so a run in which nine judge calls in ten failed passed on the tenth.
         `score_one` tolerates an isolated failure by design; `MINIMUM_COVERAGE` is how much
-        of that tolerance the gate allows. §22.1 makes the two languages equal, so each is
-        required to carry every metric, at that coverage, independently — an English-only
-        pass is not a pass.
+        of that tolerance the gate allows. The fifth is the shape the third leaves open: a turn
+        that retrieved nothing is not asked about on the context metrics, so their coverage is
+        blind to how many there were, and their means rise as retrieval gets worse.
+        `MINIMUM_RETRIEVAL` is that share, counted over every sample of the language. §22.1
+        makes the two languages equal, so each is required to carry every metric, at that
+        coverage and that retrieval, independently — an English-only pass is not a pass.
         """
         breaches: list[str] = []
-        minimum = thresholds.get(MINIMUM_COVERAGE)
-        required = minimum if minimum is not None and 0.0 < minimum <= 1.0 else None
         for language in sorted(self.per_language):
             scores = self.per_language[language]
             if scores.samples == 0:
                 breaches.append(f"{language} has no samples; §22.1 requires both languages")
                 continue
-            if minimum is None:
-                breaches.append(f"{language} has no configured {MINIMUM_COVERAGE} minimum")
-            elif required is None:
+            required = _minimum_fraction(thresholds, MINIMUM_COVERAGE, language, breaches)
+            needed = _minimum_fraction(thresholds, MINIMUM_RETRIEVAL, language, breaches)
+            retrieved = scores.retrieved(self.metrics)
+            if retrieved is None:
+                breaches.append(f"{language} does not say how many samples retrieved a passage")
+            elif needed is not None and retrieved / scores.samples < needed:
                 breaches.append(
-                    f"{language} {MINIMUM_COVERAGE} {minimum!r} is not a fraction in (0, 1]"
+                    f"{language} retrieved passages for {retrieved} of {scores.samples} samples "
+                    f"({retrieved / scores.samples:.4f}) < {needed:.4f} minimum retrieval"
                 )
             for metric in sorted(self.metrics):
                 floor = thresholds.get(f"tier2_{metric}")
@@ -695,6 +749,7 @@ __all__ = [
     "METRICS",
     "MINIMUM_AGREEMENT",
     "MINIMUM_COVERAGE",
+    "MINIMUM_RETRIEVAL",
     "ArabicJudgeUnvalidatedError",
     "JudgeConfigurationChangedError",
     "JudgeNotCalibratedError",
