@@ -63,20 +63,37 @@ CREDENTIALS = {
 }
 """Both credential sets the `test` job holds: the live provider's and object storage's."""
 
-PRESENCE_CHECKS = {"Inference provider", "Object storage"}
+PROVIDER = {"INFERENCE_BASE_URL", "INFERENCE_API_KEY", "INFERENCE_MODEL"}
+STORAGE = {
+    "OBJECT_STORAGE_ENDPOINT",
+    "OBJECT_STORAGE_ACCESS_KEY_ID",
+    "OBJECT_STORAGE_SECRET_ACCESS_KEY",
+    "OBJECT_STORAGE_BUCKET",
+}
+
+SECRET_REFERENCE = re.compile(r"secrets(?:\.([A-Za-z0-9_]+)|\[\s*['\"]([A-Za-z0-9_]+)['\"]\s*\])")
+"""A secret by dot access or by index. The second form is the one a name-only regex misses."""
+
+
+def _referenced_secrets(surface: object) -> set[str]:
+    return {
+        dot or indexed
+        for dot, indexed in SECRET_REFERENCE.findall(str(surface))
+        if (dot or indexed)
+    }
 
 
 def _secret_readers() -> dict[str, set[str]]:
-    """Every step that can read a secret, by step name, from any field that reaches a shell.
+    """Every step that can read a credential, by step name, from any field reaching a shell.
 
-    `env:` and `with:` are interpolated into the step and `run:` is the script itself, so
-    all three are scanned — a guard that looked only at `env:` would miss a secret passed to
-    an action's input or interpolated into a command.
+    `env:`, `with:` and `run:` are all scanned, because all three reach the shell or the
+    called action — a guard that looked only at `env:` would miss a credential handed to an
+    action's input or interpolated into a command.
     """
     readers: dict[str, set[str]] = {}
     for step in _steps():
-        surface = str({key: step.get(key) for key in ("env", "with", "run")})
-        found = set(re.findall(r"secrets\.([A-Z0-9_]+)", surface)) & CREDENTIALS
+        surface = {key: step.get(key) for key in ("env", "with", "run")}
+        found = _referenced_secrets(surface) & CREDENTIALS
         if found:
             readers[str(step.get("name"))] = found
     return readers
@@ -89,31 +106,59 @@ def test_the_credentials_are_read_only_by_their_presence_check_and_the_tests() -
     is what gives it to the tests, in its own `env:`. Every other step of the job reaches
     neither — which is the whole point of narrowing it from the job-wide `$GITHUB_ENV`.
     """
-    provider = {"INFERENCE_BASE_URL", "INFERENCE_API_KEY", "INFERENCE_MODEL"}
-    storage = {
-        "OBJECT_STORAGE_ENDPOINT",
-        "OBJECT_STORAGE_ACCESS_KEY_ID",
-        "OBJECT_STORAGE_SECRET_ACCESS_KEY",
-        "OBJECT_STORAGE_BUCKET",
-    }
-
     assert _secret_readers() == {
-        "Inference provider": provider,
-        "Object storage": storage,
-        "pytest": provider | storage,
+        "Inference provider": PROVIDER,
+        "Object storage": STORAGE,
+        "pytest": PROVIDER | STORAGE,
     }
 
 
-def test_no_step_writes_a_credential_into_the_job_wide_environment() -> None:
-    """`$GITHUB_ENV` outlives the step that writes it, and is readable by every later one."""
+def test_the_job_itself_binds_no_credential() -> None:
+    """A job-level `env:` would be inherited by every step, which no per-step scan would see.
+
+    `services.*` carries its own environment too, and a credential there reaches a container
+    the tests talk to rather than the runner — checked for the same reason, since the
+    assertion above can only ever see the steps.
+    """
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["test"]
+
+    assert _referenced_secrets(job.get("env")) & CREDENTIALS == set()
+    for name, service in (job.get("services") or {}).items():
+        assert _referenced_secrets(service.get("env")) & CREDENTIALS == set(), name
+
+
+def test_no_step_holding_a_credential_writes_it_to_the_job_wide_environment() -> None:
+    """`$GITHUB_ENV` outlives the step that writes it and is readable by every later one.
+
+    Keyed on the *binding* rather than on a variable name: a step that has the secret in its
+    `env:` under any name, and mentions `$GITHUB_ENV`, can put it there — the script need
+    never say `INFERENCE_` or `OBJECT_STORAGE_` for that to happen.
+    """
+    holders = set(_secret_readers())
+
     writers = [
         str(step.get("name"))
         for step in _steps()
-        if "$GITHUB_ENV" in str(step.get("run", ""))
-        and re.search(r"OBJECT_STORAGE_|INFERENCE_", str(step.get("run", "")))
+        if str(step.get("name")) in holders
+        and (
+            "$GITHUB_ENV" in str(step.get("run", ""))
+            or "$GITHUB_OUTPUT" in str(step.get("run", ""))
+        )
     ]
 
     assert writers == []
+
+
+def test_the_job_wide_guard_would_catch_an_aliased_write() -> None:
+    """Proves the guard above, on a step shaped the way the defect would look: a credential
+    bound under a harmless name, then written to `$GITHUB_ENV` by that name."""
+    step: dict[str, Any] = {
+        "name": "Aliased",
+        "env": {"SOMETHING": "${{ secrets['INFERENCE_API_KEY'] }}"},
+        "run": 'echo "HARMLESS=$SOMETHING" >> "$GITHUB_ENV"',
+    }
+
+    assert _referenced_secrets({key: step.get(key) for key in ("env", "with", "run")}) & CREDENTIALS
 
 
 def test_the_variables_exist_before_pytest_reads_them() -> None:
