@@ -8,7 +8,7 @@ Governing instructions for how an agent works on Eulen — Aimware Labs' bilingu
 
 When guidance below conflicts, resolve it in this order:
 
-1. **Eulen's already-decided architecture** (`AIMWARE_CONCEPT.md` — the founders' concept document, pinned verbatim in this repository; `AIMWARE_CONCEPT.provenance.md` records its origin, its hash and how to refresh it — e.g. onboarding fields are optional and non-blocking, reasoning temperature is decoupled from tool availability, Stripe is the sole processor) always wins. Never implement a tactic from §5 or §6 that would silently violate a decided constraint.
+1. **Eulen's already-decided architecture** (`AIMWARE_CONCEPT.md` — the founders' concept document, pinned verbatim in this repository; `AIMWARE_CONCEPT.provenance.md` records its origin, its hash and how to refresh it — e.g. onboarding fields are optional and non-blocking, reasoning temperature is decoupled from tool availability, Stripe is the sole processor) always wins. Never implement a tactic from §5 or §6 that would silently violate a decided constraint. A decided item is revisitable on proven benefit by Founder decision (clarification of 2026-10-20): a conflict with one is a trade-off weighed against that benefit and settled by the Founder, never by itself a reason to rank a source low or to skip it; until the Founder decides, the item governs as written.
 2. **Simplicity** (§2) is the default lens for every feature, screen, and line of code.
 3. **Retention/growth psychology and pricing psychology** (§5, §6) can shape *how* a feature earns engagement or *how* a price is presented, but only within what §1 and §2 already allow — reframe or drop a technique that doesn't fit rather than forcing it in.
 4. **Engineering discipline** (§4) governs *how* any of the above gets executed in code, regardless of which layer it comes from.
@@ -154,7 +154,7 @@ Ported from `aimware-backend/CLAUDE.md` §6 so both repositories run the same en
 Scope discipline is unusually load-bearing in this project:
 
 1. **`[OPEN]` items must not be closed in code.** Surface the open question, state the options, and let the founders decide — quietly resolving a genuinely open question inside an implementation is the most likely way to do damage in this codebase. Any future `[OPEN]` tag either governing document introduces is covered by this.
-2. **`[DECIDED]` items must not be relitigated.** Do not propose alternatives unasked.
+2. **`[DECIDED]` items must not be relitigated.** Do not propose alternatives unasked. *Revisitable on proven benefit, by Founder decision (clarification of 2026-10-20):* a `[DECIDED]` item is a trade-off, not a wall — when a source or approach shows real benefit, surface the conflict and the benefit and let the Founder settle it; never close it in code on your own, and the item governs as written until the Founder decides.
 
 ### 8.3 Code standards
 
