@@ -479,7 +479,11 @@ def _split_oversized(block: ParsedBlock, limit: int) -> tuple[_Piece, ...]:
             # what `boundary` is. It is recorded even where the head it separated was empty,
             # so a run of blanks never collapses a real break into no break at all.
             before = " "
-            start = boundary + 1
+            # `boundary` indexes `window`, which opens at `start`, so the advance is relative:
+            # assigning it outright would rewind `start` to the same offset every iteration and
+            # the loop would append pieces without ever moving — an unbounded allocation on any
+            # block that needs this cut, not a wrong chunk.
+            start += boundary + 1
             while start < len(sentence) and sentence[start].isspace():
                 start += 1
         current = sentence[start:]

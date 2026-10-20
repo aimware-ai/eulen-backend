@@ -564,6 +564,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The reconciliation proof in `tests/tools/test_economics_calibration.py` recomputes
+          # a module's model-facing surface at the revision `eval/economics/holds/reconciled.json`
+          # names, so this job has to hold the commits those entries point at. A depth-1
+          # checkout does not carry them and the proof dies on `git rev-parse` before it can
+          # check a single claim — a failure about the checkout rather than about the record.
+          # Same choice as `capacity-sim.yml`, for the same reason: the job reads its own history.
+          # The fetch is done by the checkout step itself, so `persist-credentials: false` still
+          # leaves no token behind afterwards.
+          fetch-depth: 0
 
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
