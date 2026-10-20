@@ -2,6 +2,9 @@
 
 **Status:** Founder-confirmed, `[DECIDED]`. This is the persistence mechanism for
 `AIMWARE_CONCEPT.md` §4.5.3's contextual memory layer.
+**Revisitable on proven benefit, by Founder decision (clarification of 2026-10-20).** The decision and everything below stand as written until the Founder decides
+otherwise; §2's non-adoption of third-party memory systems and frameworks, and its "no new
+infrastructure", are a trade-off weighed against demonstrated benefit to Eulen, not a bar.
 **Built from:** five independent research passes — a general best-practices survey
 (`doc/MEMORY_BEST_PRACTICES_RESEARCH.md`) and four objective technical evaluations
 of `TencentCloud/TencentDB-Agent-Memory`, vLLM, LangChain, and LlamaIndex (each in
@@ -54,6 +57,10 @@ would pull Eulen's clean, bespoke academic-rung routing logic toward a graph-exe
 model it doesn't need; LlamaIndex has visibly pivoted away from being primarily a
 retrieval/memory library. None of the three has a data model that satisfies the
 editable-panel requirement without still being built by Eulen's own team on top.
+
+*Revisitable on proven benefit, by Founder decision (clarification of 2026-10-20).* The recommendation above stands until then. A system named or
+not named here (LangChain/LangGraph/LangMem, LlamaIndex, TencentDB-Agent-Memory, or a memory server
+such as Hindsight) may be evaluated self-hosted, or its ideas reimplemented natively on Postgres.
 
 **Build a bespoke memory layer directly on Postgres — no new
 infrastructure.** Concretely:
