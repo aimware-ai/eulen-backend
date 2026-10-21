@@ -1122,10 +1122,17 @@ async def test_a_stream_stopped_before_its_usage_is_still_charged_for_what_it_pe
     produced = asyncio.Event()
 
     async with service.adopt(plan, reservation) as turn:
+        # Parked after the first event and never released, so the stop lands for certain:
+        # the scripted response is entirely in memory, and a pump left to run would consume
+        # every chunk — usage block included — before the cancel could reach it, which is
+        # the race this test's sibling above covers rather than this one.
+        parked = asyncio.Event()
+        stream = turn.stream(chat())
 
         async def pump() -> None:
-            async for _ in turn.stream(chat()):
+            async for _ in stream:
                 produced.set()
+                await parked.wait()
 
         # The stop as `chat.turn` delivers one: the pump consuming the stream is cancelled.
         pumping = asyncio.create_task(pump())
@@ -1133,6 +1140,11 @@ async def test_a_stream_stopped_before_its_usage_is_still_charged_for_what_it_pe
         pumping.cancel()
         with pytest.raises(asyncio.CancelledError):
             await pumping
+        # As `chat.turn._racing_batches` does: close the stream where it was suspended, so
+        # the lease is returned rather than whenever the finaliser reaches the generator.
+        closer = getattr(stream, "aclose", None)
+        assert closer is not None
+        await closer()
         turn.record_interrupted(
             Purpose.CHAT, input_tokens=850, output_tokens=12, started=datetime.now(UTC)
         )
