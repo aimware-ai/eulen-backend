@@ -35,9 +35,7 @@ from datetime import timedelta
 from enum import StrEnum
 from typing import Any, Final
 
-from redis.exceptions import RedisError
-
-from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
+from eulen.data.redis import BROKER_UNAVAILABLE, KeyRole, RedisConnection, namespaced_key
 from eulen.workspace.diagrams import InlineDiagram
 
 logger = logging.getLogger(__name__)
@@ -547,7 +545,7 @@ class StreamHub:
                     block=self._block_ms,
                     count=500,
                 )
-            except RedisError:
+            except BROKER_UNAVAILABLE:
                 failures += 1
                 logger.warning(
                     "Stream read failed; retrying",

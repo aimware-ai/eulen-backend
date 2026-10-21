@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+import logging
 import math
 import os
 import signal
@@ -1280,6 +1281,37 @@ async def test_a_running_job_holds_a_short_renewed_claim(
 async def test_a_job_called_directly_holds_no_claim() -> None:
     async with claimed({"job_try": 1}):
         pass
+
+
+async def test_a_claim_that_cannot_be_renewed_does_not_stop_the_job(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A dropped socket is not a lost job, and must not become one.
+
+    The renewal task has no waiter that would notice its exception: an `OSError` escaping
+    `renew` — bare, before `redis-py` wraps it in its own `ConnectionError`, which is why
+    `BROKER_UNAVAILABLE` names both — ended the renewal loop for the rest of the job while
+    the job itself kept running. The claim then lapsed under it and another worker took the
+    job over, running the same work twice.
+    """
+
+    async def unreachable(self: ArqRedis, *arguments: Any, **keywords: Any) -> None:
+        del self, arguments, keywords
+        raise OSError("the broker is not answering")
+
+    monkeypatch.setattr(ArqRedis, "pexpire", unreachable)
+    pool = ArqRedis()
+    ran: list[str] = []
+
+    try:
+        with caplog.at_level(logging.WARNING, logger="eulen.worker"):
+            async with claimed({"redis": pool, "job_id": "job-1", "job_try": 1}):
+                ran.append("body")
+    finally:
+        await pool.aclose()
+
+    assert ran == ["body"]
+    assert "Job claim renewal failed; retrying" in caplog.text
 
 
 # ------------------------------------------- several pools, one process (§24.2) ---
