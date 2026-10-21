@@ -463,7 +463,7 @@ class CreditService:
         )
         if result.outcome is Outcome.BLOCKED:
             usage = await self.usage(session, subscription, now)
-            reset_at = result.state.reset_at(hold, capacities, now)
+            reset_at = result.state.reset_at(hold, capacities)
             return Admission(
                 reservation=None,
                 refusal=Refusal.WINDOW_EXHAUSTED

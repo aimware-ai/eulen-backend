@@ -73,12 +73,18 @@ class FakeBuckets:
         )
 
     def _result(
-        self, outcome: Outcome, user_id: uuid.UUID, pool: Pool, capacities: Capacities
+        self,
+        outcome: Outcome,
+        user_id: uuid.UUID,
+        pool: Pool,
+        capacities: Capacities,
+        now: datetime,
     ) -> SpendResult:
         state = PoolState(
             pool=pool,
             remaining=dict(self._state(user_id, pool)),
             capacity={window: capacities.capacity(window) for window in Window},
+            refilled_to=dict.fromkeys(Window, now),
         )
         return SpendResult(outcome=outcome, pool=pool, state=state, overage_remaining=Decimal(0))
 
@@ -96,10 +102,10 @@ class FakeBuckets:
         state = self._state(user_id, pool)
         self.calls += 1
         if cost > 0 and any(state[window] < cost for window in Window):
-            return self._result(Outcome.BLOCKED, user_id, pool, capacities)
+            return self._result(Outcome.BLOCKED, user_id, pool, capacities, now)
         for window in Window:
             state[window] -= cost
-        return self._result(Outcome.ALLOWED_FROM_WINDOW, user_id, pool, capacities)
+        return self._result(Outcome.ALLOWED_FROM_WINDOW, user_id, pool, capacities, now)
 
     async def read(
         self,
@@ -110,7 +116,7 @@ class FakeBuckets:
         capacities: Capacities,
         now: datetime,
     ) -> SpendResult:
-        return self._result(Outcome.ALLOWED_FROM_WINDOW, user_id, pool, capacities)
+        return self._result(Outcome.ALLOWED_FROM_WINDOW, user_id, pool, capacities, now)
 
     async def adjust(
         self,

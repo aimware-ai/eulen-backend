@@ -43,7 +43,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Final
@@ -234,13 +234,18 @@ local function load(key, capacity, rate, now_ms, seeded, seed_balance, seed_ms)
   else
     balance, instant = tonumber(stored[1]), tonumber(stored[2])
   end
+  -- The instant this balance will be accurate at is the later of the stored one and
+  -- now: a clock behind the stored instant gets no refill and, above all, must not
+  -- rewind the clock -- that would hand the next call the same refill a second time.
+  local refilled_to = instant
   if now_ms > instant then
     balance = balance + ((now_ms - instant) / 1000.0) * rate
+    refilled_to = now_ms
   end
   if balance > capacity then balance = capacity end
   -- No floor: a balance an overrun took below zero refills back through it at the ordinary
   -- rate, and nothing is admitted until it can afford a hold again (Sec 18.6).
-  return balance
+  return balance, refilled_to
 end
 
 local now_ms       = tonumber(ARGV[1])
@@ -258,15 +263,18 @@ local seed_ms_b    = tonumber(ARGV[12])
 local seed_overage = tonumber(ARGV[13])
 local source       = tonumber(ARGV[14])
 
-local balance_a = load(KEYS[1], cap_a, rate_a, now_ms, seeded, seed_bal_a, seed_ms_a)
-local balance_b = load(KEYS[2], cap_b, rate_b, now_ms, seeded, seed_bal_b, seed_ms_b)
+local balance_a, refilled_a = load(KEYS[1], cap_a, rate_a, now_ms, seeded, seed_bal_a, seed_ms_a)
+local balance_b, refilled_b = load(KEYS[2], cap_b, rate_b, now_ms, seeded, seed_bal_b, seed_ms_b)
 if balance_a == nil or balance_b == nil then
-  return {0, '0', '0', '0'}
+  -- The uninitialised shape mirrors the six-element answer below; keeping the two in
+  -- step is what lets the caller unpack one layout on every path.
+  return {0, '0', '0', '0', '0', '0'}
 end
 
 local overage = redis.call('GET', KEYS[3])
-if overage == false then
-  if seeded == 0 then return {0, '0', '0', '0'} end
+local overage_missing = (overage == false)
+if overage_missing then
+  if seeded == 0 then return {0, '0', '0', '0', '0', '0'} end
   overage = seed_overage
 else
   overage = tonumber(overage)
@@ -291,18 +299,27 @@ end
 
 -- Written on every path, including the refusal. A refused request still advanced both
 -- buckets' clocks by refilling them, and discarding that would mean a client retrying
--- in a tight loop never accumulates the refill it is waiting for.
-redis.call('HSET', KEYS[1], 'b', string.format('%.6f', balance_a), 't', now_ms)
-redis.call('HSET', KEYS[2], 'b', string.format('%.6f', balance_b), 't', now_ms)
+-- in a tight loop never accumulates the refill it is waiting for. The instant written
+-- is the effective one -- never a bare now_ms, which a stale clock would use to rewind
+-- the bucket and mint back what was just spent.
+redis.call('HSET', KEYS[1], 'b', string.format('%.6f', balance_a), 't', refilled_a)
+redis.call('HSET', KEYS[2], 'b', string.format('%.6f', balance_b), 't', refilled_b)
 redis.call('PEXPIRE', KEYS[1], ttl)
 redis.call('PEXPIRE', KEYS[2], ttl)
-redis.call('SET', KEYS[3], string.format('%.6f', overage), 'PX', ttl)
+if overage_missing or status == 2 then
+  -- The overage ledger has no clock, so it is written only when it changed (or when it
+  -- was just seeded); rewriting an unchanged value on every spend would refresh its TTL
+  -- for nothing.
+  redis.call('SET', KEYS[3], string.format('%.6f', overage), 'PX', ttl)
+end
 
 return {
   status,
   string.format('%.6f', balance_a),
   string.format('%.6f', balance_b),
-  string.format('%.6f', overage)
+  string.format('%.6f', overage),
+  string.format('%.0f', refilled_a),
+  string.format('%.0f', refilled_b)
 }
 """
 """Refill, check and deduct across one pool's two windows and the overage ledger.
@@ -314,20 +331,31 @@ would admit a request that only one of them could afford.
 Balances are written back as fixed six-decimal strings rather than as Lua numbers, so a
 small balance never reaches Redis in scientific notation and come back as an unparseable
 `1e-06`.
+
+**The refill instant is monotone.** Each key's `t` only ever moves forward, to the later
+of what is stored and the caller's clock: a request whose clock is behind the stored
+instant refills nothing and leaves the instant alone. Writing a bare `now_ms` there would
+let one stale clock rewind the bucket, and every later call would then re-mint the refill
+between the two instants — the balance grows with no spend and no purchase. The answer
+carries both effective instants back so the Postgres mirror can persist what was actually
+written rather than what the wall clock happened to say at mirror time.
 """
 
 _ADJUST: Final = """
 local ttl          = tonumber(ARGV[1])
 local amount       = tonumber(ARGV[2])
-local cap_a        = tonumber(ARGV[3])
-local cap_b        = tonumber(ARGV[4])
-local to_overage   = tonumber(ARGV[5])
-local seeded       = tonumber(ARGV[6])
-local seed_bal_a   = tonumber(ARGV[7])
-local seed_ms_a    = tonumber(ARGV[8])
-local seed_bal_b   = tonumber(ARGV[9])
-local seed_ms_b    = tonumber(ARGV[10])
-local seed_overage = tonumber(ARGV[11])
+local now_ms       = tonumber(ARGV[3])
+local cap_a        = tonumber(ARGV[4])
+local rate_a       = tonumber(ARGV[5])
+local cap_b        = tonumber(ARGV[6])
+local rate_b       = tonumber(ARGV[7])
+local to_overage   = tonumber(ARGV[8])
+local seeded       = tonumber(ARGV[9])
+local seed_bal_a   = tonumber(ARGV[10])
+local seed_ms_a    = tonumber(ARGV[11])
+local seed_bal_b   = tonumber(ARGV[12])
+local seed_ms_b    = tonumber(ARGV[13])
+local seed_overage = tonumber(ARGV[14])
 
 if to_overage == 1 then
   local overage = redis.call('GET', KEYS[3])
@@ -339,9 +367,10 @@ if to_overage == 1 then
   return 1
 end
 
-local keys = {KEYS[1], KEYS[2]}
-local caps = {cap_a, cap_b}
-local seeds = {{seed_bal_a, seed_ms_a}, {seed_bal_b, seed_ms_b}}
+local keys   = {KEYS[1], KEYS[2]}
+local caps   = {cap_a, cap_b}
+local rates  = {rate_a, rate_b}
+local seeds  = {{seed_bal_a, seed_ms_a}, {seed_bal_b, seed_ms_b}}
 local stored = {}
 for i = 1, 2 do
   stored[i] = redis.call('HMGET', keys[i], 'b', 't')
@@ -354,9 +383,17 @@ for i = 1, 2 do
   else
     balance, instant = tonumber(stored[i][1]), tonumber(stored[i][2])
   end
+  local refilled_to = instant
+  if now_ms > instant then
+    balance = balance + ((now_ms - instant) / 1000.0) * rates[i]
+    refilled_to = now_ms
+  end
+  -- The accrual is capped before the amount lands: a bucket never exceeded capacity at
+  -- any instant, so a debit must not be re-minted by the clamp afterwards.
+  if balance > caps[i] then balance = caps[i] end
   balance = balance + amount
   if balance > caps[i] then balance = caps[i] end
-  redis.call('HSET', keys[i], 'b', string.format('%.6f', balance), 't', instant)
+  redis.call('HSET', keys[i], 'b', string.format('%.6f', balance), 't', refilled_to)
   redis.call('PEXPIRE', keys[i], ttl)
 end
 return 1
@@ -367,11 +404,18 @@ Positive returns an unused hold; negative charges what an action cost beyond its
 post-turn work beyond its retention. Only a return is capped at capacity; a charge has no
 floor, because a student bears what their action cost (founder, 2026-09-27).
 
-**The refill instant is deliberately left alone.** Moving it to `now` would discard every
-second of refill accrued since the hold was taken, so a student who cancelled a generation
-would silently lose the passive refill they were owed while it ran — and applying a signed
-amount at the stored instant is arithmetically the same as applying it after the refill,
-since neither side is clamped at zero.
+**Refill, then apply, then clamp.** The amount lands at the instant it is applied, after
+the refill owed to the present has accrued. Applying it at a stored instant instead is
+*not* arithmetically the same under the capacity clamp: a debit taken near capacity would
+be re-minted by the clamp as the bucket refilled, silently absorbing what an action cost
+beyond its hold (or a post-turn charge) — the student would be handed back the debit. The
+accrual itself is capped before the amount for the same reason: a bucket never exceeds
+capacity at any instant.
+
+**The instant written is monotone** — the later of the stored one and `now`, exactly as
+`_SPEND` writes it. A stale clock must not rewind the bucket and mint the same refill
+twice; a clock ahead of the stored instant keeps its lead rather than being told it is
+earlier than the state it is correcting.
 
 **A missing key is seeded from Postgres, never from the amount.** Inventing a key from a
 refund would be Redis granting usage (§4.4); dropping the amount — what this script did
@@ -403,6 +447,13 @@ class PoolState:
     pool: Pool
     remaining: dict[Window, Decimal]
     capacity: dict[Window, Decimal]
+    refilled_to: dict[Window, datetime]
+    """The instant each balance is accurate at — what the bucket's clock actually holds.
+
+    Never earlier than the caller's own clock: the scripts only move an instant forward
+    (see `_SPEND`). Reading this back is what lets `mirror` persist the instant the
+    bucket was really left at, rather than the wall clock at mirror time, which a stale
+    settle would otherwise use to rewind the row."""
 
     @property
     def binding_window(self) -> Window:
@@ -422,8 +473,13 @@ class PoolState:
             return Decimal(0)
         return self.remaining[window] / capacity
 
-    def reset_at(self, cost: Decimal, capacities: Capacities, now: datetime) -> datetime | None:
+    def reset_at(self, cost: Decimal, capacities: Capacities) -> datetime | None:
         """When this pool could next afford `cost`, exactly (§18.8).
+
+        Counted from `refilled_to`, not from the caller's clock: the balances are
+        accurate at that instant, so the refill that closes the shortfall cannot arrive
+        before it — a bucket whose clock leads a skewed caller would otherwise be
+        promised an instant it is not yet at.
 
         `None` when the cost exceeds a window's entire capacity — a Deep Research run
         against an Idle allowance never becomes affordable by waiting, and reporting a
@@ -440,7 +496,7 @@ class PoolState:
             rate = capacities.refill_per_second(window)
             if rate <= 0:
                 return None
-            at = now + timedelta(seconds=float(shortfall / rate))
+            at = self.refilled_to[window] + timedelta(seconds=float(shortfall / rate))
             latest = at if latest is None or at > latest else latest
         return latest
 
@@ -639,7 +695,7 @@ class BucketEngine:
             ],
             args=arguments,
         )
-        status, five_hour, five_day, overage = raw
+        status, five_hour, five_day, overage, instant_a, instant_b = raw
         return SpendResult(
             outcome=_STATUS_TO_OUTCOME[int(status)],
             pool=pool,
@@ -652,6 +708,10 @@ class BucketEngine:
                 capacity={
                     Window.FIVE_HOURS: capacities.five_hour,
                     Window.FIVE_DAYS: capacities.five_day,
+                },
+                refilled_to={
+                    Window.FIVE_HOURS: datetime.fromtimestamp(int(instant_a) / 1000, tz=UTC),
+                    Window.FIVE_DAYS: datetime.fromtimestamp(int(instant_b) / 1000, tz=UTC),
                 },
             ),
             overage_remaining=Decimal(str(overage)),
@@ -675,10 +735,12 @@ class BucketEngine:
         """
         if amount == 0:
             return
-        if await self._invoke_adjust(user_id, pool, amount, capacities, to_overage, seed=None):
+        if await self._invoke_adjust(user_id, pool, amount, capacities, to_overage, now, seed=None):
             return
         seed = await self._load_seed(session, user_id, pool, capacities, now)
-        if not await self._invoke_adjust(user_id, pool, amount, capacities, to_overage, seed=seed):
+        if not await self._invoke_adjust(
+            user_id, pool, amount, capacities, to_overage, now, seed=seed
+        ):
             raise RuntimeError(
                 "A seeded adjustment still reported uninitialised state."
             )  # pragma: no cover
@@ -690,6 +752,7 @@ class BucketEngine:
         amount: Decimal,
         capacities: Capacities,
         to_overage: bool,
+        now: datetime,
         *,
         seed: _Seed | None,
     ) -> bool:
@@ -697,8 +760,11 @@ class BucketEngine:
         arguments: list[str] = [
             str(int(KEY_TTL.total_seconds() * 1000)),
             str(amount),
+            str(int(now.timestamp() * 1000)),
             str(capacities.five_hour),
+            str(capacities.refill_per_second(Window.FIVE_HOURS)),
             str(capacities.five_day),
+            str(capacities.refill_per_second(Window.FIVE_DAYS)),
             "1" if to_overage else "0",
             "1" if seed is not None else "0",
         ]
@@ -786,7 +852,10 @@ class BucketEngine:
         for window in (Window.FIVE_HOURS, Window.FIVE_DAYS):
             row = stored[window]
             row.balance = state.remaining[window]
-            row.last_refill_at = now
+            # The instant the bucket was really left at, not this call's wall clock: a
+            # settle running under a stale clock must not rewind the row and make the
+            # next re-seed mint refill that already happened.
+            row.last_refill_at = state.refilled_to[window]
             row.capacity = capacities.capacity(window)
             row.refill_per_second = capacities.refill_per_second(window)
 

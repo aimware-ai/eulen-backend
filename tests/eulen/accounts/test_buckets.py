@@ -375,7 +375,7 @@ async def test_the_reset_instant_is_exact(
             session, account, pool=Pool.GENERAL, cost=Decimal("50"), capacities=limits, now=now
         )
 
-    reset = blocked.state.reset_at(Decimal("50"), limits, now)
+    reset = blocked.state.reset_at(Decimal("50"), limits)
     assert reset is not None
     # Half the 5-hour capacity refills in half the window, to the second.
     assert abs((reset - (now + timedelta(hours=2, minutes=30))).total_seconds()) < 2
@@ -394,7 +394,7 @@ async def test_an_action_larger_than_the_window_has_no_reset_instant(
             session, account, pool=Pool.GENERAL, cost=Decimal("5000"), capacities=limits, now=now
         )
     assert blocked.outcome is Outcome.BLOCKED
-    assert blocked.state.reset_at(Decimal("5000"), limits, now) is None
+    assert blocked.state.reset_at(Decimal("5000"), limits) is None
 
 
 # ------------------------------------------------------------------ overage ---
@@ -649,3 +649,256 @@ async def test_a_tier_change_clamps_the_balance_rather_than_re_granting_it(
 
     assert upgraded.state.remaining[Window.FIVE_HOURS] == Decimal("900")
     assert downgraded.state.remaining[Window.FIVE_HOURS] == Decimal("50")
+
+
+# ------------------------------------------------------- the refill clock ---
+
+
+async def test_a_stale_clock_never_rewinds_the_refill_instant(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """A clock behind the bucket's own must leave the instant alone. Writing a bare
+    `now` there would rewind the bucket, and every later call would then re-mint the
+    refill between the two instants — the balance grows with no spend and no purchase."""
+    base = datetime.now(UTC).replace(microsecond=0)
+    future = base + timedelta(hours=1)
+    stale = base - timedelta(minutes=30)
+    limits = capacities("100", "100")
+
+    async with database.session() as session:
+        seeded = await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("10"), capacities=limits, now=future
+        )
+        rewound = await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("10"), capacities=limits, now=stale
+        )
+        settled = await engine.read(
+            session, account, pool=Pool.GENERAL, capacities=limits, now=future
+        )
+
+    assert seeded.state.refilled_to[Window.FIVE_HOURS] == future
+    assert rewound.state.refilled_to[Window.FIVE_HOURS] == future
+    assert rewound.state.remaining[Window.FIVE_HOURS] == Decimal("80")
+    # The future-dated read finds no refill owed: the bucket was never rewound.
+    assert settled.state.remaining[Window.FIVE_HOURS] == Decimal("80")
+    assert settled.state.refilled_to[Window.FIVE_HOURS] == future
+
+
+async def test_the_refusal_path_also_keeps_the_instant_monotone(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """The write-back runs on the refusal too — a refused request still refilled the
+    bucket — so a blocked call under a stale clock must not rewind it either."""
+    base = datetime.now(UTC).replace(microsecond=0)
+    future = base + timedelta(hours=1)
+    limits = capacities("100", "100")
+
+    async with database.session() as session:
+        await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("10"), capacities=limits, now=future
+        )
+        blocked = await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("500"), capacities=limits, now=base
+        )
+        settled = await engine.read(
+            session, account, pool=Pool.GENERAL, capacities=limits, now=future
+        )
+
+    assert blocked.outcome is Outcome.BLOCKED
+    assert blocked.state.refilled_to[Window.FIVE_HOURS] == future
+    assert settled.state.remaining[Window.FIVE_HOURS] == Decimal("90")
+
+
+async def test_a_stale_seeded_call_refills_only_from_the_seed_instant(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """A cold key seeded from a mirror row whose instant leads a stale clock: the seed's
+    instant is the one that counts — no negative refill, and no rewind."""
+    base = datetime.now(UTC).replace(microsecond=0)
+    seed_instant = base + timedelta(hours=2)
+    limits = capacities("100", "325")
+
+    async with database.session() as session:
+        session.add(
+            CreditBucket(
+                user_id=account,
+                window=Window.FIVE_HOURS,
+                balance=Decimal("40"),
+                last_refill_at=seed_instant,
+                capacity=Decimal("100"),
+                refill_per_second=limits.refill_per_second(Window.FIVE_HOURS),
+            )
+        )
+        session.add(
+            CreditBucket(
+                user_id=account,
+                window=Window.FIVE_DAYS,
+                balance=Decimal("200"),
+                last_refill_at=seed_instant,
+                capacity=Decimal("325"),
+                refill_per_second=limits.refill_per_second(Window.FIVE_DAYS),
+            )
+        )
+        session.add(OverageBalance(user_id=account, balance=Decimal(0)))
+        await session.flush()
+
+    async with database.session() as session:
+        seeded = await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("10"), capacities=limits, now=base
+        )
+
+    assert seeded.state.remaining[Window.FIVE_HOURS] == Decimal("30")
+    assert seeded.state.remaining[Window.FIVE_DAYS] == Decimal("190")
+    assert seeded.state.refilled_to[Window.FIVE_HOURS] == seed_instant
+    assert seeded.state.refilled_to[Window.FIVE_DAYS] == seed_instant
+
+
+async def test_mirror_with_a_stale_instant_never_makes_the_row_lie(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """`mirror` persists the instant the bucket was really left at. Persisting the
+    mirror call's own wall clock instead lets a stale settle rewind the row, and the
+    next re-seed would mint refill that already happened."""
+    base = datetime.now(UTC).replace(microsecond=0)
+    future = base + timedelta(hours=1)
+    limits = capacities("100", "325")
+
+    async with database.session() as session:
+        spent = await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("10"), capacities=limits, now=future
+        )
+        await engine.mirror(
+            session,
+            account,
+            pool=Pool.GENERAL,
+            state=spent.state,
+            overage=spent.overage_remaining,
+            capacities=limits,
+            now=base,
+        )
+
+    async with database.session() as session:
+        rows = (
+            (await session.execute(select(CreditBucket).where(CreditBucket.user_id == account)))
+            .scalars()
+            .all()
+        )
+    by_window = {row.window: row for row in rows}
+    assert by_window[Window.FIVE_HOURS].last_refill_at == future
+    assert by_window[Window.FIVE_DAYS].last_refill_at == future
+    assert by_window[Window.FIVE_HOURS].balance == Decimal("90")
+
+
+async def test_concurrent_spenders_with_skewed_clocks_mint_nothing(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """Twenty concurrent spends of 10 against a 100-credit bucket, half of them under a
+    clock an hour behind: whichever order they interleave, exactly ten fit and nothing
+    is minted. A rewinding write-back lets a stale spend refill what an earlier one
+    spent, and admits more than the bucket ever held."""
+    base = datetime.now(UTC).replace(microsecond=0)
+    future = base + timedelta(hours=1)
+    limits = capacities("100", "100")
+
+    async with database.session() as session:
+        await engine.read(session, account, pool=Pool.GENERAL, capacities=limits, now=future)
+
+    async def attempt(at: datetime) -> Outcome:
+        async with database.session() as session:
+            result = await engine.spend(
+                session, account, pool=Pool.GENERAL, cost=Decimal("10"), capacities=limits, now=at
+            )
+            return result.outcome
+
+    outcomes = await asyncio.gather(*(attempt(future if i % 2 else base) for i in range(20)))
+
+    admitted = sum(1 for outcome in outcomes if outcome is Outcome.ALLOWED_FROM_WINDOW)
+    assert admitted == 10
+
+    async with database.session() as session:
+        final = await engine.read(
+            session, account, pool=Pool.GENERAL, capacities=limits, now=future
+        )
+    assert final.state.remaining[Window.FIVE_HOURS] == Decimal("0")
+    assert final.state.refilled_to[Window.FIVE_HOURS] == future
+
+
+async def test_adjust_never_rewinds_the_instant_it_found(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """A signed move applied under a stale clock keeps the bucket's own instant. The
+    amount lands at the instant it is applied to, and that instant only moves forward."""
+    base = datetime.now(UTC).replace(microsecond=0)
+    future = base + timedelta(hours=1)
+    limits = capacities("100", "325")
+
+    async with database.session() as session:
+        await engine.read(session, account, pool=Pool.GENERAL, capacities=limits, now=future)
+        await engine.adjust(
+            session,
+            account,
+            pool=Pool.GENERAL,
+            amount=Decimal("-30"),
+            capacities=limits,
+            to_overage=False,
+            now=base,
+        )
+        settled = await engine.read(
+            session, account, pool=Pool.GENERAL, capacities=limits, now=future
+        )
+
+    assert settled.state.remaining[Window.FIVE_HOURS] == Decimal("70")
+    assert settled.state.refilled_to[Window.FIVE_HOURS] == future
+
+
+async def test_an_overrun_debit_is_not_absorbed_by_the_capacity_clamp(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """The reason `_ADJUST` refills before it applies: a debit taken near capacity at a
+    later instant used to land at the stored instant, and the clamp then re-minted it as
+    the bucket refilled — an action's overrun charge, or a post-turn debit, silently
+    handed back to the student."""
+    base = datetime.now(UTC).replace(microsecond=0)
+    later = base + timedelta(hours=2, minutes=30)
+    limits = capacities("10", "10")
+
+    async with database.session() as session:
+        await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("2"), capacities=limits, now=base
+        )
+        # Half the 5-hour window later the accrual reaches capacity — and is capped
+        # there, so the debit below cannot be re-minted by that clamp.
+        await engine.adjust(
+            session,
+            account,
+            pool=Pool.GENERAL,
+            amount=Decimal("-3"),
+            capacities=limits,
+            to_overage=False,
+            now=later,
+        )
+        settled = await engine.read(
+            session, account, pool=Pool.GENERAL, capacities=limits, now=later
+        )
+
+    assert settled.state.remaining[Window.FIVE_HOURS] == Decimal("7")
+
+
+async def test_the_read_path_still_answers_with_zero_cost_under_stale_clocks(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """`read` is a spend of zero, so it shares the write-back: a zero-cost read under a
+    stale clock still answers, and still does not rewind the bucket."""
+    base = datetime.now(UTC).replace(microsecond=0)
+    future = base + timedelta(hours=1)
+    limits = capacities("100", "325")
+
+    async with database.session() as session:
+        await engine.spend(
+            session, account, pool=Pool.GENERAL, cost=Decimal("10"), capacities=limits, now=future
+        )
+        read = await engine.read(session, account, pool=Pool.GENERAL, capacities=limits, now=base)
+
+    assert read.outcome is Outcome.ALLOWED_FROM_WINDOW
+    assert read.state.remaining[Window.FIVE_HOURS] == Decimal("90")
+    assert read.state.refilled_to[Window.FIVE_HOURS] == future
