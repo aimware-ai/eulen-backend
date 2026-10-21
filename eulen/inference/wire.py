@@ -8,16 +8,16 @@ into the user message that carries it as a delimited block (`ATTACHMENT_OPEN` /
 `ATTACHMENT_CLOSE` below); and, for an attachment whose text is not on the wire, a
 placeholder in its place saying why — `ATTACHMENT_OMITTED` (displaced by the byte budget),
 `ATTACHMENT_UNREADABLE` (ingestion failed), `ATTACHMENT_PENDING` (still being read) or
-`ATTACHMENT_SHARED` (carried again by a later message, where it is rendered). This
-module authors exactly six short fixed strings — the two delimiters and the four
-placeholders — and copies everything else through unchanged, except that anything in an
-attachment's text or filename that would read as one of the delimiters is made inert
-(`_defang`, `_label`): a document is a stranger's text inside a student's message, and its
-closing delimiter is a string it can contain.
+`ATTACHMENT_SHARED` (carried again by a later message, where it is rendered). This module
+authors exactly six short fixed strings — the two delimiters and the four placeholders —
+and copies everything else through unchanged, except that anything in an attachment's text
+or filename that would read as one of the delimiters is made inert (`_defang`, `_label`):
+a document is a stranger's text inside a student's message, and its closing delimiter is a
+string it can contain.
 
 **Token effect:** roughly twelve tokens per attachment for the delimiters, and about
-twenty for a placeholder that replaces a payload of any size (a few more for the three that
-say why). The delimiters are the
+twenty for a placeholder that replaces a payload of any size (a few more for the longer
+ones). The delimiters are the
 cheapest available way to tell the model where a student's own words end and an uploaded
 document begins, which is a distinction the retrieval-side security boundary (§21.4)
 depends on the model being able to make. The budget itself is what stops accumulated
