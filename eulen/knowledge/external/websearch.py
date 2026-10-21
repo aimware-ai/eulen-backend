@@ -812,6 +812,8 @@ class WebSearchSource:
 
     async def _consult(self, request: SourceRequest, meter: SearchMeter) -> tuple[Passage, ...]:
         started = asyncio.get_running_loop().time()
+        # The instant `search`'s `wait_for` ends this consult, for the rerank (`rerank.bounded`).
+        deadline = time.monotonic() + request.deadline_seconds
         query = request.hint.strip() if request.hint else request.query
         results = await self._provider.search(
             query,
@@ -863,7 +865,7 @@ class WebSearchSource:
         if not passages:  # pragma: no cover — boundary.extract guarantees non-blank text
             return ()
         reranked = await self._reranker.rerank(
-            request.query, passages, charge=charger(self._credits, request)
+            request.query, passages, charge=charger(self._credits, request), deadline=deadline
         )
         return tuple(reranked[: max(1, request.wanted)])
 

@@ -678,15 +678,21 @@ class AppSettings(BaseSettings):
     Resolved per request from a reference rather than read as a literal (§9.3, §21.1), and named in
     an error only as its variable name."""
 
-    retrieval_reranker_timeout_seconds: float = Field(default=3.0, gt=0.0)
-    """How long one hosted rerank call may take before the stage keeps the produced order.
+    retrieval_reranker_timeout_seconds: float = Field(default=5.0, gt=0.0)
+    """The longest one rerank call may take before the stage keeps the produced order — a
+    ceiling; each call is also bounded by what its rung has left (`rerank.bounded`).
 
-    **A hard per-call budget, deliberately short relative to the eight-second descent.** The
-    reranker runs inside one rung's own timeout, so a slow endpoint must degrade the *ordering* —
-    which `rerank.py` already does on every failure path — rather than consume the rung's deadline
-    and turn a quality stage into a retrieval `error`. Three seconds leaves the fan-out and the
-    remaining rungs their share; a warm GPU answers the whole shortlist in tens of milliseconds, so
-    this is a ceiling rather than a target."""
+    **Five seconds, because that is what the route takes.** Measured on production-shaped
+    payloads, forty documents take 1.3 s at the median and up to 4.8 s, and none of 80 calls took
+    longer (`eval/launch/rerank_latency.json`). The earlier three seconds rested on "a warm GPU
+    answers the whole shortlist in tens of milliseconds", which this route does not, and it kept
+    the unreranked order on 21 of 106 English turns of the 2026-10-20 gold generation.
+
+    **The rung's deadline is what makes a longer ceiling safe.** The reranker runs inside one
+    rung's own timeout, so a slow endpoint must degrade the *ordering* — which `rerank.py` does on
+    every failure path — rather than consume the rung's deadline and turn a quality stage into a
+    retrieval `error`. Every caller passes its deadline, so the stage uses the time the descent
+    already allows and never extends it."""
 
     retrieval_reranker_max_retries: int = Field(default=2, ge=0)
     """Retries on a transient rerank failure (429, 500, 502, 503, 504) before the stage keeps the

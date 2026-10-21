@@ -544,6 +544,13 @@ def build(split_: data.Split) -> dict[str, Any]:
 DEPTH_TIMEOUT_SHARE: Final = 0.5
 """§10: the reranker's p90 at the deeper shortlist must stay under this share of its timeout."""
 
+REGISTERED_RERANK_TIMEOUT_SECONDS: Final = 3.0
+"""The timeout §10's share is of, as pre-registered — "half its 3-second timeout".
+
+Frozen with the design rather than read from the live setting, which moved to 5.0 s on
+2026-10-21 (`eval/launch/rerank_latency.json`): a registered rule whose number followed the
+configuration would no longer be the rule that was registered."""
+
 
 def rerank_depth(
     evidence: decide.Evidence, candidates: Sequence[Plan], chosen: str
@@ -552,15 +559,13 @@ def rerank_depth(
 
     The deeper shortlist replaces the shipping one only if the lower 95 % bound of (80 - 40) is
     above zero in **both** languages and the reranker's p90 at eighty stays within
-    `DEPTH_TIMEOUT_SHARE` of its timeout (`retrieval_reranker_timeout_seconds`). Queries are those
-    with both pages graded.
+    `DEPTH_TIMEOUT_SHARE` of its registered timeout (`REGISTERED_RERANK_TIMEOUT_SECONDS`). Queries
+    are those with both pages graded.
     """
     plan = next((p for p in candidates if p.name == chosen), None)
     if plan is None:
         return {"measured": False, "reason": "no plan was chosen"}
-    from config import Environment, load_settings
-
-    timeout_ms = load_settings(Environment.TEST).retrieval_reranker_timeout_seconds * 1000.0
+    timeout_ms = REGISTERED_RERANK_TIMEOUT_SECONDS * 1000.0
     section: dict[str, Any] = {"measured": True, "plan": chosen, "languages": {}}
     adopt = True
     for language, config in (("ar", plan.arabic), ("en", plan.english)):

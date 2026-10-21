@@ -1558,7 +1558,7 @@ provider relationship.
 | `RETRIEVAL_RERANKER_BASE_URL` | `https://api.deepinfra.com/v1/inference` | the rerank route *root*; the client posts to `{base}/{model}` |
 | `RETRIEVAL_RERANKER_MODEL` | `Qwen/Qwen3-Reranker-0.6B` | the multilingual reranker; $0.010 / 1M input tokens on that account, the same as the embedders |
 | `RETRIEVAL_RERANKER_API_KEY` | *(unset)* | falls back to `INFERENCE_API_KEY`; set only if the reranker sits on another account |
-| `RETRIEVAL_RERANKER_TIMEOUT_SECONDS` | `3.0` (default) | hard per-call bound; a slower route degrades the ordering, never the rung |
+| `RETRIEVAL_RERANKER_TIMEOUT_SECONDS` | `5.0` (default) | per-call ceiling, measured: forty documents take 1.3 s at the median and up to 4.8 s (`eval/launch/rerank_latency.json`). Each call is also bounded by what its rung has left, so a slower route degrades the ordering, never the rung |
 | `RETRIEVAL_RERANK_CANDIDATES` | `40` (default) | candidates scored at most, cut from the ranked order |
 | `RETRIEVAL_RERANKER_MAX_RETRIES` | `2` (default) | transient (429/5xx) retries before the produced order is kept |
 

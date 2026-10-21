@@ -72,6 +72,33 @@ BACKOFF_BASE_SECONDS: Final = 0.5
 """Exponential backoff base: attempt *n* waits `0.5 * 2**n`. Small, because the whole call is
 under this module's hard timeout and a retry that outlasts the budget has become a stall."""
 
+DEADLINE_MARGIN_SECONDS: Final = 0.25
+"""What a caller's deadline keeps back from its rerank: the work after it — cutting to `top_k`,
+building the rung's outcome — and the cancellation of a call that ran to its bound."""
+
+MINIMUM_RERANK_SECONDS: Final = 0.25
+"""The least time worth spending on a rerank call. Less than this and the stage keeps the
+produced order without asking: the measured median for a book-library-sized shortlist is 0.38 s
+(`eval/launch/rerank_latency.json`), so a call given less would time out having been paid for."""
+
+
+def bounded(ceiling: float, deadline: float | None) -> float:
+    """How long one rerank may take: its own ceiling, or what is left before the caller's
+    `deadline` (a `time.monotonic()` instant) less `DEADLINE_MARGIN_SECONDS`, whichever is
+    shorter.
+
+    **Why a deadline and not only a ceiling.** The stage runs inside a rung that has its own
+    deadline, and a rerank that outlives it turns the rung into an `error` — every passage lost,
+    not only their order. A fixed ceiling short enough to be safe in the worst case cut the
+    ordinary one: measured on production-shaped payloads, forty documents take 1.3 s at the
+    median and up to 4.8 s, and a three-second ceiling kept the unreranked order on 21 of 106
+    English turns in the 2026-10-20 gold generation. Bounded by what the caller has left, the
+    stage uses the time the descent already allows and never extends it.
+    """
+    if deadline is None:
+        return ceiling
+    return min(ceiling, deadline - time.monotonic() - DEADLINE_MARGIN_SECONDS)
+
 
 class Reranker(Protocol):
     """What the ranking pipeline asks for at §10.5's fourth stage.
@@ -82,12 +109,19 @@ class Reranker(Protocol):
     """
 
     async def rerank(
-        self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
+        self,
+        query: str,
+        passages: Sequence[Passage],
+        *,
+        charge: Charge | None = None,
+        deadline: float | None = None,
     ) -> tuple[Passage, ...]:
         """`passages`, reordered most relevant first.
 
         `charge` receives each billed receipt of this call, so the cost lands on the action
-        that asked; an implementation that bills nothing ignores it.
+        that asked; an implementation that bills nothing ignores it. `deadline` is the
+        `time.monotonic()` instant the caller must have its answer by (`bounded`); `None` leaves
+        the implementation's own ceiling as the only bound.
         """
         ...
 
@@ -103,7 +137,12 @@ class NoReranker:
     """
 
     async def rerank(
-        self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
+        self,
+        query: str,
+        passages: Sequence[Passage],
+        *,
+        charge: Charge | None = None,
+        deadline: float | None = None,
     ) -> tuple[Passage, ...]:
         return tuple(passages)
 
@@ -173,12 +212,18 @@ class HostedReranker:
             self._owns_client = True
 
     async def rerank(
-        self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
+        self,
+        query: str,
+        passages: Sequence[Passage],
+        *,
+        charge: Charge | None = None,
+        deadline: float | None = None,
     ) -> tuple[Passage, ...]:
         """Reorder `passages` for `query`, or leave them as they are.
 
         Every failure path returns the input order. The call is bounded by this object's own
-        timeout so a slow route costs the ordering rather than the rung's whole deadline.
+        timeout, or by what is left before the caller's `deadline` where that is shorter
+        (`bounded`), so a slow route costs the ordering rather than the rung's whole deadline.
         Each billed receipt goes to `charge` when the caller has an action to charge, and to
         the deployment's own `record` otherwise; never to both.
         """
@@ -189,8 +234,12 @@ class HostedReranker:
             if self.allowed is not None and not await self.allowed():
                 self._record(len(passages), started, "degraded:account_unavailable")
                 return tuple(passages)
-            async with asyncio.timeout(self.timeout_seconds):
-                scores = await self._score(query, passages, charge)
+            budget = bounded(self.timeout_seconds, deadline)
+            if budget < MINIMUM_RERANK_SECONDS:
+                self._record(len(passages), started, "degraded:no_time")
+                return tuple(passages)
+            async with asyncio.timeout(budget):
+                scores = await self._score(query, passages, charge, timeout=budget)
         except TimeoutError:
             logger.warning(
                 "Hosted rerank timed out; keeping the produced order",
@@ -227,7 +276,7 @@ class HostedReranker:
         )
 
     async def _score(
-        self, query: str, passages: Sequence[Passage], charge: Charge | None
+        self, query: str, passages: Sequence[Passage], charge: Charge | None, *, timeout: float
     ) -> tuple[tuple[Passage, ...], int | None] | None:
         """The scores, mapped back onto `passages`, or `None` where the body is unusable.
 
@@ -255,7 +304,7 @@ class HostedReranker:
                     route,
                     headers={"Authorization": f"Bearer {key}"},
                     json=body,
-                    timeout=self.timeout_seconds,
+                    timeout=timeout,
                 )
             except httpx2.TimeoutException as error:
                 raise TimeoutError from error
@@ -435,7 +484,12 @@ class CrossEncoderReranker:
         return self._ranker
 
     async def rerank(
-        self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
+        self,
+        query: str,
+        passages: Sequence[Passage],
+        *,
+        charge: Charge | None = None,
+        deadline: float | None = None,
     ) -> tuple[Passage, ...]:
         """Reorder `passages` for `query`, or leave them as they are. In-process inference has
         no provider receipt, so `charge` is never called.
@@ -443,6 +497,8 @@ class CrossEncoderReranker:
         Every failure path returns the input order — including the deadline below, which
         exists so a CPU-bound pass that cannot finish inside the budget degrades the ordering
         instead of consuming the rung's whole allowance and reporting retrieval as an `error`.
+        The bound is this object's own timeout or what the caller has left, whichever is shorter
+        (`bounded`).
         """
         if not passages:
             return ()
@@ -450,10 +506,14 @@ class CrossEncoderReranker:
         if ranker is None:
             return tuple(passages)
         started = time.monotonic()
+        budget = bounded(self._timeout, deadline)
+        if budget < MINIMUM_RERANK_SECONDS:
+            self._record(len(passages), started, "degraded:no_time")
+            return tuple(passages)
         try:
             ordered = await asyncio.wait_for(
                 asyncio.to_thread(self._rank, ranker, query, passages),
-                timeout=self._timeout,
+                timeout=budget,
             )
         except TimeoutError:
             logger.warning(
@@ -521,7 +581,7 @@ def build(
     model_type: str | None = None,
     base_url: str | None = None,
     credential: CredentialReference | None = None,
-    timeout_seconds: float = 3.0,
+    timeout_seconds: float = 5.0,
     max_retries: int = 2,
     http_client: httpx2.AsyncClient | None = None,
     record: Callable[[ModelCall], Awaitable[None]] | None = None,
@@ -563,11 +623,14 @@ def build(
 
 __all__ = [
     "BACKOFF_BASE_SECONDS",
+    "DEADLINE_MARGIN_SECONDS",
+    "MINIMUM_RERANK_SECONDS",
     "RETRYABLE_STATUSES",
     "Charge",
     "CrossEncoderReranker",
     "HostedReranker",
     "NoReranker",
     "Reranker",
+    "bounded",
     "build",
 ]

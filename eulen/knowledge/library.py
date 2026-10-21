@@ -205,7 +205,8 @@ class CorpusSource:
             )
         try:
             passages, empty_is_absent = await asyncio.wait_for(
-                self._consult(request), timeout=request.deadline_seconds
+                self._consult(request, deadline=started + request.deadline_seconds),
+                timeout=request.deadline_seconds,
             )
         except _OutOfScopeError:
             return SourceOutcome(
@@ -244,7 +245,9 @@ class CorpusSource:
             latency_ms=max(0, int((time.monotonic() - started) * 1000)),
         )
 
-    async def _consult(self, request: SourceRequest) -> tuple[tuple[Passage, ...], bool]:
+    async def _consult(
+        self, request: SourceRequest, *, deadline: float
+    ) -> tuple[tuple[Passage, ...], bool]:
         """The two arms, the pipeline, and the `absent`-versus-`empty` question.
 
         The coverage check runs **only** when ranking returned nothing, so the ordinary
@@ -291,11 +294,7 @@ class CorpusSource:
                 floor=self._floor,
                 rerank_ceiling=self._rerank_ceiling,
                 charge=(charger(self._metering, request) if self._metering is not None else None),
-                # The floor judges relevance on the arms this consult actually ran
-                # (`ranking.relevance`'s renormalisation): a rung with no embedding model,
-                # or no embeddings yet, ranks on its lexical arm alone and must be scored
-                # on that arm's scale (§11.6 — less precise ranking, never absent).
-                vector_arm=request.embedding is not None and self._embedding_model is not None,
+                deadline=deadline,
             )
             if passages or documents is not None:
                 return passages, False
@@ -352,11 +351,20 @@ class CorpusSource:
         # The absolute strength, attached after the merge and once per candidate: it is a
         # property of the chunk against the query, whatever arm surfaced it, and the
         # relevance floor downstream gates on it (`ranking.relevance`).
-        return await ranking.with_match_strengths(
+        candidates = await ranking.with_match_strengths(
             session,
             ranking.merge(lexical, vector),
             query=lexical_text,
             configuration=configuration,
+        )
+        if request.embedding is None or self._embedding_model is None:
+            # No vector arm ran, so no candidate has a vector score and each is judged on its
+            # lexical arm alone (§11.6 — less precise ranking, never absent).
+            return candidates
+        # The cosine of every candidate whose chunk has a vector, and `None` for one that has
+        # none yet: the floor judges each on the arms that can speak for it.
+        return await ranking.with_similarities(
+            session, candidates, embedding=request.embedding, model=self._embedding_model
         )
 
     async def _holds_any(

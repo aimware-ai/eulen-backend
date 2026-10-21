@@ -384,6 +384,50 @@ async def test_a_hosted_call_that_times_out_keeps_the_produced_order() -> None:
     assert await hosted(slow).rerank("q", candidates) == tuple(candidates)
 
 
+def test_a_rerank_is_bounded_by_its_ceiling_or_what_the_caller_has_left() -> None:
+    """The rung's own deadline is the binding one: a rerank that outlives it turns the rung
+    into an `error`, every passage lost rather than only their order."""
+    now = time.monotonic()
+
+    assert rerank.bounded(5.0, None) == 5.0
+    assert rerank.bounded(5.0, now + 60.0) == 5.0
+    assert rerank.bounded(5.0, now + 2.0) == pytest.approx(
+        2.0 - rerank.DEADLINE_MARGIN_SECONDS, abs=0.05
+    )
+
+
+async def test_a_caller_with_no_time_left_keeps_its_order_without_calling_the_route() -> None:
+    """A call given less than `MINIMUM_RERANK_SECONDS` would time out having been paid for."""
+
+    def unexpected(_request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError("the route was called with no time left to answer")
+
+    candidates = [passage("a"), passage("b")]
+
+    ordered = await hosted(unexpected, timeout=5.0).rerank(
+        "q", candidates, deadline=time.monotonic()
+    )
+
+    assert ordered == tuple(candidates)
+
+
+async def test_a_slow_route_is_cut_at_the_callers_deadline_not_at_the_ceiling() -> None:
+    """The ceiling covers the slowest call measured (`eval/launch/rerank_latency.json`); the
+    caller's deadline is what keeps a slow one from costing the rung."""
+
+    async def slow(_request: httpx2.Request) -> httpx2.Response:
+        await asyncio.sleep(10.0)
+        return httpx2.Response(200, json={"scores": [0.1, 0.9]})  # pragma: no cover
+
+    candidates = [passage("a"), passage("b")]
+    started = time.monotonic()
+
+    ordered = await hosted(slow, timeout=30.0).rerank("q", candidates, deadline=started + 0.8)
+
+    assert ordered == tuple(candidates)
+    assert time.monotonic() - started < 1.0
+
+
 async def test_a_hosted_route_that_answers_a_non_finite_score_is_still_ordered() -> None:
     """A `nan` reads as zero, so the order cannot depend on an unfalsifiable comparison.
     Sent as raw text because `JSON` proper cannot carry it, which is exactly the kind of
@@ -668,6 +712,21 @@ async def test_a_cross_encoder_that_exceeds_its_budget_keeps_the_hybrid_order(
     ordered = await CrossEncoderReranker("m", timeout_seconds=0.05).rerank("q", candidates)
 
     assert ordered == tuple(candidates)
+
+
+async def test_a_cross_encoder_is_cut_at_the_callers_deadline_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install(monkeypatch, lambda model, **_: _Ranker(delay=1.0))
+    candidates = [passage("a"), passage("b")]
+    started = time.monotonic()
+
+    ordered = await CrossEncoderReranker("m", timeout_seconds=30.0).rerank(
+        "q", candidates, deadline=started + 0.6
+    )
+
+    assert ordered == tuple(candidates)
+    assert time.monotonic() - started < 0.9
 
 
 async def test_an_empty_candidate_set_never_loads_a_model(

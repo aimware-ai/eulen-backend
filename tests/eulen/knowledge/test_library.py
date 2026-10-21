@@ -35,7 +35,14 @@ UNRELATED = "Ohm's law relates voltage, current and resistance in a conductor."
 EMBED_MODEL = "test-embed"
 
 
-def _rung(database: Database, *, owned: bool = False, embedding_model: str | None = None) -> Any:
+def _rung(
+    database: Database,
+    *,
+    owned: bool = False,
+    embedding_model: str | None = None,
+    floor: float = 0.0,
+    candidate_limit: int = 50,
+) -> Any:
     factory = library.personal_material if owned else library.book_library
     return factory(
         database=database,
@@ -43,8 +50,8 @@ def _rung(database: Database, *, owned: bool = False, embedding_model: str | Non
         embedding_model=embedding_model,
         english_configuration="english",
         arabic_configuration="arabic",
-        candidate_limit=50,
-        relevance_floor=0.0,
+        candidate_limit=candidate_limit,
+        relevance_floor=floor,
         metering=None,
     )
 
@@ -342,6 +349,73 @@ async def test_the_vector_arm_joins_the_lexical_one_when_an_embedding_exists(
 
     assert lexical_only.state is CapabilityState.EMPTY
     assert [passage.chunk_id for passage in hybrid.passages] == [semantic.id]
+
+
+async def test_a_book_with_no_vectors_is_judged_on_its_lexical_arm(database: Database) -> None:
+    """§11.6's "less precise ranking, never absent ranking", at the production floor. A book
+    not yet embedded — mid-ingestion, or before `knowledge.reembed` has run after a model
+    change — has no vector for a turn's query vector to meet, so the only evidence about it
+    is lexical. Judging it on two arms capped it at `LEXICAL_WEIGHT` beneath a floor derived
+    for two, so only a passage carrying nearly every term of the question survived, and the
+    rung reported `empty` for one that answers it (19 of the 21 book-library consults in the
+    2026-10-20 gold generation). The question here asks about a term the passage lacks."""
+    async with database.session() as session:
+        chunk_id = await _write(session, PASSAGE)
+
+    outcome = await _rung(database, embedding_model=EMBED_MODEL, floor=0.42).search(
+        _request(
+            query="how does mitosis separate chromosomes during anaphase",
+            embedding=tuple(unit_vector(angle=0.0)),
+        )
+    )
+
+    assert outcome.state is CapabilityState.OK
+    assert [passage.chunk_id for passage in outcome.passages] == [chunk_id]
+
+
+async def test_a_lexical_match_beyond_the_vector_arms_reach_keeps_its_real_cosine(
+    database: Database,
+) -> None:
+    """The vector arm returns its nearest `candidate_limit` chunks, so a chunk the lexical arm
+    found further down had a vector score of zero — not its similarity, an artefact of where
+    the nearest-neighbour list was cut, and one that grows with the corpus. Its real cosine is
+    the vector arm's claim about it, which is what the relevance floor weighs."""
+    async with database.session() as session:
+        document = await corpus.add_document(
+            session,
+            kind=DocumentKind.BOOK,
+            title="A textbook",
+            language="en",
+            licence_cleared_at=datetime.now(UTC),
+        )
+        nearest = await corpus.add_chunk(
+            session,
+            document,
+            body=UNRELATED,
+            order_index=0,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+        await corpus.add_embedding(
+            session, nearest, model=EMBED_MODEL, embedding=unit_vector(angle=0.0)
+        )
+        answer = await corpus.add_chunk(
+            session,
+            document,
+            body=PASSAGE,
+            order_index=1,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+        await corpus.add_embedding(
+            session, answer, model=EMBED_MODEL, embedding=unit_vector(angle=0.3)
+        )
+
+    outcome = await _rung(
+        database, embedding_model=EMBED_MODEL, floor=0.6, candidate_limit=1
+    ).search(_request(embedding=tuple(unit_vector(angle=0.0))))
+
+    assert [passage.chunk_id for passage in outcome.passages] == [answer.id]
 
 
 async def test_an_embedding_without_a_configured_model_drops_the_vector_arm(
