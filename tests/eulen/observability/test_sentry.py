@@ -194,6 +194,17 @@ def test_tuples_are_walked(redactor: Redactor) -> None:
     assert scrubbed["logentry"]["params"] == ["failed with", REDACTED]
 
 
+def test_sets_are_walked(redactor: Redactor) -> None:
+    """A breadcrumb's `data` is scrubbed before the SDK serialises it, and a set is a
+    container it will send -- as a list, with every string in it unredacted, if the walk
+    skips the type. The same gap the tuple branch closed, one container along."""
+    event = {"logentry": {"params": {"failed with", PROVIDER_KEY}}}
+
+    scrubbed = _scrub(event, redactor, in_eulen_section=False)
+
+    assert set(scrubbed["logentry"]["params"]) == {"failed with", REDACTED}
+
+
 # ------------------------------------------------- frames, breadcrumbs and their data ---
 
 
@@ -268,3 +279,27 @@ def test_the_installed_hook_scrubs_frame_locals(monkeypatch: pytest.MonkeyPatch)
 
     frame = scrubbed["exception"]["values"][0]["stacktrace"]["frames"][0]
     assert frame["vars"]["prompt"] == REDACTED
+
+
+def test_the_installed_hook_scrubs_a_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The SDK skips `before_send` for `type: "transaction"` and calls the other hook.
+
+    A trace carries every span the SDK created, and a span's `data` is where an
+    integration records what the call did -- so a sampled trace was the one event shape
+    Eulen's redactor never saw.
+    """
+    monkeypatch.setenv("SENTRY_DSN", DSN)
+    settings = load_settings(Environment.LOCAL)
+    configure_sentry(settings, build_redactor(settings))
+
+    before_send_transaction = _options()["before_send_transaction"]
+    assert before_send_transaction is not None, "the only hook the SDK calls for a transaction"
+    event = {
+        "type": "transaction",
+        "spans": [{"data": {"content": "explain Newton's laws", "query": "what is mitosis?"}}],
+    }
+
+    scrubbed = before_send_transaction(event, {})
+
+    assert scrubbed["spans"][0]["data"]["content"] == REDACTED
+    assert scrubbed["spans"][0]["data"]["query"] == REDACTED

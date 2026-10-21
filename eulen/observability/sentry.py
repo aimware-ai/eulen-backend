@@ -19,12 +19,18 @@ Five independent controls, so no single mistake exposes data:
   Eulen's own code rather than from anything the scrubbers below could predict.
 - `EventScrubber` applies the SDK's own recursive denylist over `extra`, `contexts`,
   request data and headers.
-- `before_send` / `before_breadcrumb` apply Eulen's `Redactor` (§25.1), the *same* one
-  the log formatter uses, to every string in the event.
+- `before_send` / `before_send_transaction` / `before_breadcrumb` apply Eulen's
+  `Redactor` (§25.1), the *same* one the log formatter uses, to every string in the event.
 
 The last two overlap deliberately. `EventScrubber` catches credential-shaped *keys*;
 the redactor additionally catches credential-shaped *values* -- a provider key echoed
 back inside an exception message has no key name to match on.
+
+`before_send` alone would leave one event path uncovered: the SDK skips it for events
+whose `type` is `transaction` and calls `before_send_transaction` instead, so a trace --
+and every span's `data` inside it -- reached Sentry with no Eulen scrubbing at all when
+traces were sampled. Both hooks are this one function, because the walk does not care
+which shape it is given.
 
 **Without a DSN, nothing is initialised.** That is the correct local and test default:
 an error monitor that silently swallows a DSN it did not get would be indistinguishable
@@ -113,7 +119,7 @@ def _scrub(node: object, redactor: Redactor, *, in_eulen_section: bool, depth: i
                 value, redactor, in_eulen_section=descend_in_section, depth=depth + 1
             )
         return scrubbed
-    if isinstance(node, (list, tuple)):
+    if isinstance(node, (list, tuple, set, frozenset)):
         return [
             _scrub(item, redactor, in_eulen_section=in_eulen_section, depth=depth + 1)
             for item in node
@@ -152,6 +158,7 @@ def configure_sentry(settings: AppSettings, redactor: Redactor) -> bool:
             recursive=True,
         ),
         before_send=before_send,
+        before_send_transaction=before_send,
         before_breadcrumb=before_breadcrumb,
     )
     return True
