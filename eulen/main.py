@@ -207,7 +207,7 @@ def _build_lifespan(
             BILLING_STATE_ATTRIBUTE,
             BillingRuntime(
                 gateway=gateway,
-                processor=EventProcessor(gateway, build_overage_rate(settings), engine),
+                processor=EventProcessor(gateway, build_overage_rate(settings), metering.movements),
                 queue=queue,
             ),
         )

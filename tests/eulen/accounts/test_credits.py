@@ -875,15 +875,24 @@ async def test_a_top_up_draws_the_same_source_and_is_refused_when_it_cannot(
 
 
 async def test_an_overage_funded_action_returns_its_refund_to_overage(
-    metering: CreditService, database: Database, student: uuid.UUID, redis: RedisConnection
+    metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
     """§18.7: purchased credits pay only once both windows are spent, and a refund returns
     to the ledger the hold came from — never converting a purchase into an allowance."""
     subscription = plan(student, Tier.IDLE)
     now = datetime.now(UTC)
-    engine = BucketEngine(redis)
+    # A purchase's grant, recorded the way a checkout's is: the movement commits with its
+    # cause and the credits reach the balance after that commit (`eulen.accounts.movements`).
     async with database.session() as session:
-        await engine.adjust_overage(session, student, Decimal(200))
+        assert await metering.movements.queue(
+            session,
+            op_id="grant:cs_overage_refund",
+            user_id=student,
+            pool=None,
+            amount=Decimal(200),
+            from_overage=True,
+            at=now,
+        )
     async with database.session() as session:
         windows = await metering.reserve(
             session, subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(123)
@@ -894,6 +903,9 @@ async def test_an_overage_funded_action_returns_its_refund_to_overage(
         assert overage.reservation is not None
         assert overage.reservation.from_overage
         await metering.release(session, subscription, reservation=overage.reservation, at=now)
+    # The refund is the release's movement, and it lands when that transaction commits —
+    # read after it, never inside it.
+    async with database.session() as session:
         usage = await metering.usage(session, subscription, now)
 
     assert windows.reservation is not None

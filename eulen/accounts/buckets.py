@@ -15,8 +15,9 @@ decide 4 is affordable, and both deduct. The script closes that by construction,
 — §29.2 lists that test as one that is not optional.
 
 **Redis is not the system of record** (§4.4). Balances mirror to `credit_buckets` /
-`web_search_quota` on settle, and a missing Redis key is re-seeded from Postgres rather
-than treated as a full bucket. That ordering matters in one direction only: a Redis
+`web_search_quota` as each movement lands, and a missing Redis key is re-seeded from
+Postgres rather than treated as a full bucket. That ordering matters in one direction
+only: a Redis
 flush must degrade to a re-read, never to granted usage. The seeding is a two-phase call
 — attempt, and on `UNINITIALISED` load from Postgres and attempt again — so the warm
 path costs one round trip and only a cold key costs two.
@@ -148,20 +149,41 @@ async def _ensure_stored(
             .on_conflict_do_nothing(index_elements=["user_id", "window"])
         )
         stored = {row.window: row for row in await _stored(session, pool, user_id)}
+        if any(window not in stored for window in missing):  # pragma: no cover
+            # The rows were just inserted, or a concurrent writer's insert won.
+            raise RuntimeError("A metering mirror row vanished between its insert and its read.")
 
-    overage = await _overage_row(session, user_id)
-    if overage is None:
-        await session.execute(
-            insert(OverageBalance)
-            .values(id=uuid.uuid4(), user_id=user_id, balance=Decimal(0))
-            .on_conflict_do_nothing(index_elements=["user_id"])
-        )
-        overage = await _overage_row(session, user_id)
+    return stored, await ensure_overage(session, user_id)
 
-    if overage is None or any(window not in stored for window in missing):  # pragma: no cover
-        # Each row was just inserted, or a concurrent writer's insert won.
+
+async def ensure_overage(
+    session: AsyncSession, user_id: uuid.UUID, *, for_update: bool = False
+) -> OverageBalance:
+    """This account's overage row, created at zero if it has none.
+
+    A missing overage row starts at zero — it is topped up by purchase only, so an account
+    that has bought nothing has nothing there. Public because a caller can have something
+    to write onto the row before any effect has been queued for it: §18.7's
+    `purchases_blocked_at` is set when a dispute is lost and must land on a row that exists
+    whatever the account had bought before. `for_update` then holds that row, for the same
+    reason `lock_mirror` does — a write to a row nobody else may be writing is a race.
+
+    **Created with `ON CONFLICT DO NOTHING`, then read back**, the way `reference.py`
+    creates its rows and for the same reason `_ensure_stored` gives: a new account's first
+    requests arrive together, and a plain insert fails the second one on the unique key.
+    """
+    overage = await _overage_row(session, user_id, for_update=for_update)
+    if overage is not None:
+        return overage
+    await session.execute(
+        insert(OverageBalance)
+        .values(id=uuid.uuid4(), user_id=user_id, balance=Decimal(0))
+        .on_conflict_do_nothing(index_elements=["user_id"])
+    )
+    overage = await _overage_row(session, user_id, for_update=for_update)
+    if overage is None:  # pragma: no cover — it was just inserted, or a concurrent one won
         raise RuntimeError("A metering mirror row vanished between its insert and its read.")
-    return stored, overage
+    return overage
 
 
 async def overage_purchases_blocked(session: AsyncSession, user_id: uuid.UUID) -> bool:
@@ -170,8 +192,13 @@ async def overage_purchases_blocked(session: AsyncSession, user_id: uuid.UUID) -
     return row is not None and row.purchases_blocked_at is not None
 
 
-async def _overage_row(session: AsyncSession, user_id: uuid.UUID) -> OverageBalance | None:
-    found = await session.execute(select(OverageBalance).where(OverageBalance.user_id == user_id))
+async def _overage_row(
+    session: AsyncSession, user_id: uuid.UUID, *, for_update: bool = False
+) -> OverageBalance | None:
+    statement = select(OverageBalance).where(OverageBalance.user_id == user_id)
+    if for_update:
+        statement = statement.with_for_update()
+    found = await session.execute(statement)
     return found.scalars().first()
 
 
@@ -356,33 +383,59 @@ local seed_ms_a    = tonumber(ARGV[11])
 local seed_bal_b   = tonumber(ARGV[12])
 local seed_ms_b    = tonumber(ARGV[13])
 local seed_overage = tonumber(ARGV[14])
-
-if to_overage == 1 then
-  local overage = redis.call('GET', KEYS[3])
-  if overage == false then
-    if seeded == 0 then return 0 end
-    overage = seed_overage
-  end
-  redis.call('SET', KEYS[3], string.format('%.6f', tonumber(overage) + amount), 'PX', ttl)
-  return 1
-end
+local marker       = KEYS[4]
 
 local keys   = {KEYS[1], KEYS[2]}
 local caps   = {cap_a, cap_b}
 local rates  = {rate_a, rate_b}
 local seeds  = {{seed_bal_a, seed_ms_a}, {seed_bal_b, seed_ms_b}}
-local stored = {}
-for i = 1, 2 do
-  stored[i] = redis.call('HMGET', keys[i], 'b', 't')
-  if stored[i][1] == false and seeded == 0 then return 0 end
+
+-- The two ledgers are disjoint key sets: `to_overage` touches the purchased-credit key
+-- and nothing else, otherwise it touches the two window keys and nothing else. Only the
+-- touched set has to be present for the move to be well-defined, so only that set demands
+-- a seed. The untouched set is still reported — as it is stored — so the answer always
+-- names every balance and the caller can write back exactly the rows this call changed.
+local overage = redis.call('GET', KEYS[3])
+if overage == false then
+  if seeded == 0 and to_overage == 1 then return 0 end
+  overage = seed_overage
 end
+overage = tonumber(overage)
+
+local state = {}
 for i = 1, 2 do
-  local balance, instant
-  if stored[i][1] == false then
-    balance, instant = seeds[i][1], seeds[i][2]
+  local stored = redis.call('HMGET', keys[i], 'b', 't')
+  if stored[1] == false then
+    if seeded == 0 and to_overage == 0 then return 0 end
+    state[i] = {seeds[i][1], seeds[i][2]}
   else
-    balance, instant = tonumber(stored[i][1]), tonumber(stored[i][2])
+    state[i] = {tonumber(stored[1]), tonumber(stored[2])}
   end
+end
+
+local function answer(status)
+  return {status,
+    string.format('%.6f', state[1][1]), string.format('%.6f', state[2][1]),
+    string.format('%.6f', overage),
+    string.format('%.0f', state[1][2]), string.format('%.0f', state[2][2])}
+end
+
+-- The marker says this operation already landed. Read the state back and change nothing:
+-- the amount must not be applied twice, and a replay's only job is to see what the first
+-- attempt left behind so the mirror can be brought level with it.
+if redis.call('EXISTS', marker) == 1 then
+  return answer(2)
+end
+
+if to_overage == 1 then
+  overage = overage + amount
+  redis.call('SET', KEYS[3], string.format('%.6f', overage), 'PX', ttl)
+  redis.call('SET', marker, '1', 'PX', ttl)
+  return answer(1)
+end
+
+for i = 1, 2 do
+  local balance, instant = state[i][1], state[i][2]
   local refilled_to = instant
   if now_ms > instant then
     balance = balance + ((now_ms - instant) / 1000.0) * rates[i]
@@ -395,8 +448,10 @@ for i = 1, 2 do
   if balance > caps[i] then balance = caps[i] end
   redis.call('HSET', keys[i], 'b', string.format('%.6f', balance), 't', refilled_to)
   redis.call('PEXPIRE', keys[i], ttl)
+  state[i] = {balance, refilled_to}
 end
-return 1
+redis.call('SET', marker, '1', 'PX', ttl)
+return answer(1)
 """
 """Move a signed amount into or out of whichever ledger an action drew (§18.5, §18.6).
 
@@ -422,6 +477,19 @@ refund would be Redis granting usage (§4.4); dropping the amount — what this 
 before, returning 0 on a missing key — lost the refund outright, because the mirror that
 follows re-seeded from the row the refund never reached. So the call is two-phase like
 `_SPEND`: attempt, and on a missing key load the seed and attempt again.
+
+**KEYS[4] is the operation's marker**, and it is what makes the move exactly-once. The
+script writes it in the same atomic step as the amount, so a crash between the two writes
+is impossible; a replay finds it and returns the state without applying the amount again.
+This is the recovery half of `balance_movements` — the Postgres row records that the effect
+is *owed*, the marker records that it already *landed*, and neither alone is enough: the
+row cannot see a move that landed after its transaction rolled back, and the marker cannot
+survive a flush. Together, a replay's job collapses to bringing the mirror level with
+whatever the first attempt left behind.
+
+The answer always names all three balances and both instants. Values for the ledger this
+call did not touch are what Redis held for it — unrefilled and unwritten — so a caller
+writes back exactly the rows the move changed and never one it merely read (see `adjust`).
 """
 
 
@@ -451,8 +519,8 @@ class PoolState:
     """The instant each balance is accurate at — what the bucket's clock actually holds.
 
     Never earlier than the caller's own clock: the scripts only move an instant forward
-    (see `_SPEND`). Reading this back is what lets `mirror` persist the instant the
-    bucket was really left at, rather than the wall clock at mirror time, which a stale
+    (see `_SPEND`). Reading this back is what lets the write-back persist the instant the
+    bucket was really left at, rather than the wall clock at write time, which a stale
     settle would otherwise use to rewind the row."""
 
     @property
@@ -517,20 +585,23 @@ class SpendResult:
         return self.outcome is Outcome.ALLOWED_FROM_OVERAGE
 
 
-_ADJUST_OVERAGE: Final = """
-local current = redis.call('GET', KEYS[1])
-if current == false then current = ARGV[3] end
-local updated = string.format('%.6f', tonumber(current) + tonumber(ARGV[2]))
-redis.call('SET', KEYS[1], updated, 'PX', tonumber(ARGV[1]))
-return updated
-"""
-"""Move a signed amount into or out of the overage ledger and return the new balance.
+@dataclass(frozen=True, slots=True)
+class AdjustResult:
+    """What one signed move left behind, which is what the mirror is written from.
 
-Seeded from the caller's locked Postgres row when the key is cold, in the same atomic step
-as the move — so a spend that seeds the key concurrently either runs first (and this adds
-to what it seeded) or finds the key this wrote. Either order leaves Redis and the mirror
-agreeing, which a Postgres-only write cannot: the next settle mirrors Redis back over it.
-"""
+    Everything the answer names — both windows and the overage balance — but only the
+    ledgers the move *touched* may be written back. The others were read to make the
+    answer complete, and writing them would push a value this call never established over
+    a row it never owned. `to_overage`, which the caller already holds, is the distinction.
+    """
+
+    state: PoolState
+    overage: Decimal
+    already_applied: bool
+    """True when the operation's marker was already present, so this call changed nothing.
+
+    Not a failure and not a skip: the state returned is the one the first attempt left
+    behind, and the mirror write is exactly what a replay is for."""
 
 
 def _bucket_key(user_id: uuid.UUID, pool: Pool, window: Window) -> str:
@@ -539,6 +610,16 @@ def _bucket_key(user_id: uuid.UUID, pool: Pool, window: Window) -> str:
 
 def _overage_key(user_id: uuid.UUID) -> str:
     return namespaced_key(KeyRole.CREDIT_BUCKET, str(user_id), OVERAGE_SEGMENT)
+
+
+def _op_key(user_id: uuid.UUID, op_id: str) -> str:
+    """The marker one operation leaves behind when its effect has landed.
+
+    Beside the balances it moved, under the same role, because it is part of the same
+    state: it says "this name has already been applied to these keys". Keyed by the
+    operation's name rather than by a random id, so a replay of the same fact finds it.
+    """
+    return namespaced_key(KeyRole.CREDIT_BUCKET, str(user_id), "op", op_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -561,7 +642,6 @@ class BucketEngine:
         self._connection = connection
         self._spend_script: AsyncScript | None = None
         self._adjust_script: AsyncScript | None = None
-        self._overage_script: AsyncScript | None = None
 
     @property
     def connection(self) -> RedisConnection:
@@ -578,54 +658,6 @@ class BucketEngine:
         if self._adjust_script is None:
             self._adjust_script = self._connection.client.register_script(_ADJUST)
         return self._adjust_script
-
-    def _overage_lua(self) -> AsyncScript:
-        if self._overage_script is None:
-            self._overage_script = self._connection.client.register_script(_ADJUST_OVERAGE)
-        return self._overage_script
-
-    async def adjust_overage(
-        self, session: AsyncSession, user_id: uuid.UUID, amount: Decimal
-    ) -> Decimal:
-        """Grant (positive) or claw back (negative) purchased credits; return the balance
-        (§18.7).
-
-        The one way a purchase moves the overage ledger, because the live balance is the
-        Redis key and Postgres is its mirror (§4.4): a grant written to the mirror alone is
-        invisible to enforcement while the key lives, and erased by the next settle's
-        mirror. The mirror row is locked for the move and written with the balance Redis
-        answered, in the caller's transaction.
-
-        A clawback may take the balance below zero — credits a refunded or disputed payment
-        bought and the student already spent. A negative balance simply cannot pay for
-        anything (`spend` draws overage only where it covers the cost), so the debt is
-        settled by the next purchase rather than forgiven.
-        """
-        await session.execute(
-            insert(OverageBalance)
-            .values(id=uuid.uuid4(), user_id=user_id, balance=Decimal(0))
-            .on_conflict_do_nothing(index_elements=["user_id"])
-        )
-        row = (
-            (
-                await session.execute(
-                    select(OverageBalance)
-                    .where(OverageBalance.user_id == user_id)
-                    .with_for_update()
-                )
-            )
-            .scalars()
-            .one()
-        )
-        if amount == 0:
-            return row.balance
-        updated = await self._overage_lua()(
-            keys=[_overage_key(user_id)],
-            args=[str(int(KEY_TTL.total_seconds() * 1000)), str(amount), str(row.balance)],
-        )
-        row.balance = Decimal(str(updated))
-        await session.flush()
-        return row.balance
 
     async def spend(
         self,
@@ -727,23 +759,38 @@ class BucketEngine:
         capacities: Capacities,
         to_overage: bool,
         now: datetime,
-    ) -> None:
+        op_id: str,
+    ) -> AdjustResult:
         """Apply a signed `amount` to whichever ledger an action drew (§18.5, §18.6).
 
         Positive returns an unused hold; negative charges what an action cost beyond what
-        it held. Zero is a no-op. Seeded from Postgres on a cold key, exactly as `spend` is.
+        it held. Seeded from Postgres on a cold key, exactly as `spend` is.
+
+        **`op_id` names the operation and is not optional.** The script writes a marker
+        under it in the same atomic step as the amount, so the same `op_id` can never move
+        the balance twice. Callers take the name from the durable intent they are applying
+        (`balance_movements.op_id`), never from a fresh id, or the guard guards nothing.
+
+        **Zero is not a no-op here.** A settle whose work cost exactly what it held still
+        has a mirror to bring level; the move refills the bucket to `now` and hands back
+        the state for the write-back. Skipping it would leave the mirror at whatever the
+        last non-zero effect happened to leave it at.
+
+        The returned state covers all three ledgers, but only the ones this call touched
+        are safe to write back — the others were read, not moved. `to_overage` says which.
         """
-        if amount == 0:
-            return
-        if await self._invoke_adjust(user_id, pool, amount, capacities, to_overage, now, seed=None):
-            return
+        result = await self._invoke_adjust(
+            user_id, pool, amount, capacities, to_overage, now, op_id, seed=None
+        )
+        if result is not None:
+            return result
         seed = await self._load_seed(session, user_id, pool, capacities, now)
-        if not await self._invoke_adjust(
-            user_id, pool, amount, capacities, to_overage, now, seed=seed
-        ):
-            raise RuntimeError(
-                "A seeded adjustment still reported uninitialised state."
-            )  # pragma: no cover
+        result = await self._invoke_adjust(
+            user_id, pool, amount, capacities, to_overage, now, op_id, seed=seed
+        )
+        if result is None:  # pragma: no cover — a seeded call cannot report uninitialised
+            raise RuntimeError("A seeded adjustment still reported uninitialised state.")
+        return result
 
     async def _invoke_adjust(
         self,
@@ -753,9 +800,10 @@ class BucketEngine:
         capacities: Capacities,
         to_overage: bool,
         now: datetime,
+        op_id: str,
         *,
         seed: _Seed | None,
-    ) -> bool:
+    ) -> AdjustResult | None:
         windows = (Window.FIVE_HOURS, Window.FIVE_DAYS)
         arguments: list[str] = [
             str(int(KEY_TTL.total_seconds() * 1000)),
@@ -776,15 +824,38 @@ class BucketEngine:
                 ]
             )
         arguments.append(str(seed.overage if seed is not None else Decimal(0)))
-        applied = await self._adjust_lua()(
+        raw = await self._adjust_lua()(
             keys=[
                 _bucket_key(user_id, pool, Window.FIVE_HOURS),
                 _bucket_key(user_id, pool, Window.FIVE_DAYS),
                 _overage_key(user_id),
+                _op_key(user_id, op_id),
             ],
             args=arguments,
         )
-        return bool(int(applied))
+        status, five_hour, five_day, overage, instant_a, instant_b = raw
+        code = int(status)
+        if code == 0:
+            return None
+        return AdjustResult(
+            already_applied=code == 2,
+            overage=Decimal(str(overage)),
+            state=PoolState(
+                pool=pool,
+                remaining={
+                    Window.FIVE_HOURS: Decimal(str(five_hour)),
+                    Window.FIVE_DAYS: Decimal(str(five_day)),
+                },
+                capacity={
+                    Window.FIVE_HOURS: capacities.five_hour,
+                    Window.FIVE_DAYS: capacities.five_day,
+                },
+                refilled_to={
+                    Window.FIVE_HOURS: datetime.fromtimestamp(int(instant_a) / 1000, tz=UTC),
+                    Window.FIVE_DAYS: datetime.fromtimestamp(int(instant_b) / 1000, tz=UTC),
+                },
+            ),
+        )
 
     async def read(
         self,
@@ -826,38 +897,96 @@ class BucketEngine:
             overage=overage.balance,
         )
 
-    async def mirror(
+    async def lock_mirror(
         self,
         session: AsyncSession,
         user_id: uuid.UUID,
         *,
         pool: Pool,
-        state: PoolState,
-        overage: Decimal,
         capacities: Capacities,
         now: datetime,
-    ) -> None:
-        """Write the current balances back to Postgres (§18.4, §4.4).
+    ) -> MirrorRows:
+        """Create anything missing, then take this account's mirror rows and hold them.
 
-        Called on settle rather than on every check. §18.4 asks for the mirror so that a
-        Redis flush "degrades to a Postgres re-read rather than granting unlimited
-        usage", and settle-time is the point at which the number being mirrored is a
-        real one — mirroring at reservation time would persist a balance that the very
-        next operation is about to correct.
+        The whole point is *when*: the locks are taken before the Lua script runs and held
+        until the write-back and the movement's state flip have been flushed. Two applies
+        that both touched the same account would otherwise each compute a state from
+        Redis, write it back in whatever order the statements landed, and the loser's
+        older answer would end up in the row that is supposed to mirror the live balance.
+        Holding the rows across the script serialises the two instead, so the second one
+        computes from what the first actually left behind.
+
+        **The order is fixed and identical for every movement** — overage, then the 5-hour
+        window, then the 5-day one. A movement only ever touches one of the two ledgers
+        (see `_ADJUST`), so no two of these can deadlock against each other today; the
+        fixed order is what keeps that true for whatever later needs both, so the rule
+        stays one line rather than becoming an argument about who may lock what.
         """
-        stored, balance_row = await _ensure_stored(
-            session, pool, user_id, capacities=capacities, now=now
+        rows = await _ensure_stored(session, pool, user_id, capacities=capacities, now=now)
+        stored, overage = rows
+        await session.execute(
+            select(OverageBalance.id).where(OverageBalance.user_id == user_id).with_for_update()
         )
+        # Branched on the pool rather than picked out of a mapping, for the reason `_stored`
+        # gives: a mapped class selected from a dictionary is one a type checker only sees
+        # as its base, and a typo in the predicate below would lock nothing at all.
+        if pool is Pool.WEB_SEARCH:
+            for window in (Window.FIVE_HOURS, Window.FIVE_DAYS):
+                await session.execute(
+                    select(WebSearchQuota.id)
+                    .where(WebSearchQuota.user_id == user_id, WebSearchQuota.window == window)
+                    .with_for_update()
+                )
+        else:
+            for window in (Window.FIVE_HOURS, Window.FIVE_DAYS):
+                await session.execute(
+                    select(CreditBucket.id)
+                    .where(CreditBucket.user_id == user_id, CreditBucket.window == window)
+                    .with_for_update()
+                )
+        return MirrorRows(windows=stored, overage=overage)
 
-        for window in (Window.FIVE_HOURS, Window.FIVE_DAYS):
-            row = stored[window]
-            row.balance = state.remaining[window]
-            # The instant the bucket was really left at, not this call's wall clock: a
-            # settle running under a stale clock must not rewind the row and make the
-            # next re-seed mint refill that already happened.
-            row.last_refill_at = state.refilled_to[window]
-            row.capacity = capacities.capacity(window)
-            row.refill_per_second = capacities.refill_per_second(window)
 
-        balance_row.balance = overage
-        await session.flush()
+@dataclass(frozen=True, slots=True)
+class MirrorRows:
+    """This account's mirror rows for one pool, already locked (see `lock_mirror`)."""
+
+    windows: dict[Window, BucketRow]
+    overage: OverageBalance
+
+
+def write_back(
+    rows: MirrorRows,
+    *,
+    to_overage: bool,
+    state: PoolState,
+    overage: Decimal,
+    capacities: Capacities,
+) -> None:
+    """Put the state a move left behind into the rows it actually touched (§4.4).
+
+    **Only those rows.** A move to the purchased-credit ledger rewrites that balance and
+    leaves the two windows exactly as they are; a move to a window does the reverse. The
+    script answers with all three so the caller can report one picture of the account, and
+    writing back the ones it merely read is how an uncommitted or unrelated effect gets
+    laundered into the durable record — which is the defect this function exists not to
+    repeat.
+
+    `capacity` and `refill_per_second` are rewritten with the balance rather than left
+    alone, because they describe the tier the row is being written at and a write is the
+    only moment anything learns what that tier is. The rate is derived from the capacity,
+    so the two cannot drift apart.
+
+    The instant persisted is the one the bucket was really left at, not this call's wall
+    clock: a settle running under a stale clock must not rewind the row and make the next
+    re-seed mint refill that already happened.
+    """
+    if to_overage:
+        rows.overage.balance = overage
+        return
+    for window in (Window.FIVE_HOURS, Window.FIVE_DAYS):
+        row = rows.windows[window]
+        row.balance = state.remaining[window]
+        row.last_refill_at = state.refilled_to[window]
+        row.capacity = capacities.capacity(window)
+        row.refill_per_second = capacities.refill_per_second(window)

@@ -428,6 +428,97 @@ class OverageBalance(Base, UserScopedMixin):
     refusal stops offering overage it could not sell."""
 
 
+class MovementState(StrEnum):
+    """Whether one economic effect has reached the live balances (§4.4, §23.3)."""
+
+    PENDING = "pending"
+    """The intent is durable and the effect has not been observed to land. Not a failure —
+    the apply runs after the authorising transaction commits, and the sweeper retries
+    anything a crash left in between."""
+
+    APPLIED = "applied"
+    """The effect is on the live balances and the mirror matches them. Terminal; no code
+    path moves a row back, because a movement is never un-applied — a reversal is a second
+    movement with its own `op_id`."""
+
+
+class BalanceMovement(Base, UserScopedMixin):
+    """One economic effect on a student's ledger, as a durable intent (§4.4, §18.6, §23.3).
+
+    **The outbox for money.** The row is inserted in the same transaction as the write that
+    authorises its effect — the purchase, the refund, the settle — so the two commit and
+    roll back together. Only after that commit does anything touch Redis
+    (`eulen.accounts.movements`), which is what makes the effect survive a rollback, a
+    crash between the two writes, and a replayed Stripe delivery: without this row a
+    rollback took the guard away and left the balance moved.
+
+    **`op_id` is the operation's name.** `grant:{checkout_session}`,
+    `refund:{payment_intent}:{target}`, `settle:{reservation}` — the business-stable
+    identity of the effect, unique, so a redelivered event reaches this row and no-ops
+    instead of crediting a student twice. A fresh UUID per insert would be a table that
+    records every attempt at an effect rather than every effect.
+
+    **Zero is a real amount.** A settle whose work cost exactly what it held returns
+    nothing and still has a mirror to refresh; the row records the non-move so the apply
+    refills and writes the bucket back. Silence would leave the mirror at whatever the last
+    non-zero effect happened to leave it at.
+    """
+
+    __tablename__ = "balance_movements"
+    __table_args__ = (
+        # The apply and §25.2's history read the same rows two ways, and neither can be
+        # served by the primary key alone.
+        Index("ix_balance_movements_state_created_at", "state", "created_at"),
+        Index("ix_balance_movements_user_id_created_at", "user_id", "created_at"),
+        UniqueConstraint("op_id", name="uq_balance_movements_op_id"),
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_balance_movements_user_id_users"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    op_id: Mapped[str] = mapped_column(nullable=False)
+    """The operation's stable name, and the thing a replay hits. See the class docstring."""
+
+    pool: Mapped[Pool | None] = mapped_column(_enum(Pool, "credit_pool"), nullable=True)
+    """Which window pair this effect lands on. Null when it lands on the overage ledger and
+    no action named one: purchased credits are one balance per account, not per pool
+    (§18.7), so a grant, a refund or a dispute has no pool to record. Denormalised for the
+    same reason `CreditLedgerEntry.pool` is: a later change that moved an action between
+    pools must not silently rewrite what an already-applied row meant."""
+
+    from_overage: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    """Whether the effect lands on the purchased-credit ledger instead of the two windows.
+
+    Decides which keys the script touches and therefore which mirror rows the apply writes
+    back — never both. A spend that drew purchased credits returns there, and a window
+    spend returns to its windows, so a refund never converts one kind of credit into the
+    other (§18.7)."""
+
+    amount: Mapped[Decimal] = mapped_column(_credits(), nullable=False)
+    """The signed effect, in credits. Positive is a grant or a return; negative is a clawback
+    or a charge. May take a balance below zero — a refunded purchase whose credits were
+    already spent."""
+
+    state: Mapped[MovementState] = mapped_column(
+        _enum(MovementState, "balance_movement_state"), nullable=False
+    )
+
+    reference: Mapped[str | None] = mapped_column(default=None)
+    """What the effect was about, for a human reading the row: the checkout session, the
+    payment intent, the reservation. Not the identity — `op_id` is — and not a foreign key,
+    because the thing it names is usually in another system."""
+
+    effective_at: Mapped[datetime] = mapped_column(nullable=False)
+    """The instant the effect is as-of.
+
+    The bucket's monotone clock runs forward from here and the refill is computed to it,
+    never past it: a movement applied late must not look like it landed late (§18.4)."""
+
+    applied_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the effect was observed to land on the live balances, which is when the mirror
+    was written to match. Null while `state` is `pending`."""
+
+
 class LedgerStatus(StrEnum):
     """Where a metered action is in the hold-then-charge cycle (§18.5, §18.6)."""
 

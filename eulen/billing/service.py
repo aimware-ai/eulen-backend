@@ -29,8 +29,14 @@ out of agreement with what a student paid.
 the credits; a dispute holds back the disputed share until it closes — returned if Eulen
 wins, kept if it loses, and a lost dispute ends the account's ability to buy overage. Credits
 already spent leave the balance negative, which admits nothing until a purchase repays it.
-Every move goes through the bucket engine, because the live balance is in Redis and the
-Postgres row is its mirror (`BucketEngine.adjust_overage`).
+
+**Every move is recorded as a movement and landed after this transaction commits**
+(`eulen.accounts.movements`). The live balance is in Redis and the Postgres row is its
+mirror (§4.4), so the intent commits with the write that authorises it — the purchase row,
+the refund's counter — and only then is the balance touched. That is what makes a
+redelivered event, a concurrent handler and a process killed mid-apply all land the same
+effect exactly once; applying the move inside this transaction was how a rolled-back
+refund could leave its clawback live with its guard gone.
 """
 
 from __future__ import annotations
@@ -46,8 +52,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.buckets import BucketEngine
-from eulen.accounts.metering import CREDIT_SCALE, OverageBalance
+from eulen.accounts.buckets import ensure_overage
+from eulen.accounts.metering import CREDIT_SCALE
+from eulen.accounts.movements import Movements
 from eulen.accounts.subscriptions import (
     BillingInterval,
     SubscriptionStatus,
@@ -283,7 +290,7 @@ def _plan_from_subscription(
 
 async def _grant_overage(
     session: AsyncSession,
-    engine: BucketEngine,
+    movements: Movements,
     *,
     user_id: uuid.UUID,
     granted: Decimal,
@@ -297,6 +304,13 @@ async def _grant_overage(
     this delivery is the one that grants. Crediting first and recording afterwards would
     make a redelivery that raced the insert credit twice — the balance would move before
     anything could refuse it.
+
+    The movement is queued either way. A conflicting purchase row normally means the
+    credits were granted too, but a crash between that commit and the effect's apply
+    leaves the row present and the credits still owed — and picking that up here is what
+    makes a redelivery of an old event self-healing rather than a job for the sweeper
+    alone. Either way the effect's own name, `grant:{checkout_session}`, is what records
+    it once.
     """
     try:
         # A SAVEPOINT, not the outer transaction. A duplicate delivery must lose exactly
@@ -318,10 +332,23 @@ async def _grant_overage(
             "Overage purchase already granted",
             extra={"user_id": str(user_id)},
         )
+        recorded = False
+    else:
+        recorded = True
+
+    await movements.queue(
+        session,
+        op_id=f"grant:{checkout_session_id}",
+        user_id=user_id,
+        pool=None,
+        amount=granted,
+        from_overage=True,
+        at=at,
+        reference=payment_intent_id,
+    )
+
+    if not recorded:
         return False
-
-    await engine.adjust_overage(session, user_id, granted)
-
     logger.info(
         "Overage credits granted",
         extra={"user_id": str(user_id), "credits_granted": str(granted)},
@@ -338,10 +365,10 @@ class EventProcessor:
     its Track A outbox event commit together or not at all (§19.5, §23.3).
     """
 
-    def __init__(self, gateway: StripeGateway, rate: OverageRate, engine: BucketEngine) -> None:
+    def __init__(self, gateway: StripeGateway, rate: OverageRate, movements: Movements) -> None:
         self._gateway = gateway
         self._rate = rate
-        self._engine = engine
+        self._movements = movements
 
     async def apply(self, session: AsyncSession, event: StripeEvent) -> None:
         """Act on one event. Unknown types are a no-op, never an error (§19.2)."""
@@ -360,9 +387,9 @@ class EventProcessor:
         elif event.event_type == ASYNC_PAYMENT_SUCCEEDED:
             await self._async_payment_succeeded(session, payload, at)
         elif event.event_type == CHARGE_REFUNDED:
-            await self._charge_refunded(session, payload)
+            await self._charge_refunded(session, payload, at)
         elif event.event_type == DISPUTE_CREATED:
-            await self._dispute_created(session, payload)
+            await self._dispute_created(session, payload, at)
         elif event.event_type == DISPUTE_CLOSED:
             await self._dispute_closed(session, payload, at)
         elif event.event_type in (SUBSCRIPTION_CREATED, SUBSCRIPTION_UPDATED):
@@ -473,7 +500,7 @@ class EventProcessor:
             raise UnpriceableOverageError("A paid overage checkout settled to nothing.")
         await _grant_overage(
             session,
-            self._engine,
+            self._movements,
             user_id=user_id,
             granted=granted,
             checkout_session_id=session_id,
@@ -500,13 +527,20 @@ class EventProcessor:
             .first()
         )
 
-    async def _charge_refunded(self, session: AsyncSession, payload: dict[str, Any]) -> None:
+    async def _charge_refunded(
+        self, session: AsyncSession, payload: dict[str, Any], at: datetime
+    ) -> None:
         """Take back the refunded share of an overage purchase's credits (§18.7).
 
         Cumulative: Stripe reports the total refunded so far, so the share is recomputed
         from it and only the difference is taken — a second partial refund, or this event
         delivered again, moves nothing twice. Rounded up, in Eulen's favour, and never past
         what the purchase granted less what a dispute already holds.
+
+        The clawback is named for the cumulative level it brings the refund to, not for
+        this delivery: `refund:{payment_intent}:{total}`. A partial refund to 30 credits and
+        a later one to 50 are two effects and get two rows; the same event twice derives the
+        same name and reaches the same row.
         """
         charge = _object(payload)
         purchase = await self._purchase(session, charge.get("payment_intent"))
@@ -523,14 +557,30 @@ class EventProcessor:
         if taken <= 0:
             return
         purchase.credits_refunded = target
-        await self._engine.adjust_overage(session, purchase.user_id, -taken)
+        await self._movements.queue(
+            session,
+            op_id=f"refund:{purchase.stripe_payment_intent_id}:{target:.6f}",
+            user_id=purchase.user_id,
+            pool=None,
+            amount=-taken,
+            from_overage=True,
+            at=at,
+            reference=charge.get("id") if isinstance(charge.get("id"), str) else None,
+        )
         logger.info(
             "Overage credits taken back for a refund",
             extra={"user_id": str(purchase.user_id), "credits_taken": str(taken)},
         )
 
-    async def _dispute_created(self, session: AsyncSession, payload: dict[str, Any]) -> None:
-        """Hold back the disputed share of an overage purchase's credits (§18.7)."""
+    async def _dispute_created(
+        self, session: AsyncSession, payload: dict[str, Any], at: datetime
+    ) -> None:
+        """Hold back the disputed share of an overage purchase's credits (§18.7).
+
+        Named for the cumulative level the hold reaches, like a refund:
+        `dispute_hold:{payment_intent}:{held}`. A dispute's amount is fixed, so this is one
+        effect per dispute and a redelivery derives its own name again.
+        """
         dispute = _object(payload)
         purchase = await self._purchase(session, dispute.get("payment_intent"))
         if purchase is None:
@@ -549,7 +599,16 @@ class EventProcessor:
         if held <= 0:
             return
         purchase.credits_disputed = target
-        await self._engine.adjust_overage(session, purchase.user_id, -held)
+        await self._movements.queue(
+            session,
+            op_id=f"dispute_hold:{purchase.stripe_payment_intent_id}:{target:.6f}",
+            user_id=purchase.user_id,
+            pool=None,
+            amount=-held,
+            from_overage=True,
+            at=at,
+            reference=charge_id,
+        )
         logger.info(
             "Overage credits held back for a dispute",
             extra={"user_id": str(purchase.user_id), "credits_held": str(held)},
@@ -559,7 +618,13 @@ class EventProcessor:
         self, session: AsyncSession, payload: dict[str, Any], at: datetime
     ) -> None:
         """Return the held-back credits if Eulen kept the money; otherwise keep them, and
-        a lost dispute ends the account's overage purchases (§18.7)."""
+        a lost dispute ends the account's overage purchases (§18.7).
+
+        Either outcome is one fact and takes one name, `dispute_close:{payment_intent}`:
+        a dispute closes once, and a redelivery of the close reaches that row rather than
+        moving the balance again. A loss still records a zero movement, because the close
+        was processed and the mirror has to say so.
+        """
         dispute = _object(payload)
         purchase = await self._purchase(session, dispute.get("payment_intent"))
         if purchase is None:
@@ -570,29 +635,37 @@ class EventProcessor:
             if returned <= 0:
                 return
             purchase.credits_disputed = Decimal(0)
-            await self._engine.adjust_overage(session, purchase.user_id, returned)
+            await self._movements.queue(
+                session,
+                op_id=f"dispute_close:{purchase.stripe_payment_intent_id}",
+                user_id=purchase.user_id,
+                pool=None,
+                amount=returned,
+                from_overage=True,
+                at=at,
+            )
             logger.info(
                 "Overage credits returned after a dispute closed in Eulen's favour",
                 extra={"user_id": str(purchase.user_id), "credits_returned": str(returned)},
             )
             return
         if status == DISPUTE_LOST:
-            # A zero move creates and locks the balance row, so the block lands on a row
-            # that exists whatever the account had bought before.
-            await self._engine.adjust_overage(session, purchase.user_id, Decimal(0))
-            balance = (
-                (
-                    await session.execute(
-                        select(OverageBalance)
-                        .where(OverageBalance.user_id == purchase.user_id)
-                        .with_for_update()
-                    )
-                )
-                .scalars()
-                .one()
-            )
+            # The block is written onto the row itself, so the row is created and held
+            # here rather than left to the movement's apply, which has not run yet. A lost
+            # dispute ends overage purchases whatever the account had bought before,
+            # including nothing.
+            balance = await ensure_overage(session, purchase.user_id, for_update=True)
             if balance.purchases_blocked_at is None:
                 balance.purchases_blocked_at = at
+            await self._movements.queue(
+                session,
+                op_id=f"dispute_close:{purchase.stripe_payment_intent_id}",
+                user_id=purchase.user_id,
+                pool=None,
+                amount=Decimal(0),
+                from_overage=True,
+                at=at,
+            )
             logger.warning(
                 "An overage dispute was lost; overage purchases are blocked for this account",
                 extra={"user_id": str(purchase.user_id)},

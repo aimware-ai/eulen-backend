@@ -704,11 +704,6 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     # One bucket engine for the process: an overage grant and a metered spend move the same
     # Redis ledger, and registering its scripts twice would buy nothing.
     engine = BucketEngine(redis)
-    ctx[CONTEXT_BILLING] = BillingRuntime(
-        gateway=gateway,
-        processor=EventProcessor(gateway, build_overage_rate(settings), engine),
-        queue=None,
-    )
 
     # §11.3's memory judge and §18.3's titler run here, and both make model calls — so a
     # worker needs the same metered path the API has, built from the same factories
@@ -726,6 +721,11 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     )
     # §18.5's hold sweep closes retentions and stranded holds through the same service.
     ctx[CONTEXT_METERING] = metering
+    ctx[CONTEXT_BILLING] = BillingRuntime(
+        gateway=gateway,
+        processor=EventProcessor(gateway, build_overage_rate(settings), metering.movements),
+        queue=None,
+    )
     inference = build_inference_runtime(settings, ctx[CONTEXT_DATABASE], redis, metering)
     ctx[CONTEXT_INFERENCE] = inference
     knowledge = build_knowledge_runtime(

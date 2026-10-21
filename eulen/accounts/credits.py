@@ -32,6 +32,7 @@ must be recoverable.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import uuid
 from collections.abc import Sequence
@@ -83,6 +84,7 @@ from eulen.accounts.metering import (
     Window,
 )
 from eulen.accounts.models import ReasoningTemperature
+from eulen.accounts.movements import Movements
 from eulen.accounts.pricing.catalog import ModelPrice, PriceCatalog, UnpricedError, default_catalog
 from eulen.accounts.pricing.holds import HoldPolicy, calibration_for, divergences
 from eulen.accounts.pricing.meter import Meter
@@ -270,6 +272,11 @@ class CreditService:
         self._engine = engine
         self._stream = stream
         self._database = database
+        # Every signed balance change this service makes is recorded as a movement and
+        # landed after the authorising transaction commits (`eulen.accounts.movements`),
+        # never applied inline. That is the whole reason an economic effect survives a
+        # rollback, a retry and a crash exactly once.
+        self._movements = Movements(database, engine, settings)
         self._overage_purchasable = overage_purchasable
         """Whether §18.7's overage can actually be bought in this deployment — resolved once
         at wiring time, because `accounts` owns metering and `billing` owns the processor."""
@@ -329,6 +336,15 @@ class CreditService:
     def stream(self) -> CostLedgerStream:
         """§25.2's analytical copy of the ledger, for its nightly reconciliation."""
         return self._stream
+
+    @property
+    def movements(self) -> Movements:
+        """The metering outbox, for a caller that records an effect without charging work.
+
+        The billing layer's grants and clawbacks are economic effects this service never
+        sees the work for, and they have to reach the same ledger the same way — in the
+        authorising transaction, landed once afterwards (`eulen.accounts.movements`)."""
+        return self._movements
 
     @property
     def fuse(self) -> SpendFuse:
@@ -682,7 +698,13 @@ class CreditService:
             return None
         movement = settlement.returned_credits - settlement.debited_credits
         await self._move(
-            session, subscription, reservation.pool, movement, reservation.from_overage, at
+            session,
+            subscription,
+            reservation.pool,
+            movement,
+            reservation.from_overage,
+            at,
+            op_id=f"settle:{reservation.id}",
         )
         await self._stream_lines(
             [line for line in lines if line.step_key in written], reservation.action, dimensions
@@ -746,10 +768,19 @@ class CreditService:
         returned = await ledger.release(
             session, reservation=reservation, at=at, unaccounted=unaccounted
         )
-        if returned > 0:
-            await self._move(
-                session, subscription, reservation.pool, returned, reservation.from_overage, at
-            )
+        # Queued whatever `returned` is. The release's name is the idempotency guard, and a
+        # hold that was swept with nothing in it still has a mirror that spends have moved
+        # away from the truth (§4.4) — a movement that changes nothing is what writes it
+        # back.
+        await self._move(
+            session,
+            subscription,
+            reservation.pool,
+            returned,
+            reservation.from_overage,
+            at,
+            op_id=f"release:{reservation.id}",
+        )
         await self._stream_lines(
             [line for line in lines if line.step_key in written], reservation.action, dimensions
         )
@@ -843,16 +874,18 @@ class CreditService:
         charge = await ledger.charge_retention(
             session, reservation_id=entry.reservation_id, amount=student
         )
-        if charge is not None and charge.debited_credits > 0:
-            subscription = await resolve_subscription(session, entry.user_id)
-            await self._move(
-                session,
-                subscription,
-                charge.pool,
-                -charge.debited_credits,
-                charge.from_overage,
-                at,
-            )
+        if charge is None:
+            return fresh
+        subscription = await resolve_subscription(session, entry.user_id)
+        await self._move(
+            session,
+            subscription,
+            charge.pool,
+            -charge.debited_credits,
+            charge.from_overage,
+            at,
+            op_id=f"late:{entry.reservation_id}:{steps_digest(fresh)}",
+        )
         return fresh
 
     async def release_stranded(self, now: datetime) -> int:
@@ -923,15 +956,15 @@ class CreditService:
                 )
                 if remainder is None:
                     continue
-                if remainder.charged_credits > 0:
-                    await self._move(
-                        session,
-                        subscription,
-                        remainder.pool,
-                        remainder.charged_credits,
-                        remainder.from_overage,
-                        now,
-                    )
+                await self._move(
+                    session,
+                    subscription,
+                    remainder.pool,
+                    remainder.charged_credits,
+                    remainder.from_overage,
+                    now,
+                    op_id=f"close:{reservation_id}",
+                )
                 closed += 1
         return closed
 
@@ -1103,19 +1136,31 @@ class CreditService:
         amount: Decimal,
         from_overage: bool,
         at: datetime,
+        *,
+        op_id: str,
     ) -> None:
-        """Apply a signed movement to the action's source, then mirror the pool."""
-        capacities = self._capacities(subscription, pool)
-        await self._engine.adjust(
+        """Record a signed movement on the action's source; land it after this commit.
+
+        `op_id` is the operation's business-stable name — `settle:{reservation}`,
+        `release:{reservation}`, `close:{reservation}`, `late:{reservation}:{steps}` — and
+        is what makes the effect replay-safe: a redelivery reaches the same row and
+        no-ops. Never a fresh id.
+
+        **Zero is a real amount, and it is queued like any other.** A hold released with
+        nothing in it, or a retention closed at zero, still moves the mirror back to what
+        the live balances actually say (§4.4) — spends between two effects are never
+        mirrored inline, so the durable row is otherwise left higher than the truth, which
+        is the one direction a cold-key seed must never take.
+        """
+        await self._movements.queue(
             session,
-            subscription.user_id,
+            op_id=op_id,
+            user_id=subscription.user_id,
             pool=pool,
             amount=amount,
-            capacities=capacities,
-            to_overage=from_overage,
-            now=at,
+            from_overage=from_overage,
+            at=at,
         )
-        await self._mirror(session, subscription, pool, at)
 
     async def _stream_lines(
         self, lines: Sequence[Line], action: Action, dimensions: TurnDimensions | None
@@ -1160,23 +1205,19 @@ class CreditService:
             )
         await self._stream.record(*events)
 
-    async def _mirror(
-        self, session: AsyncSession, subscription: Subscription, pool: Pool, at: datetime
-    ) -> None:
-        """Write the pool's current balances back to Postgres (§18.4, §4.4)."""
-        capacities = self._capacities(subscription, pool)
-        result = await self._engine.read(
-            session, subscription.user_id, pool=pool, capacities=capacities, now=at
-        )
-        await self._engine.mirror(
-            session,
-            subscription.user_id,
-            pool=pool,
-            state=result.state,
-            overage=result.overage_remaining,
-            capacities=capacities,
-            now=at,
-        )
+
+def steps_digest(lines: Sequence[Line]) -> str:
+    """A stable short name for one delivery of late work, from its lines' step keys.
+
+    Late work has no caller-supplied operation name the way a purchase or a refund does —
+    what identifies it is *which calls* it was. Those already have identities: a ledger
+    line is unique on (`reservation_id`, `step_key`) and a redelivery of the same work
+    carries the same keys, so hashing the sorted set of the new ones names the fact rather
+    than the attempt. The same work replayed derives the same name and reaches the same
+    movement; work that genuinely is new derives a different one and is charged on its own.
+    """
+    joined = "\n".join(sorted(line.step_key for line in lines))
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:12]
 
 
 def _measure(line: Line) -> Measure:

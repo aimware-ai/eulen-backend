@@ -26,7 +26,10 @@ from eulen.accounts.buckets import (
     BucketEngine,
     Capacities,
     Outcome,
+    PoolState,
+    ensure_overage,
     overage_purchases_blocked,
+    write_back,
 )
 from eulen.accounts.metering import CreditBucket, OverageBalance, Pool, WebSearchQuota, Window
 from eulen.accounts.models import User
@@ -466,15 +469,95 @@ async def _mirrored_overage(database: Database, user_id: uuid.UUID) -> Decimal:
         return found.scalar_one()
 
 
+async def _move(
+    engine: BucketEngine,
+    database: Database,
+    account: uuid.UUID,
+    limits: Capacities,
+    amount: Decimal,
+    *,
+    to_overage: bool,
+    at: datetime,
+    op_id: str,
+    pool: Pool = Pool.GENERAL,
+) -> Decimal:
+    """One signed move, landed and written back — the sequence `movements.apply` runs.
+
+    `adjust` answers with the state the move left behind and changes nothing in Postgres;
+    the mirror only learns about it when the caller writes back the rows it held across
+    the script. Returns the purchased-credit balance the move left.
+    """
+    async with database.session() as session:
+        rows = await engine.lock_mirror(session, account, pool=pool, capacities=limits, now=at)
+        result = await engine.adjust(
+            session,
+            account,
+            pool=pool,
+            amount=amount,
+            capacities=limits,
+            to_overage=to_overage,
+            now=at,
+            op_id=op_id,
+        )
+        write_back(
+            rows,
+            to_overage=to_overage,
+            state=result.state,
+            overage=result.overage,
+            capacities=limits,
+        )
+    return result.overage
+
+
+async def _persist(
+    engine: BucketEngine,
+    database: Database,
+    account: uuid.UUID,
+    pool: Pool,
+    limits: Capacities,
+    *,
+    state: PoolState,
+    overage: Decimal,
+    at: datetime,
+) -> None:
+    """Write a state a call left behind into the mirror, as that call's write-back does."""
+    async with database.session() as session:
+        rows = await engine.lock_mirror(session, account, pool=pool, capacities=limits, now=at)
+        write_back(rows, to_overage=False, state=state, overage=overage, capacities=limits)
+
+
 async def test_a_grant_on_a_cold_key_seeds_from_the_mirror_and_writes_both(
     engine: BucketEngine, database: Database, redis: RedisConnection, account: uuid.UUID
 ) -> None:
     """A purchase for an account with no live key adds to the persisted balance, and the
     key and the mirror agree afterwards."""
-    async with database.session() as session:
-        assert await engine.adjust_overage(session, account, Decimal("300")) == Decimal("300")
-    async with database.session() as session:
-        assert await engine.adjust_overage(session, account, Decimal("0")) == Decimal("300")
+    now = datetime.now(UTC)
+    limits = capacities("100", "1000")
+    granted = await _move(
+        engine,
+        database,
+        account,
+        limits,
+        Decimal("300"),
+        to_overage=True,
+        at=now,
+        op_id="grant:cs_cold",
+    )
+    assert granted == Decimal("300")
+
+    # A second move of zero is not a read that could skip: zero is a real amount, the key
+    # is warm now, and the balance a move leaves is the one the next move starts from.
+    again = await _move(
+        engine,
+        database,
+        account,
+        limits,
+        Decimal("0"),
+        to_overage=True,
+        at=now,
+        op_id="grant:cs_cold_followup",
+    )
+    assert again == Decimal("300")
 
     assert await _mirrored_overage(database, account) == Decimal("300")
     live = await redis.client.get(namespaced_key(KeyRole.CREDIT_BUCKET, str(account), "overage"))
@@ -490,17 +573,37 @@ async def test_a_grant_on_a_warm_key_adds_to_the_live_balance_not_the_mirror(
     written only to the mirror would be erased by the next settle."""
     now = datetime.now(UTC)
     limits = capacities("0", "0")
-    async with database.session() as session:
-        await engine.adjust_overage(session, account, Decimal("500"))
+    await _move(
+        engine,
+        database,
+        account,
+        limits,
+        Decimal("500"),
+        to_overage=True,
+        at=now,
+        op_id="grant:cs_warm",
+    )
     async with database.session() as session:
         spent = await engine.spend(
             session, account, pool=Pool.GENERAL, cost=Decimal("200"), capacities=limits, now=now
         )
     assert spent.overage_remaining == Decimal("300")
+    # An admission spend writes nothing back yet, which is the direction §4.4 calls
+    # dangerous and is closed by the spend-family movements. Until it is, the mirror is
+    # behind the live key here — and the next move must still take the live number.
     assert await _mirrored_overage(database, account) == Decimal("500")  # not yet mirrored
 
-    async with database.session() as session:
-        assert await engine.adjust_overage(session, account, Decimal("100")) == Decimal("400")
+    moved = await _move(
+        engine,
+        database,
+        account,
+        limits,
+        Decimal("100"),
+        to_overage=True,
+        at=now,
+        op_id="grant:cs_warm_2",
+    )
+    assert moved == Decimal("400")
     assert await _mirrored_overage(database, account) == Decimal("400")
 
 
@@ -511,12 +614,30 @@ async def test_a_clawback_may_go_negative_and_a_negative_balance_pays_for_nothin
     purchase settles — never forgiven, never spendable."""
     now = datetime.now(UTC)
     limits = capacities("0", "0")
+    assert await _move(
+        engine,
+        database,
+        account,
+        limits,
+        Decimal("100"),
+        to_overage=True,
+        at=now,
+        op_id="grant:cs_claw",
+    ) == Decimal("100")
     async with database.session() as session:
-        await engine.adjust_overage(session, account, Decimal("100"))
         await engine.spend(
             session, account, pool=Pool.GENERAL, cost=Decimal("80"), capacities=limits, now=now
         )
-        assert await engine.adjust_overage(session, account, Decimal("-100")) == Decimal("-80")
+    assert await _move(
+        engine,
+        database,
+        account,
+        limits,
+        Decimal("-100"),
+        to_overage=True,
+        at=now,
+        op_id="refund:pi_claw:100.000000",
+    ) == Decimal("-80")
 
     async with database.session() as session:
         refused = await engine.spend(
@@ -524,16 +645,22 @@ async def test_a_clawback_may_go_negative_and_a_negative_balance_pays_for_nothin
         )
     assert refused.outcome not in (Outcome.ALLOWED_FROM_WINDOW, Outcome.ALLOWED_FROM_OVERAGE)
 
-    async with database.session() as session:
-        assert await engine.adjust_overage(session, account, Decimal("100")) == Decimal("20")
+    assert await _move(
+        engine,
+        database,
+        account,
+        limits,
+        Decimal("100"),
+        to_overage=True,
+        at=now,
+        op_id="grant:cs_claw_2",
+    ) == Decimal("20")
 
 
-async def test_only_a_lost_dispute_blocks_purchases(
-    engine: BucketEngine, database: Database, account: uuid.UUID
-) -> None:
+async def test_only_a_lost_dispute_blocks_purchases(database: Database, account: uuid.UUID) -> None:
     async with database.session() as session:
         assert not await overage_purchases_blocked(session, account)
-        await engine.adjust_overage(session, account, Decimal("10"))
+        await ensure_overage(session, account, for_update=True)
         assert not await overage_purchases_blocked(session, account)
         row = (
             (await session.execute(select(OverageBalance).where(OverageBalance.user_id == account)))
@@ -563,15 +690,16 @@ async def test_a_lost_redis_key_re_reads_from_postgres_rather_than_granting_usag
         spent = await engine.spend(
             session, account, pool=Pool.GENERAL, cost=Decimal("100"), capacities=limits, now=now
         )
-        await engine.mirror(
-            session,
-            account,
-            pool=Pool.GENERAL,
-            state=spent.state,
-            overage=spent.overage_remaining,
-            capacities=limits,
-            now=now,
-        )
+    await _persist(
+        engine,
+        database,
+        account,
+        Pool.GENERAL,
+        limits,
+        state=spent.state,
+        overage=spent.overage_remaining,
+        at=now,
+    )
 
     await _forget(redis, account)
 
@@ -591,18 +719,19 @@ async def test_the_mirror_writes_both_pools_to_their_own_tables(
     general = capacities("100", "325")
     search = capacities("32", "104")
 
-    async with database.session() as session:
-        for pool, limits in ((Pool.GENERAL, general), (Pool.WEB_SEARCH, search)):
+    for pool, limits in ((Pool.GENERAL, general), (Pool.WEB_SEARCH, search)):
+        async with database.session() as session:
             state = await engine.read(session, account, pool=pool, capacities=limits, now=now)
-            await engine.mirror(
-                session,
-                account,
-                pool=pool,
-                state=state.state,
-                overage=state.overage_remaining,
-                capacities=limits,
-                now=now,
-            )
+        await _persist(
+            engine,
+            database,
+            account,
+            pool,
+            limits,
+            state=state.state,
+            overage=state.overage_remaining,
+            at=now,
+        )
 
     async with database.session() as session:
         buckets = (
@@ -753,11 +882,11 @@ async def test_a_stale_seeded_call_refills_only_from_the_seed_instant(
     assert seeded.state.refilled_to[Window.FIVE_DAYS] == seed_instant
 
 
-async def test_mirror_with_a_stale_instant_never_makes_the_row_lie(
+async def test_a_write_back_with_a_stale_instant_never_makes_the_row_lie(
     engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
-    """`mirror` persists the instant the bucket was really left at. Persisting the
-    mirror call's own wall clock instead lets a stale settle rewind the row, and the
+    """`write_back` persists the instant the bucket was really left at. Persisting the
+    write-back call's own wall clock instead lets a stale settle rewind the row, and the
     next re-seed would mint refill that already happened."""
     base = datetime.now(UTC).replace(microsecond=0)
     future = base + timedelta(hours=1)
@@ -767,15 +896,16 @@ async def test_mirror_with_a_stale_instant_never_makes_the_row_lie(
         spent = await engine.spend(
             session, account, pool=Pool.GENERAL, cost=Decimal("10"), capacities=limits, now=future
         )
-        await engine.mirror(
-            session,
-            account,
-            pool=Pool.GENERAL,
-            state=spent.state,
-            overage=spent.overage_remaining,
-            capacities=limits,
-            now=base,
-        )
+    await _persist(
+        engine,
+        database,
+        account,
+        Pool.GENERAL,
+        limits,
+        state=spent.state,
+        overage=spent.overage_remaining,
+        at=base,
+    )
 
     async with database.session() as session:
         rows = (
@@ -842,6 +972,7 @@ async def test_adjust_never_rewinds_the_instant_it_found(
             capacities=limits,
             to_overage=False,
             now=base,
+            op_id="close:test_rewind",
         )
         settled = await engine.read(
             session, account, pool=Pool.GENERAL, capacities=limits, now=future
@@ -876,6 +1007,7 @@ async def test_an_overrun_debit_is_not_absorbed_by_the_capacity_clamp(
             capacities=limits,
             to_overage=False,
             now=later,
+            op_id="close:test_overrun",
         )
         settled = await engine.read(
             session, account, pool=Pool.GENERAL, capacities=limits, now=later

@@ -380,7 +380,7 @@ async def extend_hold(
     """Record a top-up the bucket already granted: a stepped action's next step (§18.5)."""
     if amount <= 0:
         raise ValueError("A top-up holds a positive amount.")
-    entry = await entry_for(session, reservation.id)
+    entry = await entry_for(session, reservation.id, lock=True)
     if entry is None or entry.status is not LedgerStatus.RESERVED:
         raise LookupError(f"Reservation {reservation.id} is not open to extend.")
     entry.held_credits = (entry.held_credits + amount).quantize(_CREDIT_QUANTUM)
