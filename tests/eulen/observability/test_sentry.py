@@ -183,3 +183,88 @@ def test_lists_are_walked(redactor: Redactor) -> None:
     scrubbed = _scrub(event, redactor, in_eulen_section=False)
 
     assert scrubbed["exception"]["values"][0]["value"] == REDACTED
+
+
+def test_tuples_are_walked(redactor: Redactor) -> None:
+    """`logentry.params` and `extra` values are not all lists, and a tuple skipped the walk."""
+    event = {"logentry": {"params": ("failed with", PROVIDER_KEY)}}
+
+    scrubbed = _scrub(event, redactor, in_eulen_section=False)
+
+    assert scrubbed["logentry"]["params"] == ["failed with", REDACTED]
+
+
+# ------------------------------------------------- frames, breadcrumbs and their data ---
+
+
+def test_stack_frame_locals_are_redacted_by_content_name(redactor: Redactor) -> None:
+    """The SDK attaches a frame's local variables to a stack trace by default (§21.7).
+
+    `vars` was outside every content-bearing section, so a local named `content` -- a
+    student's message, in the frame that handled it -- was walked as a plain string and
+    sent as it was.
+    """
+    event = {
+        "exception": {
+            "values": [
+                {
+                    "type": "ValueError",
+                    "stacktrace": {
+                        "frames": [
+                            {
+                                "function": "answer",
+                                "vars": {"content": "شرح قوانين نيوتن", "thread_id": "abc"},
+                            }
+                        ]
+                    },
+                }
+            ]
+        }
+    }
+
+    scrubbed = _scrub(event, redactor, in_eulen_section=False)
+
+    frame = scrubbed["exception"]["values"][0]["stacktrace"]["frames"][0]
+    assert frame["vars"] == {"content": REDACTED, "thread_id": "abc"}
+
+
+def test_breadcrumb_data_is_redacted_by_content_name(redactor: Redactor) -> None:
+    """A breadcrumb's `data` is what it recorded about its own operation, and it too was
+    outside every section."""
+    crumb = {
+        "type": "http",
+        "message": "GET https://provider.test/v1",
+        "data": {"query": "what is mitosis?", "status_code": 200},
+    }
+
+    assert _scrub(crumb, redactor, in_eulen_section=False) == {
+        "type": "http",
+        "message": "GET https://provider.test/v1",
+        "data": {"query": REDACTED, "status_code": 200},
+    }
+
+
+def test_local_variable_capture_is_disabled(configured: AppSettings) -> None:
+    """The first lock: the SDK never collects the locals the scrubber would have to catch."""
+    configure_sentry(configured, build_redactor(configured))
+
+    assert _options()["include_local_variables"] is False
+
+
+def test_the_installed_hook_scrubs_frame_locals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wiring as well as logic: the hook `init` actually received removes the value."""
+    monkeypatch.setenv("SENTRY_DSN", DSN)
+    settings = load_settings(Environment.LOCAL)
+    configure_sentry(settings, build_redactor(settings))
+
+    before_send = _options()["before_send"]
+    event = {
+        "exception": {
+            "values": [{"stacktrace": {"frames": [{"vars": {"prompt": "explain Newton's laws"}}]}}]
+        }
+    }
+
+    scrubbed = before_send(event, {})
+
+    frame = scrubbed["exception"]["values"][0]["stacktrace"]["frames"][0]
+    assert frame["vars"]["prompt"] == REDACTED

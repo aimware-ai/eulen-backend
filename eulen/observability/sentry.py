@@ -7,12 +7,16 @@ change removes it. Scrubbing is therefore unconditional here -- there is no sett
 turns it off, and `configure_sentry` has no code path that initialises the SDK without
 it.
 
-Four independent controls, so no single mistake exposes data:
+Five independent controls, so no single mistake exposes data:
 
 - `send_default_pii=False` stops the SDK attaching user identifiers, cookies and client
   IPs of its own accord.
 - `max_request_body_size="never"` stops a request body -- a student's message -- being
   attached as context.
+- `include_local_variables=False` stops an exception's stack frames carrying the local
+  variables that were in scope -- a student's message, a prompt, an extracted document.
+  The SDK captures them by default, and they are the one event path that arrives from
+  Eulen's own code rather than from anything the scrubbers below could predict.
 - `EventScrubber` applies the SDK's own recursive denylist over `extra`, `contexts`,
   request data and headers.
 - `before_send` / `before_breadcrumb` apply Eulen's `Redactor` (§25.1), the *same* one
@@ -62,7 +66,7 @@ abuse-correlation device and IP signals (§6.3), the identity provider's subject
 """
 
 _CONTENT_BEARING_EVENT_KEYS: Final[frozenset[str]] = frozenset(
-    {"contexts", "extra", "request", "tags"}
+    {"contexts", "data", "extra", "request", "tags", "vars"}
 )
 """Event sections that carry Eulen's own `extra=` fields and the inbound request.
 
@@ -70,6 +74,15 @@ Inside these, a key named `content` or `query` is Eulen data and is redacted by 
 Outside them, the same names are Sentry's own structure -- `message`, `value` -- and
 redacting them by name would erase the error itself while protecting nothing, since
 §25.1 already forbids putting content into a log message or an exception string.
+
+Two of the six are not Eulen's own sections but carry Eulen's data all the same. A
+frame's `vars` is the snapshot of local variables the SDK attaches to a stack trace, and
+`data` is what a breadcrumb or a span records alongside itself (an HTTP call's body, a
+database statement's parameters). Both were outside every section, so a local or a
+breadcrumb field named `content` was walked as a plain string -- credential-scrubbed and
+otherwise sent as it was. `include_local_variables=False` above stops the first being
+captured at all; naming them here is the second lock, so an SDK that ignores the option,
+or a frame a caller attaches itself, still loses the value.
 """
 
 
@@ -100,7 +113,7 @@ def _scrub(node: object, redactor: Redactor, *, in_eulen_section: bool, depth: i
                 value, redactor, in_eulen_section=descend_in_section, depth=depth + 1
             )
         return scrubbed
-    if isinstance(node, list):
+    if isinstance(node, (list, tuple)):
         return [
             _scrub(item, redactor, in_eulen_section=in_eulen_section, depth=depth + 1)
             for item in node
@@ -132,6 +145,7 @@ def configure_sentry(settings: AppSettings, redactor: Redactor) -> bool:
         traces_sample_rate=settings.sentry_traces_sample_rate,
         send_default_pii=False,
         max_request_body_size="never",
+        include_local_variables=False,
         event_scrubber=EventScrubber(
             denylist=[*DEFAULT_DENYLIST, *EULEN_DENYLIST],
             pii_denylist=list(DEFAULT_PII_DENYLIST),
