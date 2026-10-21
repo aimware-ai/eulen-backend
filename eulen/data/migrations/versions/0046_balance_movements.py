@@ -41,6 +41,13 @@ action's pool, for the audit trail.
 forward from here and the refill is computed to it, never past it: a movement applied late
 must not look like it landed late (§18.4).
 
+**`capacity_5h` / `capacity_5d` are the effect's denomination**, null where the caller
+named no plan. A return is the inverse of the spend that placed the hold, so it has to be
+applied against the capacities that spend was admitted under; reading them anew at apply
+time would clamp a return under a smaller plan and leave the round trip not netting to the
+action's charge. The apply writes them onto the mirror rows beside the balance, which is
+also how a plan change reaches the durable record.
+
 **No backfill, and that is the honest choice.** A movement made before this migration has
 no row: the Redis key was written and there is no intent to replay. Leaving that history
 unrecorded is what was true — reconstructing it would mean inventing intents from balances
@@ -87,6 +94,8 @@ def upgrade() -> None:
         sa.Column("pool", CREDIT_POOL, nullable=True),
         sa.Column("from_overage", sa.Boolean(), nullable=False),
         sa.Column("amount", sa.Numeric(18, 6), nullable=False),
+        sa.Column("capacity_5h", sa.Numeric(18, 6), nullable=True),
+        sa.Column("capacity_5d", sa.Numeric(18, 6), nullable=True),
         sa.Column("state", MOVEMENT_STATE, nullable=False),
         sa.Column("reference", sa.Text(), nullable=True),
         sa.Column("effective_at", sa.DateTime(timezone=True), nullable=False),

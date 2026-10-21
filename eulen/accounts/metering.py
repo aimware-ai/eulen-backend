@@ -499,6 +499,27 @@ class BalanceMovement(Base, UserScopedMixin):
     or a charge. May take a balance below zero — a refunded purchase whose credits were
     already spent."""
 
+    capacity_5h: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
+    capacity_5d: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
+    """The two window capacities the effect was authorised under, or null where the caller
+    named no plan.
+
+    **An effect is applied in the unit it was recorded in.** A hold's return is the inverse
+    of the spend that placed it, and a spend is admitted against the capacities of the plan
+    in force at that instant. Applying the return against capacities read anew at apply time
+    is arithmetic in a different unit: under a capacity lower than the one the spend used,
+    the return is clamped and the student loses credits they legitimately held, and the
+    reserve-then-settle round trip no longer nets to the action's charge. Applied against
+    the recorded pair, it always does.
+
+    They are also how a plan change reaches the durable record: the apply writes these
+    capacities onto the mirror rows beside the balance, so the ledger is re-denominated by
+    the first effect queued after the change rather than by a report nobody runs.
+
+    Null where the effect only moves the overage ledger — a grant, a refund, a dispute —
+    because those touch neither window (`eulen.accounts.movements`).
+    """
+
     state: Mapped[MovementState] = mapped_column(
         _enum(MovementState, "balance_movement_state"), nullable=False
     )

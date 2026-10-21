@@ -30,6 +30,7 @@ from config.base import AppSettings
 from eulen.accounts.credits import CreditService
 from eulen.accounts.entitlements import capacities_for
 from eulen.accounts.metering import (
+    Action,
     BalanceMovement,
     CreditBucket,
     MovementState,
@@ -370,3 +371,52 @@ async def test_a_window_effect_names_its_pool_and_lands_on_both_windows(
     assert {row.window for row in rows} == set(Window)
     for row in rows:
         assert row.balance == limits.capacity(row.window) - Decimal("30")
+
+
+async def test_an_effect_lands_in_the_plan_it_was_recorded_under(
+    metering: CreditService, metering_settings: AppSettings, database: Database, student: uuid.UUID
+) -> None:
+    """A return is the inverse of the spend that placed the hold, so it is applied against
+    the capacities that spend was admitted under — never against a plan read back later.
+
+    The account here holds a Mach turn and has no billing row, which `resolve` answers as
+    Idle. Read off the account at apply time the return would be clamped to Idle's smaller
+    bucket, and a turn that cost nothing would leave the student short by the difference
+    between the two plans. Read off the row, the round trip nets to the charge. The
+    write-back carries the same capacities onto the mirror, so the durable record is
+    denominated by the effect that moved it.
+    """
+    base = datetime.now(UTC).replace(microsecond=0)
+    mach = plan(student, Tier.MACH)
+    limits = capacities_for(metering_settings, Tier.MACH, Pool.GENERAL)
+    async with database.session() as session:
+        admission = await metering.reserve(
+            session, mach, action=Action.MEDIUM_REASONING_MESSAGE, now=base
+        )
+    assert admission.reservation is not None
+    held = admission.reservation.credits
+
+    async with database.session() as session:
+        await metering.movements.queue(
+            session,
+            op_id=f"release:{admission.reservation.id}",
+            user_id=student,
+            pool=Pool.GENERAL,
+            amount=held,
+            from_overage=False,
+            at=base,
+            capacities=limits,
+        )
+
+    async with database.session() as session:
+        usage = await metering.usage(session, mach, base)
+    assert usage.general.remaining_5h == limits.five_hour
+    assert usage.general.remaining_5d == limits.five_day
+
+    async with database.session() as session:
+        rows = (
+            (await session.execute(select(CreditBucket).where(CreditBucket.user_id == student)))
+            .scalars()
+            .all()
+        )
+    assert {row.capacity for row in rows} == {limits.five_hour, limits.five_day}

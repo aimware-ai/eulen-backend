@@ -1146,6 +1146,11 @@ class CreditService:
         is what makes the effect replay-safe: a redelivery reaches the same row and
         no-ops. Never a fresh id.
 
+        `subscription`'s capacities travel with the row. The action was admitted against
+        them, so its return has to be applied against them: read anew after a plan change,
+        a return would be clamped to a smaller bucket and the action would end up costing
+        more than it did.
+
         **Zero is a real amount, and it is queued like any other.** A hold released with
         nothing in it, or a retention closed at zero, still moves the mirror back to what
         the live balances actually say (§4.4) — spends between two effects are never
@@ -1160,6 +1165,7 @@ class CreditService:
             amount=amount,
             from_overage=from_overage,
             at=at,
+            capacities=self._capacities(subscription, pool),
         )
 
     async def _stream_lines(

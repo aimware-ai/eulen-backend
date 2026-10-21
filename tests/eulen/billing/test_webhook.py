@@ -29,7 +29,6 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import select
 
-from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.metering import OverageBalance
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier, resolve
@@ -158,7 +157,10 @@ def billing_app(api_app: FastAPI) -> FastAPI:
             processor=EventProcessor(
                 gateway,
                 OverageRate(credit_cost_usd=Decimal("0.001"), multiplier=Decimal("1.4")),
-                BucketEngine(api_app.state.redis),
+                # The app's own movement ledger, as `main.py` wires it: a grant is queued
+                # in the event's transaction and landed by that same ledger's apply, so a
+                # processor built with anything else would not be the production path.
+                accounts.credits.movements,
             ),
             queue=None,
         ),

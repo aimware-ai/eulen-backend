@@ -45,7 +45,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
-from eulen.accounts.buckets import BucketEngine, write_back
+from eulen.accounts.buckets import BucketEngine, Capacities, write_back
 from eulen.accounts.entitlements import capacities_for, effective_tier
 from eulen.accounts.metering import BalanceMovement, MovementState, Pool
 from eulen.accounts.subscriptions import resolve
@@ -87,6 +87,7 @@ class Movements:
         amount: Decimal,
         from_overage: bool,
         at: datetime,
+        capacities: Capacities | None = None,
         reference: str | None = None,
     ) -> bool:
         """Record that `amount` must land on `user_id`'s `pool`, in this transaction.
@@ -95,6 +96,11 @@ class Movements:
         the entire durability property, and it is why this takes the caller's session
         rather than opening one of its own. Returns whether this call was the one that
         recorded the fact; a duplicate reaches the same `op_id` and loses the insert.
+
+        `capacities` is the plan the effect was authorised under, and it is recorded so the
+        apply lands the amount in the same unit the spend that placed it used. Omitted only
+        by a caller with no plan to name — the billing layer's effects, which move the
+        overage ledger and touch no window.
 
         The apply is registered either way. A conflicting insert means the fact was
         already recorded, which on a redelivery is normally "already applied too" — but on
@@ -115,6 +121,8 @@ class Movements:
                         pool=pool,
                         amount=amount,
                         from_overage=from_overage,
+                        capacity_5h=None if capacities is None else capacities.five_hour,
+                        capacity_5d=None if capacities is None else capacities.five_day,
                         state=MovementState.PENDING,
                         reference=reference,
                         effective_at=at,
@@ -152,11 +160,13 @@ class Movements:
             if movement is None or movement.state is MovementState.APPLIED:
                 return False
 
-            # The tier is read at apply time rather than frozen on the row: what the effect
-            # moves is fixed (`amount`), and the capacities only decide where refill stops.
-            # A tier change between the intent and the apply should clamp against the plan
-            # the student is actually on, and the mirror row is written with the same
-            # numbers so its own `capacity` stays truthful.
+            # The capacities are the ones the effect was authorised under, not the plan the
+            # account happens to be on when the apply runs. A hold's return inverses the
+            # spend that placed it, so it has to be arithmetic in the same unit: under a
+            # smaller plan read off the account now, the return would be clamped and the
+            # reserve-then-settle round trip would stop netting to the action's charge.
+            # The write-back below carries them onto the mirror rows with the balance, so
+            # the ledger is re-denominated by the first effect queued after a plan change.
             subscription = await resolve(session, movement.user_id)
             # An effect on the overage ledger records no pool, because purchased credits are
             # one balance per account and not per pool (§18.7). The script still names the
@@ -166,7 +176,12 @@ class Movements:
             # ones this account's first spend would create anyway, at the tier's real
             # capacities. `movement.pool` itself stays null.
             pool = movement.pool if movement.pool is not None else Pool.GENERAL
-            capacities = capacities_for(self._settings, effective_tier(subscription), pool)
+            capacities = _recorded_capacities(movement)
+            if capacities is None:
+                # An effect that names no plan — the billing layer's grants, refunds and
+                # disputes. It moves the overage ledger and neither window, so the capacities
+                # only have to be well-defined, not exact.
+                capacities = capacities_for(self._settings, effective_tier(subscription), pool)
             rows = await self._engine.lock_mirror(
                 session,
                 movement.user_id,
@@ -245,6 +260,17 @@ class Movements:
         return applied
 
 
+def _recorded_capacities(movement: BalanceMovement) -> Capacities | None:
+    """The denomination the effect was authorised under, or None where it named no plan.
+
+    Both columns are written together or neither is (`queue`), so a half-recorded pair is
+    not a state this can be asked about.
+    """
+    if movement.capacity_5h is None or movement.capacity_5d is None:
+        return None
+    return Capacities(five_hour=movement.capacity_5h, five_day=movement.capacity_5d)
+
+
 async def _locked_movement(session: AsyncSession, op_id: str) -> BalanceMovement | None:
     """The movement row, locked for the length of the apply.
 
@@ -253,6 +279,7 @@ async def _locked_movement(session: AsyncSession, op_id: str) -> BalanceMovement
     mirror. The loser blocks here until the winner commits and then finds the row already
     terminal.
     """
+
     found = await session.execute(
         select(BalanceMovement).where(BalanceMovement.op_id == op_id).with_for_update()
     )

@@ -397,7 +397,7 @@ local seeds  = {{seed_bal_a, seed_ms_a}, {seed_bal_b, seed_ms_b}}
 -- names every balance and the caller can write back exactly the rows this call changed.
 local overage = redis.call('GET', KEYS[3])
 if overage == false then
-  if seeded == 0 and to_overage == 1 then return 0 end
+  if seeded == 0 and to_overage == 1 then return {0, '0', '0', '0', '0', '0'} end
   overage = seed_overage
 end
 overage = tonumber(overage)
@@ -406,7 +406,7 @@ local state = {}
 for i = 1, 2 do
   local stored = redis.call('HMGET', keys[i], 'b', 't')
   if stored[1] == false then
-    if seeded == 0 and to_overage == 0 then return 0 end
+    if seeded == 0 and to_overage == 0 then return {0, '0', '0', '0', '0', '0'} end
     state[i] = {seeds[i][1], seeds[i][2]}
   else
     state[i] = {tonumber(stored[1]), tonumber(stored[2])}
@@ -490,6 +490,8 @@ whatever the first attempt left behind.
 The answer always names all three balances and both instants. Values for the ledger this
 call did not touch are what Redis held for it — unrefilled and unwritten — so a caller
 writes back exactly the rows the move changed and never one it merely read (see `adjust`).
+The sentinel that asks for a seed answers in that same six-element shape, so the caller
+unpacks one layout on every path — the discipline `_SPEND` keeps for its own two phases.
 """
 
 

@@ -18,7 +18,6 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 
-from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.metering import OverageBalance
 from eulen.accounts.subscriptions import SubscriptionStatus, Tier, resolve
 from eulen.billing.models import StripeEvent
@@ -259,7 +258,9 @@ def two_plan_app(billing_app: FastAPI) -> FastAPI:
             processor=EventProcessor(
                 gateway,
                 OverageRate(credit_cost_usd=Decimal("0.001"), multiplier=Decimal("1.4")),
-                BucketEngine(billing_app.state.redis),
+                # The app's own movement ledger, as `main.py` wires it — see
+                # `test_webhook.billing_app` for why the processor must hold this.
+                accounts.credits.movements,
             ),
         ),
     )
