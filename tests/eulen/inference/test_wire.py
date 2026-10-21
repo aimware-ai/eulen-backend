@@ -14,6 +14,7 @@ from eulen.inference.wire import (
     ATTACHMENT_CLOSE,
     ATTACHMENT_OMITTED,
     ATTACHMENT_OPEN,
+    ATTACHMENT_SHARED,
     Attachment,
     Message,
     ToolCall,
@@ -219,9 +220,14 @@ def test_a_shared_attachment_is_counted_once_against_the_budget() -> None:
     assert displaced_attachments(messages, byte_budget=BUDGET) == frozenset()
 
 
-def test_a_shared_attachment_that_fits_is_rendered_on_every_message_that_carries_it() -> None:
-    """Displacement is by id, so a decided-to-fit copy must not be omitted on another
-    message the same file was attached to."""
+def test_a_shared_attachment_is_rendered_once_where_it_is_newest() -> None:
+    """Counted once, and read once: the payload goes on the message the turn is about.
+
+    An edit or a regenerated answer references its source message's attachments rather
+    than copying them, so one file sits on two messages. Rendering it on both spends its
+    tokens twice — and makes the free copy of a tight budget cost what the budget does
+    not have — so the copy that is not newest says where the content went instead.
+    """
     shared = Attachment(id="shared", label="notes.pdf", text="lecture notes")
     messages = (
         Message.user("first question", (shared,)),
@@ -230,7 +236,43 @@ def test_a_shared_attachment_that_fits_is_rendered_on_every_message_that_carries
 
     payload = serialise(messages, attachment_byte_budget=BUDGET)
 
-    assert all("lecture notes" in entry["content"] for entry in payload)
+    assert ATTACHMENT_SHARED.format(label="notes.pdf") in payload[0]["content"]
+    assert "lecture notes" not in payload[0]["content"]
+    assert "lecture notes" in payload[1]["content"]
+
+
+def test_a_shared_attachment_flags_only_the_copies_before_its_newest() -> None:
+    """Three references, one rendering: the placeholder marks the two that precede it."""
+    shared = Attachment(id="shared", label="notes.pdf", text="lecture notes")
+    messages = (
+        Message.user("first", (shared,)),
+        Message.user("second", (shared,)),
+        Message.user("third", (shared,)),
+        Message.user("unrelated"),
+    )
+
+    payload = serialise(messages, attachment_byte_budget=BUDGET)
+
+    placeholder = ATTACHMENT_SHARED.format(label="notes.pdf")
+    assert [placeholder in entry["content"] for entry in payload] == [True, True, False, False]
+    assert "lecture notes" in payload[2]["content"]
+    assert sum("lecture notes" in entry["content"] for entry in payload) == 1
+
+
+def test_a_displaced_shared_attachment_says_so_on_every_message() -> None:
+    """The budget's placeholder wins: the content is nowhere, so every copy must say that,
+    rather than one of them claiming it is shown later."""
+    shared = Attachment(id="shared", label="huge.pdf", text=_text(BUDGET * 2))
+    messages = (
+        Message.user("first", (shared,)),
+        Message.user("second", (shared,)),
+    )
+
+    payload = serialise(messages, attachment_byte_budget=BUDGET)
+
+    for entry in payload:
+        assert ATTACHMENT_OMITTED.format(label="huge.pdf") in entry["content"]
+        assert _text(BUDGET * 2) not in entry["content"]
 
 
 def test_the_newest_occurrence_of_a_shared_attachment_decides_whether_it_fits() -> None:

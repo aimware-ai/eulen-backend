@@ -7,24 +7,26 @@
 into the user message that carries it as a delimited block (`ATTACHMENT_OPEN` /
 `ATTACHMENT_CLOSE` below); and, for an attachment whose text is not on the wire, a
 placeholder in its place saying why — `ATTACHMENT_OMITTED` (displaced by the byte budget),
-`ATTACHMENT_UNREADABLE` (ingestion failed) or `ATTACHMENT_PENDING` (still being read). This
-module authors exactly five short fixed strings — the two delimiters and the three
+`ATTACHMENT_UNREADABLE` (ingestion failed), `ATTACHMENT_PENDING` (still being read) or
+`ATTACHMENT_SHARED` (carried again by a later message, where it is rendered). This
+module authors exactly six short fixed strings — the two delimiters and the four
 placeholders — and copies everything else through unchanged, except that anything in an
 attachment's text or filename that would read as one of the delimiters is made inert
 (`_defang`, `_label`): a document is a stranger's text inside a student's message, and its
 closing delimiter is a string it can contain.
 
 **Token effect:** roughly twelve tokens per attachment for the delimiters, and about
-twenty for a placeholder that replaces a payload of any size (a few more for the two that say
-why). The delimiters are the
+twenty for a placeholder that replaces a payload of any size (a few more for the three that
+say why). The delimiters are the
 cheapest available way to tell the model where a student's own words end and an uploaded
 document begins, which is a distinction the retrieval-side security boundary (§21.4)
 depends on the model being able to make. The budget itself is what stops accumulated
 attachment payload growing without bound (§9.3).
 
 **KV cache effect:** neutral while a thread's attachments are stable, because every
-attachment is rendered in place inside the message that carried it and nothing is
-prepended. It is **negative on the turn where the budget first displaces an attachment**:
+attachment is rendered in place inside the message that carried it — once, at its newest
+occurrence — and nothing is prepended. It is **negative on the turn where the budget first
+displaces an attachment**:
 replacing an older attachment's payload rewrites the prefix at that point, so every
 message after it re-enters as uncached input once. That is the deliberate trade §9.3
 names — a long thread degrades and keeps working rather than hard-failing — and it costs
@@ -45,7 +47,8 @@ a call site:
 - **Tool results are `role: 'tool'` messages, never folded into user turns** —
   `Message.tool_result`, and `__post_init__` refusing a tool message with no call id.
 - **Accumulated attachment payload has a byte budget, degrading oldest-first** —
-  `serialise`'s newest-first walk and `ATTACHMENT_OMITTED`.
+  `serialise`'s newest-first walk, `ATTACHMENT_OMITTED`, and the one-copy-per-file rule
+  `ATTACHMENT_SHARED` gives words to.
 
 The `null`-content rule is the one worth stating twice, because it is the one that is
 trivially shipped by accident and discovered only downstream: a `null` written into a
@@ -98,6 +101,18 @@ An attachment that failed ingestion, and one that had not finished by the time t
 waited as long as it will. **Both say so**, for the reason `ATTACHMENT_OMITTED` does: a model
 that is not told a file exists and is empty answers as though it had read it, and §7.7's whole
 rule is that a turn never silently answers without a file it was given."""
+
+ATTACHMENT_SHARED: Final = "[attachment: {label} — content shown in a later message]"
+"""The placeholder for a file the request carries on more than one message.
+
+An edit or a regenerated answer references its source message's attachments rather than
+copying them (§4.3, §7.3), so one file can sit on two messages in the same request. Its
+payload is rendered **once**, where it is newest — the message the turn is about — because
+rendering it on every copy spends the same tokens again for a file the model has already
+read, and would make the byte budget count one payload while sending several. **It says
+where the content went rather than going silent**, for `ATTACHMENT_OMITTED`'s reason: a
+model shown a message that plainly refers to a file, with no trace of it, answers as though
+the file had never been there."""
 
 _DELIMITER: Final = re.compile(r"\[(end of )?attachment:", re.IGNORECASE)
 _LABEL_UNSAFE: Final = re.compile(r"[\[\]\r\n\t]+")
@@ -301,12 +316,18 @@ class Message:
         return cls(role=WireRole.TOOL, content=content, tool_call_id=tool_call_id)
 
 
-def render_attachments(message: Message, *, omitted: frozenset[str]) -> str:
+def render_attachments(
+    message: Message, *, omitted: frozenset[str], shown_later: frozenset[str]
+) -> str:
     """The message's content with its attachments rendered after it.
 
     Attachments follow the student's words rather than preceding them: the question is
     what the turn is about, and a model that reads it first reads the document with the
     question already in hand.
+
+    `shown_later` is the ids this message carries that a later message carries too. Their
+    payload is rendered at that later, newest occurrence and only its placeholder here, so
+    one file is read once however many messages reference it.
     """
     if not message.attachments:
         return message.content
@@ -322,6 +343,9 @@ def render_attachments(message: Message, *, omitted: frozenset[str]) -> str:
             continue
         if attachment.state is AttachmentState.OVERSIZE or attachment.id in omitted:
             blocks.append(ATTACHMENT_OMITTED.format(label=label))
+            continue
+        if attachment.id in shown_later:
+            blocks.append(ATTACHMENT_SHARED.format(label=label))
             continue
         blocks.append(
             "\n".join(
@@ -349,7 +373,10 @@ def displaced_attachments(messages: Sequence[Message], *, byte_budget: int) -> f
     omits by id, the copy that did not fit then removed the file from *every* message —
     including the one the current question was about. `chat/attachment_context.py` reads
     a shared attachment once for the same reason, and this is the same rule one layer
-    down.
+    down: **counted once here, and rendered once in `serialise`, at that newest
+    occurrence**, so the budget bounds the bytes actually sent rather than the sum of the
+    messages that reference them. `ATTACHMENT_SHARED` says so on the copies that do not
+    carry it.
 
     An attachment larger than the whole budget is displaced on its own rather than
     emptying the budget for everything after it — the placeholder says so, and the rest
@@ -384,11 +411,18 @@ def serialise(messages: Sequence[Message], *, attachment_byte_budget: int) -> li
     implements this model's rules for you" (§9.2) is about.
     """
     omitted = displaced_attachments(messages, byte_budget=attachment_byte_budget)
+    newest: dict[str, int] = {}
+    for index, message in enumerate(messages):
+        for attachment in message.attachments:
+            newest[attachment.id] = index
     payload: list[dict[str, Any]] = []
-    for message in messages:
+    for index, message in enumerate(messages):
+        shown_later = frozenset(
+            attachment.id for attachment in message.attachments if newest[attachment.id] > index
+        )
         wire: dict[str, Any] = {
             "role": message.role.value,
-            "content": render_attachments(message, omitted=omitted),
+            "content": render_attachments(message, omitted=omitted, shown_later=shown_later),
         }
         if message.reasoning_content is not None:
             wire["reasoning_content"] = message.reasoning_content
