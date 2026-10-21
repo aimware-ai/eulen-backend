@@ -60,7 +60,7 @@
     "command": "python -m tools.retrieval_eval --tier 2 --gold eval/gold/v2 --language en",
     "base_commit": "e3b0858cda9a972d9227a26b1e7044f170ecdcd6",
     "answers_sha256": "97f1b8705c9b8a3253fe54e0b87b25f923151c6883ca506224093b64aae0c3a6",
-    "scope": "English only. Arabic is not scored: no judge_agreement.json exists for v2, because the measured agreement 0.6813 is under the 0.70 minimum (eval/gold/v2/validation/audit/result.md), so the Arabic breach below is the refusal, not a measurement.",
+    "scope": "English only. Arabic is not scored: no judge_agreement.json exists for v2, because the measured agreement 0.6813 is under the 0.70 minimum (eval/gold/v2/validation/archive-2026-10-20/audit/result.md), so the Arabic breach below is the refusal, not a measurement.",
     "floors": "Unchanged. Compared against answer_relevancy 0.46, context_precision 0.56, context_recall 0.72, faithfulness 0.61 as committed; no floor was recalibrated on this run (founder decision, 2026-10-21).",
     "exit_status": "1, from the two breaches listed; the run itself completed with no failed judgment (unscored is 0 in every metric).",
     "compare": "eval/launch/tier2_calibration.json (v1, 2026-09-09) en: answer_relevancy 0.522, context_precision 0.6669, context_recall 0.878, faithfulness 0.7264, over 82 retrieved samples."

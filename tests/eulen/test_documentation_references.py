@@ -69,9 +69,6 @@ PATH: Final = re.compile(
 REMOVED: Final = "removed; the document that names it says so"
 NOT_BUILT: Final = "a proposed specification, marked [OPEN] and not built, in its own document"
 NOT_TRACKED: Final = "written by a command and ignored by git"
-WITHHELD: Final = (
-    "not written on purpose: the agreement measured under 0.70, so Arabic Tier 2 is refused"
-)
 
 LADDER: Final = "EULEN_PROVIDER_LADDER_ARCHITECTURE.md"
 
@@ -96,11 +93,6 @@ DECLARED_ABSENT: Final[dict[tuple[str, str], str]] = {
         "eval/memory/PREREGISTRATION.md",
         "eval/memory/v2.freeze.json",
     ): "written once, before the held-out set is first read, which has not happened",
-    ("OPERATIONS.md", "eval/gold/v2/judge_agreement.json"): WITHHELD,
-    (
-        "eval/gold/v2/validation/archive-2026-10-20/audit/preregistration.md",
-        "eval/gold/v2/judge_agreement.json",
-    ): WITHHELD,
 }
 """Every (document, path) pair that is named and absent, and why that is right."""
 

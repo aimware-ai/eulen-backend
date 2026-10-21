@@ -5,9 +5,10 @@ Every file here is a measurement, not a summary; the agreement published on 2026
 (`../archive-2026-09-09/judge_agreement.json`) can be recomputed from them.
 
 **These measurements belong to the 2026-09-09 answers.** `answers.jsonl` was regenerated on
-2026-10-20, so the files below are the calibration history of `relevancy.py`, not a description
-of the current answers. The current validation is in `../agreement.json` and `../audit/`, and
-the figures here are not re-measured on it.
+2026-10-20 and again on 2026-10-21, so the files below are the calibration history of
+`relevancy.py`, not a description of the current answers. The current validation is in
+`../agreement.json` and `../audit/` (the 2026-10-20 one in `../archive-2026-10-20/`), and the
+figures here are not re-measured on it.
 
 The rater's side is `../archive-2026-09-09/evaluator_scores.json` — collected blind, before any
 of this work, and **never re-elicited** across these iterations. Only the judge's side moved,

@@ -8,8 +8,8 @@
   "gold": "eval/gold/v2 (v1 differs by the one removed Persian pair, ar-065; the same floor is carried to it)",
   "generations": {
     "pinned": {
-      "answers": "eval/gold/v2/answers.jsonl",
-      "record": "eval/gold/v2/validation/generation.json",
+      "answers": "eval/gold/v2/answers.jsonl as regenerated on 2026-10-20 (superseded by retrieval_grounding below; its record is archived)",
+      "record": "eval/gold/v2/validation/archive-2026-10-20/generation.json",
       "code": "e3b0858cda9a972d9227a26b1e7044f170ecdcd6, tracked tree clean, one uninterrupted process per language",
       "relevance_floor": 0.42,
       "descent_timeout_seconds": 8.0,
