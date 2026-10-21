@@ -135,28 +135,28 @@ SOURCE_MENU_HEADING: Final = "Sources available for this question:"
 
 SOURCE_DESCRIPTIONS: Final[dict[SourceKind, str]] = {
     SourceKind.BOOK_LIBRARY: (
-        "course_material — textbooks and course material from the student's university and subject"
+        "textbooks and course material from the student's university and subject"
     ),
-    SourceKind.PERSONAL_MATERIAL: (
-        "own_material — files and saved items the student uploaded themselves"
-    ),
-    SourceKind.ACADEMIC: (
-        "academic_literature — peer-reviewed papers, preprints and open-access journals"
-    ),
-    SourceKind.PAPER_PASSAGES: (
-        "paper_passages — specific passages inside academic papers, for a precise question"
-    ),
+    SourceKind.PERSONAL_MATERIAL: "files and saved items the student uploaded themselves",
+    SourceKind.ACADEMIC: "peer-reviewed papers, preprints and open-access journals",
+    SourceKind.PAPER_PASSAGES: "specific passages inside academic papers, for a precise question",
     SourceKind.WEB_SEARCH: (
-        "web — general web pages, for current events and things no academic source covers"
+        "general web pages, for current events and things no academic source covers"
     ),
 }
-"""How each rung is described to the classifier.
+"""How each rung is described to the classifier, after its name (`source_menu`).
 
 **Described by what it holds, never by its position in the hierarchy.** §10.1.1 makes the
 ordering configuration and §26.3 keeps the tier out of anything disclosed; a menu that
 said "rung 1" would leak the mechanism into the one place a compiled prompt artifact would
-then bake it (§9.7). The names are the enum's own values so that the answer maps back
-without a translation table nobody maintains.
+then bake it (§9.7).
+
+**The name in front of each is the enum's own value, written by `source_menu` rather than
+here**, so the word the classifier is shown is the word `RoutingDecision` accepts. It used to
+be a second spelling — `course_material`, `own_material`, `academic_literature`, `web` —
+which the response schema rejects: the classifier had to translate four of five names on
+its own, and a turn whose answer used the menu's spelling failed validation outright and
+retrieved unclassified (`eval/gold/v2` generation, 2026-10-20).
 
 Only registered sources appear. A deployment without Firecrawl offers no `paper_passages`,
 so the classifier cannot select something the descent would immediately skip — which is
@@ -186,9 +186,12 @@ class RoutingDecision(BaseModel):
     """Which sources to consult, most promising first.
 
     Advisory rather than binding: the descent walks §10.1.1's priority order, and this
-    narrows *which* rungs are eligible rather than reordering them. An empty list from a
-    turn that needs retrieval means the classifier declined to narrow, which
-    `sources.selected` reads as every registered source rather than as none.
+    narrows *which external* rungs are eligible rather than reordering them. The book library
+    and the student's own material are consulted whatever this names
+    (`sources.ALWAYS_CONSULTED`, founder decision 2026-10-21), so naming only those says the
+    external rungs are not worth their cost for this turn. An empty list from a turn that
+    needs retrieval means the classifier declined to narrow, which `sources.selected` reads
+    as every registered source rather than as none.
     """
 
     scope_hint: str | None = None
@@ -312,7 +315,7 @@ def cache_key(thread_id: str, turn: str, *, registered: frozenset[SourceKind]) -
 
 def source_menu(registered: Sequence[SourceKind]) -> str:
     """The sources this deployment actually has, as the classifier reads them."""
-    lines = [f"- {SOURCE_DESCRIPTIONS[kind]}" for kind in registered]
+    lines = [f"- {kind.value} — {SOURCE_DESCRIPTIONS[kind]}" for kind in registered]
     return "\n".join((SOURCE_MENU_HEADING, *lines))
 
 

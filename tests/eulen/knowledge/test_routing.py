@@ -64,9 +64,20 @@ def test_only_registered_sources_are_offered() -> None:
     cannot select something the descent would immediately skip."""
     menu = routing.source_menu(REGISTERED)
 
-    assert "academic_literature" in menu
+    assert "- academic — " in menu
     assert "paper_passages" not in menu
-    assert "web" not in menu.replace("web pages", "")
+    assert "web_search" not in menu
+
+
+@pytest.mark.parametrize("kind", list(SourceKind))
+def test_every_name_the_menu_shows_is_one_the_answer_may_use(kind: SourceKind) -> None:
+    """The word the classifier is shown is the word the response schema accepts. The menu
+    once spelled four of five rungs differently from the enum, and an answer that used the
+    menu's spelling failed validation and retrieved unclassified."""
+    [line] = routing.source_menu([kind]).splitlines()[1:]
+    shown = line.removeprefix("- ").split(" — ", 1)[0]
+
+    assert routing.RoutingDecision.model_validate({"sources": [shown]}).sources == [kind]
 
 
 # ----------------------------------------------------------------- the normalisation ---
