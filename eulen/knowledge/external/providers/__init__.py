@@ -46,7 +46,9 @@ in a different language from the question.
 
 from __future__ import annotations
 
+import html
 import logging
+import re
 from collections.abc import Callable, Mapping
 from typing import Any, Final, Protocol, runtime_checkable
 
@@ -312,18 +314,136 @@ def parse_xml(provider: str, document: str) -> Any:
         raise ProviderError(provider, "the response was not valid XML") from error
 
 
+_BLOCK_ELEMENTS: Final = frozenset(
+    {
+        "abstract",
+        "br",
+        "caption",
+        "disp-formula",
+        "div",
+        "fn",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "li",
+        "list",
+        "list-item",
+        "ol",
+        "p",
+        "sec",
+        "table",
+        "title",
+        "tr",
+        "ul",
+    }
+)
+"""Elements that end a paragraph: what `boundary.chunk_text` cuts a body on."""
+
+_INLINE_ELEMENTS: Final = frozenset(
+    {
+        "a",
+        "b",
+        "bold",
+        "code",
+        "em",
+        "ext-link",
+        "i",
+        "inline-formula",
+        "italic",
+        "label",
+        "monospace",
+        "named-content",
+        "sc",
+        "small",
+        "span",
+        "strong",
+        "styled-content",
+        "sub",
+        "sup",
+        "td",
+        "th",
+        "tt",
+        "u",
+        "underline",
+        "xref",
+    }
+)
+"""Elements that mark up words inside a sentence, and dissolve without a space."""
+
+_TAG: Final = re.compile(r"<(/?)(?:([A-Za-z][\w.-]*):)?([A-Za-z][\w.-]*)(?:\s[^<>]*)?/?>")
+"""One tag, with an optional namespace prefix (`jats:p`, `JATS1:p`, `mml:mi`)."""
+
+PARAGRAPH_BREAK: Final = "\n\n"
+"""What a block element becomes: the blank line `boundary.chunk_text` splits paragraphs on."""
+
+_BLANK_LINE: Final = re.compile(r"\n\s*\n")
+
+
+def _is_markup(match: re.Match[str]) -> bool:
+    """Whether a tag-shaped span is an element rather than prose: any namespaced name, or one
+    of the HTML and JATS elements providers are seen to emit. `<y>` in a sentence is neither."""
+    prefix, name = match.group(2), match.group(3).lower()
+    return prefix is not None or name in _BLOCK_ELEMENTS or name in _INLINE_ELEMENTS
+
+
+ENCODING_LAYERS: Final = 3
+"""The most layers of escaping `_paragraphs` will undo.
+
+Crossref wraps some deposits' HTML, entity-escaped, inside its JATS — `<jats:p>&lt;p&gt;&lt;em
+&gt;This study…` — so one pass leaves `<p><em>This study…`: 120 elements in the 2026-10-20
+gold generation's passages. A known element that appears once an escape is undone is markup
+encoded twice, not text an author wrote; the bound keeps a hostile record from looping."""
+
+
+def _paragraphs(marked_up: str) -> str:
+    """A marked-up abstract as the text it marks up, one paragraph per block.
+
+    Tags first and entities after, layer by layer while a known element is still there
+    (`ENCODING_LAYERS`); whitespace is then the markup's indentation rather than the
+    author's, and each paragraph is collapsed to single spaces (`text.comparable` reads it
+    that way regardless).
+    """
+
+    def replace(match: re.Match[str]) -> str:
+        if not _is_markup(match):
+            return match.group(0)
+        return PARAGRAPH_BREAK if match.group(3).lower() in _BLOCK_ELEMENTS else ""
+
+    text = marked_up
+    for _ in range(ENCODING_LAYERS):
+        text = html.unescape(_TAG.sub(replace, text))
+        if not any(_is_markup(match) for match in _TAG.finditer(text)):
+            break
+    paragraphs = (" ".join(block.split()) for block in _BLANK_LINE.split(text))
+    return PARAGRAPH_BREAK.join(paragraph for paragraph in paragraphs if paragraph)
+
+
 def clean_abstract(value: object) -> str:
     """One provider's abstract field, as text Eulen will store and quote against.
 
-    Bounded by `MAX_ABSTRACT_CHARACTERS` and stripped, and **nothing else** — no
-    normalisation, no whitespace collapsing, no de-hyphenation. §10.12 verifies a quotation
-    against exactly these bytes, so text tidied on the way in is text no quotation can be
-    proved against, and the tidying would show up as a verification failure paid for out of
-    Eulen's own pocket (§18.9 Group B).
+    **Plain text is bounded by `MAX_ABSTRACT_CHARACTERS` and stripped, and nothing else** —
+    no normalisation, no whitespace collapsing, no de-hyphenation. A comparison sign, a
+    bracketed label or an escape an author typed is the provider's text.
+
+    **Markup is converted to the text it marks up** (`_paragraphs`). Crossref returns JATS
+    XML — `<jats:p>`, `<jats:italic>`, entities — and some repositories hand OpenAlex and
+    DOAJ HTML; it was in 1,120 of the 1,132 passages the 2026-10-20 gold generation
+    retrieved. Kept as it arrived it was tokens spent on tags in front of the model, the
+    reranker and the language check, and a sentence carrying an inline element could never
+    be quoted: the model writes `E. coli` and §10.12's literal check looks for it in
+    `<jats:italic>E. coli</jats:italic>`. The guarantee is unaffected by converting, because
+    what this returns is what is stored, shown to the model and verified against
+    (`materialise`, `corpus.chunk_texts`) — the same bytes at every step, as before.
     """
     if not isinstance(value, str):
         return ""
-    return value.strip()[:MAX_ABSTRACT_CHARACTERS]
+    stripped = value.strip()
+    if any(_is_markup(match) for match in _TAG.finditer(stripped)):
+        stripped = _paragraphs(stripped)
+    return stripped[:MAX_ABSTRACT_CHARACTERS]
 
 
 def text_field(payload: object, *names: str) -> str:
