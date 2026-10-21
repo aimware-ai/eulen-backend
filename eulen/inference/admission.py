@@ -78,10 +78,9 @@ from enum import StrEnum
 from typing import Final, cast
 
 from redis.commands.core import AsyncScript
-from redis.exceptions import RedisError
 
 from eulen.accounts.entitlements import QueuePriority
-from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
+from eulen.data.redis import BROKER_UNAVAILABLE, KeyRole, RedisConnection, namespaced_key
 
 logger = logging.getLogger(__name__)
 
@@ -584,7 +583,7 @@ class AdmissionController:
                 await self._script("_stand_down_script", _STAND_DOWN)(
                     keys=[self._key(_BREAKER)], args=[token]
                 )
-            except RedisError:
+            except BROKER_UNAVAILABLE:
                 logger.warning("A retained call could not stand down as probe", exc_info=True)
             await asyncio.sleep(hold)
         finally:
@@ -611,7 +610,7 @@ class AdmissionController:
                         str(self._lease_ms() * 10),
                     ],
                 )
-            except RedisError:
+            except BROKER_UNAVAILABLE:
                 logger.warning("Admission lease renewal failed; retrying", exc_info=True)
                 continue
             if not int(kept):
@@ -645,12 +644,39 @@ class AdmissionController:
         return bool(int(granted)), str(state), int(rank), int(free)
 
     async def _abandon(self, waiter: str) -> None:
-        await self._script("_abandon_script", _ABANDON)(
-            keys=[self._key(_WAITING), self._key(_SEEN)], args=[waiter]
-        )
+        """Withdraw a waiting request's place in the ordering.
+
+        Failure is logged and swallowed: this runs from `admit`'s `except BaseException`
+        path, while the cancellation or error that ended the wait is on its way out, and a
+        broker error raised here would replace it. The waiter's entry goes stale instead
+        and the acquire script drops it (`WAITER_STALE_AFTER`).
+        """
+        try:
+            await self._script("_abandon_script", _ABANDON)(
+                keys=[self._key(_WAITING), self._key(_SEEN)], args=[waiter]
+            )
+        except BROKER_UNAVAILABLE:
+            logger.warning(
+                "A queued request could not be withdrawn; its entry goes stale", exc_info=True
+            )
 
     async def _release(self, token: str) -> None:
-        await self._script("_release_script", _RELEASE)(keys=[self._key(_LEASES)], args=[token])
+        """Give `token`'s slot back now.
+
+        Failure is logged and swallowed. This is awaited from `admit`'s `finally`, so a
+        broker error raised here replaced whatever the call itself was raising — a
+        provider failure reaching the caller as a Redis `ConnectionError` — and from
+        `_release_after`, whose task would then die with an unretrieved exception. A lease
+        that cannot be released lapses with its TTL, which is already how a dead replica's
+        slot comes back.
+        """
+        try:
+            await self._script("_release_script", _RELEASE)(keys=[self._key(_LEASES)], args=[token])
+        except BROKER_UNAVAILABLE:
+            logger.warning(
+                "An admission lease could not be released; it lapses with its TTL",
+                exc_info=True,
+            )
 
     async def record_success(self, lease: Lease) -> None:
         """The provider answered the call `lease` admitted (§20.5)."""
@@ -667,21 +693,38 @@ class AdmissionController:
         await self._record(lease, success=False)
 
     async def _record(self, lease: Lease, *, success: bool) -> None:
-        state = await self._script("_record_script", _RECORD)(
-            keys=[self._key(_BREAKER)],
-            args=[
-                str(int(datetime.now(UTC).timestamp() * 1000)),
-                "1" if success else "0",
-                str(self._failure_threshold),
-                str(int(self._breaker_window.total_seconds() * 1000)),
-                str(
-                    int(max(self._breaker_window, self._breaker_cooldown).total_seconds() * 1000)
-                    * 4
-                ),
-                lease.token,
-                str(int((lease.admitted_at or datetime.now(UTC)).timestamp() * 1000)),
-            ],
-        )
+        """Move §20.5's breaker by one outcome.
+
+        **Failure is logged and swallowed, because the call it describes has already
+        finished.** Every caller reports here from a handler that is about to re-raise or
+        return the provider's own outcome, or from the success path immediately after it;
+        a broker error escaping this await replaced that outcome with a Redis one — a
+        timeout reaching `Turn` as a `ConnectionError`, and in `Turn.stream` the billing
+        line after the report never running at all. One sample of the counter is lost in a
+        broker outage, which is the most a counter that lives in the broker can keep; the
+        ledger keeps what the provider actually did.
+        """
+        try:
+            state = await self._script("_record_script", _RECORD)(
+                keys=[self._key(_BREAKER)],
+                args=[
+                    str(int(datetime.now(UTC).timestamp() * 1000)),
+                    "1" if success else "0",
+                    str(self._failure_threshold),
+                    str(int(self._breaker_window.total_seconds() * 1000)),
+                    str(
+                        int(
+                            max(self._breaker_window, self._breaker_cooldown).total_seconds() * 1000
+                        )
+                        * 4
+                    ),
+                    lease.token,
+                    str(int((lease.admitted_at or datetime.now(UTC)).timestamp() * 1000)),
+                ],
+            )
+        except BROKER_UNAVAILABLE:
+            logger.warning("A breaker outcome could not be recorded", exc_info=True)
+            return
         if str(state) == "opened":
             logger.warning(
                 "Inference circuit breaker open; admission is in a queued posture",

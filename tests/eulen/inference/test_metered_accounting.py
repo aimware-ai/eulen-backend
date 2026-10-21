@@ -1,0 +1,196 @@
+"""Exactly-once accounting under a stop, and under a broker that stops answering (§18.5,
+§18.6, §20.5).
+
+Two defects meet here, and both are about a line that should exist and did not.
+
+**A stopped stream could be charged twice.** The provider's stream is driven through an
+eager pump (`chat.turn._racing_batches`), so its `usage` block — the last chunk it sends —
+can already have been filed at the provider's own count when the turn hears about a stop.
+`record_interrupted` then filed an estimate of the same tokens on top.
+
+**A broken breaker could take the evidence with it.** `AdmissionController.record_*` is
+bookkeeping about a call whose outcome is already known, so a broker error escaping it
+replaced that outcome — and in `Turn.stream` it meant the billing line after the report
+never ran at all, so the call's tokens were never filed.
+
+The `Turn` here is built directly, with the metering collaborators it never reads on these
+paths passed as `None`: nothing below opens a transaction or prices a call. What it does
+read is real — the subscription, the client, and a controller over a broker that fails on
+demand (`test_admission_degradation`), so the outage is the same one those tests inject.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import UTC, datetime
+from typing import cast
+
+import pytest
+
+from config import Environment, load_settings
+from eulen.accounts.credits import CreditService
+from eulen.accounts.ledger import Purpose, Reservation
+from eulen.accounts.metering import AbsorbedCause, Attribution
+from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
+from eulen.data.engine import Database
+from eulen.inference.client import (
+    EmptyResponseError,
+    InferenceClient,
+    InferenceRequest,
+    WireContractViolationError,
+)
+from eulen.inference.metered import Turn
+from eulen.inference.reasoning import ReasoningEffort
+from eulen.inference.structured import StructuredOutput
+from eulen.inference.wire import Message
+from tests.eulen.inference.conftest import (
+    build_client,
+    chunk_payload,
+    stream_response,
+    usage_payload,
+)
+from tests.eulen.inference.test_admission_degradation import _controller, _Scripts
+
+STREAM = [
+    chunk_payload(delta={"content": "Newton"}),
+    chunk_payload(delta={"content": " explained"}, finish_reason="stop"),
+    chunk_payload(usage=usage_payload(prompt_tokens=900, completion_tokens=40)),
+]
+"""The provider's own order: content, the finish chunk, then the usage block last."""
+
+
+def _request() -> InferenceRequest:
+    return InferenceRequest(
+        messages=(Message.user("what are Newton's laws?"),),
+        purpose=Purpose.CHAT,
+        effort=ReasoningEffort.HIGH,
+    )
+
+
+def _turn(client: InferenceClient, scripts: _Scripts | None = None) -> Turn:
+    """A turn with the collaborators these paths do not use passed as stand-ins.
+
+    `stream` and `record_interrupted` price nothing and open no session, so `database` and
+    `reservation` are `None`; the one fact either reaches for is the attachment budget that
+    `record_abandoned` serialises a prompt with, which is read from the real test settings.
+    """
+    return Turn(
+        client=client,
+        structured=StructuredOutput(client),
+        admission=_controller(scripts if scripts is not None else _Scripts()),
+        metering=cast("CreditService", _Budget()),
+        database=cast("Database", None),
+        subscription=Subscription(
+            user_id=uuid.uuid4(), tier=Tier.MACH, status=SubscriptionStatus.ACTIVE
+        ),
+        reservation=cast("Reservation", None),
+    )
+
+
+class _Budget:
+    """What `record_abandoned` reads from metering: the attachment budget it serialises with."""
+
+    settings = load_settings(Environment.TEST)
+
+
+# ------------------------------------------------------------- the stop, exactly once ---
+
+
+async def test_a_stream_whose_usage_arrived_is_charged_once() -> None:
+    """The race §7.9's eager pump opened: the exact count is in hand, so the estimate is not
+    filed on top of it."""
+    turn = _turn(build_client(lambda _: stream_response(STREAM)))
+
+    async for _ in turn.stream(_request()):
+        pass
+    turn.record_interrupted(
+        Purpose.CHAT, input_tokens=850, output_tokens=40, started=datetime.now(UTC)
+    )
+
+    assert [(call.input_tokens, call.output_tokens) for call in turn.calls] == [(900, 40)]
+    assert not any(call.estimated for call in turn.calls)
+
+
+async def test_a_stream_stopped_before_its_usage_arrived_is_charged_for_what_it_did() -> None:
+    """The control: a stop that lands mid-answer reported nothing, and the estimate is the
+    only evidence the work happened (§18.5)."""
+    turn = _turn(build_client(lambda _: stream_response(STREAM)))
+    produced = asyncio.Event()
+    held = asyncio.Event()
+    """The pump's own backpressure: what it is doing when the stop arrives."""
+
+    async def pump() -> None:
+        async for _ in turn.stream(_request()):
+            produced.set()
+            await held.wait()
+
+    pumping = asyncio.create_task(pump())
+    await produced.wait()
+    pumping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pumping
+
+    turn.record_interrupted(
+        Purpose.CHAT, input_tokens=850, output_tokens=12, started=datetime.now(UTC)
+    )
+
+    assert [(call.input_tokens, call.output_tokens) for call in turn.calls] == [(850, 12)]
+    assert turn.calls[0].estimated
+
+
+# --------------------------------------------------- the broker, and what it cannot take ---
+
+
+async def test_a_broken_breaker_does_not_take_an_empty_responses_usage_with_it() -> None:
+    """The provider answered nothing, and billed for it (§9.3, §18.9).
+
+    `record_failure` runs before the usage is filed, so while it could raise, the broker's
+    `ConnectionError` reached the caller in place of the `EmptyResponseError` the turn
+    degrades on — and the call's tokens were never recorded, because the line after it
+    never ran.
+    """
+    scripts = _Scripts()
+    scripts.broken.add("record")
+    client = build_client(
+        lambda _: stream_response(
+            [
+                chunk_payload(delta={}, finish_reason="stop"),
+                chunk_payload(usage=usage_payload(prompt_tokens=800, completion_tokens=700)),
+            ]
+        )
+    )
+    turn = _turn(client, scripts)
+
+    with pytest.raises(EmptyResponseError) as failed:
+        async for _ in turn.stream(_request()):
+            pass  # pragma: no cover — the client raises before yielding an event
+
+    [recorded] = turn.recorded
+    assert recorded.attribution is Attribution.PLATFORM
+    assert recorded.cause is AbsorbedCause.FAILED_ACTION
+    assert (recorded.call.input_tokens, recorded.call.output_tokens) == (800, 700)
+    assert failed.value.usage.input_tokens == 800
+
+
+async def test_a_broken_breaker_does_not_take_a_broken_streams_estimate_with_it() -> None:
+    """A stream that broke part-way is the other estimate `Turn.stream` files.
+
+    Same order, same loss: the failure report ran first, and a broker error there ended the
+    handler before `record_abandoned` was reached.
+    """
+    scripts = _Scripts()
+    scripts.broken.add("record")
+    client = build_client(
+        lambda _: stream_response([chunk_payload(delta={"content": "half an ans"})])
+    )
+    turn = _turn(client, scripts)
+
+    with pytest.raises(WireContractViolationError):
+        async for _ in turn.stream(_request()):
+            pass
+
+    [recorded] = turn.recorded
+    assert recorded.cause is AbsorbedCause.FAILED_ACTION
+    assert recorded.call.estimated, "the output nobody counted is filed as an estimate"
+    assert recorded.call.output_tokens > 0, "what the stream did deliver is filed"
