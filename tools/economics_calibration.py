@@ -51,10 +51,13 @@ import argparse
 import asyncio
 import hashlib
 import importlib
+import io
 import json
 import random
 import subprocess
 import sys
+import tarfile
+import tempfile
 import traceback
 import uuid
 from collections import defaultdict
@@ -67,7 +70,7 @@ from typing import Any, Final
 
 import httpx2
 
-from config import Environment, load_settings
+from config import Environment, described_environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
@@ -921,6 +924,142 @@ def _model_facing_surface(path: str) -> str | None:
     return hashlib.sha256(
         json.dumps(extract(module), sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
+
+
+_SURFACE_AT_REVISION_CHILD: Final = """
+import importlib
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+path = sys.argv[2]
+sys.path.insert(0, str(root))
+calibration = importlib.import_module("tools.economics_calibration")
+print(json.dumps({"surface": calibration._model_facing_surface(path)}))
+"""
+"""What a child process runs to score one module as a past revision sent it.
+
+A child, never the session: importing a past revision replaces `eulen` and `tools` wholesale
+in `sys.modules`, and a pytest session holds live references to both.
+"""
+
+_CHILD_VARIABLE_NAMES: Final[tuple[str, ...]] = (
+    "PATH",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "PATHEXT",
+    "COMSPEC",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+)
+"""The names the scoring child's environment may hold: enough to start an interpreter, nothing more.
+
+Handed to `config.described_environment`, which is the one place this process reads its own
+environment (§30.3) — an allowlist rather than a list of variables to strip, because settings
+are added over time and the next credential added would otherwise be inherited without anyone
+deciding it should be. A name this tuple does not hold is absent.
+"""
+
+_CHILD_ENVIRONMENT: Final[dict[str, str]] = described_environment(only_names=_CHILD_VARIABLE_NAMES)
+"""The environment the scoring child runs in.
+
+The child **imports a past revision's code and runs its extractors**, and that revision is
+any ancestor of HEAD — so a commit reachable from a pull request's history reaches this
+process, and in the gate it would otherwise inherit every credential the job exports. The
+allowlist above is what it holds instead, and the default is that a name the child did not
+ask for is one it cannot read.
+
+What the child needs is nothing but an interpreter: the extractors are pure functions over a
+module and their fixtures are literals in this file, so no configuration belongs to the
+computation. A revision that reads a credential while scoring fails here rather than being
+scored with one.
+"""
+
+
+def surface_at_revision(path: str, commit: str) -> str | None:
+    """The model-facing digest `path` sent at `commit`, recomputed rather than believed.
+
+    A reconciliation claims the module *sent* then what it sends now. What it sent is a property
+    of that revision's whole tree — the module and the helpers its extractor reads — so this
+    scores `path` against the tree's own `_model_facing_surface`, not today's. Scoring the old
+    module with today's definition would attribute a change in the definition to the module, and
+    could pass a reconciliation that ought to fail. When the definition itself moves, existing
+    entries fail and are re-derived here: a changed definition is a changed question.
+
+    `commit` must name a commit reachable from HEAD, so an entry can only ever point at a
+    revision this history was measured at.
+
+    Only the revision's Python sources are materialised. A surface is computed by importing
+    modules and running extractors whose fixtures are literals in this file, so no corpus,
+    asset or cached model belongs to the computation — and this repository carries hundreds of
+    megabytes of them. A revision that reads a data file while scoring therefore fails here
+    rather than quietly being scored from a partial tree.
+    """
+
+    def git(*arguments: str) -> bytes:
+        return subprocess.run(
+            ["git", *arguments],
+            cwd=REPOSITORY_ROOT,
+            capture_output=True,
+            check=True,
+        ).stdout
+
+    try:
+        resolved = git("rev-parse", "--verify", f"{commit}^{{commit}}").decode().strip()
+    except subprocess.CalledProcessError as error:
+        # The whole gate died here as a bare exit 128 when CI's checkout did not carry the
+        # revision: the name of what was missing was in a subprocess traceback rather than
+        # in the failure. A proof that cannot see its revision is a fact about the checkout,
+        # and the reader is told which it is.
+        raise ValueError(
+            f"{commit} is not in this checkout's history, so its surface cannot be recomputed "
+            f"from it: a shallow clone does not carry that revision — fetch it, or re-measure "
+            f"and record the revision the new measurement was taken at"
+        ) from error
+    if (
+        subprocess.run(
+            ["git", "merge-base", "--is-ancestor", resolved, "HEAD"],
+            cwd=REPOSITORY_ROOT,
+            capture_output=True,
+        ).returncode
+        != 0
+    ):
+        raise ValueError(
+            f"{commit} is not an ancestor of HEAD, so nothing in this history was measured there"
+        )
+
+    blob = git("archive", resolved, "--", "*.py")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        with tarfile.open(fileobj=io.BytesIO(blob)) as archive:
+            sources = (
+                member
+                for member in archive.getmembers()
+                if member.isfile() and member.name.endswith(".py")
+            )
+            archive.extractall(root, filter="data", members=sources)
+        result = subprocess.run(
+            [sys.executable, "-c", _SURFACE_AT_REVISION_CHILD, str(root), path],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            env=_CHILD_ENVIRONMENT,
+        )
+    if result.returncode != 0:
+        raise RuntimeError(f"scoring {path} as it was at {commit} failed: {result.stderr}")
+    verdicts = [line for line in result.stdout.splitlines() if line.strip()]
+    if not verdicts:
+        raise RuntimeError(f"scoring {path} as it was at {commit} produced no verdict")
+    surface: str | None = json.loads(verdicts[-1])["surface"]
+    return surface
 
 
 def _inputs(settings: AppSettings) -> dict[str, Any]:

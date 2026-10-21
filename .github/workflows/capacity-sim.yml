@@ -263,8 +263,16 @@ jobs:
           .venv/bin/python -m tools.capacity_sim.report --runs reanalysed --out reanalysed/report
           cat reanalysed/report/report.md >> "$GITHUB_STEP_SUMMARY"
 
+      # `always()`, like the `scenario` job's own preserve step, and for the same reason: the
+      # re-derivation is the job's whole output and it cannot be repeated without the evidence
+      # branches still being there to read. A cancellation between the commit and the push is
+      # exactly the case this exists for, so the one run that most needs to write the report
+      # is not the one run that skips writing it. `[ -d ] || exit 0` keeps a run whose analysis
+      # never produced anything from committing an empty branch.
       - name: Preserve the report
+        if: ${{ always() }}
         run: |
+          [ -d reanalysed/report ] || exit 0
           target="eval/launch/capacity_sim/report/${GITHUB_RUN_ID}"
           mkdir -p "$target"
           cp reanalysed/report/* "$target"/

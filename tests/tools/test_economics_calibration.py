@@ -482,19 +482,26 @@ def test_the_shipped_record_describes_the_configuration_this_product_declares() 
 
 
 def test_a_reconciled_module_still_sends_what_the_record_was_measured_with() -> None:
-    """The proof a reconciliation is worth, executed rather than asserted.
+    """The proof a reconciliation is worth, derived rather than asserted.
 
     `reconciled.json` says a module's bytes moved without its model-facing content moving, which
-    is the one claim a whole-file digest cannot make. So the claim is *recomputed*: the surface
-    the module has now must be the surface its measured revision produced. An entry with no
-    surface to recompute is a promise rather than a proof and fails here, which is what keeps
-    the file from becoming a way to silence the staleness gate.
+    is the one claim a whole-file digest cannot make. So the claim is *recomputed* against the
+    revision the entry names: the surface the module has now must be the surface that revision
+    produced, and the surface the entry records must be the one its own `commit` produces —
+    not one copied from the tree, which would let a dishonest entry assert its way past this
+    gate. An entry with no surface to recompute is a promise rather than a proof and fails here,
+    which is what keeps the file from becoming a way to silence the staleness gate.
     """
     record = json.loads(SHIPPED.read_text(encoding="utf-8"))
     recorded = {module["path"]: module["sha256"] for module in record["inputs"]["modules"]}
     current = {module["path"]: module["sha256"] for module in calibration._modules()}
 
     for path, entry in calibration.reconciliations().items():
+        assert set(entry) == {"measured", "current", "commit", "surface"}, (
+            f"{path} is reconciled with keys {sorted(entry)}; an entry is exactly the digest the "
+            f"record holds, the digest the tree must have, the revision the evidence was measured "
+            f"at, and the surface that revision produced"
+        )
         assert entry["measured"] == recorded.get(path), (
             f"{path} is reconciled against {entry['measured']}, which is not the digest the "
             f"shipped record holds: re-measure, or correct the entry"
@@ -508,10 +515,37 @@ def test_a_reconciled_module_still_sends_what_the_record_was_measured_with() -> 
             f"{path} is reconciled with no model-facing surface to recompute, so nothing checks "
             f"the claim it makes: give it one, or re-measure"
         )
+        at_revision = calibration.surface_at_revision(path, entry["commit"])
+        assert at_revision is not None, (
+            f"{path} has no model-facing surface at {entry['commit']}, so the claim this entry "
+            f"makes cannot be recomputed at all: re-measure"
+        )
+        assert entry["surface"] == at_revision, (
+            f"{path} records surface {entry['surface']}, but its own commit {entry['commit']} "
+            f"produces {at_revision}: nothing in this history sent what the entry claims, so the "
+            f"entry proves nothing — re-derive it with tools.economics_calibration."
+            f"surface_at_revision, or re-measure"
+        )
         assert surface == entry["surface"], (
             f"{path} no longer sends what it sent when the record was measured, so the "
             f"reconciliation is void: re-measure and commit the record"
         )
+
+
+def test_a_revision_this_checkout_does_not_hold_is_refused_by_name() -> None:
+    """A proof that cannot see its revision says so, rather than dying on a subprocess.
+
+    The commit an entry names has to be materialised to be scored, and a shallow clone —
+    CI's default, and the state that gate actually failed in — does not carry it. The
+    failure that produced was a bare `CalledProcessError` for exit 128, whose message named
+    neither the revision nor the fact that history was missing; a reader had to read the
+    traceback to learn what was absent. Refusal is right — scoring from a partial tree is
+    exactly what this refuses — but it names its cause, and this holds the name there.
+    """
+    with pytest.raises(ValueError, match="is not in this checkout's history") as failure:
+        calibration.surface_at_revision("eulen/knowledge/ingestion/chunking.py", "d" * 40)
+
+    assert "d" * 40 in str(failure.value)
 
 
 def test_every_measured_turn_still_retrieves_in_its_own_language() -> None:

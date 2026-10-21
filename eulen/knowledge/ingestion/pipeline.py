@@ -861,15 +861,18 @@ class Pipeline:
                     "ingestion_warnings": list(document.warnings[:PAGES_NAMED]),
                 },
             )
+        # One value for both callers, so a page's record and the chunks cut from it are judged
+        # by the same gate on the same pages (§32.92). Page by page for a paginated source,
+        # where a mixed document's structural pages are not OCR output; every other route is
+        # judged as the document it is.
+        judged_ocr_pages = frozenset(ocr_pages) if triage is not None else None
         chunks = chunking.chunk(
             document,
             language=language,
             target_characters=self._chunk_characters,
             overlap_characters=self._chunk_overlap,
             thresholds=self._thresholds,
-            # Page by page for a paginated source, where a mixed document's structural pages
-            # are not OCR output; every other route is judged as the document it is.
-            ocr_pages=frozenset(ocr_pages) if triage is not None else None,
+            ocr_pages=judged_ocr_pages,
         )
         advisory = assessment is not None and not assessment.accepted
         if assessment is not None and not assessment.accepted:
@@ -905,7 +908,7 @@ class Pipeline:
             pages=page_records(
                 document,
                 language=language,
-                ocr_pages=ocr_pages,
+                ocr_pages=judged_ocr_pages,
                 extra_flags=(QualityFlag.LOW_EXTRACTION_CONFIDENCE,) if advisory else (),
                 thresholds=self._thresholds,
             ),

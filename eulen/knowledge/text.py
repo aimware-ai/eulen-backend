@@ -27,16 +27,21 @@ by every standard except bytes, and a check that failed on them would send Eulen
 corrective regeneration (§18.9 Group B) over an encoding.
 
 **Where a chunk may be cut is that same question, asked on the way in.** A cut made at a
-character count lands inside a word about as often as not, and the pieces either side of it are
-joined with a blank line — which the normalisation below reads as a space. So the chunk holds a
-word the document does not contain, and a quotation of the text as printed fails the check this
-module exists to keep honest. **A cut lands between words or not at all**, in both chunkers:
+character count lands inside a word about as often as not, and the pieces either side of it put
+back with a separator invented at the seam give the chunk a word the document does not contain —
+so a quotation of the text as printed fails the check this module exists to keep honest. What is
+fatal is a separator invented *inside a token*; the normalisation below collapses a blank line
+and a space alike, so a separator at a word boundary is survivable and one in the middle of a
+word is not. So a cut lands **between words wherever the run holds one**:
 `knowledge/external/boundary.py` through `word_boundaries` and its query `word_boundary` below,
 and
 `knowledge/ingestion/chunking.py` through its own `_last_break`, which states the same rule at
 the other anchor — the index of the separating whitespace rather than the position a piece
-opens at. Their output is ranked in one merged list (§10.5), so the rule is one rule even where
-the two call sites spell it differently.
+opens at. Where a run holds no boundary inside the limit at all — a URL, a base64 payload, a
+script that does not separate its words with spaces — the corpus chunker severs it mid-token and
+puts the halves back with **nothing**, because they are contiguous in the document; see
+`ingestion/chunking.py`'s `_Piece.separator`. Their output is ranked in one merged list (§10.5), so
+the rule is one rule even where the two call sites spell it differently.
 """
 
 from __future__ import annotations
@@ -228,13 +233,16 @@ def contains(haystack: str, needle: str) -> int:
 def word_boundaries(value: str) -> tuple[int, ...]:
     """Where `value` may be cut: the end of every run of whitespace, in order.
 
-    **A cut anywhere else leaves a word the document does not contain.** The pieces either side
-    of it are joined with a blank line (`ingestion/chunking.py`) or repeated as a unit overlap
-    (`external/boundary.py`), and `comparable` above reads a blank line as a space — so the
-    chunk carries a word nobody wrote, and a model quoting the text as it is printed fails
-    §10.12's substring check and costs Eulen the corrective regeneration that pays for
-    (§18.9 Group B). This is that rule for this module's own caller; the corpus chunker states
-    the same one at the other anchor (`ingestion/chunking.py`'s `_last_break`, the index of the
+    **A cut anywhere else splits a word the document has whole.** Each half then travels in a
+    different unit, so neither holds the word as the page printed it and a model quoting that
+    word fails §10.12's substring check — which costs Eulen the corrective regeneration that
+    pays for (§18.9 Group B). The two chunkers avoid it the same way and differ only in what
+    they do with the pieces: `external/boundary.py` never rejoins, each unit being a contiguous
+    span with the overlap repeated rather than joined, while `ingestion/chunking.py` rejoins
+    with **what stood at the cut** (`_Piece.separator`) — nothing at all where the cut had to fall
+    mid-token, because inventing a separator there is what makes the chunk hold a word nobody
+    wrote. This is that rule for this module's own caller; the corpus chunker states the same
+    one at the other anchor (`ingestion/chunking.py`'s `_last_break`, the index of the
     separating whitespace), because the two chunkers' output is ranked in one merged list
     (§10.5) and a cut is either between words in both or the two disagree about where a word
     ends.
@@ -249,13 +257,21 @@ def word_boundaries(value: str) -> tuple[int, ...]:
     return tuple(match.end() for match in _WHITESPACE.finditer(value))
 
 
-def word_boundary(value: str, boundaries: Sequence[int], position: int) -> int:
-    """The last word boundary at or before `position` — `word_boundaries` asked after one cut.
+def word_boundary(value: str, boundaries: Sequence[int], position: int, *, after: int = 0) -> int:
+    """The last word boundary in the window `(after, position]` — `position` where it holds none.
 
-    `value` is the string `boundaries` was collected from. A cut that does not advance is a
-    loop that does not end, so `position` itself is returned where no boundary stands before
-    it — one word longer than a whole chunk, which a pasted URL or an unbroken code line
-    really is — and `len(value)` where `position` runs past the text.
+    `value` is the string `boundaries` was collected from, and `after` is how far the cut may
+    reach back. **The window is the point.** A boundary standing at or before `after` is not
+    the cut being asked for, and returning it moves the cut backwards past where the caller
+    already is: the unit opens before the stride reached it and closes at the same place it
+    opened, and the text between that pair of cuts is then dropped without ever being emitted.
+    A window that holds no boundary at all is one word longer than a whole chunk — a pasted
+    URL, a base64 payload, a script that does not separate its words with spaces — and
+    `position` itself is the answer there, which is `_last_break`'s within-window rule at the
+    other chunker. `len(value)` where `position` runs past the text.
+
+    `after` defaults to `0`, which is the unwindowed question: the last boundary at or before
+    `position`, anywhere in the string.
     """
     if position >= len(value):
         return len(value)
@@ -265,7 +281,9 @@ def word_boundary(value: str, boundaries: Sequence[int], position: int) -> int:
         # window opens inside the run.
         return position
     index = bisect_right(boundaries, position) - 1
-    return boundaries[index] if index >= 0 else position
+    if index < 0 or boundaries[index] <= after:
+        return position
+    return boundaries[index]
 
 
 __all__ = [

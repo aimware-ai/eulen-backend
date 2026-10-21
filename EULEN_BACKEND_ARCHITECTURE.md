@@ -28,7 +28,7 @@ Every substantive item below carries exactly one tag. The distinction is load-be
 
 | Tag | Meaning |
 |---|---|
-| **[DECIDED]** | A founder decision — carried from `AIMWARE_CONCEPT.md` §4, `EULEN_UX_BLUEPRINT.md`, `EULEN_MEMORY_ARCHITECTURE.md` or `EULEN_UNIT_ECONOMICS.md`, or taken directly and dated inline. A hard constraint this document implements and never relitigates. Where two `[DECIDED]` items conflict, the later one governs and the earlier is superseded, per the precedence rule below. The source — and the date, where it supersedes something — is cited inline. |
+| **[DECIDED]** | A founder decision — carried from `AIMWARE_CONCEPT.md` §4, `EULEN_UX_BLUEPRINT.md`, `EULEN_MEMORY_ARCHITECTURE.md` or `EULEN_UNIT_ECONOMICS.md`, or taken directly and dated inline. A hard constraint this document implements and never relitigates, except where an item is marked *revisitable on proven benefit by Founder decision*; such an item is implemented as written until that decision is made. Where two `[DECIDED]` items conflict, the later one governs and the earlier is superseded, per the precedence rule below. The source — and the date, where it supersedes something — is cited inline. |
 | **[DERIVED]** | A necessary, non-optional consequence of one or more `[DECIDED]` items — the only way to satisfy a decision already made, not a new decision. The decision it derives from is cited. |
 | **[ARCHITECTURE]** | Settled *here*, at implementation depth, because the upstream documents delegated it or were silent and implementation cannot proceed without an answer. Every one has a record in §32 stating the constraint that determines it and the alternatives ruled out. Founders may overturn any of these at any time and without notice; none contradicts a current `[DECIDED]` item. |
 | **[EVIDENCE]** | A verified external fact (a price, an API shape, a benchmark, a licence) that constrains a decision. Traceable to a research document in `doc/`. |
@@ -1180,7 +1180,9 @@ This tier runs in seconds, costs nothing per run, is fully deterministic, and is
 
 The persistence mechanism is `[DECIDED]`: a **structured-fact-primary, vector-secondary hybrid**, built directly on the committed Postgres instance (§4.1) — not a new database, not a third-party memory framework. `EULEN_MEMORY_ARCHITECTURE.md` is authoritative for this layer; this section restates it in backend terms and adds only what an implementation needs beyond it. **[DECIDED — §4.5.3; `EULEN_MEMORY_ARCHITECTURE.md`]**
 
-**TencentDB-Agent-Memory, LangChain/LangGraph/LangMem and LlamaIndex are explicitly not adopted as dependencies**, each for a recorded reason. That decision is not revisited. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2]**
+**TencentDB-Agent-Memory, LangChain/LangGraph/LangMem and LlamaIndex are explicitly not adopted as dependencies**, each for a recorded reason. That decision stands until the Founder revisits it on proven benefit. **[DECIDED — `EULEN_MEMORY_ARCHITECTURE.md` §2]**
+
+**Revisitable on proven benefit, by Founder decision (clarification of 2026-10-20).** Neither the exclusion of these dependencies nor the choice of a bespoke, Postgres-resident memory layer is a bar. A framework, or a memory server such as Hindsight, may be evaluated self-hosted, or its ideas reimplemented natively on Postgres; adoption in either form is settled by the Founder on the evidence. **[DECIDED — revisitable]**
 
 ### 11.2 Storage
 
@@ -1335,7 +1337,7 @@ The run executes on the worker (§24) and survives a client disconnect and a wor
 - **A skill shapes the report, never the search.** A scheduled research task's skill body is kept on the run's checkpoint and prefaces only the report-writing call (ordinary user-role content, as a turn folds a skill, §15.2); the question the run plans and searches from is the instruction alone. The same holds for a deadline-prep task's retrieval query.
 - **Progress and Cancel.** Each finished round publishes `research_progress` (with `run_id`) to the run's own stream, `GET /v1/deep-research/{id}/stream` (resumable with `Last-Event-ID`), and to the thread's activity stream, so every participant of a shared thread sees it. `POST /v1/deep-research/{id}/cancel` records `cancel_requested_at` under the row lock: a run no executor holds is closed there and its hold released; a held run's executor sees the request before its next provider call, stops, and settles what it performed. Cancellation and the delivery of a report are decided under the same lock, so a cancelled run is never delivered; a report already written is still charged, because it was written.
 
-**Stop condition.** The hardest engineering question in the feature is *when to stop*, and the naive answer — asking the model after every batch "do we have enough yet?" — is exactly the token-burning pattern the economic discipline exists to prevent, scaling linearly with crawl depth. Eulen uses a **statistical stop signal computed from term statistics alone, with no LLM and no embeddings**:
+**Stop condition.** The hardest engineering question in the feature is *when to stop*, and the naive answer — asking the model after every batch "do we have enough yet?" — is exactly the token-burning pattern the economic discipline exists to prevent, scaling linearly with crawl depth. Eulen uses a **statistical stop signal computed over the evidence it has gathered and never asked of a model — no completion call decides when a run has read enough** (§32.47). Its coverage term is the question's meaning against that evidence, measured with the run's metered embeddings; its consistency and saturation terms are lexical statistics over the evidence text:
 
 ```
 confidence = 0.4·coverage + 0.3·consistency + 0.3·saturation
@@ -1344,7 +1346,7 @@ saturation = 1 − (recent_new_term_rate / initial_new_term_rate)
 
 Saturation measures diminishing new-term rates over searched source evidence. The hybrid policy uses semantic coverage with lexical consistency and saturation, thresholds 0.55 for English and 0.70 for Arabic, and explicit source/batch minimums. These remain development thresholds: the existing calibration is not independent held-out evidence and does not demonstrate the requested ≤0.25% premature-stop bound. Provider-matched calibration and independent multi-source validation are required (§32.47).
 
-**The signal reads substance, not packaging.** Term statistics are taken over the evidence text of each *distinct source* only; the citation wrapper, source headers and disclosure boilerplate Eulen adds around a passage are not evidence and are excluded, so they cannot register as agreement or as "nothing new". A reading is only trusted once it rests on `deep_research_stop_min_sources` (3; `_ar` for Arabic) distinct sources and `deep_research_stop_min_batches` (2) searched rounds: a run that has seen one source repeated, or whose searches were refused, is not saturated, it is under-informed. A round that could not search (allowance spent, search failure) is not a "nothing new" batch and does not advance saturation. Arabic terms are within-word character trigrams over letters folded for the common orthographic variants, with the definite article and clitic prefixes removed and a stop-word list, so the signal does not depend on a lemmatiser.
+**The signal reads substance, not packaging.** Term statistics are taken over the evidence text of each *distinct source* only; the citation wrapper, source headers and disclosure boilerplate Eulen adds around a passage are not evidence and are excluded, so they cannot register as agreement or as "nothing new". A reading is only trusted once it rests on `deep_research_stop_min_sources` (3; `_ar` for Arabic) distinct sources and `deep_research_stop_min_batches` (2) searched rounds: a run that has seen one source repeated, or whose searches were refused, is not saturated, it is under-informed. A round that could not search (allowance spent, search failure) is not a "nothing new" batch and does not advance saturation. Arabic terms are word tokens after light stemming — letters folded for the common orthographic variants, the definite article and the clitics that attach to it removed, common inflectional endings and attached possessives stripped, and a stop-word list applied — so the signal does not depend on a lemmatiser.
 
 A **hard batch ceiling and a hard credit ceiling** bound every run regardless of what the confidence signal says, so a pathological query cannot consume an entire window. A run that ends because its search allowance was spent says so (`stop_reason = search_ceiling`) rather than claiming saturation.
 
@@ -2547,7 +2549,7 @@ Organized by function. Version pinning is by lockfile (`uv.lock`), committed and
 **Packaging**
 `uv`
 
-**Deliberately excluded, each for a recorded reason:**
+**Deliberately excluded, each for a recorded reason** (each exclusion is a trade-off, *revisitable on proven benefit by Founder decision*, clarification of 2026-10-20; it stands as written until then):
 
 | Package | Why not |
 |---|---|
@@ -2682,7 +2684,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 |---|---|---|---|
 | 1 | Backend language & framework | Python 3.13 + FastAPI | DECIDED §4.13 |
 | 2 | Deployment shape | Modular monolith; 3 process roles + separate ingestion image | ARCHITECTURE §32.1 |
-| 3 | Primary database | Managed Postgres + pgvector, single store; **standard Postgres only, portable off Supabase** | DECIDED §4.4.3 / ARCHITECTURE §32.20, §32.67 |
+| 3 | Primary database | Managed Postgres + pgvector, single store; **standard Postgres only, portable off Supabase** | DECIDED §4.4.3 / ARCHITECTURE §32.20, §32.67 (single store revisitable on proven benefit by Founder decision, §32.20) |
 | 4 | DB access layer | SQLAlchemy 2.x async + Alembic; no Supabase client/PostgREST | ARCHITECTURE §32.3 |
 | 5 | Authorization boundary | Application code, not RLS | ARCHITECTURE §32.21 |
 | 6 | Identity provider | OIDC/JWT behind an internal interface; Supabase Auth at launch; `users.id` is Eulen-owned | ARCHITECTURE §32.4, §32.67 |
@@ -2927,6 +2929,7 @@ Each record states the decision, the constraint that determines it, the alternat
 **Constraint.** The primary Postgres carries pgvector as an extension; a dedicated vector database would add a second stateful service, a second consistency story, and a synchronization job between a chunk and its embedding — for a corpus whose scale (hundreds of thousands of chunks, not billions) pgvector handles.
 **Ruled out.** A dedicated vector service (new infrastructure against the memory architecture's own explicit "no new database technology" reasoning).
 **Revisit trigger.** Measured ANN latency at the p95 target failing at real corpus size.
+**Revisitable on proven benefit, by Founder decision (clarification of 2026-10-20).** The single-store decision above stands until then. A source whose benefit depends on a different or additional datastore is judged by the idea rebuilt natively on Eulen's Postgres (one instance or several); a second store is a Founder decision weighed against its demonstrated benefit and the second consistency story named in the constraint.
 **Governs.** §4.1, §4.2.
 
 ### 32.21 Authorization in application code, not RLS

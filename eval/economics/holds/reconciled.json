@@ -15,10 +15,13 @@
     "",
     "`measured` is the digest the shipped record holds for the module; `current` is the digest the",
     "tree must have for this entry to apply at all; `commit` is the revision the evidence was",
-    "measured at; `surface` is the model-facing digest computed from that revision's module.",
-    "`surface` is reproduced with `tools/economics_calibration.py`'s `_model_facing_surface` (the",
-    "function the proof test calls) applied to `git show <commit>:<path>`. An entry that does not",
-    "name the record's digest and the tree's exactly is inert, so it cannot outlive the state it",
+    "measured at; `surface` is the model-facing digest that revision's own tree produced.",
+    "`surface` is *derived*, not believed: the proof test calls `surface_at_revision`, which",
+    "materialises `commit`'s Python sources and runs that tree's own `_model_facing_surface` over",
+    "them, so an entry cannot record a surface nothing in this history sent. Scoring the old module",
+    "with the current definition would attribute a change in the definition to the module, which is",
+    "why the derivation travels with the revision rather than with this checkout. An entry that does",
+    "not name the record's digest and the tree's exactly is inert, so it cannot outlive the state it",
     "describes or be widened to cover an edit it was not reviewed for.",
     "",
     "`measured` is null for a module the registry did not list when the record was measured, so",
@@ -26,5 +29,18 @@
     "and the surface recomputed from that revision's module must equal the one the tree's module",
     "produces now."
   ],
-  "modules": {}
+  "modules": {
+    "eulen/knowledge/external/boundary.py": {
+      "measured": "8058c5f251f5da0f69870d8740fa8d803374dc0ec531081af3e2fac68a8cb242",
+      "current": "31e6f61418158841e13eb61f6d603a483618a28f463b958800ba09ef89b59f8e",
+      "commit": "4c2f3180f86d9dcf552f3449c252c8550ca3cc47",
+      "surface": "e34907c8cdb5837b475dc877bd50943cbc86c7e1a9246a768cb9bec949aa097a"
+    },
+    "eulen/knowledge/ingestion/chunking.py": {
+      "measured": "dc3e55c906311e1e2c92db7c84c15b9f5b22f8fd24b5bcedf730004fa68e0ca2",
+      "current": "6640c39e5e6c894f53affaeed52d1ba0fd73f0620310ff10fe2eb774acfd0c14",
+      "commit": "4c2f3180f86d9dcf552f3449c252c8550ca3cc47",
+      "surface": "237c04c9619e0f44bdf2fe5607ea0912d6603cfa700174a8ac8b83ea1ad27c7c"
+    }
+  }
 }

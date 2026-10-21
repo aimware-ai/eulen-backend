@@ -137,17 +137,44 @@ def test_the_jobs_that_read_migrated_secrets_name_the_environment_that_holds_the
     assert {job.get("environment") for job in jobs.values()} <= {None, "ci"}
 
 
-def test_every_job_that_reads_a_secret_in_any_workflow_names_the_ci_environment() -> None:
+REPOSITORY_SCOPE_SECRETS = {
+    "R2_CI_ENDPOINT",
+    "R2_CI_BUCKET",
+    "R2_CI_ACCESS_KEY_ID",
+    "R2_CI_SECRET_ACCESS_KEY",
+}
+"""The four values still at repository scope, readable by a job that names no environment.
+
+They are the reason this check cannot simply be "every secret reader names `ci`": `build`
+publishes the distribution from a run a pull request started, and a job reachable by a pull
+request may not name the environment (whose deployment policy matches `refs/pull/N/merge`
+with no policy that could admit it). Keeping them workable is the price of the isolation, and
+the rotation that moves them into `ci` is what retires this set."""
+
+
+def test_every_secret_read_is_either_repository_scope_or_inside_the_ci_environment() -> None:
     """The environment is the scope boundary for every secret, not only the migrated ones
-    (zizmor's `secrets-outside-env`, closed across all six workflows on 2026-10-18). The four
-    `R2_CI_*` values still sit at repository scope until their rotation, and their jobs
-    already name `ci` so that the rotation is a move and a delete, not a workflow change —
-    which holds only while no job that reads a secret is added without the declaration."""
+    (zizmor's `secrets-outside-env`, closed across all six workflows on 2026-10-18). A job
+    reads an environment's secrets only by naming it, so a read of anything else by a job
+    that names no environment is a read the job was never given — it stops at an empty
+    variable, or worse, runs on one.
+
+    The four `R2_CI_*` values are exempt only for the jobs named below, and naming them here
+    is the point: a job added to that set is a decision somebody has to make, because each
+    one is a job a pull request can reach, and a pull request can reach nothing that names
+    `ci` at all."""
+    reading_repository_scope: list[str] = []
     outside = []
     for path in sorted(WORKFLOW.parent.glob("*.yml")):
         for name, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items():
             read = set(re.findall(r"secrets\.([A-Z0-9_]+)", yaml.safe_dump(job)))
-            if read - {"GITHUB_TOKEN"} and job.get("environment") != "ci":
+            read -= {"GITHUB_TOKEN"}
+            if job.get("environment") == "ci":
+                continue
+            if read & REPOSITORY_SCOPE_SECRETS:
+                reading_repository_scope.append(f"{path.name}:{name}")
+            if read - REPOSITORY_SCOPE_SECRETS:
                 outside.append(f"{path.name}:{name}")
 
     assert outside == []
+    assert reading_repository_scope == ["ci.yml:build"]
