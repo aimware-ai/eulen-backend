@@ -98,7 +98,7 @@ DECLARED_ABSENT: Final[dict[tuple[str, str], str]] = {
     ): "written once, before the held-out set is first read, which has not happened",
     ("OPERATIONS.md", "eval/gold/v2/judge_agreement.json"): WITHHELD,
     (
-        "eval/gold/v2/validation/audit/preregistration.md",
+        "eval/gold/v2/validation/archive-2026-10-20/audit/preregistration.md",
         "eval/gold/v2/judge_agreement.json",
     ): WITHHELD,
 }
