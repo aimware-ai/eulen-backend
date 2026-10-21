@@ -850,11 +850,18 @@ async def make_room(session: AsyncSession, user_id: uuid.UUID) -> UserMemory | N
     entries = await held(session, user_id)
     if len(entries) < PER_USER_CEILING:
         return None
-    candidates = [entry for entry in entries if evictable(entry.memory)]
-    if not candidates:
-        return None
-    victim = min(
-        candidates,
+    candidates = sorted(
+        (entry for entry in entries if evictable(entry.memory)),
         key=lambda entry: (entry.applies_now, entry.memory.updated_at, str(entry.memory.id)),
     )
-    return await supersede(session, victim.memory)
+    for entry in candidates:
+        # Read unlocked above: the student's panel may be changing this very fact, and the
+        # account lock does not stop it. Locked and read again before it is given up, so a
+        # correction made meanwhile keeps it theirs, and a delete made meanwhile has already
+        # made the room — `add` counts again under the same lock and decides.
+        victim = await locked(session, user_id, entry.memory.id)
+        if victim is None:
+            return None
+        if victim.status is MemoryStatus.ACTIVE and evictable(victim):
+            return await supersede(session, victim)
+    return None

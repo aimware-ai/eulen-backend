@@ -37,7 +37,7 @@ from eulen.memory.models import (
     StudentContext,
     UserMemory,
 )
-from tests.conftest import REPOSITORY_ROOT
+from tests.conftest import REPOSITORY_ROOT, until_waiting_on_a_lock
 
 pytestmark = pytest.mark.usefixtures("database")
 
@@ -439,3 +439,49 @@ def test_a_fact_is_bounded_in_size_whoever_wrote_it() -> None:
     assert lifecycle.MemoryJudgement(
         action=lifecycle.MemoryAction.ADD, content="x" * MAX_FACT_LENGTH
     ).content
+
+
+# ------------------------------- making room against a panel change in flight (§32.77) ---
+
+
+async def test_making_room_waits_for_a_correction_in_flight_and_spares_the_fact_it_touched(
+    database: Database, student: uuid.UUID, small_ceiling: int
+) -> None:
+    """The fact chosen to give up is read without a lock, so the panel may be correcting it
+    at that moment. It is locked and read again before it goes: the correction makes it the
+    student's, and the next untouched inference goes instead."""
+    older = await _write(database, student, "older inference", learned_from=uuid.uuid4())
+    await _write(database, student, "newer inference", learned_from=uuid.uuid4())
+    await _write(database, student, "mine")
+
+    async with database.session() as panel:
+        current = await service.locked(panel, student, older)
+        assert current is not None
+        await service.edit(panel, current, content="corrected by the student")
+        learning = asyncio.create_task(_learn(database, student, "something new"))
+        await until_waiting_on_a_lock(database)
+
+    assert (await learning).action is lifecycle.MemoryAction.ADD
+    assert await _superseded(database, student) == ["newer inference"]
+    assert "corrected by the student" in await _stored(database, student)
+
+
+async def test_making_room_waits_for_a_delete_in_flight_and_lets_it_make_the_room(
+    database: Database, student: uuid.UUID, small_ceiling: int
+) -> None:
+    """A delete committed while the judge waited has made the room itself: nothing else is
+    given up, and the stale row is never written to — which used to fail the job."""
+    older = await _write(database, student, "older inference", learned_from=uuid.uuid4())
+    await _write(database, student, "newer inference", learned_from=uuid.uuid4())
+    await _write(database, student, "mine")
+
+    async with database.session() as panel:
+        current = await service.locked(panel, student, older)
+        assert current is not None
+        await service.delete(panel, current)
+        learning = asyncio.create_task(_learn(database, student, "something new"))
+        await until_waiting_on_a_lock(database)
+
+    assert (await learning).action is lifecycle.MemoryAction.ADD
+    assert await _superseded(database, student) == []
+    assert await _stored(database, student) == ["mine", "newer inference", "something new"]

@@ -446,18 +446,33 @@ async def _as_shown(
     is that outlives the model call. Changing it would change nothing in the database while
     the memory event said otherwise, so the change is made to the row as it stands now
     (`service.locked`). That row is the judge's to change only while it is still the fact
-    the judge was shown: active, and not changed since. A student who deleted, corrected or
-    re-filed it during the call has the last word; the judge's proposal was about words that
-    are no longer there, and a system revision over a student's correction would undo it.
+    the judge was shown: active, saying what it said and filed where it was filed. A student
+    who deleted, corrected or re-filed it during the call has the last word; the judge's
+    proposal was about words that are no longer there, and a system revision over a student's
+    correction would undo it.
+
+    Compared on what the judge was shown, never on `updated_at`: a vector arriving for the fact
+    meanwhile (`embed_memory`, a re-embedding pass) moves `updated_at` and changes nothing the
+    judge read, and taking it for an edit would drop a correct judgement for no reason.
     """
     current = await service.locked(session, user_id, shown.id)
-    if (
-        current is None
-        or current.status is not MemoryStatus.ACTIVE
-        or current.updated_at != shown.updated_at
-    ):
+    if current is None or current.status is not MemoryStatus.ACTIVE:
+        return None
+    if _as_judged(current) != _as_judged(shown):
         return None
     return current
+
+
+def _as_judged(memory: UserMemory) -> tuple[object, ...]:
+    """What the judge reads of a fact (`render_comparison`), and what a student's change moves."""
+    return (
+        memory.content,
+        memory.category,
+        memory.university_id,
+        memory.major_id,
+        memory.standing,
+        memory.edited_by_student_at,
+    )
 
 
 def instruction_message(

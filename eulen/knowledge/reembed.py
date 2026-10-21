@@ -86,7 +86,7 @@ async def reembed_memories(
     while True:
         async with database.session() as session:
             found = await session.execute(
-                select(UserMemory.id, UserMemory.content)
+                select(UserMemory.id, UserMemory.user_id, UserMemory.content)
                 .where(
                     UserMemory.status == MemoryStatus.ACTIVE,
                     or_(UserMemory.embedding_model.is_(None), UserMemory.embedding_model != model),
@@ -97,13 +97,15 @@ async def reembed_memories(
             batch = list(found.all())
         if not batch:
             return done, False
-        embedded = await embed(tuple(content for _, content in batch))
+        embedded = await embed(tuple(content for _, _, content in batch))
         await record(embedded.calls)
         if embedded.vectors is None:
             return done, True
         async with database.session() as session:
-            for (memory_id, content), vector in zip(batch, embedded.vectors, strict=True):
-                stored = await session.get(UserMemory, memory_id)
+            for (memory_id, user_id, content), vector in zip(batch, embedded.vectors, strict=True):
+                # Locked before the words are compared, so an edit cannot commit between the
+                # comparison and the write and be given the old words' vector.
+                stored = await memory_service.locked(session, user_id, memory_id)
                 if stored is not None and stored.content == content:
                     await memory_service.apply_embedding(session, stored, vector, model=model)
                     done += 1

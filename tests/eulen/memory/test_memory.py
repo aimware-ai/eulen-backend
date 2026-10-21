@@ -1520,3 +1520,31 @@ async def test_a_session_the_database_did_not_open_still_reports_at_once(
         await session.commit()
 
     assert [event["action"] for event in logged] == ["created"]
+
+
+async def test_a_vector_arriving_during_the_call_does_not_void_the_judgement(
+    database: Database, student: uuid.UUID
+) -> None:
+    """An embedding written meanwhile moves `updated_at` and changes nothing the judge read,
+    so it is not a reason to drop a correct update."""
+    original = await _add(database, student, "works at the bookshop", learned_from=uuid.uuid4())
+    shown = await _snapshot(database, original.id)
+    async with database.session() as session:
+        current = await service.locked(session, student, original.id)
+        assert current is not None
+        await service.apply_embedding(session, current, [0.1] * EMBEDDING_DIMENSIONS, model=MODEL)
+
+    outcome = await _judge(
+        database,
+        student,
+        lifecycle.MemoryJudgement(
+            action=lifecycle.MemoryAction.UPDATE,
+            content="works at the library",
+            target_id=original.id,
+        ),
+        shown,
+    )
+
+    assert outcome.action is lifecycle.MemoryAction.UPDATE
+    stored = await _stored(database, original.id)
+    assert stored is not None and stored.content == "works at the library"

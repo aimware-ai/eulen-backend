@@ -41,7 +41,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Final
 
-from sqlalchemy import UniqueConstraint, or_, select, text, update
+from sqlalchemy import UniqueConstraint, delete, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -181,19 +181,42 @@ class DueWorkRepository:
         conflict to be *on*, and the call would silently degrade into an unconditional
         insert.
 
-        Returns whether a row was inserted. Does not commit.
+        **A row a dispatcher has claimed is not pending, and is taken over.** The dispatcher
+        enqueues a claimed row's job and only then deletes the row, in its own transaction,
+        so the job can start — and schedule its successor under the same reference — while
+        its predecessor's row still stands. Doing nothing on that conflict, and then losing
+        the row to the delete, ended the recurrence: nothing was scheduled any more. So a
+        conflict with a *claimed* row turns that row into the successor — a new id, the new
+        instant, the claim cleared — and the dispatcher's delete and release, which name the
+        old id, find nothing. At worst, when the claimed row's own job never ran, that work
+        runs once more at the new instant: an extra run of idempotent work (§24.3), never a
+        lost one. A conflict with an unclaimed row is a successor already pending, and does
+        nothing.
+
+        Returns whether a row was inserted or taken over. Does not commit.
         """
+        statement = pg_insert(DueWork).values(
+            id=uuid.uuid4(),
+            kind=kind,
+            reference=reference,
+            owner_user_id=owner_user_id,
+            next_run_at=next_run_at,
+        )
         inserted = await self._session.scalar(
-            pg_insert(DueWork)
-            .values(
-                id=uuid.uuid4(),
-                kind=kind,
-                reference=reference,
-                owner_user_id=owner_user_id,
-                next_run_at=next_run_at,
-            )
-            .on_conflict_do_nothing(index_elements=["kind", "reference"])
-            .returning(DueWork.id)
+            statement.on_conflict_do_update(
+                index_elements=["kind", "reference"],
+                set_={
+                    "id": statement.excluded.id,
+                    "owner_user_id": statement.excluded.owner_user_id,
+                    "next_run_at": statement.excluded.next_run_at,
+                    "attempts": 0,
+                    "last_error": None,
+                    "claimed_at": None,
+                    "claimed_by": None,
+                    "claim_expires_at": None,
+                },
+                where=DueWork.claimed_at.is_not(None),
+            ).returning(DueWork.id)
         )
         return inserted is not None
 
@@ -263,9 +286,12 @@ class DueWorkRepository:
         next instant from its own rule and schedules the next row, which is why this
         table needs no notion of a rule.
         """
-        work = await self._session.get(DueWork, work_id)
-        if work is not None:
-            await self._session.delete(work)
+        # One statement by id, so a row `ensure_scheduled` has meanwhile taken over — under a
+        # new id — is left standing as the successor it now is.
+        await self._session.execute(
+            delete(DueWork).where(DueWork.id == work_id),
+            execution_options={"synchronize_session": False},
+        )
 
     async def release(
         self,

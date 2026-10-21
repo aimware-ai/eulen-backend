@@ -328,3 +328,56 @@ async def test_a_dispatcher_does_not_wait_on_another_dispatchers_in_flight_rows(
     finally:
         await holder.rollback()
         await holder.close()
+
+
+# ------------------------------------- a successor scheduled while its row is in flight ---
+
+
+async def test_a_successor_scheduled_over_a_pending_row_changes_nothing(
+    database: Database,
+) -> None:
+    """One occurrence pending at a time: the second caller wanting it finds it there."""
+    await _schedule(database, "sweep", FUTURE, reference="sweep")
+
+    async with database.session() as session:
+        assert (
+            await DueWorkRepository(session).ensure_scheduled(
+                "sweep", FUTURE + timedelta(hours=1), reference="sweep"
+            )
+            is False
+        )
+
+    [row] = await _rows(database)
+    assert row.next_run_at == FUTURE
+
+
+async def test_a_successor_scheduled_while_its_predecessor_is_claimed_survives_the_drop(
+    database: Database,
+) -> None:
+    """The dispatcher enqueues a claimed row's job and drops the row afterwards, so the job
+    can schedule its successor first. Doing nothing on that conflict and then losing the row
+    to the drop ended the recurrence; the claimed row is taken over as the successor instead,
+    under a new id the dispatcher's drop and release do not name."""
+    predecessor = await _schedule(database, "sweep", PAST, reference="sweep")
+    async with database.session() as session:
+        [claimed] = await DueWorkRepository(session).claim("dispatcher-a", NOW)
+    assert claimed.id == predecessor
+
+    async with database.session() as session:
+        assert (
+            await DueWorkRepository(session).ensure_scheduled("sweep", FUTURE, reference="sweep")
+            is True
+        )
+    async with database.session() as session:
+        await DueWorkRepository(session).complete(predecessor)
+        await DueWorkRepository(session).release(predecessor, NOW, error="late")
+
+    [successor] = await _rows(database)
+    assert successor.id != predecessor
+    assert successor.next_run_at == FUTURE
+    assert (successor.claimed_at, successor.claimed_by, successor.claim_expires_at) == (
+        None,
+        None,
+        None,
+    )
+    assert (successor.attempts, successor.last_error) == (0, None)
