@@ -71,6 +71,7 @@ from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.inference import context as assembly
 from eulen.inference.runtime import build_inference_runtime
+from eulen.knowledge import passages as passage_blocks
 from eulen.knowledge import retrieval, routing
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
@@ -179,17 +180,27 @@ class RecordingRunner(TurnRunner):
         return named
 
     def take(self) -> tuple[str, ...]:
-        """The passage texts that reached region B, clearing the recording.
+        """The passages that reached region B, each as the model read it, clearing the recording.
 
         The slice is `len(passages) - dropped_passages`, which is the count `assemble`
         rendered — see this module's docstring for why the dropped tail is excluded.
+
+        **Each with its label, not only its text** (`passages.rendered`): its number, the kind
+        of source, and its title and page. Tier 2 judges faithfulness against these contexts,
+        and faithfulness is a claim about the words the model could see. Until 2026-10-22 only
+        the text was recorded, so an answer that called its source a preprint or named the
+        paper's title — as §22.4 asks it to — was scored as making a claim the contexts did
+        not support, by the judge and by every second rater of the Arabic validation alike.
         """
         grounding, assembled = self._grounding, self._assembly
         self._grounding, self._assembly, self._decision = None, None, None
         if grounding is None or assembled is None or not grounding.needed:
             return ()
         included = max(len(grounding.passages) - assembled.dropped_passages, 0)
-        return tuple(passage.text for passage in grounding.passages[:included])
+        return tuple(
+            passage_blocks.rendered(index, passage)
+            for index, passage in enumerate(grounding.passages[:included], start=1)
+        )
 
 
 def _scope_key(pair: GoldPair) -> Scope:

@@ -256,6 +256,21 @@ than one dressed to look complete.
 """
 
 
+def rendered(index: int, passage: Passage) -> str:
+    """One passage exactly as the model reads it: its number, the kind of source it came
+    from, its title and page, and its text.
+
+    The label is part of what the model was given, not decoration. §22.4 asks the answer to
+    say what kind of source it rests on, and the citation contract names passages by these
+    numbers, so a record of what the model saw (`tools.gold_answers`, which Tier 2 judges)
+    must carry the label as well as the text.
+    """
+    where = passage.document_title.strip()[:MAX_TITLE_CHARACTERS]
+    if passage.page is not None:
+        where = f"{where}, p. {passage.page}"
+    return f"({index}) {passage.disclosure} — {defang(where)}\n{defang(passage.text)}"
+
+
 def render(passages: Sequence[Passage]) -> str:
     """The numbered passages, in the order they are cited by.
 
@@ -263,13 +278,7 @@ def render(passages: Sequence[Passage]) -> str:
     zero-based citation is the off-by-one nobody notices until an answer cites the wrong
     textbook.
     """
-    blocks: list[str] = []
-    for index, passage in enumerate(passages, start=1):
-        where = passage.document_title.strip()[:MAX_TITLE_CHARACTERS]
-        if passage.page is not None:
-            where = f"{where}, p. {passage.page}"
-        blocks.append(f"({index}) {passage.disclosure} — {defang(where)}\n{defang(passage.text)}")
-    return "\n\n".join(blocks)
+    return "\n\n".join(rendered(index, passage) for index, passage in enumerate(passages, start=1))
 
 
 def block(
@@ -416,5 +425,6 @@ __all__ = [
     "block",
     "defang",
     "render",
+    "rendered",
     "token_ceiling",
 ]

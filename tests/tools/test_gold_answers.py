@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Environment, load_settings
 from config.base import AppSettings
-from eulen.knowledge import retrieval
+from eulen.knowledge import passages, retrieval
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.evaluation.gold import GoldPair
@@ -41,6 +41,14 @@ QWEN = "Qwen/Qwen3-Embedding-0.6B"
 @dataclass(frozen=True)
 class _Passage:
     text: str
+    document_title: str = "A study"
+    disclosure: str = "a peer-reviewed paper"
+    page: int | None = None
+
+
+def _shown(index: int, text: str) -> str:
+    """How `take` records a default `_Passage`: as region B shows it."""
+    return f"({index}) a peer-reviewed paper — A study\n{text}"
 
 
 @dataclass(frozen=True)
@@ -84,14 +92,14 @@ class TestTake:
         passages = tuple(_Passage(text=f"p{index}") for index in range(5))
         _record(runner, _Grounding(needed=True, passages=passages), _Assembly(dropped_passages=2))
 
-        assert runner.take() == ("p0", "p1", "p2")
+        assert runner.take() == (_shown(1, "p0"), _shown(2, "p1"), _shown(3, "p2"))
 
     def test_nothing_dropped_reports_every_passage(self) -> None:
         runner = _runner()
         passages = (_Passage(text="a"), _Passage(text="b"))
         _record(runner, _Grounding(needed=True, passages=passages), _Assembly(dropped_passages=0))
 
-        assert runner.take() == ("a", "b")
+        assert runner.take() == (_shown(1, "a"), _shown(2, "b"))
 
     def test_a_turn_that_needed_no_retrieval_reports_nothing(self) -> None:
         """§10.2 lets an ordinary conversational turn skip the hierarchy entirely, and an
@@ -121,11 +129,30 @@ class TestTake:
             _Assembly(dropped_passages=0),
         )
 
-        assert runner.take() == ("a",)
+        assert runner.take() == (_shown(1, "a"),)
         assert runner.take() == ()
 
     def test_a_turn_that_never_grounded_reports_nothing(self) -> None:
         assert _runner().take() == ()
+
+    def test_each_context_carries_the_label_the_model_read(self) -> None:
+        """Faithfulness is judged against these contexts, and an answer that says its source
+        is a preprint, or names the paper, is repeating what the label showed it (§22.4)."""
+        runner = _runner()
+        shown = _Passage(
+            text="Remittances rose by a third.",
+            document_title="Remittances in Jordan",
+            disclosure="a preprint, not yet peer-reviewed",
+            page=14,
+        )
+        _record(runner, _Grounding(needed=True, passages=(shown,)), _Assembly(dropped_passages=0))
+
+        (context,) = runner.take()
+
+        assert context == passages.render([shown])  # type: ignore[list-item]
+        assert context.startswith(
+            "(1) a preprint, not yet peer-reviewed — Remittances in Jordan, p. 14\n"
+        )
 
 
 class TestRecordedDescent:
