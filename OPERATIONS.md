@@ -686,7 +686,7 @@ the vendors whose spend the dollar total omits.
 | Embedding-model change | `python -m eulen.knowledge.reembed`, from the `ingest` image, after the deploy that changes `EMBEDDING_MODEL` | Gives every stored fact and current corpus chunk the configured model's vector, as Eulen's cost (§18.9 Group C). Until it has run, those vectors are never ranked with: facts rank on keyword and recency, chunks on the lexical arm. Safe to re-run |
 | §32.45 generation pass | `uv run python -m tools.gold_answers` | Writes `answers.jsonl` — the answers Tier 2 judges |
 | §32.45 judge validation | `uv run python -m tools.judge_validation emit` then `agree` | The Arabic judge's agreement rate |
-| §10.13 Tier 2 | `uv run python -m tools.retrieval_eval --tier 2` | Release gate; **refuses Arabic until the judge is validated**, and exits `1` when a metric scored under 0.90 of its eligible samples in either language (`tier2_min_coverage`) or fewer than 0.78 of a language's samples retrieved a passage (`tier2_min_retrieval`); exits `2` for an unreadable `answers.jsonl` or a judge validated on another configuration |
+| §10.13 Tier 2 | `uv run python -m tools.retrieval_eval --tier 2` | Release gate; **refuses Arabic until the judge is validated** (today it is not: 0.6813 on the regenerated answers, under 0.70), and exits `1` when a metric scored under 0.90 of its eligible samples in either language (`tier2_min_coverage`) or fewer than 0.78 of a language's samples retrieved a passage (`tier2_min_retrieval`); exits `2` for an unreadable `answers.jsonl` or a judge validated on another configuration |
 
 **What returns to the founders rather than being applied:** any outcome that would change
 a user-visible entitlement or price, which is outside the standing selection rule's
@@ -1268,60 +1268,79 @@ credit. **Total spend under $2.**
 **Re-derive both timeouts if the default effort ever moves** — they are properties of the
 level, not of the route.
 
-### The Arabic Tier-2 judge gate — measured, and what the number does and does not say
+### The Arabic Tier-2 judge gate — refused on the current answers, and why
 
 `tools.retrieval_eval --tier 2` refuses to score Arabic until
 `eval/gold/v2/judge_agreement.json` records an agreement rate, and refuses again below 0.70
-(§32.45). **That file exists and was written from a measurement.**
+(§32.45). **That file does not exist for the current answers, so Arabic Tier 2 is refused.**
+**[DECIDED — founder, 2026-10-21]** The refusal means nothing is certified for the Arabic judge
+on this generation of answers; it is not a finding that the judge failed.
+
+`eval/gold/v2/answers.jsonl` was regenerated on 2026-10-20 from `e3b0858` (the old file was the
+2026-09-09 generation) and the agreement was measured again on it, because a rate is only
+meaningful for the answers it was measured over.
 
 | | |
 |---|---|
-| Agreement | **0.8688** (139 of 160 judgments) |
-| Statistic | Three-band judgment agreement (see below) |
+| Agreement | **0.6813** (109 of 160 judgments) — under the 0.70 minimum |
+| Per metric | `answer_relevancy` 0.45, `context_precision` 0.825, `context_recall` 0.875, `faithfulness` 0.575 |
+| Statistic | Three-band judgment agreement (unchanged; see below) |
 | Sample | 40 grounded Arabic samples, evenly spaced, **four metrics each** |
 | Judge | `deepseek-ai/DeepSeek-V4-Flash-0731` with `BAAI/bge-m3` embeddings |
-| Second rater | **Claude Opus 5, not a person** (founder decision, 2026-09-08) |
-| Raw evidence | `eval/gold/v2/validation/` |
+| Second rater | **A blind AI evaluator (Claude Opus, fresh context), not a person.** §32.45 says "human-scored"; that wording is **not met**, and no document may say it is |
+| Raw evidence | `eval/gold/v2/validation/` (`agreement.json`, `judge_scores.json`, `evaluator_scores.json`, `generation.json`) |
 
-**How it was measured.** Both raters scored the same judgments from the same sheet, without
-the second rater seeing the judge's scores. Agreement is the proportion placed in the same
-band of three — low `[0, ⅓)`, medium `[⅓, ⅔)`, high `[⅔, 1]`. Banding because
-`MINIMUM_AGREEMENT`'s stated meaning is "seven in ten", which needs a countable event;
-thirds rather than a tolerance window because a window width could be widened until the
-gate opened. The statistic was fixed before any score existed.
+**How it was measured.** The judge scored the sheet; the evaluator scored the same judgments
+from a sheet that carries no judge score. Agreement is the proportion placed in the same band of
+three — low `[0, ⅓)`, medium `[⅓, ⅔)`, high `[⅔, 1]`. Banding because `MINIMUM_AGREEMENT`'s
+stated meaning is "seven in ten", which needs a countable event; thirds rather than a tolerance
+window because a window width could be widened until the gate opened.
 
-**Every metric now clears the floor on its own**, so `below_floor_metrics` is empty:
+**The measurement was audited before it was believed.** **[DECIDED — founder, 2026-10-21]** 0.6813
+is not published as the Arabic agreement, and the 0.8688 below is not substituted for it. The
+audit spent no judge call and fixed its four voiding criteria first
+(`eval/gold/v2/validation/audit/preregistration.md`, SHA-256 `e2dde580…1937`, written before any
+audit result). None fired (`audit/result.md`):
 
-| Metric | Agreement | Spearman | Judge mean | Rater mean |
-|---|---|---|---|---|
-| `context_precision` | 0.95 | 0.76 | 0.791 | 0.821 |
-| `context_recall` | 0.95 | 0.95 | 0.823 | 0.825 |
-| `answer_relevancy` | 0.80 | 0.64 | 0.736 | 0.783 |
-| `faithfulness` | 0.775 | 0.36 | 0.764 | 0.944 |
+| Criterion | Result |
+|---|---|
+| V1 integrity of the sheet and score files | Clean |
+| V2 a second blind evaluator against the first, voids below 0.70 | **0.9375** |
+| V3 the first evaluator re-scoring 10 of the 40, voids below 0.70 | **0.95** |
+| V4 five or more departures from the brief sharing one rule, voids | 0 evaluator departures; 16 judge departures (reported, not decisive) |
 
-**`answer_relevancy` was 0.50 and is now 0.80** — see §7b for the four defects behind that
-and for the change that was measured, rejected and left out. The three other metrics moved
-by a few points between the two runs in both directions; nothing in that change touches
-them, and that spread is what one judge run differs from another by. Read it as the noise
-floor on every number in this table.
+So 0.6813 stands and the gate applies. What the audit does **not** establish: every rater and
+the reviewer are models of one family, so agreement between them shows the scoring is
+reproducible, not that it is correct. `context_precision` and `context_recall` agree largely
+because both sides score near zero on most samples (see the open item below), and the
+reviewer found the judge giving faithfulness 0.2–0.58 to answers whose claims it traced to the
+passages.
 
-`faithfulness` is worth watching: high band agreement (0.775) on a low rank correlation
-(0.36), because both raters put most samples in the top band while ordering them
-differently, and the judge is markedly harsher than the rater (0.764 against 0.944).
+**The archived 0.8688.** The 2026-09-09 generation measured **0.8688** (139 of 160) against a
+Claude Opus rater (`eval/gold/v2/validation/archive-2026-09-09/`, with its `judge_agreement.json`,
+sheet, scores and the 211-answer relevancy population). It is history for answers that no longer
+exist in the repository, and it is not the current gate.
 
-**When to re-run it.** The rate is recorded beside the gold set because it is only
-meaningful for the set it was measured over. Re-run after a change to the gold set, to
-`INFERENCE_MODEL`, to `tier2.JUDGE_EMBEDDING_MODEL`, or to the judge prompts. Two of those are enforced:
-the file records the judge and embedding models it was measured on, and Tier 2 refuses Arabic
-when either differs from the one Tier 2 runs (`JudgeConfigurationChangedError`). The embedding
-model is the instrument's own, `tier2.JUDGE_EMBEDDING_MODEL` (`BAAI/bge-m3`), not
+**What is open and what changes it.** Arabic Tier 2 stays refused until a measurement on the
+current answers reaches 0.70. The 3 of 95 Arabic turns whose retrieved passages contain the
+pair's own reference (§10.13's regeneration finding) leave `context_precision` and
+`context_recall` with almost nothing to distinguish; the founder has to decide whether the
+generation harness should consult the gold corpus before a new measurement is worth taking.
+
+**When to re-run it.** Re-run after a regeneration of `answers.jsonl`, a change to the gold set, to
+`INFERENCE_MODEL`, to `tier2.JUDGE_EMBEDDING_MODEL`, or to the judge prompts. Two of those are
+enforced: the file records the judge and embedding models it was measured on, and Tier 2 refuses
+Arabic when either differs from the one Tier 2 runs (`JudgeConfigurationChangedError`). The
+embedding model is the instrument's own, `tier2.JUDGE_EMBEDDING_MODEL` (`BAAI/bge-m3`), not
 `EMBEDDING_MODEL`: re-validated on the product's Qwen model after B6, `answer_relevancy` agreement
 fell from 0.80 to 0.625, so the judge was kept on the model it was tuned on (founder decision,
-2026-10-03; `eval/gold/v2/validation/relevancy/README.md`). Re-run in CI —
-`gh workflow run ci.yml --ref <branch> -f judge_validation=true -f tests=<a short selection>` —
-which scores the sample (`emit`), compares it with the recorded second rater (`agree`), measures
-answer relevancy over every answer (`population`, the basis for `tier2_answer_relevancy`), and
-commits the evidence to `judge-evidence/<run>`. It spends provider credit (about $0.10).
+2026-10-03; `eval/gold/v2/validation/relevancy/README.md`). `tools.judge_validation emit` scores
+the sample and writes the evaluator's sheet; `agree` compares the evaluator's scores with the judge's
+and writes `judge_agreement.json` only when the rate meets the minimum. In CI —
+`gh workflow run ci.yml --ref <branch> -f judge_validation=true -f tests=<a short selection>` — it
+also measures answer relevancy over every answer (`population`, the basis for
+`tier2_answer_relevancy`) and commits the evidence to `judge-evidence/<run>`; that step adds
+`judge_agreement.json` only if it exists. It spends provider credit (about $0.10).
 
 ### 7b. Arabic `answer_relevancy` — how 0.50 became 0.80
 
@@ -1370,7 +1389,7 @@ ar silo, 0.933 against 0.88. The Arabic recall and citation figures *rose* from 
 because the removed pair's labelled chunk was never retrieved, so it was a zero leaving the
 mean; silo fell a hair (0.934 -> 0.933) because that pair had been silo-correct. Tier 2's
 `answer_relevancy` was re-derived over the 211 surviving answers
-(`eval/gold/v2/validation/relevancy/population_211.json`): the removed pair scored 0.8947,
+(`eval/gold/v2/validation/archive-2026-09-09/population_211.json`, since archived with the answers it measured): the removed pair scored 0.8947,
 above the Arabic mean, so Arabic moves 0.6632 -> 0.6610 while English holds at 0.5624 —
 English is still the worse language, so the floor stays 0.46. The held-out confirmation drops
 the one Persian sample and recomputes to 0.7179 over 39, still above the 0.70 floor. The Arabic

@@ -191,8 +191,11 @@ Phase 7 added grounding, and the citation promise stopped being a prompt:
   so a run in which most retrievals were empty cannot pass on the few that
   were not. The versioned gold
   set in `eval/gold/v2` holds 211 pairs over 215 real open-access documents,
-  balanced English and Arabic (106/105), with the answers Tier 2 judges, the
-  Arabic judge's agreement rate and its raw evidence committed beside them;
+  balanced English and Arabic (106/105), with the answers Tier 2 judges
+  (regenerated 2026-10-20) and the Arabic judge validation's raw evidence
+  committed beside them. That validation measured 0.6813 on the regenerated
+  answers, under the 0.70 minimum, so `v2` carries no `judge_agreement.json`
+  and Arabic Tier 2 is refused; the second rater is an AI model, not a person;
   `eval/gold/v1` is kept as the historical record. `eval/gold/README.md` states
   plainly what the set is not yet, and why `v2` is a version rather than an edit.
 
