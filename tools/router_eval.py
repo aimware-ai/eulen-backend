@@ -49,7 +49,6 @@ import json
 import math
 import subprocess
 import time
-import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -157,36 +156,30 @@ async def _no_queue() -> None:
     """The `on_queued` callback: nobody is watching this turn's status."""
 
 
-async def _students(database: Database) -> dict[str, uuid.UUID]:
-    """One Escape account per interface language, so the escalation clause is sent.
-
-    The subscription row is written directly, for the reason `tools.gold_answers._students`
-    gives: every `TransitionReason` names something that did not happen here.
-    """
-    students: dict[str, uuid.UUID] = {}
-    async with database.session() as session:
-        for language in LANGUAGES:
-            user = User(
-                email=f"router-{language}@{EMAIL_DOMAIN}", preferred_language=Language(language)
-            )
-            session.add(user)
-            await session.flush()
-            session.add(
-                Subscription(user_id=user.id, tier=Tier.ESCAPE, status=SubscriptionStatus.ACTIVE)
-            )
-            await session.flush()
-            students[language] = user.id
-    return students
-
-
 async def _classify(
-    runner: TurnRunner, inference: Any, database: Database, user_id: uuid.UUID, case: Case
+    runner: TurnRunner, inference: Any, database: Database, case: Case
 ) -> dict[str, Any]:
-    """One case through `prepare` and the metered `classify`, and what it cost."""
+    """One case through `prepare` and the metered `classify`, and what it cost.
+
+    **Each case is asked by a fresh Escape student of its own**, in the case's language, so
+    the escalation clause is sent. One student per language, asked eight cases at once,
+    meets §6.4's per-account action limit (`too_many_actions`) within a minute. That would
+    measure the rate limit rather than the router, and a first message from a new student
+    is what every case here is. The subscription row is written directly, for the reason
+    `tools.gold_answers._students` gives: every `TransitionReason` names something that did
+    not happen here.
+    """
     async with database.session() as session:
-        user = await session.get(User, user_id)
-        if user is None:
-            raise RuntimeError(f"the evaluation account for {case.id} is missing")
+        user = User(
+            email=f"{case.set}-{case.id}@{EMAIL_DOMAIN}", preferred_language=Language(case.language)
+        )
+        session.add(user)
+        await session.flush()
+        user_id = user.id
+        session.add(
+            Subscription(user_id=user_id, tier=Tier.ESCAPE, status=SubscriptionStatus.ACTIVE)
+        )
+        await session.flush()
         thread = await chat_service.create_thread(session, user_id)
         parent = None
         for role, content in case.history:
@@ -356,7 +349,6 @@ async def measure(label: str, sets: tuple[str, ...], concurrency: int) -> int:
             inference = build_inference_runtime(scratch, database, redis, metering)
             knowledge = build_knowledge_runtime(scratch, database, redis, metering, http)
             try:
-                students = await _students(database)
                 runner = TurnRunner(
                     database=database,
                     metered=inference.metered,
@@ -373,9 +365,7 @@ async def measure(label: str, sets: tuple[str, ...], concurrency: int) -> int:
                 async def one(case: Case) -> None:
                     async with gate:
                         try:
-                            event = await _classify(
-                                runner, inference, database, students[case.language], case
-                            )
+                            event = await _classify(runner, inference, database, case)
                         except Exception as failure:
                             failures.append({"id": case.id, "error": repr(failure)})
                             return
