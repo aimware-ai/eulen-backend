@@ -641,8 +641,9 @@ class AppSettings(BaseSettings):
     (`retrieval_reranker_base_url`) on the same provider account the text and visual embedders
     already use, reached over that account's native `/v1/inference/{model}` rerank contract
     exactly as `VisualEmbeddingClient` reaches its own: a second route on one account, not a
-    second provider relationship. A warm GPU scores the whole shortlist in tens of milliseconds,
-    well inside the budget.
+    second provider relationship. Measured on that route, forty documents take 1.3 s at the
+    median and up to 4.8 s (`eval/launch/rerank_latency.json`) — inside the budget, and bounded
+    by what each rung has left (`retrieval_reranker_timeout_seconds`).
 
     **When it is set, use a multilingual reranker.** `Qwen/Qwen3-Reranker-0.6B` is served on that
     account at the same $0.01 per million input tokens the embedders cost, and the Qwen3 reranker
