@@ -99,14 +99,23 @@ def retry_delay(attempts: int) -> timedelta:
 
 
 def job_id(work: DueWork) -> str:
-    """The deterministic ARQ job id for one due row.
+    """The deterministic ARQ job id for one due row: the row's own id, and its reference.
 
-    Derived from `reference` where the scheduling caller supplied one, because that is
-    the idempotency key §24.3 asks that caller to choose — `(task_id, scheduled_instant)`
-    for a scheduled run, `event_id` for an outbox delivery. Where none was supplied the
-    row's own id is the key, which still makes a redelivery of *this row* idempotent.
+    **One id per scheduled occurrence, and the same id for the same one.** ARQ refuses a job
+    whose id it still holds — queued, running, or finished within `keep_result` — so the id
+    is what decides whether two enqueues are one piece of work. A row claimed again after
+    its dispatcher enqueued it and died before dropping it is the same row and gets the same
+    id, which is the one duplicate this must absorb. A *new* row is a new occurrence and must
+    not collide with its predecessor: keyed on `reference` alone, a recurring row — whose
+    reference is its job's name every time — shared its id with the run before it, and its
+    successor, due inside the hour that run's result is kept, was refused and its row dropped,
+    so the sweep never ran again. The reference stays in the id because one row id can stand
+    for two occurrences: a scheduled task re-checking a dormant run re-schedules under the
+    run's id with a new reference (`agent/tasks.py`).
     """
-    return f"{work.kind}:{work.reference}" if work.reference is not None else str(work.id)
+    if work.reference is None:
+        return f"{work.kind}:{work.id}"
+    return f"{work.kind}:{work.id}:{work.reference}"
 
 
 class Dispatcher:
@@ -146,7 +155,7 @@ class Dispatcher:
         from. `eulen/worker.py::dispatched` accepts it for the jobs that do not read it.
         """
         try:
-            await self._queue.enqueue_job(
+            enqueued = await self._queue.enqueue_job(
                 work.kind,
                 str(work.id),
                 _due_work_reference=work.reference,
@@ -168,11 +177,15 @@ class Dispatcher:
                 await DueWorkRepository(session).release(work.id, now + delay, error=repr(error))
             return False
 
+        # ARQ answers `None` where it already holds a job under this id — by `job_id`'s
+        # construction, this same row's, enqueued by a dispatcher that died before dropping
+        # it. That job is the acknowledgement, so the row is dropped all the same, and the
+        # log says which of the two happened rather than claiming an enqueue it did not make.
         async with self._database.session() as session:
             await DueWorkRepository(session).complete(work.id)
 
         logger.info(
-            "Due work dispatched",
+            "Due work dispatched" if enqueued is not None else "Due work was already enqueued",
             extra={"due_work_id": str(work.id), "due_work_kind": work.kind},
         )
         return True

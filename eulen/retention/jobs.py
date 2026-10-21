@@ -7,9 +7,10 @@ makes one model call per eligible student (§24.4's scheduled class, dispatched 
 one due-work table §32.8 gives the system).
 
 **Both are idempotent, as §24.3 requires.** The roll *counts* rather than increments
-(§17.2's own reasoning is in `streak.py`), and a recap is unique per
-`(user_id, week_start)` so a retried sweep produces neither a second recap nor a second
-notification for the same seven days.
+(§17.2's own reasoning is in `streak.py`), and a milestone notification is unique on the
+streak and rung it is for; a recap is unique per `(user_id, week_start)`, and its
+notification is recorded in the same transaction, so a retried sweep produces neither a
+second recap nor a second notification for the same seven days.
 
 **The recap sweep never selects a student with nothing to report.** §17.3: "If a week had
 nothing genuinely worth reporting, no recap generates for it." That is implemented as the
@@ -17,21 +18,22 @@ eligibility query rather than as a check after the fact — a student with no ac
 the window is not selected, so there is no path on which the sweep spends a model call to
 discover it has nothing to say.
 
-**The sweep schedules its own successor before it does any work**, following
+**The sweep schedules its own successors before it does any work**, following
 `security/jobs.py` and for the same reason: the dispatcher deletes a due-work row once it
 has been enqueued, so a job that scheduled its next run at the end would lose the schedule
-entirely on a failure that exhausted ARQ's retries.
+entirely on a failure that exhausted ARQ's retries. Its next page travels in the successor's
+reference, as the usage rollup's cursor does (`analytics/jobs.py`).
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import distinct, exists, select
+from sqlalchemy import distinct, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.entitlements import entitlements_for
@@ -76,6 +78,26 @@ that the successor is dispatched by the next poll rather than racing the row tha
 scheduled it.
 """
 
+RECAP_PASSES: Final = 3
+"""How many times one week's sweep walks its population: the first pass and two retries.
+
+**Delegated engineering, stated once.** No document fixes a retry policy for §17.3. A
+later pass reaches only the students an earlier one did not serve — a phrasing call the
+provider failed, a page whose worker was lost — because everybody served is dropped before
+any model call, so a pass over a healthy week costs reads and nothing else. Bounded, because
+a recap that fails three times costs that student their week's recap, which is §17.3's own
+default, rather than a model call on every pass for the rest of the week.
+"""
+
+RETRY_PASS_DELAY: Final = timedelta(hours=6)
+"""How long after a pass begins the next one does.
+
+Long enough to outlast an ordinary provider outage and, at any population this sweep's
+pages reach in a morning, the pass before it — a pass that overlaps one still running costs
+a duplicated look, never a second recap (`recap.store`). Short enough that the last retry
+still lands on the Monday the recap describes the week before.
+"""
+
 WEEKLY_INTERVAL: Final = timedelta(days=7)
 """§17.3's fixed cadence: once a week, summarising the seven days prior."""
 
@@ -111,8 +133,12 @@ async def record_activity(ctx: dict[str, Any], generation_id: str) -> str:
     counts for nothing, and this job says so rather than rolling the day anyway.
 
     A milestone notification fires only where the streak *just* reached a rung today
-    (§17.2's ladder is in `streak.py`). There is no counterpart for a broken streak, and
-    `NotificationCategory` contains no member that could express one.
+    (§17.2's ladder is in `streak.py`), and **once for that streak and rung**: every answered
+    turn that day runs this job, and so does every retry of each, and all of them find the
+    streak at the rung. The occurrence — the run's first day and the rung — is what the
+    notification is unique on, so the first records it and the rest find it recorded. There is
+    no counterpart for a broken streak, and `NotificationCategory` contains no member that
+    could express one.
     """
     jobs = _jobs(ctx)
     identifier = uuid.UUID(generation_id)
@@ -137,37 +163,64 @@ async def record_activity(ctx: dict[str, Any], generation_id: str) -> str:
         streak = await streaks.current(session, user_id, at=at, timezone_name=timezone_name)
 
     milestone = streaks.milestone_reached(streak)
-    if milestone is None:
+    if milestone is None or streak.started_on is None:
         return "rolled"
 
-    await jobs.notifier.raise_for(
+    raised = await jobs.notifier.raise_for(
         user_id,
         category=NotificationCategory.STREAK_MILESTONE,
         payload={"days": milestone},
         at=datetime.now(UTC),
+        occurrence=f"{streak.started_on.isoformat()}:{milestone}",
     )
-    return "milestone"
+    return "milestone" if raised is not None else "rolled"
 
 
 # -------------------------------------------------------------------------- recap ---
 
 
+@dataclass(frozen=True, slots=True)
+class RecapPage:
+    """One page of a week's sweep (§17.3): who in it still needs their recap, and where the
+    next page starts."""
+
+    candidates: tuple[uuid.UUID, ...]
+    """The page's students who hold no recap for the week yet, in id order."""
+
+    next_after: uuid.UUID | None
+    """The cursor the next page starts after, or `None` where this page is the last."""
+
+
 async def eligible_for_recap(
-    session: AsyncSession, *, week_start: date, week_end: date, limit: int
-) -> list[uuid.UUID]:
-    """Students who studied in the window and have no recap for it yet (§17.3).
+    session: AsyncSession,
+    *,
+    week_start: date,
+    week_end: date,
+    limit: int,
+    after: uuid.UUID | None = None,
+) -> RecapPage:
+    """One page of the students who studied in the window, and which of them hold no recap
+    for it yet (§17.3).
 
     Three conditions, and each one is a requirement rather than an optimisation:
 
     - **Activity in the window.** §17.3's "no recap generates for a week with nothing
       genuinely worth reporting", implemented where it costs nothing rather than after a
       model call has already been spent.
-    - **No recap already stored.** What makes the sweep re-runnable, and what stops a full
-      batch's successor from regenerating the batch before it.
+    - **No recap already stored.** What makes the sweep re-runnable.
     - **A tier that has recaps.** §10.2's matrix puts the weekly recap on Mach and Escape;
       the tier is re-derived through `entitlements_for` at generation time rather than
       filtered on `subscriptions.tier` here, because a paused subscriber's row still says
       Escape and only the resolver knows that means Idle today (§32.58).
+
+    **The page is cut from the population, not from who is still waiting.** It is the
+    `limit` active, undeleted students after `after` in id order, and only then are the ones
+    already recapped dropped from it. Cut from the waiting students instead, a page would
+    hold whoever had not been served yet — so a student the generator declines (a tier
+    without recaps) or fails for would stay in the first page forever, and a full page of
+    them would stop the sweep from ever reaching anybody else. Cut from the population, the
+    next page always starts past this one, a retried page covers exactly the students it
+    covered the first time, and a declined student costs one look per pass.
     """
     active = (
         select(distinct(DailyActivity.user_id))
@@ -175,27 +228,104 @@ async def eligible_for_recap(
         .where(DailyActivity.local_day <= week_end)
         .scalar_subquery()
     )
-    already = (
-        select(Recap.id)
-        .where(Recap.user_id == Subscription.user_id)
-        .where(Recap.week_start == week_start)
-        .correlate(Subscription)
-    )
-    rows = await session.execute(
+    population = (
         select(Subscription.user_id)
+        .join(User, User.id == Subscription.user_id)
+        .where(User.deleted_at.is_(None))
         .where(Subscription.user_id.in_(active))
-        .where(~exists(already))
         .order_by(Subscription.user_id)
-        .limit(limit)
+        # One more than the page: finding it is what tells this page the population
+        # continues, so the walk ends with the last student rather than one page later.
+        .limit(limit + 1)
     )
-    return list(rows.scalars().all())
+    if after is not None:
+        population = population.where(Subscription.user_id > after)
+    selected = list((await session.execute(population)).scalars().all())
+    page = selected[:limit]
+    if not page:
+        return RecapPage(candidates=(), next_after=None)
+    recapped = set(
+        (
+            await session.execute(
+                select(Recap.user_id)
+                .where(Recap.week_start == week_start)
+                .where(Recap.user_id.in_(page))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return RecapPage(
+        candidates=tuple(user_id for user_id in page if user_id not in recapped),
+        next_after=page[-1] if len(selected) > limit else None,
+    )
 
 
-async def generate_weekly_recaps(ctx: dict[str, Any]) -> str:
-    """§17.3's fixed weekly sweep.
+@dataclass(frozen=True, slots=True)
+class _SweepPage:
+    """Where one run of the sweep is in its week: which week, which pass, after whom."""
 
-    Schedules its own successor first — the weekly one always, and an immediate follow-up
-    where this batch filled up — then generates one recap per eligible student.
+    week_start: date
+    attempt: int
+    """Which walk over the week's population this is, from 1 to `RECAP_PASSES`."""
+
+    after: uuid.UUID | None
+
+    def reference(self) -> str:
+        """The due-work reference this page is scheduled under, and the only place it lives.
+
+        Unique per week, pass and cursor, so a retried run scheduling the same successor
+        finds it already there (`ensure_scheduled`), and each page is its own job.
+        """
+        cursor = "" if self.after is None else str(self.after)
+        return f"{GENERATE_WEEKLY_RECAPS}:{self.week_start.isoformat()}:{self.attempt}:{cursor}"
+
+
+def _sweep_page(reference: str | None, now: datetime) -> _SweepPage:
+    """The page a run walks: the one its reference names, or the first of this week's sweep.
+
+    The recurring Monday row carries no cursor — its reference is the job's name — so it
+    starts the week that has just ended. A reference this cannot read starts the same way
+    rather than guessing: every page is idempotent, so a restart costs a repeated look, never
+    a second recap.
+    """
+    first = _SweepPage(week_start=recaps.week_bounds(now.date())[0], attempt=1, after=None)
+    prefix = f"{GENERATE_WEEKLY_RECAPS}:"
+    if reference is None or not reference.startswith(prefix):
+        return first
+    parts = reference[len(prefix) :].split(":")
+    if len(parts) != 3:
+        return first
+    week, attempt, cursor = parts
+    try:
+        return _SweepPage(
+            week_start=date.fromisoformat(week),
+            attempt=int(attempt),
+            after=uuid.UUID(cursor) if cursor else None,
+        )
+    except ValueError:
+        return first
+
+
+async def generate_weekly_recaps(
+    ctx: dict[str, Any],
+    _due_work_id: str | None = None,
+    *,
+    _due_work_reference: str | None = None,
+) -> str:
+    """§17.3's fixed weekly sweep, one page per run.
+
+    **Everything that continues the sweep is scheduled before any work**, so a run that dies
+    — on its last retry, or with its worker — loses nothing beyond itself: the weekly row
+    always; the next page where this one is not the last, its cursor in its reference
+    (`_SweepPage.reference`), because the dispatcher deletes a due row the moment it enqueues
+    it; and, from a pass's first page, the next pass.
+
+    **A later pass is the sweep's retry** (`RECAP_PASSES`). It walks the same population and
+    finds the students an earlier pass did not serve — a phrasing call the provider failed, a
+    page lost to a worker — while everybody served is dropped by `eligible_for_recap` before
+    any model call. One student's failure is that student's: it is logged and the page goes
+    on, and the next pass tries them again.
 
     A student whose facts turn out to be empty after all is skipped silently. That path is
     reachable only through a race (their activity row was written after the eligibility
@@ -204,36 +334,58 @@ async def generate_weekly_recaps(ctx: dict[str, Any]) -> str:
     """
     jobs = _jobs(ctx)
     now = datetime.now(UTC)
-    week_start, week_end = recaps.week_bounds(now.date())
+    page = _sweep_page(_due_work_reference, now)
+    week_start = page.week_start
+    week_end = week_start + timedelta(days=6)
 
     async with jobs.database.session() as session:
-        await DueWorkRepository(session).ensure_scheduled(
+        schedules = DueWorkRepository(session)
+        await schedules.ensure_scheduled(
             GENERATE_WEEKLY_RECAPS,
             _next_monday(now),
             reference=GENERATE_WEEKLY_RECAPS,
         )
+        if page.after is None and page.attempt < RECAP_PASSES:
+            await schedules.ensure_scheduled(
+                GENERATE_WEEKLY_RECAPS,
+                now + RETRY_PASS_DELAY,
+                reference=replace(page, attempt=page.attempt + 1).reference(),
+            )
 
     async with jobs.database.session() as session:
-        candidates = await eligible_for_recap(
-            session, week_start=week_start, week_end=week_end, limit=RECAP_BATCH
+        found = await eligible_for_recap(
+            session, week_start=week_start, week_end=week_end, limit=RECAP_BATCH, after=page.after
         )
-
-    generated = 0
-    for user_id in candidates:
-        if await _generate_one(jobs, user_id, week_start=week_start, week_end=week_end, now=now):
-            generated += 1
-
-    if len(candidates) == RECAP_BATCH:
-        async with jobs.database.session() as session:
+        if found.next_after is not None:
             await DueWorkRepository(session).ensure_scheduled(
                 GENERATE_WEEKLY_RECAPS,
                 now + FOLLOW_UP_DELAY,
-                reference=f"{GENERATE_WEEKLY_RECAPS}:{week_start.isoformat()}",
+                reference=replace(page, after=found.next_after).reference(),
+            )
+
+    generated = failed = 0
+    for user_id in found.candidates:
+        try:
+            if await _generate_one(
+                jobs, user_id, week_start=week_start, week_end=week_end, now=now
+            ):
+                generated += 1
+        except Exception:
+            failed += 1
+            logger.warning(
+                "A weekly recap failed; a later pass tries it again",
+                exc_info=True,
+                extra={"recap_week": week_start.isoformat(), "recap_pass": page.attempt},
             )
 
     logger.info(
         "Weekly recaps generated",
-        extra={"recap_week": week_start.isoformat(), "recaps_generated": generated},
+        extra={
+            "recap_week": week_start.isoformat(),
+            "recap_pass": page.attempt,
+            "recaps_generated": generated,
+            "recaps_failed": failed,
+        },
     )
     return f"{generated}"
 
@@ -251,10 +403,17 @@ async def _generate_one(
     `False` covers every honest reason not to produce one — the tier no longer has recaps,
     the week held nothing, the phrasing call failed, a recap already exists — and none of
     them is an error. §17.3's default is silence.
+
+    **The recap and its notification are one transaction** (§32.56): a worker lost between
+    the two would otherwise leave a recap nobody is told about, and the next pass would skip
+    it as served. Delivery follows the commit.
     """
     async with jobs.database.session() as session:
         user = await session.get(User, user_id)
         if user is None or user.deleted_at is not None:
+            return False
+        if await recaps.stored(session, user_id, week_start=week_start):
+            # Served meanwhile — by a pass running beside this one, say — so no model call.
             return False
         subscription = await resolve_subscription(session, user_id)
         entitlements = entitlements_for(subscription)
@@ -284,15 +443,16 @@ async def _generate_one(
 
     async with jobs.database.session() as session:
         stored = await recaps.store(session, user_id, facts=facts, summary=summary)
-    if stored is None:
-        return False
-
-    await jobs.notifier.raise_for(
-        user_id,
-        category=NotificationCategory.WEEKLY_RECAP,
-        payload={"recap_id": str(stored.id), "week_start": facts.week_start.isoformat()},
-        at=now,
-    )
+        if stored is None:
+            return False
+        notice = await jobs.notifier.record_for(
+            session,
+            user_id,
+            category=NotificationCategory.WEEKLY_RECAP,
+            payload={"recap_id": str(stored.id), "week_start": facts.week_start.isoformat()},
+        )
+    if notice is not None:
+        await jobs.notifier.deliver(notice, at=now)
     return True
 
 
@@ -300,7 +460,7 @@ async def _phrase(jobs: RetentionJobs, facts: recaps.Facts, language: Language) 
     """The one model call §17.3 allows, as platform cost (§18.9 Group A).
 
     A provider failure costs this student's recap and nothing else — the sweep continues,
-    and the week is retried on the follow-up or simply not reported. §17.3 makes silence
+    and the week is retried on the next pass or simply not reported. §17.3 makes silence
     the default, so a failed phrasing call degrades to exactly the product's own default
     rather than to an error somebody has to handle.
     """
@@ -349,7 +509,10 @@ __all__ = [
     "FOLLOW_UP_DELAY",
     "GENERATE_WEEKLY_RECAPS",
     "RECAP_BATCH",
+    "RECAP_PASSES",
     "RECORD_ACTIVITY",
+    "RETRY_PASS_DELAY",
+    "RecapPage",
     "RetentionJobs",
     "eligible_for_recap",
     "ensure_retention_schedules",

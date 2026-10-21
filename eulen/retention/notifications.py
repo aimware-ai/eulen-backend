@@ -11,10 +11,17 @@ both deliveries are attempted after. An unreachable mail provider or an unreacha
 therefore costs a delivery, never the fact — and `emailed_at` records which of the two
 actually happened.
 
-**A category the student switched off produces nothing at all** — no row, no stream event,
-no email. §17.4 makes each category independently toggleable, and writing a row for a
-category somebody muted would leave it waiting in `GET /v1/notifications` to be seen
-later, which is the same interruption arriving by a slower route.
+**Each channel is the student's own switch** (§17.4's "independently toggleable"). A
+category off in-app is neither streamed nor listed in `GET /v1/notifications` — a listed row
+would be the same interruption arriving by a slower route — and a category off for email is
+not mailed, and neither decides the other. A category off on **every** channel produces
+nothing at all: no row, no event, no email (§32.56). One still on for email alone is recorded
+`in_app = false`, because the email needs a durable row to be delivered from and recorded on.
+
+**A notification for one real event is recorded once** (§24.3). A caller that can name the
+occurrence — a streak's first day and the rung it reached — passes it, and the unique
+`(user_id, category, occurrence)` refuses a second row for it, however many retries or
+concurrent workers raise it.
 
 **Preferences are stored as exceptions.** Notifications are "rare and factual by default"
 (§17.4), so the default is on and an account that has never opened its settings has no
@@ -175,6 +182,7 @@ async def listing(
     statement = (
         select(Notification)
         .where(Notification.user_id == user_id)
+        .where(Notification.in_app.is_(True))
         .order_by(Notification.created_at.desc())
         .limit(limit)
     )
@@ -191,12 +199,14 @@ async def mark_read(
 
     A second call does not move `read_at`: when a student read something is a fact about
     the past, and a retry is the same request rather than a second decision — the same
-    rule §4.6's account soft delete follows.
+    rule §4.6's account soft delete follows. A row recorded only for email is not one the
+    student was shown in-app, so it is not found here either.
     """
     found = await session.execute(
         select(Notification)
         .where(Notification.id == notification_id)
         .where(Notification.user_id == user_id)
+        .where(Notification.in_app.is_(True))
     )
     row = found.scalars().first()
     if row is None:
@@ -228,16 +238,20 @@ class Notifier:
         category: NotificationCategory,
         payload: dict[str, Any],
         at: datetime,
+        occurrence: str | None = None,
     ) -> Notification | None:
         """Record one notification and deliver it. Returns `None` where it was suppressed.
 
-        Suppressed means one of three honest things: the account is gone, the account is
+        Suppressed means one of four honest things: the account is gone, the account is
         soft-deleted — §4.6 hides it from Eulen's future responses, and an email to a
-        deleted account is exactly such a response — or the student switched this category
-        off in-app. None of the three is a failure and none of them logs as one.
+        deleted account is exactly such a response — the student switched this category off
+        on every channel, or this `occurrence` was already notified. None of them is a
+        failure and none of them logs as one.
         """
         async with self._database.session() as session:
-            row = await self.record_for(session, user_id, category=category, payload=payload)
+            row = await self.record_for(
+                session, user_id, category=category, payload=payload, occurrence=occurrence
+            )
             if row is not None:
                 session.expunge(row)
         if row is not None:
@@ -251,31 +265,60 @@ class Notifier:
         *,
         category: NotificationCategory,
         payload: dict[str, Any],
+        occurrence: str | None = None,
     ) -> Notification | None:
-        """Record an enabled notification in the caller's transaction; never deliver here."""
+        """Record a notification some channel wants, in the caller's transaction; never deliver.
+
+        `None` where no channel wants it, or where `occurrence` names one already recorded —
+        an insert that does nothing on the unique `(user_id, category, occurrence)`, so two
+        transactions recording the same occurrence at once produce one row: the second waits
+        for the first and then finds it.
+        """
         user = await session.get(User, user_id)
         if user is None or user.deleted_at is not None:
             return None
-        if not await _enabled(session, user_id, category, NotificationChannel.IN_APP):
+        in_app = await _enabled(session, user_id, category, NotificationChannel.IN_APP)
+        email = await _enabled(session, user_id, category, NotificationChannel.EMAIL)
+        if not (in_app or email):
             return None
-        row = Notification(user_id=user_id, category=category, payload=payload)
-        session.add(row)
+        statement = (
+            pg_insert(Notification)
+            .values(
+                id=uuid.uuid4(),
+                user_id=user_id,
+                category=category,
+                payload=payload,
+                in_app=in_app,
+                occurrence=occurrence,
+            )
+            .on_conflict_do_nothing(index_elements=["user_id", "category", "occurrence"])
+            .returning(Notification)
+        )
+        row: Notification | None = (await session.execute(statement)).scalars().first()
         await session.flush()
         return row
 
     async def deliver(self, row: Notification, *, at: datetime) -> None:
-        """Attempt channels for an already committed row, respecting current preferences."""
+        """Attempt channels for an already committed row, respecting current preferences.
+
+        Each channel on its own switch: the stream only for a row recorded in-app and a
+        category still on in-app, email for a category still on for email — and never twice,
+        so a delivery repeated after the email went out does not send it again.
+        """
         async with self._database.session() as session:
             user = await session.get(User, row.user_id)
-            if user is None or user.deleted_at is not None:
+            stored = await session.get(Notification, row.id)
+            if user is None or user.deleted_at is not None or stored is None:
                 return
-            if not await _enabled(session, row.user_id, row.category, NotificationChannel.IN_APP):
-                return
+            streams = row.in_app and await _enabled(
+                session, row.user_id, row.category, NotificationChannel.IN_APP
+            )
             language, address = user.preferred_language, user.email
-            wants_email = await _enabled(
+            wants_email = stored.emailed_at is None and await _enabled(
                 session, row.user_id, row.category, NotificationChannel.EMAIL
             )
-        await self._publish(row.user_id, row)
+        if streams:
+            await self._publish(row.user_id, row)
 
         if wants_email and self._mailer.is_configured:
             sent = await self._mailer.send(

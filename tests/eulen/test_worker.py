@@ -1140,8 +1140,8 @@ def test_every_scheduled_job_accepts_the_dispatchers_arguments() -> None:
 
     Pinned here because the two drifted once: the maintenance jobs took only `ctx`, raised
     `TypeError` on every attempt, and — rescheduling themselves only on success — never ran
-    again (`eval/launch/capacity_sim/REPORT.md` §6, F1). The job that reads the reference
-    today is the usage rollup, whose successor carries the cursor between passes in it.
+    again (`eval/launch/capacity_sim/REPORT.md` §6, F1). The jobs that read the reference
+    today are the usage rollup and the recap sweep, whose successors carry their cursors in it.
     """
     for job in QUEUE_FUNCTIONS[JobQueue.SCHEDULED]:
         parameters = list(inspect.signature(job).parameters)

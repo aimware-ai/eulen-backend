@@ -14,12 +14,14 @@ at-least-once job safe to retry (§24.3).
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import Major, University, User
 from eulen.accounts.service import ProfileEdit, apply_profile_edit
@@ -35,6 +37,7 @@ from eulen.memory.models import (
     StudentContext,
     UserMemory,
 )
+from tests.conftest import until_waiting_on_a_lock
 
 pytestmark = pytest.mark.usefixtures("database")
 
@@ -1230,3 +1233,290 @@ async def test_an_unstorable_vector_attached_later_is_refused_too(
             )
         assert row.embedding is None
         assert row.embedding_model is None
+
+
+# ------------------------------------------- the judge's writes persist (§11.3, §24.3) ---
+#
+# The extraction job reads the facts it shows the judge in one session and applies the
+# answer in another, after the model call: what `lifecycle.apply` is handed is a detached
+# snapshot. Changing that snapshot changed nothing in the database while the memory event
+# said it had, so every case below reads its snapshot in its own session, as production does.
+
+
+async def _snapshot(database: Database, memory_id: uuid.UUID) -> UserMemory:
+    """A fact as the extraction job holds it across the model call: read, then detached."""
+    async with database.session() as session:
+        stored = await session.get(UserMemory, memory_id)
+        assert stored is not None
+        session.expunge(stored)
+        return stored
+
+
+async def _stored(database: Database, memory_id: uuid.UUID) -> UserMemory | None:
+    async with database.session() as session:
+        found = await session.get(UserMemory, memory_id)
+        if found is not None:
+            session.expunge(found)
+        return found
+
+
+async def _judge(
+    database: Database,
+    student: uuid.UUID,
+    judgement: lifecycle.MemoryJudgement,
+    shown: UserMemory,
+) -> lifecycle.Outcome:
+    async with database.session() as session:
+        return await lifecycle.apply(
+            session,
+            student,
+            judgement,
+            source_turn_id=uuid.uuid4(),
+            existing=(shown,),
+            context=StudentContext(),
+        )
+
+
+def _recording(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    logged: list[dict[str, Any]] = []
+
+    async def record(**event: Any) -> None:
+        logged.append(event)
+
+    monkeypatch.setattr(service, "record_memory_event", record)
+    return logged
+
+
+async def test_the_judges_update_of_a_fact_read_in_an_earlier_session_is_stored(
+    database: Database, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The defect this holds: an `UPDATE` applied to the detached snapshot committed nothing,
+    and the event said `edited`."""
+    original = await _add(
+        database, student, "prefers examples", embedding=[0.1] * EMBEDDING_DIMENSIONS
+    )
+    shown = await _snapshot(database, original.id)
+    logged = _recording(monkeypatch)
+
+    outcome = await _judge(
+        database,
+        student,
+        lifecycle.MemoryJudgement(
+            action=lifecycle.MemoryAction.UPDATE,
+            content="prefers worked examples with diagrams",
+            target_id=original.id,
+        ),
+        shown,
+    )
+
+    assert outcome.action is lifecycle.MemoryAction.UPDATE
+    stored = await _stored(database, original.id)
+    assert stored is not None
+    assert stored.content == "prefers worked examples with diagrams"
+    assert stored.embedding is None, "the vector described the old words"
+    assert stored.edited_by_student_at is None, "a system revision is not the student's"
+    assert [(event["action"], event["actor"]) for event in logged] == [
+        ("edited", service.ACTOR_SYSTEM)
+    ]
+
+
+async def test_the_judges_supersession_of_a_fact_read_in_an_earlier_session_is_stored(
+    database: Database, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = await _add(database, student, "preparing for the March exam")
+    shown = await _snapshot(database, original.id)
+    logged = _recording(monkeypatch)
+
+    outcome = await _judge(
+        database,
+        student,
+        lifecycle.MemoryJudgement(action=lifecycle.MemoryAction.DELETE, target_id=original.id),
+        shown,
+    )
+
+    assert outcome.action is lifecycle.MemoryAction.DELETE
+    stored = await _stored(database, original.id)
+    assert stored is not None and stored.status is MemoryStatus.SUPERSEDED
+    assert [event["action"] for event in logged] == ["superseded"]
+    assert await _contents(database, student) == []
+
+
+async def test_a_fact_the_student_deleted_during_the_call_is_not_brought_back(
+    database: Database, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = await _add(database, student, "prefers examples")
+    shown = await _snapshot(database, original.id)
+    async with database.session() as session:
+        current = await service.locked(session, student, original.id)
+        assert current is not None
+        await service.delete(session, current)
+    logged = _recording(monkeypatch)
+
+    for judgement in (
+        lifecycle.MemoryJudgement(
+            action=lifecycle.MemoryAction.UPDATE, content="prefers diagrams", target_id=original.id
+        ),
+        lifecycle.MemoryJudgement(action=lifecycle.MemoryAction.DELETE, target_id=original.id),
+    ):
+        outcome = await _judge(database, student, judgement, shown)
+        assert outcome.action is lifecycle.MemoryAction.NOOP
+
+    assert await _stored(database, original.id) is None
+    assert logged == []
+
+
+async def test_a_fact_the_student_corrected_during_the_call_keeps_the_students_words(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The judge's proposal was about words that are no longer there; a system revision
+    over the student's correction would undo it."""
+    original = await _add(database, student, "prefers examples")
+    shown = await _snapshot(database, original.id)
+    async with database.session() as session:
+        current = await service.locked(session, student, original.id)
+        assert current is not None
+        await service.edit(session, current, content="prefers proofs")
+
+    outcome = await _judge(
+        database,
+        student,
+        lifecycle.MemoryJudgement(
+            action=lifecycle.MemoryAction.UPDATE, content="prefers diagrams", target_id=original.id
+        ),
+        shown,
+    )
+
+    assert outcome.action is lifecycle.MemoryAction.NOOP
+    stored = await _stored(database, original.id)
+    assert stored is not None and stored.content == "prefers proofs"
+
+
+async def test_a_fact_already_superseded_is_not_revised_back_into_use(
+    database: Database, student: uuid.UUID
+) -> None:
+    original = await _add(database, student, "works at the bookshop")
+    shown = await _snapshot(database, original.id)
+    async with database.session() as session:
+        current = await service.locked(session, student, original.id)
+        assert current is not None
+        await service.supersede(session, current)
+
+    outcome = await _judge(
+        database,
+        student,
+        lifecycle.MemoryJudgement(
+            action=lifecycle.MemoryAction.UPDATE,
+            content="works at the library",
+            target_id=original.id,
+        ),
+        shown,
+    )
+
+    assert outcome.action is lifecycle.MemoryAction.NOOP
+    stored = await _stored(database, original.id)
+    assert stored is not None
+    assert (stored.status, stored.content) == (MemoryStatus.SUPERSEDED, "works at the bookshop")
+
+
+async def test_the_judge_waits_for_a_students_edit_in_flight_and_then_defers_to_it(
+    database: Database, student: uuid.UUID
+) -> None:
+    """Concurrency rather than sequence: the panel holds the row while it edits, the judge
+    blocks on that lock instead of interleaving, and then finds the fact changed."""
+    original = await _add(database, student, "prefers examples")
+    shown = await _snapshot(database, original.id)
+
+    async with database.session() as panel:
+        current = await service.locked(panel, student, original.id)
+        assert current is not None
+        await service.edit(panel, current, content="prefers proofs")
+        judged = asyncio.create_task(
+            _judge(
+                database,
+                student,
+                lifecycle.MemoryJudgement(
+                    action=lifecycle.MemoryAction.UPDATE,
+                    content="prefers diagrams",
+                    target_id=original.id,
+                ),
+                shown,
+            )
+        )
+        await until_waiting_on_a_lock(database)
+
+    assert (await judged).action is lifecycle.MemoryAction.NOOP
+    stored = await _stored(database, original.id)
+    assert stored is not None and stored.content == "prefers proofs"
+
+
+async def test_a_fact_another_student_holds_cannot_be_locked_by_its_id(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The tenant filter is in the query (§32.21), on the write path as on the read."""
+    theirs = await _add(database, student, "prefers examples")
+
+    async with database.session() as session:
+        assert await service.locked(session, uuid.uuid4(), theirs.id) is None
+
+
+# ------------------------------------------- events report only what committed (§11.6) ---
+
+
+async def test_a_memory_event_is_sent_only_once_its_change_has_committed(
+    database: Database, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logged = _recording(monkeypatch)
+
+    async with database.session() as session:
+        await service.add(
+            session,
+            student,
+            content="prefers examples",
+            category=MemoryCategory.PREFERENCE,
+            source_turn_id=None,
+        )
+        assert logged == [], "nothing is reported while the change can still roll back"
+
+    assert [event["action"] for event in logged] == ["created"]
+
+
+async def test_a_change_that_rolls_back_reports_nothing(
+    database: Database, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sink is append-only and outside the transaction: an event sent before the commit
+    stood even when the change it described did not."""
+    original = await _add(database, student, "prefers examples")
+    logged = _recording(monkeypatch)
+
+    with pytest.raises(RuntimeError):
+        async with database.session() as session:
+            current = await service.locked(session, student, original.id)
+            assert current is not None
+            await service.edit(session, current, content="prefers diagrams")
+            await service.supersede(session, current)
+            raise RuntimeError("the request failed after the change was made")
+
+    assert logged == []
+    stored = await _stored(database, original.id)
+    assert stored is not None
+    assert (stored.content, stored.status) == ("prefers examples", MemoryStatus.ACTIVE)
+
+
+async def test_a_session_the_database_did_not_open_still_reports_at_once(
+    database: Database, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller with a session of its own has no commit to wait for; its events are not
+    silently dropped."""
+    logged = _recording(monkeypatch)
+
+    async with AsyncSession(database.engine) as session:
+        await service.add(
+            session,
+            student,
+            content="prefers examples",
+            category=MemoryCategory.PREFERENCE,
+            source_turn_id=None,
+        )
+        await session.commit()
+
+    assert [event["action"] for event in logged] == ["created"]

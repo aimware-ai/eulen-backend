@@ -186,6 +186,8 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             embedding=vector,
             embedding_model=runtime.settings.embedding_model if vector is not None else None,
         )
+        # Snapshots for the prompt, detached across the call; `lifecycle.apply` changes the
+        # row as it stands then, never one of these.
         session.expunge_all()
 
     request = InferenceRequest(
@@ -379,12 +381,30 @@ async def embed_memory(ctx: dict[str, Any], memory_id: str, *, panel: bool = Fal
         return "unavailable"
 
     async with runtime.database.session() as session:
-        stored = await session.get(UserMemory, identifier)
-        if stored is not None and runtime.settings.embedding_model is not None:
+        stored = await _embeddable(session, user_id, identifier, content)
+        if stored is None:
+            return "superseded"
+        if runtime.settings.embedding_model is not None:
             await memory_service.apply_embedding(
                 session, stored, vector, model=runtime.settings.embedding_model
             )
     return "embedded"
+
+
+async def _embeddable(
+    session: AsyncSession, user_id: uuid.UUID, memory_id: uuid.UUID, content: str
+) -> UserMemory | None:
+    """The fact, locked, while it still says the words that were embedded — else `None`.
+
+    The vector was computed outside any transaction, from the words read before the call. A
+    fact deleted or rewritten meanwhile is not described by it: written anyway, it would rank
+    the new words by the old ones, and the job the edit enqueued could finish first and then
+    be overwritten by this stale vector. The edit's own job embeds the words that stand.
+    """
+    stored = await memory_service.locked(session, user_id, memory_id)
+    if stored is None or stored.content != content:
+        return None
+    return stored
 
 
 async def _embed_for_the_panel(
@@ -428,9 +448,9 @@ async def _embed_for_the_panel(
     try:
         if vector is not None:
             async with runtime.database.session() as session:
-                stored = await session.get(UserMemory, identifier)
+                stored = await _embeddable(session, user_id, identifier, content)
                 if stored is None:
-                    outcome = "missing"
+                    outcome = "superseded"
                 else:
                     await memory_service.apply_embedding(session, stored, vector, model=model)
                     outcome = "embedded"

@@ -338,8 +338,8 @@ def dispatched(job: Callable[[dict[str, Any]], Awaitable[Any]]) -> Callable[...,
 
     The dispatcher enqueues each due row's job with the row's id and its reference
     (`eulen/scheduler.py`, `Dispatcher._dispatch`). `run_scheduled_task` reads the id; the
-    one job that reads a reference — the usage rollup, whose successor carries the cursor
-    between passes in it — is registered raw and listed in `READS_DUE_WORK_ID`. The
+    jobs that read a reference — the usage rollup and the recap sweep, whose successors carry
+    the cursor between passes in it — are registered raw and listed in `READS_DUE_WORK_ID`. The
     recurring maintenance jobs, which find their own work, read neither. Those jobs took
     only `ctx`, so every one of them raised `TypeError` on every attempt and, rescheduling
     itself only on success, never ran again: the stalled-turn sweeper, the hold sweeper,
@@ -592,13 +592,13 @@ there are (`OPERATIONS.md`, sizing). Its own entry point still runs a pool alone
 `python -m eulen.worker long_running_agent` — should one ever need scaling apart."""
 
 READS_DUE_WORK_ID: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset(
-    {run_scheduled_task, roll_usage_windows}
+    {run_scheduled_task, roll_usage_windows, generate_weekly_recaps}
 )
 """The scheduled jobs the dispatcher's injected arguments reach directly (`dispatched`).
 
-`run_scheduled_task` reads the row id; `roll_usage_windows` reads the row's reference,
-whose successor carries the cursor between rollup passes. Both are registered raw rather
-than through the adapter, so both arguments are in their signatures."""
+`run_scheduled_task` reads the row id; `roll_usage_windows` and `generate_weekly_recaps`
+read the row's reference, whose successor carries the cursor between their pages. All are
+registered raw rather than through the adapter, so both arguments are in their signatures."""
 
 JOB_QUEUES: Final[dict[str, JobQueue]] = {
     function.__qualname__: queue

@@ -21,6 +21,7 @@ from eulen.data.engine import (
     Database,
     DatabaseNotConfiguredError,
     UnsupportedDatabaseUrlError,
+    after_commit,
     normalise_database_url,
 )
 
@@ -169,6 +170,83 @@ async def test_a_session_rolls_back_when_the_body_raises(database: Database) -> 
 
     async with database.session() as session:
         assert await _count(session, "rollback-probe") == 0
+
+
+async def test_an_after_commit_callback_runs_once_the_block_has_committed(
+    database: Database,
+) -> None:
+    """What lets a report outside the database — an event sink — wait for the change it
+    reports: run after the commit, seeing the committed row, and only once."""
+    seen: list[int] = []
+
+    async with database.session() as session:
+        await session.execute(
+            text("INSERT INTO due_work (id, kind, next_run_at) VALUES (:id, :kind, now())"),
+            {"id": "33333333-3333-3333-3333-333333333333", "kind": "after-commit-probe"},
+        )
+
+        async def report() -> None:
+            async with database.session() as reader:
+                seen.append(await _count(reader, "after-commit-probe"))
+
+        assert after_commit(session, report) is True
+        assert seen == []
+
+    assert seen == [1]
+
+
+async def test_an_after_commit_callback_never_runs_for_a_rolled_back_block(
+    database: Database,
+) -> None:
+    ran: list[bool] = []
+
+    async def report() -> None:
+        ran.append(True)
+
+    with pytest.raises(RuntimeError):
+        async with database.session() as session:
+            after_commit(session, report)
+            raise RuntimeError("the block failed")
+
+    assert ran == []
+
+
+async def test_a_failing_after_commit_callback_does_not_fail_the_committed_block(
+    database: Database,
+) -> None:
+    """The change is already durable; reporting it failing must not look to the caller like
+    the change failing, which a retry would then repeat. Later callbacks still run."""
+    ran: list[str] = []
+
+    async def broken() -> None:
+        raise ConnectionError("the sink is unreachable")
+
+    async def later() -> None:
+        ran.append("later")
+
+    async with database.session() as session:
+        await session.execute(
+            text("INSERT INTO due_work (id, kind, next_run_at) VALUES (:id, :kind, now())"),
+            {"id": "44444444-4444-4444-4444-444444444444", "kind": "after-commit-failure"},
+        )
+        after_commit(session, broken)
+        after_commit(session, later)
+
+    assert ran == ["later"]
+    async with database.session() as session:
+        assert await _count(session, "after-commit-failure") == 1
+
+
+async def test_a_session_the_database_did_not_open_has_no_after_commit(
+    database: Database,
+) -> None:
+    """Refused rather than queued: nothing would ever run it."""
+
+    async def report() -> None:
+        raise AssertionError("never called")
+
+    async with AsyncSession(database.engine) as session:
+        assert after_commit(session, report) is False
 
 
 async def _count(session: AsyncSession, kind: str) -> int:

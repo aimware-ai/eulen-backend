@@ -124,12 +124,15 @@ class NotificationChannel(StrEnum):
     """
 
     IN_APP = "in_app"
-    """§7.5's single authenticated SSE stream, plus the durable row behind it.
+    """§7.5's single authenticated SSE stream, plus the in-app list.
 
-    Switching a category off on this channel suppresses the row as well as the event, and
-    that is the honest reading of §17.4's "independently toggleable": a row written for a
-    muted category would sit in `GET /v1/notifications` waiting to interrupt later, which
-    is the same interruption arriving by a slower route.
+    Switching a category off on this channel keeps it out of both: no stream event, and no
+    entry in `GET /v1/notifications` waiting to interrupt later, which would be the same
+    interruption arriving by a slower route. **It decides nothing about email**, which is
+    §17.4's "independently toggleable": a category still on for email is still recorded —
+    the row email is delivered from and `emailed_at` is kept on — marked `in_app = false`
+    so no in-app surface shows it. Only a category off on every channel records nothing
+    (§32.56).
     """
 
     EMAIL = "email"
@@ -148,6 +151,10 @@ class Notification(Base, UserScopedMixin):
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_notifications_user_id_users"),
         Index("ix_notifications_user_id_created_at", "user_id", "created_at"),
+        UniqueConstraint("user_id", "category", "occurrence"),
+        # Nulls are distinct in a unique constraint, so this binds exactly the notifications
+        # that name their occurrence and leaves every other one unconstrained — the same
+        # reasoning as `due_work`'s `(kind, reference)`.
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -167,6 +174,26 @@ class Notification(Base, UserScopedMixin):
     read_at: Mapped[datetime | None] = mapped_column(default=None)
     """When the student marked it read, or null. What `PATCH /v1/notifications/{id}`
     sets."""
+
+    in_app: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    """Whether the student had this category on in-app when it was recorded (§17.4).
+
+    False for a notification recorded only to be emailed: it exists so the email has a
+    durable row to be delivered from and recorded on, and no in-app surface — the list, the
+    unread count, the stream — ever shows it. Fixed at recording, because whether a student
+    was told in-app is a fact about that moment; turning the category on later does not
+    retroactively deliver what they had switched off.
+    """
+
+    occurrence: Mapped[str | None] = mapped_column(default=None)
+    """What makes this notification the one for a single real event, or null.
+
+    Unique with `(user_id, category)`, so a notification raised for the same occurrence again
+    — a retried job, a second turn on the same day, two workers at once — is refused by the
+    database rather than delivered twice. A streak milestone names the streak's first day and
+    the rung it reached (`retention.jobs.record_activity`); a category whose rows are already
+    unique by other means leaves it null.
+    """
 
     emailed_at: Mapped[datetime | None] = mapped_column(default=None)
     """When the email deliverer sent this one, or null where it did not (§32.56).

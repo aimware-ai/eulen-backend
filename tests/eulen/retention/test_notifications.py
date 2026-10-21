@@ -7,15 +7,16 @@ Four properties, and each is the mechanism rather than a convention:
    re-engagement (§17.4).
 2. **The durable row is the notification; the channels are deliveries of it.** An
    unreachable mail provider or an unreachable Redis costs a delivery, never the fact.
-3. **A muted category produces nothing at all** — no row, no stream event, no email.
-   Writing a row for a category somebody silenced would leave it waiting to interrupt them
-   later, which is the same interruption by a slower route.
+3. **Each channel is its own switch, and a category muted on both produces nothing at
+   all** — no row, no stream event, no email. One muted in-app alone is still emailed, from a
+   row no in-app surface shows; one muted for email alone is still shown in-app.
 4. **Every category's copy exists in both languages** (§22.1). There is no way to declare
    a user-visible string here while writing only one of them.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import UTC, datetime
@@ -28,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.copy import CountedText
 from eulen.accounts.models import Language, User
 from eulen.chat.streaming import EventKind, notification_event
+from eulen.data.engine import Database
 from eulen.retention import copy as retention_copy
 from eulen.retention import notifications
 from eulen.retention.mail import RESEND_ENDPOINT, NullMailer, ResendMailer, build_mailer
@@ -37,6 +39,7 @@ from eulen.retention.models import (
     NotificationChannel,
 )
 from eulen.retention.streak import MILESTONES
+from tests.conftest import until_waiting_on_a_lock
 
 
 async def account(session: AsyncSession, *, language: Language = Language.EN) -> User:
@@ -413,20 +416,32 @@ async def test_notifications_are_on_by_default_with_no_rows_stored(
     assert all(row.in_app and row.email for row in stored)
 
 
-async def test_a_muted_category_produces_no_row_at_all(
+async def mute(
+    session: AsyncSession,
+    user: User,
+    category: NotificationCategory,
+    *channels: NotificationChannel,
+) -> None:
+    for channel in channels:
+        await notifications.set_preference(
+            session, user.id, category=category, channel=channel, enabled=False
+        )
+    await session.commit()
+
+
+async def test_a_category_muted_on_every_channel_produces_no_row_at_all(
     database: object, session: AsyncSession
 ) -> None:
-    """The honest reading of "independently toggleable": a row written for a muted category
-    would sit in `GET /v1/notifications` waiting to interrupt later."""
+    """§32.56: a muted category creates no notification. A row written for it would sit in
+    `GET /v1/notifications` waiting to interrupt later."""
     user = await account(session)
-    await notifications.set_preference(
+    await mute(
         session,
-        user.id,
-        category=NotificationCategory.STREAK_MILESTONE,
-        channel=NotificationChannel.IN_APP,
-        enabled=False,
+        user,
+        NotificationCategory.STREAK_MILESTONE,
+        NotificationChannel.IN_APP,
+        NotificationChannel.EMAIL,
     )
-    await session.commit()
     stream = RecordingStream()
     mailer = RecordingMailer()
 
@@ -440,6 +455,53 @@ async def test_a_muted_category_produces_no_row_at_all(
     assert row is None
     assert stream.published == []
     assert mailer.sent == []
+    assert await notifications.listing(session, user.id) == []
+
+
+async def test_muting_in_app_alone_still_sends_the_email(
+    database: object, session: AsyncSession
+) -> None:
+    """§17.4's "independently toggleable", in the direction it used to fail: switching a
+    category off in-app took its email with it, because no row was written to deliver from.
+    The row is written for the email and kept out of every in-app surface."""
+    user = await account(session)
+    await mute(session, user, NotificationCategory.WEEKLY_RECAP, NotificationChannel.IN_APP)
+    stream = RecordingStream()
+    mailer = RecordingMailer()
+
+    row = await notifier(database, stream, mailer).raise_for(
+        user.id, category=NotificationCategory.WEEKLY_RECAP, payload={}, at=datetime.now(UTC)
+    )
+
+    assert row is not None and row.in_app is False
+    assert len(mailer.sent) == 1
+    assert stream.published == [], "nothing is streamed to a student who switched it off"
+    assert await notifications.listing(session, user.id) == []
+    assert await notifications.listing(session, user.id, unread_only=True) == []
+    assert await notifications.mark_read(session, user.id, row.id, at=datetime.now(UTC)) is None
+    stored = await session.get(Notification, row.id)
+    assert stored is not None and stored.emailed_at is not None, "the email is on the record"
+
+
+async def test_switching_in_app_back_on_does_not_list_what_was_emailed_while_it_was_off(
+    database: object, session: AsyncSession
+) -> None:
+    """Whether a student was told in-app is a fact about the moment it was recorded."""
+    user = await account(session)
+    await mute(session, user, NotificationCategory.BILLING, NotificationChannel.IN_APP)
+    await notifier(database, RecordingStream(), RecordingMailer()).raise_for(
+        user.id, category=NotificationCategory.BILLING, payload={}, at=datetime.now(UTC)
+    )
+
+    await notifications.set_preference(
+        session,
+        user.id,
+        category=NotificationCategory.BILLING,
+        channel=NotificationChannel.IN_APP,
+        enabled=True,
+    )
+    await session.commit()
+
     assert await notifications.listing(session, user.id) == []
 
 
@@ -458,12 +520,148 @@ async def test_muting_email_alone_keeps_the_durable_row(
     await session.commit()
     mailer = RecordingMailer()
 
-    row = await notifier(database, RecordingStream(), mailer).raise_for(
+    stream = RecordingStream()
+
+    row = await notifier(database, stream, mailer).raise_for(
         user.id, category=NotificationCategory.WEEKLY_RECAP, payload={}, at=datetime.now(UTC)
     )
 
-    assert row is not None
+    assert row is not None and row.in_app is True
     assert mailer.sent == []
+    assert len(stream.published) == 1
+    assert [entry.id for entry in await notifications.listing(session, user.id)] == [row.id]
+
+
+async def test_a_muted_channel_is_honoured_at_delivery_as_well_as_at_recording(
+    database: object, session: AsyncSession
+) -> None:
+    """A row recorded with the cause and delivered after commit (§32.56) reads the
+    preferences as they stand then: a switch turned off in between is honoured."""
+    user = await account(session)
+    await session.commit()
+    stream, mailer = RecordingStream(), RecordingMailer()
+    service = notifier(database, stream, mailer)
+    row = await service.record_for(
+        session, user.id, category=NotificationCategory.COUNCIL_READY, payload={}
+    )
+    await session.commit()
+    assert row is not None
+    await mute(session, user, NotificationCategory.COUNCIL_READY, NotificationChannel.EMAIL)
+
+    await service.deliver(row, at=datetime.now(UTC))
+
+    assert len(stream.published) == 1
+    assert mailer.sent == []
+
+
+async def test_a_delivery_repeated_after_the_email_went_out_does_not_send_it_again(
+    database: object, session: AsyncSession
+) -> None:
+    """A job that delivers, then is retried, re-runs its delivery; the email is the one
+    channel a student cannot un-receive."""
+    user = await account(session)
+    await session.commit()
+    mailer = RecordingMailer()
+    service = notifier(database, RecordingStream(), mailer)
+    row = await service.raise_for(
+        user.id,
+        category=NotificationCategory.USAGE_WINDOW,
+        payload={"reset": False},
+        at=datetime.now(UTC),
+    )
+    assert row is not None
+
+    await service.deliver(row, at=datetime.now(UTC))
+
+    assert len(mailer.sent) == 1
+
+
+# -------------------------------------------------------------------- occurrences ---
+
+
+async def test_one_occurrence_is_recorded_once_however_often_it_is_raised(
+    database: object, session: AsyncSession
+) -> None:
+    """§24.3's at-least-once execution: the second raise for the same event is refused by
+    the database and delivers nothing."""
+    user = await account(session)
+    await session.commit()
+    stream, mailer = RecordingStream(), RecordingMailer()
+    service = notifier(database, stream, mailer)
+
+    raised = [
+        await service.raise_for(
+            user.id,
+            category=NotificationCategory.STREAK_MILESTONE,
+            payload={"days": 7},
+            at=datetime.now(UTC),
+            occurrence="2026-10-14:7",
+        )
+        for _ in range(3)
+    ]
+
+    assert raised[0] is not None and raised[1:] == [None, None]
+    assert len(await notifications.listing(session, user.id)) == 1
+    assert len(stream.published) == 1
+    assert len(mailer.sent) == 1
+
+
+async def test_distinct_occurrences_and_unnamed_ones_are_each_recorded(
+    database: object, session: AsyncSession
+) -> None:
+    """The constraint binds only a named occurrence: a rebuilt streak reaching the same rung
+    is a new achievement, and a notification that names none is never refused."""
+    user = await account(session)
+    await session.commit()
+    service = notifier(database, RecordingStream(), RecordingMailer())
+
+    for occurrence in ("2026-10-01:7", "2026-10-20:7", None, None):
+        assert (
+            await service.raise_for(
+                user.id,
+                category=NotificationCategory.STREAK_MILESTONE,
+                payload={"days": 7},
+                at=datetime.now(UTC),
+                occurrence=occurrence,
+            )
+            is not None
+        )
+
+    assert len(await notifications.listing(session, user.id)) == 4
+
+
+async def test_two_workers_recording_one_occurrence_at_once_produce_one_row(
+    database: Database, session: AsyncSession
+) -> None:
+    """Concurrent transactions on the same occurrence: the second blocks on the first's
+    uncommitted row, then finds it — one row, one `None`, and no unique violation."""
+    user = await account(session)
+    await session.commit()
+    service = notifier(database, RecordingStream(), RecordingMailer())
+
+    async def record() -> Notification | None:
+        async with database.session() as writer:
+            return await service.record_for(
+                writer,
+                user.id,
+                category=NotificationCategory.STREAK_MILESTONE,
+                payload={"days": 3},
+                occurrence="2026-10-19:3",
+            )
+
+    async with database.session() as first:
+        held = await service.record_for(
+            first,
+            user.id,
+            category=NotificationCategory.STREAK_MILESTONE,
+            payload={"days": 3},
+            occurrence="2026-10-19:3",
+        )
+        second = asyncio.create_task(record())
+        await until_waiting_on_a_lock(database)
+    assert held is not None
+    assert await second is None
+    assert len(await notifications.listing(session, user.id)) == 1
 
 
 async def test_toggling_the_same_switch_twice_writes_one_row(session: AsyncSession) -> None:

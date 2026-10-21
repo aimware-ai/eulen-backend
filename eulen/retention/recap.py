@@ -62,6 +62,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Final
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import Purpose
@@ -382,6 +383,14 @@ def clean(summary: str) -> str | None:
     return text[:MAX_SUMMARY_CHARACTERS]
 
 
+async def stored(session: AsyncSession, user_id: uuid.UUID, *, week_start: date) -> bool:
+    """Whether this student already holds their recap for the week starting `week_start`."""
+    found = await session.scalar(
+        select(Recap.id).where(Recap.user_id == user_id).where(Recap.week_start == week_start)
+    )
+    return found is not None
+
+
 async def store(
     session: AsyncSession, user_id: uuid.UUID, *, facts: Facts, summary: str
 ) -> Recap | None:
@@ -389,21 +398,24 @@ async def store(
 
     Idempotent per `(user_id, week_start)` under §24.3's at-least-once execution: a
     retried job finds the row and declines rather than producing a second recap and a
-    second notification for the same seven days.
+    second notification for the same seven days. **One statement, an insert that does
+    nothing on the unique pair**, so two sweeps writing the same student's week at once
+    produce one row and one `None` rather than a unique violation: the second waits for the
+    first and then finds it.
     """
-    existing = await session.execute(
-        select(Recap).where(Recap.user_id == user_id).where(Recap.week_start == facts.week_start)
+    statement = (
+        pg_insert(Recap)
+        .values(
+            id=uuid.uuid4(),
+            user_id=user_id,
+            week_start=facts.week_start,
+            facts=facts.as_json(),
+            summary=summary,
+        )
+        .on_conflict_do_nothing(index_elements=["user_id", "week_start"])
+        .returning(Recap)
     )
-    if existing.scalars().first() is not None:
-        return None
-
-    recap = Recap(
-        user_id=user_id,
-        week_start=facts.week_start,
-        facts=facts.as_json(),
-        summary=summary,
-    )
-    session.add(recap)
+    recap: Recap | None = (await session.execute(statement)).scalars().first()
     await session.flush()
     return recap
 
@@ -445,5 +457,6 @@ __all__ = [
     "listing",
     "request_messages",
     "store",
+    "stored",
     "week_bounds",
 ]

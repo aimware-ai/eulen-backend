@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import ssl
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any, Final
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -39,6 +39,25 @@ logger = logging.getLogger(__name__)
 
 DRIVER: Final = "postgresql+asyncpg"
 """The one driver this backend talks to Postgres through (§32.3)."""
+
+_AFTER_COMMIT: Final = "eulen.after_commit"
+"""Where a `Database.session()` keeps the callbacks `after_commit` registered on it."""
+
+
+def after_commit(session: AsyncSession, callback: Callable[[], Awaitable[None]]) -> bool:
+    """Run `callback` once `session`'s transaction has committed, never if it rolls back.
+
+    For what reports a change outside the database — an append-only event sink, say — and so
+    must not claim a change the transaction then failed to keep. Returns `False`, running
+    nothing, for a session `Database.session()` did not open: there is no commit here to wait
+    for, and the caller decides what that means for it.
+    """
+    pending = session.info.get(_AFTER_COMMIT)
+    if pending is None:
+        return False
+    pending.append(callback)
+    return True
+
 
 _POSTGRES_SCHEMES: Final = frozenset({"postgres", "postgresql"})
 """Bare schemes a managed host may emit. Anything after a `+` is a driver selection,
@@ -191,12 +210,20 @@ class Database:
         if self._sessions is None:
             raise DatabaseNotConfiguredError
         async with self._sessions() as session:
+            session.info[_AFTER_COMMIT] = []
             try:
                 yield session
             except Exception:
                 await session.rollback()
                 raise
             await session.commit()
+            for callback in session.info.pop(_AFTER_COMMIT):
+                try:
+                    await callback()
+                except Exception:
+                    # The transaction is already durable; a callback that reports on it must
+                    # not turn a committed change into an error its caller would retry.
+                    logger.warning("An after-commit callback failed", exc_info=True)
 
     async def probe(self) -> None:
         """Readiness probe: take a connection from the pool and ask the server (§25.5).

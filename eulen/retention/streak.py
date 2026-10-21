@@ -26,9 +26,13 @@ student looks for it, and never pushed as a loss-aversion notification." Reading
 streak is what `current` below does; there is no member of `NotificationCategory` this
 module could raise for one even if it wanted to.
 
-**A milestone is real or it is not sent.** `MILESTONES` is a fixed ladder and a
-notification fires exactly once, on the day the count first reaches a rung — which is
-possible to state honestly only because the roll is idempotent per local day.
+**A milestone is real or it is not sent, and it is sent once.** `MILESTONES` is a fixed
+ladder, and a streak is at a rung for the whole of the day it reached it — every turn that
+day, and every retry of the job behind each, finds it there. So "once" is not a property of
+reading the streak; it is the notification's `occurrence`: the streak's first day and the
+rung (`Streak.started_on`), which the database records once (`retention.jobs.record_activity`).
+A streak that breaks and is rebuilt starts on a later day, so reaching the same rung again is
+a new achievement and is told as one.
 """
 
 from __future__ import annotations
@@ -121,6 +125,17 @@ class Streak:
     it going" needs to know whether today is already secured — and that is a different
     question from how long the streak is.
     """
+
+    @property
+    def started_on(self) -> date | None:
+        """The first day of this unbroken run, or `None` where there is none.
+
+        What tells one streak from another: a run's first day never moves while it lasts,
+        and a run rebuilt after a break begins on a later one.
+        """
+        if self.days == 0 or self.last_active_day is None:
+            return None
+        return self.last_active_day - timedelta(days=self.days - 1)
 
 
 async def qualifying_turns(

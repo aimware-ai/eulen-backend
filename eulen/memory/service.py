@@ -70,6 +70,7 @@ from eulen.accounts.ledger import lock_account
 from eulen.accounts.models import Major, University, User
 from eulen.accounts.reference import normalise
 from eulen.analytics.streams import record_memory_event
+from eulen.data.engine import after_commit
 from eulen.knowledge import text as text_tools
 from eulen.knowledge.corpus import UnstorableEmbeddingError, storable_embedding
 from eulen.memory.models import (
@@ -106,19 +107,34 @@ class _Recorded:
         return _Recorded(user_id=memory.user_id, memory_id=memory.id, category=memory.category)
 
 
-async def _log(memory: UserMemory, *, action: str, actor: str) -> None:
-    await _log_recorded(_Recorded.of(memory), action=action, actor=actor)
+async def _log(session: AsyncSession, memory: UserMemory, *, action: str, actor: str) -> None:
+    await _log_recorded(session, _Recorded.of(memory), action=action, actor=actor)
 
 
-async def _log_recorded(recorded: _Recorded, *, action: str, actor: str) -> None:
-    await record_memory_event(
-        occurred_at=datetime.now(UTC),
-        user_id=str(recorded.user_id),
-        memory_id=str(recorded.memory_id),
-        action=action,
-        category=recorded.category.value,
-        actor=actor,
-    )
+async def _log_recorded(
+    session: AsyncSession, recorded: _Recorded, *, action: str, actor: str
+) -> None:
+    """Stream one transition **once the transaction that made it has committed**.
+
+    The sink is append-only and outside the transaction, so an event sent before the commit
+    would stand even when the change it describes rolled back. Deferred to the commit through
+    `after_commit`; a session `Database.session()` did not open has no commit to wait for, and
+    the event is sent at once, as it always was.
+    """
+    occurred_at = datetime.now(UTC)
+
+    async def send() -> None:
+        await record_memory_event(
+            occurred_at=occurred_at,
+            user_id=str(recorded.user_id),
+            memory_id=str(recorded.memory_id),
+            action=action,
+            category=recorded.category.value,
+            actor=actor,
+        )
+
+    if not after_commit(session, send):
+        await send()
 
 
 def _actor(source_turn_id: uuid.UUID | None) -> str:
@@ -471,6 +487,29 @@ async def held(session: AsyncSession, user_id: uuid.UUID) -> list[Held]:
     ]
 
 
+async def locked(
+    session: AsyncSession, user_id: uuid.UUID, memory_id: uuid.UUID
+) -> UserMemory | None:
+    """One of a student's facts, read and locked in `session` for the change about to be made.
+
+    **What every change to an existing fact starts from.** A fact read in an earlier session is
+    a snapshot: changing it changes nothing in the database, and merging it back writes the
+    snapshot's every field over whatever happened since — a supersession undone, a deleted
+    row inserted again. The row as it stands now is read here instead, scoped to its owner in
+    the query (§32.21), and held `FOR UPDATE` so that the extraction judge and the student's
+    own panel cannot interleave on it: the second waits, then sees the first one's change.
+    `None` where the student holds no such fact, whatever its status.
+    """
+    found = await session.execute(
+        select(UserMemory)
+        .where(UserMemory.id == memory_id, UserMemory.user_id == user_id)
+        .with_for_update()
+        # The values the lock was granted on, even where this session already holds the row.
+        .execution_options(populate_existing=True)
+    )
+    return found.scalars().first()
+
+
 async def _in_context(
     session: AsyncSession,
     user_id: uuid.UUID,
@@ -686,7 +725,7 @@ async def add(
     )
     session.add(memory)
     await session.flush()
-    await _log(memory, action="created", actor=_actor(source_turn_id))
+    await _log(session, memory, action="created", actor=_actor(source_turn_id))
     return memory
 
 
@@ -734,7 +773,7 @@ async def edit(
         memory.university_id = anchored_to.university_id
         memory.major_id = anchored_to.major_id
     await session.flush()
-    await _log(memory, action="edited", actor=actor)
+    await _log(session, memory, action="edited", actor=actor)
     return memory
 
 
@@ -746,7 +785,7 @@ async def delete(session: AsyncSession, memory: UserMemory) -> None:
     # Read off the row **before** the delete: the instance is stale afterwards, and a
     # deletion that could not be logged because the thing it deleted is gone would be the
     # one memory event the audit trail most needs.
-    await _log_recorded(recorded, action="deleted", actor=ACTOR_STUDENT)
+    await _log_recorded(session, recorded, action="deleted", actor=ACTOR_STUDENT)
     logger.info("Memory deleted by its owner", extra={"memory_id": str(memory.id)})
 
 
@@ -760,7 +799,7 @@ async def supersede(session: AsyncSession, memory: UserMemory) -> UserMemory:
     """
     memory.status = MemoryStatus.SUPERSEDED
     await session.flush()
-    await _log(memory, action="superseded", actor=ACTOR_SYSTEM)
+    await _log(session, memory, action="superseded", actor=ACTOR_SYSTEM)
     return memory
 
 
