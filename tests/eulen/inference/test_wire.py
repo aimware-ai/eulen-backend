@@ -200,6 +200,51 @@ def test_the_budget_is_measured_in_utf8_bytes_not_characters() -> None:
     assert arabic.payload_bytes == 800
 
 
+# ------------------------------------------------------ a shared attachment, once ---
+
+
+def test_a_shared_attachment_is_counted_once_against_the_budget() -> None:
+    """A fork shares its parent's messages, so the same file appears on more than one.
+
+    Charging every copy spent the budget once per copy for one payload: two references to
+    a 600-byte file did not fit a 1,000-byte budget, so the file was displaced from the
+    whole thread even though one copy of it fits with room to spare.
+    """
+    shared = Attachment(id="shared", label="notes.pdf", text=_text(600))
+    messages = (
+        Message.user("first question", (shared,)),
+        Message.user("second question", (shared,)),
+    )
+
+    assert displaced_attachments(messages, byte_budget=BUDGET) == frozenset()
+
+
+def test_a_shared_attachment_that_fits_is_rendered_on_every_message_that_carries_it() -> None:
+    """Displacement is by id, so a decided-to-fit copy must not be omitted on another
+    message the same file was attached to."""
+    shared = Attachment(id="shared", label="notes.pdf", text="lecture notes")
+    messages = (
+        Message.user("first question", (shared,)),
+        Message.user("second question", (shared,)),
+    )
+
+    payload = serialise(messages, attachment_byte_budget=BUDGET)
+
+    assert all("lecture notes" in entry["content"] for entry in payload)
+
+
+def test_the_newest_occurrence_of_a_shared_attachment_decides_whether_it_fits() -> None:
+    """The copy the walk meets first is the one the turn is about (§9.3)."""
+    older = Attachment(id="shared", label="week1.pdf", text=_text(BUDGET + 1))
+    newest = Attachment(id="shared", label="week1.pdf", text=_text(10))
+
+    fitting = (Message.user("then", (older,)), Message.user("now", (newest,)))
+    assert displaced_attachments(fitting, byte_budget=BUDGET) == frozenset()
+
+    oversize = (Message.user("then", (newest,)), Message.user("now", (older,)))
+    assert displaced_attachments(oversize, byte_budget=BUDGET) == {"shared"}
+
+
 # ------------------------------------------------------------------- overall shape ---
 
 

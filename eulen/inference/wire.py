@@ -343,14 +343,26 @@ def displaced_attachments(messages: Sequence[Message], *, byte_budget: int) -> f
     question is about, and a budget that dropped it in favour of a file from three days
     ago would be answering the wrong turn.
 
+    **Each attachment is counted once, at its newest occurrence.** A fork shares its
+    parent's messages, so the same id can appear on several of them, and charging every
+    copy spent the budget once per copy for one payload. Worse, because `serialise`
+    omits by id, the copy that did not fit then removed the file from *every* message —
+    including the one the current question was about. `chat/attachment_context.py` reads
+    a shared attachment once for the same reason, and this is the same rule one layer
+    down.
+
     An attachment larger than the whole budget is displaced on its own rather than
     emptying the budget for everything after it — the placeholder says so, and the rest
     of the thread survives.
     """
     displaced: set[str] = set()
+    seen: set[str] = set()
     remaining = byte_budget
     for message in reversed(messages):
         for attachment in reversed(message.attachments):
+            if attachment.id in seen:
+                continue
+            seen.add(attachment.id)
             size = attachment.payload_bytes
             if size <= remaining:
                 remaining -= size
