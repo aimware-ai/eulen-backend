@@ -99,6 +99,50 @@
         }
       },
       "provenance_caveat": "Not run from a single pinned code state. It ran from the main checkout, whose branch changed while it ran (reflog: main at 06:11, fast-forwarded at 07:33, then moved to another branch whose commit at 08:19 changed eulen/knowledge/ingestion/*, models.py and text.py), and the Arabic pass was resumed at 07:48 and 08:14. Whether those changes reach the path the generation exercises was not established, which is why the pinned regeneration was made. Its shares agree with the pinned ones."
+    },
+    "retrieval_grounding": {
+      "answers": "eval/gold/v2/answers.jsonl (replaces the pinned 2026-10-20 generation, which is archived with its validation in eval/gold/v2/validation/archive-2026-10-20/)",
+      "record": "eval/gold/v2/validation/generation.json",
+      "code": "18b9827e16a76a978f87b07e375d8a01e72d1f3b (fix/retrieval-grounding after merging origin/main), pinned clean worktree; two segments per language (Upstash quota, then a local Redis) at the same commit",
+      "relevance_floor": 0.42,
+      "descent_timeout_seconds": 8.0,
+      "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
+      "corpus_vectors": "Qwen/Qwen3-Embedding-0.6B",
+      "inference_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+      "retrieved_a_passage": {
+        "en": {
+          "samples": 106,
+          "retrieved": 94,
+          "empty_pair_ids": [
+            "en-005",
+            "en-037",
+            "en-047",
+            "en-056",
+            "en-058",
+            "en-062",
+            "en-064",
+            "en-076",
+            "en-083",
+            "en-084",
+            "en-092",
+            "en-093"
+          ],
+          "share": 0.8868
+        },
+        "ar": {
+          "samples": 105,
+          "retrieved": 100,
+          "empty_pair_ids": [
+            "ar-025",
+            "ar-027",
+            "ar-037",
+            "ar-044",
+            "ar-066"
+          ],
+          "share": 0.9524
+        }
+      },
+      "empty_turns_note": "Read off the rung counts in the generation record: in English 94 turns consulted the rungs and all 94 grounded, so each of the 12 empty turns is one the router classified as needing no retrieval; in Arabic 101 consulted and 100 grounded, so 4 of the 5 empty turns are router 'no retrieval' decisions and one consulted every eligible rung and found nothing. The router's miss rate on research questions is a founder-decided follow-up (2026-10-21)."
     }
   },
   "agreement_between_generations": {
@@ -137,5 +181,6 @@
       "en": false,
       "ar": true
     }
-  }
+  },
+  "floor_after_retrieval_grounding": "Unchanged at 0.78: this generation's shares (en 0.8868, ar 0.9524) are above the lowest fresh share the floor rests on (0.8857), so the derivation floor((lowest_share - margin) * 100) / 100 gives the same value."
 }
