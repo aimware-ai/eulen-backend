@@ -46,7 +46,6 @@ from typing import Any, Final
 
 import sqlalchemy as sa
 from arq.constants import job_key_prefix
-from redis.exceptions import RedisError
 from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -178,7 +177,9 @@ class TurnControl:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-        with contextlib.suppress(RedisError):
+        # The heartbeat key is advisory and expires on its own, so a broker that cannot be
+        # reached here must not replace whatever the turn body is already raising.
+        with contextlib.suppress(*BROKER_UNAVAILABLE):
             await self.forget()
 
     async def _check(self) -> None:
@@ -196,7 +197,7 @@ class TurnControl:
                 if time.monotonic() - last_beat >= self._heartbeat_seconds:
                     await self.beat()
                     last_beat = time.monotonic()
-            except RedisError:
+            except BROKER_UNAVAILABLE:
                 logger.warning(
                     "Turn control unreachable; retrying",
                     exc_info=True,

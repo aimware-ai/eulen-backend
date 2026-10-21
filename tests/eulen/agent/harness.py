@@ -266,8 +266,20 @@ class ScriptedStructured:
         self._client = client
 
     async def parse(
-        self, request: InferenceRequest, response_model: type[Any], *, allow_retry: bool
+        self,
+        request: InferenceRequest,
+        response_model: type[Any],
+        *,
+        allow_retry: bool,
+        on_discarded: Callable[[Usage], None] | None = None,
     ) -> StructuredResult[Any]:
+        """One scripted answer, or the scripted failure — never a discarded attempt.
+
+        `on_discarded` is part of the interface `MeteredTurn.parse` calls with, and this
+        double never makes the retry it reports on: the plan is answered once from the
+        script, so there is no answer whose output was thrown away. Accepted because the
+        caller always passes it, unused for that reason.
+        """
         self._client.requests.append(request)
         step = self._client._next("plan")
         if isinstance(step, Interrupt):
