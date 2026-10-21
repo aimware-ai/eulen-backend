@@ -1172,6 +1172,10 @@ def test_a_namespaced_or_html_element_is_markup_wherever_it_appears() -> None:
         "One.\n\nTwo\n\nthree."
     )
     assert clean_abstract("x = <mml:math><mml:mi>y</mml:mi></mml:math> here") == "x = y here"
+    # Legacy HTML a repository's form saved, as ar-078's passage carried it on 2026-10-21.
+    assert clean_abstract(
+        '<font size="3"><font face="Times New Roman">Up until the Crusades</font></font>'
+    ) == ("Up until the Crusades")
 
 
 def test_json_round_trips_through_the_shared_helpers() -> None:
