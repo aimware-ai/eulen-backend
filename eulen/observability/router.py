@@ -12,7 +12,9 @@ and not the body:
 
 - `/health` is `200` whenever the process can serve a request at all.
 - `/health/ready` is `200` when ready and `503` when degraded, so a degraded instance is
-  taken out of rotation without anything having to parse JSON.
+  taken out of rotation without anything having to parse JSON. Only a **required**
+  dependency failing produces `503`: an advisory one (the inference provider) is reported
+  `failing` in the body and does not take a healthy instance out of rotation.
 """
 
 from __future__ import annotations
@@ -23,7 +25,6 @@ from pydantic import BaseModel, ConfigDict
 from eulen.observability.health import (
     DependencyState,
     ReadinessStatus,
-    aggregate,
     registry,
 )
 
@@ -71,7 +72,7 @@ async def liveness() -> LivenessResponse:
 async def readiness(response: Response) -> ReadinessResponse:
     """Report one state per registered dependency, and the aggregate."""
     states = await registry.evaluate()
-    readiness_status = aggregate(states)
+    readiness_status = registry.aggregate(states)
     if readiness_status is ReadinessStatus.DEGRADED:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return ReadinessResponse(status=readiness_status, dependencies=states)

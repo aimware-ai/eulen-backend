@@ -50,6 +50,7 @@ from config.base import AppSettings
 from eulen.observability.redaction import (
     REDACTED,
     Redactor,
+    field_name,
     is_content_field,
     is_credential_field,
 )
@@ -110,12 +111,15 @@ def _scrub(node: object, redactor: Redactor, *, in_eulen_section: bool, depth: i
     if isinstance(node, dict):
         scrubbed: dict[Any, Any] = {}
         for key, value in node.items():
-            name = key if isinstance(key, str) else ""
+            # The same normalization the log formatter uses: an enum, an integer or a UUID
+            # key is classified by its text rather than skipped, so a credential stored
+            # under a non-string key is caught on this path exactly as it is on the other.
+            name = field_name(key)
             descend_in_section = in_eulen_section or name in _CONTENT_BEARING_EVENT_KEYS
             if is_credential_field(name) or (descend_in_section and is_content_field(name)):
-                scrubbed[key] = REDACTED
+                scrubbed[name] = REDACTED
                 continue
-            scrubbed[key] = _scrub(
+            scrubbed[name] = _scrub(
                 value, redactor, in_eulen_section=descend_in_section, depth=depth + 1
             )
         return scrubbed

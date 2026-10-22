@@ -255,7 +255,7 @@ those two tests rather than an assertion about font names.
 | Probe | Meaning | Codes |
 |---|---|---|
 | `GET /health` | The process can serve a request at all | `200` always, while alive |
-| `GET /health/ready` | Every dependency is reachable | `200` ready, `503` degraded |
+| `GET /health/ready` | Every **required** dependency is reachable; advisory ones are reported in the body without changing the code | `200` ready, `503` degraded |
 
 Readiness distinguishes **"not configured"** from **"configured but failing"** (§25.5) —
 the same four-state honesty §10.11 applies to retrieval, applied to infrastructure. In
@@ -266,6 +266,13 @@ starting beside a gap.
 **A degraded instance should be taken out of rotation, not restarted.** The status code is
 the signal a load balancer reads; a restart against an unreachable Postgres produces a
 crash loop instead of a drained instance.
+
+**The inference provider is advisory.** Its state is in the body — `failing` means the
+catalogue probe did not answer — but it never produces a `503`. The provider is a third
+party whose outage is absorbed by §20.1's queue (§20.5), and draining every replica that
+can still read threads, settle charges and serve stored answers would turn one external
+failure into an Eulen one. So do not read a `200` here as "the provider is healthy"; read
+the `dependencies` object.
 
 ---
 
@@ -428,6 +435,8 @@ admission into a queued posture rather than failing every request individually. 
 absorbed by queueing (§20.1), never by a hard failure.
 
 What to check: `/health/ready` distinguishes an unconfigured provider from a failing one.
+The provider is advisory, so a failing probe shows in the body and leaves the status code
+`200` — the deployment stays in rotation, and the queue is what absorbs the outage.
 If the breaker is open, students see §20.3's `queued` event — which carries no ETA and no
 position, deliberately, so there is nothing for a client to render incorrectly.
 

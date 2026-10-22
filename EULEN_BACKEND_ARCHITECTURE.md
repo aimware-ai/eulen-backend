@@ -2451,6 +2451,8 @@ This is deliberately not the same thing as a data-portability feature. Its purpo
 
 `/health` (liveness) and `/health/ready` (dependency readiness: Postgres, Redis, object storage, provider reachability). Readiness distinguishes **"not configured"** from **"configured but failing"** — the same four-state honesty §10.11 applies to retrieval, applied to infrastructure. A not-configured dependency in a development environment is not a fault; in production it is a boot failure.
 
+**A dependency's state and its effect on readiness are two different questions.** Every dependency reports its own state, and only a **required** one makes the process unready: Postgres, Redis and object storage are what this process is, so losing one means it cannot serve. Provider reachability is registered **advisory** — its `/models` probe failing, or answering slowly, says a third party is unwell, and taking every replica out of rotation for that turns one external outage into an Eulen outage while thread reads, billing and stored answers still work. The body still reports `failing`, so the diagnosis is exact; the status code stays `200`, so rotation does not follow it. The provider's unavailability is absorbed where §20.5 puts it — by queueing.
+
 ---
 
 ## 26. API Surface

@@ -1813,10 +1813,11 @@ async def _racing_batches[T](
     never held back waiting for more.
 
     **One task drives the stream from its first event to its last** (`pump`), and the turn
-    races the interrupt against that task. Driving each `anext` in a task of its own would
-    not do: the client holds its whole-stream deadline in `asyncio.timeout`, which belongs to
-    the task that entered it, so a stream stepped from task to task would lose the one bound
-    §20.5's honest failure has.
+    races the interrupt against that task. One task owns the provider generator, so the
+    connection is opened and closed in the same place — abandoning the pump closes it from
+    the task that opened it — and no two tasks can step the same `anext` concurrently.
+    Driving each `anext` in a task of its own would spread an async generator's state and
+    its finalisation across whichever task happened to be scheduled.
 
     Abandoning it closes it, in the task that opened it: the provider connection is
     dropped, which is what stops the model generating tokens nobody will read, and §20.2's
