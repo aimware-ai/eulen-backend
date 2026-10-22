@@ -385,6 +385,49 @@ async def test_a_withdrawn_message_is_never_asked_and_never_charged(
         assert await session.scalar(select(func.count()).select_from(CreditLedgerEntry)) == 1
 
 
+async def test_a_turn_that_cannot_be_opened_gives_its_hold_back(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    student: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The hold is durable before the turn exists, so a failure to open it must return it.
+
+    `credits.reserve` commits the admission in a transaction of its own (§18.5), which is
+    what stops a rollback taking the record of a debit away — and what would otherwise let
+    the debit outlive the work it was for. Nothing was asked of the provider here: the turn
+    could not be written down, so there is nothing to charge, and the credits go back at
+    once rather than waiting for the sweeper's lease to expire.
+    """
+    runtime = install(api_app, answering())
+
+    async def cannot_open(*_: object, **__: object) -> None:
+        raise RuntimeError("the turn could not be written down")
+
+    monkeypatch.setattr(runtime.runner, "open_turn", cannot_open)
+    thread_id = await _thread(api)
+
+    with pytest.raises(RuntimeError, match="could not be written down"):
+        await api.post(
+            f"/v1/threads/{thread_id}/messages",
+            json={"content": ALPHA, "mode": "queue"},
+            headers=bearer(TOKEN),
+        )
+
+    async with runtime.database.session() as session:
+        entries = list(
+            (
+                await session.execute(
+                    select(CreditLedgerEntry).where(CreditLedgerEntry.user_id == uuid.UUID(student))
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert [entry.status for entry in entries] == [LedgerStatus.RELEASED]
+    assert entries[0].charged_credits == 0
+
+
 async def test_a_full_queue_refuses_the_next_message_and_stores_nothing(
     api: httpx2.AsyncClient, api_app: FastAPI, student: str
 ) -> None:

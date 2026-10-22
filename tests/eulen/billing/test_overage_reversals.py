@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -25,7 +26,7 @@ from sqlalchemy import select
 from eulen.accounts.buckets import overage_purchases_blocked
 from eulen.accounts.dependencies import STATE_ATTRIBUTE as ACCOUNTS_STATE
 from eulen.accounts.dependencies import AccountsRuntime
-from eulen.accounts.metering import OverageBalance
+from eulen.accounts.metering import OverageBalance, Pool
 from eulen.billing.factories import build_stripe_gateway
 from eulen.billing.models import OveragePurchase
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
@@ -174,10 +175,21 @@ async def test_a_refund_of_spent_credits_leaves_the_balance_negative(
 ) -> None:
     """The debt is the buyer's and is repaid by their next purchase, not forgiven."""
     payment = await _purchase(billing_app, api, database, student)
-    runtime = getattr(billing_app.state, BILLING_STATE)
-    assert isinstance(runtime, BillingRuntime)
+    accounts = getattr(billing_app.state, ACCOUNTS_STATE)
+    assert isinstance(accounts, AccountsRuntime)
+    # The buyer's action drew 3,000 of the purchased credits and settled against them:
+    # the movement a settle leaves on the overage ledger (`settle:{reservation}`), landed
+    # here by name rather than through a whole action the refund arithmetic does not need.
     async with database.session() as session:
-        await runtime.processor._engine.adjust_overage(session, student, -Decimal(3000))
+        assert await accounts.credits.movements.queue(
+            session,
+            op_id=f"settle:{uuid.uuid4()}",
+            user_id=student,
+            pool=Pool.GENERAL,
+            amount=-Decimal(3000),
+            from_overage=True,
+            at=datetime.now(UTC),
+        )
 
     await _deliver(billing_app, api, database, "charge.refunded", _charge(payment, refunded=500))
 

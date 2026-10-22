@@ -179,14 +179,12 @@ async def test_a_window_that_cannot_hold_it_leaves_the_chunks_lexical(
         embed=embed,  # type: ignore[arg-type]
     )
     subscription = plan(student, Tier.IDLE)
-    async with database.session() as session:
-        await metering.reserve(
-            session,
-            subscription,
-            action=Action.ATTACHMENT_PROCESSING,
-            now=datetime.now(UTC),
-            hold=Decimal(123),
-        )
+    await metering.reserve(
+        subscription,
+        action=Action.ATTACHMENT_PROCESSING,
+        now=datetime.now(UTC),
+        hold=Decimal(123),
+    )
     chunks = await _chunks(database, student, 1)
 
     async with indexer.charging(subscription) as indexing, database.session() as session:
@@ -195,7 +193,13 @@ async def test_a_window_that_cannot_hold_it_leaves_the_chunks_lexical(
 
     assert calls == []
     assert indexing.refused
-    assert [entry.action for entry in await _entries(database)] == [Action.ATTACHMENT_PROCESSING]
+    # The refusal keeps its row: an admission asked for and refused is a fact about the
+    # action, recorded before the answer was known, and it holds nothing. What it must not
+    # do is look like the action that funded nothing — the attachment's hold is intact.
+    entries = {entry.action: entry for entry in await _entries(database)}
+    assert set(entries) == {Action.ATTACHMENT_PROCESSING, Action.LIBRARY_INDEXING}
+    assert entries[Action.LIBRARY_INDEXING].status is LedgerStatus.RELEASED
+    assert entries[Action.LIBRARY_INDEXING].held_credits == Decimal(0)
 
 
 async def test_no_embedder_is_nothing_to_charge(

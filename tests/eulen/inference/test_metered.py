@@ -882,10 +882,7 @@ async def _held(
     action: Action,
     hold: Decimal,
 ) -> Reservation:
-    async with database.session() as session:
-        admission = await metering.reserve(
-            session, plan, action=action, now=datetime.now(UTC), hold=hold
-        )
+    admission = await metering.reserve(plan, action=action, now=datetime.now(UTC), hold=hold)
     assert admission.reservation is not None
     return admission.reservation
 
@@ -974,8 +971,7 @@ async def _reserved(
 ) -> Reservation:
     """A reservation taken the way a turn's start takes it — in its own transaction,
     before any work, and handed to wherever the work will run."""
-    async with database.session() as session:
-        admission = await metering.reserve(session, plan, action=action, now=datetime.now(UTC))
+    admission = await metering.reserve(plan, action=action, now=datetime.now(UTC))
     assert admission.reservation is not None
     return admission.reservation
 

@@ -1,7 +1,7 @@
 """Scheduled accounts maintenance: the hold sweep, and the watch on the identity provider's keys.
 
-**The hold sweep (§11.3, §18.5, §24.4)** closes what metered work leaves open. Two kinds of
-open state outlive the work that made them, and both are credits a student cannot spend
+**The hold sweep (§11.3, §18.5, §24.4)** closes what metered work leaves open. Three kinds of
+open state outlive the work that made them, and all three are credits a student cannot spend
 until something closes them:
 
 - **A turn's retention.** A settled chat turn keeps credits back for its memory judge and
@@ -11,6 +11,12 @@ until something closes them:
   product runs outlives `metering_concurrency_lease_seconds`, so a hold still open past it
   will never be closed by its work; it is released in full, whatever it had recorded
   becoming Eulen's (`CreditService.release_stranded`).
+- **A movement that is still owed.** Every signed balance change is recorded on its own row
+  and landed after the transaction that authorised it commits (`eulen.accounts.movements`).
+  A process killed between that commit and its after-commit work leaves the row `pending`
+  and the effect unlanded; the sweep applies whatever is still owed. This is the backstop
+  that makes the outbox durable rather than merely logged — without it a crash costs a
+  student a grant they paid for.
 
 **The identity watch (§5.2, §24.4)** is the backend's own check on the service that issues the
 tokens it verifies. The provider rotates its signing keys inside its own container, from state on a
@@ -92,7 +98,14 @@ class IdentityWatchError(RuntimeError):
 
 
 async def sweep_holds(ctx: dict[str, Any]) -> str:
-    """Return expired retentions and release stranded holds, then schedule the next sweep."""
+    """Return expired retentions, release stranded holds, land what is still owed, reschedule.
+
+    The three closures run in the order the states appear: a retention that expires now may
+    release a hold, a hold released now queues a movement, and the movement sweep lands
+    whatever those two left behind — including anything an earlier run committed and then
+    died before applying. Each is idempotent, so a sweep that is interrupted and re-run by
+    ARQ's retry closes only what the first attempt did not.
+    """
     metering: CreditService = ctx[CONTEXT_METERING]
     database: Database = ctx[CONTEXT_DATABASE]
     now = datetime.now(UTC)
@@ -102,12 +115,17 @@ async def sweep_holds(ctx: dict[str, Any]) -> str:
         )
     closed = await metering.close_retentions(now)
     released = await metering.release_stranded(now)
-    if closed or released:
+    applied = await metering.movements.sweep(now)
+    if closed or released or applied:
         logger.info(
             "Metering holds swept",
-            extra={"retentions_closed": closed, "holds_released": released},
+            extra={
+                "retentions_closed": closed,
+                "holds_released": released,
+                "movements_applied": applied,
+            },
         )
-    return f"retentions_closed={closed} holds_released={released}"
+    return f"retentions_closed={closed} holds_released={released} movements_applied={applied}"
 
 
 def inspect_key_set(document: object) -> list[str]:

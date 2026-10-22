@@ -29,10 +29,19 @@ import httpx2
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
-from eulen.accounts.buckets import Capacities, Outcome, PoolState, SpendResult, SpendSource
+from eulen.accounts.buckets import (
+    AdjustResult,
+    BucketRow,
+    Capacities,
+    MirrorRows,
+    Outcome,
+    PoolState,
+    SpendResult,
+    SpendSource,
+)
 from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import ComputePurpose
-from eulen.accounts.metering import Pool, Window
+from eulen.accounts.metering import CreditBucket, OverageBalance, Pool, WebSearchQuota, Window
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.analytics.tinybird import build_cost_ledger_stream
@@ -58,13 +67,23 @@ class _Connection:
 class FakeBuckets:
     """`BucketEngine`'s surface over memory: every window starts effectively unbounded and
     every spend is deducted, so a run is never refused for want of credits unless a test
-    narrows a window itself."""
+    narrows a window itself.
+
+    **It has to cover the move path too, because that is where a settle lands.** A signed
+    effect reaches the live balances through the metering outbox, which applies it with
+    `lock_mirror`, `adjust` and `write_back` (`eulen.accounts.movements`) — so this double
+    implements those three and nothing else of the engine's mirror machinery. `lock_mirror`
+    hands back unsaved rows, which is all `write_back` writes to; the balance this test
+    reads is `remaining`, which `adjust` has already moved.
+    """
 
     connection = _Connection()
 
     def __init__(self) -> None:
         self.remaining: dict[tuple[uuid.UUID, Pool], dict[Window, Decimal]] = {}
+        self.overage: dict[uuid.UUID, Decimal] = {}
         self.calls = 0
+        self._applied: set[str] = set()
 
     def _state(self, user_id: uuid.UUID, pool: Pool) -> dict[Window, Decimal]:
         return self.remaining.setdefault(
@@ -73,14 +92,25 @@ class FakeBuckets:
         )
 
     def _result(
-        self, outcome: Outcome, user_id: uuid.UUID, pool: Pool, capacities: Capacities
+        self,
+        outcome: Outcome,
+        user_id: uuid.UUID,
+        pool: Pool,
+        capacities: Capacities,
+        now: datetime,
     ) -> SpendResult:
         state = PoolState(
             pool=pool,
             remaining=dict(self._state(user_id, pool)),
             capacity={window: capacities.capacity(window) for window in Window},
+            refilled_to=dict.fromkeys(Window, now),
         )
-        return SpendResult(outcome=outcome, pool=pool, state=state, overage_remaining=Decimal(0))
+        return SpendResult(
+            outcome=outcome,
+            pool=pool,
+            state=state,
+            overage_remaining=self.overage.get(user_id, Decimal(0)),
+        )
 
     async def spend(
         self,
@@ -96,10 +126,10 @@ class FakeBuckets:
         state = self._state(user_id, pool)
         self.calls += 1
         if cost > 0 and any(state[window] < cost for window in Window):
-            return self._result(Outcome.BLOCKED, user_id, pool, capacities)
+            return self._result(Outcome.BLOCKED, user_id, pool, capacities, now)
         for window in Window:
             state[window] -= cost
-        return self._result(Outcome.ALLOWED_FROM_WINDOW, user_id, pool, capacities)
+        return self._result(Outcome.ALLOWED_FROM_WINDOW, user_id, pool, capacities, now)
 
     async def read(
         self,
@@ -110,7 +140,7 @@ class FakeBuckets:
         capacities: Capacities,
         now: datetime,
     ) -> SpendResult:
-        return self._result(Outcome.ALLOWED_FROM_WINDOW, user_id, pool, capacities)
+        return self._result(Outcome.ALLOWED_FROM_WINDOW, user_id, pool, capacities, now)
 
     async def adjust(
         self,
@@ -122,13 +152,57 @@ class FakeBuckets:
         capacities: Capacities,
         to_overage: bool,
         now: datetime,
-    ) -> None:
-        state = self._state(user_id, pool)
-        for window in Window:
-            state[window] += amount
+        op_id: str,
+    ) -> AdjustResult:
+        """Land one signed effect, once per `op_id`, exactly as the real script does."""
+        already_applied = op_id in self._applied
+        if not already_applied:
+            self._applied.add(op_id)
+            if to_overage:
+                self.overage[user_id] = self.overage.get(user_id, Decimal(0)) + amount
+            else:
+                state = self._state(user_id, pool)
+                for window in Window:
+                    state[window] += amount
+        return AdjustResult(
+            state=PoolState(
+                pool=pool,
+                remaining=dict(self._state(user_id, pool)),
+                capacity={window: capacities.capacity(window) for window in Window},
+                refilled_to=dict.fromkeys(Window, now),
+            ),
+            overage=self.overage.get(user_id, Decimal(0)),
+            already_applied=already_applied,
+        )
 
-    async def mirror(self, *_: Any, **__: Any) -> None:
-        return None
+    async def lock_mirror(
+        self,
+        session: AsyncSession,
+        user_id: uuid.UUID,
+        *,
+        pool: Pool,
+        capacities: Capacities,
+        now: datetime,
+    ) -> MirrorRows:
+        """Unsaved rows for `write_back` to write to. Nothing here is ever persisted."""
+        row_type: type[CreditBucket] | type[WebSearchQuota] = (
+            WebSearchQuota if pool is Pool.WEB_SEARCH else CreditBucket
+        )
+        windows: dict[Window, BucketRow] = {
+            window: row_type(
+                user_id=user_id,
+                window=window,
+                balance=self._state(user_id, pool)[window],
+                last_refill_at=now,
+                capacity=capacities.capacity(window),
+                refill_per_second=capacities.refill_per_second(window),
+            )
+            for window in Window
+        }
+        return MirrorRows(
+            windows=windows,
+            overage=OverageBalance(user_id=user_id, balance=self.overage.get(user_id, Decimal(0))),
+        )
 
     def credits_of(self, user_id: uuid.UUID, pool: Pool = Pool.GENERAL) -> Decimal:
         """What the five-hour window holds, to compare before and after a run."""

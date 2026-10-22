@@ -428,8 +428,201 @@ class OverageBalance(Base, UserScopedMixin):
     refusal stops offering overage it could not sell."""
 
 
+class MovementState(StrEnum):
+    """Whether one economic effect has reached the live balances (§4.4, §23.3)."""
+
+    PENDING = "pending"
+    """The intent is durable and the effect has not been observed to land. Not a failure —
+    the apply runs after the authorising transaction commits, and the sweeper retries
+    anything a crash left in between."""
+
+    APPLIED = "applied"
+    """The effect is on the live balances and the mirror matches them. Terminal; no code
+    path moves a row back, because a movement is never un-applied — a reversal is a second
+    movement with its own `op_id`."""
+
+    REFUSED = "refused"
+    """The effect was asked for and the bucket said no, so nothing moved. Terminal, and only
+    reachable by the movement kinds that carry a decision (§18.7).
+
+    **A refusal is an answer, not an error.** The admission and top-up movements are the
+    only effects whose outcome is not known when they are recorded: whether the source can
+    afford them is what the script decides. Recording the refusal is what stops the sweeper
+    from asking again — a hold whose window had refilled by the next sweep would otherwise
+    be admitted minutes after its caller was told it could not be, and the retry would
+    succeed against a request that had already been refused."""
+
+
+class MovementKind(StrEnum):
+    """What a movement's `amount` asks of the bucket, and therefore how it lands (§18.5).
+
+    The distinction is whether the effect is **owed** or **asked for**. An owed effect is
+    one a transaction has already authorised — a purchase's grant, a refund's clawback, a
+    settle's return — and it lands unconditionally. An asked-for effect is an admission or a
+    top-up: it is recorded before the work begins, and the bucket decides whether it can be
+    afforded. Only the asked-for kinds can end `refused`.
+    """
+
+    ADJUST = "adjust"
+    """A signed move that lands whatever the balances are: the billing layer's grants,
+    refunds and disputes, and a settle's return or overrun. Never refused."""
+
+    HOLD = "hold"
+    """An admission's hold (§18.5). Debits `-amount` from whichever ledger can afford it and
+    is what turns its `credit_ledger` row from `pending` into `reserved` — or into
+    `released`, holding nothing, when it cannot."""
+
+    TOP_UP = "top_up"
+    """A stepped action's next step (§18.5). Debits `-amount` from the ledger the action
+    already draws — never the other one — and adds it to the action's hold, so the refund a
+    settlement makes returns it to the ledger it came from."""
+
+
+class BalanceMovement(Base, UserScopedMixin):
+    """One economic effect on a student's ledger, as a durable intent (§4.4, §18.6, §23.3).
+
+    **The outbox for money.** The row is inserted in the same transaction as the write that
+    authorises its effect — the purchase, the refund, the settle — so the two commit and
+    roll back together. Only after that commit does anything touch Redis
+    (`eulen.accounts.movements`), which is what makes the effect survive a rollback, a
+    crash between the two writes, and a replayed Stripe delivery: without this row a
+    rollback took the guard away and left the balance moved.
+
+    **`op_id` is the operation's name.** `grant:{checkout_session}`,
+    `refund:{payment_intent}:{target}`, `settle:{reservation}` — the business-stable
+    identity of the effect, unique, so a redelivered event reaches this row and no-ops
+    instead of crediting a student twice. A fresh UUID per insert would be a table that
+    records every attempt at an effect rather than every effect.
+
+    **Zero is a real amount.** A settle whose work cost exactly what it held returns
+    nothing and still has a mirror to refresh; the row records the non-move so the apply
+    refills and writes the bucket back. Silence would leave the mirror at whatever the last
+    non-zero effect happened to leave it at.
+    """
+
+    __tablename__ = "balance_movements"
+    __table_args__ = (
+        # The apply and §25.2's history read the same rows two ways, and neither can be
+        # served by the primary key alone.
+        Index("ix_balance_movements_state_created_at", "state", "created_at"),
+        Index("ix_balance_movements_user_id_created_at", "user_id", "created_at"),
+        UniqueConstraint("op_id", name="uq_balance_movements_op_id"),
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_balance_movements_user_id_users"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    op_id: Mapped[str] = mapped_column(nullable=False)
+    """The operation's stable name, and the thing a replay hits. See the class docstring."""
+
+    kind: Mapped[MovementKind] = mapped_column(
+        _enum(MovementKind, "balance_movement_kind"),
+        default=MovementKind.ADJUST,
+        nullable=False,
+    )
+    """Whether this effect is owed or asked for (`MovementKind`), which is what decides how
+    the apply lands it — unconditionally, or through the check that can refuse it."""
+
+    reservation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The action this effect belongs to, for the kinds that move an action's hold.
+
+    A hold is the row a reservation is opened with, before the bucket has agreed to it, so
+    there is nothing else for it to name; a top-up extends the row its action already has.
+    Null for every effect that is not about one action's hold — a grant, a refund, a dispute,
+    a settle — where the reservation appears in `op_id` and in `reference` instead, because
+    those effects are addressed by an action rather than *of* one.
+
+    A real foreign key rather than a name in `reference`: the apply writes the row this
+    points at, and a hold whose action does not exist is a row that must not be applied."""
+
+    pool: Mapped[Pool | None] = mapped_column(_enum(Pool, "credit_pool"), nullable=True)
+    """Which window pair this effect lands on. Null when it lands on the overage ledger and
+    no action named one: purchased credits are one balance per account, not per pool
+    (§18.7), so a grant, a refund or a dispute has no pool to record. Denormalised for the
+    same reason `CreditLedgerEntry.pool` is: a later change that moved an action between
+    pools must not silently rewrite what an already-applied row meant."""
+
+    from_overage: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    """Whether the effect lands on the purchased-credit ledger instead of the two windows,
+    or null where the bucket decides which ledger the effect draws.
+
+    Decides which keys the script touches and therefore which mirror rows the apply writes
+    back — never both. A spend that drew purchased credits returns there, and a window
+    spend returns to its windows, so a refund never converts one kind of credit into the
+    other (§18.7).
+
+    **Null is one kind's answer, not an absence of one.** An owed effect names its ledger:
+    the transaction that authorised it knows which one. An admission's hold does not — §18.7's
+    check order is what picks, taken then and there — so the row says it is yet to be decided
+    and the apply writes the script's answer onto both this row and the action's ledger row.
+    Nothing else can be booked in the meantime: the action's row is `pending` until then, and
+    a `pending` row is not a hold any refund, settlement or stranded sweep treats as open."""
+
+    amount: Mapped[Decimal] = mapped_column(_credits(), nullable=False)
+    """The signed effect, in credits. Positive is a grant or a return; negative is a clawback
+    or a charge. May take a balance below zero — a refunded purchase whose credits were
+    already spent."""
+
+    capacity_5h: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
+    capacity_5d: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
+    """The two window capacities the effect was authorised under, or null where the caller
+    named no plan.
+
+    **An effect is applied in the unit it was recorded in.** A hold's return is the inverse
+    of the spend that placed it, and a spend is admitted against the capacities of the plan
+    in force at that instant. Applying the return against capacities read anew at apply time
+    is arithmetic in a different unit: under a capacity lower than the one the spend used,
+    the return is clamped and the student loses credits they legitimately held, and the
+    reserve-then-settle round trip no longer nets to the action's charge. Applied against
+    the recorded pair, it always does.
+
+    They are also how a plan change reaches the durable record: the apply writes these
+    capacities onto the mirror rows beside the balance, so the ledger is re-denominated by
+    the first effect queued after the change rather than by a report nobody runs.
+
+    Null where the effect only moves the overage ledger — a grant, a refund, a dispute —
+    because those touch neither window (`eulen.accounts.movements`).
+    """
+
+    state: Mapped[MovementState] = mapped_column(
+        _enum(MovementState, "balance_movement_state"), nullable=False
+    )
+
+    reference: Mapped[str | None] = mapped_column(default=None)
+    """What the effect was about, for a human reading the row: the checkout session, the
+    payment intent, the reservation. Not the identity — `op_id` is — and not a foreign key,
+    because the thing it names is usually in another system."""
+
+    effective_at: Mapped[datetime] = mapped_column(nullable=False)
+    """The instant the effect is as-of.
+
+    The bucket's monotone clock runs forward from here and the refill is computed to it,
+    never past it: a movement applied late must not look like it landed late (§18.4)."""
+
+    applied_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the effect was observed to land on the live balances, which is when the mirror
+    was written to match. Null while `state` is `pending`, and null for a `refused` one: a
+    refusal landed nothing, so the instant it was decided is not a landing."""
+
+
 class LedgerStatus(StrEnum):
     """Where a metered action is in the hold-then-charge cycle (§18.5, §18.6)."""
+
+    PENDING = "pending"
+    """The action's row exists and the bucket has not yet agreed to the hold.
+
+    **The first phase of an admission, and it exists for one reason: the two stores cannot
+    be written atomically.** The row has to be durable *before* the debit, or a process that
+    dies between them leaves credits gone with no record of why; and the debit has to come
+    after the commit, or a transaction that rolls back leaves the credits gone anyway. So
+    the row is committed first, in this state, and the hold's movement turns it into
+    `reserved` (allowed) or `released` (refused) once the bucket has answered.
+
+    Nothing is held while a row is `pending`, and nothing but the movement that created it
+    may move it: `settle`, `release`, `extend_hold` and `stranded` all require `reserved`,
+    so a hold that was never granted cannot be refunded by any of them. The row is not left
+    behind by a crash either — its movement is `pending` too, and the sweeper lands it
+    (`eulen.accounts.movements`)."""
 
     RESERVED = "reserved"
     """Credits are held; the work has not finished. A row resting here after a process
@@ -440,8 +633,14 @@ class LedgerStatus(StrEnum):
     for its post-turn work (`retained_credits`) until `retention_closed_at`."""
 
     RELEASED = "released"
-    """The work failed on Eulen's or the provider's side, or never started; the hold was
-    returned and nothing was charged (§18.5)."""
+    """Nothing is held and nothing was charged, for one of two reasons.
+
+    The work failed on Eulen's or the provider's side, or never started, and the hold was
+    returned (§18.5); or the admission the row was opened for was refused, so there was
+    never a hold to return — `eulen.accounts.movements` voids it as the bucket's answer
+    lands. The two are told apart by `held_credits`: a refused admission was never granted
+    one and records zero, while a released action keeps the hold it was given and the
+    amount is returned from it."""
 
 
 class CreditLedgerEntry(Base, UserScopedMixin):
@@ -505,6 +704,11 @@ class CreditLedgerEntry(Base, UserScopedMixin):
         Boolean, server_default=sql_text("false"), nullable=False
     )
     """Whether purchased credits paid for this action (§18.7).
+
+    **Read only once the row is no longer `pending`.** The bucket decides this at admission
+    (§18.7's check order), which is a phase after the row is written, so the apply sets it
+    in the same write that makes the row `reserved` — the column's `false` default is a
+    placeholder for a decision not yet taken, never a claim about a hold that exists.
 
     **What a refund needs and cannot infer.** A hold is returned to the ledger it came
     from, and an overage credit returned to a rolling window would be a purchase silently

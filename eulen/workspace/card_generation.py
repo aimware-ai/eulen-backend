@@ -216,14 +216,12 @@ async def generate(
     request = _request(source=source, kind=kind, count=count, language=language)
 
     now = datetime.now(UTC)
-    async with database.session() as hold_session:
-        admission = await metered.credits.reserve(
-            hold_session,
-            subscription,
-            action=Action.WRITER_DRAFT,
-            now=now,
-            hold=hold_credits(usd_of(request_bound(metered.credits, metered.client, request, now))),
-        )
+    admission = await metered.credits.reserve(
+        subscription,
+        action=Action.WRITER_DRAFT,
+        now=now,
+        hold=hold_credits(usd_of(request_bound(metered.credits, metered.client, request, now))),
+    )
     if admission.reservation is None:
         raise refusal_error(admission)
 

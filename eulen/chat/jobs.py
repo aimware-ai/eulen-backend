@@ -414,9 +414,9 @@ async def _embed_for_the_panel(
     )
     async with runtime.database.session() as session:
         subscription = await resolve_subscription(session, user_id)
-        admission = await metering.reserve(
-            session, subscription, action=Action.MEMORY_EMBEDDING, now=now, hold=hold
-        )
+    admission = await metering.reserve(
+        subscription, action=Action.MEMORY_EMBEDDING, now=now, hold=hold
+    )
     reservation = admission.reservation
     if reservation is None:
         logger.info("The window cannot hold this fact's embedding; it ranks without a vector")

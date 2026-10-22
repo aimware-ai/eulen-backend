@@ -372,14 +372,16 @@ async def test_the_holds_refusal_falls_back_and_its_rerank_is_charged_to_the_stu
         subscription = Subscription(
             user_id=student.id, tier=Tier.ESCAPE, status=SubscriptionStatus.ACTIVE
         )
-        # A Deep Research run states its own hold, as the pilot's runs did.
-        admission = await metering.reserve(
-            session,
-            subscription,
-            action=Action.DEEP_RESEARCH,
-            now=datetime.now(UTC),
-            hold=Decimal(42),
-        )
+    # A Deep Research run states its own hold, as the pilot's runs did. The admission holds
+    # a transaction of its own, so the student it is for is committed first — the same order
+    # every production caller has already gone through, since an account exists before
+    # anything is metered against it.
+    admission = await metering.reserve(
+        subscription,
+        action=Action.DEEP_RESEARCH,
+        now=datetime.now(UTC),
+        hold=Decimal(42),
+    )
     assert admission.reservation is not None
 
     outcome = await _rung(database, metering, embedder, reranker=reranker).search(
