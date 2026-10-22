@@ -230,10 +230,22 @@ async def test_a_reranker_is_priced_by_its_own_route_not_the_inference_account(
     redis_url: str,
 ) -> None:
     """Text models served elsewhere still bill the rerank route's provider, so the gate reads
-    the route — pricing it under `INFERENCE_PROVIDER` would find no entry and stop the stage."""
+    the route — pricing it under `INFERENCE_PROVIDER` would find no entry and stop the stage.
+
+    The deployment is made coherent with itself as well: the fuse refuses a ceiling for an
+    account nothing bills under, so a deployment whose inference provider is not the default
+    carries that provider's ceiling under its own name (§18.9)."""
+    elsewhere = "another-provider"
+    ceilings = dict(load_settings(Environment.TEST).spend_ceilings_usd)
+    ceilings[elsewhere] = ceilings.pop("deepinfra")
     async with httpx2.AsyncClient() as client:
         reranker, _ = await _hosted(
-            _billed_route(redis_url=redis_url, inference_provider="another-provider"), client
+            _billed_route(
+                redis_url=redis_url,
+                inference_provider=elsewhere,
+                spend_ceilings_usd=ceilings,
+            ),
+            client,
         )
         assert reranker.allowed is not None
         assert await reranker.allowed() is None
