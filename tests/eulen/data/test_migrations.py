@@ -215,6 +215,10 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "credit_pool",
         "credit_action",
         "credit_ledger_status",
+        # 0046 — the movement ledger's two (§4.4, §18.5): what a movement asks of the
+        # bucket, and where it currently stands.
+        "balance_movement_kind",
+        "balance_movement_state",
         # Phase 5 — §9.5's dial, on `users` (§4.2).
         "reasoning_temperature",
         # Phase 6 — §7's conversation model and §11.2's memory rows.
@@ -336,6 +340,10 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "credit_ledger",
         "overage_purchases",
         "stripe_events",
+        # 0046 — §4.4's movement ledger: one durable intent per economic effect, written in
+        # the transaction that authorises it so the post-commit apply survives a rollback
+        # and a replay (§18.5, §23.3).
+        "balance_movements",
         # Phase 6 — §4.2's `chat` domain as far as §7 owns it, and §11.2's one memory
         # table.
         "threads",
