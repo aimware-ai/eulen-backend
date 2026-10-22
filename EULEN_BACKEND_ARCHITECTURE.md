@@ -1210,6 +1210,26 @@ This tier runs in seconds, costs nothing per run, is fully deterministic, and is
    - Six English and eight Arabic answers were released uncited after the corrective regeneration. The harness's scratch database, which held why, is dropped after each run.
    - Tier 2's `retrieved_contexts` hold the passage text without the source label and title the model saw above it (`passages.render`). An answer that states them, as §22.4's disclosure rule asks, is therefore scored as making an unsupported claim. This is put to the founder.
 
+**The 2026-10-22 regeneration, and what it found. [DECIDED — founder, 2026-10-22]** Each open item above was worked through, and `answers.jsonl` was regenerated from `9961d6f` in a pinned worktree: 211 rows, one uninterrupted process per language, no failed turn (`eval/gold/v2/validation/generation.json`). No floor moved.
+
+1. **The open items, closed.**
+   - **The router** retrieves for any subject, however short, and skips retrieval only for the conversation itself (§10.2). It carries its own 4,096-token output bound, and an answer cut off at it falls back to retrieving.
+   - **Rerank timeouts** fell from 12 and 27 to 1 and 0. A slow request is hedged at 1.5 s, and a single candidate is not sent (§10.5).
+   - **Answers released uncited** fell from 6 and 8 to 1 and 3 (§10.12). The retry names each failed quotation and shows the passage's closest words. The check reads invisible marks as nothing, the typographic apostrophe and hyphen as the keyboard ones, and a quotation's first letter in either case (founder, 2026-10-22). Which four answers were released is inferred, not recorded; three of the likeliest failed only on the first letter, which the check has accepted since `bc37ef4`, after this generation.
+   - **The contexts Tier 2 judges** now carry the line the model read above each passage, then its text (`gold_answers.RecordingRunner.take`).
+2. **More turns are grounded, and grounding still comes from the gold corpus.** Grounded turns rose from 94 to 105 in English and 100 to 104 in Arabic; the retrieval shares are 0.9906 and 0.9905. The reference quote is in the retrieved passages on 86 of 105 grounded English turns (0.819) and 76 of 104 Arabic (0.7308).
+3. **The Arabic judge's agreement on these answers is 0.8125 (130 of 160).** The pre-registered audit fired no criterion: a second evaluator 0.95, a self-repeat 0.95, no evaluator departure from the brief (§32.45). A first judge pass was void because a provider overload left one judgment unscored; the evaluation tools' client now retries a transient failure six times.
+4. **Tier 2 clears every floor in both languages** (`eval/launch/tier2_calibration_v4.json`, `tier2_calibration_v4_ar.json`), with coverage of 105 of 106 or better on every metric:
+
+   | Metric | en | ar | 2026-10-21 en / ar |
+   | --- | --- | --- | --- |
+   | `answer_relevancy` | 0.597 | 0.715 | 0.637 / 0.740 |
+   | `context_precision` | 0.740 | 0.868 | 0.741 / 0.851 |
+   | `context_recall` | 0.867 | 0.825 | 0.883 / 0.854 |
+   | `faithfulness` | 0.758 | 0.770 | 0.697 / 0.670 |
+
+   `faithfulness` rose in both languages once the contexts carried the label line. `answer_relevancy` fell by 0.04 in English and 0.03 in Arabic, about one standard error of the difference; the Arabic figure is also the metric whose judge agreement is under 0.70.
+
 **The gold set.** ~200–300 query/relevant-chunk pairs, **half English and half Arabic**, drawn from real course material rather than synthesised, versioned in the repository alongside the code, and grown when a production failure reveals a gap the set did not cover. Building it once is the real cost of this harness; running it is nearly free.
 
 **The external academic stack has an evaluation record of its own, and a held-out split (C4, 2026-09-30).** Its 200 frozen queries, seven pre-registered contrasts, per-provider coverage, latency and credibility record, and the router measured inside its turn are in `eval/papers/FREE_STACK_HELDOUT_PREREGISTRATION.md` and `eval/launch/free-stack-v2/heldout.json`, regenerated from committed evidence by `tools.free_stack_report` and fingerprinted by `eval/papers/free-stack-v2/MANIFEST.json`. It is not part of Tier 1 or Tier 2: it spends provider quota and inference and is run when the plan changes, not per merge. Its result contradicted the tuning-era Arabic plan (`FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §12) and was resolved by the close-out that replaced the plan (§10.7.3; report §13, `eval/launch/free-stack-v2/decision.json`, run in CI by `tools.free_stack_decide`).
