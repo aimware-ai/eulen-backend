@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx2
@@ -914,8 +915,21 @@ async def test_the_notification_stream_follows_live_and_ends_on_a_terminal_event
     from eulen.chat import streaming
 
     monkeypatch.setattr(streaming, "KEEP_ALIVE_SECONDS", 0.05)
+    # Waited for rather than slept past: the keep-alive clock starts only once the route has
+    # authenticated and is following the channel, which on a loaded runner can take longer
+    # than any fixed sleep allowed for (CI run 39810914886).
+    original = runtime.hub.follow
+    followed = asyncio.Event()
+
+    async def observed(key: str, *, after: str | None) -> AsyncGenerator[Any]:
+        followed.set()
+        async for event in original(key, after=after):
+            yield event
+
+    monkeypatch.setattr(runtime.hub, "follow", observed)
     following = asyncio.create_task(api.get("/v1/events", headers=bearer(TOKEN)))
-    await asyncio.sleep(0.2)
+    await asyncio.wait_for(followed.wait(), timeout=10)
+    await asyncio.sleep(streaming.KEEP_ALIVE_SECONDS * 4)
     assert not following.done(), "the stream ended before anything had happened on it"
 
     await runtime.notifications.publish(
