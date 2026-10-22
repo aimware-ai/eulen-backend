@@ -229,6 +229,15 @@ class Turn:
         self._subscription = subscription
         self._reservation = reservation
         self._recorded: list[Recorded] = []
+        self._usage_reported: set[Purpose] = set()
+        """Purposes whose streamed call has already filed the provider's own usage.
+
+        A stream's `usage` block is its last chunk, and the pump behind `_racing_batches`
+        reads ahead of the turn, so it can pull `UsageReported` while the turn is being
+        stopped. That call is then filed at the provider's own count, and
+        `record_interrupted` must not file an estimate for the same tokens on top. Cleared
+        as each stream of that purpose begins, so what it answers is whether *this* stream
+        reported — not whether an earlier one did."""
         self._stepped = False
         self._protected = Decimal(0)
         self._steps = 0
@@ -345,7 +354,17 @@ class Turn:
         charged: the prompt at the assembler's own estimate (§8.7, which rounds up) and the
         tokens actually received, flagged as estimated. Filed as uncached input — which part
         the provider read from its cache is only ever known from the block it never sent.
+
+        **Unless the stream did report it, which is the race this guard exists for.** The
+        provider stream is driven by a pump that reads ahead of the turn (§7.9), and `usage`
+        is the last chunk the provider sends — so a stream the student stopped can already
+        have filed the provider's own count by the time the turn hears about the stop. That
+        count is exact and this estimate is not, and filing both charged the same tokens
+        twice: a stopped turn whose pump had reached the end of the stream was billed for a
+        completed call plus an estimate of it.
         """
+        if purpose in self._usage_reported:
+            return
         self._recorded.append(
             Recorded(
                 call=ModelCall(
@@ -579,6 +598,9 @@ class Turn:
         """
         started = datetime.now(UTC)
         await self._hold_step(request, started)
+        # A stream's own report is what `record_interrupted` asks about, so the answer starts
+        # as "not yet" for this stream rather than carrying a previous one's.
+        self._usage_reported.discard(request.purpose)
         priority = entitlements_for(self._subscription).queue_priority
         async with self._admission.admit(priority, on_queued=on_queued) as lease:
             self.admitted_at = lease.admitted_at
@@ -597,6 +619,7 @@ class Turn:
                             provider_request_id=None,
                             absorbed=None,
                         )
+                        self._usage_reported.add(request.purpose)
                     elif isinstance(event, ContentDelta | ReasoningDelta):
                         seen += event.text
                     yield event
@@ -626,11 +649,16 @@ class Turn:
                 # output cap. The student is charged nothing for it either way (the caller fails
                 # the turn and the hold is released); what this buys is that Eulen's own cost of
                 # a broken stream is on the ledger instead of only in the provider's invoice.
-                self.record_abandoned(
-                    request,
-                    started=started,
-                    output_tokens=count_text(seen),
-                )
+                #
+                # Unless the stream had already reported its usage: that block is the last one
+                # the provider sends, so a break after it is a call already filed at the exact
+                # count, and this estimate would be a second line for the same tokens.
+                if request.purpose not in self._usage_reported:
+                    self.record_abandoned(
+                        request,
+                        started=started,
+                        output_tokens=count_text(seen),
+                    )
                 raise
 
     async def parse[T: BaseModel](
@@ -648,47 +676,48 @@ class Turn:
         as `STRUCTURED_RETRY`, and one abandoned by a timeout or a shutdown as an *estimate*
         under `FAILED_ACTION`, because that is the attempt whose cost is unknowable and
         unrecorded cost is what an invoice cannot be reconciled against.
+
+        **A discarded attempt is recorded when it is discarded, not when the call ends.**
+        The retry that follows it goes to the provider, and a provider failure there escapes
+        as itself — correctly, because that is what the caller degrades on — taking any
+        exception-carried usage with it. The callback below is what keeps §18.9 Group B's
+        cost on the ledger on that path.
         """
         started = datetime.now(UTC)
         await self._hold_step(request, started)
         allow_retry = await self._may_absorb(request, started)
+
+        def record_discarded(usage: Usage) -> None:
+            self._record(
+                request.purpose,
+                usage,
+                started=started,
+                provider_request_id=None,
+                absorbed=AbsorbedCause.STRUCTURED_RETRY,
+            )
+
         priority = entitlements_for(self._subscription).queue_priority
         try:
             async with (
                 self._admission.admit(priority, on_queued=on_queued) as lease,
                 reported(self._admission, self._client, lease, request),
             ):
-                try:
-                    result = await self._structured.parse(
-                        request, response_model, allow_retry=allow_retry
-                    )
-                except StructuredOutputError as failed:
-                    for discarded in failed.discarded:
-                        self._record(
-                            request.purpose,
-                            discarded,
-                            started=started,
-                            provider_request_id=None,
-                            absorbed=AbsorbedCause.STRUCTURED_RETRY,
-                        )
-                    raise
+                result = await self._structured.parse(
+                    request,
+                    response_model,
+                    allow_retry=allow_retry,
+                    on_discarded=record_discarded,
+                )
         except (ProviderTimeoutError, asyncio.CancelledError):
             # Same ambiguity, same answer as `complete`: an abandoned structured call is recorded
-            # so the provider's invoice reconciles, and the `StructuredOutputError` above is
-            # deliberately *not* caught here — that one answered, and is already filed.
+            # so the provider's invoice reconciles, and every discarded attempt is already filed
+            # by `record_discarded` — including the ones a `StructuredOutputError` used to carry
+            # and this path used to drop.
             self.record_abandoned(request, started=started)
             raise
         self._record(
             request.purpose, result.usage, started=started, provider_request_id=None, absorbed=None
         )
-        for discarded in result.discarded:
-            self._record(
-                request.purpose,
-                discarded,
-                started=started,
-                provider_request_id=None,
-                absorbed=AbsorbedCause.STRUCTURED_RETRY,
-            )
         await self.persist()
         return result
 

@@ -45,7 +45,12 @@ than a running total, so §18.9's Group B gets a real number.
 
 **Attempts whose output is thrown away are platform cost, not the student's** (§18.9
 Group B). `StructuredResult.discarded` carries them so the caller records them against
-the platform rather than the turn — a student is not charged for Eulen's own retry.
+the platform rather than the turn — a student is not charged for Eulen's own retry. The
+callback `parse(..., on_discarded=...)` reports each of them the moment it is thrown
+away, because what happens next can take them off the ledger: the retry after an invalid
+answer goes to the provider, and a `ProviderError`, a cancellation or a shutdown there
+escapes as itself — correctly, since it is the provider failure the caller degrades on —
+but an escaping exception cannot carry the earlier attempt's tokens out with it.
 """
 
 from __future__ import annotations
@@ -53,6 +58,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
@@ -166,7 +172,12 @@ class StructuredOutput:
         return self._instructor
 
     async def parse[T: BaseModel](
-        self, request: InferenceRequest, response_model: type[T], *, allow_retry: bool = True
+        self,
+        request: InferenceRequest,
+        response_model: type[T],
+        *,
+        allow_retry: bool = True,
+        on_discarded: Callable[[Usage], None] | None = None,
     ) -> StructuredResult[T]:
         """One structured call, with §9.6's single documented retry beneath it.
 
@@ -180,6 +191,14 @@ class StructuredOutput:
         own failure (§18.9) — once a student's absorbed budget is spent. A route that
         rejects `json_schema` outright is not that case: nothing was generated, and the
         fallback is simply the call.
+
+        `on_discarded` is told about every attempt whose output is thrown away **at the
+        moment it is thrown away**, before anything that could fail next runs. A caller
+        that only reads `StructuredResult.discarded` or `StructuredOutputError.discarded`
+        sees the same attempts on every path that returns or raises one of those; the
+        callback additionally keeps them when the retry ends in a `ProviderError`, a
+        cancellation or a shutdown, which is the case a metered caller cannot afford to
+        lose.
         """
         body = self._client.prepare(request)
         try:
@@ -203,11 +222,14 @@ class StructuredOutput:
                 "Route rejected json_schema mode; retrying in JSON-object mode",
                 extra={"model_purpose": request.purpose.value},
             )
-            return await self._retry(request, response_model, discarded=())
+            return await self._retry(
+                request, response_model, discarded=(), on_discarded=on_discarded
+            )
         except InstructorRetryException as invalid:
             # The route accepted the mode and the answer did not validate. That attempt's
             # tokens were spent and thrown away — platform cost, not the student's.
             discarded = _discarded_usage(invalid)
+            _notify(on_discarded, discarded)
             if not allow_retry:
                 raise StructuredOutputError(
                     f"The structured response did not validate as {response_model.__name__}, "
@@ -218,7 +240,9 @@ class StructuredOutput:
                 "Structured response failed validation; retrying in JSON-object mode",
                 extra={"model_purpose": request.purpose.value},
             )
-            return await self._retry(request, response_model, discarded=discarded)
+            return await self._retry(
+                request, response_model, discarded=discarded, on_discarded=on_discarded
+            )
         except IncompleteOutputException as cut_off:
             # The answer was cut off at the call's output bound — reasoning counts against
             # it — so there is no complete instance to validate, and the tokens up to the
@@ -228,10 +252,12 @@ class StructuredOutput:
             # like any other failure it already degrades on (the router retrieves without
             # a classification; the memory judge remembers nothing). The library's own
             # exception is not one of them, and left to escape it failed a turn.
+            discarded = _discarded_usage(cut_off)
+            _notify(on_discarded, discarded)
             raise StructuredOutputError(
                 f"The structured response was cut off at its output bound before it was "
                 f"a complete {response_model.__name__}.",
-                discarded=_discarded_usage(cut_off),
+                discarded=discarded,
             ) from cut_off
         except openai.OpenAIError as error:
             raise translate(error) from error
@@ -255,12 +281,18 @@ class StructuredOutput:
         response_model: type[T],
         *,
         discarded: tuple[Usage, ...],
+        on_discarded: Callable[[Usage], None] | None,
     ) -> StructuredResult[T]:
         """§9.6's retry: JSON-object mode, schema inlined, validated locally.
 
         The schema goes in a **trailing user message**. That is the whole reason this is
         Eulen's code rather than the library's — see the module docstring — and it is
         what keeps a structured call's prefix identical to every other call's.
+
+        `discarded` holds the attempts that arrived here already thrown away (they were
+        reported to `on_discarded` where they were discarded); anything this retry itself
+        throws away is reported as it happens, so an exception escaping the call cannot
+        carry it off.
         """
         instruction = Message.user(
             SCHEMA_INSTRUCTION.format(
@@ -277,8 +309,9 @@ class StructuredOutput:
             )
         except EmptyResponseError as empty:
             # Discarded like an invalid answer, and for the same reason: the provider billed
-            # it, and `metered.parse` files only what a `StructuredOutputError` carries — an
-            # empty response escaping as itself would take the first attempt's cost with it.
+            # it, and `metered.parse` files what reaches `on_discarded` — an empty response
+            # escaping as itself would take the first attempt's cost with it.
+            _notify(on_discarded, (empty.usage,))
             raise StructuredOutputError(
                 f"The retry produced no {response_model.__name__}.",
                 discarded=(*discarded, empty.usage),
@@ -289,12 +322,13 @@ class StructuredOutput:
             # reached takes its default, and a number stopped short ("9" for 95) validates as
             # itself. Only `finish_reason` knows the difference, and the primary path already
             # refuses the same case (`IncompleteOutputException`), so the two agree.
+            _notify(on_discarded, (completion.usage,))
             raise StructuredOutputError(
                 f"The retry was cut off at its output bound before it was a complete "
                 f"{response_model.__name__}.",
                 discarded=(*discarded, completion.usage),
             )
-        repaired = json_repair.repair_json(completion.message.content)
+        repaired: object = json_repair.repair_json(completion.message.content)
         try:
             # `repair_json` is typed as returning any JSON value because it can be asked
             # to return parsed objects. With the default arguments it returns the
@@ -302,12 +336,14 @@ class StructuredOutput:
             # answered with a bare scalar -- which is not an instance of the schema and
             # is rejected as such rather than coerced.
             if not isinstance(repaired, str):  # pragma: no cover - library contract
+                _notify(on_discarded, (completion.usage,))
                 raise StructuredOutputError(
                     f"The retry produced no valid {response_model.__name__}.",
                     discarded=(*discarded, completion.usage),
                 )
             value = response_model.model_validate_json(repaired)
         except ValidationError as invalid:
+            _notify(on_discarded, (completion.usage,))
             raise StructuredOutputError(
                 f"The retry produced no valid {response_model.__name__}.",
                 discarded=(*discarded, completion.usage),
@@ -333,3 +369,17 @@ def _discarded_usage(
         getattr(completion, "usage", None), model_served=getattr(completion, "model", None)
     )
     return () if usage is None else (usage,)
+
+
+def _notify(on_discarded: Callable[[Usage], None] | None, usages: tuple[Usage, ...]) -> None:
+    """Report discarded attempts to the caller at the moment their output is thrown away.
+
+    Called at every point an attempt becomes discarded cost, before whatever runs next can
+    fail — the retry behind an invalid answer ends in a `ProviderError`, a cancellation or
+    a shutdown often enough that a caller reading only the returned result or the escaping
+    error would lose the earlier attempt from its ledger (§18.9 Group B).
+    """
+    if on_discarded is None:
+        return
+    for usage in usages:
+        on_discarded(usage)
