@@ -18,6 +18,7 @@ import uuid
 import pytest
 
 from eulen.knowledge import citations
+from eulen.knowledge import text as text_tools
 from eulen.knowledge.citations import Verdict
 from eulen.knowledge.passages import Passage
 
@@ -196,7 +197,6 @@ def test_an_arabic_quote_verifies_against_arabic_source() -> None:
 def test_an_empty_quotation_never_verifies() -> None:
     """`""` is a substring of every chunk in the corpus, which is the cheapest possible way
     to defeat §10.12 — so the empty needle is refused before the search runs."""
-    from eulen.knowledge import text as text_tools
 
     assert text_tools.contains(BODY, "") == -1
 
@@ -318,6 +318,9 @@ def test_words_the_passage_does_not_hold_get_no_suggestion() -> None:
         [passage()],
     ).splitlines()[-1]
     assert "closest" not in line
+    # Told only that the words were missing, the model repeated a sentence it remembered from
+    # the paper; the line now says how to make the claim honestly instead.
+    assert "state it without quotation marks and without a citation, or leave it out" in line
 
 
 def test_emphasis_written_into_a_quotation_is_shown_without_it() -> None:
@@ -338,3 +341,29 @@ def test_an_invisible_mark_in_the_source_does_not_fail_an_exact_quotation() -> N
     verification = citations.verify(answer, [passage()], chunks(page=None, body=body))
 
     assert verification.passed
+
+
+def test_a_typographic_apostrophe_or_hyphen_reads_as_the_keyboard_one() -> None:
+    """The page prints a curly apostrophe and a Unicode hyphen; the model writes the keyboard
+    forms (en-051, 2026-10-22: shown the passage's exact words, the retry wrote "robot's"
+    again). Founder decision 2026-10-22: each pair is one character in two typefaces."""
+    body = "to improve the accuracy of the robot\u2019s movements in biofilm\u2010associated wounds"
+    quote = "the accuracy of the robot's movements in biofilm-associated wounds"
+
+    verification = citations.verify(f'"{quote}" [1]', [passage()], chunks(page=None, body=body))
+
+    assert verification.passed
+    cited = verification.citations[0]
+    assert text_tools.comparable(body)[cited.char_start : cited.char_end] == quote
+
+
+def test_a_dash_is_not_read_as_a_hyphen() -> None:
+    """Only the apostrophe and the hyphen are folded. An en dash marks a range and a hyphen
+    joins a word, so a quotation that turns one into the other is not the passage's words."""
+    body = "Doses of 10\u201320 mg were given."
+
+    verification = citations.verify(
+        '"Doses of 10-20 mg were given." [1]', [passage()], chunks(page=None, body=body)
+    )
+
+    assert not verification.passed

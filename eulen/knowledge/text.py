@@ -19,12 +19,14 @@ aggregate.
 **The normalisation in `comparable` is the narrowest one that keeps §10.12 a real check.**
 §10.12 specifies a **literal substring** test, and this module does not widen it into a
 fuzzy match: nothing is stemmed, nothing is case-folded, no punctuation is stripped, and a
-paraphrase fails. What it does do is put both strings in the same Unicode normal form and
-collapse runs of whitespace — because the same Arabic sentence has two byte encodings that
-render identically, and because chunking replaces a line break inside a sentence with a
-space that the model, quoting what it read, will not reproduce. Both are the same string
-by every standard except bytes, and a check that failed on them would send Eulen into a
-corrective regeneration (§18.9 Group B) over an encoding.
+paraphrase fails. What it does do is put both strings in the same Unicode normal form,
+collapse runs of whitespace, drop characters that render as nothing, and read the typographic
+apostrophe and hyphen as their keyboard forms — because the same Arabic sentence has two byte
+encodings that render identically, because chunking replaces a line break inside a sentence
+with a space that the model, quoting what it read, will not reproduce, and because a model
+writes "robot's" where the page printed "robot’s". Each is the same string to a reader, and a
+check that failed on them would send Eulen into a corrective regeneration (§18.9 Group B) over
+an encoding.
 
 **Where a chunk may be cut is that same question, asked on the way in.** A cut made at a
 character count lands inside a word about as often as not, and the pieces either side of it put
@@ -79,6 +81,20 @@ held a right-to-left mark inside "الأخذ ‏بالشفعة", and a model quo
 reproduce what it cannot see. The zero-width joiner and non-joiner are not here: they change
 how Arabic and Persian letters join, so they are visible, and dropping them would equate two
 spellings."""
+
+_TYPOGRAPHIC: Final = str.maketrans(
+    {"\u2018": "'", "\u2019": "'", "\u02bc": "'", "\u2010": "-", "\u2011": "-"}
+)
+"""The typographic forms of the apostrophe and the hyphen, each read as its keyboard form.
+**[DECIDED — founder, 2026-10-22]**
+
+A typeset source prints the right single quotation mark (U+2019) as its apostrophe and the
+Unicode hyphen (U+2010) in a compound word; a model writes the keyboard apostrophe and
+hyphen-minus. 21 of the gold corpus's 403 chunks hold the curly apostrophe. A gold
+answer quoted one such passage word for word except the apostrophe, was shown the passage's
+exact words on the retry, wrote the keyboard apostrophe again, and was released uncited. These
+are one character in two typefaces, so a reader sees the same words. The dashes and the double
+quotation marks are not here: an en dash and a hyphen mean different things."""
 
 LETTER: Final = re.compile(r"[^\W\d_]", re.UNICODE)
 """Any alphabetic character of any script."""
@@ -223,9 +239,14 @@ def comparable(value: str) -> str:
     Two strings that differ only by a character that renders as nothing are the same string to
     every reader. One of the 2026-10-22 generation's uncited Arabic answers had quoted its
     passage exactly, except for a right-to-left mark the source held between two words.
-    Nothing visible is equated, so the check stays literal.
+
+    **The one visible equation is typographic** (`_TYPOGRAPHIC`, founder decision 2026-10-22):
+    a curly apostrophe reads as the keyboard one and a Unicode hyphen as the keyboard hyphen.
+    Each mapping is one character to one, so an offset into this form is an offset into a
+    string of the same length.
     """
-    return _WHITESPACE.sub(" ", _INVISIBLE.sub("", unicodedata.normalize("NFC", value))).strip()
+    folded = unicodedata.normalize("NFC", value).translate(_TYPOGRAPHIC)
+    return _WHITESPACE.sub(" ", _INVISIBLE.sub("", folded)).strip()
 
 
 def contains(haystack: str, needle: str) -> int:

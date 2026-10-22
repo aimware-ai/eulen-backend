@@ -7,9 +7,11 @@ citation, appended as one trailing user message on the single regeneration a ver
 failure triggers. Nothing else in this module reaches the model — the citation *format* is
 authored in `passages.py`, which is where the passages it refers to are.
 
-**Token effect:** about 110 tokens, plus about 27 for each failed citation it names
-(2026-10-22), on the fraction of grounded turns whose first answer failed verification, plus
-the whole regenerated answer beside it. That regeneration is
+**Token effect:** about 110 tokens, plus about 15 and the quotation for each failed citation it
+names; a quotation not in its passage adds about 8 and the passage's closest words, or about 23
+where the passage holds nothing close (2026-10-22). It is sent on the fraction of grounded turns
+whose first answer failed verification, plus the whole regenerated answer beside it. That
+regeneration is
 **platform cost, not the student's** (§18.9 Group B): it is Eulen's own error rather than
 the student's request, and it is recorded against no bucket.
 
@@ -394,7 +396,10 @@ def corrective(violations: Sequence[Citation], passages: Sequence[Passage] = ())
     model can act on: the words are not in that passage, there is no such passage, or the
     passage is not from that page. `passages` are the numbered passages the citations
     refer to. Where a quotation was not in its passage and the passage holds words close to it
-    (`closest`), the line also gives those words.
+    (`closest`), the line also gives those words. Where it holds nothing close, the model is
+    quoting the source from memory: told only that the words were missing, it repeated them
+    (en-067 in the 2026-10-22 replay), so the line tells it to state the claim unquoted and
+    uncited, or drop it, as `CORRECTIVE_INSTRUCTION`'s last sentence does for every claim.
     """
     lines: list[str] = []
     for citation in violations:
@@ -410,6 +415,11 @@ def corrective(violations: Sequence[Citation], passages: Sequence[Passage] = ())
                 near = closest(passages[citation.index - 1].text, citation.quote)
                 if near is not None:
                     reason += f'; the closest words it holds are "{_cut(near)}"'
+                else:
+                    reason += (
+                        "; nothing in it reads like this, so state it without quotation marks"
+                        " and without a citation, or leave it out"
+                    )
         lines.append(f'- "{quote}" [{citation.index}{page}]: {reason}.')
     if not lines:
         return CORRECTIVE_INSTRUCTION

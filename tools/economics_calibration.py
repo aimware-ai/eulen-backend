@@ -416,21 +416,30 @@ def _citations_sends(module: Any) -> dict[str, Any]:
     """
     return {
         "instruction": module.CORRECTIVE_INSTRUCTION,
-        # The failed citations a retry names, one of each kind, where the module lists them.
-        # The failed citations a retry names, one of each kind, and the passage words it offers
-        # for a near miss, where the module lists them.
+        # The failed citations a retry names, one of each kind, the passage words it offers for a
+        # near miss, and what it says of a quotation the passage holds nothing like, where the
+        # module lists them.
         "named": (
             module.corrective(
                 [
+                    *(
+                        module.Citation(
+                            "cells divide into two daughter cell",
+                            1,
+                            3 if verdict is module.Verdict.PAGE_MISMATCH else None,
+                            (0, 1),
+                            verdict=verdict,
+                        )
+                        for verdict in module.Verdict
+                        if verdict is not module.Verdict.VERIFIED
+                    ),
                     module.Citation(
-                        "cells divide into two daughter cell",
+                        "photosynthesis fixes carbon in the stroma",
                         1,
-                        3 if verdict is module.Verdict.PAGE_MISMATCH else None,
+                        None,
                         (0, 1),
-                        verdict=verdict,
-                    )
-                    for verdict in module.Verdict
-                    if verdict is not module.Verdict.VERIFIED
+                        verdict=module.Verdict.QUOTE_NOT_FOUND,
+                    ),
                 ],
                 [
                     module.Passage(
