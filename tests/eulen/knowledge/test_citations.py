@@ -201,6 +201,14 @@ def test_an_empty_quotation_never_verifies() -> None:
     assert text_tools.contains(BODY, "") == -1
 
 
+def test_a_quotation_blank_once_compared_never_verifies() -> None:
+    """Spaces, or marks that render as nothing, compare as `""`: the same hole by another way in,
+    and the parser does extract them as citations."""
+    for blank in ("   ", "\u200b\u200f"):
+        assert text_tools.contains(BODY, blank) == -1
+        assert not citations.verify(f'"{blank}" [1]', [passage()], chunks()).passed
+
+
 # ---------------------------------------------------------------------- stripping ---
 
 
@@ -367,3 +375,28 @@ def test_a_dash_is_not_read_as_a_hyphen() -> None:
     )
 
     assert not verification.passed
+
+
+def test_a_quotation_may_change_the_case_of_its_first_letter() -> None:
+    """A writer fits a quotation into a sentence of their own by its first letter's case (ar-101,
+    2026-10-22: "bureaucracy is a notion" for "Bureaucracy is a notion"). Founder decision
+    2026-10-22, in either direction."""
+    body = "Bureaucracy is a notion with great social visibility. the smaller the momentum."
+    for quote, held in (
+        ("bureaucracy is a notion", "Bureaucracy is a notion"),
+        ("The smaller the momentum", "the smaller the momentum"),
+    ):
+        verification = citations.verify(f'"{quote}" [1]', [passage()], chunks(page=None, body=body))
+
+        assert verification.passed
+        cited = verification.citations[0]
+        assert text_tools.comparable(body)[cited.char_start : cited.char_end] == held
+
+
+def test_only_the_first_letter_may_differ_in_case() -> None:
+    body = "Bureaucracy is a notion with great social visibility."
+
+    for quote in ("Bureaucracy Is a notion", "bureaucracy Is a notion", "BUREAUCRACY is a notion"):
+        assert not citations.verify(
+            f'"{quote}" [1]', [passage()], chunks(page=None, body=body)
+        ).passed

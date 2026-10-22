@@ -17,16 +17,16 @@ documents — and is exactly why §10.13 scores every metric per language rather
 aggregate.
 
 **The normalisation in `comparable` is the narrowest one that keeps §10.12 a real check.**
-§10.12 specifies a **literal substring** test, and this module does not widen it into a
-fuzzy match: nothing is stemmed, nothing is case-folded, no punctuation is stripped, and a
-paraphrase fails. What it does do is put both strings in the same Unicode normal form,
-collapse runs of whitespace, drop characters that render as nothing, and read the typographic
-apostrophe and hyphen as their keyboard forms — because the same Arabic sentence has two byte
-encodings that render identically, because chunking replaces a line break inside a sentence
-with a space that the model, quoting what it read, will not reproduce, and because a model
-writes "robot's" where the page printed "robot’s". Each is the same string to a reader, and a
-check that failed on them would send Eulen into a corrective regeneration (§18.9 Group B) over
-an encoding.
+§10.12 specifies a **literal substring** test, and this module does not widen it into a fuzzy
+match: nothing is stemmed, nothing is case-folded but a quotation's first letter (`contains`),
+no punctuation is stripped, and a paraphrase fails. What it does do is put both strings in the
+same Unicode normal form, collapse runs of whitespace, drop characters that render as nothing,
+and read the typographic apostrophe and hyphen as their keyboard forms — because the same Arabic
+sentence has two byte encodings that render identically, because chunking replaces a line break
+inside a sentence with a space that the model, quoting what it read, will not reproduce, and
+because a model writes "robot's" where the page printed "robot’s". Each is the same string to a
+reader, and a check that failed on them would send Eulen into a corrective regeneration (§18.9
+Group B) over an encoding.
 
 **Where a chunk may be cut is that same question, asked on the way in.** A cut made at a
 character count lands inside a word about as often as not, and the pieces either side of it put
@@ -257,13 +257,29 @@ def contains(haystack: str, needle: str) -> int:
     (§6.2's "the passage, not just a title"). The offset is into the **comparable** form of
     the chunk, which is what the check ran against — an offset into the raw text would be
     wrong by however many collapsed spaces preceded it, and silently so.
+
+    **The quotation's first letter may differ in case** (founder decision, 2026-10-22), and no
+    other character may. A writer lowercases a sentence's capital to fit the quotation into a
+    sentence of their own ("[T]he" in scholarly practice). Three of the four answers the
+    2026-10-22 generation released uncited quoted "bureaucracy is a notion…" for "Bureaucracy
+    is a notion…" or the like. A letter whose other case is not one character (`ß`) gets no
+    second try, so the offset stays exact.
     """
-    if not needle:
-        # An empty quotation is not a quotation. Returning a match at zero would make
-        # `""` verifiable against every chunk in the corpus, which is the cheapest
-        # possible way to defeat §10.12.
+    quote = comparable(needle)
+    if not quote:
+        # An empty quotation is not a quotation, and nor is one that is empty once compared
+        # (only whitespace or invisible marks). Returning a match at zero would make it
+        # verifiable against every chunk in the corpus, which is the cheapest possible way to
+        # defeat §10.12.
         return -1
-    return comparable(haystack).find(comparable(needle))
+    source = comparable(haystack)
+    found = source.find(quote)
+    if found < 0:
+        first = quote[0]
+        other = first.lower() if first.isupper() else first.upper()
+        if len(other) == 1 and other != first:
+            found = source.find(other + quote[1:])
+    return found
 
 
 def word_boundaries(value: str) -> tuple[int, ...]:
