@@ -53,7 +53,9 @@ founder decision 2026-10-22).
 
 **Cost and latency.** Each arm cost about $0.09. Latency is measured under the load of the other
 runs that shared the provider that night, so compare it between the two arms, not with production.
-Median latency is unchanged. The p95 fell on every set except the conversational ones.
+On gold and C4 the median held and the p95 fell (C4 English 20.3 s to 14.7 s). On the
+conversational turns both rose (median English 5.1 s to 8.2 s, Arabic 5.4 s to 7.0 s), where more
+answers now say to retrieve and therefore carry retrieval terms.
 
 ## Files
 
