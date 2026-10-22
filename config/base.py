@@ -400,6 +400,20 @@ class AppSettings(BaseSettings):
     charged exactly what was generated (§18.5): that was their dial's choice, and it is
     the same exact charge every other turn carries."""
 
+    inference_max_output_tokens_router: int = Field(default=4_096, gt=0)
+    """The router's own output bound (§10.2), tighter than its rung's
+    `inference_max_output_tokens_low`. **[DECIDED — founder, 2026-10-22]**
+
+    The router shares the `low` rung with the memory judge and titling, whose cap is 16,000.
+    The router's answer is a short JSON object. Across the 811 cases `tools.router_eval`
+    measured after the 2026-10-22 instruction revision, the longest was 1,199 tokens. Before
+    that revision, about 1 router call in 125 ran away: 9 of 1,157 recorded calls generated
+    to 16,000 tokens, and the turn waited 160 to 415 s before falling back to unclassified
+    retrieval (`eval/router/`, `eval/papers/free-stack-v2/router-*.jsonl`). At 4,096, 3.4
+    times the longest healthy answer, no healthy call is cut, and a runaway costs its turn
+    about 40 to 100 s rather than minutes. It still falls back, as before. The memory judge
+    and titling keep 16,000."""
+
     embedding_model: str | None = None
     """Provider-served embedding model, dimension ceiling 2000 (§32.14)."""
 

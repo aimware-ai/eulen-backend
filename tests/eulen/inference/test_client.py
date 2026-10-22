@@ -9,6 +9,7 @@ attachment or network I/O" is a statement about order, and only order can falsif
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import AsyncIterator, Awaitable, Callable
 
 import httpx
@@ -1072,3 +1073,19 @@ async def test_a_busy_provider_is_still_retried_and_then_reported_as_busy() -> N
 def test_the_sdk_timeout_sits_above_the_outer_bound() -> None:
     client = build_client()
     assert client.transport_timeout > client.request_timeout
+
+
+def test_a_request_bound_tightens_its_efforts_cap_and_never_loosens_it() -> None:
+    """The router's own bound (founder decision, 2026-10-22) is sent as `max_tokens`, and a
+    request can never widen what its effort's cap allows."""
+    client = build_client()
+    cap = client.max_output_tokens(ReasoningEffort.LOW)
+    request = InferenceRequest(
+        messages=(Message.user("hi"),), purpose=Purpose.ROUTER, effort=ReasoningEffort.LOW
+    )
+
+    assert client.output_bound(request) == cap
+    tighter = dataclasses.replace(request, max_output_tokens=cap // 4)
+    assert client.output_bound(tighter) == cap // 4
+    assert client.payload(tighter)["max_tokens"] == cap // 4
+    assert client.output_bound(dataclasses.replace(request, max_output_tokens=cap * 2)) == cap

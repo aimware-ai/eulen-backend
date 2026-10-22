@@ -518,7 +518,10 @@ def build_knowledge_runtime(
 
     return KnowledgeRuntime(
         router=Router(
-            Cache(redis), ttl=timedelta(seconds=settings.router_cache_seconds), resolver=resolver
+            Cache(redis),
+            ttl=timedelta(seconds=settings.router_cache_seconds),
+            resolver=resolver,
+            output_bound=settings.inference_max_output_tokens_router,
         ),
         registry=registry,
         reranker=reranker,

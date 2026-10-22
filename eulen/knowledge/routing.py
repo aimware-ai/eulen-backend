@@ -373,10 +373,13 @@ class Router:
     keyspace — which is what makes a resend on a *different* replica still a cache hit.
     """
 
-    def __init__(self, cache: Cache, *, ttl: timedelta, resolver: LanguageResolver) -> None:
+    def __init__(
+        self, cache: Cache, *, ttl: timedelta, resolver: LanguageResolver, output_bound: int
+    ) -> None:
         self._cache = cache
         self._ttl = ttl
         self._resolver = resolver
+        self._output_bound = output_bound
 
     def _with_language(self, decision: RoutingDecision, content: str) -> RoutingDecision:
         """`decision`, with the language of the student's message filled in where the model left
@@ -469,6 +472,9 @@ class Router:
             messages=(*replay, Message.user(instruction(registered, escalation=escalation))),
             purpose=Purpose.ROUTER,
             effort=effort_for(Purpose.ROUTER, None),
+            # Its own bound, tighter than the rung's (`inference_max_output_tokens_router`): a
+            # runaway answer costs the turn about a minute and falls back, not several minutes.
+            max_output_tokens=self._output_bound,
         )
         try:
             result = await turn.parse(request, RoutingDecision, on_queued=on_queued)
