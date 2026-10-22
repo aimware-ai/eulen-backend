@@ -149,7 +149,10 @@ def _commit() -> dict[str, Any]:
             ["git", *arguments], cwd=REPOSITORY_ROOT, capture_output=True, text=True, check=True
         ).stdout.strip()
 
-    return {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain"))}
+    # Tracked files only: a previous arm's output under eval/router/ is not code, and counting it
+    # would mark every arm after the first as measured from a dirty tree.
+    dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
+    return {"commit": git("rev-parse", "HEAD"), "dirty": dirty}
 
 
 async def _no_queue() -> None:
