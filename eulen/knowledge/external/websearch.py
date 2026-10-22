@@ -750,13 +750,12 @@ class WebSearchSource:
         now = datetime.now(UTC)
         async with self._database.session() as session:
             subscription = await subscriptions.resolve(session, user_id)
-            admission = await self._credits.reserve(
-                session,
-                subscription,
-                action=Action.WEB_SEARCH_CALL,
-                now=now,
-                hold=hold_credits(usd_of(self._discovery_credits(now))),
-            )
+        admission = await self._credits.reserve(
+            subscription,
+            action=Action.WEB_SEARCH_CALL,
+            now=now,
+            hold=hold_credits(usd_of(self._discovery_credits(now))),
+        )
         if admission.reservation is None:
             logger.info(
                 "Web-search quota is spent for this window; the rung is skipped",
@@ -1029,6 +1028,15 @@ class SearchMeter:
     replaces `self.reservation`, so unserialised the second would extend the original and
     overwrite the first's extension — a hold taken from the student's window and never settled."""
 
+    _rungs_held: int = field(default=0, repr=False)
+    """How many billed reads this search has held for, and the identity of the next one's hold.
+
+    A read's hold is `top:{reservation}:{n}` and is taken once, so a step that runs twice —
+    a page fetched again after a transient failure, a worker that resumes — finds the
+    extension it already made instead of taking a second one from the student's window. The
+    counter is what keeps two reads that genuinely both happen distinct: they are the same
+    reservation and may be the same vendor, so nothing else about them differs."""
+
     async def approve(self, vendor: Vendor, bound: int) -> bool:
         user_id = principal(self.request)
         if user_id is None:  # pragma: no cover — a metered search always has its student
@@ -1042,13 +1050,20 @@ class SearchMeter:
             )
             return False
         amount = hold_credits(usd_of(self.credits.vendor_credits(vendor, bound, now)))
-        async with self._top_up_lock, self.database.session() as session:
-            subscription = await subscriptions.resolve(session, user_id)
+        async with self._top_up_lock:
+            step = f"rung:{self._rungs_held}"
+            async with self.database.session() as session:
+                subscription = await subscriptions.resolve(session, user_id)
             extended = await self.credits.top_up(
-                session, subscription, reservation=self.reservation, amount=amount, now=now
+                subscription,
+                reservation=self.reservation,
+                amount=amount,
+                step=step,
+                now=now,
             )
             if extended is not None:
                 self.reservation = extended
+                self._rungs_held += 1
         if extended is None:
             logger.info(
                 "The web-search window cannot hold another billed read; the ladder stops "

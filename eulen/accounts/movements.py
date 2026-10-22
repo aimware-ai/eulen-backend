@@ -31,12 +31,22 @@ write and this module's own commit leaves both a `pending` row *and* a marker, a
 replay reads the state back and writes the mirror level rather than moving the amount
 again. Neither path can double-spend, so nothing here needs a lock manager, a two-phase
 commit, or a human.
+
+**An asked-for effect records its intent one beat earlier than an owed one.** A grant's
+authorising write and its intent are one statement; an admission's are not, because the
+answer the bucket gives is what the caller needs *before* the work begins, and that answer
+cannot be taken before the intent is durable. So `CreditService.reserve` commits the
+reservation row and the hold's movement first and lands the hold immediately after, in its
+own call rather than from an after-commit callback, because it has to read the answer. A
+crash in between leaves both rows `pending` and the sweeper lands the hold exactly as the
+caller would have (`MovementKind`).
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -45,9 +55,23 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
-from eulen.accounts.buckets import BucketEngine, Capacities, write_back
+from eulen.accounts import ledger
+from eulen.accounts.buckets import (
+    BucketEngine,
+    Capacities,
+    MirrorRows,
+    Outcome,
+    SpendResult,
+    SpendSource,
+    write_back,
+)
 from eulen.accounts.entitlements import capacities_for, effective_tier
-from eulen.accounts.metering import BalanceMovement, MovementState, Pool
+from eulen.accounts.metering import (
+    BalanceMovement,
+    MovementKind,
+    MovementState,
+    Pool,
+)
 from eulen.accounts.subscriptions import resolve
 from eulen.data.engine import Database, queue_after_commit
 
@@ -60,6 +84,27 @@ A bound rather than "everything pending", so a long outage cannot turn one sweep
 unbounded transaction against a table that has been accumulating for as long as the outage
 lasted. Anything past the batch is simply the next sweep's problem, five minutes later
 (`eulen.accounts.jobs`)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Landing:
+    """What one application of a recorded effect found, and what it left behind."""
+
+    state: MovementState
+    """The movement's state once this call returns. Always terminal — an application either
+    brings the effect to rest or raises and leaves the row for the sweeper."""
+
+    applied: bool
+    """Whether *this* call was the one that moved it, as opposed to finding it already
+    terminal. What the sweeper counts and what `apply` reports."""
+
+    spend: SpendResult | None
+    """The bucket's answer, for the kinds whose landing takes a decision (§18.5).
+
+    `None` for an owed effect, which asks the bucket nothing, and for a call that found the
+    movement terminal — that answer was taken by whichever call landed it first, and taking
+    it again is exactly what the marker exists to prevent. A caller that needs it after
+    losing that race reads the ledger row instead, which is where the answer was written."""
 
 
 class Movements:
@@ -85,10 +130,13 @@ class Movements:
         user_id: uuid.UUID,
         pool: Pool | None,
         amount: Decimal,
-        from_overage: bool,
+        from_overage: bool | None,
         at: datetime,
+        kind: MovementKind = MovementKind.ADJUST,
         capacities: Capacities | None = None,
+        reservation_id: uuid.UUID | None = None,
         reference: str | None = None,
+        apply_after_commit: bool = True,
     ) -> bool:
         """Record that `amount` must land on `user_id`'s `pool`, in this transaction.
 
@@ -97,16 +145,28 @@ class Movements:
         rather than opening one of its own. Returns whether this call was the one that
         recorded the fact; a duplicate reaches the same `op_id` and loses the insert.
 
+        `kind` is what the effect asks of the bucket, and its default is the owed effect
+        every caller outside the admission path records — a grant, a clawback, a settle's
+        return, applied unconditionally. The asked-for kinds are recorded by the two places
+        that need the bucket's answer before they can return (`MovementKind`).
+
         `capacities` is the plan the effect was authorised under, and it is recorded so the
         apply lands the amount in the same unit the spend that placed it used. Omitted only
         by a caller with no plan to name — the billing layer's effects, which move the
         overage ledger and touch no window.
 
-        The apply is registered either way. A conflicting insert means the fact was
-        already recorded, which on a redelivery is normally "already applied too" — but on
-        a row left `pending` by a crash it means "still owed", and picking that up here is
-        what makes a redelivery of an old event self-healing rather than a job for the
-        sweeper alone.
+        `apply_after_commit` is False where the caller has to read the bucket's answer
+        before it returns: an admission and a top-up land their own movements immediately
+        after their transaction commits, and a callback that landed one first would leave
+        them with nothing to read. The durability net is the same either way — the row is
+        committed before this returns, and the sweeper is what applies anything a crash
+        left behind.
+
+        Where it *is* registered, a conflicting insert does not skip the apply. A
+        conflicting insert means the fact was already recorded, which on a redelivery is
+        normally "already applied too" — but on a row left `pending` by a crash it means
+        "still owed", and picking that up here is what makes a redelivery of an old event
+        self-healing rather than a job for the sweeper alone.
 
         **Zero is a real amount.** A settle whose work cost exactly what it held returns
         nothing and still has a mirror to bring level.
@@ -117,6 +177,8 @@ class Movements:
                 session.add(
                     BalanceMovement(
                         op_id=op_id,
+                        kind=kind,
+                        reservation_id=reservation_id,
                         user_id=user_id,
                         pool=pool,
                         amount=amount,
@@ -135,30 +197,78 @@ class Movements:
                 extra={"op_id": op_id, "user_id": str(user_id)},
             )
 
-        async def land() -> None:
-            await self.apply(op_id)
+        if apply_after_commit:
 
-        queue_after_commit(session, land)
+            async def apply_now() -> None:
+                await self.apply(op_id)
+
+            queue_after_commit(session, apply_now)
         return recorded
 
     async def apply(self, op_id: str) -> bool:
-        """Land one recorded effect on the live balances and the mirror, exactly once.
+        """Land one recorded effect, reporting whether this call was the one that moved it.
 
-        Own transaction, taken outside any caller's: the effect must not reach Redis
-        before the row authorising it is committed, which is the ordering the whole module
-        exists to enforce. Returns whether this call was the one that brought the movement
-        to `applied`.
+        The sweeper and the after-commit callback ask only "did anything still need doing";
+        `land` is for the callers that need the answer the effect carries (§18.5).
+        """
+        return (await self.land(op_id)).applied
 
-        Idempotent under a crash at either of the two writes. If the row is already
-        `applied`, there is nothing to do. If the operation's marker is already in Redis,
-        the amount is not applied a second time — the script answers with the state the
-        first attempt left behind and this writes the mirror to match, which is all a
-        replay is ever for.
+    async def reopen(self, op_id: str, *, at: datetime) -> bool:
+        """Re-open a refused top-up for a fresh decision, reporting whether this call did.
+
+        **A refusal is not a landing, so it is not the sort of fact a step can be told it
+        already recorded.** Nothing moved, and the window the step asked from refills on a
+        clock — so the same step run again later may well be affordable. The row's job is to
+        make the intent durable *before* the decision, not to be a verdict on the step; the
+        verdict is re-taken, and `effective_at` moves with it so the new one is priced at the
+        instant it is actually taken rather than the one the refusal was taken at.
+
+        Narrow on purpose. An owed effect is never refused, and an admission is answered once
+        for the life of its action — its reservation has already been voided and its caller
+        told. The one thing this exists for is a stepped action whose step runs again.
         """
         async with self._database.session() as session:
             movement = await _locked_movement(session, op_id)
-            if movement is None or movement.state is MovementState.APPLIED:
+            if movement is None:
+                raise LookupError(f"No movement is recorded as {op_id}.")
+            if movement.state is not MovementState.REFUSED:
                 return False
+            if movement.kind is not MovementKind.TOP_UP:
+                raise ValueError(f"Only a top-up is asked for again; {op_id} is not one.")
+            movement.state = MovementState.PENDING
+            movement.effective_at = at
+            movement.applied_at = None
+            await session.flush()
+            return True
+
+    async def land(self, op_id: str) -> Landing:
+        """Bring one recorded effect to rest, exactly once, and report what it was.
+
+        Own transaction, taken outside any caller's: the effect must not reach Redis before
+        the row authorising it is committed, which is the ordering the whole module exists
+        to enforce.
+
+        **Two shapes, three kinds.** An owed effect lands whatever the balances are
+        (`_ADJUST`). An asked-for one is a check that can refuse (§18.5): `_SPEND` under the
+        movement's own name, whose answer is written onto the action's `credit_ledger` row
+        in the same transaction as the debit — `ledger.admit` when the bucket allowed it,
+        `ledger.void_reservation` when it did not — and the movement ends `applied` or
+        `refused` to match, which is how a caller still waiting learns which happened.
+
+        Idempotent under a crash at either of the two writes. If the row is already
+        terminal, there is nothing to do and `spend` is `None`: the answer was recorded by
+        whichever call got there first. If the operation's marker is already in Redis, the
+        amount is not moved a second time — the script answers with the decision the first
+        attempt took and this writes the mirror to match, which is all a replay is ever for.
+        A *refusal* leaves no marker, because it took nothing to replay: only an allowed
+        decision is one a second attempt must not take twice.
+        """
+        async with self._database.session() as session:
+            movement = await _locked_movement(session, op_id)
+            if movement is None:
+                raise LookupError(f"No movement is recorded as {op_id}.")
+            if movement.state is not MovementState.PENDING:
+                return Landing(state=movement.state, applied=False, spend=None)
 
             # The capacities are the ones the effect was authorised under, not the plan the
             # account happens to be on when the apply runs. A hold's return inverses the
@@ -189,32 +299,113 @@ class Movements:
                 capacities=capacities,
                 now=movement.effective_at,
             )
-            result = await self._engine.adjust(
-                session,
-                movement.user_id,
-                pool=pool,
-                amount=movement.amount,
-                capacities=capacities,
-                to_overage=movement.from_overage,
-                now=movement.effective_at,
-                op_id=movement.op_id,
+            if movement.kind is MovementKind.ADJUST:
+                return await self._land_owed(session, movement, rows, capacities, pool)
+            return await self._land_asked(session, movement, rows, capacities, pool)
+
+    async def _land_owed(
+        self,
+        session: AsyncSession,
+        movement: BalanceMovement,
+        rows: MirrorRows,
+        capacities: Capacities,
+        pool: Pool,
+    ) -> Landing:
+        """Land an effect the bucket does not judge: `_ADJUST`, whatever the balances are."""
+        if movement.from_overage is None:
+            # Every owed effect names the ledger whose transaction authorised it. A null one
+            # is an asked-for movement recorded under the wrong kind, which is a defect here
+            # rather than a state to interpret.
+            raise ValueError(f"An owed movement names its ledger; {movement.op_id} does not.")
+        result = await self._engine.adjust(
+            session,
+            movement.user_id,
+            pool=pool,
+            amount=movement.amount,
+            capacities=capacities,
+            to_overage=movement.from_overage,
+            now=movement.effective_at,
+            op_id=movement.op_id,
+        )
+        write_back(
+            rows,
+            to_overage=movement.from_overage,
+            state=result.state,
+            overage=result.overage,
+            capacities=capacities,
+        )
+        movement.state = MovementState.APPLIED
+        movement.applied_at = datetime.now(UTC)
+        await session.flush()
+        if result.already_applied:
+            logger.info(
+                "A movement's effect had already landed; the mirror was brought level",
+                extra={"op_id": movement.op_id, "user_id": str(movement.user_id)},
             )
-            write_back(
-                rows,
-                to_overage=movement.from_overage,
-                state=result.state,
-                overage=result.overage,
-                capacities=capacities,
-            )
-            movement.state = MovementState.APPLIED
-            movement.applied_at = datetime.now(UTC)
-            await session.flush()
-            if result.already_applied:
-                logger.info(
-                    "A movement's effect had already landed; the mirror was brought level",
-                    extra={"op_id": op_id, "user_id": str(movement.user_id)},
+        return Landing(state=MovementState.APPLIED, applied=True, spend=None)
+
+    async def _land_asked(
+        self,
+        session: AsyncSession,
+        movement: BalanceMovement,
+        rows: MirrorRows,
+        capacities: Capacities,
+        pool: Pool,
+    ) -> Landing:
+        """Land an effect the bucket decides: an admission's hold or a stepped action's step."""
+        if movement.reservation_id is None:
+            raise ValueError(f"A {movement.kind.value} movement names the action it holds for.")
+        if movement.kind is MovementKind.HOLD:
+            # An admission lets §18.7's check order pick the ledger at this instant, which is
+            # why its movement recorded none: the answer is written onto both rows below.
+            source = SpendSource.ANY
+        elif movement.from_overage is None:
+            raise ValueError(f"A top-up draws its action's ledger; {movement.op_id} names none.")
+        else:
+            # A top-up comes from the source its action already drew and never the other one,
+            # so a settlement returns everything to a single ledger (§18.5).
+            source = SpendSource.OVERAGE if movement.from_overage else SpendSource.WINDOWS
+
+        spend = await self._engine.spend(
+            session,
+            movement.user_id,
+            pool=pool,
+            cost=-movement.amount,
+            capacities=capacities,
+            now=movement.effective_at,
+            source=source,
+            op_id=movement.op_id,
+        )
+        refused = spend.outcome is Outcome.BLOCKED
+        # Written on both answers, because both moved the two clocks forward: a refusal
+        # refills, and the mirror records what the bucket was actually left at.
+        write_back(
+            rows,
+            to_overage=spend.from_overage,
+            state=spend.state,
+            overage=spend.overage_remaining,
+            capacities=capacities,
+        )
+        if movement.kind is MovementKind.HOLD:
+            if refused:
+                # Asked for and refused: the action holds nothing, and its row says so.
+                # Deleting it would leave the refusal unrecorded and its id reusable.
+                await ledger.void_reservation(session, movement.reservation_id)
+            else:
+                await ledger.admit(
+                    session, movement.reservation_id, from_overage=spend.from_overage
                 )
-            return True
+                movement.from_overage = spend.from_overage
+        elif not refused:
+            # The hold never covers credits that were not taken — the direction that would
+            # refund a stepped action more than it was charged.
+            await ledger.extend_hold(session, movement.reservation_id, -movement.amount)
+
+        movement.state = MovementState.REFUSED if refused else MovementState.APPLIED
+        if not refused:
+            movement.applied_at = datetime.now(UTC)
+        await session.flush()
+        return Landing(state=movement.state, applied=True, spend=spend)
 
     async def sweep(self, now: datetime) -> int:
         """Apply whatever is still owed, oldest first, and report how much was picked up.

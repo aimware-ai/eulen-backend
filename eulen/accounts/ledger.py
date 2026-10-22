@@ -322,27 +322,73 @@ async def open_reservation(
     user_id: uuid.UUID,
     action: Action,
     held_credits: Decimal,
-    from_overage: bool,
 ) -> Reservation:
-    """Record the hold. Does not commit; the caller owns the transaction.
+    """Record what the action *will* hold, as its first phase. Does not commit.
 
-    Written **after** the bucket has been debited and before the work starts, so a process
-    that dies mid-action leaves a `reserved` row naming exactly what is held rather than a
-    debited bucket with no record of why.
+    Written **before** the bucket is debited, and only then, because the two stores cannot
+    be written atomically: the row has to be durable first, or a process that dies between
+    them leaves credits gone with no record of why, and the debit has to come after the
+    commit, or a transaction that rolls back leaves them gone anyway. The row is `pending`
+    until the hold's movement lands it (`eulen.accounts.movements`), and nothing may book
+    against it until then — see `LedgerStatus.PENDING`.
+
+    `held_credits` is what the action is asking for. A hold that is refused keeps no part of
+    it: `void_reservation` is what a refused admission leaves.
     """
     entry = CreditLedgerEntry(
         user_id=user_id,
         reservation_id=reservation_id,
         action=action,
         pool=ACTION_POOL[action],
-        status=LedgerStatus.RESERVED,
+        status=LedgerStatus.PENDING,
         credit_usd=CREDIT_USD,
         held_credits=held_credits.quantize(_CREDIT_QUANTUM),
-        from_overage=from_overage,
+        # Not yet decided: §18.7's check order picks the ledger at the debit, and the apply
+        # writes its answer here in the same write that makes the row `reserved`. A `pending`
+        # row is never read for it — nothing may book against one.
+        from_overage=False,
     )
     session.add(entry)
     await session.flush()
     return reservation_of(entry)
+
+
+async def admit(session: AsyncSession, reservation_id: uuid.UUID, *, from_overage: bool) -> None:
+    """Turn a `pending` row into the hold it asked for, from the ledger that paid (§18.7).
+
+    The second phase of an admission, called by the movement that landed the debit — in the
+    same transaction, and after the debit, so a row that says `reserved` is one whose credits
+    are already gone from the live balances.
+    """
+    entry = await _pending(session, reservation_id)
+    entry.status = LedgerStatus.RESERVED
+    entry.from_overage = from_overage
+    await session.flush()
+
+
+async def void_reservation(session: AsyncSession, reservation_id: uuid.UUID) -> None:
+    """Close a `pending` row whose hold the bucket refused, holding nothing.
+
+    Not a release: there is nothing to return, because nothing was ever taken. The row stays
+    — an admission that was asked for and refused is a fact about the action, and deleting it
+    would leave the refusal unrecorded and the row's id reusable.
+    """
+    entry = await _pending(session, reservation_id)
+    entry.status = LedgerStatus.RELEASED
+    entry.held_credits = Decimal(0)
+    await session.flush()
+
+
+async def _pending(session: AsyncSession, reservation_id: uuid.UUID) -> CreditLedgerEntry:
+    """The row a movement is landing, locked, and still in its first phase.
+
+    Locked like every other write that depends on an action's state: two applies of one
+    admission — a sweep and a redelivered event — must not both find it pending.
+    """
+    entry = await entry_for(session, reservation_id, lock=True)
+    if entry is None or entry.status is not LedgerStatus.PENDING:
+        raise LookupError(f"Reservation {reservation_id} is not awaiting its hold.")
+    return entry
 
 
 async def entry_for(
@@ -375,14 +421,21 @@ async def reservation_for(session: AsyncSession, reservation_id: uuid.UUID) -> R
 
 
 async def extend_hold(
-    session: AsyncSession, reservation: Reservation, amount: Decimal
+    session: AsyncSession, reservation_id: uuid.UUID, amount: Decimal
 ) -> Reservation:
-    """Record a top-up the bucket already granted: a stepped action's next step (§18.5)."""
+    """Add a top-up the bucket has just granted to the action's hold, and return it (§18.5).
+
+    Called by the movement that landed the top-up's debit, in the same transaction and after
+    it — so the hold never covers credits that were not taken, which is the direction that
+    would refund a stepped action more than it was charged. Idempotency is the movement's:
+    its `op_id` names the step, so the extend runs exactly once however often the movement
+    is replayed.
+    """
     if amount <= 0:
         raise ValueError("A top-up holds a positive amount.")
-    entry = await entry_for(session, reservation.id, lock=True)
+    entry = await entry_for(session, reservation_id, lock=True)
     if entry is None or entry.status is not LedgerStatus.RESERVED:
-        raise LookupError(f"Reservation {reservation.id} is not open to extend.")
+        raise LookupError(f"Reservation {reservation_id} is not open to extend.")
     entry.held_credits = (entry.held_credits + amount).quantize(_CREDIT_QUANTUM)
     await session.flush()
     return reservation_of(entry)
@@ -711,13 +764,17 @@ async def stranded(session: AsyncSession, *, reserved_before: datetime) -> list[
 
 async def in_flight(session: AsyncSession, user_id: uuid.UUID, *, since: datetime) -> int:
     """How many of this student's actions are still held, counting only those taken after
-    `since` — a hold left behind by a dead process stops counting at its lease (§18.5)."""
+    `since` — a hold left behind by a dead process stops counting at its lease (§18.5).
+
+    A `pending` row counts: its admission has already passed this check and is about to
+    hold, so excluding it would let two admissions in flight both see room for one more.
+    """
     count = await session.scalar(
         select(func.count())
         .select_from(CreditLedgerEntry)
         .where(
             CreditLedgerEntry.user_id == user_id,
-            CreditLedgerEntry.status == LedgerStatus.RESERVED,
+            CreditLedgerEntry.status.in_((LedgerStatus.PENDING, LedgerStatus.RESERVED)),
             CreditLedgerEntry.created_at >= since,
         )
     )
@@ -737,14 +794,26 @@ async def absorbed_since(session: AsyncSession, user_id: uuid.UUID, *, since: da
 
 
 async def lock_account(session: AsyncSession, user_id: uuid.UUID) -> None:
-    """Serialise this student's admissions for the rest of the transaction.
+    """Serialise this student's count-then-insert writes for the rest of the transaction.
 
-    The concurrency limit is a count followed by an insert, and two admissions interleaved
-    between them would both see room for one more. Locking the student's own row makes the
-    pair atomic per student without a database function (§32.67) and without contending
-    across students.
+    The memory ceiling, and the two stepped actions' idempotency lookups, are each a count or
+    a lookup followed by an insert, and two of them interleaved would both see room for one
+    more. Locking the student's own row makes each pair atomic per student without a database
+    function (§32.67) and without contending across students.
+
+    **`FOR NO KEY UPDATE`, not `FOR UPDATE`.** The lock exists to exclude other writers of the
+    same decision, and none of them changes the student's key. The stronger form would also
+    exclude the foreign-key check that an insert of this student's *child* rows takes, and the
+    admission path now inserts `credit_ledger` from a transaction of its own while its caller
+    holds this lock — under `FOR UPDATE` that transaction would wait for a commit that is
+    waiting for it, which is a deadlock, not a delay. Holding it here still keeps two callers
+    out of each other's way, because a second one asks for the same mode.
+
+    **Not an admission lock.** Admissions serialise on `eulen.data.locks.lock_admission` —
+    keyed on the student and on no row — because `CreditService.reserve` takes it inside a
+    transaction of its own and cannot wait on anything its caller holds.
     """
-    await session.execute(select(User.id).where(User.id == user_id).with_for_update())
+    await session.execute(select(User.id).where(User.id == user_id).with_for_update(key_share=True))
 
 
 __all__ = [
@@ -760,6 +829,7 @@ __all__ = [
     "Settlement",
     "TurnDimensions",
     "absorbed_since",
+    "admit",
     "charge_retention",
     "close_retention",
     "entry_for",
@@ -773,5 +843,6 @@ __all__ = [
     "retentions_due",
     "settle",
     "stranded",
+    "void_reservation",
     "write_lines",
 ]

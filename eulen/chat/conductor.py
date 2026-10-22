@@ -582,7 +582,6 @@ async def _start(
                 return errors.not_found()
 
     admission = await runtime.metered.credits.reserve(
-        session,
         subscription,
         action=MESSAGE_ACTION[author.reasoning_default],
         now=datetime.now(UTC),

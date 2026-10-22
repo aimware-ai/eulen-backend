@@ -231,6 +231,14 @@ class Turn:
         self._recorded: list[Recorded] = []
         self._stepped = False
         self._protected = Decimal(0)
+        self._steps = 0
+        """How many stepped calls this object has held for, and the identity of the next.
+
+        A step's top-up is `top:{reservation}:call:{n}`, named by position because a call's
+        own `step_key` is minted from the provider's answer and the hold is taken before the
+        call is made. Position is enough: the op_id exists so the hold cannot land without a
+        durable row naming it, and a call the previous attempt already paid for is covered by
+        `carried` rather than by finding its row again (`enable_write_ahead`)."""
         self._write_ahead = False
         self._persisted = 0
         self._carried = Decimal(0)
@@ -444,8 +452,9 @@ class Turn:
     async def _hold_step(self, request: InferenceRequest, at: datetime) -> None:
         if not self._stepped:
             return
+        self._steps += 1
         bound = self._bound(request, at)
-        await self._hold_bound(bound, at)
+        await self._hold_bound(bound, at, step=f"call:{self._steps}")
 
     async def hold_call(self, call: ModelCall) -> None:
         """Reserve a conservatively bounded auxiliary call before it reaches the provider.
@@ -462,20 +471,21 @@ class Turn:
             ),
             Decimal(0),
         )
-        await self._hold_bound(bound, call.occurred_at)
+        await self._hold_bound(bound, call.occurred_at, step=call.step_key)
 
-    async def _hold_bound(self, bound: Decimal, at: datetime) -> None:
+    async def _hold_bound(self, bound: Decimal, at: datetime, *, step: str) -> None:
         available = self._reservation.credits - self._protected - self.spent_credits()
         if available >= bound:
             return
-        async with self._database.session() as session:
-            extended = await self._credits.top_up(
-                session,
-                self._subscription,
-                reservation=self._reservation,
-                amount=bound - available,
-                now=at,
-            )
+        extended = await self._credits.top_up(
+            self._subscription,
+            reservation=self._reservation,
+            amount=bound - available,
+            # The step's own cost line is keyed by this, so the hold that funds it is exactly
+            # as replayable as the line it will be settled against (`LedgerLine.step_key`).
+            step=step,
+            now=at,
+        )
         if extended is None:
             raise HoldExhaustedError(
                 "The next step of this action could not be held from the source it draws."
@@ -789,10 +799,7 @@ class MeteredInference:
         §18.8 requires rather than a generic failure.
         """
         moment = at if at is not None else datetime.now(UTC)
-        async with self._database.session() as session:
-            admission = await self._credits.reserve(
-                session, subscription, action=action, now=moment
-            )
+        admission = await self._credits.reserve(subscription, action=action, now=moment)
         if admission.reservation is None:
             raise refusal_error(admission)
         async with self.adopt(subscription, admission.reservation) as turn:

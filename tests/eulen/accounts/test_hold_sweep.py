@@ -66,15 +66,12 @@ async def test_the_sweep_returns_retentions_releases_stranded_holds_and_reschedu
     subscription = plan(student, Tier.IDLE)  # the plan a sweep resolves for this student
     now = datetime.now(UTC)
     async with database.session() as session:
-        turn = await metering.reserve(
-            session, subscription, action=Action.MEDIUM_REASONING_MESSAGE, now=now
-        )
+        turn = await metering.reserve(subscription, action=Action.MEDIUM_REASONING_MESSAGE, now=now)
         assert turn.reservation is not None
         await metering.settle(
             session, subscription, reservation=turn.reservation, at=now, retain=True
         )
         stranded = await metering.reserve(
-            session,
             subscription,
             action=Action.ATTACHMENT_PROCESSING,
             now=now,
@@ -82,7 +79,6 @@ async def test_the_sweep_returns_retentions_releases_stranded_holds_and_reschedu
         )
         assert stranded.reservation is not None
         fresh = await metering.reserve(
-            session,
             subscription,
             action=Action.ATTACHMENT_PROCESSING,
             now=now,

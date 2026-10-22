@@ -389,10 +389,7 @@ async def test_an_effect_lands_in_the_plan_it_was_recorded_under(
     base = datetime.now(UTC).replace(microsecond=0)
     mach = plan(student, Tier.MACH)
     limits = capacities_for(metering_settings, Tier.MACH, Pool.GENERAL)
-    async with database.session() as session:
-        admission = await metering.reserve(
-            session, mach, action=Action.MEDIUM_REASONING_MESSAGE, now=base
-        )
+    admission = await metering.reserve(mach, action=Action.MEDIUM_REASONING_MESSAGE, now=base)
     assert admission.reservation is not None
     held = admission.reservation.credits
 

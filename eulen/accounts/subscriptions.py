@@ -114,7 +114,13 @@ class TransitionReason(StrEnum):
     """
 
     CHECKOUT = "checkout"
-    """A completed Stripe Checkout raised the tier (§19.2)."""
+    """A completed Stripe Checkout raised the tier (§19.2).
+
+    Recorded by the **subscription** event that follows the checkout, never by the checkout
+    session itself: `checkout.session.completed` says a payment was started, and the
+    subscription's own status is what says whether the plan is live. It is the reason for
+    a first activation — the account had no Stripe subscription and now has one — which is
+    precisely the transition a completed checkout caused."""
 
     RENEWAL = "renewal"
     """A subscription renewed at the same tier."""
@@ -264,7 +270,9 @@ class EntitlementSnapshot(Base, UserScopedMixin):
     """
 
 
-async def resolve(session: AsyncSession, user_id: uuid.UUID) -> Subscription:
+async def resolve(
+    session: AsyncSession, user_id: uuid.UUID, *, for_update: bool = False
+) -> Subscription:
     """The account's current plan, or a synthetic Idle one if it has never had a row.
 
     Returns a *transient* `Subscription` for an account with no row rather than `None`.
@@ -272,8 +280,17 @@ async def resolve(session: AsyncSession, user_id: uuid.UUID) -> Subscription:
     answer is the same everywhere and already decided: no plan is Idle (§19.2). The
     synthetic instance is deliberately never added to the session — a `GET /v1/me` must
     not create a billing row as a side effect of being read.
+
+    `for_update` takes the row for the rest of the transaction, and every caller that
+    *writes* plan state passes it. A webhook's read-then-write — compare the stored tier to
+    decide the reason, then store the new one — is the shape a second delivery of the same
+    account's event interleaves with, and two transitions under one lock are the only way
+    the snapshot they append is a record of what happened rather than of an interleaving.
     """
-    found = await session.execute(select(Subscription).where(Subscription.user_id == user_id))
+    statement = select(Subscription).where(Subscription.user_id == user_id)
+    if for_update:
+        statement = statement.with_for_update()
+    found = await session.execute(statement)
     existing = found.scalars().first()
     if existing is not None:
         return existing

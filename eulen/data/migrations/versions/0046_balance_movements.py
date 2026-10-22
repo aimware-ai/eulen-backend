@@ -4,7 +4,7 @@ Revision ID: 0046
 Revises: 0045
 Created: 2026-10-21
 
-**Expand-only** (§30.4). One new table and one new enum type; nothing is rewritten,
+**Expand-only** (§30.4). One new table and its two enum types; nothing is rewritten,
 backfilled or constrained on an existing one. The previous application version runs
 unchanged against this schema: it never reads the table, and the foreign key points from
 the new table at `users`, so no statement it issues is affected.
@@ -27,9 +27,30 @@ caused it; this is the metering half of that same rule.
 
 **`op_id` is the operation's name, not a fresh id.** It is the business-stable identity of
 the effect — `grant:{checkout_session}`, `refund:{payment_intent}:{target}`,
-`settle:{reservation}` — so a replayed event reaches the same row and no-ops, and a second
-row for the same fact is impossible rather than merely unlikely. Unique rather than the
-primary key, so the row keeps the schema-wide UUID primary key convention.
+`settle:{reservation}`, `hold:{reservation}`, `top:{reservation}:{step}` — so a replayed
+event reaches the same row and no-ops, and a second row for the same fact is impossible
+rather than merely unlikely. Unique rather than the primary key, so the row keeps the
+schema-wide UUID primary key convention.
+
+**`kind` is whether the effect is owed or asked for** (`MovementKind`). An owed effect —
+a grant, a clawback, a settle's return — lands whatever the balances are. An asked-for one
+is an admission's hold or a stepped action's top-up, recorded before the work begins, and
+the bucket may refuse it; that is what `state = 'refused'` records, and why the two kinds
+alone can end there. A refusal is terminal: re-asking on the next sweep would admit an
+action the caller was already told could not be.
+
+**`reservation_id` is the action whose hold an effect moves**, for the two asked-for kinds.
+The hold's row exists before the bucket has agreed to it, so the movement is the only thing
+that names it; a top-up extends the row its action already has. It is a foreign key on
+`credit_ledger.reservation_id` rather than a name in `reference`, because the apply writes
+that row and must not be able to write one that is not there. Owed effects leave it null and
+name their action in `op_id` instead — they are addressed *by* an action, not *of* one.
+
+**`from_overage` is null where the bucket decides the ledger.** An owed effect names the
+ledger it moves. An admission's hold cannot: §18.7's check order picks it at the instant of
+the debit, so the row says "yet to be decided" and the apply writes the answer onto it and
+onto the action's row in the same write. The action's row is `pending` until then, so
+nothing can book against a hold whose ledger is still unknown.
 
 **`pool` is nullable, and that is the honest shape.** `from_overage` names the ledger the
 effect moves; `pool` names the window pair. The overage ledger is one balance per account
@@ -78,21 +99,33 @@ type every other metering row does."""
 MOVEMENT_STATE = postgresql.ENUM(
     "pending",
     "applied",
+    "refused",
     name="balance_movement_state",
+    create_type=False,
+)
+
+MOVEMENT_KIND = postgresql.ENUM(
+    "adjust",
+    "hold",
+    "top_up",
+    name="balance_movement_kind",
     create_type=False,
 )
 
 
 def upgrade() -> None:
     MOVEMENT_STATE.create(op.get_bind(), checkfirst=True)
+    MOVEMENT_KIND.create(op.get_bind(), checkfirst=True)
 
     op.create_table(
         "balance_movements",
         sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("op_id", sa.Text(), nullable=False),
+        sa.Column("kind", MOVEMENT_KIND, nullable=False),
+        sa.Column("reservation_id", postgresql.UUID(as_uuid=True), nullable=True),
         sa.Column("user_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("pool", CREDIT_POOL, nullable=True),
-        sa.Column("from_overage", sa.Boolean(), nullable=False),
+        sa.Column("from_overage", sa.Boolean(), nullable=True),
         sa.Column("amount", sa.Numeric(18, 6), nullable=False),
         sa.Column("capacity_5h", sa.Numeric(18, 6), nullable=True),
         sa.Column("capacity_5d", sa.Numeric(18, 6), nullable=True),
@@ -105,6 +138,11 @@ def upgrade() -> None:
         sa.Column("applied_at", sa.DateTime(timezone=True), nullable=True),
         sa.ForeignKeyConstraint(
             ["user_id"], ["users.id"], name="fk_balance_movements_user_id_users"
+        ),
+        sa.ForeignKeyConstraint(
+            ["reservation_id"],
+            ["credit_ledger.reservation_id"],
+            name="fk_balance_movements_reservation_id_credit_ledger",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_balance_movements"),
         sa.UniqueConstraint("op_id", name="uq_balance_movements_op_id"),
@@ -123,4 +161,5 @@ def downgrade() -> None:
     op.drop_index("ix_balance_movements_user_id_created_at", table_name="balance_movements")
     op.drop_index("ix_balance_movements_state_created_at", table_name="balance_movements")
     op.drop_table("balance_movements")
+    MOVEMENT_KIND.drop(op.get_bind(), checkfirst=True)
     MOVEMENT_STATE.drop(op.get_bind(), checkfirst=True)

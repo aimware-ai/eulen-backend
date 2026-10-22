@@ -49,9 +49,7 @@ from eulen.accounts import errors, ledger
 from eulen.accounts.buckets import (
     BucketEngine,
     Capacities,
-    Outcome,
     PoolState,
-    SpendSource,
     overage_purchases_blocked,
 )
 from eulen.accounts.entitlements import (
@@ -80,6 +78,8 @@ from eulen.accounts.metering import (
     CreditLedgerEntry,
     LedgerStatus,
     LineKind,
+    MovementKind,
+    MovementState,
     Pool,
     Window,
 )
@@ -103,6 +103,7 @@ from eulen.analytics.tinybird import (
 )
 from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
+from eulen.data.locks import lock_admission
 
 logger = logging.getLogger(__name__)
 
@@ -428,7 +429,6 @@ class CreditService:
 
     async def reserve(
         self,
-        session: AsyncSession,
         subscription: Subscription,
         *,
         action: Action,
@@ -442,16 +442,30 @@ class CreditService:
         given (`eulen.accounts.pricing.holds`); every other action states its hold, because only
         the caller knows the work it is about to bound — a web search's exact vendor price,
         Council's nine calls, Deep Research's first step and its report.
+
+        **Two phases, and the reservation is committed before the bucket is asked.** The
+        debit cannot be taken inside the caller's transaction: a rollback would leave the
+        credits gone with nothing naming them, and a retry would debit a second time — the
+        phantom this shape exists to end. Nor can it wait until after the caller commits,
+        because the answer is a refusal the caller has to honour *before* the work begins.
+        So the row and its movement commit on their own, the hold is landed, and the answer
+        is read back from what the landing wrote: `applied` is an admission, `refused` is a
+        block, and nothing is held while the answer is unknown
+        (`eulen.accounts.movements`).
+
+        **That is why this takes no session, and why it takes `lock_admission` rather than
+        the student's row.** The callers — Council, Deep Research — already hold that row in
+        their own transaction while they call this, so a reservation waiting for it would
+        wait for a commit that is waiting for the reservation. The admission lock is keyed
+        on the student and on nothing anyone else holds (`eulen.data.locks`).
         """
         entitlements: TierEntitlements = entitlements_for(subscription)
         pool = ACTION_POOL[action]
 
         if not permits(entitlements, action):
-            return Admission(
-                reservation=None,
-                refusal=Refusal.NOT_ENTITLED,
-                usage=await self.usage(session, subscription, now),
-            )
+            async with self._database.session() as session:
+                usage = await self.usage(session, subscription, now)
+            return Admission(reservation=None, refusal=Refusal.NOT_ENTITLED, usage=usage)
 
         if hold is None:
             if action not in MESSAGE_DIAL:
@@ -460,34 +474,85 @@ class CreditService:
         if hold <= 0:
             raise ValueError("A hold is positive: an action that costs nothing is not metered.")
 
-        await ledger.lock_account(session, subscription.user_id)
+        reservation = reservation_id if reservation_id is not None else uuid.uuid4()
+        op_id = f"hold:{reservation}"
+        capacities = self._capacities(subscription, pool)
         lease = now - timedelta(seconds=self._settings.metering_concurrency_lease_seconds)
-        if (
-            await ledger.in_flight(session, subscription.user_id, since=lease)
-            >= self._settings.metering_max_concurrent_actions
-        ):
-            return Admission(
-                reservation=None,
-                refusal=Refusal.TOO_MANY_ACTIONS,
-                usage=await self.usage(session, subscription, now),
+
+        async with self._database.session() as session:
+            await lock_admission(session, subscription.user_id)
+            if (
+                await ledger.in_flight(session, subscription.user_id, since=lease)
+                >= self._settings.metering_max_concurrent_actions
+            ):
+                return Admission(
+                    reservation=None,
+                    refusal=Refusal.TOO_MANY_ACTIONS,
+                    usage=await self.usage(session, subscription, now),
+                    pool=pool,
+                )
+            # The first phase: what the action asks to hold, written before anything is
+            # taken. Nothing may book against it until the landing below agrees.
+            await ledger.open_reservation(
+                session,
+                reservation_id=reservation,
+                user_id=subscription.user_id,
+                action=action,
+                held_credits=hold,
+            )
+            await self._movements.queue(
+                session,
+                op_id=op_id,
+                kind=MovementKind.HOLD,
+                reservation_id=reservation,
+                user_id=subscription.user_id,
                 pool=pool,
+                amount=-hold,
+                # §18.7's check order picks the ledger at the instant of the debit, so the
+                # movement records none and the landing writes the answer onto both rows.
+                from_overage=None,
+                at=now,
+                capacities=capacities,
+                reference=action.value,
+                apply_after_commit=False,
             )
 
-        capacities = self._capacities(subscription, pool)
-        result = await self._engine.spend(
-            session, subscription.user_id, pool=pool, cost=hold, capacities=capacities, now=now
-        )
-        if result.outcome is Outcome.BLOCKED:
-            usage = await self.usage(session, subscription, now)
-            reset_at = result.state.reset_at(hold, capacities)
+        landing = await self._movements.land(op_id)
+        admitted = landing.state is MovementState.APPLIED
+        async with self._database.session() as session:
+            if landing.spend is not None:
+                state, remaining = landing.spend.state, landing.spend.overage_remaining
+            else:
+                # The sweeper landed this hold between its commit and this call. The figures
+                # are the bucket's now — a moment after the debit, and the only truthful
+                # reading of it — while the answer itself is on the row below.
+                read = await self._engine.read(
+                    session, subscription.user_id, pool=pool, capacities=capacities, now=now
+                )
+                state, remaining = read.state, read.overage_remaining
+            if admitted:
+                entry = await ledger.entry_for(session, reservation)
+                if entry is None:
+                    raise LookupError(f"Reservation {reservation} has no ledger row.")
+                return Admission(
+                    reservation=ledger.reservation_of(entry),
+                    refusal=None,
+                    usage=_usage_from(
+                        pool,
+                        _budget(state),
+                        await self._other_budget(session, subscription, pool, now),
+                        remaining,
+                    ),
+                )
+            reset_at = state.reset_at(hold, capacities)
             return Admission(
                 reservation=None,
                 refusal=Refusal.WINDOW_EXHAUSTED
                 if reset_at is not None
                 else Refusal.EXCEEDS_WINDOW,
-                usage=usage,
+                usage=await self.usage(session, subscription, now),
                 pool=pool,
-                binding_window=result.state.binding_window,
+                binding_window=state.binding_window,
                 reset_at=reset_at,
                 # §18.7: overage is offered only at the moment of the block, and only to
                 # an account that may still buy it.
@@ -496,28 +561,13 @@ class CreditService:
                 held_credits=hold,
             )
 
-        reservation = await ledger.open_reservation(
-            session,
-            reservation_id=reservation_id if reservation_id is not None else uuid.uuid4(),
-            user_id=subscription.user_id,
-            action=action,
-            held_credits=hold,
-            from_overage=result.from_overage,
-        )
-        other = await self._other_budget(session, subscription, pool, now)
-        return Admission(
-            reservation=reservation,
-            refusal=None,
-            usage=_usage_from(pool, _budget(result.state), other, result.overage_remaining),
-        )
-
     async def top_up(
         self,
-        session: AsyncSession,
         subscription: Subscription,
         *,
         reservation: Reservation,
         amount: Decimal,
+        step: str,
         now: datetime,
     ) -> Reservation | None:
         """Hold `amount` more for a stepped action's next step, or `None` if the source the
@@ -527,21 +577,51 @@ class CreditService:
         for an overage-funded one — so a refund always returns to one ledger. A refused
         top-up is not an error: Deep Research ends its research there and writes its report
         from what it has (`eulen.agent.deep_research`).
+
+        **`step` names the step, and it is what makes a retried step free.** The movement is
+        `top:{reservation}:{step}`, so a step that runs again — a retried job, a resumed run
+        — reaches the movement it already recorded and extends the hold once, rather than
+        holding a second time for work the action was already funded for. It is recorded
+        first and landed immediately after, for the reason `reserve` gives: the debit must
+        not exist without something durable naming it.
+
+        **A step that was refused is asked again.** A refusal held nothing, and the source
+        it asked from refills on a clock, so the step's next run deserves a fresh answer
+        rather than a permanent one — a temporary window would otherwise turn one refusal
+        into a lasting degradation of the action (`Movements.reopen`).
         """
         if amount <= 0:
             return reservation
-        result = await self._engine.spend(
-            session,
-            reservation.user_id,
-            pool=reservation.pool,
-            cost=amount,
-            capacities=self._capacities(subscription, reservation.pool),
-            now=now,
-            source=SpendSource.OVERAGE if reservation.from_overage else SpendSource.WINDOWS,
-        )
-        if result.outcome is Outcome.BLOCKED:
+        op_id = f"top:{reservation.id}:{step}"
+        capacities = self._capacities(subscription, reservation.pool)
+        async with self._database.session() as session:
+            await self._movements.queue(
+                session,
+                op_id=op_id,
+                kind=MovementKind.TOP_UP,
+                reservation_id=reservation.id,
+                user_id=reservation.user_id,
+                pool=reservation.pool,
+                amount=-amount,
+                # Pinned to the ledger the action already draws, so the settlement returns
+                # everything to one source (§18.7).
+                from_overage=reservation.from_overage,
+                at=now,
+                capacities=capacities,
+                reference=step,
+                apply_after_commit=False,
+            )
+        landing = await self._movements.land(op_id)
+        if landing.state is MovementState.REFUSED:
+            # Reset first, then ask again: another process that got there first leaves the
+            # movement applied, and the second landing below then simply reports that.
+            await self._movements.reopen(op_id, at=now)
+            landing = await self._movements.land(op_id)
+        if landing.state is MovementState.REFUSED:
             return None
-        return await ledger.extend_hold(session, reservation, amount)
+        async with self._database.session() as session:
+            entry = await ledger.entry_for(session, reservation.id)
+            return None if entry is None else ledger.reservation_of(entry)
 
     async def _other_budget(
         self, session: AsyncSession, subscription: Subscription, spent: Pool, now: datetime

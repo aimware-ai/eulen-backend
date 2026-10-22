@@ -292,14 +292,12 @@ async def create_attachment(
     # One page's bound: the bytes do not exist yet, and the job tops the hold up to the
     # file's own bound before anything is billed (`eulen/knowledge/ingestion/metering.py`).
     now = datetime.now(UTC)
-    async with accounts.database.session() as session:
-        admission = await accounts.credits.reserve(
-            session,
-            principal.entitlements.subscription,
-            action=Action.ATTACHMENT_PROCESSING,
-            now=now,
-            hold=one_page_hold(accounts.credits, runtime.ingestion.pipeline.ocr_engine_name, now),
-        )
+    admission = await accounts.credits.reserve(
+        principal.entitlements.subscription,
+        action=Action.ATTACHMENT_PROCESSING,
+        now=now,
+        hold=one_page_hold(accounts.credits, runtime.ingestion.pipeline.ocr_engine_name, now),
+    )
     if admission.reservation is None:
         # §18.8's hard block, carrying its binding window and exact reset instant. Nothing has
         # been stored and nothing has been charged.

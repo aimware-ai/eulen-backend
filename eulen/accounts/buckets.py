@@ -289,6 +289,7 @@ local seed_bal_b   = tonumber(ARGV[11])
 local seed_ms_b    = tonumber(ARGV[12])
 local seed_overage = tonumber(ARGV[13])
 local source       = tonumber(ARGV[14])
+local op           = ARGV[15]
 
 local balance_a, refilled_a = load(KEYS[1], cap_a, rate_a, now_ms, seeded, seed_bal_a, seed_ms_a)
 local balance_b, refilled_b = load(KEYS[2], cap_b, rate_b, now_ms, seeded, seed_bal_b, seed_ms_b)
@@ -307,8 +308,22 @@ else
   overage = tonumber(overage)
 end
 
+-- The operation's marker, when the caller named one. A decision that already landed is
+-- returned as it was taken, and the amount is not taken again: an admission replayed by a
+-- crash between the script and the row it flips must be admitted once, and a top-up the
+-- same. The balances are still refilled and written back, so the replay reports the state
+-- the first attempt left rather than the state it started from -- which is what the mirror
+-- write after a replay is for.
+local decided = false
+if op ~= '' then
+  local stored = redis.call('GET', KEYS[4])
+  if stored ~= false then decided = tonumber(stored) end
+end
+
 local status
-if source ~= 2 and balance_a >= cost and balance_b >= cost then
+if decided ~= false then
+  status = decided
+elseif source ~= 2 and balance_a >= cost and balance_b >= cost then
   -- Most-restrictive-wins: admitted only if BOTH windows can afford it, and debited
   -- from both on success (Sec 18.4).
   balance_a = balance_a - cost
@@ -333,11 +348,19 @@ redis.call('HSET', KEYS[1], 'b', string.format('%.6f', balance_a), 't', refilled
 redis.call('HSET', KEYS[2], 'b', string.format('%.6f', balance_b), 't', refilled_b)
 redis.call('PEXPIRE', KEYS[1], ttl)
 redis.call('PEXPIRE', KEYS[2], ttl)
-if overage_missing or status == 2 then
+if overage_missing or (status == 2 and decided == false) then
   -- The overage ledger has no clock, so it is written only when it changed (or when it
   -- was just seeded); rewriting an unchanged value on every spend would refresh its TTL
   -- for nothing.
   redis.call('SET', KEYS[3], string.format('%.6f', overage), 'PX', ttl)
+end
+if op ~= '' and decided == false and status ~= 3 then
+  -- The decision, recorded beside the balances in the same atomic step, so the replay above
+  -- can return it instead of taking it again. Only an *allowed* one is written: an operation
+  -- is a step that happens once, but a step that was refused took nothing, and the window it
+  -- asked from refills -- so a refusal left here would turn a temporary answer into a
+  -- permanent one for every later attempt at the same step.
+  redis.call('SET', KEYS[4], string.format('%d', status), 'PX', ttl)
 end
 
 return {
@@ -366,6 +389,17 @@ let one stale clock rewind the bucket, and every later call would then re-mint t
 between the two instants — the balance grows with no spend and no purchase. The answer
 carries both effective instants back so the Postgres mirror can persist what was actually
 written rather than what the wall clock happened to say at mirror time.
+
+**`KEYS[4]` is the operation's marker, when the caller names one (`ARGV[15]`), and it is
+what makes an admission or a top-up exactly-once.** The decision is written in the same
+atomic step as the amount, so a crash between the script and the Postgres write that flips
+the row cannot decide twice; the replay reads the marker and answers with the decision
+already taken, having refilled and written the balances back as any call does. **Only an
+allowed decision is marked.** A refusal moved nothing, so there is nothing for a replay to
+avoid doing twice; marking it would instead make the answer permanent, and a later attempt
+at the same step would be refused against a window that has since refilled
+(`eulen.accounts.movements.Movements.reopen`). `_ADJUST` carries the same key for the owed
+effects and means something narrower there: the amount landed.
 """
 
 _ADJUST: Final = """
@@ -671,6 +705,7 @@ class BucketEngine:
         capacities: Capacities,
         now: datetime,
         source: SpendSource = SpendSource.ANY,
+        op_id: str | None = None,
     ) -> SpendResult:
         """Check `cost` against both of `pool`'s windows and deduct, or refuse (§18.4).
 
@@ -678,13 +713,24 @@ class BucketEngine:
         without seeds, and a missing key comes back as `UNINITIALISED` rather than as a
         full bucket. Only then is Postgres read — or the mirror rows created, for an
         account that has never spent anything — and the script attempted again.
+
+        **`op_id` names the operation whose decision this is**, and is what makes an
+        admission or a top-up exactly-once across a crash: an allowed decision lands beside
+        the balances under that name, and a replay is answered from it rather than deciding
+        again (`eulen.accounts.movements`). A refusal is not remembered — it moved nothing,
+        and a step run again may be affordable — and neither is a read of the balances,
+        which decides nothing.
         """
-        result = await self._invoke(user_id, pool, cost, capacities, now, source, seed=None)
+        result = await self._invoke(
+            user_id, pool, cost, capacities, now, source, op_id=op_id, seed=None
+        )
         if result.outcome is not Outcome.UNINITIALISED:
             return result
 
         seed = await self._load_seed(session, user_id, pool, capacities, now)
-        result = await self._invoke(user_id, pool, cost, capacities, now, source, seed=seed)
+        result = await self._invoke(
+            user_id, pool, cost, capacities, now, source, op_id=op_id, seed=seed
+        )
         if result.outcome is Outcome.UNINITIALISED:  # pragma: no cover — seeded call
             raise RuntimeError("A seeded bucket call still reported uninitialised state.")
         return result
@@ -698,6 +744,7 @@ class BucketEngine:
         now: datetime,
         source: SpendSource,
         *,
+        op_id: str | None,
         seed: _Seed | None,
     ) -> SpendResult:
         now_ms = int(now.timestamp() * 1000)
@@ -720,12 +767,18 @@ class BucketEngine:
             )
         arguments.append(str(seed.overage if seed is not None else Decimal(0)))
         arguments.append(_SOURCE_ARGUMENT[source])
+        # Empty means "this call names no operation": the script then neither reads nor
+        # writes a marker, which is what a read of the balances wants.
+        arguments.append(op_id if op_id is not None else "")
 
         raw = await self._spend_lua()(
             keys=[
                 _bucket_key(user_id, pool, Window.FIVE_HOURS),
                 _bucket_key(user_id, pool, Window.FIVE_DAYS),
                 _overage_key(user_id),
+                # Never touched when the argument says no operation was named; an empty key
+                # says so rather than aliasing one of the three the script does use.
+                _op_key(user_id, op_id) if op_id is not None else "",
             ],
             args=arguments,
         )
