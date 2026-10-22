@@ -1,5 +1,9 @@
 # Evaluator audit — result
 
+Archived on 2026-10-22, when `eval/gold/v2/answers.jsonl` was regenerated, with the rest of the
+2026-10-21 measurement (`../`). `preregistration.md` is kept byte for byte so that the SHA-256 below
+still holds, so its paths are relative to where it was written, `eval/gold/v2/validation/audit/`.
+
 Run on 2026-10-21 under `preregistration.md` (SHA-256
 `fdf76ec8f03e35db9a77d78975749bd199d5e5bbb0008a1bf044952040e4fc6d`), which was committed before any
 result below existed (commit `18d19c3`). No judge call was made. Each evaluator and the reviewer
@@ -11,7 +15,7 @@ worked in a directory that held only:
 ## Outcome
 
 **No void criterion fired, so 0.7438 stands and the gate applies.** The rate meets the 0.70
-minimum, so `../../judge_agreement.json` is committed as `tools.judge_validation agree` wrote it,
+minimum, so `../judge_agreement.json` is committed as `tools.judge_validation agree` wrote it,
 and Arabic Tier 2 is no longer refused for this generation. As pre-registered, no Arabic Tier 2 run
 is made without the founder approving its spend.
 
@@ -47,7 +51,7 @@ V1 was checked on these points:
   a metric both raters scored almost constantly near 1.0. That is the mirror image of the 2026-10-20
   measurement, whose context metrics sat near 0.0.
 - **Two metrics are under 0.70 between judge and evaluator:** `answer_relevancy` 0.525 (Spearman
-  0.09) and `faithfulness` 0.60. `../../judge_agreement.json` publishes both as
+  0.09) and `faithfulness` 0.60. `../judge_agreement.json` publishes both as
   `below_floor_metrics` beside the headline. An Arabic Tier 2 number for either metric is weaker
   evidence than the headline suggests.
 - **Twelve judge-departs labels.** These are findings about the judge, not defects of the

@@ -10,7 +10,7 @@ the brief, the sheet and (for the reviewer) the 80 relevancy and faithfulness ju
 **No void criterion fired, so 0.6813 stands and the gate applies.** The rate is under the 0.70 minimum,
 so no `judge_agreement.json` is written for v2 and Arabic Tier 2 stays refused. As decided, that means
 nothing is certified for the Arabic judge on this generation; it is not a finding that the judge failed.
-The archived 0.8688 (`../archive-2026-09-09/`) is not substituted for it.
+The archived 0.8688 (`../../archive-2026-09-09/`) is not substituted for it.
 
 ## The four criteria
 
