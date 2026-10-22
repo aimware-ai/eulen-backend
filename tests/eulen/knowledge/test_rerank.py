@@ -88,14 +88,14 @@ async def test_a_requesting_actions_charge_takes_the_receipt_instead_of_the_plat
 
 
 async def test_an_unbilled_route_charges_nobody_even_when_an_action_asks() -> None:
-    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.4], "input_tokens": 217}))
+    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.4, 0.3], "input_tokens": 217}))
     charged: list[ModelCall] = []
 
     async def charge(call: ModelCall) -> None:
         charged.append(call)
 
     assert stage.record is None
-    await stage.rerank("query", [passage("a")], charge=charge)
+    await stage.rerank("query", [passage("a"), passage("b")], charge=charge)
     assert charged == []
 
 
@@ -130,14 +130,16 @@ async def test_each_billed_attempt_of_a_retried_call_is_charged_once(
 async def test_an_unverified_receipt_is_not_recorded_as_measured_or_free(
     tokens: object, caplog: pytest.LogCaptureFixture
 ) -> None:
-    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.1], "input_tokens": tokens}))
+    stage = hosted(
+        lambda _: httpx2.Response(200, json={"scores": [0.1, 0.2], "input_tokens": tokens})
+    )
     recorded: list[ModelCall] = []
 
     async def record(call: ModelCall) -> None:
         recorded.append(call)
 
     stage.record = record
-    await stage.rerank("query", [passage("a")])
+    await stage.rerank("query", [passage("a"), passage("b")])
     assert not recorded
     assert "cost unverified" in caplog.text
 
@@ -152,12 +154,12 @@ async def test_a_closed_account_never_reaches_the_hosted_provider() -> None:
         return False
 
     stage.allowed = closed
-    candidates = [passage("a")]
+    candidates = [passage("a"), passage("b")]
     assert await stage.rerank("query", candidates) == tuple(candidates)
 
 
 async def test_cancellation_records_the_received_usage_before_leaving() -> None:
-    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.1], "input_tokens": 217}))
+    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.1, 0.2], "input_tokens": 217}))
     entered = asyncio.Event()
     finish = asyncio.Event()
     recorded: list[ModelCall] = []
@@ -168,7 +170,7 @@ async def test_cancellation_records_the_received_usage_before_leaving() -> None:
         recorded.append(call)
 
     stage.record = record
-    pending = asyncio.create_task(stage.rerank("query", [passage("a")]))
+    pending = asyncio.create_task(stage.rerank("query", [passage("a"), passage("b")]))
     await entered.wait()
     pending.cancel()
     finish.set()
@@ -177,7 +179,9 @@ async def test_cancellation_records_the_received_usage_before_leaving() -> None:
     assert len(recorded) == 1
 
 
-def hosted(handler: Any, *, timeout: float = 1.0, retries: int = 0) -> HostedReranker:
+def hosted(
+    handler: Any, *, timeout: float = 1.0, retries: int = 0, hedge: float | None = None
+) -> HostedReranker:
     return HostedReranker(
         base_url="https://rerank.example/v1/inference",
         model="a/reranker",
@@ -185,6 +189,7 @@ def hosted(handler: Any, *, timeout: float = 1.0, retries: int = 0) -> HostedRer
         timeout_seconds=timeout,
         max_retries=retries,
         http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+        hedge_seconds=hedge,
     )
 
 
@@ -792,3 +797,88 @@ async def test_a_failure_without_a_json_receipt_is_logged_as_unverified_not_char
     assert await stage.rerank("query", candidates) == tuple(candidates)
     assert recorded == []
     assert "cost unverified" in caplog.text
+
+
+async def test_a_single_candidate_is_not_sent_to_the_route() -> None:
+    """One candidate has one order; a call would only spend time the rung's deadline needs."""
+
+    def unexpected(_request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError("a single candidate was sent to the rerank route")
+
+    only = [passage("a")]
+
+    assert await hosted(unexpected, timeout=5.0).rerank("q", only) == tuple(only)
+
+
+async def test_a_prompt_answer_sends_no_duplicate() -> None:
+    calls: list[int] = []
+
+    def fast(_request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        return httpx2.Response(200, json={"scores": [0.1, 0.9]})
+
+    ordered = await hosted(fast, timeout=5.0, hedge=1.0).rerank("q", [passage("a"), passage("b")])
+
+    assert [p.text for p in ordered] == ["b body", "a body"]
+    assert len(calls) == 1
+
+
+async def test_a_slow_request_is_hedged_and_only_the_answer_used_is_charged() -> None:
+    """A spike in one request costs the duplicate's latency, not the ceiling (`_post`); the
+    duplicate's receipt is charged, and the cancelled request, which returned none, is not."""
+    calls: list[int] = []
+
+    async def first_slow(_request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            await asyncio.sleep(10.0)
+        return httpx2.Response(200, json={"scores": [0.1, 0.9], "input_tokens": 50})
+
+    charged: list[ModelCall] = []
+
+    async def charge(call: ModelCall) -> None:
+        charged.append(call)
+
+    stage = hosted(first_slow, timeout=5.0, hedge=0.05)
+
+    async def record(call: ModelCall) -> None:  # pragma: no cover - the action is charged
+        raise AssertionError("the platform was charged for an action's rerank")
+
+    stage.record = record
+    started = time.monotonic()
+    ordered = await stage.rerank("q", [passage("a"), passage("b")], charge=charge)
+
+    assert [p.text for p in ordered] == ["b body", "a body"]
+    assert len(calls) == 2
+    assert time.monotonic() - started < 1.0
+    assert [call.input_tokens for call in charged] == [50]
+
+
+async def test_a_failed_slow_request_is_covered_by_its_duplicate() -> None:
+    calls: list[int] = []
+
+    async def first_fails_late(_request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            await asyncio.sleep(0.2)
+            raise httpx2.ConnectError("reset")
+        await asyncio.sleep(0.4)
+        return httpx2.Response(200, json={"scores": [0.1, 0.9]})
+
+    ordered = await hosted(first_fails_late, timeout=5.0, hedge=0.05).rerank(
+        "q", [passage("a"), passage("b")]
+    )
+
+    assert [p.text for p in ordered] == ["b body", "a body"]
+
+
+async def test_when_both_requests_fail_the_stage_keeps_the_produced_order() -> None:
+    async def always_fails(_request: httpx2.Request) -> httpx2.Response:
+        await asyncio.sleep(0.1)
+        raise httpx2.ConnectError("unreachable")
+
+    candidates = [passage("a"), passage("b")]
+
+    assert await hosted(always_fails, timeout=5.0, hedge=0.05).rerank("q", candidates) == tuple(
+        candidates
+    )

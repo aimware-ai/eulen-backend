@@ -715,6 +715,16 @@ class AppSettings(BaseSettings):
     the same provider account and the same failure modes, and a rerank that fails must cost the
     ordering rather than the answer (§10.5)."""
 
+    retrieval_reranker_hedge_seconds: float | None = Field(default=1.5, gt=0)
+    """How long a hosted rerank request may go unanswered before one duplicate is sent, and
+    whichever answers first is used (`rerank.HostedReranker._post`); `None` sends none.
+
+    Rerank latency is the provider's, not the payload's. In the 2026-10-22 replay of the gold
+    turns, two-document reranks ran from 0.4 s to the 5 s ceiling, and the same small call took
+    0.31 s at the median on a warm connection. 1.5 s sits above the warm p90 (0.54 s) and the
+    cold p90 (1.18 s), so a duplicate goes out on about a fifth of calls. Simulated over the
+    replay's latencies, it cuts five-second outcomes about tenfold. The order is unchanged."""
+
     retrieval_rerank_candidates: int = Field(default=40, gt=0)
     """How many candidates the rerank stage is asked to score, at most (§10.5).
 

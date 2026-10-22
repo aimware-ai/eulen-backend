@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from eulen.knowledge.external import pacing
+from eulen.knowledge.rerank import ORDERED_OUTCOMES
 from tools import free_stack_data as data
 from tools import free_stack_decide as decide
 from tools import free_stack_lattice as lattice
@@ -157,7 +158,7 @@ def usable(line: Mapping[str, Any] | None) -> bool:
         return False
     calls = line.get("rerank_calls") or ()
     return line.get("candidates") == 0 or (
-        bool(calls) and all(call["outcome"] == "reordered" for call in calls)
+        bool(calls) and all(call["outcome"] in ORDERED_OUTCOMES for call in calls)
     )
 
 
