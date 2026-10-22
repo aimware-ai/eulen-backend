@@ -20,6 +20,7 @@ from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import ComputePurpose, ModelCall
+from eulen.accounts.pricing.readiness import UnpricedConfigurationError
 from eulen.analytics.tinybird import CostEvent, CostLedgerStream
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
@@ -202,14 +203,18 @@ async def _hosted(settings: AppSettings, client: httpx2.AsyncClient) -> tuple[An
     return knowledge.reranker, register
 
 
-async def test_an_uncatalogued_reranker_is_never_allowed_to_spend() -> None:
-    """A model with no catalogued price could not be charged to anyone, so it is not called."""
+async def test_an_uncatalogued_reranker_is_refused_at_startup() -> None:
+    """A model with no catalogued price could not be charged to anyone, so the process that
+    would serve it does not start — rather than running every turn with the stage silently
+    switched off."""
     async with httpx2.AsyncClient() as client:
-        reranker, _ = await _hosted(
-            _billed_route(redis_url=None, retrieval_reranker_model="vendor/uncatalogued"), client
-        )
-        assert reranker.allowed is not None
-        assert await reranker.allowed() is False
+        with pytest.raises(UnpricedConfigurationError) as refused:
+            await _hosted(
+                _billed_route(redis_url=None, retrieval_reranker_model="vendor/uncatalogued"),
+                client,
+            )
+
+    assert "RETRIEVAL_RERANKER_MODEL=vendor/uncatalogued" in refused.value.problems[0]
 
 
 async def test_a_catalogued_reranker_may_spend_while_the_platform_fuse_is_open(
@@ -218,7 +223,20 @@ async def test_a_catalogued_reranker_may_spend_while_the_platform_fuse_is_open(
     async with httpx2.AsyncClient() as client:
         reranker, _ = await _hosted(_billed_route(redis_url=redis_url), client)
         assert reranker.allowed is not None
-        assert await reranker.allowed() is True
+        assert await reranker.allowed() is None
+
+
+async def test_a_reranker_is_priced_by_its_own_route_not_the_inference_account(
+    redis_url: str,
+) -> None:
+    """Text models served elsewhere still bill the rerank route's provider, so the gate reads
+    the route — pricing it under `INFERENCE_PROVIDER` would find no entry and stop the stage."""
+    async with httpx2.AsyncClient() as client:
+        reranker, _ = await _hosted(
+            _billed_route(redis_url=redis_url, inference_provider="another-provider"), client
+        )
+        assert reranker.allowed is not None
+        assert await reranker.allowed() is None
 
 
 async def test_a_rerank_no_action_asked_for_is_recorded_as_platform_reranking(

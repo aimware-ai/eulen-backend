@@ -8,13 +8,19 @@
 # key with a later `effective_from`, and the entry it supersedes stays so every ledger line
 # priced against it can be recomputed exactly (`ledger_lines.price_version`). `catalog.lock`
 # records each entry's content hash in file order, and `tests/eulen/accounts/pricing/test_catalog.py`
-# fails when an existing entry changes or is removed. After appending, regenerate the lock:
+# fails when an existing entry changes or is removed. `--lock` also refuses a new entry for a
+# key already priced that is dated at or before the entry it supersedes: that would reprice
+# instants already charged. A key the catalog has never priced may start at any date. After
+# appending, regenerate the lock:
 #
 #     uv run python -m eulen.accounts.pricing --lock
 #
 # **Effective-dated, never deploy-dated.** A call is priced by the entry in force at the
-# instant it started, so two workers on either side of a rolling deploy agree. Deploy an
-# entry before its `effective_from`; readiness reports a model whose price is about to lapse.
+# instant it started, so two workers on either side of a rolling deploy agree. Deploy a new
+# entry before its `effective_from`. Nothing warns ahead of a lapse: if no entry is in force
+# for a model the deployment names, readiness refuses to start and names the model, so a
+# lapse stops the process rather than mispricing a call. Keep an entry in force for every
+# model in use.
 #
 # **Rates are decimal strings with at most four decimal places**, so that
 # `tokens × rate ÷ 1,000,000` is exact at the ledger's ten decimal places and no rounding

@@ -61,8 +61,8 @@ import tempfile
 import traceback
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
@@ -220,6 +220,12 @@ DEFAULT_SEED: Final = 20260921
 DEFAULT_CONCURRENCY: Final = 4
 
 POST_TURN: Final = frozenset(purpose.value for purpose in POST_TURN_PURPOSES)
+"""How a post-turn cost was recognised before the row said so itself.
+
+Evidence measured from then on carries `post_turn` on every call (`CostEvent.post_turn`),
+set by the path that charged it. This is the reading of evidence measured before that: the
+purposes that only ever occur after a turn's answer. The memory embedding is not among them —
+it shares `embedding` with an upload's chunks — which is exactly why the flag exists."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,6 +241,52 @@ class Unit:
         return f"{self.scenario_id}|{self.language}|{self.dial.value}"
 
 
+class _Enqueued:
+    """The worker's queue, as far as one turn is concerned: it records the jobs instead.
+
+    The harness has the jobs but no broker — the runtime it builds is given `None` — so a
+    turn it drives would dispatch its post-turn work into nothing, and the measurement would
+    be of a turn that never did it. Standing this in for the pool keeps the dispatch where
+    production puts it: `extract_memory` enqueues the fact's embedding rather than making
+    the call itself (§11.4), so what the harness measures is what the enqueue names rather
+    than a list kept here that could drift from it.
+    """
+
+    def __init__(self) -> None:
+        self.jobs: list[tuple[str, tuple[str, ...]]] = []
+
+    async def enqueue_job(self, name: str, *arguments: str, _queue_name: str | None = None) -> None:
+        self.jobs.append((name, arguments))
+
+
+POST_TURN_JOBS: Final[dict[str, Callable[..., Awaitable[str]]]] = {
+    "embed_memory": chat_jobs.embed_memory
+}
+"""Every job a turn enqueues for after itself, by the name it is enqueued under.
+
+Only one, because the harness calls the other two itself: `_follow_up` enqueues the memory
+judge and the title after the conductor closes a turn, and the harness drives a turn
+without the conductor (`_run_unit`). What the judge then enqueues — the embedding of the
+fact it stored — is the queue's to run, and no harness call stands in for it.
+
+A name missing here is a job production runs and the measurement would not, which is the
+one failure this harness must never make quietly: `_drive_post_turn` raises rather than
+skipping it. Whoever adds a post-turn job that a turn dispatches adds it here too."""
+
+
+async def _drive_post_turn(context: dict[str, Any], queued: _Enqueued) -> None:
+    """Run what a turn enqueued, as the worker would, including anything those jobs enqueue."""
+    while queued.jobs:
+        name, arguments = queued.jobs.pop(0)
+        job = POST_TURN_JOBS.get(name)
+        if job is None:
+            raise RuntimeError(
+                f"A turn enqueued {name!r}, which this harness cannot drive; its cost would "
+                "be missing from the measurement."
+            )
+        await job(context, *arguments)
+
+
 async def _run_unit(
     runtime: Any,
     database: Database,
@@ -247,9 +299,11 @@ async def _run_unit(
 
     The turns are driven through `prepare`/`run` — what `chat/router.py` calls — and then
     `extract_memory` and `generate_title` are invoked with the runtime `worker.py` hands
-    them. `generate_title` guards on `thread.title_generated`, so calling it after every
-    turn is what the router does rather than an approximation of it: the job itself
-    decides that only the first turn pays for a title.
+    them, followed by whatever they enqueued (`_drive_post_turn`). `generate_title` guards
+    on `thread.title_generated`, so calling it after every turn is what the router does
+    rather than an approximation of it: the job itself decides that only the first turn pays
+    for a title. The fact's embedding is enqueued by the judge and never called directly, so
+    it reaches the measurement only through that queue.
     """
     async with database.session() as session:
         user = await session.get(User, user_id)
@@ -282,9 +336,16 @@ async def _run_unit(
             if event.kind is EventKind.ERROR:
                 return index, f"{unit.key} turn {turn['n']}: {event.data.get('code', 'unknown')}"
 
-        context = {chat_jobs.STATE_KEY: runtime}
+        # The post-turn work is what the retention pays for, and part of it is work another
+        # part dispatches: the judge enqueues the embedding of the fact it stored (§11.4)
+        # instead of making the call. The queue is this process's own so that the calls the
+        # measurement attributes to the turn are the ones production would make, taken from
+        # the places production takes them.
+        queued = _Enqueued()
+        context = {chat_jobs.STATE_KEY: replace(runtime, queue=queued, queue_of=lambda name: name)}
         await chat_jobs.extract_memory(context, str(prepared.user_message_id))
         await chat_jobs.generate_title(context, str(prepared.thread.id))
+        await _drive_post_turn(context, queued)
 
         async with database.session() as session:
             generation = await session.get(Generation, prepared.generation_id)
@@ -1120,6 +1181,7 @@ async def measure(
     by_id = {s["id"]: s for s in scenarios}
     scratch_database = ScratchDatabase(base.database_url, prefix="eulen_calibration")
     failures: list[str] = []
+    lost = 0
     index: list[dict[str, Any]] = []
 
     directory.mkdir(parents=True, exist_ok=True)
@@ -1142,10 +1204,11 @@ async def measure(
                 # `inputs` as one whose configuration is unknown rather than refusing it: the
                 # harness runs beside the record it is about to replace, and a reader that
                 # refused the old shape could never produce the new one.
+                stream = build_cost_ledger_stream(settings, http)
                 metering = CreditService(
                     settings,
                     BucketEngine(redis),
-                    build_cost_ledger_stream(settings, http),
+                    stream,
                     database=database,
                     overage_purchasable=False,
                 )
@@ -1234,13 +1297,26 @@ async def measure(
                             )
 
                     await asyncio.gather(*(worker(i) for i in range(max(1, concurrency))))
+                    # The stream's own count of rows it could not append: a call the
+                    # collector never saw because the request never reached it.
+                    lost = stream.lost_events
                 finally:
                     await database.dispose()
                     await redis.close()
         finally:
             await scratch_database.drop()
         rows = list(collector.rows)
-        refused = collector.refused
+        refused = collector.refused_rows
+
+    if refused or lost:
+        # A row that never arrived is a call the measurement did not see, and the turns it
+        # belonged to would then be summed from a partial stream — a hold sized below what
+        # the traffic costs. Recorded as a failure so `derive` refuses the evidence for the
+        # same reason it refuses a failed unit.
+        failures.append(
+            f"incomplete cost stream: {refused} row(s) refused by the collector, "
+            f"{lost} failed to append"
+        )
 
     calls = directory / "calls.jsonl"
     with calls.open("w", encoding="utf-8") as handle:
@@ -1281,17 +1357,41 @@ def _lines(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
+def _is_post_turn(call: Mapping[str, Any]) -> bool:
+    """Whether one measured call is work its turn's retention pays for (§11.3).
+
+    The row says so itself where it can (`CostEvent.post_turn`). Evidence measured before
+    that flag existed does not carry it and is read by purpose, which is how this was
+    derived until the memory embedding showed a purpose cannot decide it.
+    """
+    recorded = call.get("post_turn")
+    if recorded is not None:
+        return bool(recorded)
+    return call["purpose"] in POST_TURN
+
+
 def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]) -> dict[str, Any]:
     """The calibration record `directory`'s evidence supports, for `key`.
 
     Every turn in `turns.jsonl`, in its order: the sum of every call the turn caused — the
-    answer, the router, the memory judge, the title — and, separately, the sum of the two
-    that run after it, which its retention pays for. Dated by the last call measured, so the
-    same evidence always yields the same record.
+    answer, the router, the memory judge, the title, the memory embedding — and, separately,
+    the sum of the three that run after it, which its retention pays for. Dated by the last
+    call measured, so the same evidence always yields the same record.
+
+    **What is post-turn is read from the row, not inferred from its purpose.** The judge and
+    the title have purposes of their own, but the memory embedding's purpose is shared with an
+    upload's chunks — which belong to the turn that uploaded them — so only the row can say
+    which it was (`_is_post_turn`). Reading by purpose instead counted the embedding into the
+    turn and out of the retention, which measured both figures wrong in the same direction.
 
     `inputs` is the measurement's own record of what it ran under, copied in unchanged. It is
     a parameter rather than read here so that the record is a function of its evidence and
     nothing else — the caller has already had to decide what a measurement without one means.
+
+    **An indexed turn with no measured call is refused, not skipped.** `turns.jsonl` is the
+    list of turns the run drove; a turn with no call was driven and not measured. Dropping it
+    would quietly shrink the sample — one dial could lose half its turns and still derive as
+    if it had not — so the evidence is refused instead.
     """
     index = _lines(directory / "turns.jsonl")
     calls = _lines(directory / "calls.jsonl")
@@ -1306,7 +1406,7 @@ def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]
             int(call["cached_input_tokens"]),
             int(call["output_tokens"]),
         )
-        for bucket in (whole, after) if call["purpose"] in POST_TURN else (whole,):
+        for bucket in (whole, after) if _is_post_turn(call) else (whole,):
             total = bucket[reservation]
             for position, value in enumerate(triple):
                 total[position] += value
@@ -1315,7 +1415,10 @@ def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]
     for row in index:
         reservation = row["reservation_id"]
         if reservation not in whole:
-            continue
+            raise ValueError(
+                f"turn {reservation} is indexed but has no measured call: the evidence does "
+                "not describe the turns it names"
+            )
         turns[row["dial"]].append(whole[reservation])
         post_turn.append(after[reservation])
     measured_on = (
@@ -1439,10 +1542,20 @@ def _derived(directory: Path) -> tuple[ModelKey, dict[str, Any]] | str:
         # A run that lost units lost the turns that failed, which are not a random sample of
         # them: a hold derived from what survived would sit below what the traffic costs.
         return f"{where} records failed units, and an incomplete measurement is not calibrated from"
+    if document.get("calls_refused"):
+        # The same argument one level down: a refused cost row is a call missing from a turn
+        # that otherwise looks measured.
+        return (
+            f"{where} records {document['calls_refused']} refused cost row(s), and an "
+            "incomplete measurement is not calibrated from"
+        )
     inputs = _recorded_inputs(document)
     if isinstance(inputs, str):
         return f"{where}: {inputs}"
-    record = calibration_record(directory, key, inputs)
+    try:
+        record = calibration_record(directory, key, inputs)
+    except ValueError as failure:
+        return f"{where}: {failure}"
     missing = [dial for dial, values in record["turns"].items() if not values]
     if missing:
         return f"no measured turns at dial(s): {missing}"

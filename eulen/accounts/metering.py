@@ -856,6 +856,22 @@ class LedgerLine(Base, UserScopedMixin):
     """True where the measure is the local estimate rather than the provider's report: a
     stream the student stopped before the provider's `usage` block arrived (§18.5)."""
 
+    post_turn: Mapped[bool] = mapped_column(
+        Boolean, server_default=sql_text("false"), nullable=False
+    )
+    """True where this cost is work its turn caused after answering (§11.3) — the memory
+    judge, the title, the memory embedding — which the turn's retention pays for.
+
+    **Recorded, not derived.** The judge and the title could be recognised by purpose, but
+    the memory embedding cannot: it is embedded with `Purpose.EMBEDDING`, the purpose an
+    upload's chunks carry inside their own turn. So the path that charged it says so here
+    (`accounts.ledger.Line.post_turn`), and a turn's retention can be recomputed from its
+    lines alone — the same audit §18.6's exactness rests on for the charge itself.
+
+    Lines written before migration 0048 read as false. Every one of them was charged before
+    the retention was measured against them, so none is misread as a cost the retention has
+    to cover a second time."""
+
     price_version: Mapped[str] = mapped_column(nullable=False)
     """The catalog entry this line was priced by (`eulen/accounts/pricing/catalog.lock`)."""
 

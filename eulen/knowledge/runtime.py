@@ -33,11 +33,11 @@ rather than an inconsistency.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Final
-from urllib.parse import urlsplit
 
 import httpx2
 
@@ -45,7 +45,8 @@ from config.base import AppSettings
 from eulen.accounts.credits import CreditService
 from eulen.accounts.fuse import SpendFuse
 from eulen.accounts.ledger import ComputePurpose, ModelCall
-from eulen.accounts.pricing.catalog import ModelKey, ModelKind, UnpricedError, default_catalog
+from eulen.accounts.pricing.catalog import ModelKind, UnpricedError, default_catalog
+from eulen.accounts.pricing.routes import reranker_key
 from eulen.analytics.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
@@ -80,6 +81,8 @@ from eulen.knowledge.sources import DescentBudget, SourceRegistry
 
 STATE_ATTRIBUTE: Final = "knowledge"
 """Where the runtime lives on `app.state`."""
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,31 +308,50 @@ def build_knowledge_runtime(
     # rather than a branch at each call site (§32.44).
     # Other hosts can be self-hosted CPU/GPU services without per-token billing. Do not
     # apply DeepInfra prices to those services merely because they use the same model.
-    billed_reranker = (urlsplit(settings.retrieval_reranker_base_url or "").hostname or "").rstrip(
-        "."
-    ) == "api.deepinfra.com"
+    rerank_key = reranker_key(settings)
 
     async def record_rerank(call: ModelCall) -> None:
         await metering.record_platform_call(
             purpose=ComputePurpose.RERANKING, call=call, at=datetime.now(UTC)
         )
 
-    async def rerank_allowed() -> bool:
+    async def rerank_allowed() -> str | None:
+        """Why the stage may not spend right now, or `None` when it may (§18.3, §32.44).
+
+        A route Eulen pays per token for is gated on two things: a price it can charge
+        against, and the spend fuse. The price is looked up per turn rather than trusted
+        from startup — `readiness` already refuses a deployment that starts unpriced, so a
+        lookup that fails here is a mid-process catalog change, not a configuration error.
+        Either refusal keeps the produced order, and each names itself in the recorded
+        outcome so a pricing gap cannot read as an account problem.
+        """
+        assert rerank_key is not None
         moment = datetime.now(UTC)
         try:
-            price = default_catalog().model_price(
-                ModelKey(
-                    settings.inference_provider,
-                    settings.retrieval_reranker_model or "",
-                    settings.inference_service_tier,
-                ),
-                moment,
-            )
+            price = default_catalog().model_price(rerank_key, moment)
         except UnpricedError:
-            return False
-        return price.kind is ModelKind.RERANKING and not await metering.fuse.closed(
-            metering.spend_account(None), moment
-        )
+            logger.error(
+                "Reranker route is billed but has no price in force; the stage is degraded",
+                extra={
+                    "reranker_provider": rerank_key.provider,
+                    "reranker_model": rerank_key.model,
+                    "reranker_service_tier": rerank_key.service_tier,
+                },
+            )
+            return "unpriced"
+        if price.kind is not ModelKind.RERANKING:
+            logger.error(
+                "Reranker model is catalogued as another kind; the stage is degraded",
+                extra={
+                    "reranker_provider": rerank_key.provider,
+                    "reranker_model": rerank_key.model,
+                    "reranker_catalogued_as": price.kind.value,
+                },
+            )
+            return "unpriced"
+        if await metering.fuse.closed(metering.spend_account(None), moment):
+            return "account_unavailable"
+        return None
 
     reranker = rerank.build(
         model=settings.retrieval_reranker_model,
@@ -342,8 +364,8 @@ def build_knowledge_runtime(
         timeout_seconds=settings.retrieval_reranker_timeout_seconds,
         max_retries=settings.retrieval_reranker_max_retries,
         http_client=client,
-        record=record_rerank if billed_reranker else None,
-        allowed=rerank_allowed if billed_reranker else None,
+        record=record_rerank if rerank_key is not None else None,
+        allowed=rerank_allowed if rerank_key is not None else None,
     )
     resolver = LanguageResolver(arabic_ratio=settings.arabic_verification_ratio)
     policy = build_fetch_policy(settings)

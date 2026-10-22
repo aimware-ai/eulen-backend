@@ -842,10 +842,14 @@ application no longer reads them.
    endpoint beside the existing ones (§6's Stripe secret is unchanged). Without them a
    delayed payment is never granted and a refund or chargeback takes nothing back.
 
-**The Tinybird datasource needs seven new columns** for the stream to land: `provider`,
-`model`, `price_version`, `attribution`, `cause`, `estimated` and `audio_seconds`
-(`eulen/analytics/tinybird.py`). Add them before deploying; an append the datasource
-rejects is lost from the analytical copy, and the nightly reconciliation will say so.
+**The Tinybird datasource needs eleven columns** for the whole stream to land: the seven
+below, the three §25.3 conversation dimensions, and `post_turn` — `provider`, `model`,
+`price_version`, `attribution`, `cause`, `estimated`, `audio_seconds`, `thread_depth`,
+`language`, `passage_count`, `post_turn` (`eulen/analytics/tinybird.py`). Add them before
+deploying; an append the datasource rejects is lost from the analytical copy, and the nightly
+reconciliation will say so. `post_turn` is what marks a row as work its turn's retention pays
+for — the memory judge, the title and the memory embeddings — because the embedding shares
+its purpose with an upload's chunks, which belong to the turn that uploaded them.
 
 ### Company-borne cost — what to set at each vendor, and when to raise a ceiling
 

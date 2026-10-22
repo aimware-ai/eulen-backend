@@ -285,6 +285,75 @@ def test_appending_an_entry_keeps_the_lock_and_lock_pins_it(
     assert catalog_module.main(["--check"]) == 1  # an edit, which the lock refuses
 
 
+def test_a_comment_beside_a_pin_is_not_a_version(tmp_path: Path) -> None:
+    """The header, an indented note and a note trailing a pin are commentary, not versions."""
+    lock_path = tmp_path / "catalog.lock"
+    lock_path.write_text(
+        "# header\n  # an indented note\n0123456789ab  # pinned 2026-10-01\n\nba9876543210\n",
+        encoding="utf-8",
+    )
+
+    assert locked_versions(lock_path) == ("0123456789ab", "ba9876543210")
+
+
+def test_a_lock_line_that_is_not_an_entry_version_is_refused(tmp_path: Path) -> None:
+    lock_path = tmp_path / "catalog.lock"
+    lock_path.write_text("0123456789ab\nnot-a-version\n", encoding="utf-8")
+
+    with pytest.raises(CatalogError, match="not a 12-hex"):
+        locked_versions(lock_path)
+
+
+def test_a_backdated_entry_is_refused_and_the_lock_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entry dated before the one in force reprices instants already charged."""
+    catalog_path = tmp_path / "catalog.toml"
+    lock_path = tmp_path / "catalog.lock"
+    catalog_path.write_text(_catalog(_model()), encoding="utf-8")
+    monkeypatch.setattr(catalog_module, "CATALOG_PATH", catalog_path)
+    monkeypatch.setattr(catalog_module, "LOCK_PATH", lock_path)
+    assert catalog_module.main(["--lock"]) == 0
+    pinned = lock_path.read_text(encoding="utf-8")
+
+    catalog_path.write_text(
+        _catalog(_model(), _model(effective_from="2025-12-01T00:00:00Z", input_rate="0.05")),
+        encoding="utf-8",
+    )
+
+    assert catalog_module.main(["--check"]) == 1
+    assert catalog_module.main(["--lock"]) == 1
+    assert lock_path.read_text(encoding="utf-8") == pinned
+
+
+def test_a_backdated_vendor_rate_is_refused() -> None:
+    def entry(effective_from: str) -> str:
+        return f"""
+[[vendor]]
+vendor = "brave"
+effective_from = "{effective_from}"
+usd_per_1000 = "5"
+source = "test"
+evidence = "test"
+"""
+
+    original = parse(_catalog(entry("2026-01-01T00:00:00Z")))
+    later = parse(_catalog(entry("2026-01-01T00:00:00Z"), entry("2026-06-01T00:00:00Z")))
+    earlier = parse(_catalog(entry("2026-01-01T00:00:00Z"), entry("2025-06-01T00:00:00Z")))
+
+    assert lock_violations(later, original.versions) == []
+    assert lock_violations(earlier, original.versions)
+
+
+def test_a_key_the_catalog_has_never_priced_may_start_at_any_date() -> None:
+    """Readiness refuses to serve a model with no entry in force, so no charge can depend on
+    the date a first entry picks."""
+    original = parse(_catalog(_model()))
+    added = parse(_catalog(_model(), _model(model="other", effective_from="2025-01-01T00:00:00Z")))
+
+    assert lock_violations(added, original.versions) == []
+
+
 def test_the_catalog_is_parsed_once_per_process() -> None:
     assert default_catalog() is default_catalog()
 

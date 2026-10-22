@@ -298,6 +298,15 @@ class CostEvent:
     estimated: bool = False
     """Whether the measure is a local estimate — a stream stopped before its usage block."""
 
+    post_turn: bool = False
+    """Whether this row is work the turn caused after answering, which its retention pays
+    for (§11.3): the memory judge, the title, the memory embedding.
+
+    **Carried because no column can stand in for it.** The purpose names the memory judge and
+    the title; the embedding shares `embedding` with an upload's chunks, which belong to
+    their turn. A reader summing a turn's retention therefore needs this flag, and every row
+    that is not post-turn work answers `false` — the identity of a sum over it."""
+
     activity: Activity = Activity.PRODUCT
     """§32.72's second dimension: which piece of work this spend belongs to.
 
@@ -390,6 +399,7 @@ class CostEvent:
             "attribution": self.attribution or "",
             "cause": self.cause or "",
             "estimated": self.estimated,
+            "post_turn": self.post_turn,
             "audio_seconds": 0,
         }
         match self.measure:
@@ -607,11 +617,23 @@ class CostLedgerStream:
         self._api_url = api_url.rstrip("/") if api_url else None
         self._token = token
         self._datasource = datasource
+        self._lost_events = 0
 
     @property
     def is_configured(self) -> bool:
         """Whether both the endpoint and the token were supplied. No I/O."""
         return self._api_url is not None and self._token is not None
+
+    @property
+    def lost_events(self) -> int:
+        """Rows this stream has failed to append since it was built.
+
+        Nothing in a student's turn reads this — an append never fails one (§25.2, `record`).
+        It exists for a harness that measures a run by reading this stream: a row that never
+        arrived is a call the measurement did not see, and a calibration derived from a
+        partial stream is a hold sized below what the traffic costs.
+        """
+        return self._lost_events
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}"}
@@ -642,6 +664,7 @@ class CostLedgerStream:
             )
             response.raise_for_status()
         except (httpx2.HTTPError, httpx2.InvalidURL) as error:
+            self._lost_events += len(events)
             logger.warning(
                 "Cost-ledger append failed",
                 extra={"analytics_error": type(error).__name__, "event_count": len(events)},
