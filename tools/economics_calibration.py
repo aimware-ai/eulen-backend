@@ -417,15 +417,33 @@ def _citations_sends(module: Any) -> dict[str, Any]:
     return {
         "instruction": module.CORRECTIVE_INSTRUCTION,
         # The failed citations a retry names, one of each kind, where the module lists them.
+        # The failed citations a retry names, one of each kind, and the passage words it offers
+        # for a near miss, where the module lists them.
         "named": (
             module.corrective(
                 [
-                    module.Citation("a", 1, None, (0, 1), verdict=verdict)
+                    module.Citation(
+                        "cells divide into two daughter cell",
+                        1,
+                        3 if verdict is module.Verdict.PAGE_MISMATCH else None,
+                        (0, 1),
+                        verdict=verdict,
+                    )
                     for verdict in module.Verdict
                     if verdict is not module.Verdict.VERIFIED
-                ]
+                ],
+                [
+                    module.Passage(
+                        chunk_id=uuid.UUID(int=1),
+                        document_id=uuid.UUID(int=2),
+                        document_title="Cell Biology",
+                        text="In mitosis, cells divide into two daughter cells alike.",
+                        disclosure="course material",
+                        score=1.0,
+                    )
+                ],
             )
-            if hasattr(module, "corrective")
+            if hasattr(module, "closest")
             else None
         ),
         "released": [

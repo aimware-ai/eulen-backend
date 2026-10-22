@@ -283,3 +283,58 @@ def test_a_long_failed_quotation_is_cut_in_the_correction() -> None:
 
 def test_with_no_violation_the_correction_is_the_instruction_alone() -> None:
     assert citations.corrective([]) == citations.CORRECTIVE_INSTRUCTION
+
+
+def test_a_near_miss_is_shown_the_words_the_passage_holds() -> None:
+    """A name with a letter changed was repeated on the retry until the answer was released
+    uncited (2026-10-22). Shown the passage's own words, the model can copy them."""
+    held = "تهدف هذه الدراسة إلى إبراز البيئة الاجتماعية في منجز الببغاء الشعري وأثرها."
+    shown = Passage(
+        chunk_id=CHUNK_ID,
+        document_id=uuid.uuid4(),
+        document_title="t",
+        text=held,
+        disclosure="course material",
+        score=1.0,
+    )
+    failed = _failed(
+        "تهدف هذه الدراسة إلى إبراز البيئة الاجتماعية في منجز البغبغاء الشعري",
+        1,
+        citations.Verdict.QUOTE_NOT_FOUND,
+    )
+
+    line = citations.corrective([failed], [shown]).splitlines()[-1]
+
+    assert "these words are not in passage 1" in line
+    assert "منجز الببغاء الشعري" in line
+
+
+def test_words_the_passage_does_not_hold_get_no_suggestion() -> None:
+    """Offering the nearest words of an unrelated passage would invite the model to attach its
+    claim to text that says something else."""
+    assert citations.closest(BODY, "the global burden of influenza fell after vaccination") is None
+    line = citations.corrective(
+        [_failed("the global burden of influenza fell", 1, citations.Verdict.QUOTE_NOT_FOUND)],
+        [passage()],
+    ).splitlines()[-1]
+    assert "closest" not in line
+
+
+def test_emphasis_written_into_a_quotation_is_shown_without_it() -> None:
+    held = "Microbiota could be restored after standard treatment for C. trachomatis in most women."
+
+    assert (
+        citations.closest(held, "could be restored after standard treatment for *C. trachomatis*")
+        == "could be restored after standard treatment for C. trachomatis"
+    )
+
+
+def test_an_invisible_mark_in_the_source_does_not_fail_an_exact_quotation() -> None:
+    """A right-to-left mark between two words renders as nothing; a model quoting what it read
+    cannot reproduce it (2026-10-22 generation, an Arabic answer released uncited for it)."""
+    body = "من حيث وقت الأخذ " + "\u200f" + "بالشفعة بعد العلم بها"
+    answer = '"من حيث وقت الأخذ بالشفعة بعد العلم بها" [1]'
+
+    verification = citations.verify(answer, [passage()], chunks(page=None, body=body))
+
+    assert verification.passed

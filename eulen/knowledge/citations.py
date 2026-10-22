@@ -55,6 +55,7 @@ fuzzy match; widening it would be widening the guarantee.
 
 from __future__ import annotations
 
+import difflib
 import logging
 import re
 import uuid
@@ -344,19 +345,60 @@ def withdrawn(citations: Sequence[Citation]) -> tuple[Citation, ...]:
     return tuple(citation for citation in citations if not citation.verified)
 
 
-def corrective(violations: Sequence[Citation]) -> str:
+CLOSEST_FLOOR: Final = 0.6
+"""How alike a passage's words must read to a failed quotation before the correction offers
+them (`closest`, `difflib`'s ratio). Below it the quotation is not a near miss but words the
+passage does not hold, and offering the passage's nearest words would invite the model to
+attach the quotation to text that says something else."""
+
+
+def closest(passage: str, quote: str) -> str | None:
+    """The run of `passage`'s words that reads most like `quote`, or `None` where none is close.
+
+    **A help to the retry, never to the check.** A near miss is the commonest failed quotation:
+    a name with one letter changed ("البغبغاء" for "الببغاء"), an Arabic word in another
+    spelling ("دلاله احصائيه" for "دلالة إحصائية"), emphasis written into the quotation
+    ("*C. trachomatis*"). Told only that the words are not in the passage, the model repeated
+    them. Shown the words the passage does hold, it can copy them. Verification still asks for
+    a literal substring (`verify`). This only shows the model the substring it nearly wrote.
+
+    Windows of the passage's words around the quotation's length are scored by `difflib`'s
+    ratio, with its cheap upper bounds tried first. It runs only on the retry path, over one
+    passage per failed quotation.
+    """
+    words = text_tools.comparable(passage).split(" ")
+    target = text_tools.comparable(quote)
+    if not target or not words or words == [""]:
+        return None
+    length = len(target.split(" "))
+    best, best_ratio = None, CLOSEST_FLOOR
+    matcher = difflib.SequenceMatcher(autojunk=False)
+    matcher.set_seq2(target)
+    for size in range(max(1, length - 2), length + 3):
+        for start in range(0, max(1, len(words) - size + 1)):
+            candidate = " ".join(words[start : start + size])
+            matcher.set_seq1(candidate)
+            if matcher.real_quick_ratio() < best_ratio or matcher.quick_ratio() < best_ratio:
+                continue
+            ratio = matcher.ratio()
+            if ratio > best_ratio:
+                best, best_ratio = candidate, ratio
+    return best
+
+
+def corrective(violations: Sequence[Citation], passages: Sequence[Passage] = ()) -> str:
     """`CORRECTIVE_INSTRUCTION`, followed by each failed citation and why it failed.
 
     One line per violation, in the order the answer made them: the quotation as the answer
     wrote it (cut at `QUOTE_IN_CORRECTION`), its citation, and the reason in the words the
     model can act on: the words are not in that passage, there is no such passage, or the
-    passage is not from that page.
+    passage is not from that page. `passages` are the numbered passages the citations
+    refer to. Where a quotation was not in its passage and the passage holds words close to it
+    (`closest`), the line also gives those words.
     """
     lines: list[str] = []
     for citation in violations:
-        quote = citation.quote
-        if len(quote) > QUOTE_IN_CORRECTION:
-            quote = quote[:QUOTE_IN_CORRECTION].rstrip() + "…"
+        quote = _cut(citation.quote)
         page = f", p. {citation.page}" if citation.page is not None else ""
         if citation.verdict is Verdict.UNKNOWN_PASSAGE:
             reason = f"there is no passage {citation.index}"
@@ -364,10 +406,21 @@ def corrective(violations: Sequence[Citation]) -> str:
             reason = f"passage {citation.index} does not come from page {citation.page}"
         else:
             reason = f"these words are not in passage {citation.index}"
+            if 1 <= citation.index <= len(passages):
+                near = closest(passages[citation.index - 1].text, citation.quote)
+                if near is not None:
+                    reason += f'; the closest words it holds are "{_cut(near)}"'
         lines.append(f'- "{quote}" [{citation.index}{page}]: {reason}.')
     if not lines:
         return CORRECTIVE_INSTRUCTION
     return "\n\n".join((CORRECTIVE_INSTRUCTION, "\n".join(lines)))
+
+
+def _cut(quote: str) -> str:
+    """`quote`, cut at `QUOTE_IN_CORRECTION` characters with an ellipsis where it was longer."""
+    if len(quote) > QUOTE_IN_CORRECTION:
+        return quote[:QUOTE_IN_CORRECTION].rstrip() + "…"
+    return quote
 
 
 def log_outcome(verification: Verification, *, attempt: int) -> None:
@@ -389,12 +442,14 @@ def log_outcome(verification: Verification, *, attempt: int) -> None:
 
 __all__ = [
     "CITATION_PATTERN",
+    "CLOSEST_FLOOR",
     "CORRECTIVE_INSTRUCTION",
     "QUOTATION_MARKS",
     "QUOTE_IN_CORRECTION",
     "Citation",
     "Verdict",
     "Verification",
+    "closest",
     "corrective",
     "extract",
     "log_outcome",

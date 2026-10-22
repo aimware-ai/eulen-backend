@@ -71,6 +71,15 @@ upstream language flags are demonstrably noisy.
 
 _WHITESPACE: Final = re.compile(r"\s+")
 
+_INVISIBLE: Final = re.compile("[­؜​‎‏‪-‮⁦-⁩﻿]")
+"""Characters that render as nothing: the soft hyphen, the bidirectional marks and controls
+(ALM, LRM, RLM, the embeddings and overrides, the isolates), the zero-width space and the byte
+order mark. A source can carry them between words a reader sees as adjacent. A gold abstract
+held a right-to-left mark inside "الأخذ ‏بالشفعة", and a model quoting what it read cannot
+reproduce what it cannot see. The zero-width joiner and non-joiner are not here: they change
+how Arabic and Persian letters join, so they are visible, and dropping them would equate two
+spellings."""
+
 LETTER: Final = re.compile(r"[^\W\d_]", re.UNICODE)
 """Any alphabetic character of any script."""
 
@@ -200,17 +209,23 @@ def to_tsquery(configuration: str, query: str | Any) -> Any:
 def comparable(value: str) -> str:
     """One string, in the form §10.12's substring check compares (§10.12, §32.38).
 
-    NFC and collapsed whitespace, and **nothing else**. See this module's docstring: the
-    guarantee is a literal substring, so widening this function is widening the guarantee,
-    and a fuzzy match here would make `message_citations.verified` a record of something
-    weaker than what §6.2 promised.
+    NFC, collapsed whitespace and no invisible characters (`_INVISIBLE`), and **nothing
+    else**. See this module's docstring: the guarantee is a literal substring, so widening this
+    function is widening the guarantee, and a fuzzy match here would make
+    `message_citations.verified` a record of something weaker than what §6.2 promised.
 
     NFC rather than NFKC — the direction matters. NFKC folds compatibility characters, so
     a ligature or a presentation form would compare equal to its decomposition and a
     quotation would pass against text that does not literally contain it. NFC only
     composes what is canonically the same character, which is what "the same string" means.
+
+    **An invisible character is dropped for the reason whitespace is collapsed** (2026-10-22).
+    Two strings that differ only by a character that renders as nothing are the same string to
+    every reader. One of the 2026-10-22 generation's uncited Arabic answers had quoted its
+    passage exactly, except for a right-to-left mark the source held between two words.
+    Nothing visible is equated, so the check stays literal.
     """
-    return _WHITESPACE.sub(" ", unicodedata.normalize("NFC", value)).strip()
+    return _WHITESPACE.sub(" ", _INVISIBLE.sub("", unicodedata.normalize("NFC", value))).strip()
 
 
 def contains(haystack: str, needle: str) -> int:
