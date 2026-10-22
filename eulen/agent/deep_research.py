@@ -375,9 +375,10 @@ async def start(
     if entitlements.deep_research is DeepResearchAccess.LIMITED:
         # Serialise this student's Mach admissions for the rest of the transaction, so the
         # count and the insert it permits are one decision: two concurrent starts would
-        # otherwise both read room for the single run and both take it. It is the same lock
-        # `credit_service.reserve` takes, taken here only because the allowance is counted
-        # *before* that call (§12.4) — re-locking the same row in the same transaction is free.
+        # otherwise both read room for the single run and both take it. This is the caller's
+        # own transaction, and the row it locks is the student's — the admission itself
+        # serialises separately, on `lock_admission` (`eulen.data.locks`), because it cannot
+        # hold the row a caller's transaction is already waiting to commit.
         await lock_account(session, user.id)
         window_start = moment - timedelta(days=5)
         if (
@@ -394,7 +395,6 @@ async def start(
         session, thread_id, limit=settings.agent_context_max_messages
     )
     admission = await credit_service.reserve(
-        session,
         subscription,
         action=Action.DEEP_RESEARCH,
         now=moment,

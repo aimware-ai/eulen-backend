@@ -160,8 +160,10 @@ async def test_the_lines_that_are_estimates_are_reported_beside_the_divergence(
             user_id=user.id,
             action=Action.HIGH_REASONING_MESSAGE,
             held_credits=Decimal("5"),
-            from_overage=False,
         )
+        # The hold landed: the call was made and abandoned in flight, so its row is the one
+        # a movement left, not the one an admission had yet to land (§18.5).
+        await ledger.admit(session, reservation_id, from_overage=False)
         await ledger.write_lines(
             session,
             [
@@ -234,8 +236,10 @@ async def test_the_actions_that_died_mid_flight_are_reported_as_a_bound(
                 user_id=user.id,
                 action=Action.HIGH_REASONING_MESSAGE,
                 held_credits=held,
-                from_overage=False,
             )
+            # A swept hold is one that landed — credits gone from the bucket — and whose
+            # outcome died with its process. `release` acts on exactly that state.
+            await ledger.admit(session, reservation.id, from_overage=False)
             # Two swept holds, each carrying the bound `release` derives from its hold, and one
             # ordinary release — which knows what it spent and therefore carries no bound.
             await ledger.release(

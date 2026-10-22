@@ -66,15 +66,12 @@ async def test_the_sweep_returns_retentions_releases_stranded_holds_and_reschedu
     subscription = plan(student, Tier.IDLE)  # the plan a sweep resolves for this student
     now = datetime.now(UTC)
     async with database.session() as session:
-        turn = await metering.reserve(
-            session, subscription, action=Action.MEDIUM_REASONING_MESSAGE, now=now
-        )
+        turn = await metering.reserve(subscription, action=Action.MEDIUM_REASONING_MESSAGE, now=now)
         assert turn.reservation is not None
         await metering.settle(
             session, subscription, reservation=turn.reservation, at=now, retain=True
         )
         stranded = await metering.reserve(
-            session,
             subscription,
             action=Action.ATTACHMENT_PROCESSING,
             now=now,
@@ -82,7 +79,6 @@ async def test_the_sweep_returns_retentions_releases_stranded_holds_and_reschedu
         )
         assert stranded.reservation is not None
         fresh = await metering.reserve(
-            session,
             subscription,
             action=Action.ATTACHMENT_PROCESSING,
             now=now,
@@ -102,7 +98,10 @@ async def test_the_sweep_returns_retentions_releases_stranded_holds_and_reschedu
 
     outcome = await sweep_holds({CONTEXT_METERING: metering, CONTEXT_DATABASE: database})
 
-    assert outcome == "retentions_closed=1 holds_released=1"
+    # `movements_applied=0`: the sweep's third closure is the outbox's backstop, and every
+    # movement these two closures queued landed at its own commit. What it recovers is a
+    # row whose apply never ran — pinned in `test_movements.py`, not here.
+    assert outcome == "retentions_closed=1 holds_released=1 movements_applied=0"
     assert (await _entry(database, turn.reservation.id)).retention_closed_at is not None
     assert (await _entry(database, stranded.reservation.id)).status is LedgerStatus.RELEASED
     assert (await _entry(database, fresh.reservation.id)).status is LedgerStatus.RESERVED
@@ -120,7 +119,7 @@ async def test_the_sweep_returns_retentions_releases_stranded_holds_and_reschedu
     assert scheduled[0].next_run_at > now
 
     again = await sweep_holds({CONTEXT_METERING: metering, CONTEXT_DATABASE: database})
-    assert again == "retentions_closed=0 holds_released=0"
+    assert again == "retentions_closed=0 holds_released=0 movements_applied=0"
 
 
 async def test_the_dispatcher_seeds_the_sweep_once(database: Database) -> None:

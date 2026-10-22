@@ -113,7 +113,10 @@ async def _process(runtime: BillingRuntime, database: Database, event_id: str) -
             event.last_error = None
     except Exception as error:
         async with database.session() as recording:
-            failed = await recording.get(StripeEvent, event_id)
+            # Locked, as the success path is: two failures of one event recorded at the
+            # same moment would otherwise each read the same count and each write one
+            # higher, and the attempt count this exists to keep would under-report.
+            failed = await recording.get(StripeEvent, event_id, with_for_update=True)
             if failed is not None:
                 failed.attempts += 1
                 failed.last_error = f"{type(error).__name__}: {error}"

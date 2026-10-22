@@ -1053,20 +1053,21 @@ async def _run_monitoring(
     text: str | None = None
     message_id: str | None = None
     try:
-        async with collaborators.database.session() as session:
-            extended = await collaborators.credits.top_up(
-                session,
-                subscription,
-                reservation=scrape,
-                amount=hold_credits(
-                    usd_of(
-                        request_bound(
-                            collaborators.credits, collaborators.client, request, datetime.now(UTC)
-                        )
+        extended = await collaborators.credits.top_up(
+            subscription,
+            reservation=scrape,
+            amount=hold_credits(
+                usd_of(
+                    request_bound(
+                        collaborators.credits, collaborators.client, request, datetime.now(UTC)
                     )
-                ),
-                now=datetime.now(UTC),
-            )
+                )
+            ),
+            # The digest is this check's one extra step, so a check re-run for any reason
+            # finds the top-up it already took rather than holding for it twice.
+            step="digest",
+            now=datetime.now(UTC),
+        )
         if extended is not None:
             turn = _turn(collaborators, subscription, extended)
             text = await _phrase(turn, request)
@@ -1405,15 +1406,12 @@ async def _hold(
     collaborators: TaskCollaborators, subscription: Subscription, amount: Decimal
 ) -> Admission:
     """Hold one agent-task action at `amount`; the admission says whether it was."""
-    async with collaborators.database.session() as session:
-        admission = await collaborators.credits.reserve(
-            session,
-            subscription,
-            action=Action.AGENT_TASK,
-            now=datetime.now(UTC),
-            hold=hold_credits(usd_of(amount)),
-        )
-    return admission
+    return await collaborators.credits.reserve(
+        subscription,
+        action=Action.AGENT_TASK,
+        now=datetime.now(UTC),
+        hold=hold_credits(usd_of(amount)),
+    )
 
 
 def _turn(

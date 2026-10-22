@@ -9,6 +9,7 @@ against a resolver's answer.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -164,6 +165,70 @@ async def test_a_redelivered_transition_records_once(
 
     assert len(await _snapshots(database, student)) == 1
     assert len(await _plan_events(database)) == 1
+
+
+async def test_two_first_transitions_of_one_account_both_land(
+    database: Database, student: uuid.UUID
+) -> None:
+    """Two events for one account can be in flight at the same moment, and both are its
+    first: a subscription's creation and the invoice that paid for it, each in its own
+    worker. Neither may be lost to the other.
+
+    `subscriptions.user_id` refuses the second insert, so the loser has to re-read the row
+    the winner committed and carry on — inside a savepoint, so the refused insert is the
+    only thing the conflict takes with it. Raised instead, a delivery that raced its own
+    sibling would fail, retry against the same committed row, and take the bounded retries
+    to say nothing new. The account ends with one plan and one audit row, whatever order
+    the two arrived in.
+
+    The interleaving is made explicit rather than hoped for: the winner holds its
+    transaction open while the loser reaches its insert, so the two really are in flight at
+    once — the waiter is parked on the unique index by Postgres itself, not by timing.
+    """
+    at = datetime.now(UTC)
+
+    async def second() -> None:
+        async with database.session() as session:
+            await transition(
+                session,
+                student,
+                tier=Tier.MACH,
+                status=SubscriptionStatus.ACTIVE,
+                reason=TransitionReason.RENEWAL,
+                at=at,
+            )
+
+    async with database.session() as winner:
+        await transition(
+            winner,
+            student,
+            tier=Tier.MACH,
+            status=SubscriptionStatus.ACTIVE,
+            reason=TransitionReason.CHECKOUT,
+            at=at,
+            stripe_customer_id="cus_race",
+        )
+        loser = asyncio.create_task(second())
+        # Give the loser time to reach its insert, where it parks against this transaction's
+        # uncommitted row. It cannot finish before the commit below while it is parked.
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if loser.done():
+                break
+    # The commit is what releases the waiter, which then meets the unique constraint.
+    await loser
+
+    async with database.session() as session:
+        rows = (
+            (await session.execute(select(Subscription).where(Subscription.user_id == student)))
+            .scalars()
+            .all()
+        )
+    assert len(rows) == 1
+    assert rows[0].tier is Tier.MACH
+    # One transition, whichever delivery wrote it: the second found the plan already where
+    # its event said it should be, which is a redelivery rather than a change.
+    assert len(await _snapshots(database, student)) == 1
 
 
 async def test_a_status_only_move_still_records(database: Database, student: uuid.UUID) -> None:

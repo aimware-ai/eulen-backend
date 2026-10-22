@@ -160,14 +160,17 @@ class UploadMetering:
         current = self._current(reservation)
         if needed <= current:
             return True
-        async with self.database.session() as session:
-            extended = await self.credits.top_up(
-                session,
-                subscription,
-                reservation=reservation,
-                amount=hold_credits(usd_of(needed - current)),
-                now=datetime.now(UTC),
-            )
+        at = datetime.now(UTC)
+        extended = await self.credits.top_up(
+            subscription,
+            reservation=reservation,
+            amount=hold_credits(usd_of(needed - current)),
+            # The bound, not the step that asked for it: a job resumed after a crash holds
+            # for the same file to the same bound, and finds the extension it already took
+            # rather than holding for the same pages twice.
+            step=f"bound:{needed:.6f}",
+            now=at,
+        )
         if extended is None:
             return False
         self._held[reservation.id] = extended.credits
