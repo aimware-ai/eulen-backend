@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from config import get_settings
 from eulen.accounts.institutions import Institution, InstitutionSeat
 from eulen.accounts.metering import (
+    BalanceMovement,
     CreditBucket,
     CreditLedgerEntry,
     LedgerLine,
@@ -101,6 +102,7 @@ from eulen.workspace.models import (
 MAPPED_MODELS = (
     AccountExport,
     Attachment,
+    BalanceMovement,
     Card,
     CardAttempt,
     CardSet,
