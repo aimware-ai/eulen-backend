@@ -21,7 +21,7 @@ from fastapi import FastAPI
 from eulen.accounts.metering import OverageBalance
 from eulen.accounts.subscriptions import SubscriptionStatus, Tier, resolve
 from eulen.billing.models import StripeEvent
-from eulen.billing.service import UnpriceableOverageError
+from eulen.billing.service import UnpriceableOverageError, UnpriceableSubscriptionError
 from eulen.data.engine import Database
 from tests.conftest import stripe_signature
 from tests.eulen.billing.test_webhook import (
@@ -142,10 +142,9 @@ async def test_a_subscription_records_upgrade_downgrade_and_an_unmapped_status(
         lambda obj: obj.update(metadata={}),
         lambda obj: obj.update(metadata={"eulen_user_id": "not-a-uuid"}),
         lambda obj: obj.update(items={"data": []}),
-        lambda obj: obj.update(items={"data": [{"price": {"id": "price_nobody_configured"}}]}),
         lambda obj: obj.update(items="not an object"),
     ],
-    ids=["no-user", "unparseable-user", "no-items", "unknown-price", "malformed-items"],
+    ids=["no-user", "unparseable-user", "no-items", "malformed-items"],
 )
 async def test_a_subscription_that_cannot_be_attributed_changes_nothing(
     billing_app: FastAPI,
@@ -160,6 +159,34 @@ async def test_a_subscription_that_cannot_be_attributed_changes_nothing(
     await _deliver(billing_app, api, database, "customer.subscription.created", obj)
 
     assert await _plan(database, student) == (Tier.IDLE, SubscriptionStatus.ACTIVE)
+
+
+async def test_a_subscription_for_an_unconfigured_price_stays_unprocessed(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """A well-formed subscription naming a price this deployment does not configure is a
+    catalogue gap, not noise.
+
+    Acknowledged and ignored, it would be recorded as processed with no transition, and the
+    paying student would stay on the tier they had for good, with nothing saying why. Raised,
+    the row keeps its reason and the bounded retry is what surfaces the gap to whoever can
+    fix it — the same treatment a paid overage session that cannot be priced gets.
+    """
+    unconfigured = subscription_object(student, price_id="price_nobody_configured")
+    payload = envelope("customer.subscription.created", unconfigured)
+    await post(api, payload, stripe_signature(payload))
+    event_id = json.loads(payload)["id"]
+
+    with pytest.raises(UnpriceableSubscriptionError):
+        await _run(billing_app, database, event_id)
+
+    assert await _plan(database, student) == (Tier.IDLE, SubscriptionStatus.ACTIVE)
+    async with database.session() as session:
+        stored = await session.get(StripeEvent, event_id)
+    assert stored is not None
+    assert stored.processed_at is None
+    assert stored.last_error is not None
+    assert "UnpriceableSubscriptionError" in stored.last_error
 
 
 async def test_a_deletion_pauses_and_one_without_a_user_is_ignored(
@@ -179,9 +206,20 @@ async def test_a_deletion_pauses_and_one_without_a_user_is_ignored(
     assert await _plan(database, student) == (Tier.MACH, SubscriptionStatus.PAUSED)
 
 
-async def test_a_plan_checkout_activates_and_an_unrecognisable_one_waits(
+async def test_a_completed_checkout_does_not_activate_and_the_subscription_does(
     billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
 ) -> None:
+    """The plan transition belongs to the subscription event, and the audit says so.
+
+    `checkout.session.completed` says a payment was started; the subscription's own status
+    is what says the plan is live. Acting on both would write the transition twice, from two
+    events Stripe may deliver in either order — and the one that could arrive first would be
+    the one that knows least. The checkout's contribution is the customer id, nothing more.
+    """
+    from sqlalchemy import select
+
+    from eulen.accounts.subscriptions import EntitlementSnapshot, TransitionReason
+
     unknown_tier = checkout_object(student, tier="platinum")
     await _deliver(billing_app, api, database, "checkout.session.completed", unknown_tier)
     assert await _plan(database, student) == (Tier.IDLE, SubscriptionStatus.ACTIVE)
@@ -195,7 +233,29 @@ async def test_a_plan_checkout_activates_and_an_unrecognisable_one_waits(
     await _deliver(
         billing_app, api, database, "checkout.session.completed", checkout_object(student)
     )
+    assert await _plan(database, student) == (Tier.IDLE, SubscriptionStatus.ACTIVE)
+
+    await _deliver(
+        billing_app, api, database, "customer.subscription.created", subscription_object(student)
+    )
     assert await _plan(database, student) == (Tier.MACH, SubscriptionStatus.ACTIVE)
+
+    async with database.session() as session:
+        reasons = (
+            (
+                await session.execute(
+                    select(EntitlementSnapshot.reason).where(EntitlementSnapshot.user_id == student)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        subscription = await resolve(session, student)
+    # One transition, and it is the checkout's — recorded by the event that could say the
+    # plan was live, and naming what actually caused it.
+    assert reasons == [TransitionReason.CHECKOUT]
+    assert subscription.stripe_customer_id == "cus_test_1"
+    assert subscription.stripe_subscription_id == "sub_test_1"
 
 
 async def test_an_overage_purchase_that_cannot_be_priced_grants_nothing(

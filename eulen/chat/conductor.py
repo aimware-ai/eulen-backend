@@ -589,17 +589,45 @@ async def _start(
     if admission.reservation is None:
         return refusal_error(admission)
 
-    opened = await runtime.runner.open_turn(
-        session,
-        user=author,
-        thread=thread,
-        content=request.content,
-        parent=parent,
-        idempotency_key=None,
-        at_tip=request.kind is TurnRequestKind.SEND,
-        reservation_id=admission.reservation.id,
-        attachment_ids=await _attachments_of(session, request),
-    )
+    try:
+        opened = await runtime.runner.open_turn(
+            session,
+            user=author,
+            thread=thread,
+            content=request.content,
+            parent=parent,
+            idempotency_key=None,
+            at_tip=request.kind is TurnRequestKind.SEND,
+            reservation_id=admission.reservation.id,
+            attachment_ids=await _attachments_of(session, request),
+        )
+    except BaseException:
+        # The hold is durable before this transaction opens: `reserve` commits it in a
+        # transaction of its own (§18.5), so a turn that cannot be opened would leave its
+        # credits spent against a turn that does not exist — out of the student's window,
+        # counted by the concurrency limit, and returned only when the sweeper's lease
+        # expired. Released here, while the cause is still in hand; the release is
+        # idempotent, so the sweeper finding nothing left to recover is the same outcome.
+        #
+        # **A release that fails is logged, never raised.** It would replace the failure
+        # that caused it, and that failure is what says why the turn did not start. The
+        # sweeper reaches a hold its owner never closed (`release_stranded`), so this costs
+        # nothing but time — the posture `websearch` takes for a settlement that cannot be
+        # written.
+        try:
+            async with runtime.database.session() as returning:
+                await runtime.metered.credits.release(
+                    returning,
+                    subscription,
+                    reservation=admission.reservation,
+                    at=datetime.now(UTC),
+                )
+        except Exception:
+            logger.warning(
+                "A turn that could not be opened left its hold to the sweeper",
+                exc_info=True,
+            )
+        raise
     request.status = TurnRequestStatus.RUNNING
     request.generation_id = opened.generation_id
     request.started_at = datetime.now(UTC)

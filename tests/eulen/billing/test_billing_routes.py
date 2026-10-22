@@ -287,6 +287,95 @@ async def test_a_returning_customer_is_not_a_second_customer(
     assert gateway.checkouts[0]["customer_id"] == "cus_existing"
 
 
+async def test_a_live_subscription_refuses_a_second_checkout(
+    api: httpx2.AsyncClient,
+    gateway: RecordingGateway,
+    database: Database,
+    student: uuid.UUID,
+) -> None:
+    """Checkout opens a *new* subscription, so a student already paying for one would be
+    billed twice — and §4.2 has one row per account to describe them with.
+
+    The change they want belongs in the billing settings, where Stripe prorates it, so the
+    refusal says where to go rather than leaving them to try the same button again. Nothing
+    was charged: no session was opened.
+    """
+    async with database.session() as session:
+        await transition(
+            session,
+            student,
+            tier=Tier.MACH,
+            status=SubscriptionStatus.ACTIVE,
+            reason=TransitionReason.CHECKOUT,
+            at=datetime.now(UTC),
+            stripe_customer_id="cus_live",
+            stripe_subscription_id="sub_live",
+        )
+
+    response = await api.post(
+        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.MACH.value}
+    )
+
+    assert response.status_code == 409
+    assert _code(response) == ErrorCode.ALREADY_SUBSCRIBED
+    assert gateway.checkouts == []
+
+
+async def test_a_paused_student_can_subscribe_again(
+    api: httpx2.AsyncClient,
+    gateway: RecordingGateway,
+    database: Database,
+    student: uuid.UUID,
+) -> None:
+    """Resubscribing is exactly what a lapsed student does. Their row still names the
+    subscription that ended — `pause` keeps it so a resume is exact (§32.58) — so a guard
+    that only looked for an identifier would refuse the one thing they came to do."""
+    async with database.session() as session:
+        await transition(
+            session,
+            student,
+            tier=Tier.MACH,
+            status=SubscriptionStatus.PAUSED,
+            reason=TransitionReason.CANCELLED,
+            at=datetime.now(UTC),
+            stripe_customer_id="cus_lapsed",
+            stripe_subscription_id="sub_ended",
+        )
+
+    response = await api.post(
+        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.MACH.value}
+    )
+
+    assert response.status_code == 200
+    assert gateway.checkouts[0]["customer_id"] == "cus_lapsed"
+
+
+async def test_a_seat_holder_may_buy_a_personal_plan(
+    api: httpx2.AsyncClient,
+    gateway: RecordingGateway,
+    database: Database,
+    student: uuid.UUID,
+) -> None:
+    """§19.6: an institutional seat is billed to the institution, so it holds no Stripe
+    subscription of the student's — there is nothing for a second checkout to duplicate."""
+    async with database.session() as session:
+        await transition(
+            session,
+            student,
+            tier=Tier.MACH,
+            status=SubscriptionStatus.INSTITUTIONAL,
+            reason=TransitionReason.SEAT_REDEEMED,
+            at=datetime.now(UTC),
+        )
+
+    response = await api.post(
+        "/v1/billing/checkout", headers=bearer(TOKEN), json={"tier": Tier.MACH.value}
+    )
+
+    assert response.status_code == 200
+    assert gateway.checkouts[0]["customer_id"] is None
+
+
 async def test_buying_idle_is_refused_rather_than_charged(
     api: httpx2.AsyncClient, gateway: RecordingGateway, student: uuid.UUID
 ) -> None:

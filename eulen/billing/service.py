@@ -56,11 +56,15 @@ from eulen.accounts.buckets import ensure_overage
 from eulen.accounts.metering import CREDIT_SCALE
 from eulen.accounts.movements import Movements
 from eulen.accounts.subscriptions import (
+    PAYING_STATUSES,
     BillingInterval,
+    Identity,
+    Subscription,
     SubscriptionStatus,
     Tier,
     TransitionReason,
     pause,
+    record_identity,
     resolve,
     transition,
 )
@@ -111,11 +115,19 @@ METADATA_USER_ID: Final = "eulen_user_id"
 METADATA_PURPOSE: Final = "eulen_purpose"
 METADATA_TIER: Final = "eulen_tier"
 METADATA_INTERVAL: Final = "eulen_interval"
-"""Metadata Eulen writes onto a Checkout session and reads back off its webhook.
+"""Metadata Eulen writes onto a Checkout session, and what its webhooks read back.
 
 Prefixed, because Stripe metadata is a shared namespace a human may also edit from the
 dashboard, and an unprefixed `tier` is a key someone will eventually set by hand meaning
 something else.
+
+`eulen_user_id` and `eulen_purpose` are read back by the handlers here — the first to
+attribute an event to an account, the second to tell an overage purchase from a plan. The
+tier and interval are written for the record rather than for this backend: Stripe copies a
+session's metadata onto the subscription and its invoices, so the dashboard and a support
+conversation can see what was bought. The plan itself is resolved from the **price id**
+(`_plan_from_subscription`), never from these keys — a key a human can edit is not an
+authority on what a student is entitled to.
 """
 
 PURPOSE_SUBSCRIPTION: Final = "subscription"
@@ -160,6 +172,32 @@ class UnpriceableOverageError(RuntimeError):
     """A paid overage purchase this backend cannot turn into credits — a currency the
     overage rate is not stated in, or a session reporting no amount. Raised so the event
     stays visibly unprocessed with its reason, rather than a payment granting nothing."""
+
+
+class UnpriceableSubscriptionError(RuntimeError):
+    """A subscription names a price this deployment does not configure.
+
+    **Raised rather than ignored, and the difference is a student's plan.** A well-formed
+    subscription whose price id the catalogue does not know means a price exists in Stripe
+    that Eulen cannot map back to a tier — a deployment that is missing a price id, or a
+    price created in the dashboard and never added here. Acknowledging that event would
+    mark it processed with no transition, leaving a paying student on the tier they had,
+    for good and with nothing saying why. Raised, it keeps the row's `last_error`, retries
+    under §24.3's bounded backoff, and is visible to whoever fixes the catalogue.
+
+    A payload that is malformed — no items, no price — stays a logged no-op: that is not a
+    configuration gap, and retrying it would never help.
+    """
+
+
+CUSTOMER_PREFIX: Final = "cus_"
+SUBSCRIPTION_PREFIX: Final = "sub_"
+"""What a Stripe customer and subscription id begin with. Checked before one is written:
+these values are compared to the ones on file, and an expanded object or a placeholder
+stored as though it were an id would refuse every later event for the real subscription."""
+
+UNIQUE_VIOLATION: Final = "23505"
+"""Postgres' unique-violation SQLSTATE, per the standard's class 23."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,6 +252,38 @@ def _instant(value: Any) -> datetime | None:
     return datetime.fromtimestamp(value, tz=UTC)
 
 
+def _stripe_id(value: Any, prefix: str) -> str | None:
+    """A Stripe object id of the expected kind, or `None`.
+
+    Checked for its prefix rather than merely for being a string. Stripe sends an id as a
+    string and an *expanded object* in its place whenever the caller asked for expansion, so
+    a payload can carry a dict where an id belongs — and a value like that, written onto the
+    account, would compare unequal to the real id on every later event and refuse all of
+    them for the subscription the student is actually on.
+    """
+    if isinstance(value, str) and value.startswith(prefix):
+        return value
+    return None
+
+
+def _invoice_subscription_id(invoice: dict[str, Any]) -> str | None:
+    """The subscription an invoice bills, from either place the API puts it.
+
+    `invoice.paid` and `invoice.payment_failed` name the subscription at the top level on
+    the pinned API version, and nested under `parent.subscription_details` on the shapes
+    since the 2025-03-31 release — the same nested location `_user_id` reads its metadata
+    from. Read from both, because whether an invoice may touch an account's plan must not
+    depend on which of the two the payload happens to use.
+    """
+    direct = _stripe_id(invoice.get("subscription"), SUBSCRIPTION_PREFIX)
+    if direct is not None:
+        return direct
+    parent = invoice.get("parent")
+    details = parent.get("subscription_details") if isinstance(parent, dict) else None
+    raw = details.get("subscription") if isinstance(details, dict) else None
+    return _stripe_id(raw, SUBSCRIPTION_PREFIX)
+
+
 def _user_id(payload: dict[str, Any]) -> uuid.UUID | None:
     """Eulen's own user id, from the session's metadata or reference.
 
@@ -243,21 +313,13 @@ def _user_id(payload: dict[str, Any]) -> uuid.UUID | None:
     try:
         return uuid.UUID(raw)
     except ValueError:
-        logger.warning("Stripe object carried an unparseable Eulen user id")
-        return None
-
-
-def _plan_from_metadata(payload: dict[str, Any]) -> tuple[Tier, BillingInterval] | None:
-    obj = _object(payload)
-    metadata = obj.get("metadata")
-    if not isinstance(metadata, dict):
-        return None
-    try:
-        return (
-            Tier(metadata[METADATA_TIER]),
-            BillingInterval(metadata[METADATA_INTERVAL]),
+        # The object's own type, never the id: this line exists so support can tell which
+        # Stripe object arrived malformed, and a value that failed to parse as a UUID is
+        # not something a log should keep either way.
+        logger.warning(
+            "Stripe object carried an unparseable Eulen user id",
+            extra={"stripe_object": str(obj.get("object"))},
         )
-    except (KeyError, ValueError):
         return None
 
 
@@ -270,6 +332,11 @@ def _plan_from_subscription(
     configured catalogue. Not from the product name and not from the amount: the price id
     is the only identifier that is stable across a price change, and matching on an
     amount would silently reclassify every subscriber the day a price moves.
+
+    Returns `None` only for a payload that carries no price id at all — the shape is
+    malformed and no retry will improve it. A price id the catalogue does not know is a
+    different fact and raises, because that is a deployment missing a price the student is
+    actually being billed for (§24.3).
     """
     obj = _object(payload)
     items = obj.get("items")
@@ -279,13 +346,14 @@ def _plan_from_subscription(
     first = data[0]
     price = first.get("price") if isinstance(first, dict) else None
     price_id = price.get("id") if isinstance(price, dict) else None
-    if not isinstance(price_id, str):
+    if not isinstance(price_id, str) or not price_id:
         return None
     for reference in gateway.catalogue:
         if reference.price_id == price_id:
             return reference.tier, reference.interval
-    logger.info("Subscription references a price this deployment does not configure")
-    return None
+    raise UnpriceableSubscriptionError(
+        f"Subscription references a price this deployment does not configure: {price_id!r}."
+    )
 
 
 async def _grant_overage(
@@ -327,7 +395,13 @@ async def _grant_overage(
                     granted_at=at,
                 )
             )
-    except IntegrityError:
+    except IntegrityError as error:
+        # Distinguished by SQLSTATE, not by the constraint's name: the unique constraint is
+        # auto-named, so a name match would break the first time the column is spelled
+        # differently — and treating *any* integrity error here as "already granted" would
+        # swallow a foreign-key or check failure as a successful redelivery.
+        if getattr(error.orig, "sqlstate", None) != UNIQUE_VIOLATION:
+            raise
         logger.info(
             "Overage purchase already granted",
             extra={"user_id": str(user_id)},
@@ -354,6 +428,23 @@ async def _grant_overage(
         extra={"user_id": str(user_id), "credits_granted": str(granted)},
     )
     return True
+
+
+@dataclass(frozen=True, slots=True)
+class InvoiceSubject:
+    """The account an invoice may act on, and the period it reports.
+
+    Produced by `EventProcessor._invoice_subject` once the identity, status and ordering
+    seams have all agreed the invoice is current. Frozen because it is a decision rather
+    than a working set: the two invoice handlers differ only in the status they move to,
+    and an outcome that recomputed its own subject could disagree with the one the decision
+    was made against.
+    """
+
+    user_id: uuid.UUID
+    subscription: Subscription
+    period_end: datetime | None
+    """The paid period's end as the invoice reports it, or `None` when it reports none."""
 
 
 class EventProcessor:
@@ -392,8 +483,10 @@ class EventProcessor:
             await self._dispute_created(session, payload, at)
         elif event.event_type == DISPUTE_CLOSED:
             await self._dispute_closed(session, payload, at)
-        elif event.event_type in (SUBSCRIPTION_CREATED, SUBSCRIPTION_UPDATED):
-            await self._subscription_changed(session, payload, at)
+        elif event.event_type == SUBSCRIPTION_CREATED:
+            await self._subscription_changed(session, payload, at, creation=True)
+        elif event.event_type == SUBSCRIPTION_UPDATED:
+            await self._subscription_changed(session, payload, at, creation=False)
         elif event.event_type == SUBSCRIPTION_DELETED:
             await self._subscription_deleted(session, payload, at)
         elif event.event_type == INVOICE_PAID:
@@ -406,11 +499,19 @@ class EventProcessor:
     ) -> None:
         """A student finished paying — for a plan, or for overage credits (§18.7, §19.2).
 
-        A subscription checkout is deliberately **not** where the plan transition
-        happens: Stripe sends `customer.subscription.created` for that, and acting on
-        both would write the transition twice from two events that can arrive in either
-        order. What this handler does for a subscription is carry the customer id back,
-        so the portal is reachable even before the subscription event lands.
+        A subscription checkout is deliberately **not** where the plan transition happens:
+        Stripe sends `customer.subscription.created` for that, and acting on both would
+        write the transition twice from two events that can arrive in either order.
+        `checkout.session.completed` says a payment was started; the subscription's own
+        status is what says the plan is live. What this handler does for a subscription is
+        carry the customer id back, so the portal is reachable even before the subscription
+        event lands.
+
+        **The customer id alone, never the subscription id.** The subscription id on this
+        session names a subscription the plan state has not seen yet, and writing it here
+        would make the `customer.subscription.created` that follows look like a change to a
+        subscription already on file — losing the `CHECKOUT` reason that records, in the
+        audit trail, that a completed purchase is what raised the tier.
         """
         obj = _object(payload)
         user_id = _user_id(payload)
@@ -420,7 +521,6 @@ class EventProcessor:
 
         metadata = obj.get("metadata")
         purpose = metadata.get(METADATA_PURPOSE) if isinstance(metadata, dict) else None
-        customer_id = obj.get("customer") if isinstance(obj.get("customer"), str) else None
 
         if purpose == PURPOSE_OVERAGE:
             if obj.get("payment_status") != "paid":
@@ -435,23 +535,19 @@ class EventProcessor:
             await self._grant(session, obj, user_id, at)
             return
 
-        plan = _plan_from_metadata(payload)
-        if plan is None:
-            logger.info("Checkout completed without a recognisable plan; awaiting subscription")
+        customer_id = _stripe_id(obj.get("customer"), CUSTOMER_PREFIX)
+        if customer_id is None:
+            logger.info(
+                "Checkout completed without a Stripe customer id; nothing to record",
+                extra={"user_id": str(user_id)},
+            )
             return
-        tier, interval = plan
-        await transition(
+        await record_identity(
             session,
             user_id,
-            tier=tier,
-            status=SubscriptionStatus.ACTIVE,
-            reason=TransitionReason.CHECKOUT,
-            at=at,
-            billing_interval=interval,
-            stripe_customer_id=customer_id,
-            stripe_subscription_id=(
-                obj.get("subscription") if isinstance(obj.get("subscription"), str) else None
-            ),
+            customer_id=customer_id,
+            subscription_id=None,
+            creation=False,
         )
 
     async def _async_payment_succeeded(
@@ -672,16 +768,26 @@ class EventProcessor:
             )
 
     async def _subscription_changed(
-        self, session: AsyncSession, payload: dict[str, Any], at: datetime
+        self,
+        session: AsyncSession,
+        payload: dict[str, Any],
+        at: datetime,
+        *,
+        creation: bool,
     ) -> None:
         """A subscription was created or changed — the canonical plan transition.
 
-        The reason recorded distinguishes an upgrade from a downgrade by comparing the
-        new tier against the one already on file, which is what makes the audit trail
-        readable later (§19.5). A status that is not entitled is recorded as a payment
-        failure or a downgrade rather than as an "update", because §19.5's whole point
-        is that those two produce the same graceful pause and the record has to say
-        which it was.
+        **Identity first.** Before anything is written, the event's identifiers are matched
+        against the ones on file, and an event naming a subscription this account is not on
+        changes nothing. That is what stops a cancellation or a renewal of a dead
+        subscription from moving the plan a student has since replaced it with.
+
+        The reason recorded distinguishes a first activation from an upgrade, a downgrade
+        and a renewal by comparing the new tier against the one already on file, which is
+        what makes the audit trail readable later (§19.5). A status that is not entitled is
+        recorded as a payment failure or a cancellation rather than as an "update", because
+        §19.5's whole point is that those two produce the same graceful pause and the record
+        has to say which it was.
         """
         obj = _object(payload)
         user_id = _user_id(payload)
@@ -691,11 +797,32 @@ class EventProcessor:
 
         plan = _plan_from_subscription(self._gateway, payload)
         if plan is None:
+            logger.warning(
+                "Subscription payload named no price id; nothing to apply",
+                extra={"user_id": str(user_id)},
+            )
             return
         tier, interval = plan
 
-        customer = obj.get("customer")
-        subscription_id = obj.get("id")
+        # Read under the row's lock, and before `record_identity` writes the identifiers
+        # onto it: this is the question "was the account already on a Stripe subscription",
+        # which identity recording is about to answer "no" to by adopting the id.
+        current = await resolve(session, user_id, for_update=True)
+        first_activation = current.stripe_subscription_id is None
+        identity = await record_identity(
+            session,
+            user_id,
+            customer_id=_stripe_id(obj.get("customer"), CUSTOMER_PREFIX),
+            subscription_id=_stripe_id(obj.get("id"), SUBSCRIPTION_PREFIX),
+            creation=creation,
+        )
+        if identity is Identity.FOREIGN:
+            logger.warning(
+                "Subscription event names a subscription this account is not on; ignoring",
+                extra={"user_id": str(user_id)},
+            )
+            return
+
         raw_status = obj.get("status")
         status = _STRIPE_STATUS.get(raw_status) if isinstance(raw_status, str) else None
         if status is None:
@@ -705,11 +832,15 @@ class EventProcessor:
             )
             status = SubscriptionStatus.PAUSED
 
-        current = await resolve(session, user_id)
         if status is SubscriptionStatus.PAUSED:
             reason = TransitionReason.CANCELLED
         elif status is SubscriptionStatus.PAST_DUE:
             reason = TransitionReason.PAYMENT_FAILED
+        elif status is SubscriptionStatus.ACTIVE and first_activation:
+            # The account had no subscription on file and now has a live one. That is what
+            # a completed Checkout produces, and the only transition it can be — not a
+            # "renewal" of a plan nothing had recorded.
+            reason = TransitionReason.CHECKOUT
         elif tier.rank > current.tier.rank:
             reason = TransitionReason.UPGRADE
         elif tier.rank < current.tier.rank:
@@ -725,8 +856,8 @@ class EventProcessor:
             reason=reason,
             at=at,
             billing_interval=interval,
-            stripe_customer_id=customer if isinstance(customer, str) else None,
-            stripe_subscription_id=subscription_id if isinstance(subscription_id, str) else None,
+            stripe_customer_id=_stripe_id(obj.get("customer"), CUSTOMER_PREFIX),
+            stripe_subscription_id=_stripe_id(obj.get("id"), SUBSCRIPTION_PREFIX),
             current_period_end=_instant(obj.get("current_period_end")),
         )
 
@@ -738,12 +869,94 @@ class EventProcessor:
         The tier is **not** reset to Idle. `pause` keeps it and moves only the status,
         which is what makes a resume exact: the row still says which plan the student
         had, so re-activating restores it rather than reconstructing it (§32.58).
+
+        **A deletion for a subscription this account is not on pauses nothing.** A student
+        who subscribed again has their old subscription cancelled at Stripe, and that
+        cancellation arrives here after the new one is live — pausing on it would end the
+        plan they are paying for, because of a subscription they already left. The identity
+        seam is the same one the change handler uses, so both agree on which subscription
+        is the account's.
         """
+        obj = _object(payload)
         user_id = _user_id(payload)
         if user_id is None:
             logger.warning("Subscription deletion carried no Eulen user id; ignoring")
             return
+        identity = await record_identity(
+            session,
+            user_id,
+            customer_id=_stripe_id(obj.get("customer"), CUSTOMER_PREFIX),
+            subscription_id=_stripe_id(obj.get("id"), SUBSCRIPTION_PREFIX),
+            creation=False,
+        )
+        if identity is Identity.FOREIGN:
+            logger.warning(
+                "A deletion names a subscription this account is not on; ignoring",
+                extra={"user_id": str(user_id)},
+            )
+            return
         await pause(session, user_id, reason=TransitionReason.CANCELLED, at=at)
+
+    async def _invoice_subject(
+        self, session: AsyncSession, payload: dict[str, Any]
+    ) -> InvoiceSubject | None:
+        """The account an invoice is about, if this invoice may act on its plan.
+
+        Three seams, and each one is a way a late or misplaced invoice could otherwise move
+        a plan that is no longer its business (§19.2, §19.5):
+
+        1. **Status.** Only an `active` or `past_due` account takes a payment outcome, and
+           this is asked **before** the identifiers are recorded — an invoice that may not
+           act must not write to the row either. A paused account's final invoice must not
+           re-activate it, and an institutional seat is billed through the institution
+           (§19.6), so its student's card has nothing to settle and nothing to record.
+        2. **Identity.** The invoice names a subscription, and an invoice for one the
+           account is not on changes nothing.
+        3. **Order.** Stripe delivers at least once and says nothing about order, so the
+           invoice for one period can arrive after the next period's. A transition is
+           recorded against the period it reports, and acting on an older one after a newer
+           has landed would walk the account's payment state backwards — `past_due` after
+           the retry that cleared it, or `active` on a period that has already lapsed.
+
+        Returns `None` when the invoice may not act, and every caller then does nothing.
+        """
+        invoice = _object(payload)
+        user_id = _user_id(payload)
+        if user_id is None:
+            logger.warning("Invoice carried no Eulen user id; ignoring")
+            return None
+
+        subscription = await resolve(session, user_id, for_update=True)
+        if subscription.status not in PAYING_STATUSES:
+            logger.info(
+                "Invoice for an account that is not paying by card; ignoring",
+                extra={"user_id": str(user_id), "subscription_status": subscription.status.value},
+            )
+            return None
+
+        identity = await record_identity(
+            session,
+            user_id,
+            customer_id=_stripe_id(invoice.get("customer"), CUSTOMER_PREFIX),
+            subscription_id=_invoice_subscription_id(invoice),
+            creation=False,
+        )
+        if identity is Identity.FOREIGN:
+            logger.warning(
+                "An invoice names a subscription this account is not on; ignoring",
+                extra={"user_id": str(user_id)},
+            )
+            return None
+
+        period_end = _instant(invoice.get("period_end"))
+        stored_end = subscription.current_period_end
+        if period_end is not None and stored_end is not None and period_end < stored_end:
+            logger.info(
+                "An invoice for an earlier billing period arrived after a later one; ignoring",
+                extra={"user_id": str(user_id)},
+            )
+            return None
+        return InvoiceSubject(user_id=user_id, subscription=subscription, period_end=period_end)
 
     async def _invoice_paid(
         self, session: AsyncSession, payload: dict[str, Any], at: datetime
@@ -754,20 +967,20 @@ class EventProcessor:
         transitioned back to active, and an audit trail that showed the failure but not
         the recovery would misrepresent the account.
         """
-        user_id = _user_id(payload)
-        if user_id is None:
+        subject = await self._invoice_subject(session, payload)
+        if subject is None:
             return
-        current = await resolve(session, user_id)
+        current = subject.subscription
         if current.tier is Tier.IDLE:
             return
         await transition(
             session,
-            user_id,
+            subject.user_id,
             tier=current.tier,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.RENEWAL,
             at=at,
-            current_period_end=_instant(_object(payload).get("period_end")),
+            current_period_end=subject.period_end,
         )
 
     async def _invoice_failed(
@@ -780,15 +993,15 @@ class EventProcessor:
         deletion. Pausing here would cut a student off during the retry window their
         card may well clear in.
         """
-        user_id = _user_id(payload)
-        if user_id is None:
+        subject = await self._invoice_subject(session, payload)
+        if subject is None:
             return
-        current = await resolve(session, user_id)
+        current = subject.subscription
         if current.tier is Tier.IDLE:
             return
         await transition(
             session,
-            user_id,
+            subject.user_id,
             tier=current.tier,
             status=SubscriptionStatus.PAST_DUE,
             reason=TransitionReason.PAYMENT_FAILED,

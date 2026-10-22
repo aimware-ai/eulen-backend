@@ -47,6 +47,7 @@ from eulen.accounts.buckets import overage_purchases_blocked
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
 from eulen.accounts.institutions import institution_of, redeem
 from eulen.accounts.subscriptions import (
+    PAYING_STATUSES,
     BillingInterval,
     SubscriptionStatus,
     Tier,
@@ -149,6 +150,14 @@ async def start_checkout(
     checkout that charged nothing would be a confusing way to say so. Moving *down* a
     tier is the portal's job, because that is where Stripe puts it and because a
     downgrade must produce the webhook that records it (§19.5).
+
+    **An account already paying is refused too**, for the same reason rather than a
+    different one: Checkout opens a *new* subscription, so a second one would be a second
+    charge for a plan the student already has, and §4.2 has one row per account to
+    describe it with. The billing settings are where a plan changes, and Stripe prorates
+    there. A paused account is not refused — resubscribing is exactly what a lapsed
+    student does — and neither is an institutional seat, which holds no Stripe
+    subscription to collide with (§19.6).
     """
     runtime = billing_runtime(request)
     if body.tier is Tier.IDLE:
@@ -161,6 +170,9 @@ async def start_checkout(
         raise errors.billing_unavailable()
 
     subscription = principal.entitlements.subscription
+    if subscription.stripe_subscription_id is not None and subscription.status in PAYING_STATUSES:
+        raise errors.already_subscribed()
+
     url = await runtime.gateway.checkout_session(
         price_id=reference.price_id,
         mode="subscription",

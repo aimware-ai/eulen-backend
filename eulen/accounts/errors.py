@@ -35,6 +35,7 @@ from eulen.accounts.copy import (
     ACCOUNT_DELETED,
     ACCOUNT_RESTRICTED,
     ACTIVATION_KEY_INVALID,
+    ALREADY_SUBSCRIBED,
     ATTACHMENT_REJECTED,
     ATTACHMENT_TOO_LARGE,
     BILLING_UNAVAILABLE,
@@ -141,6 +142,21 @@ class ErrorCode(StrEnum):
 
     NO_BILLING_ACCOUNT = "no_billing_account"
     """A billing-portal request from an account that has never transacted (§19.2)."""
+
+    ALREADY_SUBSCRIBED = "already_subscribed"
+    """A checkout started by an account already paying for a live subscription (§19.2).
+
+    **A second subscription is not a plan change.** Stripe's Checkout creates a *new*
+    subscription, so a student who checked out again while their current one is live would
+    be billed twice and §4.2's one-plan-per-account model would have no row that describes
+    them — the duplicate the superseding rule in `accounts.subscriptions` then has to clean
+    up after. The refusal points at the billing settings, which is where a change is made and
+    where Stripe prorates it.
+
+    `409`, as `no_billing_account`: the request is well-formed and the account's own state
+    is what refuses it. Only a live subscription refuses — a paused student resubscribing is
+    exactly what this must permit, and an institutional seat holds no Stripe subscription to
+    collide with (§19.6)."""
 
     PROVIDER_UNAVAILABLE = "provider_unavailable"
     """§20.5's honest, retryable provider failure, and §26.3's "provider failure" code.
@@ -861,6 +877,20 @@ def no_billing_account() -> ApiError:
         ErrorCode.NO_BILLING_ACCOUNT,
         status.HTTP_409_CONFLICT,
         copy=NO_BILLING_ACCOUNT,
+    )
+
+
+def already_subscribed() -> ApiError:
+    """A checkout from an account whose subscription is already live (§19.2).
+
+    `409` for `no_billing_account`'s reason: the request is understood and it is the
+    account's current state that refuses it. Nothing was charged — the refusal happens
+    before Stripe is called, so there is no session and no second subscription.
+    """
+    return ApiError(
+        ErrorCode.ALREADY_SUBSCRIBED,
+        status.HTTP_409_CONFLICT,
+        copy=ALREADY_SUBSCRIBED,
     )
 
 

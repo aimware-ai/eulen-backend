@@ -649,6 +649,21 @@ NO_BILLING_ACCOUNT: Final = LocalisedText(
 Not an error the student caused, and worded so it does not read like one.
 """
 
+ALREADY_SUBSCRIBED: Final = LocalisedText(
+    en="You're already subscribed. Change your plan from billing settings — nothing was charged.",
+    ar="أنت مشترك بالفعل. يمكنك تغيير خطتك من إعدادات الفوترة — لم يُخصم منك أي مبلغ.",
+)
+"""A checkout started while a subscription is already live (§19.2).
+
+**Two facts, both of which the student needs.** Where the change is actually made — the
+billing settings, not a second purchase — and that this refusal cost nothing, because a
+student who pressed "subscribe" and saw an error has to know whether their card was
+touched before they try again.
+
+It names no tier and no price, for `NOT_ENTITLED`'s reason: what a plan costs belongs on the
+pricing surface, not inside a refusal.
+"""
+
 
 # -------------------------------------------------------------------- export (§16.4) ---
 
