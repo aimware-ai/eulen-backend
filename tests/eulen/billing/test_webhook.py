@@ -170,8 +170,16 @@ def billing_app(api_app: FastAPI) -> FastAPI:
 
 @pytest.fixture
 async def student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uuid.UUID:
-    """An account created the way every account is: by its first authenticated request."""
-    identity.issue("student-token")
+    """An account created the way every account is: by its first authenticated request.
+
+    The subject is the test's own — §6.4's per-principal limiter counts in a one-minute
+    Redis window that outlives the test's database, and this module, its edges and the
+    identity matrix all authenticate through this fixture with one token. A single shared
+    subject pours every request in all three into one window, so a targeted selection
+    (which runs them back to back rather than spread across a fifty-minute gate) starts
+    answering `429` from the suite's own limiter. The rule is `chat/test_routes.py`'s.
+    """
+    identity.issue("student-token", subject=f"student-token-{uuid.uuid4().hex}")
     response = await api.get("/v1/me", headers=bearer("student-token"))
     assert response.status_code == 200
     return uuid.UUID(response.json()["id"])

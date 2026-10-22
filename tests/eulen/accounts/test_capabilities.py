@@ -56,8 +56,16 @@ MACH_YEAR = "price_mach_year_test"
 
 @pytest.fixture
 async def student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uuid.UUID:
-    """An account created the way every account is: by its first authenticated request."""
-    identity.issue(TOKEN)
+    """An account created the way every account is: by its first authenticated request.
+
+    A subject of the test's own: §6.4's per-principal limiter counts in a one-minute Redis
+    window that outlives the test's database, and this module authenticates every request
+    through one token — sixteen tests' worth of them. One shared subject pours them into one
+    window, which a targeted selection (back-to-back rather than spread across the full
+    gate) reaches, and the suite then rate-limits itself. `chat/test_routes.py` states the
+    same rule.
+    """
+    identity.issue(TOKEN, subject=f"{TOKEN}-{uuid.uuid4().hex}")
     response = await api.get("/v1/me", headers=bearer(TOKEN))
     assert response.status_code == 200
     return uuid.UUID(response.json()["id"])

@@ -156,8 +156,16 @@ def gateway(api_app: FastAPI) -> RecordingGateway:
 
 @pytest.fixture
 async def student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uuid.UUID:
-    """An account created the way every account is: by its first authenticated request."""
-    identity.issue(TOKEN, email="student@example.edu.jo")
+    """An account created the way every account is: by its first authenticated request.
+
+    A subject of the test's own: §6.4's per-principal limiter counts in a one-minute Redis
+    window that outlives the test's database, so a module whose twenty-seven tests all
+    authenticate as one persona pours them into a single window. A targeted selection runs
+    them back to back and reaches the ceiling; the full gate spread them out and did not,
+    which is why this only surfaced when the run was scoped. The rule is
+    `chat/test_routes.py`'s, stated there for the same reason.
+    """
+    identity.issue(TOKEN, subject=f"{TOKEN}-{uuid.uuid4().hex}", email="student@example.edu.jo")
     response = await api.get("/v1/me", headers=bearer(TOKEN))
     assert response.status_code == 200
     return uuid.UUID(response.json()["id"])
