@@ -1411,7 +1411,7 @@ async def _events(database: Database, student: uuid.UUID) -> list[tuple[str, str
     async with database.session() as session:
         found = await session.execute(
             select(PendingMemoryEvent.action, PendingMemoryEvent.actor)
-            .where(PendingMemoryEvent.user_id == student)
+            .where(PendingMemoryEvent.subject_user_id == student)
             .order_by(PendingMemoryEvent.occurred_at)
         )
         return [(action, actor) for action, actor in found.all()]
@@ -1421,7 +1421,7 @@ async def _forget_events(database: Database, student: uuid.UUID) -> None:
     """Drop what is owed so far, so a test sees only the transitions it causes."""
     async with database.session() as session:
         await session.execute(
-            delete(PendingMemoryEvent).where(PendingMemoryEvent.user_id == student)
+            delete(PendingMemoryEvent).where(PendingMemoryEvent.subject_user_id == student)
         )
 
 

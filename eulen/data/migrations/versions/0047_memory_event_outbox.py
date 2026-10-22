@@ -15,7 +15,9 @@ nor writes — it streams memory events itself, as it always has.
   carries ids, the action, the category and the actor — never a fact's text (§4.6).
   It has no foreign key to `users`: the key's `FOR KEY SHARE` on the student's row deadlocks
   a panel edit against the judge holding `lock_account` (`FOR UPDATE` on that row), and a row
-  of ids deleted once sent has nothing for a key to protect.
+  of ids deleted once sent has nothing for a key to protect. Without the key it is not a
+  user-scoped table, so the account it is about is `subject_user_id`, as on `account_exports`
+  (founder decision 2026-10-22).
 
 The rollback drops the table. Events still in it are lost to the analytics copy, which is
 what an unsent event cost before this revision; `user_memories`, the live store, is untouched.
@@ -39,7 +41,7 @@ def upgrade() -> None:
     op.create_table(
         "memory_event_outbox",
         sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
-        sa.Column("user_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("subject_user_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("occurred_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("memory_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("action", sa.Text(), nullable=False),
@@ -55,7 +57,9 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name="pk_memory_event_outbox"),
     )
-    op.create_index("ix_memory_event_outbox_user_id", "memory_event_outbox", ["user_id"])
+    op.create_index(
+        "ix_memory_event_outbox_subject_user_id", "memory_event_outbox", ["subject_user_id"]
+    )
     # The drain's whole predicate: what has come due.
     op.create_index(
         "ix_memory_event_outbox_next_attempt_at", "memory_event_outbox", ["next_attempt_at"]
@@ -64,5 +68,5 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_index("ix_memory_event_outbox_next_attempt_at", table_name="memory_event_outbox")
-    op.drop_index("ix_memory_event_outbox_user_id", table_name="memory_event_outbox")
+    op.drop_index("ix_memory_event_outbox_subject_user_id", table_name="memory_event_outbox")
     op.drop_table("memory_event_outbox")

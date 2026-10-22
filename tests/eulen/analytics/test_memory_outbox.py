@@ -77,7 +77,7 @@ async def owed(
             memory_outbox.record(
                 session,
                 occurred_at=start + timedelta(seconds=offset),
-                user_id=user_id,
+                subject_user_id=user_id,
                 memory_id=uuid.uuid4(),
                 action=action,
                 category="preference",

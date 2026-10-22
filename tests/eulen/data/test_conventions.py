@@ -77,6 +77,22 @@ def test_every_user_id_column_is_indexed_and_not_null(table: Table) -> None:
     assert indexed, f"{table.name}.{USER_ID} is not indexed"
 
 
+@pytest.mark.parametrize("table", _tables(), ids=lambda table: str(table.name))
+def test_every_user_id_column_is_a_key_to_the_account(table: Table) -> None:
+    """§4.2: `user_id` means "this row is that student's data", so it is a key to `users`.
+
+    A table whose rows cannot carry the key — the scheduler's queue, the audited export, the
+    memory event outbox, whose key would deadlock against `lock_account` — names the account
+    otherwise (`owner_user_id`, `subject_user_id`), so the convention's name never claims a key
+    that is not there (founder decision 2026-10-22).
+    """
+    if USER_ID not in table.columns:
+        return
+
+    targets = {key.target_fullname for key in table.columns[USER_ID].foreign_keys}
+    assert "users.id" in targets, f"{table.name}.{USER_ID} has no foreign key to users.id"
+
+
 def test_the_user_scoped_mixin_produces_a_conforming_column() -> None:
     """The mixin is checked by mapping a table with it, not by reading its declaration.
 

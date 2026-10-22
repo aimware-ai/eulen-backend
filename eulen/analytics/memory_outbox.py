@@ -37,7 +37,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.analytics.sender import retry_delay
 from eulen.analytics.streams import MemoryEvent, TinybirdStream
-from eulen.data.base import Base, UserScopedMixin
+from eulen.data.base import Base
 
 logger = logging.getLogger(__name__)
 
@@ -58,23 +58,32 @@ refusing a row for good is noticed as an alert rather than as a queue that never
 """
 
 
-class PendingMemoryEvent(Base, UserScopedMixin):
+class PendingMemoryEvent(Base):
     """One memory transition not yet in the event log (§11.6).
 
-    **No foreign key to `users`, deliberately.** A key would make every insert here take
-    `FOR KEY SHARE` on the student's `users` row, and that row is what `lock_account` holds
-    `FOR UPDATE` while the judge makes room (`memory.service.make_room`). A panel edit holding
-    the fact's row lock and then recording its event would wait on the account lock while the
-    judge, holding it, waited on the fact: a deadlock, measured in
-    `tests/eulen/memory/test_ceiling.py`. The row carries ids only and is deleted once sent, so
-    the key would protect nothing — `account_exports.subject_user_id` and
-    `due_work.owner_user_id` make the same choice for the same kind of row.
+    **Not a user-scoped table, and no foreign key to `users`, deliberately** (founder decision
+    2026-10-22). A key would make every insert here take `FOR KEY SHARE` on the student's
+    `users` row, and that row is what `lock_account` holds `FOR UPDATE` while the judge makes
+    room (`memory.service.make_room`). A panel edit holding the fact's row lock and then
+    recording its event would wait on the account lock while the judge, holding it, waited on
+    the fact: a deadlock, measured in `tests/eulen/memory/test_ceiling.py`. The row carries ids
+    only and is deleted once sent, so the key would protect nothing. Without the key the column
+    is not §4.2's `user_id` — "this row is that student's data" — but `subject_user_id`: the
+    account an event is *about*, as `account_exports.subject_user_id` is, so no user-scoped read
+    reaches this queue and the convention's name keeps meaning what it says.
     """
 
     __tablename__ = "memory_event_outbox"
-    __table_args__ = (Index("ix_memory_event_outbox_next_attempt_at", "next_attempt_at"),)
+    __table_args__ = (
+        Index("ix_memory_event_outbox_subject_user_id", "subject_user_id"),
+        Index("ix_memory_event_outbox_next_attempt_at", "next_attempt_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    subject_user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The account whose memory changed — the fact's own `user_id`, copied in the transaction
+    that changed it. Sent to the log as the event's `user_id` (`streams.MemoryEvent`)."""
 
     occurred_at: Mapped[datetime] = mapped_column(nullable=False)
     """When the transition happened — the event's own time, kept across every retry."""
@@ -96,7 +105,7 @@ class PendingMemoryEvent(Base, UserScopedMixin):
     def as_event(self) -> MemoryEvent:
         return MemoryEvent(
             occurred_at=self.occurred_at,
-            user_id=str(self.user_id),
+            user_id=str(self.subject_user_id),
             memory_id=str(self.memory_id),
             action=self.action,
             category=self.category,
@@ -108,7 +117,7 @@ def record(
     session: AsyncSession,
     *,
     occurred_at: datetime,
-    user_id: uuid.UUID,
+    subject_user_id: uuid.UUID,
     memory_id: uuid.UUID,
     action: str,
     category: str,
@@ -122,7 +131,7 @@ def record(
     session.add(
         PendingMemoryEvent(
             occurred_at=occurred_at,
-            user_id=user_id,
+            subject_user_id=subject_user_id,
             memory_id=memory_id,
             action=action,
             category=category,

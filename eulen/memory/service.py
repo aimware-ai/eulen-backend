@@ -121,7 +121,7 @@ def _log_recorded(session: AsyncSession, recorded: _Recorded, *, action: str, ac
     memory_outbox.record(
         session,
         occurred_at=datetime.now(UTC),
-        user_id=recorded.user_id,
+        subject_user_id=recorded.user_id,
         memory_id=recorded.memory_id,
         action=action,
         category=recorded.category.value,
