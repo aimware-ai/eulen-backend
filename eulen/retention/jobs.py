@@ -45,7 +45,7 @@ from eulen.chat.models import ANSWERED, Generation
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWorkRepository
 from eulen.inference.client import InferenceError, answer_of
-from eulen.inference.metered import MeteredInference
+from eulen.inference.metered import AdmissionDeadlineError, MeteredInference
 from eulen.retention import recap as recaps
 from eulen.retention import streak as streaks
 from eulen.retention.models import DailyActivity, NotificationCategory, Recap
@@ -109,9 +109,10 @@ RECAP_PAGE_BUDGET: Final = timedelta(minutes=30)
 capacity (§20.2), and under load that wait has no deadline by design (§20.1) — so a page of
 `RECAP_BATCH` calls could outlast its job, and a job cut off by its timeout fails as a whole:
 the students it had not reached waited for the next pass, and on the last pass lost their
-week. A page instead stops starting work once its budget is spent, cancels a call still
-queued at that moment, and schedules a remainder page for exactly the students it did not
-finish (`_SweepPage.until`). Thirty minutes is delegated engineering: far more than a healthy
+week. A page instead stops starting work once its budget is spent, stops waiting for a call
+not yet admitted at that moment (`PlatformWork.complete(admit_by=...)`; an admitted call
+always finishes), and schedules a remainder page for exactly the students it did not finish
+(`_SweepPage.until`). Thirty minutes is delegated engineering: far more than a healthy
 page needs (one short call per student), and short enough that a remainder starts within the
 same morning. `page_budget` shortens it for a worker whose job ceiling is lower.
 """
@@ -384,7 +385,7 @@ async def generate_weekly_recaps(
     on, and the next pass tries them again.
 
     **A page is bounded in time, not only in size** (`RECAP_PAGE_BUDGET`). Once its budget is
-    spent it starts no one else, cancels a phrasing call still waiting for capacity, and
+    spent it starts no one else, stops waiting for capacity for a call not yet admitted, and
     schedules a remainder page for the students it did not finish — so a saturated provider
     delays a page's students rather than dropping them, and no page runs into its job's
     timeout. Every recap is committed as it is made, so nothing finished is redone.
@@ -473,11 +474,11 @@ async def generate_weekly_recaps(
 
 
 class _PageOutOfTimeError(Exception):
-    """The page's budget ran out before, or while, a student's phrasing call ran.
+    """The page's budget ran out before a student's phrasing call was admitted.
 
-    Raised in place of the call's own cancellation, so the page can tell its budget expiring
-    from a timeout inside the provider client — the first hands the student on, the second is
-    that student's failure.
+    Raised in place of the admission wait's `TimeoutError`, so the page can tell its budget
+    expiring from a timeout inside the provider client — the first hands the student on, the
+    second is that student's failure.
     """
 
 
@@ -590,23 +591,24 @@ async def _phrase(
     the default, so a failed phrasing call degrades to exactly the product's own default
     rather than to an error somebody has to handle.
 
-    **Bounded by the page's `deadline`** (the event loop's clock): the one step of a recap that
-    can wait without limit, because admission queues rather than refuses (§20.1). Reaching it
-    raises `_PageOutOfTimeError`, and the page hands this student on. No transaction is open
-    here, so nothing half-written is left behind.
+    **Admission is bounded by the page's `deadline`** (the event loop's clock): the one step
+    of a recap that can wait without limit, because admission queues rather than refuses
+    (§20.1). Reaching it before the call is admitted raises `_PageOutOfTimeError`, and the page
+    hands this student on; nothing was sent, so nothing was billed. A call already admitted is
+    never cut off — it runs, is billed and recorded, and its recap is kept. No transaction is
+    open here, so nothing half-written is left behind.
     """
-    window = asyncio.timeout_at(deadline)
     try:
-        async with window, jobs.metered.platform() as work:
-            completion = await work.complete(recaps.build_request(facts, language))
+        async with jobs.metered.platform() as work:
+            completion = await work.complete(
+                recaps.build_request(facts, language), admit_by=deadline
+            )
         phrased = answer_of(completion)
+    except AdmissionDeadlineError:
+        raise _PageOutOfTimeError from None
     except InferenceError:
         logger.warning("A weekly recap could not be phrased; none was stored", exc_info=True)
         return None
-    except TimeoutError:
-        if window.expired():
-            raise _PageOutOfTimeError from None
-        raise
     return recaps.clean(phrased)
 
 

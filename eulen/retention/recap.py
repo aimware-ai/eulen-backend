@@ -127,7 +127,9 @@ class Facts:
     days_studied: int
     turns: int
     streak_days: int
-    """The streak as it stood on `week_end`, the student's own last day of the week (§17.2).
+    """The streak as it stood at the close of `week_end`, the student's own last day of the
+    week (§17.2): zero unless that day was studied, since by its close a run it did not extend
+    is broken.
 
     Not as it stands when the sweep runs: the recap is about the seven days it names, and a
     turn on the Monday it is generated is next week's — counting it would report a streak the
@@ -179,8 +181,8 @@ async def collect(
     """Measure one student's week, or return `None` where there is nothing to report.
 
     **Everything is measured as of `week_end`** — the student's own last day of the week,
-    since the roll stores their local days (§17.2). The streak is the one they held that day
-    and the milestones are the ones reached on a day of the week (`streak.as_of`,
+    since the roll stores their local days (§17.2). The streak is the one they held at its
+    close and the milestones are the ones reached on a day of the week (`streak.as_of`,
     `streak.milestones_reached`); nothing they did afterwards is read, so a sweep that runs on
     Monday, or is retried on Tuesday, reports the same week.
 
@@ -203,13 +205,16 @@ async def collect(
         if include_tasks
         else ()
     )
-    streak = await as_of(session, user_id, day=week_end)
+    # `as_of` keeps a run that ended the day before alive, because a day in progress may
+    # still extend it. `week_end` is over by the time a recap is made, so a run it did not
+    # extend was broken by its close — what `streak.current` says on the Monday after.
+    closing = await as_of(session, user_id, day=week_end)
     return Facts(
         week_start=week_start,
         week_end=week_end,
         days_studied=len(days),
         turns=sum(day.turns for day in days),
-        streak_days=streak.days,
+        streak_days=closing.days if closing.active_today else 0,
         topics=topics,
         task_results=results,
         milestones=await milestones_reached(session, user_id, since=week_start, until=week_end),

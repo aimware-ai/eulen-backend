@@ -39,6 +39,13 @@ async def account(session: AsyncSession) -> User:
     return user
 
 
+async def account_named(session: AsyncSession, email: str) -> User:
+    user = User(email=email, email_verified_at=datetime.now(UTC))
+    session.add(user)
+    await session.flush()
+    return user
+
+
 async def studied(session: AsyncSession, user: User, *, days: int, turns: int = 3) -> None:
     for offset in range(days):
         session.add(
@@ -296,6 +303,29 @@ async def test_milestones_are_only_the_rungs_the_week_actually_reached(
     assert facts is not None
     assert facts.milestones == (30,)
     assert facts.streak_days == 0, "a run that ended on Friday is broken by Sunday's end"
+
+
+async def test_a_run_the_last_day_did_not_extend_is_broken_by_the_weeks_close(
+    session: AsyncSession,
+) -> None:
+    """Sunday is over when the recap is made. A run that ended on Saturday was alive while
+    Sunday could still extend it, and broken once it had not — the recap reports what the
+    Dashboard says the Monday after, not what it said on Sunday afternoon."""
+    user = await account(session)
+    await studied(session, user, days=6)
+    sunday_studier = await account_named(session, "sunday@example.edu.jo")
+    await studied(session, sunday_studier, days=7)
+
+    ended_saturday = await recaps.collect(
+        session, user.id, week_start=WEEK_START, week_end=WEEK_END, include_tasks=False
+    )
+    ended_sunday = await recaps.collect(
+        session, sunday_studier.id, week_start=WEEK_START, week_end=WEEK_END, include_tasks=False
+    )
+
+    assert ended_saturday is not None and ended_sunday is not None
+    assert (ended_saturday.streak_days, ended_saturday.milestones) == (0, (3,))
+    assert (ended_sunday.streak_days, ended_sunday.milestones) == (7, (3, 7))
 
 
 # ---------------------------------------------------------- the phrasing request ---

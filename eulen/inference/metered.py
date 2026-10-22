@@ -43,7 +43,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Final
@@ -712,6 +712,15 @@ class Turn:
         return result
 
 
+class AdmissionDeadlineError(TimeoutError):
+    """A platform call's caller-given deadline passed before it was admitted (`admit_by`).
+
+    Nothing was sent and nothing is billed. A `TimeoutError`, so a caller that does not care
+    why still sees a timeout; its own type so one that does can tell it from a timeout inside
+    the provider call.
+    """
+
+
 class PlatformWork:
     """Model calls with no triggering student, recorded against no one (§18.9 Group A).
 
@@ -729,13 +738,31 @@ class PlatformWork:
         """Every call made, for the platform-cost stream. Never charged to a bucket."""
         return tuple(self._calls)
 
-    async def complete(self, request: InferenceRequest) -> Completion:
-        """One admitted, recorded platform call."""
+    async def complete(
+        self, request: InferenceRequest, *, admit_by: float | None = None
+    ) -> Completion:
+        """One admitted, recorded platform call.
+
+        `admit_by` is a deadline on the event loop's clock for **being admitted**, and only
+        for that: admission waits without one (§20.1), and a caller with a budget of its own —
+        the weekly recap's page — must be able to stop waiting. Reaching it raises
+        `AdmissionDeadlineError` before any provider call starts, with the queue place given
+        back. An admitted call is never cut off by it, so every call that ran is billed and
+        recorded.
+        """
         started = datetime.now(UTC)
-        async with (
-            self._admission.admit(QueuePriority.STANDARD) as lease,
-            reported(self._admission, self._client, lease, request),
-        ):
+        async with AsyncExitStack() as stack:
+            waiting = asyncio.timeout_at(admit_by)
+            try:
+                async with waiting:
+                    lease = await stack.enter_async_context(
+                        self._admission.admit(QueuePriority.STANDARD)
+                    )
+            except TimeoutError as error:
+                if waiting.expired():
+                    raise AdmissionDeadlineError from error
+                raise
+            await stack.enter_async_context(reported(self._admission, self._client, lease, request))
             completion = await self._client.complete(request)
         self._calls.append(
             completion.usage.as_model_call(
@@ -959,6 +986,7 @@ class MeteredInference:
 
 __all__ = [
     "AbsorbedBudgetExhaustedError",
+    "AdmissionDeadlineError",
     "HoldExhaustedError",
     "MeteredInference",
     "PlatformWork",

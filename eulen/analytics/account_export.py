@@ -291,6 +291,11 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
         "§23.3's platform outbox: the signed aggregate feed to Track A, which is not the "
         "account's record and is never assembled per person."
     ),
+    "memory_event_outbox": (
+        "§11.6's queue in front of the Tinybird memory event log: ids, an action and a category "
+        "owed to an analytics copy, deleted once sent. Operational machinery like `due_work`; "
+        "the facts themselves are in `user_memories`, which the archive carries."
+    ),
     "corpus_page_images": (
         "Derived and content-addressed: a page render belongs to the corpus document, and one is "
         "shared across every account whose upload produced the same bytes (§32.22). Its storage "

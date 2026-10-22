@@ -104,9 +104,14 @@ async def reembed_memories(
         async with database.session() as session:
             for (memory_id, user_id, content), vector in zip(batch, embedded.vectors, strict=True):
                 # Locked before the words are compared, so an edit cannot commit between the
-                # comparison and the write and be given the old words' vector.
+                # comparison and the write and be given the old words' vector — nor a fact
+                # superseded meanwhile one nothing will ever rank.
                 stored = await memory_service.locked(session, user_id, memory_id)
-                if stored is not None and stored.content == content:
+                if (
+                    stored is not None
+                    and stored.status is MemoryStatus.ACTIVE
+                    and stored.content == content
+                ):
                     await memory_service.apply_embedding(session, stored, vector, model=model)
                     done += 1
         if len(batch) < PAGE:

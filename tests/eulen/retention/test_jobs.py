@@ -34,6 +34,7 @@ from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
 from eulen.inference.client import Completion, Usage
+from eulen.inference.metered import AdmissionDeadlineError
 from eulen.inference.wire import Message as WireMessage
 from eulen.retention import jobs as retention_jobs
 from eulen.retention import recap as recaps
@@ -121,7 +122,7 @@ class RefusingInference:
         @asynccontextmanager
         async def opened() -> Any:
             class Work:
-                async def complete(self, _request: Any) -> Any:
+                async def complete(self, _request: Any, **_: Any) -> Any:
                     raise InferenceError("unreachable")
 
             yield Work()
@@ -633,6 +634,10 @@ class PhrasingInference:
         self.finish_reason = finish_reason
         self.requests: list[Any] = []
 
+    def saturated_for(self, _call: int) -> bool:
+        """Whether call number `_call` waits for admission for ever. Never, here."""
+        return False
+
     def platform(self) -> Any:
         from contextlib import asynccontextmanager
 
@@ -641,7 +646,17 @@ class PhrasingInference:
         @asynccontextmanager
         async def opened() -> Any:
             class Work:
-                async def complete(self, request: Any) -> Completion:
+                async def complete(
+                    self, request: Any, *, admit_by: float | None = None
+                ) -> Completion:
+                    if recorder.saturated_for(len(recorder.requests) + 1):
+                        # Waiting for capacity that never frees, until the caller's deadline —
+                        # what `PlatformWork.complete` does with `admit_by`.
+                        try:
+                            async with asyncio.timeout_at(admit_by):
+                                await asyncio.Event().wait()
+                        except TimeoutError as error:
+                            raise AdmissionDeadlineError from error
                     recorder.requests.append(request)
                     return Completion(
                         message=WireMessage.assistant(recorder.summary),
@@ -1125,30 +1140,16 @@ def test_an_unreadable_reference_starts_this_weeks_sweep(reference: str | None) 
 
 
 class StallingInference(PhrasingInference):
-    """Answers like `PhrasingInference`, except that call number `stall_on` never returns —
+    """Answers like `PhrasingInference`, except that call number `stall_on` is never admitted —
     a phrasing call queued behind a saturated provider, which admission waits on without a
-    deadline (§20.1)."""
+    deadline of its own (§20.1) and which only the caller's `admit_by` ends."""
 
     def __init__(self, *, stall_on: int) -> None:
         super().__init__()
         self.stall_on = stall_on
-        self.calls = 0
 
-    def platform(self) -> Any:
-        from contextlib import asynccontextmanager
-
-        recorder = self
-        answering = super().platform
-
-        @asynccontextmanager
-        async def opened() -> Any:
-            recorder.calls += 1
-            if recorder.calls == recorder.stall_on:
-                await asyncio.Event().wait()
-            async with answering() as work:
-                yield work
-
-        return opened()
+    def saturated_for(self, call: int) -> bool:
+        return call == self.stall_on
 
 
 class TimingOutOnce(PhrasingInference):
@@ -1203,12 +1204,15 @@ async def test_a_page_out_of_time_hands_its_unfinished_students_on(
 ) -> None:
     """The defect this holds: a page waiting on a saturated provider ran into its job's timeout
     and failed as a whole, and the students it had not reached waited for the next pass — or,
-    on the last, lost their week. The page now stops at its budget, cancels the call still
-    waiting, and schedules exactly the students it did not finish."""
+    on the last, lost their week. The page now stops at its budget, stops waiting for the
+    call not yet admitted — never sent, so never billed — and schedules exactly the students
+    it did not finish."""
     week_start, (first, second, third) = await three_students(database, session)
 
+    # Long enough that the first student is always served on a slow runner; the second waits
+    # out the rest of it.
     result = await retention_jobs.generate_weekly_recaps(
-        context(budgeted(database, StallingInference(stall_on=2), timedelta(seconds=0.5)))
+        context(budgeted(database, StallingInference(stall_on=2), timedelta(seconds=3)))
     )
 
     assert result == "1"
