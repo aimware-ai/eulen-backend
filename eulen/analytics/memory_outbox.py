@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
-from sqlalchemy import ForeignKeyConstraint, Index, Integer, delete, select, text
+from sqlalchemy import Index, Integer, delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -59,20 +59,20 @@ refusing a row for good is noticed as an alert rather than as a queue that never
 
 
 class PendingMemoryEvent(Base, UserScopedMixin):
-    """One memory transition not yet in the event log (§11.6)."""
+    """One memory transition not yet in the event log (§11.6).
+
+    **No foreign key to `users`, deliberately.** A key would make every insert here take
+    `FOR KEY SHARE` on the student's `users` row, and that row is what `lock_account` holds
+    `FOR UPDATE` while the judge makes room (`memory.service.make_room`). A panel edit holding
+    the fact's row lock and then recording its event would wait on the account lock while the
+    judge, holding it, waited on the fact: a deadlock, measured in
+    `tests/eulen/memory/test_ceiling.py`. The row carries ids only and is deleted once sent, so
+    the key would protect nothing — `account_exports.subject_user_id` and
+    `due_work.owner_user_id` make the same choice for the same kind of row.
+    """
 
     __tablename__ = "memory_event_outbox"
-    __table_args__ = (
-        # Cascading, unlike the live tables' keys: a row here is owed to an analytics copy,
-        # and must never be the thing that stops an account's rows from being removed.
-        ForeignKeyConstraint(
-            ["user_id"],
-            ["users.id"],
-            name="fk_memory_event_outbox_user_id_users",
-            ondelete="CASCADE",
-        ),
-        Index("ix_memory_event_outbox_next_attempt_at", "next_attempt_at"),
-    )
+    __table_args__ = (Index("ix_memory_event_outbox_next_attempt_at", "next_attempt_at"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 

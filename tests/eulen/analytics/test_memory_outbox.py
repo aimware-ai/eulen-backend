@@ -14,6 +14,7 @@ What the outbox exists to guarantee, each held against a real Postgres:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -204,18 +205,20 @@ async def test_two_drains_never_send_the_same_row(
     assert sink.bodies == []
 
 
-async def test_an_events_rows_go_with_the_account_they_belong_to(
+async def test_recording_an_event_takes_no_lock_on_the_students_account(
     database: Database, session: AsyncSession
 ) -> None:
-    """A row owed to an analytics copy must never be what keeps an account from being removed."""
+    """The outbox has no key to `users`, so recording an event never waits on the row
+    `lock_account` holds — the wait that deadlocked a panel edit against the judge making
+    room. Recorded and committed while another transaction holds the account lock."""
     user_id = await student(session)
     await session.commit()
-    await owed(database, user_id, "created")
 
-    async with database.session() as remover:
-        await remover.delete(await remover.get(User, user_id))
+    async with database.session() as judge:
+        await judge.execute(select(User.id).where(User.id == user_id).with_for_update())
+        await asyncio.wait_for(owed(database, user_id, "edited"), timeout=10)
 
-    assert await pending(database) == []
+    assert [row.action for row in await pending(database)] == ["edited"]
 
 
 # ------------------------------------------------------------------------ the job ---

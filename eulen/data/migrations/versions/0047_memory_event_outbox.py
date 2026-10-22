@@ -13,8 +13,9 @@ nor writes — it streams memory events itself, as it always has.
   standing when the write rolled back. The row is now written beside the change and sent by a
   scheduled drain after it commits, retried with backoff, and deleted once delivered. It
   carries ids, the action, the category and the actor — never a fact's text (§4.6).
-  Its key to `users` cascades, unlike the live tables': a row owed to an analytics copy must
-  never be what stops an account's rows from being removed.
+  It has no foreign key to `users`: the key's `FOR KEY SHARE` on the student's row deadlocks
+  a panel edit against the judge holding `lock_account` (`FOR UPDATE` on that row), and a row
+  of ids deleted once sent has nothing for a key to protect.
 
 The rollback drops the table. Events still in it are lost to the analytics copy, which is
 what an unsent event cost before this revision; `user_memories`, the live store, is untouched.
@@ -51,12 +52,6 @@ def upgrade() -> None:
             sa.DateTime(timezone=True),
             server_default=sa.text("now()"),
             nullable=False,
-        ),
-        sa.ForeignKeyConstraint(
-            ["user_id"],
-            ["users.id"],
-            name="fk_memory_event_outbox_user_id_users",
-            ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("id", name="pk_memory_event_outbox"),
     )
