@@ -27,6 +27,7 @@ reference, as the usage rollup's cursor does (`analytics/jobs.py`).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from dataclasses import dataclass, replace
@@ -101,6 +102,29 @@ still lands on the Monday the recap describes the week before.
 WEEKLY_INTERVAL: Final = timedelta(days=7)
 """§17.3's fixed cadence: once a week, summarising the seven days prior."""
 
+RECAP_PAGE_BUDGET: Final = timedelta(minutes=30)
+"""The longest one page spends on its students before it hands the rest on.
+
+**What bounds a page, rather than the job's timeout.** Each phrasing call waits for provider
+capacity (§20.2), and under load that wait has no deadline by design (§20.1) — so a page of
+`RECAP_BATCH` calls could outlast its job, and a job cut off by its timeout fails as a whole:
+the students it had not reached waited for the next pass, and on the last pass lost their
+week. A page instead stops starting work once its budget is spent, cancels a call still
+queued at that moment, and schedules a remainder page for exactly the students it did not
+finish (`_SweepPage.until`). Thirty minutes is delegated engineering: far more than a healthy
+page needs (one short call per student), and short enough that a remainder starts within the
+same morning. `page_budget` shortens it for a worker whose job ceiling is lower.
+"""
+
+RECAP_HORIZON: Final = timedelta(days=14)
+"""How long after a week begins its sweep may still hand work on.
+
+A remainder page is scheduled whenever a page runs out of time, including one that could not
+serve anybody because the provider stayed saturated for the whole budget — which is waiting,
+not failing (§20.1). This is what ends that chain: once the next week's sweep has begun and
+run its own passes, a recap for the week before it is no longer worth a model call.
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class RetentionJobs:
@@ -112,6 +136,21 @@ class RetentionJobs:
     """§18.9 Group A's path to the provider. The recap's phrasing call has no triggering
     turn, so it runs through `MeteredInference.platform` — reaching §25.2's per-call stream
     with a `purpose` and no student, and moving no bucket."""
+
+    page_budget: timedelta = RECAP_PAGE_BUDGET
+    """How long one sweep page may spend before handing on (`RECAP_PAGE_BUDGET`). Set by the
+    worker from its job ceiling (`page_budget`), so a page always hands on before its job is
+    cut off."""
+
+
+def page_budget(ceiling: timedelta) -> timedelta:
+    """The page budget for a worker that cuts a recap job off at `ceiling`.
+
+    `RECAP_PAGE_BUDGET`, or half the ceiling where that is shorter: the other half is the
+    margin in which a page that ran out of time cancels its queued call and schedules its
+    remainder, so the hand-on can never itself be what the timeout interrupts.
+    """
+    return min(RECAP_PAGE_BUDGET, ceiling / 2)
 
 
 def _jobs(ctx: dict[str, Any]) -> RetentionJobs:
@@ -198,6 +237,7 @@ async def eligible_for_recap(
     week_end: date,
     limit: int,
     after: uuid.UUID | None = None,
+    until: uuid.UUID | None = None,
 ) -> RecapPage:
     """One page of the students who studied in the window, and which of them hold no recap
     for it yet (§17.3).
@@ -221,6 +261,10 @@ async def eligible_for_recap(
     them would stop the sweep from ever reaching anybody else. Cut from the population, the
     next page always starts past this one, a retried page covers exactly the students it
     covered the first time, and a declined student costs one look per pass.
+
+    `until` closes a remainder page (`_SweepPage.until`): the students after `after` up to and
+    including `until`, which an earlier page reached but did not finish. It never continues
+    past them — the page that cut it short had already scheduled the population's next page.
     """
     active = (
         select(distinct(DailyActivity.user_id))
@@ -240,6 +284,8 @@ async def eligible_for_recap(
     )
     if after is not None:
         population = population.where(Subscription.user_id > after)
+    if until is not None:
+        population = population.where(Subscription.user_id <= until)
     selected = list((await session.execute(population)).scalars().all())
     page = selected[:limit]
     if not page:
@@ -271,14 +317,23 @@ class _SweepPage:
 
     after: uuid.UUID | None
 
+    until: uuid.UUID | None = None
+    """The last student of a remainder page, or `None` for a page cut from the population.
+
+    A page that ran out of time (`RECAP_PAGE_BUDGET`) hands on the students it did not finish
+    as `(after, until]`; the population's next page was scheduled before it began."""
+
     def reference(self) -> str:
         """The due-work reference this page is scheduled under, and the only place it lives.
 
-        Unique per week, pass and cursor, so a retried run scheduling the same successor
-        finds it already there (`ensure_scheduled`), and each page is its own job.
+        Unique per week, pass, cursor and — for a remainder — its last student, so a retried
+        run scheduling the same successor finds it already there (`ensure_scheduled`), and each
+        page is its own job.
         """
         cursor = "" if self.after is None else str(self.after)
-        return f"{GENERATE_WEEKLY_RECAPS}:{self.week_start.isoformat()}:{self.attempt}:{cursor}"
+        week = self.week_start.isoformat()
+        reference = f"{GENERATE_WEEKLY_RECAPS}:{week}:{self.attempt}:{cursor}"
+        return reference if self.until is None else f"{reference}:{self.until}"
 
 
 def _sweep_page(reference: str | None, now: datetime) -> _SweepPage:
@@ -294,14 +349,15 @@ def _sweep_page(reference: str | None, now: datetime) -> _SweepPage:
     if reference is None or not reference.startswith(prefix):
         return first
     parts = reference[len(prefix) :].split(":")
-    if len(parts) != 3:
+    if len(parts) not in (3, 4):
         return first
-    week, attempt, cursor = parts
+    week, attempt, cursor = parts[:3]
     try:
         return _SweepPage(
             week_start=date.fromisoformat(week),
             attempt=int(attempt),
             after=uuid.UUID(cursor) if cursor else None,
+            until=uuid.UUID(parts[3]) if len(parts) == 4 else None,
         )
     except ValueError:
         return first
@@ -327,6 +383,12 @@ async def generate_weekly_recaps(
     any model call. One student's failure is that student's: it is logged and the page goes
     on, and the next pass tries them again.
 
+    **A page is bounded in time, not only in size** (`RECAP_PAGE_BUDGET`). Once its budget is
+    spent it starts no one else, cancels a phrasing call still waiting for capacity, and
+    schedules a remainder page for the students it did not finish — so a saturated provider
+    delays a page's students rather than dropping them, and no page runs into its job's
+    timeout. Every recap is committed as it is made, so nothing finished is redone.
+
     A student whose facts turn out to be empty after all is skipped silently. That path is
     reachable only through a race (their activity row was written after the eligibility
     query and their turns were all deleted, say) and it costs nothing: `collect` returns
@@ -345,7 +407,7 @@ async def generate_weekly_recaps(
             _next_monday(now),
             reference=GENERATE_WEEKLY_RECAPS,
         )
-        if page.after is None and page.attempt < RECAP_PASSES:
+        if page.after is None and page.until is None and page.attempt < RECAP_PASSES:
             await schedules.ensure_scheduled(
                 GENERATE_WEEKLY_RECAPS,
                 now + RETRY_PASS_DELAY,
@@ -354,7 +416,12 @@ async def generate_weekly_recaps(
 
     async with jobs.database.session() as session:
         found = await eligible_for_recap(
-            session, week_start=week_start, week_end=week_end, limit=RECAP_BATCH, after=page.after
+            session,
+            week_start=week_start,
+            week_end=week_end,
+            limit=RECAP_BATCH,
+            after=page.after,
+            until=page.until,
         )
         if found.next_after is not None:
             await DueWorkRepository(session).ensure_scheduled(
@@ -363,13 +430,26 @@ async def generate_weekly_recaps(
                 reference=replace(page, after=found.next_after).reference(),
             )
 
+    clock = asyncio.get_running_loop()
+    deadline = clock.time() + jobs.page_budget.total_seconds()
     generated = failed = 0
+    # The last student this page is done with — served, declined or failed — so a remainder
+    # starts after exactly them.
+    finished = page.after
+    handed_on = False
     for user_id in found.candidates:
         try:
+            if clock.time() >= deadline:
+                raise _PageOutOfTimeError
             if await _generate_one(
-                jobs, user_id, week_start=week_start, week_end=week_end, now=now
+                jobs, user_id, week_start=week_start, week_end=week_end, now=now, deadline=deadline
             ):
                 generated += 1
+        except _PageOutOfTimeError:
+            handed_on = await _hand_on(
+                jobs, page, finished, found.candidates[-1], now=datetime.now(UTC)
+            )
+            break
         except Exception:
             failed += 1
             logger.warning(
@@ -377,6 +457,7 @@ async def generate_weekly_recaps(
                 exc_info=True,
                 extra={"recap_week": week_start.isoformat(), "recap_pass": page.attempt},
             )
+        finished = user_id
 
     logger.info(
         "Weekly recaps generated",
@@ -385,9 +466,53 @@ async def generate_weekly_recaps(
             "recap_pass": page.attempt,
             "recaps_generated": generated,
             "recaps_failed": failed,
+            "recap_page_handed_on": handed_on,
         },
     )
     return f"{generated}"
+
+
+class _PageOutOfTimeError(Exception):
+    """The page's budget ran out before, or while, a student's phrasing call ran.
+
+    Raised in place of the call's own cancellation, so the page can tell its budget expiring
+    from a timeout inside the provider client — the first hands the student on, the second is
+    that student's failure.
+    """
+
+
+async def _hand_on(
+    jobs: RetentionJobs,
+    page: _SweepPage,
+    finished: uuid.UUID | None,
+    last: uuid.UUID,
+    *,
+    now: datetime,
+) -> bool:
+    """Schedule the students after `finished` up to `last` as a remainder page of the same pass.
+
+    Returns whether it did. Not past `RECAP_HORIZON`: by then the next week's sweep has run its
+    own passes, and this week's recaps are no longer worth a model call — the students left
+    are logged as unserved rather than chased for ever.
+    """
+    began = datetime.combine(page.week_start, datetime.min.time(), tzinfo=UTC)
+    if now >= began + RECAP_HORIZON:
+        logger.warning(
+            "A weekly recap page ran out of time past the week's horizon; the rest are unserved",
+            extra={"recap_week": page.week_start.isoformat(), "recap_pass": page.attempt},
+        )
+        return False
+    async with jobs.database.session() as session:
+        await DueWorkRepository(session).ensure_scheduled(
+            GENERATE_WEEKLY_RECAPS,
+            now + FOLLOW_UP_DELAY,
+            reference=replace(page, after=finished, until=last).reference(),
+        )
+    logger.info(
+        "A weekly recap page ran out of time; the rest of it is handed on",
+        extra={"recap_week": page.week_start.isoformat(), "recap_pass": page.attempt},
+    )
+    return True
 
 
 async def _generate_one(
@@ -397,6 +522,7 @@ async def _generate_one(
     week_start: date,
     week_end: date,
     now: datetime,
+    deadline: float,
 ) -> bool:
     """One student's recap, or `False` where none was generated.
 
@@ -420,13 +546,11 @@ async def _generate_one(
         if not entitlements.weekly_recap:
             return False
 
-        streak = await streaks.current(session, user_id, at=now, timezone_name=user.timezone)
         facts = await recaps.collect(
             session,
             user_id,
             week_start=week_start,
             week_end=week_end,
-            streak=streak,
             # §17.3: monitoring results are Escape only, because Mach has no agent tasks
             # to report on. Read from the resolver, never re-derived here.
             include_tasks=entitlements.agent_tasks,
@@ -437,7 +561,7 @@ async def _generate_one(
     if facts is None:
         return False
 
-    summary = await _phrase(jobs, facts, language)
+    summary = await _phrase(jobs, facts, language, deadline=deadline)
     if summary is None:
         return False
 
@@ -456,21 +580,33 @@ async def _generate_one(
     return True
 
 
-async def _phrase(jobs: RetentionJobs, facts: recaps.Facts, language: Language) -> str | None:
+async def _phrase(
+    jobs: RetentionJobs, facts: recaps.Facts, language: Language, *, deadline: float
+) -> str | None:
     """The one model call §17.3 allows, as platform cost (§18.9 Group A).
 
     A provider failure costs this student's recap and nothing else — the sweep continues,
     and the week is retried on the next pass or simply not reported. §17.3 makes silence
     the default, so a failed phrasing call degrades to exactly the product's own default
     rather than to an error somebody has to handle.
+
+    **Bounded by the page's `deadline`** (the event loop's clock): the one step of a recap that
+    can wait without limit, because admission queues rather than refuses (§20.1). Reaching it
+    raises `_PageOutOfTimeError`, and the page hands this student on. No transaction is open
+    here, so nothing half-written is left behind.
     """
+    window = asyncio.timeout_at(deadline)
     try:
-        async with jobs.metered.platform() as work:
+        async with window, jobs.metered.platform() as work:
             completion = await work.complete(recaps.build_request(facts, language))
         phrased = answer_of(completion)
     except InferenceError:
         logger.warning("A weekly recap could not be phrased; none was stored", exc_info=True)
         return None
+    except TimeoutError:
+        if window.expired():
+            raise _PageOutOfTimeError from None
+        raise
     return recaps.clean(phrased)
 
 
@@ -509,6 +645,8 @@ __all__ = [
     "FOLLOW_UP_DELAY",
     "GENERATE_WEEKLY_RECAPS",
     "RECAP_BATCH",
+    "RECAP_HORIZON",
+    "RECAP_PAGE_BUDGET",
     "RECAP_PASSES",
     "RECORD_ACTIVITY",
     "RETRY_PASS_DELAY",
@@ -517,5 +655,6 @@ __all__ = [
     "eligible_for_recap",
     "ensure_retention_schedules",
     "generate_weekly_recaps",
+    "page_budget",
     "record_activity",
 ]

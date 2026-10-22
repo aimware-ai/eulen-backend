@@ -271,38 +271,20 @@ async def test_appending_nothing_is_not_a_request() -> None:
 # ------------------------------------------------------------------ the registry ---
 
 
-async def test_the_producers_are_no_ops_until_the_process_registers_its_streams() -> None:
+async def test_the_producer_is_a_no_op_until_the_process_registers_its_streams() -> None:
     """The state of every unit test and of a deployment with no Tinybird — and the correct
-    one: `user_memories` and `retrieval_events` are the live stores either way."""
+    one: `retrieval_events` is the live store either way."""
     assert streams.registered_streams() is None
-    assert (
-        await streams.record_memory_event(
-            occurred_at=datetime.now(UTC),
-            user_id="u",
-            memory_id="m",
-            action="created",
-            category="preference",
-            actor="student",
-        )
-        is False
-    )
     assert await streams.record_retrieval_events() is False
 
 
 async def test_a_registered_process_streams_what_its_write_paths_produce() -> None:
-    """The registration is what connects §11.6's and §10.11's write paths to their sinks
-    without a nullable parameter on every memory mutation."""
+    """The registration is what connects §10.11's write path to its sink without a nullable
+    parameter on every retrieval path. Memory events are not sent through it: they leave by
+    the outbox drain, after the write commits (`analytics/memory_outbox.py`)."""
     transport, seen = capturing()
     streams.register_streams(built(transport))
 
-    await streams.record_memory_event(
-        occurred_at=datetime.now(UTC),
-        user_id="u",
-        memory_id="m",
-        action="edited",
-        category="preference",
-        actor="student",
-    )
     await streams.record_retrieval_events(
         streams.RetrievalTelemetry(
             occurred_at=datetime.now(UTC),
@@ -316,7 +298,4 @@ async def test_a_registered_process_streams_what_its_write_paths_produce() -> No
         )
     )
 
-    assert [datasource for datasource, _ in seen] == [
-        "eulen_memory_events",
-        "eulen_retrieval_events",
-    ]
+    assert [datasource for datasource, _ in seen] == ["eulen_retrieval_events"]

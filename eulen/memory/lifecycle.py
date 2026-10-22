@@ -451,9 +451,9 @@ async def _as_shown(
     proposal was about words that are no longer there, and a system revision over a student's
     correction would undo it.
 
-    Compared on what the judge was shown, never on `updated_at`: a vector arriving for the fact
-    meanwhile (`embed_memory`, a re-embedding pass) moves `updated_at` and changes nothing the
-    judge read, and taking it for an edit would drop a correct judgement for no reason.
+    Compared on what the judge was shown, never on the row as a whole: a vector arriving for the
+    fact meanwhile (`embed_memory`, a re-embedding pass) changes the row and nothing the judge
+    read, and taking it for an edit would drop a correct judgement for no reason.
     """
     current = await service.locked(session, user_id, shown.id)
     if current is None or current.status is not MemoryStatus.ACTIVE:

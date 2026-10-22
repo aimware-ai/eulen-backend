@@ -73,7 +73,7 @@ from eulen.inference.client import InferenceRequest
 from eulen.inference.reasoning import effort_for
 from eulen.inference.wire import Message as WireMessage
 from eulen.retention.models import Recap
-from eulen.retention.streak import MILESTONES, Streak, active_days
+from eulen.retention.streak import active_days, as_of, milestones_reached
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +127,13 @@ class Facts:
     days_studied: int
     turns: int
     streak_days: int
+    """The streak as it stood on `week_end`, the student's own last day of the week (§17.2).
+
+    Not as it stands when the sweep runs: the recap is about the seven days it names, and a
+    turn on the Monday it is generated is next week's — counting it would report a streak the
+    week never had.
+    """
+
     topics: tuple[str, ...]
     """Titles of threads real activity touched, capped at `MAX_TOPICS`.
 
@@ -145,7 +152,7 @@ class Facts:
     """
 
     milestones: tuple[int, ...]
-    """Streak milestones crossed during the week (§17.2). Real, or absent."""
+    """Streak milestones reached on a day of the week (§17.2), in order. Real, or absent."""
 
     def as_json(self) -> dict[str, Any]:
         """The stored `facts` column — what the summary must be checkable against."""
@@ -167,10 +174,15 @@ async def collect(
     *,
     week_start: date,
     week_end: date,
-    streak: Streak,
     include_tasks: bool,
 ) -> Facts | None:
     """Measure one student's week, or return `None` where there is nothing to report.
+
+    **Everything is measured as of `week_end`** — the student's own last day of the week,
+    since the roll stores their local days (§17.2). The streak is the one they held that day
+    and the milestones are the ones reached on a day of the week (`streak.as_of`,
+    `streak.milestones_reached`); nothing they did afterwards is read, so a sweep that runs on
+    Monday, or is retried on Tuesday, reports the same week.
 
     **`None` is the ordinary outcome for an inactive week and is not a failure.** The
     threshold is one qualifying day: a student who studied at all has a week worth
@@ -191,6 +203,7 @@ async def collect(
         if include_tasks
         else ()
     )
+    streak = await as_of(session, user_id, day=week_end)
     return Facts(
         week_start=week_start,
         week_end=week_end,
@@ -199,19 +212,8 @@ async def collect(
         streak_days=streak.days,
         topics=topics,
         task_results=results,
-        milestones=_milestones_in(streak, days_studied=len(days)),
+        milestones=await milestones_reached(session, user_id, since=week_start, until=week_end),
     )
-
-
-def _milestones_in(streak: Streak, *, days_studied: int) -> tuple[int, ...]:
-    """Milestones the streak crossed during this week (§17.2).
-
-    Derived from the streak's current length and how much of it this week accounts for,
-    which is the honest arithmetic: a rung sits inside the week exactly when the streak
-    reached it after the week began.
-    """
-    started_at = streak.days - days_studied
-    return tuple(rung for rung in MILESTONES if started_at < rung <= streak.days)
 
 
 async def _topics(

@@ -64,6 +64,7 @@ from eulen.agent.tasks import CONTEXT_TASKS, TaskCollaborators, run_scheduled_ta
 from eulen.analytics.jobs import (
     CONTEXT_ANALYTICS,
     AnalyticsJobs,
+    deliver_memory_events,
     deliver_outbound_events,
     reconcile_cost_ledger,
     roll_usage_windows,
@@ -131,6 +132,7 @@ from eulen.retention.jobs import (
     CONTEXT_RETENTION,
     RetentionJobs,
     generate_weekly_recaps,
+    page_budget,
     record_activity,
 )
 from eulen.retention.mail import build_mailer
@@ -547,6 +549,7 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         run_scheduled_task,
         generate_weekly_recaps,
         deliver_outbound_events,
+        deliver_memory_events,
         snapshot_health,
         roll_usage_windows,
         sweep_superseded_chunks,
@@ -919,6 +922,9 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         # triggering turn, so it goes through `MeteredInference.platform` on the same
         # metered layer everything else uses (§0.3).
         metered=inference.metered,
+        # Inside the ceiling `worker_functions` cuts the sweep off at, so a page hands its
+        # unfinished students on before its job could be cancelled.
+        page_budget=page_budget(admitted_work_ceiling(settings)),
     )
 
     # §23 and §25.4. `register_streams` connects §4.5's memory-event and retrieval-

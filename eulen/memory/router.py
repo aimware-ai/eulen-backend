@@ -199,7 +199,7 @@ async def create_memory(
             # Refused, never paid for by giving up another fact (§32.77): the student asked
             # for this one, and the panel shows them everything they could delete instead.
             raise errors.memory_full(limit=full.limit, stored=full.stored) from full
-        # Rendered inside the session: `updated_at` carries an `onupdate`, so it is
+        # Rendered inside the session: `updated_at` is the database's own default, so it is
         # expired after a flush and reading it on a detached row would raise rather than
         # return the value the database just wrote.
         [rendered] = await _render(

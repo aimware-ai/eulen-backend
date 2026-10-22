@@ -829,6 +829,7 @@ async def test_a_missing_user_row_is_skipped_rather_than_raised(
             week_start=week_start,
             week_end=week_end,
             now=datetime.now(UTC),
+            deadline=asyncio.get_running_loop().time() + 60,
         )
         is False
     )
@@ -1118,3 +1119,203 @@ def test_an_unreadable_reference_starts_this_weeks_sweep(reference: str | None) 
     assert page == retention_jobs._SweepPage(
         week_start=recaps.week_bounds(now.date())[0], attempt=1, after=None
     )
+
+
+# ------------------------------------------------------------ a page bounded in time ---
+
+
+class StallingInference(PhrasingInference):
+    """Answers like `PhrasingInference`, except that call number `stall_on` never returns —
+    a phrasing call queued behind a saturated provider, which admission waits on without a
+    deadline (§20.1)."""
+
+    def __init__(self, *, stall_on: int) -> None:
+        super().__init__()
+        self.stall_on = stall_on
+        self.calls = 0
+
+    def platform(self) -> Any:
+        from contextlib import asynccontextmanager
+
+        recorder = self
+        answering = super().platform
+
+        @asynccontextmanager
+        async def opened() -> Any:
+            recorder.calls += 1
+            if recorder.calls == recorder.stall_on:
+                await asyncio.Event().wait()
+            async with answering() as work:
+                yield work
+
+        return opened()
+
+
+class TimingOutOnce(PhrasingInference):
+    """Answers like `PhrasingInference`, except that the first call raises the client's own
+    `TimeoutError` — a read timeout inside the provider call, not the page's budget."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.timed_out = False
+
+    def platform(self) -> Any:
+        from contextlib import asynccontextmanager
+
+        recorder = self
+        answering = super().platform
+
+        @asynccontextmanager
+        async def opened() -> Any:
+            if not recorder.timed_out:
+                recorder.timed_out = True
+                raise TimeoutError("the client's own read timeout")
+            async with answering() as work:
+                yield work
+
+        return opened()
+
+
+def budgeted(database: Database, metered: Any, budget: timedelta) -> retention_jobs.RetentionJobs:
+    return retention_jobs.RetentionJobs(
+        database=database,
+        notifier=RecordingNotifier(),  # type: ignore[arg-type]
+        metered=metered,
+        page_budget=budget,
+    )
+
+
+async def three_students(database: Database, session: AsyncSession) -> tuple[date, list[User]]:
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    students = [await account(session) for _ in range(3)]
+    for user in students:
+        await studied(session, user, week_start, days=2)
+    await session.commit()
+    return week_start, sorted(students, key=lambda user: user.id)
+
+
+def remainder_reference(week_start: date, after: uuid.UUID | None, until: uuid.UUID) -> str:
+    return f"{page_reference(week_start, 1, after)}:{until}"
+
+
+async def test_a_page_out_of_time_hands_its_unfinished_students_on(
+    database: Database, session: AsyncSession
+) -> None:
+    """The defect this holds: a page waiting on a saturated provider ran into its job's timeout
+    and failed as a whole, and the students it had not reached waited for the next pass — or,
+    on the last, lost their week. The page now stops at its budget, cancels the call still
+    waiting, and schedules exactly the students it did not finish."""
+    week_start, (first, second, third) = await three_students(database, session)
+
+    result = await retention_jobs.generate_weekly_recaps(
+        context(budgeted(database, StallingInference(stall_on=2), timedelta(seconds=0.5)))
+    )
+
+    assert result == "1"
+    assert await recapped(database) == {first.id}
+    remainder = remainder_reference(week_start, first.id, third.id)
+    assert remainder in await sweep_references(database)
+
+    phrasing = PhrasingInference()
+    assert (
+        await retention_jobs.generate_weekly_recaps(
+            context(jobs(database, RecordingNotifier(), phrasing)),
+            str(uuid.uuid4()),
+            _due_work_reference=remainder,
+        )
+        == "2"
+    )
+    assert await recapped(database) == {first.id, second.id, third.id}
+    assert len(phrasing.requests) == 2, "nothing finished is redone"
+
+
+async def test_a_page_with_no_time_left_hands_everybody_on_and_spends_nothing(
+    database: Database, session: AsyncSession
+) -> None:
+    """A remainder whose budget is gone before its first student — a provider saturated for
+    the whole of it — hands the same students on again rather than dropping them, and
+    schedules no retry pass of its own: only a page cut from the population starts one."""
+    week_start, (_first, _second, third) = await three_students(database, session)
+    phrasing = PhrasingInference()
+    remainder = remainder_reference(week_start, None, third.id)
+
+    result = await retention_jobs.generate_weekly_recaps(
+        context(budgeted(database, phrasing, timedelta(0))),
+        str(uuid.uuid4()),
+        _due_work_reference=remainder,
+    )
+
+    assert result == "0"
+    assert phrasing.requests == []
+    assert await sweep_references(database) == {retention_jobs.GENERATE_WEEKLY_RECAPS, remainder}
+
+
+async def test_a_timeout_inside_the_provider_client_is_one_students_failure(
+    database: Database, session: AsyncSession
+) -> None:
+    """Only the page's own budget hands students on. A timeout raised by the call itself is
+    that student's failure — the next pass tries them — and the page goes on to the rest."""
+    week_start, (_first, second, third) = await three_students(database, session)
+
+    result = await retention_jobs.generate_weekly_recaps(
+        context(budgeted(database, TimingOutOnce(), timedelta(minutes=5)))
+    )
+
+    assert result == "2"
+    assert await recapped(database) == {second.id, third.id}
+    assert await sweep_references(database) == {
+        retention_jobs.GENERATE_WEEKLY_RECAPS,
+        page_reference(week_start, 2),
+    }, "no remainder: the page finished"
+
+
+async def test_a_page_hands_nothing_on_past_the_weeks_horizon(database: Database) -> None:
+    """The chain of remainders ends: once the next week's sweep has run its own passes, this
+    week's students are logged as unserved instead of being chased for ever."""
+    week_start = date(2026, 8, 31)
+    page = retention_jobs._SweepPage(week_start=week_start, attempt=1, after=None)
+    began = datetime.combine(week_start, datetime.min.time(), tzinfo=UTC)
+    built = jobs(database, RecordingNotifier())
+
+    assert not await retention_jobs._hand_on(
+        built, page, None, uuid.uuid4(), now=began + retention_jobs.RECAP_HORIZON
+    )
+    assert await sweep_references(database) == set()
+    assert await retention_jobs._hand_on(
+        built, page, None, uuid.uuid4(), now=began + timedelta(days=1)
+    )
+    assert len(await sweep_references(database)) == 1
+
+
+async def test_a_remainder_page_covers_exactly_the_students_it_names(
+    session: AsyncSession,
+) -> None:
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    students = sorted([await account(session) for _ in range(4)], key=lambda user: user.id)
+    for user in students:
+        await studied(session, user, week_start, days=1)
+
+    found = await retention_jobs.eligible_for_recap(
+        session,
+        week_start=week_start,
+        week_end=week_start + timedelta(days=6),
+        limit=10,
+        after=students[0].id,
+        until=students[2].id,
+    )
+
+    assert found.candidates == (students[1].id, students[2].id)
+    assert found.next_after is None
+
+
+def test_a_remainder_reference_reads_back_as_the_page_it_names() -> None:
+    page = retention_jobs._SweepPage(
+        week_start=date(2026, 10, 12), attempt=2, after=None, until=uuid.uuid4()
+    )
+
+    assert retention_jobs._sweep_page(page.reference(), datetime.now(UTC)) == page
+
+
+def test_a_page_budget_always_leaves_room_inside_the_job_ceiling() -> None:
+    assert retention_jobs.page_budget(timedelta(hours=2)) == retention_jobs.RECAP_PAGE_BUDGET
+    assert retention_jobs.page_budget(timedelta(minutes=20)) == timedelta(minutes=10)

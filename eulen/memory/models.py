@@ -300,12 +300,17 @@ class UserMemory(Base, UserScopedMixin):
     store being unreachable entirely.
     """
 
-    updated_at: Mapped[datetime] = mapped_column(
-        server_default=func.now(), onupdate=func.now(), nullable=False
-    )
-    """When the fact last changed (§11.2).
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), nullable=False)
+    """When the fact last changed (§11.2) — what it says, what it depends on, or whether it
+    shapes every answer.
 
-    Read by §11.5's recency weighting, so it tracks the fact rather than the row: an
-    edited memory is recent again, which is correct — the student just told Eulen the
-    fact still matters.
+    Read by §11.5's recency weighting, by the standing slot's "most recently updated first"
+    and by `service.make_room`'s choice of what to give up, so it tracks the fact rather than
+    the row: an edited memory is recent again, which is correct — the student (or the judge,
+    hearing them) just said the fact still matters. **Set by `service.edit` and by nothing
+    else**, deliberately without an `onupdate`: a vector arriving for unchanged words
+    (`service.apply_embedding`, a re-embedding pass) or a system supersession is bookkeeping
+    on the row, and stamping it would make an untouched fact look newly said — ranking it up,
+    keeping it in the standing slot, and sparing it from eviction ahead of facts the student
+    really did restate.
     """

@@ -1,11 +1,12 @@
-"""§23 and §25's background work: the outbox drain, health telemetry, usage rollups, and
-the account export.
+"""§23 and §25's background work: the two outbox drains, health telemetry, usage rollups,
+and the account export.
 
-Four jobs, and each one is on the queue its shape belongs to (§24.1):
+Each job is on the queue its shape belongs to (§24.1):
 
 | Job | Queue | Why |
 |---|---|---|
 | `deliver_outbound_events` | scheduled | A recurring drain; delivery is at-least-once (§23.3) |
+| `deliver_memory_events` | scheduled | §11.6's memory event log, sent after the commit |
 | `snapshot_health` | scheduled | §25.3's metrics, and §23.2's `system.health_snapshot` |
 | `roll_usage_windows` | scheduled | §4.5's usage rollups, and §23.2's `usage.window_summary` |
 | `run_account_export` | long-running | A complete account record is minutes, not seconds (§25.4) |
@@ -45,7 +46,7 @@ from eulen.accounts.entitlements import effective_tier
 from eulen.accounts.metering import Pool
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription
-from eulen.analytics import account_export, metrics, reconciliation
+from eulen.analytics import account_export, memory_outbox, metrics, reconciliation
 from eulen.analytics.models import AccountExport
 from eulen.analytics.outbox import EventType, Outbox
 from eulen.analytics.sender import DrainResult, OutboxSender
@@ -61,11 +62,12 @@ from eulen.retention.notifications import Notifier
 logger = logging.getLogger(__name__)
 
 DELIVER_OUTBOUND_EVENTS: Final = "deliver_outbound_events"
+DELIVER_MEMORY_EVENTS: Final = "deliver_memory_events"
 SNAPSHOT_HEALTH: Final = "snapshot_health"
 ROLL_USAGE_WINDOWS: Final = "roll_usage_windows"
 RECONCILE_COST_LEDGER: Final = "reconcile_cost_ledger"
 RUN_ACCOUNT_EXPORT: Final = "run_account_export"
-"""The four job names, each the same string in the ARQ registry and in `due_work.kind`."""
+"""The job names, each the same string in the ARQ registry and in `due_work.kind`."""
 
 CONTEXT_ANALYTICS: Final = "analytics"
 """Key under which the worker parks these jobs' collaborators."""
@@ -193,6 +195,46 @@ async def deliver_outbound_events(ctx: dict[str, Any]) -> str:
             "delivered": result.delivered,
             "delivery_failed": result.failed,
             "retrying": result.retrying,
+        },
+    )
+    return f"{result.delivered}/{result.claimed}"
+
+
+async def deliver_memory_events(ctx: dict[str, Any]) -> str:
+    """Send §11.6's memory events that committed since the last drain (`memory_outbox`).
+
+    Shaped as `deliver_outbound_events` is, for the same reasons: its successor is scheduled
+    first, and a full batch is followed at once rather than after the interval. A sink that
+    refuses a batch leaves it for the backoff; that is the drain working, not failing, so this
+    job raises only where the database does.
+    """
+    jobs = _jobs(ctx)
+    now = datetime.now(UTC)
+
+    async with jobs.database.session() as session:
+        await DueWorkRepository(session).ensure_scheduled(
+            DELIVER_MEMORY_EVENTS, now + DRAIN_INTERVAL, reference=DELIVER_MEMORY_EVENTS
+        )
+
+    async with jobs.database.session() as session:
+        result = await memory_outbox.drain(session, jobs.streams.memory, now)
+
+    if result.claimed >= memory_outbox.BATCH:
+        async with jobs.database.session() as session:
+            await DueWorkRepository(session).ensure_scheduled(
+                DELIVER_MEMORY_EVENTS,
+                now + DRAIN_FOLLOW_UP,
+                reference=f"{DELIVER_MEMORY_EVENTS}:{now.isoformat()}",
+            )
+
+    logger.info(
+        "Memory events drained",
+        extra={
+            "claimed": result.claimed,
+            "delivered": result.delivered,
+            "dropped": result.dropped,
+            "retrying": result.retrying,
+            "abandoned": result.abandoned,
         },
     )
     return f"{result.delivered}/{result.claimed}"
@@ -494,7 +536,7 @@ async def ensure_analytics_schedules(database: Database, now: datetime) -> None:
     """Make sure §23 and §25's recurring rows exist (§24.4).
 
     Called by the dispatcher at startup — a bootstrap and a self-heal, exactly as
-    `ensure_system_schedules` is. All three are due immediately: an outbox with pending
+    `ensure_system_schedules` is. All four are due immediately: an outbox with pending
     rows should drain on the first poll after a deploy rather than half a minute later,
     and a fresh deployment's first health snapshot is the one that proves the pipeline
     works at all. §25.2's reconciliation is due at the next reconcilable day instead: until
@@ -502,7 +544,12 @@ async def ensure_analytics_schedules(database: Database, now: datetime) -> None:
     """
     async with database.session() as session:
         repository = DueWorkRepository(session)
-        for kind in (DELIVER_OUTBOUND_EVENTS, SNAPSHOT_HEALTH, ROLL_USAGE_WINDOWS):
+        for kind in (
+            DELIVER_OUTBOUND_EVENTS,
+            DELIVER_MEMORY_EVENTS,
+            SNAPSHOT_HEALTH,
+            ROLL_USAGE_WINDOWS,
+        ):
             if await repository.ensure_scheduled(kind, now, reference=kind):
                 logger.info("System schedule created", extra={"due_work_kind": kind})
         if await repository.ensure_scheduled(
@@ -515,6 +562,7 @@ async def ensure_analytics_schedules(database: Database, now: datetime) -> None:
 
 __all__ = [
     "CONTEXT_ANALYTICS",
+    "DELIVER_MEMORY_EVENTS",
     "DELIVER_OUTBOUND_EVENTS",
     "DRAIN_FOLLOW_UP",
     "DRAIN_INTERVAL",
@@ -526,6 +574,7 @@ __all__ = [
     "USAGE_ROLLUP_BATCH",
     "USAGE_ROLLUP_INTERVAL",
     "AnalyticsJobs",
+    "deliver_memory_events",
     "deliver_outbound_events",
     "ensure_analytics_schedules",
     "reconcile_cost_ledger",

@@ -43,6 +43,7 @@ from eulen.agent.jobs import run_council, run_deep_research
 from eulen.agent.recovery import sweep_agent_runs
 from eulen.agent.tasks import run_scheduled_task
 from eulen.analytics.jobs import (
+    deliver_memory_events,
     deliver_outbound_events,
     reconcile_cost_ledger,
     roll_usage_windows,
@@ -205,8 +206,10 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
 
     Phase 12 adds four: §17.3's weekly recap sweep, §23.3's outbox drain — the "outbox-
     style retries" §24.1 already anticipated — §25.3's metrics snapshot, and §4.5's usage
-    rollup. Every one is a recurring system-owned row seeded by the dispatcher at startup
-    (§24.4), and every one schedules its own successor before it does any work.
+    rollup. §11.6's memory event log has a drain of its own beside §23.3's, so a memory write
+    only records its event and never waits on the sink. Every one is a recurring system-owned
+    row seeded by the dispatcher at startup (§24.4), and every one schedules its own successor
+    before it does any work.
 
     §10.3.6's corpus retention sweep joins them: superseding a chunk rather than deleting
     one keeps a released answer's citation resolvable, and this is what stops the text it
@@ -235,6 +238,7 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         run_scheduled_task,
         generate_weekly_recaps,
         deliver_outbound_events,
+        deliver_memory_events,
         snapshot_health,
         roll_usage_windows,
         sweep_superseded_chunks,

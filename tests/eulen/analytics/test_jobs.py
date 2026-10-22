@@ -474,7 +474,7 @@ async def test_a_finished_export_is_returned_untouched(
 # ------------------------------------------------------------------- the schedules ---
 
 
-async def test_the_dispatcher_seeds_all_three_recurring_rows(database: Database) -> None:
+async def test_the_dispatcher_seeds_every_recurring_row(database: Database) -> None:
     """§24.4's bootstrap and self-heal: a row lost to a job that exhausted its retries
     comes back on the next restart rather than staying gone."""
     now = datetime.now(UTC)
@@ -485,6 +485,7 @@ async def test_the_dispatcher_seeds_all_three_recurring_rows(database: Database)
     async with database.session() as session:
         for kind in (
             analytics_jobs.DELIVER_OUTBOUND_EVENTS,
+            analytics_jobs.DELIVER_MEMORY_EVENTS,
             analytics_jobs.SNAPSHOT_HEALTH,
             analytics_jobs.ROLL_USAGE_WINDOWS,
         ):

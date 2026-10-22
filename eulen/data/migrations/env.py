@@ -52,6 +52,7 @@ from eulen.agent.models import (
     StudyGroupReport,
     TaskRun,
 )
+from eulen.analytics.memory_outbox import PendingMemoryEvent
 from eulen.analytics.models import AccountExport
 from eulen.analytics.outbox import OutboundEvent
 from eulen.billing.models import OveragePurchase, StripeEvent
@@ -144,6 +145,7 @@ MAPPED_MODELS = (
     OutboundEvent,
     OverageBalance,
     OveragePurchase,
+    PendingMemoryEvent,
     Recap,
     ReferenceImportRecord,
     ReferenceManagerConnection,

@@ -51,7 +51,7 @@ from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message as WireMessage
 from eulen.memory import lifecycle
 from eulen.memory import service as memory_service
-from eulen.memory.models import UserMemory
+from eulen.memory.models import MemoryStatus, UserMemory
 
 logger = logging.getLogger(__name__)
 
@@ -234,7 +234,7 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             existing=existing,
             context=context,
         )
-        stored_id = outcome.memory.id if outcome.memory is not None else None
+        stored_id = _to_embed(outcome, runtime.settings.embedding_model)
 
     if stored_id is not None and runtime.queue is not None and runtime.queue_of is not None:
         # Named through the registry the worker injected (`ChatRuntime.queue_of`), as every
@@ -244,6 +244,23 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
         )
     logger.info("Memory lifecycle resolved", extra={"memory_action": outcome.action.value})
     return outcome.action.value
+
+
+def _to_embed(outcome: lifecycle.Outcome, model: str | None) -> uuid.UUID | None:
+    """The fact the judge's outcome left needing a vector, or `None` (§11.4).
+
+    **Only new words need one.** An `add` writes them and an `update` replaces them (clearing
+    the old vector, `service.edit`); a `delete` is a supersession, and the fact it returns is
+    retired — embedding it would buy a vector nothing ranks and charge the turn's student for
+    it (§18.9). A `noop` changed nothing. The fact must still need one as it stands
+    (`service.needs_embedding`), so a write that kept its vector enqueues nothing either.
+    """
+    if outcome.action not in (lifecycle.MemoryAction.ADD, lifecycle.MemoryAction.UPDATE):
+        return None
+    memory = outcome.memory
+    if memory is None or not memory_service.needs_embedding(memory, model):
+        return None
+    return memory.id
 
 
 async def _reservation_for(session: AsyncSession, message_id: uuid.UUID) -> uuid.UUID | None:
@@ -350,6 +367,11 @@ async def embed_memory(ctx: dict[str, Any], memory_id: str, *, panel: bool = Fal
     work of the turn that remembered it, charged to that turn's retention. A fact the student
     wrote or corrected in the panel (`panel`) was caused by no turn — or by one whose work
     finished long ago — so it is its own small action, held and charged exactly.
+
+    **Nothing is bought for a fact that no longer needs it** (`service.needs_embedding`): one
+    superseded or deleted since the job was queued, or already embedded by the configured model
+    — a retried job, a re-embedding pass that got there first. Decided before any hold, call or
+    charge, so neither the student nor Eulen pays for a vector nothing would read.
     """
     runtime = _runtime(ctx)
     if runtime.embed is None:
@@ -360,6 +382,10 @@ async def embed_memory(ctx: dict[str, Any], memory_id: str, *, panel: bool = Fal
         memory = await session.get(UserMemory, identifier)
         if memory is None:
             return "missing"
+        if memory.status is not MemoryStatus.ACTIVE:
+            return "superseded"
+        if not memory_service.needs_embedding(memory, runtime.settings.embedding_model):
+            return "already_embedded"
         content = memory.content
         user_id = memory.user_id
         reservation_id = (
@@ -394,15 +420,17 @@ async def embed_memory(ctx: dict[str, Any], memory_id: str, *, panel: bool = Fal
 async def _embeddable(
     session: AsyncSession, user_id: uuid.UUID, memory_id: uuid.UUID, content: str
 ) -> UserMemory | None:
-    """The fact, locked, while it still says the words that were embedded — else `None`.
+    """The fact, locked, while it is still active and says the words that were embedded — else
+    `None`.
 
     The vector was computed outside any transaction, from the words read before the call. A
-    fact deleted or rewritten meanwhile is not described by it: written anyway, it would rank
-    the new words by the old ones, and the job the edit enqueued could finish first and then
-    be overwritten by this stale vector. The edit's own job embeds the words that stand.
+    fact superseded or deleted meanwhile is never ranked again, and one rewritten is not
+    described by it: written anyway, the vector would rank the new words by the old ones, and
+    the job the edit enqueued could finish first and then be overwritten by this stale vector.
+    The edit's own job embeds the words that stand.
     """
     stored = await memory_service.locked(session, user_id, memory_id)
-    if stored is None or stored.content != content:
+    if stored is None or stored.status is not MemoryStatus.ACTIVE or stored.content != content:
         return None
     return stored
 

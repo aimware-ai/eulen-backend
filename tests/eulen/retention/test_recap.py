@@ -26,7 +26,6 @@ from eulen.accounts.models import Language, ReasoningTemperature, User
 from eulen.chat.models import Message, MessageRole, Thread
 from eulen.retention import recap as recaps
 from eulen.retention.models import DailyActivity
-from eulen.retention.streak import Streak
 
 WEEK_START = date(2026, 8, 31)
 WEEK_END = date(2026, 9, 6)
@@ -67,10 +66,6 @@ async def titled_thread(session: AsyncSession, user: User, title: str, *, at: da
     await session.flush()
 
 
-def a_streak(days: int = 5) -> Streak:
-    return Streak(days=days, last_active_day=WEEK_END, active_today=False)
-
-
 # ------------------------------------------------------------- silence by default ---
 
 
@@ -87,7 +82,6 @@ async def test_a_week_with_nothing_in_it_produces_no_recap(session: AsyncSession
         user.id,
         week_start=WEEK_START,
         week_end=WEEK_END,
-        streak=a_streak(0),
         include_tasks=False,
     )
 
@@ -105,7 +99,6 @@ async def test_a_week_with_one_studied_day_is_worth_reporting(session: AsyncSess
         user.id,
         week_start=WEEK_START,
         week_end=WEEK_END,
-        streak=a_streak(1),
         include_tasks=False,
     )
 
@@ -151,7 +144,6 @@ async def test_the_topics_are_threads_real_activity_touched(session: AsyncSessio
         user.id,
         week_start=WEEK_START,
         week_end=WEEK_END,
-        streak=a_streak(),
         include_tasks=False,
     )
 
@@ -189,7 +181,6 @@ async def test_a_soft_deleted_turn_does_not_put_its_thread_in_the_recap(
         user.id,
         week_start=WEEK_START,
         week_end=WEEK_END,
-        streak=a_streak(),
         include_tasks=False,
     )
 
@@ -235,7 +226,6 @@ async def test_the_topics_are_the_students_own_activity_wherever_it_happened(
         user.id,
         week_start=WEEK_START,
         week_end=WEEK_END,
-        streak=a_streak(),
         include_tasks=False,
     )
 
@@ -257,7 +247,6 @@ async def test_monitoring_results_are_escape_only(session: AsyncSession) -> None
         user.id,
         week_start=WEEK_START,
         week_end=WEEK_END,
-        streak=a_streak(),
         include_tasks=False,
     )
 
@@ -265,18 +254,48 @@ async def test_monitoring_results_are_escape_only(session: AsyncSession) -> None
     assert without.task_results == ()
 
 
-def test_milestones_are_only_the_rungs_the_week_actually_crossed() -> None:
-    """A rung sits inside the week exactly when the streak reached it after the week began.
+async def test_the_week_is_measured_as_of_its_last_day_not_as_of_the_sweep(
+    session: AsyncSession,
+) -> None:
+    """The defect this holds: the streak was read when the sweep ran, so studying on the
+    Monday the recap was generated lengthened the streak it reported for the week before, and
+    could add a milestone the week never reached. What the student did after `WEEK_END` is
+    not read at all."""
+    user = await account(session)
+    await studied(session, user, days=7)
+    session.add(DailyActivity(user_id=user.id, local_day=WEEK_END + timedelta(days=1), turns=4))
+    await session.flush()
 
-    A 30-day streak that started long before this week did not reach a milestone *this*
-    week, and reporting one would be a fabricated achievement.
-    """
-    crossed = recaps._milestones_in(a_streak(7), days_studied=3)
-    standing = recaps._milestones_in(a_streak(30), days_studied=3)
+    facts = await recaps.collect(
+        session, user.id, week_start=WEEK_START, week_end=WEEK_END, include_tasks=False
+    )
 
-    assert crossed == (7,)
-    assert standing == (30,)
-    assert recaps._milestones_in(a_streak(31), days_studied=1) == ()
+    assert facts is not None
+    assert (facts.days_studied, facts.turns, facts.streak_days) == (7, 21, 7)
+    assert facts.milestones == (3, 7)
+
+
+async def test_milestones_are_only_the_rungs_the_week_actually_reached(
+    session: AsyncSession,
+) -> None:
+    """A rung belongs to the week when a day of the week reached it. A long streak reached its
+    lower rungs before the week began — reporting them again would be a fabricated
+    achievement — and one that broke before the week ended still reached what it reached."""
+    user = await account(session)
+    for offset in range(1, 28):
+        session.add(
+            DailyActivity(user_id=user.id, local_day=WEEK_START - timedelta(days=offset), turns=1)
+        )
+    # Monday to Friday: the run reaches 30 on Wednesday, and the weekend is not studied.
+    await studied(session, user, days=5)
+
+    facts = await recaps.collect(
+        session, user.id, week_start=WEEK_START, week_end=WEEK_END, include_tasks=False
+    )
+
+    assert facts is not None
+    assert facts.milestones == (30,)
+    assert facts.streak_days == 0, "a run that ended on Friday is broken by Sunday's end"
 
 
 # ---------------------------------------------------------- the phrasing request ---
