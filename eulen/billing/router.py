@@ -46,12 +46,14 @@ from eulen.accounts import errors
 from eulen.accounts.buckets import overage_purchases_blocked
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
 from eulen.accounts.institutions import institution_of, redeem
+from eulen.accounts.ledger import lock_account
 from eulen.accounts.subscriptions import (
     PAYING_STATUSES,
     BillingInterval,
     SubscriptionStatus,
     Tier,
     TransitionReason,
+    resolve,
     transition,
 )
 from eulen.analytics.outbox import EventType, Outbox
@@ -67,7 +69,7 @@ from eulen.billing.service import (
     PURPOSE_SUBSCRIPTION,
 )
 from eulen.billing.stripe_gateway import SIGNATURE_HEADER
-from eulen.security.abuse import client_address
+from eulen.security.abuse import attributable_address
 from eulen.worker import queue_for
 
 logger = logging.getLogger(__name__)
@@ -76,7 +78,7 @@ router = APIRouter(tags=["billing"])
 
 REDEEM_LIMIT_PER_HOUR: Final = 10
 REDEEM_WINDOW: Final = timedelta(hours=1)
-"""§19.6's per-IP limit on activation-key redemption.
+"""§19.6's limit on activation-key redemption, counted per address and per account.
 
 An activation key is a bearer credential, so an unlimited redeem endpoint is an offline
 guessing attack given an online oracle. Ten an hour is far above what a student with a
@@ -85,6 +87,13 @@ needs to be worth attempting. It is deliberately much tighter than §6.4's gener
 per-user limit, because this endpoint has a completely different threat model: the
 general limiter stops scripted enumeration of the API, and this one stops enumeration of
 a secret.
+
+**Two buckets, because either alone leaves a way round.** §19.6 decides the limit is per
+IP, and that stops one caller guessing across many accounts — but only as good as the
+address it is keyed on, and an address taken from a header the client writes is no limit
+at all. So the account bucket comes with it: the principal is read from a verified token,
+which no header can forge, and rotating addresses buys no second allowance. A well-behaved
+student meets neither, since one key is typed once.
 
 The key's own 150 bits of entropy is what actually makes guessing hopeless; this is the
 control that stops an attacker spending Eulen's database on finding that out.
@@ -272,30 +281,97 @@ async def redeem_key(
     redeemed atomically and is single-use; the seat becomes a full annual Mach or Escape
     subscription with exactly the entitlements any other student on that tier has.
 
-    Rate-limited per IP before anything is read, because the limit exists to stop
-    guessing rather than to stop a student — and a limiter that ran after the database
-    lookup would be a limiter that still costs a lookup per guess.
+    **A valid key is necessary and not sufficient: the account must have nothing to
+    collide with.** §4.2 has one plan per account, so a seat taken by an account already
+    paying by card would be a second plan the schema cannot describe, a card still being
+    charged for a plan `institutional` says the institution pays for, and — the case that
+    strands a student — a second key claiming a second seat and repointing
+    `institution_seat_id` while the first seat stays marked redeemed at its institution,
+    usable by nobody. Both refusals happen before the key is claimed, so a refused key is
+    still redeemable.
+
+    **The check and the claim are one transaction under the account's own lock.** Two keys
+    submitted concurrently by one account would otherwise both read "no seat held" and both
+    claim one. `lock_account` is what serialises them, and it is taken before the
+    subscription row for the reason that helper documents — the same order every other
+    account-serialising writer takes, so no pair of them can deadlock.
+
+    Rate-limited before anything is read, because the limit exists to stop guessing rather
+    than to stop a student — and a limiter that ran after the database lookup would be a
+    limiter that still costs a lookup per guess. Both buckets are counted whichever way
+    the request goes, so a refusal never leaves one of them un-advanced.
     """
     # No billing runtime here on purpose: redeeming a seat charges nothing and calls
     # Stripe not at all. §19.6 makes possessing a valid key the whole proof of
     # eligibility, and the seat is already paid for by the institution's invoice.
     accounts = runtime_of(request)
 
-    address = client_address(dict(request.headers), request.client.host if request.client else None)
-    decision = await accounts.limiter.check(
+    address = attributable_address(
+        dict(request.headers),
+        request.client.host if request.client else None,
+        trusted_networks=accounts.settings.trusted_proxy_networks,
+    )
+    if address is None:
+        # §19.6's limit is per IP, and this request has no IP it can be attributed to: the
+        # peer is a proxy whose forwarding entry is missing or unusable. Keying the bucket
+        # on the proxy would let one caller spend every student's allowance, so the bucket
+        # is skipped and the account bucket carries the limit alone. Logged as an error
+        # because it means the proxy in front of this deployment is not configured to say
+        # who its clients are, which is a deployment defect with a security consequence.
+        logger.error(
+            "No client address could be attributed; redemption is limited per account only",
+            extra={"user_id": str(principal.user_id)},
+        )
+    address_decision = (
+        await accounts.limiter.check(
+            "redeem",
+            "address",
+            address,
+            limit=REDEEM_LIMIT_PER_HOUR,
+            window=REDEEM_WINDOW,
+            label="activation_key_redeem_address",
+        )
+        if address is not None
+        else None
+    )
+    account_decision = await accounts.limiter.check(
         "redeem",
-        address,
+        "account",
+        str(principal.user_id),
         limit=REDEEM_LIMIT_PER_HOUR,
         window=REDEEM_WINDOW,
-        label="activation_key_redeem",
+        label="activation_key_redeem_account",
     )
-    if not decision.allowed:
-        raise errors.rate_limited(decision.retry_after_seconds)
+    refused = next(
+        (
+            decision
+            for decision in (address_decision, account_decision)
+            # The address bucket is absent, not allowed, when there is no address to key it
+            # on; an absent decision is not a refusal.
+            if decision is not None and not decision.allowed
+        ),
+        None,
+    )
+    if refused is not None:
+        raise errors.rate_limited(refused.retry_after_seconds)
 
     now = datetime.now(UTC)
     async with accounts.database.session() as session:
+        await lock_account(session, principal.user_id)
+
+        # Read under the row's lock, so the answer cannot change before the transition at
+        # the end of this transaction writes over it. A webhook transition runs under the
+        # same row lock and waits for this one to commit.
+        current = await resolve(session, principal.user_id, for_update=True)
+        if current.stripe_subscription_id is not None and current.status in PAYING_STATUSES:
+            raise errors.subscription_blocks_redemption()
+        if current.status is SubscriptionStatus.INSTITUTIONAL:
+            raise errors.seat_already_held()
+
         seat = await redeem(session, key=body.key, user_id=principal.user_id, now=now)
         if seat is None:
+            # Nothing was claimed, and this transaction rolls back: `Database.session()`
+            # rolls back on any exception, so the raise is what un-claims the seat.
             raise errors.activation_key_invalid()
 
         institution = await institution_of(session, seat)
@@ -310,6 +386,12 @@ async def redeem_key(
             at=now,
             billing_interval=institution.billing_interval,
             institution_seat_id=seat.id,
+            # A lapsed card subscription's id can still be on the row of an account whose
+            # plan has stopped (§19.5's pause keeps it deliberately). It is not this
+            # account's subscription any more, and the column's own contract says it is
+            # null on a seat — leaving it would let a later event about that dead
+            # subscription match the row and move the seat's plan.
+            clear_stripe_subscription=True,
         )
         await Outbox(session).record(
             EventType.INSTITUTION_LICENSE_ACTIVATED,

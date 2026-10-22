@@ -379,6 +379,28 @@ someone probing keys which of their guesses was closer is telling them how to ke
 cause — someone else already used it — is the one it names.
 """
 
+SEAT_ALREADY_HELD: Final = LocalisedText(
+    en=(
+        "Your account is already covered by an institution's seat. This key hasn't been "
+        "used — contact support if you're changing institutions."
+    ),
+    ar=(
+        "حسابك مشمول بالفعل بمقعد من مؤسسة تعليمية. لم يُستخدم هذا المفتاح — "
+        "تواصل مع الدعم إذا كنت تنتقل إلى مؤسسة أخرى."
+    ),
+)
+"""A second activation key offered by an account already on an institutional seat (§19.6).
+
+Distinct from `ALREADY_SUBSCRIBED` because the remedy is: a card subscription is managed in
+billing settings, and a seat is not. There is no self-service way to give a seat back, so
+the only honest next step is a person — and naming support is better than copy that
+implies a screen exists where the seat can be dropped.
+
+**It says the key is unspent** for `ALREADY_SUBSCRIBED_REDEEM`'s reason: the refusal
+happens before the claim, so the key survives it. And it names no institution, which is
+not the student's business in a response another party may see.
+"""
+
 # -------------------------------------------------------------- inference (§20) ---
 
 PROVIDER_UNAVAILABLE: Final = LocalisedText(
@@ -662,6 +684,30 @@ touched before they try again.
 
 It names no tier and no price, for `NOT_ENTITLED`'s reason: what a plan costs belongs on the
 pricing surface, not inside a refusal.
+"""
+
+ALREADY_SUBSCRIBED_REDEEM: Final = LocalisedText(
+    en=(
+        "You're already subscribed, so this key can't be used yet. The key hasn't been "
+        "spent — keep it, and contact support if your institution expects you on a seat."
+    ),
+    ar=(
+        "أنت مشترك بالفعل، لذا لا يمكن استخدام هذا المفتاح الآن. المفتاح لم يُستخدم بعد — "
+        "احتفظ به، وتواصل مع الدعم إذا كانت مؤسستك تتوقع أن تكون على مقعد."
+    ),
+)
+"""An activation key offered by an account already paying for a subscription (§19.6).
+
+The same code as `ALREADY_SUBSCRIBED` and deliberately different copy, because the remedy
+differs even though the state is the same shape. A checkout refused this way points at
+billing settings, where the change is made. A *redemption* refused this way has nothing to
+change there: the key is not a plan change, so the honest thing to say is that the key is
+still theirs and that support is who untangles a student who is paying and also holds a
+seat.
+
+**"The key hasn't been spent" is the load-bearing half**, and it is true rather than
+reassuring: the refusal happens before the seat is claimed, so the key is still redeemable.
+A student told only "already subscribed" would reasonably assume the key was consumed.
 """
 
 

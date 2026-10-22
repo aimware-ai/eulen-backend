@@ -43,9 +43,11 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
+from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network, ip_address
 from typing import Final
 
 from sqlalchemy import ForeignKey, Integer, func, select, text
@@ -73,10 +75,18 @@ the ASN is then unknown.
 FORWARDED_FOR_HEADER: Final = "X-Forwarded-For"
 """Header carrying the originating address through a proxy.
 
-The **left-most** entry is used, because that is the client the edge saw; entries to its
-right are the proxies in between. This is only ever an abuse *signal* — never an
-authorization input — so a spoofed value costs correlation accuracy and nothing else,
-which is what makes reading it acceptable at all.
+**Read from the right, never from the left, and only behind a trusted proxy.** Each hop
+appends to this header rather than replacing it, so the left-most entry is whatever the
+client chose to send — a value a caller controls completely. What is real is the
+right-hand end: the last trusted hop appended the address it saw, so walking back and
+stopping at the first address that is not itself a trusted proxy yields the client even
+when the client prepended entries of its own.
+
+That makes this readable for more than correlation, which it was not before: the
+redemption limiter keys a bucket on the address, so the header is an input to a control
+an attacker would want to evade (§6.4). `trusted_proxy_networks` is what bounds it, and
+an address this service cannot attribute is treated as unattributable rather than being
+guessed at.
 """
 
 _HEADER_PROFILE: Final = ("user-agent", "accept-language", "accept-encoding", "accept")
@@ -356,33 +366,103 @@ class DeviceSignalRepository:
         return Correlation(accounts_on_device=on_device, accounts_on_asn=on_asn, rung=rung)
 
 
-def client_address(headers: dict[str, str], client_host: str | None) -> str:
-    """The address this request came from, as best it can be known.
+type Address = IPv4Address | IPv6Address
+type Network = IPv4Network | IPv6Network
+"""The address and network shapes `ipaddress` produces, named once for the signatures here.
 
-    The left-most `X-Forwarded-For` entry when present, falling back to the socket peer.
-    Behind Railway's proxy the peer *is* the proxy, so without the header every request
-    would correlate to one address — which would make the IP component useless rather
-    than merely imperfect.
+They match what `trusted_proxy_networks` holds: pydantic parses each configured entry into
+an `IPv4Network` or `IPv6Network`.
+"""
 
-    Used for two things and neither is authorization: §6.3's correlation, and the
-    `remoteip` Cloudflare validates a Turnstile token against. A spoofed value therefore
-    costs signal accuracy and nothing else, which is what makes reading a client-
-    controlled header acceptable here at all.
+
+def _parse(value: str) -> Address | None:
+    try:
+        return ip_address(value.strip())
+    except ValueError:
+        return None
+
+
+def _within(address: Address, networks: Sequence[Network]) -> bool:
+    return any(address in network for network in networks)
+
+
+def client_address(
+    headers: dict[str, str],
+    client_host: str | None,
+    *,
+    trusted_networks: Sequence[Network],
+) -> str:
+    """The address this request came from, as far as it can honestly be known.
+
+    **The peer decides whether the forwarding header is believed at all.** When the socket
+    peer is not a trusted proxy — the ordinary case both in development and behind no
+    proxy — the peer *is* the client, and `X-Forwarded-For` is simply a claim the client
+    made about itself. Reading it there is what let a caller pick its own address and walk
+    through a per-address throttle (§6.4), so it is not read.
+
+    **Behind a trusted proxy the header is read from the right.** Each hop appends rather
+    than replaces, so everything to the left of the last real hop is client-supplied. The
+    walk therefore runs right to left, skipping addresses that are themselves trusted
+    proxies, and returns the first address that is not one — the client, as the nearest
+    trusted hop saw it, with any entries the client prepended sitting to its left and
+    ignored.
+
+    Returning the peer when nothing untrusted was found is deliberate: that address is the
+    proxy, so it is reported as what it is rather than dressed up as a client. The same is
+    true of a malformed entry — a hop that cannot be parsed means the chain cannot be
+    reconstructed, so the walk stops rather than trusting the remainder.
+
+    An empty string means there is no peer at all, which is not a state an ASGI server
+    produces but is one this returns rather than fabricating an address for.
     """
-    forwarded = headers.get(FORWARDED_FOR_HEADER.lower(), "")
-    return forwarded.split(",")[0].strip() or (client_host or "")
+    peer = _parse(client_host or "")
+    if peer is None:
+        return ""
+    if not _within(peer, trusted_networks):
+        return str(peer)
+    for entry in reversed(headers.get(FORWARDED_FOR_HEADER.lower(), "").split(",")):
+        hop = _parse(entry)
+        if hop is None:
+            break
+        if not _within(hop, trusted_networks):
+            return str(hop)
+    return str(peer)
+
+
+def attributable_address(
+    headers: dict[str, str], client_host: str | None, *, trusted_networks: Sequence[Network]
+) -> str | None:
+    """The client's address when this service can attribute the request to one, else `None`.
+
+    The one question every caller that would *act* on an address actually has. A proxy's
+    address is not a client's: keying a throttle on it makes every student behind that
+    proxy share one allowance, and passing it to a challenge as the client's address asks
+    a question about the wrong party. `None` says "not known", which is a state each
+    caller can handle honestly — skip the bucket, omit the field — where a substituted
+    value would silently be wrong (see `client_address` for how one is resolved).
+    """
+    address = client_address(headers, client_host, trusted_networks=trusted_networks)
+    parsed = _parse(address)
+    # Unparseable, which is how the no-peer case arrives, is as unattributable as a proxy.
+    if parsed is None or _within(parsed, trusted_networks):
+        return None
+    return address
 
 
 def fingerprint_from(
     headers: dict[str, str],
     client_host: str | None,
+    *,
+    trusted_networks: Sequence[Network],
 ) -> RequestFingerprint:
     """Build §6.3's four inputs from one request's headers and peer address.
 
     `headers` is expected lower-cased, which is what every ASGI server produces and what
-    Starlette's own header mapping normalises to.
+    Starlette's own header mapping normalises to. `trusted_networks` is passed rather than
+    read from settings here so this module stays free of configuration and the resolution
+    rule above is testable as the pure function it is.
     """
-    address = client_address(headers, client_host)
+    address = client_address(headers, client_host, trusted_networks=trusted_networks)
 
     device = headers.get(DEVICE_SIGNAL_HEADER.lower(), "").strip()
     asn = headers.get(ASN_HEADER.lower(), "").strip()

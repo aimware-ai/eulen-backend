@@ -75,16 +75,34 @@ ALLOWED_HEADERS: Final[tuple[str, ...]] = (
     "Authorization",
     "Content-Type",
     "Idempotency-Key",
+    "If-Match",
     "Last-Event-ID",
+    "X-Device-Signal",
     "X-Turnstile-Token",
 )
 """Request headers a browser client is permitted to send.
 
 Named rather than wildcarded, and each one is a header §26 actually defines:
 `Idempotency-Key` on every mutating cost-incurring endpoint (§26.3), `Last-Event-ID` on
-both SSE routes (§7.5), and Turnstile's token at §6.3's checkpoints. The two signed
-machine surfaces are absent deliberately — an operator's tooling and Track A are not
-browsers, and a browser has no business sending either signature.
+both SSE routes (§7.5), Turnstile's token at §6.3's checkpoints, `If-Match` on a document
+save (§16.2's optimistic concurrency), and the client device signal §6.3 correlates.
+
+**This list is a contract with every route, and a header missing from it is a route a
+browser cannot call.** A preflight answers with this set, so a header absent here is one
+the browser refuses to attach — the request never leaves the page, and the failure looks
+exactly like the API being broken rather than like a CORS omission. `If-Match` was
+missing and made document saves impossible from a browser; `X-Device-Signal` was missing
+and silently cost §6.3 its device correlation for every browser signup, which is the
+quiet kind of breakage: no error, just a signal that never arrives.
+
+**The two signed machine surfaces are absent deliberately** — an operator's tooling and
+Track A are not browsers, and a browser has no business sending either signature. So is
+`CF-ASN`: the edge adds it to the request *after* it leaves the browser, so no preflight
+ever asks for it, and allowing it here would let a page supply its own.
+
+The test that asserts this set is exact, on purpose: adding a header is a decision about
+what a browser may say to this API, and it should have to be made rather than drifted
+into.
 """
 
 

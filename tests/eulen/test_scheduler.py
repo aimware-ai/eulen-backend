@@ -112,21 +112,32 @@ def test_the_poll_interval_is_far_finer_than_the_finest_schedule() -> None:
     assert timedelta(seconds=1) <= POLL_INTERVAL <= timedelta(minutes=1)
 
 
-def test_a_job_id_prefers_the_callers_idempotency_key() -> None:
-    """§24.3 asks the scheduling caller to choose the key — `(task_id, scheduled_instant)`
-    for a scheduled run, `event_id` for an outbox delivery. Using it is what makes a
-    redelivery collapse onto the same job."""
-    work = DueWork(kind="task.run", reference="task-7@2026-08-22T12:00Z")
+def test_a_job_id_is_the_rows_own_identity() -> None:
+    """The job id names the execution, and the row is the execution (§24.3).
 
-    assert job_id(work) == "task.run:task-7@2026-08-22T12:00Z"
-
-
-def test_a_job_id_falls_back_to_the_row() -> None:
-    """Work that named no key is still idempotent with respect to *this row*."""
+    The caller's `reference` is a *schedule* key — the key `due_work` is unique on — and a
+    recurring job's successor carries the same one every interval. ARQ keeps a finished
+    job's result under its id for an hour, so keying the job on the reference made every
+    occurrence after the first a refused enqueue that still counted as a dispatch.
+    """
     identifier = uuid.uuid4()
-    work = DueWork(id=identifier, kind="task.run", reference=None)
+    work = DueWork(id=identifier, kind="task.run", reference="task-7@2026-08-22T12:00Z")
 
-    assert job_id(work) == str(identifier)
+    assert job_id(work) == f"task.run:{identifier}"
+
+
+def test_two_occurrences_of_one_schedule_have_different_job_ids() -> None:
+    """The property the reference cannot give: two rows, one schedule key, two identities.
+
+    The ids are supplied here rather than left to the column's default, which is applied at
+    flush — these stand for two rows the dispatcher has just claimed, and a row it has not
+    read from the database is not one it can dispatch.
+    """
+    first = DueWork(id=uuid.uuid4(), kind="sweep_stripe_events", reference="sweep_stripe_events")
+    second = DueWork(id=uuid.uuid4(), kind="sweep_stripe_events", reference="sweep_stripe_events")
+
+    assert first.reference == second.reference
+    assert job_id(first) != job_id(second)
 
 
 def test_this_process_labels_its_own_logs_as_the_scheduler(
@@ -201,26 +212,55 @@ async def test_work_that_is_not_yet_due_is_left_alone(database: Database, queue:
     assert await queue.zcard(JobQueue.SCHEDULED.value) == 0
 
 
+async def test_every_occurrence_of_a_recurring_schedule_is_enqueued(
+    database: Database, queue: ArqRedis
+) -> None:
+    """A recurring job runs again, which is the whole point of a recurring job.
+
+    The sweeper schedules its successor with the *same* `(kind, reference)` — that is what
+    makes the row unique in `due_work` — and the predecessor's row is gone by then, so the
+    second occurrence is a new row with a new id. It must therefore be a new job id too:
+    with the reference as the id, the enqueue was refused, the dispatch still counted, and
+    the recurring job silently stopped happening for `keep_result` after its first run.
+    """
+    reference = "sweep_stripe_events"
+    async with database.session() as session:
+        await schedule_due_work(session, "sweep_stripe_events", PAST, reference=reference)
+
+    assert await Dispatcher(database, queue, "dispatcher-a").poll_once(NOW) == 1
+
+    # The successor, exactly as a sweeper schedules it: same kind, same reference, new row.
+    async with database.session() as session:
+        await schedule_due_work(session, "sweep_stripe_events", PAST, reference=reference)
+
+    assert await Dispatcher(database, queue, "dispatcher-a").poll_once(NOW) == 1
+    assert await queue.zcard(JobQueue.SCHEDULED.value) == 2
+
+
 async def test_a_redelivered_row_produces_one_job(database: Database, queue: ArqRedis) -> None:
     """§24.3's at-least-once assumption, made harmless for the dispatch half.
 
     The interleaving this survives is real and is one the lease deliberately allows: a
     dispatcher enqueues, dies before deleting the row, and the lease lapses so another
     dispatcher takes the same row. ARQ deduplicates on the job id, and the id is derived
-    from the row rather than generated, so the second dispatch collapses onto the first.
+    from the row, so the second dispatch collapses onto the first — and the `None` that
+    collapse answers is read as the acknowledgement it is, so the row is settled rather
+    than released and dispatched again.
     """
     reference = f"task-{uuid.uuid4()}"
     async with database.session() as session:
-        await schedule_due_work(session, "task.run", PAST, reference=reference)
+        identifier = (await schedule_due_work(session, "task.run", PAST, reference=reference)).id
 
     await Dispatcher(database, queue, "dispatcher-a").poll_once(NOW)
 
-    # The same row, scheduled again exactly as a retry would produce it.
+    # The same row, restored exactly as an expired lease would present it: same id.
     async with database.session() as session:
-        await schedule_due_work(session, "task.run", PAST, reference=reference)
-    await Dispatcher(database, queue, "dispatcher-b").poll_once(NOW)
+        session.add(DueWork(id=identifier, kind="task.run", reference=reference, next_run_at=PAST))
 
+    assert await Dispatcher(database, queue, "dispatcher-b").poll_once(NOW) == 1
     assert await queue.zcard(JobQueue.SCHEDULED.value) == 1
+    async with database.session() as session:
+        assert (await session.execute(select(DueWork))).scalars().all() == []
 
 
 async def test_a_failed_dispatch_releases_the_row_with_a_reason(

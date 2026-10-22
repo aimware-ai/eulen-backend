@@ -33,9 +33,10 @@ configuration of a running process.
 from __future__ import annotations
 
 from enum import StrEnum
+from ipaddress import ip_network
 from typing import Any, ClassVar
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, IPvAnyNetwork, SecretStr, model_validator
 from pydantic_settings import (
     BaseSettings,
     EnvSettingsSource,
@@ -113,6 +114,27 @@ class _BlankRejectingEnvSource(EnvSettingsSource):
             if raw is not None and not raw.strip():
                 raise BlankConfigurationValueError(field_name.upper())
         return super().__call__()
+
+
+_DEFAULT_TRUSTED_PROXY_NETWORKS: tuple[IPvAnyNetwork, ...] = (
+    ip_network("127.0.0.0/8"),
+    ip_network("::1/128"),
+    ip_network("10.0.0.0/8"),
+    ip_network("172.16.0.0/12"),
+    ip_network("192.168.0.0/16"),
+    # Carrier-grade NAT, which is where several platforms' internal edges sit.
+    ip_network("100.64.0.0/10"),
+    ip_network("169.254.0.0/16"),
+    ip_network("fc00::/7"),
+    ip_network("fe80::/10"),
+)
+"""The private space, and nothing public (§21.7).
+
+Each entry is a range an address cannot reach this service from as a client of the public
+internet, which is what makes "the peer is one of these" and "the peer is a proxy in front
+of us" the same statement often enough to be a usable default. `trusted_proxy_networks`
+explains the rest, including why a public range is never here and why empty is legitimate.
+"""
 
 
 class AppSettings(BaseSettings):
@@ -2015,6 +2037,48 @@ class AppSettings(BaseSettings):
     cors_allowed_origins: tuple[str, ...] = ()
     """Client origins permitted by CORS. Explicitly configured, never left permissive
     (§21.7). Supplied as a JSON array, e.g. `["https://eulen.ai"]`."""
+
+    trusted_proxy_networks: tuple[IPvAnyNetwork, ...] = _DEFAULT_TRUSTED_PROXY_NETWORKS
+    """Networks whose `X-Forwarded-For` entries this service believes (§21.7, §6.4).
+
+    **This is the configuration that makes the header usable rather than spoofable.** The
+    header is appended to, not replaced, by each hop, so a client can put anything it likes
+    at its left end. An address is only worth reading from the right — walking back from
+    the hop nearest this service and stopping at the first one that is not a proxy — and
+    that walk needs to know which hops are proxies. Without it, the left-most entry is the
+    client's own claim and reading it lets a single caller present as every address it
+    likes, which defeats any per-address limit that reads it.
+
+    **The default is the private space, and every entry in it is a decision.** The edge in
+    front of a deployed Eulen runs on the platform's private network, so its peer address
+    is never public; trusting those ranges is what lets the walk recognise the proxy and
+    reach the client behind it. No public range is ever trusted by default — an edge
+    reached at a public address must be named here explicitly, by an operator who knows
+    its addresses, because a wrongly-trusted public range would let whoever owns it forge
+    the client address of every request that reaches this service through it.
+
+    Empty is a supported value and means "this service is reached directly": every
+    request's own peer address is the client, and the header is ignored entirely.
+
+    Supplied as a JSON array, e.g. `["10.0.0.0/8", "2001:db8::/32"]`."""
+
+    @model_validator(mode="after")
+    def _trusted_proxies_do_not_trust_every_address(self) -> AppSettings:
+        """Refuse a default-shaped configuration that trusts the whole internet (§21.7).
+
+        `0.0.0.0/0` or `::/0` is the one value that would silently turn every peer into a
+        proxy, making the client address whatever the request says it is — exactly the
+        property `trusted_proxy_networks` exists to prevent. An operator who really wants
+        that is asking to remove address attribution altogether, and an empty list says so
+        honestly.
+        """
+        for network in self.trusted_proxy_networks:
+            if network.prefixlen == 0:
+                raise ValueError(
+                    "trusted_proxy_networks trusts every address "
+                    f"({network}); leave it empty to ignore the forwarding header instead"
+                )
+        return self
 
     @classmethod
     def settings_customise_sources(

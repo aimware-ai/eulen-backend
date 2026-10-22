@@ -14,11 +14,24 @@ replica and hoping. The claim being a single statement is what makes it exactly-
 `SKIP LOCKED` is what stops the second replica queueing behind the first. Both live in
 `eulen/data/scheduling.py`, and both are tested separately because they fail differently.
 
-**Enqueueing is idempotent.** ARQ deduplicates by job id, and the id here is derived from
-the row rather than generated, so a dispatcher that enqueues and then dies before
-deleting the row — the one interleaving the lease deliberately allows to be retried —
-produces one job, not two. §24.3 requires at-least-once execution to be safe; this makes
-the dispatch half of it exactly-once in the ordinary case and harmless in the rest.
+**Enqueueing is idempotent, keyed on the row.** ARQ deduplicates by job id, and the id here
+is the row's own id rather than the caller's schedule key, so a dispatcher that enqueues and
+then dies before deleting the row — the one interleaving the lease deliberately allows to be
+retried — produces one job, not two. §24.3 requires at-least-once execution to be safe; this
+makes the dispatch half of it exactly-once in the ordinary case and harmless in the rest.
+
+**The two keys are different keys, and conflating them loses work.** `reference` is a
+*schedule* key: a recurring job's successor carries the same one every interval, which is
+what makes `kind + reference` unique in `due_work`. It is not an *execution* identity. ARQ
+retains a finished job's result under its id for an hour, so keying the job on a constant
+reference made every occurrence of a recurring job after the first a silent no-op — the
+enqueue returned `None`, the dispatch counted as a success, and the row was deleted. A row's
+id is unique per occurrence, so keying on it is what gives each execution its own identity
+while still collapsing a redelivery of that same row.
+
+The enqueue's answer is therefore read, not discarded: `None` means "this row's job is
+already in the queue", which is an acknowledged duplicate and settles the row — not a
+dispatch that quietly did nothing.
 
 A failed enqueue is not a lost row. The claim is released with a bounded exponential
 backoff and the reason recorded on the row, so work that cannot be dispatched retries on
@@ -99,14 +112,20 @@ def retry_delay(attempts: int) -> timedelta:
 
 
 def job_id(work: DueWork) -> str:
-    """The deterministic ARQ job id for one due row.
+    """The deterministic ARQ job id for one due row: the row's identity, per occurrence.
 
-    Derived from `reference` where the scheduling caller supplied one, because that is
-    the idempotency key §24.3 asks that caller to choose — `(task_id, scheduled_instant)`
-    for a scheduled run, `event_id` for an outbox delivery. Where none was supplied the
-    row's own id is the key, which still makes a redelivery of *this row* idempotent.
+    **Not the caller's `reference`.** That is a schedule key — a recurring job's successor
+    carries the same `reference` every interval, by design, so `due_work`'s uniqueness
+    collapses competing schedules for one slot onto one row. Using it as the job id would
+    give every occurrence the same ARQ identity, and because ARQ keeps a finished job's
+    result under that id for an hour, the second occurrence would be refused with `None`
+    while the dispatcher reported a successful dispatch.
+
+    The row's id is unique per occurrence and is the same id when the same row is dispatched
+    twice, which is exactly the two properties wanted: distinct executions never collide, and
+    a redelivery of one row still collapses onto one job.
     """
-    return f"{work.kind}:{work.reference}" if work.reference is not None else str(work.id)
+    return f"{work.kind}:{work.id}"
 
 
 class Dispatcher:
@@ -144,9 +163,15 @@ class Dispatcher:
         moment it exists: `complete` deletes the row below, so a job that needs its
         reference — a cursor one pass hands the next, say — would have nowhere to read it
         from. `eulen/worker.py::dispatched` accepts it for the jobs that do not read it.
+
+        **`None` back from `enqueue_job` is an acknowledgement, not a failure.** It means a
+        job with this row's id is already queued: this row was dispatched moments ago and
+        the `complete` below is what the earlier dispatch did not live to do. The work is
+        in the queue either way, so the row is settled — releasing it instead would keep
+        re-dispatching a row whose job is already running.
         """
         try:
-            await self._queue.enqueue_job(
+            enqueued = await self._queue.enqueue_job(
                 work.kind,
                 str(work.id),
                 _due_work_reference=work.reference,
@@ -167,6 +192,12 @@ class Dispatcher:
             async with self._database.session() as session:
                 await DueWorkRepository(session).release(work.id, now + delay, error=repr(error))
             return False
+
+        if enqueued is None:
+            logger.info(
+                "Due work was already enqueued; settling the row",
+                extra={"due_work_id": str(work.id), "due_work_kind": work.kind},
+            )
 
         async with self._database.session() as session:
             await DueWorkRepository(session).complete(work.id)

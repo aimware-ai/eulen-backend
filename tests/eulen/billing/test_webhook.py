@@ -31,7 +31,14 @@ from sqlalchemy import select
 
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.metering import OverageBalance
-from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier, resolve
+from eulen.accounts.subscriptions import (
+    Subscription,
+    SubscriptionStatus,
+    Tier,
+    TransitionReason,
+    resolve,
+    transition,
+)
 from eulen.billing.factories import build_stripe_gateway
 from eulen.billing.jobs import (
     CONTEXT_BILLING,
@@ -419,6 +426,94 @@ async def test_a_failed_invoice_moves_to_past_due_not_paused(
         subscription = await resolve(session, student)
     assert subscription.status is SubscriptionStatus.PAST_DUE
     assert subscription.tier is Tier.MACH
+
+
+# ------------------------------------------- an institutional seat (§19.6) ---
+
+
+async def _seat_holder(database: Database, student: uuid.UUID) -> None:
+    """Put the account on an institutional seat, as a redemption would."""
+    async with database.session() as session:
+        await transition(
+            session,
+            student,
+            tier=Tier.MACH,
+            status=SubscriptionStatus.INSTITUTIONAL,
+            reason=TransitionReason.SEAT_REDEEMED,
+            at=datetime.now(UTC),
+        )
+
+
+async def test_a_cancellation_does_not_end_an_institutional_seat(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """A seat is paid for by the institution, so a subscription of the student's own
+    ending says nothing about it.
+
+    The identifier this event names can still be on the row — a redemption clears it now,
+    but rows written before that did exist, and Stripe can send a deletion for a card
+    subscription that ended before the seat ever started. Pausing on it would end a seat
+    the institution is still paying for, which is the student losing access for something
+    they had nothing to do with.
+    """
+    await _seat_holder(database, student)
+    ended = envelope(
+        "customer.subscription.deleted", subscription_object(student, status="canceled")
+    )
+    await post(api, ended, stripe_signature(ended))
+    await _run(billing_app, database, json.loads(ended)["id"])
+
+    async with database.session() as session:
+        subscription = await resolve(session, student)
+    assert subscription.status is SubscriptionStatus.INSTITUTIONAL
+    assert subscription.tier is Tier.MACH
+    # And the dead subscription is not adopted onto the seat's row: recording it would make
+    # the next event about it look like an event about this account's plan.
+    assert subscription.stripe_subscription_id is None
+
+
+async def test_an_update_does_not_move_an_institutional_plan(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """A renewal, a failed charge or a cancellation of the student's *own* subscription
+    has nothing to move while the institution is paying (§19.6).
+
+    Without this guard the account would leave the seat on the next `past_due`, and a
+    seat that stops being a plan while its seat row still says `redeemed` is a seat the
+    institution paid for and nobody holds.
+    """
+    await _seat_holder(database, student)
+    charged = envelope(
+        "customer.subscription.updated", subscription_object(student, status="past_due")
+    )
+    await post(api, charged, stripe_signature(charged))
+    await _run(billing_app, database, json.loads(charged)["id"])
+
+    async with database.session() as session:
+        subscription = await resolve(session, student)
+    assert subscription.status is SubscriptionStatus.INSTITUTIONAL
+    assert subscription.stripe_subscription_id is None
+
+
+async def test_a_new_subscription_may_take_a_seat_holder_onto_a_personal_plan(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """The one case the guard lets through, and the reason it is not a blanket refusal.
+
+    §19.6 keeps a seat holder's billing surface identical to everyone else's so a personal
+    plan is available as a standing fallback — the founder-decided direction, and a
+    creation is the only event that can express it. A renewal or a cancellation of the same
+    subscription may not, which is what the two tests above pin.
+    """
+    await _seat_holder(database, student)
+    bought = envelope("customer.subscription.created", subscription_object(student))
+    await post(api, bought, stripe_signature(bought))
+    await _run(billing_app, database, json.loads(bought)["id"])
+
+    async with database.session() as session:
+        subscription = await resolve(session, student)
+    assert subscription.status is SubscriptionStatus.ACTIVE
+    assert subscription.stripe_subscription_id == "sub_test_1"
 
 
 # --------------------------------------------------------------------- overage ---
