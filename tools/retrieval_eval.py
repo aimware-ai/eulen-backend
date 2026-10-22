@@ -61,12 +61,11 @@ from eulen.analytics.activity import Activity
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat.runtime import memory_lexing
 from eulen.data.engine import Database
-from eulen.data.redis import RedisConnection
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import memory as memory_set
 from eulen.knowledge.evaluation import tier1, tier2
 from tools import clients
-from tools.scratch import ScratchDatabase
+from tools.scratch import ScratchDatabase, harness_redis
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 
@@ -303,7 +302,7 @@ async def record_tier2_spend(settings: AppSettings, usage: tier2.JudgeUsage) -> 
         async with clients.web() as http:
             metering = CreditService(
                 settings,
-                BucketEngine(RedisConnection(settings)),
+                BucketEngine(harness_redis(settings)),
                 build_cost_ledger_stream(settings, http),
                 database=database,
                 overage_purchasable=False,

@@ -98,7 +98,6 @@ from eulen.chat.runtime import build_chat_runtime
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
-from eulen.data.redis import RedisConnection
 from eulen.inference import wire
 from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge.evaluation import gold as gold_set
@@ -111,7 +110,7 @@ from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.knowledge.sources import SourceKind
 from tools import model_experience, thinking_effort
 from tools.collector import COLLECTOR_TOKEN, Collector
-from tools.scratch import ScratchDatabase
+from tools.scratch import ScratchDatabase, harness_redis
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 DIRECTORY: Final = REPOSITORY_ROOT / "eval" / "economics" / "holds"
@@ -1134,7 +1133,7 @@ async def measure(
         await scratch_database.create()
         try:
             database = Database(settings)
-            redis = RedisConnection(settings)
+            redis = harness_redis(settings)
             async with httpx2.AsyncClient() as http:
                 # The product's own metering service, so a measured turn is priced, held and
                 # settled exactly as a student's is — including its startup comparison of the

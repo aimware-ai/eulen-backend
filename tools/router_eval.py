@@ -73,12 +73,12 @@ from eulen.chat.models import MessageRole
 from eulen.chat.streaming import GenerationStream
 from eulen.chat.turn import TurnRunner
 from eulen.data.engine import Database
-from eulen.data.redis import Cache, RedisConnection
+from eulen.data.redis import Cache
 from eulen.knowledge import routing
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.runtime import build_knowledge_runtime
 from tools import free_stack_split
-from tools.scratch import ScratchDatabase
+from tools.scratch import ScratchDatabase, harness_redis
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parents[1]
 DIRECTORY: Final = REPOSITORY_ROOT / "eval" / "router"
@@ -334,7 +334,7 @@ async def measure(label: str, sets: tuple[str, ...], concurrency: int) -> int:
     try:
         scratch = settings.model_copy(update={"database_url": scratch_database.url})
         database = Database(scratch)
-        redis = RedisConnection(scratch)
+        redis = harness_redis(scratch)
         async with httpx2.AsyncClient() as http:
             metering = CreditService(
                 scratch,

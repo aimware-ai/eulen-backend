@@ -68,7 +68,6 @@ from eulen.chat import service as chat_service
 from eulen.chat.streaming import EventKind, GenerationStream
 from eulen.chat.turn import Prepared, TurnRunner
 from eulen.data.engine import Database
-from eulen.data.redis import RedisConnection
 from eulen.inference import context as assembly
 from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge import passages as passage_blocks
@@ -78,7 +77,7 @@ from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.evaluation.gold import GoldPair, GoldSet
 from eulen.knowledge.runtime import build_knowledge_runtime
 from tools.relevance_floor_eval import load_vectors, vectors_path
-from tools.scratch import ScratchDatabase
+from tools.scratch import ScratchDatabase, harness_redis
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 
@@ -368,7 +367,7 @@ async def generate(
     try:
         scratch = settings.model_copy(update={"database_url": scratch_database.url})
         database = Database(scratch)
-        redis = RedisConnection(scratch)
+        redis = harness_redis(scratch)
         async with httpx2.AsyncClient() as http:
             metering = CreditService(
                 scratch,

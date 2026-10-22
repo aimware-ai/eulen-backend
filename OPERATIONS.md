@@ -997,6 +997,40 @@ code change this decision does not need), a need for a multi-zone SLA, or an ope
 rather not run a database. Each is answered by Sentinel HA or by pointing `REDIS_URL` back at a
 managed provider.
 
+### A Redis for harness runs
+
+**Rule.** Every harness in `tools/` takes its Redis through `tools.scratch.harness_redis`, which
+refuses a `REDIS_URL` that is not on this machine (`SharedRedisError`) before any command is
+sent. CI already uses a service container at `127.0.0.1`, so nothing changes there. Locally, run
+the server described under "Running it locally" and point `REDIS_URL` in the env file you pass to
+`uv run --env-file` at it. This is the same rule `ScratchDatabase` keeps for Postgres: a harness
+run never touches shared working data.
+
+**Why: a harness exhausted the shared instance's quota.** On 2026-10-21 a gold generation
+(`tools.gold_answers`) ran against the shared development Upstash database. That database has a
+500,000-command monthly cap and is shared with Track A. The generation used up the cap
+part-way through, and every write by every user of the instance was refused (`max requests
+limit exceeded`) until its next period. Development moved to a new Upstash database on
+2026-10-22.
+
+**Where a turn's commands go.** A local server counted about 63,500 commands for 112 gold
+pairs, roughly 570 a turn. Sampled on 2026-10-22, the bulk is:
+- the generation stream, an `XADD` and a `PEXPIRE` for every streamed event;
+- admission control, on every model call;
+- the credit buckets, read, written and expired on every charge.
+
+That is the product working as designed. Railway's own instance (above) bills resources, not
+commands. The rule therefore only keeps load off instances that bill by the command, or that
+other people share.
+
+**Running it locally.**
+1. Download the `redis-windows/redis-windows` 8.10.2 msys2 zip into an empty directory. Its
+   published SHA-256 is `7c8cebd50347eaa1d9e784da842ed47a4f33394637835531d6614777b950ee85`.
+2. Run `redis-server.exe --bind 127.0.0.1 --port <port> --save "" --appendonly no
+   --protected-mode yes`.
+3. Use a database index of your own (`redis://127.0.0.1:<port>/14`) when another session's
+   server shares the machine.
+
 ### Identity: self-hosted Supabase Auth (2026-10-07)
 
 **What it is.** Eulen's identity provider is `supabase/auth` (GoTrue) v2.197.0, run as one Railway
