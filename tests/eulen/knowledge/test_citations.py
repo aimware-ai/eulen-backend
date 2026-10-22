@@ -244,3 +244,42 @@ def test_an_answer_released_uncited_keeps_only_its_failed_citations() -> None:
 
     assert citations.withdrawn((passed, failed, unknown)) == (failed, unknown)
     assert citations.withdrawn(()) == ()
+
+
+def _failed(
+    quote: str, index: int, verdict: citations.Verdict, page: int | None = None
+) -> citations.Citation:
+    return citations.Citation(quote, index, page, (0, 0), verdict=verdict)
+
+
+def test_the_correction_names_each_failed_citation_and_why() -> None:
+    """A retry told only that "a citation" failed repeated the same quotation until the answer
+    was released uncited (gold replay, 2026-10-22). Told which one and why, it can fix that one."""
+    text = citations.corrective(
+        [
+            _failed("peer-reviewed or preprint literature", 2, citations.Verdict.QUOTE_NOT_FOUND),
+            _failed("a finding", 9, citations.Verdict.UNKNOWN_PASSAGE),
+            _failed("the exact words", 1, citations.Verdict.PAGE_MISMATCH, page=14),
+        ]
+    )
+
+    assert text.startswith(citations.CORRECTIVE_INSTRUCTION)
+    assert text.splitlines()[-3:] == [
+        '- "peer-reviewed or preprint literature" [2]: these words are not in passage 2.',
+        '- "a finding" [9]: there is no passage 9.',
+        '- "the exact words" [1, p. 14]: passage 1 does not come from page 14.',
+    ]
+
+
+def test_a_long_failed_quotation_is_cut_in_the_correction() -> None:
+    quote = "word " * 200
+    text = citations.corrective([_failed(quote, 3, citations.Verdict.QUOTE_NOT_FOUND)])
+
+    line = text.splitlines()[-1]
+    assert line.startswith('- "word word')
+    assert "…" in line
+    assert len(line) < citations.QUOTE_IN_CORRECTION + 80
+
+
+def test_with_no_violation_the_correction_is_the_instruction_alone() -> None:
+    assert citations.corrective([]) == citations.CORRECTIVE_INSTRUCTION

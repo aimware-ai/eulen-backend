@@ -1398,7 +1398,9 @@ class TurnRunner:
                 return current, checked
             if attempt == MAX_CITATION_ATTEMPTS:
                 break
-            corrected = await self._regenerate(metered, prepared, assembled, current)
+            corrected = await self._regenerate(
+                metered, prepared, assembled, current, verification.violations
+            )
             if corrected is None:
                 break
             current = corrected
@@ -1435,6 +1437,7 @@ class TurnRunner:
         prepared: Prepared,
         assembled: assembly.Assembly,
         answer: str,
+        violations: Sequence[citation_rules.Citation],
     ) -> str | None:
         """§10.12's single corrective regeneration, at Eulen's cost (§18.9 Group B).
 
@@ -1455,7 +1458,7 @@ class TurnRunner:
             messages=(
                 *assembled.messages,
                 WireMessage.assistant(answer),
-                WireMessage.user(citation_rules.CORRECTIVE_INSTRUCTION),
+                WireMessage.user(citation_rules.corrective(violations)),
             ),
             purpose=Purpose.CHAT,
             effort=self.effort(prepared.dial),

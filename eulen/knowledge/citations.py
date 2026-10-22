@@ -2,13 +2,14 @@
 
 ## Model Experience
 
-**Model-visible text:** `CORRECTIVE_INSTRUCTION`, appended as one trailing user message on
-the single regeneration a verification failure triggers. Nothing else in this module
-reaches the model — the citation *format* is authored in `passages.py`, which is where the
-passages it refers to are.
+**Model-visible text:** `corrective()`: `CORRECTIVE_INSTRUCTION` followed by one line per failed
+citation, appended as one trailing user message on the single regeneration a verification
+failure triggers. Nothing else in this module reaches the model — the citation *format* is
+authored in `passages.py`, which is where the passages it refers to are.
 
-**Token effect:** about 90 tokens, on the fraction of grounded turns whose first answer
-failed verification, plus the whole regenerated answer beside it. That regeneration is
+**Token effect:** about 110 tokens, plus about 27 for each failed citation it names
+(2026-10-22), on the fraction of grounded turns whose first answer failed verification, plus
+the whole regenerated answer beside it. That regeneration is
 **platform cost, not the student's** (§18.9 Group B): it is Eulen's own error rather than
 the student's request, and it is recorded against no bucket.
 
@@ -68,14 +69,15 @@ from eulen.knowledge.passages import Passage
 logger = logging.getLogger(__name__)
 
 CORRECTIVE_INSTRUCTION: Final = (
-    "One or more citations in that answer did not check out: a quotation did not appear "
-    "in the passage it cited, or a page was cited that the passage did not come from. "
-    "Write the answer again. Quote only words that appear exactly in the passage you "
-    "cite, cite only the numbers listed in the retrieved material, and give a page only "
+    "Some citations in that answer did not check out; each is listed below with the reason. "
+    "Write the answer again. Quote only words that appear exactly in the passage you cite "
+    "(the line above a passage, naming its kind of source and its title, is not part of "
+    "it), cite only the numbers listed in the retrieved material, and give a page only "
     "where that passage shows one. If a claim has no passage that supports it word for "
     "word, make the claim without a citation rather than attaching one that does not fit."
 )
-"""§10.12's "corrective trailing instruction", as the one retry Eulen pays for.
+"""§10.12's "corrective trailing instruction", as the one retry Eulen pays for. `corrective`
+appends the failed citations to it.
 
 The last sentence is the one that changes behaviour. A model told only "your citations were
 wrong" reliably produces the same answer with the citations moved, because it has no
@@ -83,8 +85,25 @@ sanctioned way to state a claim it cannot source — so the instruction gives it
 is also the honest outcome: an uncited sentence is better than a fabricated attribution,
 and §6.2 already requires Eulen to say when it is reasoning from general knowledge.
 
+**It names what failed, not only that something did** (2026-10-22). The 13 gold answers the
+2026-10-21 generation released uncited were replayed twice with every verification recorded, 25
+turns in all:
+- 18 passed on the first attempt;
+- 5 were corrected by the retry;
+- 2 were released uncited again, and in both the retry repeated the quotation that had failed.
+  One was "peer-reviewed or preprint literature", the academic rung's own label, quoted as
+  passage 2. The other was a sentence no retrieved passage contains.
+
+Of the 13 quotations that failed, 11 appear in no passage the model was shown, and 2 are that
+label. A model told which quotation failed, and why, can drop it or quote the passage instead.
+
 Appended as a trailing user message after the failed answer, never prepended (§32.32).
 """
+
+QUOTE_IN_CORRECTION: Final = 300
+"""The most of one failed quotation the corrective message repeats, in characters. The
+quotation is the model's own text, so it carries no student material it did not already have,
+but an answer can quote a whole paragraph, and the retry should not re-pay for it in full."""
 
 QUOTATION_MARKS: Final[tuple[tuple[str, str], ...]] = (
     ('"', '"'),
@@ -325,6 +344,32 @@ def withdrawn(citations: Sequence[Citation]) -> tuple[Citation, ...]:
     return tuple(citation for citation in citations if not citation.verified)
 
 
+def corrective(violations: Sequence[Citation]) -> str:
+    """`CORRECTIVE_INSTRUCTION`, followed by each failed citation and why it failed.
+
+    One line per violation, in the order the answer made them: the quotation as the answer
+    wrote it (cut at `QUOTE_IN_CORRECTION`), its citation, and the reason in the words the
+    model can act on: the words are not in that passage, there is no such passage, or the
+    passage is not from that page.
+    """
+    lines: list[str] = []
+    for citation in violations:
+        quote = citation.quote
+        if len(quote) > QUOTE_IN_CORRECTION:
+            quote = quote[:QUOTE_IN_CORRECTION].rstrip() + "…"
+        page = f", p. {citation.page}" if citation.page is not None else ""
+        if citation.verdict is Verdict.UNKNOWN_PASSAGE:
+            reason = f"there is no passage {citation.index}"
+        elif citation.verdict is Verdict.PAGE_MISMATCH:
+            reason = f"passage {citation.index} does not come from page {citation.page}"
+        else:
+            reason = f"these words are not in passage {citation.index}"
+        lines.append(f'- "{quote}" [{citation.index}{page}]: {reason}.')
+    if not lines:
+        return CORRECTIVE_INSTRUCTION
+    return "\n\n".join((CORRECTIVE_INSTRUCTION, "\n".join(lines)))
+
+
 def log_outcome(verification: Verification, *, attempt: int) -> None:
     """One structured line per verification (§25.3).
 
@@ -346,9 +391,11 @@ __all__ = [
     "CITATION_PATTERN",
     "CORRECTIVE_INSTRUCTION",
     "QUOTATION_MARKS",
+    "QUOTE_IN_CORRECTION",
     "Citation",
     "Verdict",
     "Verification",
+    "corrective",
     "extract",
     "log_outcome",
     "strip",

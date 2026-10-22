@@ -416,6 +416,18 @@ def _citations_sends(module: Any) -> dict[str, Any]:
     """
     return {
         "instruction": module.CORRECTIVE_INSTRUCTION,
+        # The failed citations a retry names, one of each kind, where the module lists them.
+        "named": (
+            module.corrective(
+                [
+                    module.Citation("a", 1, None, (0, 1), verdict=verdict)
+                    for verdict in module.Verdict
+                    if verdict is not module.Verdict.VERIFIED
+                ]
+            )
+            if hasattr(module, "corrective")
+            else None
+        ),
         "released": [
             {
                 "citations": [
