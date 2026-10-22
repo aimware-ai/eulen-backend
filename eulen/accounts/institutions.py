@@ -32,6 +32,24 @@ so nothing in this schedule is cost-constrained — recorded here so it is never
 defended as if it were, and so it is re-checked if the underlying cost basis moves,
 since institutional seats are annual and a mid-contract change lands inside a committed
 term.
+
+**The lifecycle after provisioning (§32.100, §32.101).** Every seat carries its own
+`paid_through`, and that date — not the institution's status — is when a redeemed seat
+stops: the seat sweep (`eulen.billing.seats`) moves an account whose seat has run out to
+§19.5's pause, or to the student's own card where they consented. An operator moves the
+institution, never Eulen on its own: `lapse` stops new redemptions at once, and `renew`
+extends every seat, returns a lapsed institution to `active`, and resumes the holders the
+end of their seat had paused. Institutional money may arrive by invoice, transfer or cash,
+so what the processor reports about the institution's own invoice is recorded for the
+operator (`record_signal`) and moves nothing. Every one of these changes writes an
+append-only `institution_events` row in the same transaction, naming who acted and on what
+evidence.
+
+**A seat and a personal plan are two payers, and neither moves the other's plan.** One
+`subscriptions` row describes the plan in force. Everything here acts only on an account
+whose row is on the seat (`institutional`) or was paused by the seat's end; an account on a
+personal plan (`subscriptions.personal_plan_in_force`) is never paused, resumed or re-dated
+by a seat, and a seat it holds behind that plan takes over when the plan ends.
 """
 
 from __future__ import annotations
@@ -46,11 +64,33 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Final
 
-from sqlalchemy import Enum, ForeignKeyConstraint, Integer, Numeric, select, update
+from sqlalchemy import (
+    CheckConstraint,
+    Enum,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    Numeric,
+    Select,
+    UniqueConstraint,
+    func,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eulen.accounts.subscriptions import BillingInterval, Tier
+from eulen.accounts.subscriptions import (
+    BillingInterval,
+    Subscription,
+    SubscriptionStatus,
+    Tier,
+    TransitionReason,
+    pause,
+    resolve,
+    transition,
+)
 from eulen.data.base import Base
 
 logger = logging.getLogger(__name__)
@@ -77,15 +117,48 @@ that cannot be confused with each other.
 
 
 class InstitutionStatus(StrEnum):
-    """Whether the institution's licence is currently paid.
+    """Whether the institution's licence is in good standing (§19.6, §32.101).
 
-    Two states, because §19.6 gives the lapse exactly one path: try the affected
-    student's own card if one is on file, and otherwise let the seat follow §19.5's
-    ordinary pause. There is no bespoke institutional revocation mechanism to model.
+    **Only an operator moves it** (§32.100's decision): institutional payment may be manual,
+    local or in cash, so nothing the processor sends is the whole evidence of non-payment.
+    `lapsed` stops new redemptions at once and nothing else — a seat already redeemed runs
+    to its own `paid_through`, which is where §19.6's personal-card fallback or §19.5's pause
+    takes over. **Reversible**: a renewal returns the institution to `active` without
+    re-provisioning a single seat.
     """
 
     ACTIVE = "active"
     LAPSED = "lapsed"
+
+
+class InstitutionEventKind(StrEnum):
+    """What one `institution_events` row records (§32.101).
+
+    Two sources in one table, because an operator deciding whether to lapse or renew reads
+    them together: what an operator did through the signed surface, and what Stripe
+    reported about the institution's own invoice. A closed enum rather than free text, for
+    the reason `TransitionReason` gives — these rows are what a support conversation and an
+    audit both group by.
+    """
+
+    PROVISIONED = "provisioned"
+    LAPSED = "lapsed"
+    RENEWED = "renewed"
+    """The term was extended — and, where the institution had lapsed, reinstated; the row's
+    `from_status` says which."""
+
+    INVOICE_PAID = "invoice_paid"
+    INVOICE_PAYMENT_FAILED = "invoice_payment_failed"
+    """Stripe's report on the institution's lump invoice (§19.6). Recorded for the operator,
+    and deliberately moving nothing: a failed card is not proof the institution will not
+    pay, and a paid invoice does not say which term it paid for."""
+
+
+STRIPE_SIGNALS: Final[frozenset[InstitutionEventKind]] = frozenset(
+    {InstitutionEventKind.INVOICE_PAID, InstitutionEventKind.INVOICE_PAYMENT_FAILED}
+)
+"""The kinds that come from Stripe rather than from an operator, and so carry a Stripe
+event id instead of an actor and their evidence."""
 
 
 class SeatStatus(StrEnum):
@@ -159,6 +232,10 @@ class Institution(Base):
         ForeignKeyConstraint(
             ["admin_user_id"], ["users.id"], name="fk_institutions_admin_user_id_users"
         ),
+        # One institution per Stripe customer, which is what lets a webhook about that
+        # customer name exactly one institution (`institution_for_customer`). Null — a deal
+        # paid by transfer or in cash — is not a customer, and Postgres does not compare it.
+        UniqueConstraint("stripe_customer_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -203,10 +280,14 @@ class Institution(Base):
     """
 
     stripe_customer_id: Mapped[str | None] = mapped_column(default=None)
-    """The Stripe customer the lump seat-pool invoice was raised against (§19.6).
+    """The Stripe customer the lump seat-pool invoice was raised against (§19.6), or null for
+    a deal paid outside Stripe.
 
     An identifier only. The invoice, its amount and its status live in Stripe, which is
-    the sole source of truth for money (§19.2).
+    the sole source of truth for money (§19.2). It is also how the webhook path tells an
+    event about the institution from one about a student (`eulen.billing.service`): an
+    event for this customer is recorded against the institution and never reaches a
+    student's plan.
     """
 
 
@@ -246,6 +327,105 @@ class InstitutionSeat(Base):
     redeemed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None, index=True)
     redeemed_at: Mapped[datetime | None] = mapped_column(default=None)
 
+    paid_through: Mapped[datetime] = mapped_column(nullable=False)
+    """The instant the institution has paid for this seat until (§32.100, §32.101).
+
+    **The seat's own date, and the one that governs it** — the founder's decision of
+    2026-10-22 is that a redeemed seat stops at its own paid-through date, not when an
+    operator lapses the institution. Set at provisioning from the contract's term and moved
+    only forward, by a renewal. Past it, a key cannot be redeemed and a holder is moved by
+    the seat sweep to §19.6's personal-card fallback or §19.5's pause.
+    """
+
+    notice_raised_for: Mapped[datetime | None] = mapped_column(default=None)
+    """The `paid_through` whose advance notice the holder has been sent, or null.
+
+    A value rather than a flag, so a renewal re-arms the notice without anything clearing
+    it: the new date differs from the one recorded here, and the sweep raises the next
+    notice seven days before it (§32.101, CLAUDE.md §6's "no unexplained cliffs").
+    """
+
+
+class InstitutionEvent(Base):
+    """`institution_events`: one append-only row per change to an institution's lifecycle,
+    and per Stripe report on its invoice (§32.101).
+
+    **Written in the transaction of the change it records**, for the reason
+    `entitlement_snapshots` is: an audit trail written by a separate step has holes in it
+    exactly where something went wrong. Nothing updates or deletes a row here.
+
+    **An operator's row names who acted and what they relied on.** Institutional payment
+    may be manual, local or in cash, so the evidence behind a lapse or a renewal is a human
+    record — a transfer reference, a receipt, an email — and it is the part a later reader
+    most needs. The check constraints make both mandatory for every operator kind, and a
+    Stripe event id mandatory for every Stripe one.
+    """
+
+    __tablename__ = "institution_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["institution_id"],
+            ["institutions.id"],
+            name="fk_institution_events_institution_id_institutions",
+        ),
+        # The one read: an institution's history, in order (`GET .../institutions/{id}`).
+        Index("ix_institution_events_institution_id_at", "institution_id", "at"),
+        CheckConstraint(
+            "kind IN ('invoice_paid', 'invoice_payment_failed') "
+            "OR (actor IS NOT NULL AND evidence IS NOT NULL)",
+            name="operator_attributed",
+        ),
+        CheckConstraint(
+            "kind NOT IN ('invoice_paid', 'invoice_payment_failed') OR stripe_event_id IS NOT NULL",
+            name="stripe_attributed",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    institution_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    kind: Mapped[InstitutionEventKind] = mapped_column(
+        _enum(InstitutionEventKind, "institution_event_kind"), nullable=False
+    )
+
+    from_status: Mapped[InstitutionStatus | None] = mapped_column(
+        _enum(InstitutionStatus, "institution_status"), default=None
+    )
+    """The status before the event, or null on provisioning, which has no before."""
+
+    to_status: Mapped[InstitutionStatus] = mapped_column(
+        _enum(InstitutionStatus, "institution_status"), nullable=False
+    )
+    """The status once the event applied. Equal to `from_status` on a Stripe report, which
+    moves nothing, and on a renewal of an institution that had not lapsed."""
+
+    paid_through: Mapped[datetime | None] = mapped_column(default=None)
+    """The term end a provisioning or a renewal set every seat to; null otherwise."""
+
+    actor: Mapped[str | None] = mapped_column(default=None)
+    """The operator the signed request named, or null on a Stripe report.
+
+    The administrative surface authenticates the operator's *tooling* by signature (§23.2),
+    not a person, so this is what that tooling attested — recorded as given, because the
+    signature is what makes it more than a claim anyone could have typed."""
+
+    evidence: Mapped[str | None] = mapped_column(default=None)
+    """What the operator relied on — the invoice, transfer or receipt, and why. Bounded at
+    the request (`billing.admin`), required for every operator kind."""
+
+    stripe_event_id: Mapped[str | None] = mapped_column(unique=True, default=None)
+    """The Stripe event a report came from. Unique, so a report is recorded once however
+    often Stripe delivers it."""
+
+    stripe_invoice_id: Mapped[str | None] = mapped_column(default=None)
+    """The institution's invoice a Stripe report is about, so an operator can find it
+    without reading the stored envelope."""
+
+    at: Mapped[datetime] = mapped_column(nullable=False)
+    """When it happened: the operator's request, or the event's creation at Stripe — not
+    when this row was written, for the reason `EntitlementSnapshot.at` gives."""
+
 
 def mint_key() -> str:
     """A fresh activation key, formatted for a human to read and type.
@@ -272,7 +452,7 @@ def normalise_key(key: str) -> str:
 
 
 def hash_key(key: str) -> str:
-    """SHA-256 of the normalised key. See `KEY_BYTES` for why a plain hash is correct
+    """SHA-256 of the normalised key. See `_KEY_GROUPS` for why a plain hash is correct
     here."""
     return hashlib.sha256(normalise_key(key).encode("ascii")).hexdigest()
 
@@ -293,6 +473,10 @@ async def provision(
     name: str,
     tier: Tier,
     seats: int,
+    paid_through: datetime,
+    actor: str,
+    evidence: str,
+    at: datetime,
     discount: Decimal | None = None,
     admin_user_id: uuid.UUID | None = None,
     stripe_customer_id: str | None = None,
@@ -304,11 +488,24 @@ async def provision(
     band's floor so a typo cannot record a discount the schedule would not have offered
     — a deal can be better than the schedule, and recording one that is worse is almost
     always a mistake rather than a negotiation.
+
+    **`paid_through` is the contract's term end, stated rather than assumed** (§32.101).
+    Every seat carries it, and it is the date a redeemed seat stops; an institutional term
+    can start on an academic calendar rather than on the day the deal closed, so a year
+    from now would be a guess about money. It must lie in the future — a seat pool born
+    expired could not be redeemed at all.
+
+    **A Stripe customer names one institution, and never a student.** An event for an
+    institution's customer is recorded against the institution and never reaches a plan,
+    so a customer id already on a student's account would make that student's own
+    subscription events vanish into the institution's history.
     """
     if tier is Tier.IDLE:
         raise ValueError("An institutional seat is a Mach or Escape subscription (§19.6).")
     if seats <= 0:
         raise ValueError("An institution must be provisioned at least one seat.")
+    if paid_through <= at:
+        raise ValueError("A seat must be paid through a date that has not yet passed.")
 
     band = discount_for(seats)
     applied = band.discount if discount is None else discount
@@ -319,6 +516,15 @@ async def provision(
         )
     if applied >= 1:
         raise ValueError("A 100% discount is a free seat pool, not a licence.")
+
+    if stripe_customer_id is not None:
+        if await institution_for_customer(session, stripe_customer_id) is not None:
+            raise ValueError("That Stripe customer is already another institution's.")
+        held_by_student = await session.scalar(
+            select(Subscription.id).where(Subscription.stripe_customer_id == stripe_customer_id)
+        )
+        if held_by_student is not None:
+            raise ValueError("That Stripe customer is a student's, not an institution's.")
 
     institution = Institution(
         name=name,
@@ -343,9 +549,20 @@ async def provision(
                 institution_id=institution.id,
                 activation_key_hash=hash_key(key),
                 status=SeatStatus.AVAILABLE,
+                paid_through=paid_through,
             )
         )
     await session.flush()
+    await _record(
+        session,
+        institution,
+        InstitutionEventKind.PROVISIONED,
+        from_status=None,
+        paid_through=paid_through,
+        actor=actor,
+        evidence=evidence,
+        at=at,
+    )
 
     logger.info(
         "Institution provisioned",
@@ -373,9 +590,11 @@ async def redeem(
     and the other matches none. A read-then-write here would let both pass the read and
     both write, which is a leaked key becoming two subscriptions.
 
-    Returns `None` for a key that is unknown, already redeemed, or belongs to a lapsed
-    institution. **One outcome for all three**, deliberately: distinguishing them would
-    tell someone probing keys which of their guesses was closer (§21.2).
+    Returns `None` for a key that is unknown, already redeemed, past its seat's
+    `paid_through`, or belongs to a lapsed institution. **One outcome for all four**,
+    deliberately: distinguishing them would tell someone probing keys which of their
+    guesses was closer (§21.2). A seat past its term is refused because a student who
+    claimed one would be on a plan nobody is paying for, ended by the next sweep.
     """
     lapsed = (
         select(Institution.id)
@@ -387,6 +606,7 @@ async def redeem(
         .where(InstitutionSeat.activation_key_hash == hash_key(key))
         .where(InstitutionSeat.status == SeatStatus.AVAILABLE)
         .where(InstitutionSeat.institution_id.not_in(lapsed))
+        .where(InstitutionSeat.paid_through > now)
         .values(
             status=SeatStatus.REDEEMED,
             redeemed_by_user_id=user_id,
@@ -421,3 +641,438 @@ async def institution_of(session: AsyncSession, seat: InstitutionSeat) -> Instit
     if found is None:  # pragma: no cover — the foreign key forbids it
         raise RuntimeError(f"Seat {seat.id} references a missing institution.")
     return found
+
+
+async def institution_for_customer(session: AsyncSession, customer_id: str) -> Institution | None:
+    """The institution whose lump invoice is raised against this Stripe customer, or `None`.
+
+    At most one, by the unique constraint on the column — which is what lets the webhook
+    path attribute an event to an institution at all (§32.101).
+    """
+    found = await session.execute(
+        select(Institution).where(Institution.stripe_customer_id == customer_id)
+    )
+    return found.scalars().first()
+
+
+@dataclass(frozen=True, slots=True)
+class HeldSeat:
+    """A seat an account holds that is still paid for, and the institution it is from."""
+
+    seat: InstitutionSeat
+    institution: Institution
+
+
+async def held_seat(
+    session: AsyncSession, subscription: Subscription, *, now: datetime
+) -> HeldSeat | None:
+    """The seat this account redeemed, if it is still paid for, or `None` (§19.6, §32.101).
+
+    "Held" means the seat the row names, redeemed by this same account, before its own
+    `paid_through` — and nothing about the institution's status, because a lapse stops new
+    redemptions and leaves a redeemed seat running to its date. Three decisions read it: a
+    second key is refused while one is held, a personal plan that ends falls back to it, and
+    a renewal's resumed holders are the ones it would still cover.
+    """
+    seat_id = subscription.institution_seat_id
+    if seat_id is None:
+        return None
+    seat = await session.get(InstitutionSeat, seat_id)
+    if seat is None or seat.redeemed_by_user_id != subscription.user_id:
+        return None
+    if seat.paid_through <= now:
+        return None
+    return HeldSeat(seat=seat, institution=await institution_of(session, seat))
+
+
+async def cover(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    held: HeldSeat,
+    *,
+    reason: TransitionReason,
+    at: datetime,
+) -> Subscription:
+    """Put the account on the seat it holds: the institution's tier, annual, `institutional`,
+    and dated to the seat's own paid-through (§19.6, §32.101).
+
+    The date is **set, not passed**: `transition` moves a Stripe period only forward, and a
+    seat's term replaces whatever period the account carried — a personal plan's end can lie
+    past the seat's, and showing it would promise a term nobody is paying for.
+    """
+    subscription = await transition(
+        session,
+        user_id,
+        tier=held.institution.tier,
+        status=SubscriptionStatus.INSTITUTIONAL,
+        reason=reason,
+        at=at,
+        billing_interval=held.institution.billing_interval,
+        institution_seat_id=held.seat.id,
+    )
+    subscription.current_period_end = held.seat.paid_through
+    await session.flush()
+    return subscription
+
+
+@dataclass(frozen=True, slots=True)
+class Lapse:
+    """What a lapse did. `changed` is false for an institution that had already lapsed."""
+
+    institution: Institution
+    changed: bool
+
+
+async def lapse(
+    session: AsyncSession,
+    institution_id: uuid.UUID,
+    *,
+    actor: str,
+    evidence: str,
+    at: datetime,
+) -> Lapse | None:
+    """Mark an institution lapsed, on an operator's word (§32.100, §32.101). Does not commit.
+
+    **New redemptions stop at once, and nothing else changes.** A seat already redeemed runs
+    to its own `paid_through` — the founder's decision of 2026-10-22 — so a lapse on the
+    morning a renewal is late cuts nobody off mid-term, and a student whose seat has a month
+    left keeps that month.
+
+    **Idempotent**: lapsing a lapsed institution changes nothing and records nothing, so an
+    operator's retry after a timeout cannot write a second row claiming a second lapse.
+    `None` for an institution that does not exist.
+    """
+    institution = await session.get(Institution, institution_id, with_for_update=True)
+    if institution is None:
+        return None
+    if institution.status is InstitutionStatus.LAPSED:
+        return Lapse(institution=institution, changed=False)
+
+    previous = institution.status
+    institution.status = InstitutionStatus.LAPSED
+    await session.flush()
+    await _record(
+        session,
+        institution,
+        InstitutionEventKind.LAPSED,
+        from_status=previous,
+        actor=actor,
+        evidence=evidence,
+        at=at,
+    )
+    logger.info("Institution lapsed", extra={"institution_id": str(institution.id)})
+    return Lapse(institution=institution, changed=True)
+
+
+@dataclass(frozen=True, slots=True)
+class Renewal:
+    """What a renewal did."""
+
+    institution: Institution
+    changed: bool
+    """False for a repeated renewal: an active institution already paid through this date."""
+
+    reinstated: bool
+    """Whether the institution had lapsed and is now active again."""
+
+    holders_resumed: int
+    """Holders whose seat had paused them and now covers them again."""
+
+
+async def renew(
+    session: AsyncSession,
+    institution_id: uuid.UUID,
+    *,
+    paid_through: datetime,
+    actor: str,
+    evidence: str,
+    at: datetime,
+) -> Renewal | None:
+    """Extend an institution's term to `paid_through`, on an operator's word. Does not commit.
+
+    **Every seat is extended**, redeemed or not — a renewal is of the licence, and a seat
+    nobody has claimed yet stays claimable for the new term. A lapsed institution returns to
+    `active`: §32.100's lapse is reversible, and a returning customer is not re-provisioned.
+
+    **What it does to students** is exactly what the seat already covers, and nothing a
+    personal plan pays for:
+
+    - an account on the seat has its displayed term moved to the new date;
+    - an account the seat's end had paused is put back on it (`SEAT_RESUMED`) — §19.5's
+      resume, so everything it had picks up exactly where it was;
+    - an account on a personal plan is left alone. If that plan is the fallback that took
+      over when the seat ran out, the seat sweep sets it to end at its period end, after
+      which the seat takes over again (`eulen.billing.seats`).
+
+    **Refused, as a `ValueError`, if the date has passed or would shorten the term** — a
+    renewal that ended a running seat early would cut its holder off on a typo. Repeating a
+    renewal an active institution already holds changes nothing and records nothing, so a
+    retried request is safe. `None` for an institution that does not exist.
+
+    Locks the institution, then its seats, then each holder's plan — the order the seat
+    sweep and the redeem take the same rows in, so the three cannot deadlock.
+    """
+    if paid_through <= at:
+        raise ValueError("A renewal must run to a date that has not yet passed.")
+    institution = await session.get(Institution, institution_id, with_for_update=True)
+    if institution is None:
+        return None
+
+    latest = await session.scalar(
+        select(func.max(InstitutionSeat.paid_through)).where(
+            InstitutionSeat.institution_id == institution.id
+        )
+    )
+    if latest is not None and paid_through < latest:
+        raise ValueError(
+            f"A renewal extends the term; this one would end it before {latest.isoformat()}."
+        )
+    previous = institution.status
+    if previous is InstitutionStatus.ACTIVE and latest == paid_through:
+        return Renewal(institution=institution, changed=False, reinstated=False, holders_resumed=0)
+
+    institution.status = InstitutionStatus.ACTIVE
+    await session.execute(
+        update(InstitutionSeat)
+        .where(InstitutionSeat.institution_id == institution.id)
+        .values(paid_through=paid_through)
+    )
+    await session.execute(
+        update(Subscription)
+        .where(Subscription.institution_seat_id == InstitutionSeat.id)
+        .where(Subscription.user_id == InstitutionSeat.redeemed_by_user_id)
+        .where(InstitutionSeat.institution_id == institution.id)
+        .where(Subscription.status == SubscriptionStatus.INSTITUTIONAL)
+        .values(current_period_end=paid_through)
+        .execution_options(synchronize_session="fetch")
+    )
+    paused = (
+        (
+            await session.execute(
+                select(InstitutionSeat)
+                .join(
+                    Subscription,
+                    (Subscription.institution_seat_id == InstitutionSeat.id)
+                    & (Subscription.user_id == InstitutionSeat.redeemed_by_user_id),
+                )
+                .where(InstitutionSeat.institution_id == institution.id)
+                .where(Subscription.status == SubscriptionStatus.PAUSED)
+                .execution_options(populate_existing=True)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for seat in paused:
+        holder = seat.redeemed_by_user_id
+        if holder is None:  # pragma: no cover — the join requires it
+            continue
+        await cover(
+            session,
+            holder,
+            HeldSeat(seat=seat, institution=institution),
+            reason=TransitionReason.SEAT_RESUMED,
+            at=at,
+        )
+
+    await _record(
+        session,
+        institution,
+        InstitutionEventKind.RENEWED,
+        from_status=previous,
+        paid_through=paid_through,
+        actor=actor,
+        evidence=evidence,
+        at=at,
+    )
+    logger.info(
+        "Institution renewed",
+        extra={
+            "institution_id": str(institution.id),
+            "reinstated": previous is InstitutionStatus.LAPSED,
+            "holders_resumed": len(paused),
+        },
+    )
+    return Renewal(
+        institution=institution,
+        changed=True,
+        reinstated=previous is InstitutionStatus.LAPSED,
+        holders_resumed=len(paused),
+    )
+
+
+async def record_signal(
+    session: AsyncSession,
+    institution: Institution,
+    kind: InstitutionEventKind,
+    *,
+    stripe_event_id: str,
+    stripe_invoice_id: str | None,
+    at: datetime,
+) -> None:
+    """Record what Stripe reported about the institution's own invoice (§32.101).
+
+    **Recorded, never acted on.** Lapse and renewal are an operator's (§32.100), and the
+    processor is not the whole of institutional money: a failed card may be followed by a
+    bank transfer, and a paid invoice does not say which term it bought. What this gives the
+    operator is the signal, in the institution's history, beside their own actions.
+    """
+    if kind not in STRIPE_SIGNALS:
+        raise ValueError(f"{kind.value} is an operator's action, not a Stripe report.")
+    await _record(
+        session,
+        institution,
+        kind,
+        from_status=institution.status,
+        stripe_event_id=stripe_event_id,
+        stripe_invoice_id=stripe_invoice_id,
+        at=at,
+    )
+
+
+async def _record(
+    session: AsyncSession,
+    institution: Institution,
+    kind: InstitutionEventKind,
+    *,
+    from_status: InstitutionStatus | None,
+    at: datetime,
+    paid_through: datetime | None = None,
+    actor: str | None = None,
+    evidence: str | None = None,
+    stripe_event_id: str | None = None,
+    stripe_invoice_id: str | None = None,
+) -> None:
+    """Append one `institution_events` row in the caller's transaction."""
+    session.add(
+        InstitutionEvent(
+            institution_id=institution.id,
+            kind=kind,
+            from_status=from_status,
+            to_status=institution.status,
+            paid_through=paid_through,
+            actor=actor,
+            evidence=evidence,
+            stripe_event_id=stripe_event_id,
+            stripe_invoice_id=stripe_invoice_id,
+            at=at,
+        )
+    )
+    await session.flush()
+
+
+@dataclass(frozen=True, slots=True)
+class SeatTerm:
+    """One account on a seat, and when its term ends — what the seat sweep acts on."""
+
+    user_id: uuid.UUID
+    seat_id: uuid.UUID
+    institution_name: str
+    tier: Tier
+    paid_through: datetime
+
+
+def _on_a_seat() -> Select[tuple[uuid.UUID, uuid.UUID, str, Tier, datetime]]:
+    """Every account whose plan is a seat, with that seat's institution and term.
+
+    Driven from `subscriptions`, through the partial index on its institutional rows, so the
+    sweep reads the seats in force rather than every seat that has ever expired.
+    """
+    return (
+        select(
+            Subscription.user_id,
+            InstitutionSeat.id,
+            Institution.name,
+            Institution.tier,
+            InstitutionSeat.paid_through,
+        )
+        .join(InstitutionSeat, InstitutionSeat.id == Subscription.institution_seat_id)
+        .join(Institution, Institution.id == InstitutionSeat.institution_id)
+        .where(Subscription.status == SubscriptionStatus.INSTITUTIONAL)
+        .order_by(InstitutionSeat.paid_through)
+    )
+
+
+async def seats_ending(
+    session: AsyncSession, *, now: datetime, until: datetime, limit: int
+) -> tuple[SeatTerm, ...]:
+    """Accounts on a seat that ends after `now` and by `until`, not yet told it will."""
+    rows = await session.execute(
+        _on_a_seat()
+        .where(InstitutionSeat.paid_through > now)
+        .where(InstitutionSeat.paid_through <= until)
+        .where(
+            or_(
+                InstitutionSeat.notice_raised_for.is_(None),
+                InstitutionSeat.notice_raised_for != InstitutionSeat.paid_through,
+            )
+        )
+        .limit(limit)
+    )
+    return tuple(SeatTerm(*row) for row in rows.tuples())
+
+
+async def seats_ended(session: AsyncSession, *, now: datetime, limit: int) -> tuple[SeatTerm, ...]:
+    """Accounts still on a seat whose `paid_through` has passed, oldest first."""
+    rows = await session.execute(
+        _on_a_seat().where(InstitutionSeat.paid_through <= now).limit(limit)
+    )
+    return tuple(SeatTerm(*row) for row in rows.tuples())
+
+
+async def mark_notice_raised(session: AsyncSession, term: SeatTerm) -> None:
+    """Record that the holder was told about this term's end.
+
+    Conditional on the term being unchanged, so a renewal that landed meanwhile keeps its
+    own notice due rather than inheriting one sent about the date it replaced.
+    """
+    await session.execute(
+        update(InstitutionSeat)
+        .where(InstitutionSeat.id == term.seat_id)
+        .where(InstitutionSeat.paid_through == term.paid_through)
+        .values(notice_raised_for=term.paid_through)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class EndedSeat:
+    """A seat whose term has passed and the account still on it, both locked."""
+
+    seat: InstitutionSeat
+    institution: Institution
+    subscription: Subscription
+
+
+async def lock_ended(session: AsyncSession, term: SeatTerm, *, now: datetime) -> EndedSeat | None:
+    """The seat and the account `term` names, locked, if both still say the seat has ended.
+
+    Re-read under the locks because the sweep's listing was not: a renewal may have
+    extended the seat since, or the account moved to a personal plan, and either one means
+    there is nothing left for the sweep to end. Seat first, then plan — the order a renewal
+    and a redeem take them in.
+    """
+    seat = await session.get(
+        InstitutionSeat, term.seat_id, with_for_update=True, populate_existing=True
+    )
+    if seat is None or seat.paid_through > now:
+        return None
+    subscription = await resolve(session, term.user_id, for_update=True)
+    if (
+        subscription.status is not SubscriptionStatus.INSTITUTIONAL
+        or subscription.institution_seat_id != seat.id
+    ):
+        return None
+    return EndedSeat(
+        seat=seat, institution=await institution_of(session, seat), subscription=subscription
+    )
+
+
+async def pause_ended(session: AsyncSession, ended: EndedSeat) -> Subscription:
+    """§19.5's pause for an account whose seat ran out (`SEAT_LAPSED`), dated to the seat's
+    own `paid_through` — the instant the plan actually stopped being paid for."""
+    return await pause(
+        session,
+        ended.subscription.user_id,
+        reason=TransitionReason.SEAT_LAPSED,
+        at=ended.seat.paid_through,
+    )

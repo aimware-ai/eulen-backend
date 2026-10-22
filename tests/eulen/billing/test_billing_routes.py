@@ -65,6 +65,7 @@ from eulen.billing.stripe_gateway import PriceRef, StripeGateway
 from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
 from tests.conftest import StubIdentityProvider, bearer
+from tests.eulen.accounts.institution_terms import contract
 
 TOKEN = "student-token"
 MACH_MONTH = "price_mach_month_test"
@@ -561,7 +562,11 @@ async def keys(database: Database) -> tuple[uuid.UUID, tuple[str, ...]]:
     """A provisioned institution and its plaintext activation keys (§19.6)."""
     async with database.session() as session:
         provisioned = await provision(
-            session, name="Jordan University of Science and Technology", tier=Tier.MACH, seats=2
+            session,
+            **contract(),
+            name="Jordan University of Science and Technology",
+            tier=Tier.MACH,
+            seats=2,
         )
         return provisioned.institution.id, provisioned.keys
 

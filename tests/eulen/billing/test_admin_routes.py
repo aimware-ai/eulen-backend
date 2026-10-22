@@ -38,6 +38,7 @@ from eulen.accounts.institutions import (
 from eulen.accounts.subscriptions import BillingInterval, Tier
 from eulen.data.engine import Database
 from tests.conftest import admin_signature
+from tests.eulen.accounts.institution_terms import signed_contract
 
 PROVISION = "/internal/v1/admin/institutions"
 QUOTE = "/internal/v1/admin/institutions/quote"
@@ -53,7 +54,8 @@ def _signed(body: dict[str, Any], *, timestamp: int | None = None) -> tuple[byte
 
 
 async def _provision(api: httpx2.AsyncClient, body: dict[str, Any]) -> httpx2.Response:
-    payload, headers = _signed(body)
+    """Provision with the suite's contract terms, under whatever the test itself states."""
+    payload, headers = _signed(signed_contract() | body)
     return await api.post(PROVISION, content=payload, headers=headers)
 
 

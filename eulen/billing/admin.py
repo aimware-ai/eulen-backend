@@ -1,4 +1,5 @@
-"""The machine-only administrative surface: institutional provisioning (§19.6, §25.4).
+"""The machine-only administrative surface: institutional provisioning and the lifecycle
+after it (§19.6, §25.4, §32.100, §32.101).
 
 **This is one capability of an administrative surface, not the whole of one.** Seat
 provisioning is what Phase 4 needs; nothing here claims to be the complete admin
@@ -30,6 +31,14 @@ rather than by a bearer token.
 **The plaintext keys are returned exactly once**, in the provisioning response. They are
 stored hashed (§19.6) and there is no endpoint that reads them back — re-provisioning
 issues new seats rather than recovering old ones.
+
+**The lapse authority is this surface** (§32.100: founder, 2026-10-22), not the
+institution's own admin account — a customer must not be able to suspend its students
+without Eulen. `lapse` stops new redemptions at once; `renew` extends every seat's
+paid-through, reinstates a lapsed institution and resumes the holders its seats' end had
+paused; the read returns the institution's whole history. Every change names the operator
+and the evidence they acted on, because institutional money may arrive by invoice, transfer
+or cash, and the record of a human decision is what an audit reads afterwards.
 """
 
 from __future__ import annotations
@@ -38,15 +47,29 @@ import hmac
 import logging
 import time
 import uuid
+from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import sha256
 from typing import Annotated, Final
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.dependencies import runtime_of
-from eulen.accounts.institutions import discount_for, provision
+from eulen.accounts.institutions import (
+    Institution,
+    InstitutionEvent,
+    InstitutionEventKind,
+    InstitutionSeat,
+    InstitutionStatus,
+    SeatStatus,
+    discount_for,
+    lapse,
+    provision,
+    renew,
+)
 from eulen.accounts.subscriptions import Tier
 
 logger = logging.getLogger(__name__)
@@ -63,6 +86,15 @@ Five minutes covers ordinary clock skew between an operator's machine and this s
 Beyond it a captured request stops being replayable, which is the whole reason the
 timestamp is inside the signed material rather than beside it.
 """
+
+
+Operator = Annotated[str, Field(min_length=1, max_length=200)]
+"""Who is acting, as the operator's tooling names them. Recorded on the institution's
+history (`institution_events.actor`); the signature is what attests it."""
+
+Evidence = Annotated[str, Field(min_length=1, max_length=2000)]
+"""What the operator relied on — the contract, invoice, transfer reference or receipt, and
+why. Required on every change: it is the part of the record an audit most needs."""
 
 
 class ProvisionRequest(BaseModel):
@@ -84,14 +116,97 @@ class ProvisionRequest(BaseModel):
     offered on its own.
     """
 
+    paid_through: AwareDatetime
+    """The contract's term end: the instant every seat is paid until (§32.101). Stated, not
+    assumed — a term can follow an academic calendar rather than the day the deal closed —
+    and with an offset, so it names one instant wherever the operator is."""
+
+    operator: Operator
+    evidence: Evidence
+
     admin_user_id: uuid.UUID | None = None
     """The one designated admin account (§19.6), if it already exists."""
 
-    stripe_customer_id: str | None = Field(default=None, max_length=255)
-    """The Stripe customer the lump seat-pool invoice is raised against. An identifier
-    only — the invoice and its amount live in Stripe (§19.2). Bounded at 255, the ceiling
-    this codebase puts on third-party identifiers (`library_router`'s filename and mime),
-    so a signed request cannot put arbitrary text into an id column."""
+    stripe_customer_id: str | None = Field(
+        default=None, max_length=255, pattern=r"^cus_[A-Za-z0-9]+$"
+    )
+    """The Stripe customer the lump seat-pool invoice is raised against, or absent for a deal
+    paid outside Stripe. An identifier only — the invoice and its amount live in Stripe
+    (§19.2). Bounded at 255, the ceiling this codebase puts on third-party identifiers
+    (`library_router`'s filename and mime), and shaped like a customer id, because the
+    webhook path matches events to an institution by it (§32.101) and a value that is not
+    one would match nothing while looking as though it did."""
+
+
+class LapseRequest(BaseModel):
+    """Mark an institution lapsed: new redemptions stop at once (§32.100)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    operator: Operator
+    evidence: Evidence
+
+
+class RenewRequest(BaseModel):
+    """Extend an institution's term, reinstating it if it had lapsed (§32.100, §32.101)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    paid_through: AwareDatetime
+    """The new term end, for every seat. Refused if it has passed or would shorten the term."""
+
+    operator: Operator
+    evidence: Evidence
+
+
+class InstitutionEventResponse(BaseModel):
+    """One row of an institution's history (`institution_events`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: InstitutionEventKind
+    from_status: InstitutionStatus | None
+    to_status: InstitutionStatus
+    paid_through: datetime | None
+    actor: str | None
+    evidence: str | None
+    stripe_event_id: str | None
+    stripe_invoice_id: str | None
+    at: datetime
+
+
+class InstitutionResponse(BaseModel):
+    """An institution as an operator reads it: its standing, its seats, and its history."""
+
+    model_config = ConfigDict(frozen=True)
+
+    institution_id: uuid.UUID
+    name: str
+    tier: Tier
+    status: InstitutionStatus
+    seats: int
+    seats_redeemed: int
+    paid_through: datetime | None
+    """The latest seat's paid-through — the term a renewal has to extend."""
+
+    events: tuple[InstitutionEventResponse, ...]
+    """Oldest first. An institution's history grows by a provisioning, a renewal a year and
+    the invoices around them, so it is returned whole rather than paged."""
+
+
+class LifecycleResponse(BaseModel):
+    """What a lapse or a renewal did, and the institution as it now stands."""
+
+    model_config = ConfigDict(frozen=True)
+
+    changed: bool
+    """False for a repeated request that found nothing to change — a lapse of a lapsed
+    institution, or a renewal to the term it already holds — which records nothing."""
+
+    holders_resumed: int
+    """Holders a renewal put back on their seat after its end had paused them."""
+
+    institution: InstitutionResponse
 
 
 class ProvisionResponse(BaseModel):
@@ -239,6 +354,10 @@ async def provision_institution(
                 name=body.name,
                 tier=body.tier,
                 seats=body.seats,
+                paid_through=body.paid_through,
+                actor=body.operator,
+                evidence=body.evidence,
+                at=datetime.now(UTC),
                 discount=None if body.discount is None else _decimal(body.discount),
                 admin_user_id=body.admin_user_id,
                 stripe_customer_id=body.stripe_customer_id,
@@ -279,6 +398,131 @@ async def quote(seats: int) -> QuoteResponse:
         )
     band = discount_for(seats)
     return QuoteResponse(seats=seats, discount=float(band.discount), negotiable=band.negotiable)
+
+
+@router.get(
+    "/institutions/{institution_id}",
+    summary="An institution, its seats, and its history",
+    dependencies=[SignedRequest],
+)
+async def read_institution(request: Request, institution_id: uuid.UUID) -> InstitutionResponse:
+    """What an operator reads before lapsing or renewing: the standing, the seats, the
+    latest paid-through, and every recorded event — their own actions beside what Stripe
+    reported about the institution's invoice (§32.101)."""
+    async with runtime_of(request).database.session() as session:
+        institution = await session.get(Institution, institution_id)
+        if institution is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        return await _view(session, institution)
+
+
+@router.post(
+    "/institutions/{institution_id}/lapse",
+    summary="Mark an institution lapsed",
+    dependencies=[SignedRequest],
+)
+async def lapse_institution(
+    request: Request, institution_id: uuid.UUID, body: LapseRequest
+) -> LifecycleResponse:
+    """Stop new redemptions at once (§32.100). A seat already redeemed runs to its own
+    paid-through date and nothing about its holder changes now; repeating the request
+    changes and records nothing."""
+    async with runtime_of(request).database.session() as session:
+        outcome = await lapse(
+            session,
+            institution_id,
+            actor=body.operator,
+            evidence=body.evidence,
+            at=datetime.now(UTC),
+        )
+        if outcome is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        response = LifecycleResponse(
+            changed=outcome.changed,
+            holders_resumed=0,
+            institution=await _view(session, outcome.institution),
+        )
+    return response
+
+
+@router.post(
+    "/institutions/{institution_id}/renew",
+    summary="Renew an institution's term",
+    dependencies=[SignedRequest],
+)
+async def renew_institution(
+    request: Request, institution_id: uuid.UUID, body: RenewRequest
+) -> LifecycleResponse:
+    """Extend every seat to the new term end, reinstate the institution if it had lapsed,
+    and resume the holders its seats' end had paused (§32.100, §32.101). `422` for a date
+    that has passed or would shorten the term."""
+    async with runtime_of(request).database.session() as session:
+        try:
+            outcome = await renew(
+                session,
+                institution_id,
+                paid_through=body.paid_through,
+                actor=body.operator,
+                evidence=body.evidence,
+                at=datetime.now(UTC),
+            )
+        except ValueError as error:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
+            ) from error
+        if outcome is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        response = LifecycleResponse(
+            changed=outcome.changed,
+            holders_resumed=outcome.holders_resumed,
+            institution=await _view(session, outcome.institution),
+        )
+    return response
+
+
+async def _view(session: AsyncSession, institution: Institution) -> InstitutionResponse:
+    """The operator's view of one institution, read in the caller's transaction."""
+    seats = InstitutionSeat.institution_id == institution.id
+    redeemed = await session.scalar(
+        select(func.count(InstitutionSeat.id))
+        .where(seats)
+        .where(InstitutionSeat.status == SeatStatus.REDEEMED)
+    )
+    paid_through = await session.scalar(select(func.max(InstitutionSeat.paid_through)).where(seats))
+    events = (
+        (
+            await session.execute(
+                select(InstitutionEvent)
+                .where(InstitutionEvent.institution_id == institution.id)
+                .order_by(InstitutionEvent.at, InstitutionEvent.created_at)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return InstitutionResponse(
+        institution_id=institution.id,
+        name=institution.name,
+        tier=institution.tier,
+        status=institution.status,
+        seats=institution.seat_count,
+        seats_redeemed=redeemed or 0,
+        paid_through=paid_through,
+        events=tuple(
+            InstitutionEventResponse(
+                kind=event.kind,
+                from_status=event.from_status,
+                to_status=event.to_status,
+                paid_through=event.paid_through,
+                actor=event.actor,
+                evidence=event.evidence,
+                stripe_event_id=event.stripe_event_id,
+                stripe_invoice_id=event.stripe_invoice_id,
+                at=event.at,
+            )
+            for event in events
+        ),
+    )
 
 
 def _decimal(value: float) -> Decimal:
