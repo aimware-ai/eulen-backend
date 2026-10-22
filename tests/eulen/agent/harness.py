@@ -84,7 +84,6 @@ class FakeBuckets:
         self.overage: dict[uuid.UUID, Decimal] = {}
         self.calls = 0
         self._applied: set[str] = set()
-        self._decisions: dict[str, Outcome] = {}
 
     def _state(self, user_id: uuid.UUID, pool: Pool) -> dict[Window, Decimal]:
         return self.remaining.setdefault(
@@ -125,24 +124,20 @@ class FakeBuckets:
         source: SpendSource = SpendSource.ANY,
         op_id: str | None = None,
     ) -> SpendResult:
-        """Check `cost` against both of `pool`'s windows and deduct, or refuse — once per
-        `op_id`, as the script does.
+        """Check `cost` against both of `pool`'s windows and deduct, or refuse.
 
-        An allowed decision leaves its marker and a replay is answered from it rather than
-        taking the amount again, which is what lets a movement be re-run after a crash
-        without charging a student twice. A refusal leaves no marker: it took nothing, and
-        the window it asked from refills."""
-        decided = self._decisions.get(op_id) if op_id is not None else None
-        if decided is not None:
-            return self._result(decided, user_id, pool, capacities, now)
+        `op_id` names the operation the decision belongs to and is taken for the
+        interface's sake; it decides nothing here, because nothing in this double is asked
+        the same operation twice — `Movements.land` answers a terminal movement before it
+        reaches the engine. The once-per-operation guarantee is the real script's, and it is
+        pinned against the real engine (`tests/eulen/accounts/test_movements.py`,
+        `test_admission.py`)."""
         state = self._state(user_id, pool)
         self.calls += 1
         if cost > 0 and any(state[window] < cost for window in Window):
             return self._result(Outcome.BLOCKED, user_id, pool, capacities, now)
         for window in Window:
             state[window] -= cost
-        if op_id is not None:
-            self._decisions[op_id] = Outcome.ALLOWED_FROM_WINDOW
         return self._result(Outcome.ALLOWED_FROM_WINDOW, user_id, pool, capacities, now)
 
     async def read(
