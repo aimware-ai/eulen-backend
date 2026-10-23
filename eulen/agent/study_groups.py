@@ -163,6 +163,12 @@ async def create_group(
     """
     if entitlements_for(subscription).study_groups is False:
         raise errors.not_entitled()
+    # **`FOR UPDATE` here, and no credits call below it.** `lock_account` takes
+    # `FOR NO KEY UPDATE` instead, deliberately: an admission inserts the student's child
+    # rows from a transaction of its own, and the foreign-key check that insert makes
+    # needs `FOR KEY SHARE` — permitted by `FOR NO KEY UPDATE`, refused by `FOR UPDATE`
+    # (`eulen/accounts/ledger.py`). The stronger mode is safe only while nothing in this
+    # transaction reaches `CreditService.reserve` or any `MovementLedger` write.
     await session.execute(select(User.id).where(User.id == owner.id).with_for_update())
     owned = await session.scalar(
         select(func.count())
