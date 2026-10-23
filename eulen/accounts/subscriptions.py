@@ -118,8 +118,10 @@ bills an institutional seat to the institution.
 
 Every caller asks this one question and must answer it identically — whether an invoice's
 outcome may move a plan (`billing.service`), and whether a personal plan is in force
-(`personal_plan_in_force` below). Declared once here, beside the statuses it describes,
-rather than as a private copy in each.
+(`personal_plan_in_force` below), which a second checkout and a seat redemption both ask
+(`billing.router`, §19.6). All of them are §4.2's one-plan-per-account rule arriving by a
+different door. Declared once here, beside the statuses it describes, rather than as a
+private copy in each.
 """
 
 
@@ -478,6 +480,7 @@ async def transition(
     stripe_subscription_id: str | None = None,
     institution_seat_id: uuid.UUID | None = None,
     current_period_end: datetime | None = None,
+    clear_stripe_subscription: bool = False,
 ) -> Subscription:
     """Move an account to `(tier, status)`, recording the snapshot and the Track A event.
 
@@ -509,6 +512,14 @@ async def transition(
     order, so an event for an older period can arrive after a newer one. The stored period
     is a fact about the end of the paid term, which advances; an older event's end must not
     walk the record back to it.
+
+    **`clear_stripe_subscription` is the one exception to carrying identifiers forward**, and
+    it is a caller's *assertion*, never a webhook's. A seat redemption moves an account onto
+    a plan no Stripe subscription pays for, and `stripe_subscription_id`'s own contract says
+    it is null on an institutional seat (§19.6). Leaving a lapsed subscription's id there
+    would be a row that disagrees with its schema, and — worse than cosmetic — a later event
+    about that dead subscription would still match the id and could move the seat's plan.
+    The period goes with it: it named the term of a plan the account has left.
     """
     subscription = await resolve(session, user_id, for_update=True)
     # `resolve` returns a transient instance for an account that has never had a
@@ -547,6 +558,11 @@ async def transition(
         stored_end = subscription.current_period_end
         if stored_end is None or current_period_end > stored_end:
             subscription.current_period_end = current_period_end
+    if clear_stripe_subscription:
+        # Applied after the `None`-means-carry-forward assignments above, so the assertion
+        # wins over a redelivered event that arrived carrying the old identifiers.
+        subscription.stripe_subscription_id = None
+        subscription.current_period_end = None
 
     await session.flush()
 

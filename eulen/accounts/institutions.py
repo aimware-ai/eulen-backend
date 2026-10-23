@@ -727,6 +727,11 @@ async def cover(
     The date is **set, not passed**: `transition` moves a Stripe period only forward, and a
     seat's term replaces whatever period the account carried — a personal plan's end can lie
     past the seat's, and showing it would promise a term nobody is paying for.
+
+    **The Stripe subscription id is cleared** (`transition`'s `clear_stripe_subscription`):
+    the column is null on a seat, and a paused plan's or an ended fallback's id left on the
+    row would let a later event about that subscription match it and move the seat's plan.
+    A fallback that is still running is found through its charge row, not this column.
     """
     subscription = await transition(
         session,
@@ -737,6 +742,7 @@ async def cover(
         at=at,
         billing_interval=held.institution.billing_interval,
         institution_seat_id=held.seat.id,
+        clear_stripe_subscription=True,
     )
     subscription.current_period_end = held.seat.paid_through
     await session.flush()

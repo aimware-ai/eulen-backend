@@ -21,6 +21,8 @@ earlier run -- would fail on history rather than on behaviour.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -178,24 +180,32 @@ def _code(response: httpx2.Response) -> str:
 
 
 _RUN = uuid.uuid4().int
-_RUN_PREFIX = f"10.{(_RUN >> 8) % 256}.{_RUN % 256}"
-"""A private-range prefix unique to this run.
+_RUN_OCTET = (_RUN >> 8) % 256
+"""A /16 inside the benchmarking range, unique to this run.
 
 §19.6's limiter is keyed on the address over a **one-hour** window, and a developer's
 Redis is shared with Track A's backend and is never flushed (`tests/conftest.py`). A
 fixed address would therefore make a second run inside the hour fail on a window the
 first run filled -- a suite that passes once and then reports a limiter defect that is
 not there. Per test *and* per run, so neither siblings nor history collide.
+
+**`198.18.0.0/15` specifically**, which RFC 2544 reserves for benchmarking: it is
+unroutable, so a synthetic address here cannot be mistaken for a real one, and it is
+outside `trusted_proxy_networks`' defaults, which is what makes it a *client*. A private
+address would be read as one of the proxies in the chain and skipped, and the limiter
+would then be keyed on the proxy the test client presents.
 """
 
 
-def _from(host: int) -> dict[str, str]:
+def _from(host: int, token: str = TOKEN) -> dict[str, str]:
     """Headers presenting a request as coming from this test's own address.
 
-    `X-Forwarded-For`'s left-most entry is what `client_address` reads, which is exactly
-    how the limiter sees a request behind Railway's proxy.
+    The ASGI test transport presents its peer as `127.0.0.1`, which the default
+    `trusted_proxy_networks` reads as a proxy -- exactly the situation the forwarding
+    header exists for. The right-most entry is therefore the client the limiter keys on,
+    and it is the address presented here.
     """
-    return {**bearer(TOKEN), "X-Forwarded-For": f"{_RUN_PREFIX}.{host}"}
+    return {**bearer(token), "X-Forwarded-For": f"198.18.{_RUN_OCTET}.{host}"}
 
 
 # ------------------------------------------------------- POST /v1/billing/checkout ---
@@ -685,12 +695,7 @@ async def test_a_key_is_single_use_through_the_route(
 
     identity.issue("second-token", email="other@example.edu.jo")
     second = await api.post(
-        "/v1/billing/redeem-key",
-        headers={
-            "Authorization": "Bearer second-token",
-            "X-Forwarded-For": _from(5)["X-Forwarded-For"],
-        },
-        json={"key": minted[0]},
+        "/v1/billing/redeem-key", headers=_from(5, "second-token"), json={"key": minted[0]}
     )
 
     assert second.status_code == 400
@@ -751,6 +756,255 @@ async def test_guessing_is_rate_limited_per_address(
 
     assert blocked.status_code == 429
     assert _code(blocked) == ErrorCode.RATE_LIMITED
+
+
+async def test_the_address_limit_is_not_an_allowance_per_account(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    student: uuid.UUID,
+    keys: tuple[uuid.UUID, tuple[str, ...]],
+) -> None:
+    """One address, many accounts, one allowance — §19.6's limit is per IP, not per user.
+
+    The account in this test spends the address's window, and a *fresh* account from the
+    same address is then refused with a window of its own that is untouched. That is what
+    makes the bucket a limit on the caller rather than on the account, which is the
+    property a prober with a stack of free accounts would otherwise try to use.
+    """
+    headers = _from(9)
+    for attempt in range(REDEEM_LIMIT_PER_HOUR):
+        refused = await api.post(
+            "/v1/billing/redeem-key", headers=headers, json={"key": f"ZZZZ-ZZZZ-ZZZZ-{attempt:04d}"}
+        )
+        assert refused.status_code == 400, attempt
+
+    identity.issue("other-student-token", subject=f"other-{uuid.uuid4().hex}")
+    blocked = await api.post(
+        "/v1/billing/redeem-key",
+        headers=_from(9, "other-student-token"),
+        json={"key": "ZZZZ-ZZZZ-ZZZZ-9999"},
+    )
+
+    assert blocked.status_code == 429
+    assert _code(blocked) == ErrorCode.RATE_LIMITED
+
+
+async def test_the_account_limit_survives_a_spoofed_address(
+    api: httpx2.AsyncClient, student: uuid.UUID, keys: tuple[uuid.UUID, tuple[str, ...]]
+) -> None:
+    """A new address every attempt is not a new allowance.
+
+    `X-Forwarded-For` is a header the client writes, so before the bucket was keyed on a
+    principal this endpoint was effectively unlimited to anyone willing to rotate it: ten
+    guesses per invented address, forever. The account bucket is read from the verified
+    token instead, which no header can forge, so the eleventh attempt is refused however
+    many addresses it presents — and the valid key behind those guesses is never reached.
+    """
+    for attempt in range(REDEEM_LIMIT_PER_HOUR):
+        refused = await api.post(
+            "/v1/billing/redeem-key",
+            headers=_from(20 + attempt),
+            json={"key": f"ZZZZ-ZZZZ-ZZZZ-{attempt:04d}"},
+        )
+        assert refused.status_code == 400, attempt
+
+    _, minted = keys
+    blocked = await api.post("/v1/billing/redeem-key", headers=_from(99), json={"key": minted[0]})
+
+    assert blocked.status_code == 429
+    assert _code(blocked) == ErrorCode.RATE_LIMITED
+
+
+async def _seats(database: Database, institution_id: uuid.UUID) -> list[InstitutionSeat]:
+    """Every seat the institution was sold, read in a session of its own."""
+    async with database.session() as session:
+        return list(
+            (
+                await session.execute(
+                    select(InstitutionSeat).where(InstitutionSeat.institution_id == institution_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+async def test_a_paying_student_cannot_take_a_seat(
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    keys: tuple[uuid.UUID, tuple[str, ...]],
+) -> None:
+    """A seat is a second plan, and §4.2 has one row per account to describe it with.
+
+    The failure this prevents is not a refusal a student reads: it is a card still being
+    charged for a plan the row now says the institution pays for, which nobody would
+    notice until the institution stopped paying and the student discovered they had been
+    billed twice the whole time.
+    """
+    institution_id, minted = keys
+    async with database.session() as session:
+        await transition(
+            session,
+            student,
+            tier=Tier.MACH,
+            status=SubscriptionStatus.ACTIVE,
+            reason=TransitionReason.CHECKOUT,
+            at=datetime.now(UTC),
+            stripe_customer_id="cus_paying",
+            stripe_subscription_id="sub_paying",
+        )
+
+    response = await api.post("/v1/billing/redeem-key", headers=_from(40), json={"key": minted[0]})
+
+    assert response.status_code == 409
+    assert _code(response) == ErrorCode.ALREADY_SUBSCRIBED
+    # The refusal happens before the claim. `available` *is* "unspent": the claim is a
+    # conditional update on that status, so a seat still available is a key a student
+    # holding it can still redeem once the card situation is sorted out.
+    seats = await _seats(database, institution_id)
+    assert [seat.status for seat in seats] == [SeatStatus.AVAILABLE, SeatStatus.AVAILABLE]
+    async with database.session() as session:
+        subscription = await resolve(session, student)
+    assert subscription.status is SubscriptionStatus.ACTIVE
+    assert subscription.stripe_subscription_id == "sub_paying"
+    assert subscription.institution_seat_id is None
+
+
+async def test_a_seat_holder_cannot_take_a_second_seat(
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    keys: tuple[uuid.UUID, tuple[str, ...]],
+) -> None:
+    """The case that strands a student: a second key repointing the seat.
+
+    With a second redemption allowed, `institution_seat_id` would move to the newer seat
+    while the first stayed marked redeemed at its institution — usable by nobody, and
+    invisible to a student who never got a second plan out of it either.
+    """
+    institution_id, minted = keys
+    first = await api.post("/v1/billing/redeem-key", headers=_from(41), json={"key": minted[0]})
+    assert first.status_code == 200
+
+    second = await api.post("/v1/billing/redeem-key", headers=_from(42), json={"key": minted[1]})
+
+    assert second.status_code == 409
+    assert _code(second) == ErrorCode.SEAT_ALREADY_HELD
+    seats = await _seats(database, institution_id)
+    assert sorted(seat.status for seat in seats) == [SeatStatus.AVAILABLE, SeatStatus.REDEEMED]
+    async with database.session() as session:
+        subscription = await resolve(session, student)
+    assert subscription.status is SubscriptionStatus.INSTITUTIONAL
+    assert subscription.institution_seat_id == next(
+        seat.id for seat in seats if seat.status is SeatStatus.REDEEMED
+    )
+
+
+async def test_a_lapsed_card_subscription_does_not_block_a_seat(
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    keys: tuple[uuid.UUID, tuple[str, ...]],
+) -> None:
+    """A lapsed student is exactly who a seat helps, and §19.5's pause keeps the dead
+    subscription's id on the row on purpose — so the guard must look at the *status* and
+    not merely at whether an identifier is present.
+
+    That leftover id is also why redemption clears it: left in place it would keep
+    matching events about a subscription nobody is paying for.
+    """
+    _, minted = keys
+    async with database.session() as session:
+        await transition(
+            session,
+            student,
+            tier=Tier.MACH,
+            status=SubscriptionStatus.PAUSED,
+            reason=TransitionReason.CANCELLED,
+            at=datetime.now(UTC),
+            stripe_customer_id="cus_lapsed",
+            stripe_subscription_id="sub_ended",
+        )
+
+    response = await api.post("/v1/billing/redeem-key", headers=_from(43), json={"key": minted[0]})
+
+    assert response.status_code == 200
+    async with database.session() as session:
+        subscription = await resolve(session, student)
+    assert subscription.status is SubscriptionStatus.INSTITUTIONAL
+    assert subscription.stripe_subscription_id is None
+    # The period it names is the seat's own term (§32.101), never the ended plan's.
+    assert subscription.current_period_end == datetime.fromisoformat(
+        response.json()["paid_through"]
+    )
+    # The customer is kept: §19.6 wants the billing surface reachable for a seat holder,
+    # and the invoice history under that customer is the student's own.
+    assert subscription.stripe_customer_id == "cus_lapsed"
+
+
+async def test_two_keys_submitted_at_once_claim_one_seat(
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    keys: tuple[uuid.UUID, tuple[str, ...]],
+) -> None:
+    """The check and the claim have to be one serialised transaction.
+
+    Two different valid keys from one account is not a hypothetical: a student holding a
+    key from their department and one from a study group submits both, or double-taps a
+    form. Read-then-write would let both requests see "no seat held" and both claim, which
+    is two seats spent on one plan. `lock_account` is what makes the second see the first.
+    """
+    institution_id, minted = keys
+
+    first, second = await asyncio.gather(
+        api.post("/v1/billing/redeem-key", headers=_from(44), json={"key": minted[0]}),
+        api.post("/v1/billing/redeem-key", headers=_from(45), json={"key": minted[1]}),
+    )
+
+    assert sorted((first.status_code, second.status_code)) == [200, 409]
+    assert _code(first if first.status_code == 409 else second) == ErrorCode.SEAT_ALREADY_HELD
+    seats = await _seats(database, institution_id)
+    assert sorted(seat.status for seat in seats) == [SeatStatus.AVAILABLE, SeatStatus.REDEEMED]
+    async with database.session() as session:
+        subscription = await resolve(session, student)
+    assert subscription.institution_seat_id == next(
+        seat.id for seat in seats if seat.status is SeatStatus.REDEEMED
+    )
+
+
+async def test_a_request_with_no_attributable_address_leans_on_the_account_bucket(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    keys: tuple[uuid.UUID, tuple[str, ...]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """§19.6's limit is per IP; a request with no client IP still has an account.
+
+    The transport's peer is `127.0.0.1`, which the default `trusted_proxy_networks` reads as
+    a proxy, and this request carries no forwarding header — so there is no address the
+    request can be attributed to. Keying the bucket on the proxy would let one caller spend
+    every student's allowance, so the bucket is skipped and the account bucket, derived from
+    the verified principal, carries the limit alone. The missing header is itself a
+    deployment defect with a security consequence, which is why it is an error and not a
+    quiet fallback.
+
+    This is also the state that made the limiter raise rather than refuse: an absent
+    address decision was read as a decision, so a proxy-fronted deployment missing the
+    header answered every redemption with a 500 before reaching the eligibility check.
+    """
+    _, minted = keys
+
+    with caplog.at_level(logging.ERROR):
+        response = await api.post(
+            "/v1/billing/redeem-key", headers=bearer(TOKEN), json={"key": minted[0]}
+        )
+
+    assert response.status_code == 200
+    assert any(
+        "No client address could be attributed" in record.message for record in caplog.records
+    ), "the deployment defect is silent, so nobody will ever fix the proxy"
 
 
 async def test_redeeming_needs_authentication(api: httpx2.AsyncClient) -> None:

@@ -28,7 +28,7 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
 from config.base import AppSettings
 from eulen.accounts.copy import SEAT_FALLBACK_CONSENT, SEAT_FALLBACK_CONSENT_VERSION
@@ -47,6 +47,7 @@ from eulen.accounts.institutions import (
 from eulen.accounts.models import Language, User
 from eulen.accounts.subscriptions import (
     BillingInterval,
+    Subscription,
     SubscriptionStatus,
     Tier,
     TransitionReason,
@@ -305,7 +306,7 @@ async def test_a_second_key_is_refused_while_a_seat_is_still_paid_for(
     second = await api.post("/v1/billing/redeem-key", headers=_from(1), json={"key": minted[1]})
 
     assert second.status_code == 409
-    assert _code(second) == ErrorCode.ALREADY_SUBSCRIBED
+    assert _code(second) == ErrorCode.SEAT_ALREADY_HELD
     assert (await _seat(database, minted[1])).status is SeatStatus.AVAILABLE
 
 
@@ -398,22 +399,77 @@ async def test_a_seat_that_has_run_out_can_be_replaced_by_a_new_key(
     assert subscription.institution_seat_id == (await _seat(database, minted[0])).id
 
 
-async def test_two_keys_redeemed_at_once_by_a_new_account_claim_one_seat(
+async def _until_a_query_waits_on_a_lock(database: Database) -> None:
+    """Return once some other transaction on this database is blocked on a lock."""
+    for _ in range(200):
+        async with database.session() as session:
+            waiting = await session.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                    "AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()"
+                )
+            )
+        if waiting:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("the redemption never reached a lock")
+
+
+async def test_a_renewal_and_a_redemption_of_its_seats_never_wait_on_each_other(
     api: httpx2.AsyncClient, database: Database, student: uuid.UUID, keys: Keys
 ) -> None:
-    """An account with no plan row yet has nothing to lock, so both requests used to pass
-    the check and both claim a seat, one of them left redeemed and referenced by nothing.
-    The per-student advisory lock makes them one decision at a time (`eulen.data.locks`)."""
+    """A renewal locks its institution's seats and then each holder's plan; a redemption
+    claims its seat and only then locks the plan (§32.101). Taken the other way round — the
+    plan before the seat — a student whose first seat ended, redeeming a second key of the
+    institution being renewed at that moment, waits on the renewal's seat lock while the
+    renewal waits on their plan, and Postgres ends one of the two as a deadlock.
+
+    The renewal is played by hand so the interleaving is the bad one every time: its seat
+    locks are taken, the redemption runs until it is waiting, and only then does the renewal
+    write the holder's plan, as `institutions.renew` does when it resumes a paused holder.
+    """
     minted = await keys()
+    await _hold(database, minted[0], student)
+    async with database.session() as session:
+        # The first seat ended and its holder was paused (§19.5), as the sweep leaves them.
+        await session.execute(
+            update(InstitutionSeat)
+            .where(InstitutionSeat.activation_key_hash == hash_key(minted[0]))
+            .values(paid_through=datetime.now(UTC) - timedelta(days=1))
+        )
+        await transition(
+            session,
+            student,
+            tier=Tier.MACH,
+            status=SubscriptionStatus.PAUSED,
+            reason=TransitionReason.SEAT_LAPSED,
+            at=datetime.now(UTC),
+        )
+    institution_id = (await _seat(database, minted[0])).institution_id
 
-    responses = await asyncio.gather(
-        api.post("/v1/billing/redeem-key", headers=_from(11), json={"key": minted[0]}),
-        api.post("/v1/billing/redeem-key", headers=_from(12), json={"key": minted[1]}),
-    )
+    async with database.session() as renewal:
+        await renewal.execute(
+            select(InstitutionSeat.id)
+            .where(InstitutionSeat.institution_id == institution_id)
+            .with_for_update()
+        )
+        redemption = asyncio.create_task(
+            api.post("/v1/billing/redeem-key", headers=_from(13), json={"key": minted[1]})
+        )
+        await _until_a_query_waits_on_a_lock(database)
+        await renewal.execute(
+            update(Subscription)
+            .where(Subscription.user_id == student)
+            .values(current_period_end=Subscription.current_period_end)
+        )
+    response = await asyncio.wait_for(redemption, timeout=30)
 
-    assert sorted(response.status_code for response in responses) == [200, 409]
-    statuses = [(await _seat(database, key)).status for key in minted]
-    assert statuses.count(SeatStatus.REDEEMED) == 1
+    assert response.status_code == 200
+    assert (await _seat(database, minted[1])).status is SeatStatus.REDEEMED
+    async with database.session() as session:
+        subscription = await resolve(session, student)
+    assert subscription.status is SubscriptionStatus.INSTITUTIONAL
+    assert subscription.institution_seat_id == (await _seat(database, minted[1])).id
 
 
 async def test_an_ordinary_redeem_puts_the_student_on_the_seat_dated_to_its_term(

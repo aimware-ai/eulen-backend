@@ -68,7 +68,7 @@ from eulen.security.abuse import (
     DeviceSignalRepository,
     EscalationRung,
     RequestFingerprint,
-    client_address,
+    attributable_address,
     fingerprint_from,
 )
 from eulen.security.ratelimit import RateLimiter
@@ -313,7 +313,8 @@ async def _provision(
     """Create the account on first authenticated request, through §6.3's ladder."""
     headers = dict(request.headers)
     host = request.client.host if request.client is not None else None
-    fingerprint = fingerprint_from(headers, host)
+    trusted = runtime.settings.trusted_proxy_networks
+    fingerprint = fingerprint_from(headers, host, trusted_networks=trusted)
 
     async with runtime.database.session() as session:
         correlation = await DeviceSignalRepository(session).correlate(
@@ -325,8 +326,13 @@ async def _provision(
         raise errors.account_restricted()
 
     if correlation.rung is EscalationRung.CHALLENGE:
+        # Only a client's own address may be handed to the challenge. Cloudflare compares
+        # `remoteip` against the one it saw, so a proxy's address would be a comparison
+        # against the wrong party; `None` leaves the check to the token alone, which is
+        # what the optional field is for.
         verified = await runtime.turnstile.verify(
-            headers.get(TOKEN_HEADER.lower()), client_address(headers, host)
+            headers.get(TOKEN_HEADER.lower()),
+            attributable_address(headers, host, trusted_networks=trusted),
         )
         if not verified:
             await _refuse(runtime, fingerprint, AbuseSignal.CAPTCHA_FAILED, now)
