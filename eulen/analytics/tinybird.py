@@ -894,13 +894,28 @@ class CostLedgerStream:
     async def auxiliary_share(
         self, *, since: date, until: date, auxiliary_purposes: frozenset[str]
     ) -> AuxiliaryShare | None:
-        """Auxiliary spend against the turns that caused it (§32.57).
+        """Auxiliary spend against the turns that caused it (§32.57, §18.6).
 
         Every auxiliary call carries the **triggering turn's** `reservation_id` (§18.6), so
-        grouping the stream by purpose over a set of reservations separates what a turn's own
-        answer cost from what the work around it cost. Restricted to user-attributed model
-        calls: a platform call has no turn to be an overhead *of*, and a vendor call a turn
-        caused is a different measure from the model work this share describes.
+        grouping the stream over a set of reservations separates what a turn's own answer cost
+        from what the work around it cost.
+
+        **A row is auxiliary when its purpose is one of the caller's, or when it is post-turn
+        work.** The memory embedding cannot be named by purpose — it is `embedding`, the
+        purpose an upload's chunks carry inside their own turn — so the two are one predicate
+        rather than two sums, and `primary_cost_usd` is that predicate's negation. A row with
+        both marks (`title`, charged after the answer) is therefore counted once.
+
+        Rows written before `post_turn` existed read as false, so a window spanning that
+        deploy counts their embeddings as primary: a classification that was never recorded
+        cannot be recovered here.
+
+        Restricted to **student-attributed** model calls. A call Eulen absorbed is not part of
+        what the student paid, a call with no triggering turn has no turn to be an overhead
+        *of*, and a vendor call a turn caused is a different measure from the model work this
+        share describes. Rows written before `attribution` existed backfill empty, which is
+        neither `platform` nor a claim about who paid, and are kept — the same reading
+        `MODEL_CALL_ROWS` gives its own history.
 
         Returns `None` when Tinybird is not configured or does not answer — an unmeasured
         share, not a measured zero.
@@ -908,18 +923,23 @@ class CostLedgerStream:
         if not self.is_configured:
             return None
 
-        auxiliary = ", ".join(f"'{purpose}'" for purpose in sorted(auxiliary_purposes))
+        if auxiliary_purposes:
+            auxiliary = ", ".join(f"'{purpose}'" for purpose in sorted(auxiliary_purposes))
+            classified = f"(purpose IN ({auxiliary}) OR coalesce(post_turn, 0) = 1)"
+        else:
+            classified = "coalesce(post_turn, 0) = 1"
         query = (
             "SELECT countDistinct(reservation_id) AS turns, "
-            f"sumIf(toDecimal128(real_cost_usd, 10), purpose IN ({auxiliary})) "
+            f"sumIf(toDecimal128(real_cost_usd, 10), {classified}) "
             "AS auxiliary_cost_usd, "
-            f"sumIf(toDecimal128(real_cost_usd, 10), purpose NOT IN ({auxiliary})) "
+            f"sumIf(toDecimal128(real_cost_usd, 10), NOT {classified}) "
             "AS primary_cost_usd, "
-            f"countIf(purpose IN ({auxiliary})) AS auxiliary_calls "
+            f"countIf({classified}) AS auxiliary_calls "
             f"FROM {self._datasource} "
             f"WHERE toDate(occurred_at) >= toDate('{since.isoformat()}') "
             f"AND toDate(occurred_at) <= toDate('{until.isoformat()}') "
             "AND user_id IS NOT NULL AND reservation_id IS NOT NULL "
+            "AND attribution != 'platform' "
             f"AND {MODEL_CALL_ROWS} "
             "FORMAT JSON"
         )

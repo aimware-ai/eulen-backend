@@ -392,6 +392,9 @@ async def test_the_overhead_is_the_share_of_a_turns_cost_its_answer_was_not(
         "title",
         "skill_suggestion",
     }
+    # The purposes are not the whole classification: a post-turn embedding carries
+    # `embedding`, so the report has to say the flag was counted as well.
+    assert payload["post_turn_counted"] is True
 
 
 async def test_the_overhead_reports_no_measurement_where_there_is_no_traffic(

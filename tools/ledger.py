@@ -172,6 +172,17 @@ async def overhead(*, days: int) -> tuple[int, dict[str, Any]]:
     `reservation_id` (§18.6), so the stream separates what a turn's own generation cost
     from what the routing, memory and title around it cost — each charged to the student
     exactly, and this is the share of their charge the answer itself was not.
+
+    **Post-turn work counts even where its purpose cannot say so.** The memory judge and the
+    title have purposes of their own, but the embedding of a remembered fact shares
+    `embedding` with the chunks of an upload, which belong to the turn that uploaded them. So
+    the stream classifies by purpose *or* the post-turn flag, and this report says the flag
+    was counted rather than leaving `purposes_counted` to imply it was not. Absorbed calls are
+    excluded: they were never part of the student's charge.
+
+    Rows written before that flag existed are read as not post-turn, so a window spanning the
+    deploy that began recording it understates the share by their embeddings. Nothing can
+    recover a classification that was never recorded.
     """
     settings = load_settings(Environment.LOCAL)
     until = datetime.now(UTC).date()
@@ -217,6 +228,7 @@ async def overhead(*, days: int) -> tuple[int, dict[str, Any]]:
             )
         ),
         "purposes_counted": sorted(purpose.value for purpose in AUXILIARY_PURPOSES),
+        "post_turn_counted": True,
     }
 
 

@@ -376,6 +376,70 @@ class TestAggregation:
 
         assert "(cost_kind = 'model_call' OR cost_kind = '')" in str(captured["query"])
 
+    async def test_auxiliary_and_primary_are_one_predicate_and_its_negation(self) -> None:
+        """The row this has to get right is a post-turn embedding: its purpose is `embedding`,
+        the same one an upload's chunks carry inside their own turn, so only the flag
+        separates it from work the student asked for. Two independent `sumIf`s would count it
+        on both sides, and the report would still add up while describing nothing."""
+        captured: dict[str, object] = {}
+
+        def respond(request: httpx2.Request) -> httpx2.Response:
+            captured["query"] = str(request.url.params.get("q"))
+            return httpx2.Response(200, json={"data": []})
+
+        await stream(httpx2.MockTransport(respond)).auxiliary_share(
+            since=date(2026, 9, 1),
+            until=date(2026, 9, 21),
+            auxiliary_purposes=frozenset({"router", "title"}),
+        )
+
+        predicate = "(purpose IN ('router', 'title') OR coalesce(post_turn, 0) = 1)"
+        query = str(captured["query"])
+        assert f"sumIf(toDecimal128(real_cost_usd, 10), {predicate}) AS auxiliary_cost_usd" in query
+        primary = f"sumIf(toDecimal128(real_cost_usd, 10), NOT {predicate}) AS primary_cost_usd"
+        assert primary in query
+        assert f"countIf({predicate}) AS auxiliary_calls" in query
+
+    async def test_absorbed_calls_are_not_part_of_the_students_charge(self) -> None:
+        """A post-turn line on a released turn, and a discarded structured retry, both keep
+        their `user_id` and `reservation_id` — so the turn-id filters alone would report
+        Eulen's own failure as the student's overhead. `attribution` is what says who paid;
+        rows written before it existed backfill empty and are kept, as `cost_kind`'s own
+        predicate keeps its history."""
+        captured: dict[str, object] = {}
+
+        def respond(request: httpx2.Request) -> httpx2.Response:
+            captured["query"] = str(request.url.params.get("q"))
+            return httpx2.Response(200, json={"data": []})
+
+        await stream(httpx2.MockTransport(respond)).auxiliary_share(
+            since=date(2026, 9, 1),
+            until=date(2026, 9, 21),
+            auxiliary_purposes=frozenset({"title"}),
+        )
+
+        assert "AND attribution != 'platform'" in str(captured["query"])
+
+    async def test_a_share_with_no_purposes_counts_post_turn_work_alone(self) -> None:
+        """The parameter is the purpose half of the classification, not the whole of it. An
+        empty set therefore asks for post-turn work and nothing else, rather than building an
+        `IN ()` that the store would reject."""
+        captured: dict[str, object] = {}
+
+        def respond(request: httpx2.Request) -> httpx2.Response:
+            captured["query"] = str(request.url.params.get("q"))
+            return httpx2.Response(200, json={"data": []})
+
+        await stream(httpx2.MockTransport(respond)).auxiliary_share(
+            since=date(2026, 9, 1),
+            until=date(2026, 9, 21),
+            auxiliary_purposes=frozenset(),
+        )
+
+        query = str(captured["query"])
+        assert "sumIf(toDecimal128(real_cost_usd, 10), coalesce(post_turn, 0) = 1)" in query
+        assert "purpose IN ()" not in query
+
 
 # ------------------------------------------------------------- historical compatibility ---
 
