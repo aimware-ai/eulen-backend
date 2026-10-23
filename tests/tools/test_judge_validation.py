@@ -636,34 +636,53 @@ class TestCommandLine:
 
 
 class TestCommittedValidation:
-    """The published Arabic agreement is what `agree` computes from the committed scores, on
-    the judge configuration Tier 2 runs — not a figure carried forward by hand."""
+    """The committed Arabic validation is what `agree` computes from the committed scores, and
+    the gate file stands exactly when that rate meets the minimum — a rate is never carried by
+    hand, and a refused one is never covered by a file left over from an earlier measurement."""
 
     GOLD = REPOSITORY_ROOT / "eval" / "gold" / "v2"
 
-    def test_the_gate_file_is_what_agree_computes(self, tmp_path: Path) -> None:
+    def _evidence(self) -> dict[str, Any]:
+        path = self.GOLD / judge_validation.VALIDATION_DIR / judge_validation.AGREEMENT_EVIDENCE
+        return dict(json.loads(path.read_text(encoding="utf-8")))
+
+    def test_the_evidence_is_what_agree_computes(self, tmp_path: Path) -> None:
         target = tmp_path / judge_validation.VALIDATION_DIR
         target.mkdir()
         for name in (judge_validation.JUDGE_SCORES, judge_validation.EVALUATOR_SCORES):
             shutil.copy(self.GOLD / judge_validation.VALIDATION_DIR / name, target / name)
 
-        status, _ = judge_validation.agree(tmp_path, write=True)
+        judge_validation.agree(tmp_path, write=True)
 
-        assert status == judge_validation.EXIT_OK
-        for produced, committed in (
-            (tmp_path / tier2.AGREEMENT_FILE, self.GOLD / tier2.AGREEMENT_FILE),
-            (
-                target / judge_validation.AGREEMENT_EVIDENCE,
-                self.GOLD / judge_validation.VALIDATION_DIR / judge_validation.AGREEMENT_EVIDENCE,
-            ),
-        ):
-            mine = json.loads(produced.read_text(encoding="utf-8"))
-            theirs = json.loads(committed.read_text(encoding="utf-8"))
-            assert {key: theirs.get(key) for key in mine} == mine
+        mine = json.loads(
+            (target / judge_validation.AGREEMENT_EVIDENCE).read_text(encoding="utf-8")
+        )
+        theirs = self._evidence()
+        assert {key: theirs.get(key) for key in mine} == mine
+
+    def test_the_gate_file_stands_exactly_when_the_rate_meets_the_minimum(
+        self, tmp_path: Path
+    ) -> None:
+        meets = self._evidence()["agreement"] >= tier2.MINIMUM_AGREEMENT
+        assert (self.GOLD / tier2.AGREEMENT_FILE).exists() is meets
+        if not meets:
+            return
+        target = tmp_path / judge_validation.VALIDATION_DIR
+        target.mkdir()
+        for name in (judge_validation.JUDGE_SCORES, judge_validation.EVALUATOR_SCORES):
+            shutil.copy(self.GOLD / judge_validation.VALIDATION_DIR / name, target / name)
+        judge_validation.agree(tmp_path, write=True)
+        mine = json.loads((tmp_path / tier2.AGREEMENT_FILE).read_text(encoding="utf-8"))
+        theirs = json.loads((self.GOLD / tier2.AGREEMENT_FILE).read_text(encoding="utf-8"))
+        assert {key: theirs.get(key) for key in mine} == mine
 
     def test_the_validation_is_of_the_judge_tier_two_runs(self) -> None:
         """The deployment's model as the judge, and the instrument's own embedding model."""
-        assert tier2.read_validated_configuration(self.GOLD) == {
+        evidence = self._evidence()
+        assert {
+            "judge_model": evidence["judge_model"],
+            "embedding_model": evidence["embedding_model"],
+        } == {
             "judge_model": economics_calibration.declared_configuration()["inference_model"],
             "embedding_model": tier2.JUDGE_EMBEDDING_MODEL,
         }

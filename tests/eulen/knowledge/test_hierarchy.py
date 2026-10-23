@@ -22,6 +22,7 @@ from eulen.knowledge import retrieval
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.sources import (
+    ALWAYS_CONSULTED,
     DEFAULT_HIERARCHY,
     DescentBudget,
     DuplicateSourceError,
@@ -349,6 +350,36 @@ async def test_a_source_the_router_did_not_select_is_recorded_as_such() -> None:
     assert outcome.not_checked_reason is NotCheckedReason.ROUTER_DID_NOT_SELECT
 
 
+async def test_the_router_cannot_narrow_away_the_internal_rungs() -> None:
+    """[DECIDED — founder, 2026-10-21] A classification that named only the academic stack
+    still reads the book library and the student's own material first: §10.1.1 falls back
+    when the material is not found, and an unread rung has found nothing out. On the
+    2026-10-20 gold generation the router left the book library unread on 179 of 211 turns."""
+    library = Stub(SourceKind.BOOK_LIBRARY, state=CapabilityState.EMPTY)
+    own = Stub(SourceKind.PERSONAL_MATERIAL, state=CapabilityState.ABSENT)
+    academic = Stub(SourceKind.ACADEMIC)
+    web = Stub(SourceKind.WEB_SEARCH)
+    registry = SourceRegistry()
+    for source in (library, own, academic, web):
+        registry.register(source)
+
+    grounding = await walk(registry, eligible=[SourceKind.ACADEMIC])
+
+    states = {outcome.source: outcome for outcome in grounding.consultation.outcomes}
+    assert len(library.consulted) == len(own.consulted) == len(academic.consulted) == 1
+    assert states[SourceKind.BOOK_LIBRARY].state is CapabilityState.EMPTY
+    assert states[SourceKind.PERSONAL_MATERIAL].state is CapabilityState.ABSENT
+    assert states[SourceKind.WEB_SEARCH].not_checked_reason is (
+        NotCheckedReason.ROUTER_DID_NOT_SELECT
+    )
+    assert web.consulted == []
+
+
+def test_the_internal_rungs_are_exactly_the_two_with_no_vendor_behind_them() -> None:
+    """The router still narrows every rung that spends a vendor's quota or money."""
+    assert {SourceKind.BOOK_LIBRARY, SourceKind.PERSONAL_MATERIAL} == ALWAYS_CONSULTED
+
+
 def test_a_classification_that_did_not_answer_means_every_source() -> None:
     """§10.2's classifier decides whether a turn needs grounding at all; once it has said
     yes and failed to narrow, narrowing to nothing would convert a lost optimisation into a
@@ -356,7 +387,8 @@ def test_a_classification_that_did_not_answer_means_every_source() -> None:
     registered = frozenset({SourceKind.BOOK_LIBRARY, SourceKind.ACADEMIC})
 
     assert selected(None, registered) == registered
-    assert selected([], registered) == frozenset()
+    assert selected([], registered) == {SourceKind.BOOK_LIBRARY}
+    assert selected([SourceKind.ACADEMIC], registered) == registered
 
 
 def test_an_outcome_that_was_not_checked_must_say_why() -> None:

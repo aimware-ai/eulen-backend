@@ -79,7 +79,6 @@ from eulen.chat.runtime import build_embedder, memory_lexing
 from eulen.chat.streaming import EventKind, GenerationStream
 from eulen.chat.turn import Prepared, TurnRunner
 from eulen.data.engine import Database
-from eulen.data.redis import RedisConnection
 from eulen.inference import context as assembly
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.runtime import build_inference_runtime, output_caps
@@ -87,7 +86,7 @@ from eulen.knowledge import retrieval
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.runtime import build_knowledge_runtime
-from tools.scratch import ScratchDatabase
+from tools.scratch import ScratchDatabase, harness_redis
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 CORPUS_FILE: Final = REPOSITORY_ROOT / "eval" / "thinking" / "corpus.json"
@@ -557,7 +556,7 @@ async def sweep(
     try:
         scratch = settings.model_copy(update={"database_url": scratch_database.url})
         database = Database(scratch)
-        redis = RedisConnection(scratch)
+        redis = harness_redis(scratch)
         async with httpx2.AsyncClient() as http:
             metering = CreditService(
                 scratch,

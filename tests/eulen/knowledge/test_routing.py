@@ -64,9 +64,20 @@ def test_only_registered_sources_are_offered() -> None:
     cannot select something the descent would immediately skip."""
     menu = routing.source_menu(REGISTERED)
 
-    assert "academic_literature" in menu
+    assert "- academic — " in menu
     assert "paper_passages" not in menu
-    assert "web" not in menu.replace("web pages", "")
+    assert "web_search" not in menu
+
+
+@pytest.mark.parametrize("kind", list(SourceKind))
+def test_every_name_the_menu_shows_is_one_the_answer_may_use(kind: SourceKind) -> None:
+    """The word the classifier is shown is the word the response schema accepts. The menu
+    once spelled four of five rungs differently from the enum, and an answer that used the
+    menu's spelling failed validation and retrieved unclassified."""
+    [line] = routing.source_menu([kind]).splitlines()[1:]
+    shown = line.removeprefix("- ").split(" — ", 1)[0]
+
+    assert routing.RoutingDecision.model_validate({"sources": [shown]}).sources == [kind]
 
 
 # ----------------------------------------------------------------- the normalisation ---
@@ -207,7 +218,12 @@ class _Cache:
 
 
 def _router(cache: object) -> Router:
-    return Router(cache, ttl=timedelta(seconds=300), resolver=LanguageResolver(arabic_ratio=0.25))  # type: ignore[arg-type]
+    return Router(
+        cache,  # type: ignore[arg-type]
+        ttl=timedelta(seconds=300),
+        resolver=LanguageResolver(arabic_ratio=0.25),
+        output_bound=4_096,
+    )
 
 
 async def test_a_cached_classification_is_returned() -> None:
@@ -256,9 +272,11 @@ class _Turn:
     def __init__(self, decision: RoutingDecision | None) -> None:
         self.decision = decision
         self.calls = 0
+        self.requests: list[Any] = []
 
     async def parse(self, request: object, model: type, *, on_queued: object = None) -> Any:
         self.calls += 1
+        self.requests.append(request)
         if self.decision is None:
             raise InferenceError("the classifier is down")
         return _Result(self.decision)
@@ -346,3 +364,14 @@ async def test_a_classification_is_logged_with_its_latency_and_what_it_produced(
     assert extras["router_retrieval_phrases"] == 1
     assert extras["router_language"] == "ar"
     assert extras["router_language_from_model"] is False
+
+
+async def test_the_classification_is_sent_with_the_routers_own_output_bound() -> None:
+    """The router's answer is a short object; its rung's 16,000-token cap let a runaway hold a
+    turn for minutes before it fell back (founder decision, 2026-10-22)."""
+    turn = _Turn(RoutingDecision())
+
+    await classify(_router(_Cache()), turn, ENGLISH_QUESTION)
+
+    (request,) = turn.requests
+    assert request.max_output_tokens == 4_096

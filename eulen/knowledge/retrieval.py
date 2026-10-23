@@ -33,10 +33,11 @@ precisely the duplicate-evidence failure §10.1.1's single hierarchy exists to p
 layer up; this is that same principle applied to what two rungs are allowed to accumulate
 together, rather than to which rung is consulted at all.
 
-**The router narrows which rungs are eligible; it never reorders them.** §10.1.1 fixes the
-order and §32.71 makes it configuration. A classification that named `web_search` first
-does not promote it above the book library — it says the book library alone may not be
-enough, which is what falling through already handles.
+**The router narrows which external rungs are eligible; it never reorders them, and it never
+narrows away the internal two** (`sources.ALWAYS_CONSULTED`, founder decision 2026-10-21).
+§10.1.1 fixes the order and §32.71 makes it configuration. A classification that named
+`web_search` first does not promote it above the book library — it says the book library
+alone may not be enough, which is what falling through already handles.
 """
 
 from __future__ import annotations

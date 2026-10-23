@@ -181,6 +181,21 @@ are explicitly tunable against §10.13's harness — so this is a table that get
 rather than a decision that gets re-argued.
 """
 
+ALWAYS_CONSULTED: Final[frozenset[SourceKind]] = frozenset(
+    {SourceKind.BOOK_LIBRARY, SourceKind.PERSONAL_MATERIAL}
+)
+"""The internal rungs: consulted on every turn that needs retrieval, whatever §10.2 named.
+
+**[DECIDED — founder, 2026-10-21]** §10.2's classification narrows only the external rungs —
+the academic stack, the paper index and the web, each of which spends a vendor's quota or
+money. It used to narrow these two as well, and on the 2026-10-20 gold generation it left
+the book library unread on 179 of 211 turns (`router_did_not_select`): §10.1.1's highest
+rung skipped before it was searched, which is not the "fall back when the material is not
+found" the founder decided. Both are Postgres reads with no vendor behind them, the cheapest
+rungs there are, and whether either holds anything is what consulting it finds out — an
+empty one costs a query and reports `absent` or `empty`, and the descent walks on.
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class DescentBudget:
@@ -574,10 +589,13 @@ def selected(
     §10.2's classifier decides whether a turn needs grounding at all; once it has said yes
     and then failed to narrow, narrowing to nothing would convert a lost optimisation into
     a lost answer.
+
+    **The internal rungs are never narrowed away** (`ALWAYS_CONSULTED`): whatever the
+    classification named, the book library and the student's own material are eligible.
     """
     if kinds is None:
         return registered
-    return frozenset(kinds) & registered
+    return (frozenset(kinds) | ALWAYS_CONSULTED) & registered
 
 
 def principal(request: SourceRequest) -> uuid.UUID | None:
@@ -599,6 +617,7 @@ def principal(request: SourceRequest) -> uuid.UUID | None:
 
 
 __all__ = [
+    "ALWAYS_CONSULTED",
     "DEFAULT_HIERARCHY",
     "PREPRINT_NOTE",
     "Consultation",

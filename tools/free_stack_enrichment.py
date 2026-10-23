@@ -33,8 +33,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from config import Environment, load_settings
 from eulen.knowledge.external import pacing
+from eulen.knowledge.rerank import ORDERED_OUTCOMES
 from tools import free_stack_data as data
 from tools import free_stack_decide as decide
 from tools import free_stack_lattice as lattice
@@ -87,6 +87,14 @@ PREFIX_TOLERANCE: Final = 0.02
 
 RERANK_LATENCY_SHARE: Final = 0.5
 """§7.3: the reranker's p90 at its deepest recorded shortlist may use this much of its timeout."""
+
+REGISTERED_RERANK_TIMEOUT_SECONDS: Final = 3.0
+"""The timeout §7.3's bound is half of, as pre-registered — "half its timeout (1.5 s)".
+
+Frozen with the design rather than read from the live setting: `retrieval_reranker_timeout_seconds`
+moved to 5.0 s on 2026-10-21 (`eval/launch/rerank_latency.json`), and a pre-registered rule
+whose number followed the configuration would no longer be the rule that was registered, nor
+reproduce the committed analysis."""
 
 LANGUAGES: Final[tuple[str, ...]] = ("ar", "en")
 
@@ -150,7 +158,7 @@ def usable(line: Mapping[str, Any] | None) -> bool:
         return False
     calls = line.get("rerank_calls") or ()
     return line.get("candidates") == 0 or (
-        bool(calls) and all(call["outcome"] == "reordered" for call in calls)
+        bool(calls) and all(call["outcome"] in ORDERED_OUTCOMES for call in calls)
     )
 
 
@@ -496,8 +504,7 @@ def depth_section(
 def rerank_latency(evidence: decide.Evidence, language: str) -> dict[str, Any]:
     """§7.3 (deviation D2): the reranker's own p90 at each depth of the grid, over every recorded
     call, and which depths stay inside the bound."""
-    timeout = load_settings(Environment.TEST).retrieval_reranker_timeout_seconds
-    bound = timeout * 1000.0 * RERANK_LATENCY_SHARE
+    bound = REGISTERED_RERANK_TIMEOUT_SECONDS * 1000.0 * RERANK_LATENCY_SHARE
     by_depth: dict[str, Any] = {}
     for depth in DEPTH_GRID[language]:
         variant = VARIANT_OF_DEPTH[depth]

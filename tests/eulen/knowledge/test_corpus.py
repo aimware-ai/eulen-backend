@@ -474,6 +474,67 @@ async def test_a_chunk_with_no_vector_is_simply_absent_from_the_arm(
     assert [candidate.chunk_id for candidate in lexical] == [unembedded.id]
 
 
+async def test_every_candidate_carries_its_real_cosine_or_none(session: AsyncSession) -> None:
+    """`with_similarities` is the vector arm's claim about every merged candidate, not only
+    the ones it listed: the number it reported for a chunk it found, the chunk's own cosine
+    for one only the lexical arm found, and `None` — never zero — for a chunk with no vector
+    under the model, including one embedded only under another."""
+    document = await _document(session)
+    listed = await _chunk(session, document, "listed by the vector arm")
+    unlisted = await _chunk(session, document, ENGLISH)
+    unembedded = await _chunk(session, document, "no vector yet")
+    other_model = await _chunk(session, document, "another model's vector")
+    await corpus.add_embedding(
+        session, listed, model="test-embed", embedding=unit_vector(angle=0.0)
+    )
+    await corpus.add_embedding(
+        session, unlisted, model="test-embed", embedding=unit_vector(angle=math.pi / 3)
+    )
+    await corpus.add_embedding(
+        session, other_model, model="other", embedding=unit_vector(angle=0.0)
+    )
+    query = unit_vector(angle=0.0)
+    [found] = await ranking.vector_arm(
+        session,
+        embedding=query,
+        model="test-embed",
+        kinds=(DocumentKind.BOOK,),
+        user_id=None,
+        document_ids=None,
+        limit=1,
+    )
+    lexical_only = [
+        ranking.Candidate(
+            chunk_id=chunk.id,
+            document_id=document.id,
+            document_title=document.title,
+            text=chunk.text,
+            page=None,
+            bbox=None,
+            token_count=chunk.token_count,
+            quality_flags=(),
+            university_id=None,
+            major_id=None,
+            parse_confidence=None,
+            document_kind=DocumentKind.BOOK,
+            preprint=False,
+        )
+        for chunk in (unlisted, unembedded, other_model)
+    ]
+
+    filled = await ranking.with_similarities(
+        session, [found, *lexical_only], embedding=query, model="test-embed"
+    )
+    scored = {candidate.chunk_id: candidate.similarity for candidate in filled}
+
+    assert scored[listed.id] == pytest.approx(found.vector_score)
+    assert scored[unlisted.id] == pytest.approx(math.cos(math.pi / 3))
+    assert scored[unembedded.id] is None
+    assert scored[other_model.id] is None
+    # The arm's ordering opinion is untouched: what it did not list stays unlisted.
+    assert [candidate.vector_score for candidate in filled] == [found.vector_score, 0.0, 0.0, 0.0]
+
+
 async def test_re_embedding_a_chunk_under_one_model_replaces_its_vector(
     session: AsyncSession,
 ) -> None:

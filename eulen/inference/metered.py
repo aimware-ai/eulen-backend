@@ -95,7 +95,7 @@ def abandoned_hold(client: InferenceClient, request: InferenceRequest, lease: Le
     by construction: it assumes the provider kept generating after the connection closed and
     kept counting the call against its limit, which is the case that would put Eulen past it.
     """
-    bound = client.max_output_tokens(request.effort) / ABANDONED_DECODE_FLOOR
+    bound = client.output_bound(request) / ABANDONED_DECODE_FLOOR
     elapsed = (datetime.now(UTC) - lease.admitted_at).total_seconds() if lease.admitted_at else 0.0
     return float(max(bound - elapsed, 0.0))
 
@@ -134,6 +134,51 @@ async def reported(
         admission.retain(lease, abandoned_hold(client, request, lease))
         raise
     await admission.record_success(lease)
+
+
+def _abandoned_call(
+    client: InferenceClient,
+    request: InferenceRequest,
+    *,
+    started: datetime,
+    attachment_byte_budget: int,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+) -> ModelCall:
+    """The line for a call abandoned while the provider may still have been generating it (§20.5,
+    §25.2, §18.9).
+
+    **One builder for both paths that can reach this outcome**, `Turn.record_abandoned` and
+    `PlatformWork.complete`, because the same unknown deserves the same estimate: a student's
+    timed-out call and a recap's timed-out call are the same fact about the provider's invoice,
+    and two copies of the arithmetic would be two chances to disagree about it.
+
+    Defaulting to the request's own bound, which is the honest number for a call whose output
+    nobody saw — the prompt's estimate plus the full output cap, the figure the hold was sized
+    from. A caller that *did* see part of the answer passes what it saw instead
+    (`Turn.stream`), because overstating a known quantity would spend the affected budget on
+    tokens the provider never generated.
+
+    Flagged `estimated`, in the direction the budget is sized for: a call the provider did abort
+    leaves Eulen's recorded absorbed cost slightly over rather than under, and `estimated` is
+    what lets `tools.reconcile_invoice` separate an estimate from a report.
+    """
+    return ModelCall(
+        purpose=request.purpose,
+        model_requested=client.model,
+        occurred_at=started,
+        input_tokens=(
+            input_tokens
+            if input_tokens is not None
+            else count_messages(
+                serialise(request.messages, attachment_byte_budget=attachment_byte_budget)
+            )
+        ),
+        output_tokens=(
+            output_tokens if output_tokens is not None else client.output_bound(request)
+        ),
+        estimated=True,
+    )
 
 
 class AbsorbedBudgetExhaustedError(InferenceError):
@@ -181,7 +226,7 @@ def request_bound(
                 attachment_byte_budget=metering.settings.inference_attachment_byte_budget,
             )
         ),
-        max_output_tokens=client.max_output_tokens(request.effort),
+        max_output_tokens=client.output_bound(request),
     )
     return charge_credits(usd)
 
@@ -417,28 +462,15 @@ class Turn:
         """
         self._recorded.append(
             Recorded(
-                call=ModelCall(
-                    purpose=request.purpose,
-                    model_requested=self._client.model,
-                    occurred_at=started,
-                    input_tokens=(
-                        input_tokens
-                        if input_tokens is not None
-                        else count_messages(
-                            serialise(
-                                request.messages,
-                                attachment_byte_budget=(
-                                    self._credits.settings.inference_attachment_byte_budget
-                                ),
-                            )
-                        )
+                call=_abandoned_call(
+                    self._client,
+                    request,
+                    started=started,
+                    attachment_byte_budget=(
+                        self._credits.settings.inference_attachment_byte_budget
                     ),
-                    output_tokens=(
-                        output_tokens
-                        if output_tokens is not None
-                        else self._client.max_output_tokens(request.effort)
-                    ),
-                    estimated=True,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
                 ),
                 attribution=Attribution.PLATFORM,
                 cause=AbsorbedCause.FAILED_ACTION,
@@ -540,12 +572,14 @@ class Turn:
         if absorbed is None:
             await self._hold_step(request, started)
         priority = entitlements_for(self._subscription).queue_priority
+        dispatched = False
         try:
             async with (
                 self._admission.admit(priority, on_queued=on_queued) as lease,
                 reported(self._admission, self._client, lease, request),
             ):
                 self.admitted_at = lease.admitted_at
+                dispatched = True
                 completion = await self._client.complete(request)
         except EmptyResponseError as empty:
             # **The one failure with counts to file, and that is the whole difference from
@@ -563,12 +597,20 @@ class Turn:
             )
             raise
         except (ProviderTimeoutError, asyncio.CancelledError):
-            # **The provider may still be generating this, and may still bill for it.** A
-            # timeout is never retried (a second copy beside the first is worse than one unknown
-            # outcome), and the slot is kept by `reported`; this is the same judgement on the
-            # ledger. Both exits — the timeout and the shutdown — are ambiguous, and both are
+            # **Only a call that was dispatched can have been generated.** A cancellation
+            # while the request was still queued for admission never reached the provider:
+            # `admit` withdrew the waiter (`_ABANDON`), so there is no invoice line to
+            # reconcile and nothing to estimate — recording the request's full bound there
+            # charged Eulen for a call nobody made. `dispatched` is set inside the admitted
+            # block, so it separates waiting from execution exactly.
+            #
+            # **The provider may still be generating a dispatched one, and may still bill for
+            # it.** A timeout is never retried (a second copy beside the first is worse than one
+            # unknown outcome), and the slot is kept by `reported`; this is the same judgement on
+            # the ledger. Both exits — the timeout and the shutdown — are ambiguous, and both are
             # exactly the case a caller cannot record for itself: nobody saw any output.
-            self.record_abandoned(request, started=started)
+            if dispatched:
+                self.record_abandoned(request, started=started)
             raise
         self._record(
             request.purpose,
@@ -697,11 +739,13 @@ class Turn:
             )
 
         priority = entitlements_for(self._subscription).queue_priority
+        dispatched = False
         try:
             async with (
                 self._admission.admit(priority, on_queued=on_queued) as lease,
                 reported(self._admission, self._client, lease, request),
             ):
+                dispatched = True
                 result = await self._structured.parse(
                     request,
                     response_model,
@@ -712,8 +756,10 @@ class Turn:
             # Same ambiguity, same answer as `complete`: an abandoned structured call is recorded
             # so the provider's invoice reconciles, and every discarded attempt is already filed
             # by `record_discarded` — including the ones a `StructuredOutputError` used to carry
-            # and this path used to drop.
-            self.record_abandoned(request, started=started)
+            # and this path used to drop. A call cancelled while still queued was never made, so
+            # there is no unknown to estimate.
+            if dispatched:
+                self.record_abandoned(request, started=started)
             raise
         self._record(
             request.purpose, result.usage, started=started, provider_request_id=None, absorbed=None
@@ -729,9 +775,16 @@ class PlatformWork:
     call has one payer and it is not a choice — a recap's phrasing, a readiness probe.
     """
 
-    def __init__(self, *, client: InferenceClient, admission: AdmissionController) -> None:
+    def __init__(
+        self,
+        *,
+        client: InferenceClient,
+        admission: AdmissionController,
+        attachment_byte_budget: int,
+    ) -> None:
         self._client = client
         self._admission = admission
+        self._attachment_byte_budget = attachment_byte_budget
         self._calls: list[ModelCall] = []
 
     @property
@@ -740,22 +793,77 @@ class PlatformWork:
         return tuple(self._calls)
 
     async def complete(self, request: InferenceRequest) -> Completion:
-        """One admitted, recorded platform call."""
+        """One admitted, recorded platform call.
+
+        **Every outcome the provider could have billed for is filed**, exactly as
+        `Turn.complete` files its own. There is no turn and no reservation behind a Group A
+        call, so the line written here is the only record that the provider made the call:
+        leaving the empty-response and abandoned outcomes unfiled meant a recap that failed
+        and a probe that timed out appeared on the provider's invoice with nothing in
+        §25.2's register to reconcile them against.
+        """
         started = datetime.now(UTC)
-        async with (
-            self._admission.admit(QueuePriority.STANDARD) as lease,
-            reported(self._admission, self._client, lease, request),
-        ):
-            completion = await self._client.complete(request)
+        dispatched = False
+        try:
+            async with (
+                self._admission.admit(QueuePriority.STANDARD) as lease,
+                reported(self._admission, self._client, lease, request),
+            ):
+                dispatched = True
+                completion = await self._client.complete(request)
+        except EmptyResponseError as empty:
+            # The provider answered, billed, and reported its usage. Filed at that count
+            # rather than at an estimate of the full output cap, for `Turn.complete`'s reason.
+            self._result(
+                request,
+                empty.usage,
+                started=started,
+                provider_request_id=empty.provider_request_id,
+            )
+            raise
+        except (ProviderTimeoutError, asyncio.CancelledError):
+            # A call cancelled while still queued never reached the provider, so there is
+            # nothing to estimate; a dispatched one may still be generating and still be
+            # billed, so it is filed at the request's own bound.
+            if dispatched:
+                self._abandoned(request, started=started)
+            raise
+        self._result(
+            request,
+            completion.usage,
+            started=started,
+            provider_request_id=completion.provider_request_id,
+        )
+        return completion
+
+    def _result(
+        self,
+        request: InferenceRequest,
+        usage: Usage,
+        *,
+        started: datetime,
+        provider_request_id: str | None,
+    ) -> None:
+        """File a call the provider answered at its own reported counts."""
         self._calls.append(
-            completion.usage.as_model_call(
+            usage.as_model_call(
                 request.purpose,
                 model_requested=self._client.model,
                 occurred_at=started,
-                provider_request_id=completion.provider_request_id,
+                provider_request_id=provider_request_id,
             )
         )
-        return completion
+
+    def _abandoned(self, request: InferenceRequest, *, started: datetime) -> None:
+        """File a call abandoned while the provider may still have been generating it."""
+        self._calls.append(
+            _abandoned_call(
+                self._client,
+                request,
+                started=started,
+                attachment_byte_budget=self._attachment_byte_budget,
+            )
+        )
 
 
 class MeteredInference:
@@ -917,7 +1025,11 @@ class MeteredInference:
         at the Standard class: a platform call must never displace a student's turn.
         """
         await self._require_open_account()
-        work = PlatformWork(client=self._client, admission=self._admission)
+        work = PlatformWork(
+            client=self._client,
+            admission=self._admission,
+            attachment_byte_budget=self._credits.settings.inference_attachment_byte_budget,
+        )
         try:
             yield work
         finally:

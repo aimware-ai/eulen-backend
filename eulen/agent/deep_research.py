@@ -1221,7 +1221,9 @@ class _Execution:
                 messages=(
                     *base,
                     WireMessage.assistant(current),
-                    WireMessage.user(citation_rules.CORRECTIVE_INSTRUCTION),
+                    WireMessage.user(
+                        citation_rules.corrective(verification.violations, list(gathered))
+                    ),
                 ),
                 purpose=Purpose.DEEP_RESEARCH_SYNTHESIS,
                 effort=effort,
