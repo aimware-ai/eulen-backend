@@ -1329,7 +1329,7 @@ described, and Arabic stayed refused until this one was written.
 | Statistic | Three-band judgment agreement (unchanged; see below) |
 | Sample | 40 grounded Arabic samples, evenly spaced, **four metrics each** |
 | Judge | `deepseek-ai/DeepSeek-V4-Flash-0731` with `BAAI/bge-m3` embeddings |
-| Second rater | **A blind AI evaluator (Claude Opus, fresh context), not a person.** §32.45 says "human-scored"; that wording is **not met**, and no document may say it is |
+| Second rater | **A blind AI evaluator (Claude Opus, fresh context), not a person.** §32.45 says "human-scored"; the founder **waived** that requirement on 2026-10-23, so this rater is the accepted validation, and no document may describe it as a person |
 | Raw evidence | `eval/gold/v2/validation/` (`agreement.json`, `judge_scores.json`, `evaluator_scores.json`, `evaluator_sheet.json`, `generation.json`) |
 
 **How it was measured.** The judge scored the sheet; the evaluator scored the same judgments
@@ -1380,7 +1380,8 @@ What the audit does **not** establish:
 
 **What is open.**
 
-- **The human-scored wording of §32.45 is still unmet.**
+- **`answer_relevancy` agrees at 0.60, under 0.70.** The cause is measured in `eval/gold/v2/validation/relevancy/rater-check-result.md`: the metric scores whether the answer is on topic, not whether it answers. A completeness grade orders answers far better, but it reads partial answers lower than these raters do. Neither design met its pre-registration, so the metric is unchanged; which scale is right is the founder's call.
+- The human-scored wording of §32.45 was waived by the founder on 2026-10-23.
 
 **When to re-run it.** Re-run after a regeneration of `answers.jsonl`, a change to the gold set, to
 `INFERENCE_MODEL`, to `tier2.JUDGE_EMBEDDING_MODEL`, or to the judge prompts. Two of those are
