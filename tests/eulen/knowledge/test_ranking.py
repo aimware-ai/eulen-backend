@@ -36,7 +36,7 @@ OTHER_UNIVERSITY = uuid.uuid4()
 def candidate(
     *,
     lexical: float = 1.0,
-    vector: float = 0.0,
+    vector: float | None = 0.0,
     strength: float = 0.0,
     university: uuid.UUID | None = None,
     major: uuid.UUID | None = None,
@@ -44,7 +44,11 @@ def candidate(
     confidence: float | None = None,
     kind: DocumentKind = DocumentKind.BOOK,
     preprint: bool = False,
+    listed: bool = True,
 ) -> ranking.Candidate:
+    """A candidate as the rung holds it after `with_similarities`. `vector` is the chunk's
+    similarity, `None` for a chunk with no vector; `listed=False` is a chunk the vector arm
+    did not list, which carries that similarity but no ordering score."""
     return ranking.Candidate(
         document_kind=kind,
         preprint=preprint,
@@ -60,7 +64,8 @@ def candidate(
         major_id=major,
         parse_confidence=confidence,
         lexical_score=lexical,
-        vector_score=vector,
+        vector_score=vector if listed and vector is not None else 0.0,
+        similarity=vector,
         match_strength=strength,
     )
 
@@ -149,12 +154,25 @@ def test_a_chunk_found_by_both_arms_keeps_both_scores() -> None:
     taking a maximum would discard it."""
     from dataclasses import replace
 
-    shared = candidate(lexical=0.9)
-    merged = ranking.merge([shared], [replace(shared, lexical_score=0.0, vector_score=0.7)])
+    shared = candidate(lexical=0.9, vector=None)
+    merged = ranking.merge(
+        [shared], [replace(shared, lexical_score=0.0, vector_score=0.7, similarity=0.7)]
+    )
 
     assert len(merged) == 1
     assert merged[0].lexical_score == 0.9
     assert merged[0].vector_score == 0.7
+    assert merged[0].similarity == 0.7
+
+
+def test_a_chunk_neither_arm_measured_on_vectors_stays_unmeasured() -> None:
+    """`None` is "no vector for this chunk", and merging two lexical views of one chunk
+    must not turn that into a measured zero the floor would then weigh."""
+    shared = candidate(lexical=0.9, vector=None)
+
+    [merged] = ranking.merge([shared], [shared])
+
+    assert merged.similarity is None
 
 
 def test_the_arms_are_weighted_and_sum_to_one() -> None:
@@ -164,7 +182,9 @@ def test_the_arms_are_weighted_and_sum_to_one() -> None:
 def test_an_absent_vector_arm_still_ranks() -> None:
     """§11.6's degradation posture one layer out: less precise ranking, never an absent
     one."""
-    scored = ranking.blend([candidate(lexical=1.0), candidate(lexical=0.2)], silo=Silo())
+    scored = ranking.blend(
+        [candidate(lexical=1.0, vector=None), candidate(lexical=0.2, vector=None)], silo=Silo()
+    )
 
     assert scored[0][1] > scored[1][1]
 
@@ -245,27 +265,51 @@ def test_relevance_weighs_the_two_arms_on_absolute_scales() -> None:
     assert ranking.relevance(candidate(strength=0.0, vector=-0.2)) == 0.0
 
 
-def test_a_rung_degraded_to_its_lexical_arm_is_judged_on_its_own_scale() -> None:
-    """§11.6: no embedding model, or no embeddings yet, and the lexical arm ranks alone —
-    "less precise ranking, never absent ranking". The weights are shares of *present*
-    evidence, so a one-armed rung is judged on its own absolute scale instead of being
-    capped at `LEXICAL_WEIGHT` beneath a floor derived for two arms."""
-    assert ranking.relevance(candidate(strength=0.8), vector_arm=False) == 0.8
+def test_a_chunk_with_no_vector_is_judged_on_its_own_scale() -> None:
+    """§11.6: no embedding model, no query vector, or no vector written for this chunk yet,
+    and the lexical arm speaks alone — "less precise ranking, never absent ranking". The
+    weights are shares of *present* evidence, so such a chunk is judged on its own absolute
+    scale instead of being capped at `LEXICAL_WEIGHT` beneath a floor derived for two arms.
+    A measured zero is different: the vector arm looked and found the chunk dissimilar."""
+    assert ranking.relevance(candidate(strength=0.8, vector=None)) == 0.8
+    assert ranking.relevance(candidate(strength=0.8, vector=0.0)) == pytest.approx(0.36)
     assert ranking.relevance(candidate(strength=0.8, vector=0.9)) == pytest.approx(0.855)
 
 
-async def test_the_floor_admits_a_strong_lexical_match_in_the_degraded_rung() -> None:
-    """The same candidate clears the floor with one arm running and fails it with two: the
-    weights say how much each present arm claims, and an absent arm claims nothing."""
-    degraded = await ranking.rank(
-        [candidate(lexical=0.0, strength=0.5)],
+async def test_an_unlisted_chunk_is_admitted_on_its_similarity_and_ordered_as_unlisted() -> None:
+    """The two jobs, kept apart. Admission weighs what the chunk is — its real cosine, though
+    the vector arm's nearest-neighbour list stopped before it — and ordering fuses what each
+    arm listed, where an unlisted chunk contributes nothing. Ordering by every candidate's
+    similarity instead measured worse in Arabic on the gold set."""
+    unlisted = candidate(lexical=1.0, strength=0.5, vector=0.8, listed=False)
+    listed = candidate(lexical=0.2, strength=0.5, vector=0.8)
+
+    assert ranking.relevance(unlisted) == pytest.approx(0.665)
+    ranked = await ranking.rank(
+        [unlisted, listed],
         query="anything",
         silo=Silo(),
         reranker=NoReranker(),
         disclosure="course material",
         top_k=8,
         floor=0.42,
-        vector_arm=False,
+    )
+
+    assert [passage.chunk_id for passage in ranked] == [listed.chunk_id, unlisted.chunk_id]
+
+
+async def test_the_floor_admits_a_strong_lexical_match_in_the_degraded_rung() -> None:
+    """The same strength clears the floor where no vector exists and fails it where one does
+    and is dissimilar: the weights say how much each present arm claims, and an absent arm
+    claims nothing."""
+    degraded = await ranking.rank(
+        [candidate(lexical=0.0, strength=0.5, vector=None)],
+        query="anything",
+        silo=Silo(),
+        reranker=NoReranker(),
+        disclosure="course material",
+        top_k=8,
+        floor=0.42,
     )
     two_armed = await ranking.rank(
         [candidate(lexical=0.0, strength=0.5)],
@@ -388,16 +432,42 @@ class _RecordingReranker:
 
     def __init__(self) -> None:
         self.seen = 0
+        self.deadline: float | None = None
 
     @property
     def is_configured(self) -> bool:
         return True
 
     async def rerank(
-        self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
+        self,
+        query: str,
+        passages: Sequence[Passage],
+        *,
+        charge: Charge | None = None,
+        deadline: float | None = None,
     ) -> tuple[Passage, ...]:
         self.seen = len(passages)
+        self.deadline = deadline
         return tuple(passages)
+
+
+async def test_the_rungs_deadline_reaches_the_reranker() -> None:
+    """The stage is bounded by what the rung has left (`rerank.bounded`), so the rung's
+    deadline has to arrive there rather than stop at the ranking stage."""
+    recording = _RecordingReranker()
+
+    await ranking.rank(
+        [candidate(strength=1.0, vector=1.0)],
+        query="anything",
+        silo=Silo(),
+        reranker=recording,
+        disclosure="course material",
+        top_k=8,
+        floor=0.0,
+        deadline=123.0,
+    )
+
+    assert recording.deadline == 123.0
 
 
 async def test_the_rerank_ceiling_bounds_what_the_model_is_asked_to_score() -> None:

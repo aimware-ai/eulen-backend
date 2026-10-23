@@ -187,6 +187,10 @@ def rated_sample(
     would compare the two raters on different samples wherever the set had changed since —
     gold v2's removal of one pair shifts nine of forty — and silently shrink the judgments
     the rate rests on. A rated sample no longer in the set is refused rather than dropped.
+
+    A regenerated `answers.jsonl` is a different set of answers, not a changed judge: the
+    rated evidence belongs to the generation it scored, is archived beside it, and the next
+    draw starts over.
     """
     path = directory / VALIDATION_DIR / EVALUATOR_SCORES
     if not path.exists():

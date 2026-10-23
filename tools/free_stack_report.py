@@ -39,6 +39,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
+from eulen.knowledge.rerank import ORDERED_OUTCOMES
 from tools import free_stack_data as data
 from tools import free_stack_split as split
 from tools import free_stack_stats as stats
@@ -269,7 +270,7 @@ def was_reranked(ranked: Mapping[str, Any]) -> bool:
     measurement supports. Such a query is missing from the contrast, not a zero in it.
     """
     calls = ranked.get("rerank_calls") or ()
-    return bool(calls) and all(call["outcome"] == "reordered" for call in calls)
+    return bool(calls) and all(call["outcome"] in ORDERED_OUTCOMES for call in calls)
 
 
 def pages_for(corpus: Corpus, arm: str, ids: Sequence[str]) -> dict[str, list[str]]:

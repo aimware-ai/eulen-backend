@@ -209,6 +209,7 @@ class PaperPassageSource:
                     arabic_configuration=self._arabic,
                     charge=charger(self._credits, request),
                     preprints=self._preprints,
+                    deadline=time.monotonic() + remaining,
                 ),
                 timeout=remaining,
             )

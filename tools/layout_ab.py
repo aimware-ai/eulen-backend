@@ -61,7 +61,6 @@ from eulen.chat.models import Generation, MessageCitation
 from eulen.chat.runtime import build_embedder, memory_lexing
 from eulen.chat.streaming import GenerationStream
 from eulen.data.engine import Database
-from eulen.data.redis import RedisConnection
 from eulen.inference import context as context_module
 from eulen.inference.reasoning import WIRE_EFFORT
 from eulen.inference.runtime import build_inference_runtime
@@ -72,7 +71,7 @@ from eulen.knowledge.passages import GROUNDING_OPEN
 from eulen.knowledge.runtime import build_knowledge_runtime
 from tools import thinking_effort
 from tools.paths import recorded
-from tools.scratch import ScratchDatabase
+from tools.scratch import ScratchDatabase, harness_redis
 from tools.thinking_effort import ArmEffort, PinnedEffortRunner, Unit, deduplicate
 from tools.thinking_judge import DIMENSIONS
 from tools.thinking_report import (
@@ -339,7 +338,7 @@ async def sweep(
     try:
         scratch = settings.model_copy(update={"database_url": scratch_database.url})
         database = Database(scratch)
-        redis = RedisConnection(scratch)
+        redis = harness_redis(scratch)
         async with httpx2.AsyncClient() as http:
             metering = CreditService(
                 scratch,

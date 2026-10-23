@@ -8,18 +8,31 @@ product against Postgres builds a database of its own rather than using the one
 Written once here. Three tools used to carry their own copy of these steps and four more
 reached into two of those copies' private helpers; one of the copies left the database
 behind whenever the migration failed, because the drop only guarded what came after it.
+
+**The same rule holds for Redis, by refusal rather than by copy** (`harness_redis`). A harness
+drives hundreds of metered turns, and every turn writes streams, admission and credit keys:
+about 63,500 commands for 112 gold pairs on 2026-10-21. Pointed at the shared development
+instance (an Upstash database with a 500,000-command monthly cap, shared with Track A), one
+generation exhausted it for every user of it. A Redis cannot be copied the way a database can,
+so a harness runs only against one on this machine: CI's service container, or a local server.
 """
 
 from __future__ import annotations
 
 import uuid
+from typing import Final
 from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from config.base import AppSettings
 from eulen.data.engine import normalise_database_url
+from eulen.data.redis import RedisConnection
 from tools.paths import REPOSITORY_ROOT
+
+LOCAL_REDIS_HOSTS: Final = frozenset({"127.0.0.1", "::1", "localhost"})
+"""Where a harness's Redis may be: on this machine, like CI's service container."""
 
 
 class ScratchDatabase:
@@ -64,6 +77,32 @@ class ScratchDatabase:
                 )
         finally:
             await admin.dispose()
+
+
+class SharedRedisError(RuntimeError):
+    """A harness was pointed at a Redis that is not on this machine."""
+
+    def __init__(self, host: str | None) -> None:
+        self.host = host
+        super().__init__(
+            f"REDIS_URL names {host or 'an unnamed host'}, which is not on this machine. A "
+            "harness drives hundreds of metered turns, and a shared or hosted Redis absorbs "
+            "every command they send: on 2026-10-21 one gold generation exhausted the shared "
+            "development instance's monthly cap. Run a Redis locally (OPERATIONS.md, 'A Redis "
+            "for harness runs') and point REDIS_URL at it."
+        )
+
+
+def harness_redis(settings: AppSettings) -> RedisConnection:
+    """The run's Redis connection, refused unless it is on this machine (`SharedRedisError`).
+
+    An unset `REDIS_URL` is left to `RedisConnection`, whose refusal already says so.
+    """
+    if settings.redis_url is not None:
+        host = urlsplit(settings.redis_url).hostname
+        if host not in LOCAL_REDIS_HOSTS:
+            raise SharedRedisError(host)
+    return RedisConnection(settings)
 
 
 def _with_database(url: str, name: str) -> str:

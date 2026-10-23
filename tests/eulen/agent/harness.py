@@ -299,6 +299,13 @@ class ScriptedClient:
     def max_output_tokens(self, effort: ReasoningEffort) -> int:
         return 4_096
 
+    def output_bound(self, request: InferenceRequest) -> int:
+        """The cap `request` is sent with: its effort's, or its own tighter bound — as
+        `InferenceClient.output_bound` does, which is what a hold is sized from."""
+        if request.max_output_tokens is None:
+            return self.max_output_tokens(request.effort)
+        return min(self.max_output_tokens(request.effort), request.max_output_tokens)
+
     def _next(self, purpose: str) -> Step:
         steps = self.script.get(purpose)
         if not steps:

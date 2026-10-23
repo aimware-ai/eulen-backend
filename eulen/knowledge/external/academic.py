@@ -427,7 +427,8 @@ class AcademicSource:
             return self._outcome(CapabilityState.ERROR, (), started)
         try:
             passages = await asyncio.wait_for(
-                self._rank(request, harvest.candidates), timeout=remaining
+                self._rank(request, harvest.candidates, deadline=time.monotonic() + remaining),
+                timeout=remaining,
             )
         except TimeoutError:
             logger.warning(
@@ -871,7 +872,11 @@ class AcademicSource:
         )
 
     async def _rank(
-        self, request: SourceRequest, candidates: Sequence[ExternalCandidate]
+        self,
+        request: SourceRequest,
+        candidates: Sequence[ExternalCandidate],
+        *,
+        deadline: float | None = None,
     ) -> tuple[Passage, ...]:
         """Steps 3 through 7 of this module's docstring — `candidate_ranking.rank`, which
         is where they now live, shared with rung 4 (§33.1 item 6).
@@ -896,6 +901,7 @@ class AcademicSource:
             rerank_ceiling=self._ceiling_for(request.language),
             charge=charger(self._credits, request),
             preprints=self._preprints,
+            deadline=deadline,
         )
 
     def _ceiling_for(self, language: str) -> int:

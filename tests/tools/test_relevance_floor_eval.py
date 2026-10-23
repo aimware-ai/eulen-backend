@@ -26,8 +26,18 @@ def _pair(identifier: str, grounding: float, stray: float) -> dict[str, object]:
             "lexical_only": grounding,
         },
         "unanswerable": {"relevance": stray, "blend_max": stray, "lexical_only": stray},
-        "recall": {"shipped": 1.0, "absolute": 1.0, "shipped_lexical_only": 1.0},
-        "ndcg": {"shipped": 1.0, "absolute": 1.0, "shipped_lexical_only": 1.0},
+        "recall": {
+            "shipped": 1.0,
+            "absolute": 1.0,
+            "shipped_lexical_only": 1.0,
+            "similarity_ordered": 1.0,
+        },
+        "ndcg": {
+            "shipped": 1.0,
+            "absolute": 1.0,
+            "shipped_lexical_only": 1.0,
+            "similarity_ordered": 1.0,
+        },
     }
 
 

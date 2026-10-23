@@ -95,7 +95,7 @@ def abandoned_hold(client: InferenceClient, request: InferenceRequest, lease: Le
     by construction: it assumes the provider kept generating after the connection closed and
     kept counting the call against its limit, which is the case that would put Eulen past it.
     """
-    bound = client.max_output_tokens(request.effort) / ABANDONED_DECODE_FLOOR
+    bound = client.output_bound(request) / ABANDONED_DECODE_FLOOR
     elapsed = (datetime.now(UTC) - lease.admitted_at).total_seconds() if lease.admitted_at else 0.0
     return float(max(bound - elapsed, 0.0))
 
@@ -175,7 +175,7 @@ def _abandoned_call(
             )
         ),
         output_tokens=(
-            output_tokens if output_tokens is not None else client.max_output_tokens(request.effort)
+            output_tokens if output_tokens is not None else client.output_bound(request)
         ),
         estimated=True,
     )
@@ -226,7 +226,7 @@ def request_bound(
                 attachment_byte_budget=metering.settings.inference_attachment_byte_budget,
             )
         ),
-        max_output_tokens=client.max_output_tokens(request.effort),
+        max_output_tokens=client.output_bound(request),
     )
     return charge_credits(usd)
 

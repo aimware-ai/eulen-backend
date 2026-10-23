@@ -68,15 +68,16 @@ from eulen.chat import service as chat_service
 from eulen.chat.streaming import EventKind, GenerationStream
 from eulen.chat.turn import Prepared, TurnRunner
 from eulen.data.engine import Database
-from eulen.data.redis import RedisConnection
 from eulen.inference import context as assembly
 from eulen.inference.runtime import build_inference_runtime
-from eulen.knowledge import retrieval
+from eulen.knowledge import passages as passage_blocks
+from eulen.knowledge import retrieval, routing
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.evaluation.gold import GoldPair, GoldSet
 from eulen.knowledge.runtime import build_knowledge_runtime
-from tools.scratch import ScratchDatabase
+from tools.relevance_floor_eval import load_vectors, vectors_path
+from tools.scratch import ScratchDatabase, harness_redis
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 
@@ -117,15 +118,17 @@ class RecordingRunner(TurnRunner):
         super().__init__(**kwargs)
         self._grounding: retrieval.Grounding | None = None
         self._assembly: assembly.Assembly | None = None
+        self._decision: routing.RoutingDecision | None = None
 
     async def ground(
         self,
         prepared: Prepared,
-        decision: Any,
+        decision: routing.RoutingDecision,
         reservation_id: uuid.UUID | None = None,
     ) -> retrieval.Grounding:
         grounding = await super().ground(prepared, decision, reservation_id)
         self._grounding = grounding
+        self._decision = decision
         return grounding
 
     def assemble(self, prepared: Prepared, grounding: retrieval.Grounding) -> assembly.Assembly:
@@ -133,33 +136,70 @@ class RecordingRunner(TurnRunner):
         self._assembly = assembled
         return assembled
 
-    def consultation(self) -> tuple[tuple[str, str, int], ...]:
-        """Per-rung `(source, state, passages)` for the turn just run — run evidence.
+    def consultation(self) -> tuple[tuple[str, int], ...]:
+        """Per-rung `(source:state[:why not checked], passages)` for the turn just run.
 
         Not written into `answers.jsonl`, whose shape is `tier2.Sample`'s. It is reported
         in the run summary so a run that grounded nothing says which rung declined and
-        why, rather than leaving that to be guessed at afterwards.
+        why, rather than leaving that to be guessed at afterwards — the reason a skipped rung
+        was skipped included, which the 2026-10-20 generation lacked and had to infer.
         """
         grounding = self._grounding
         if grounding is None:
             return ()
         return tuple(
-            (outcome.source.value, outcome.state.value, len(outcome.passages))
+            (
+                ":".join(
+                    part
+                    for part in (
+                        outcome.source.value,
+                        outcome.state.value,
+                        outcome.not_checked_reason.value if outcome.not_checked_reason else "",
+                    )
+                    if part
+                ),
+                len(outcome.passages),
+            )
             for outcome in grounding.consultation.outcomes
         )
 
+    def routed(self) -> tuple[str, ...]:
+        """What §10.2's classification of the turn just run named, for the run summary.
+
+        The sources it named, `"nothing"` where it named none (which is also what a failed
+        classification falls back to), and `"no_english_terms"` where it gave the academic
+        rung no English representation to search with.
+        """
+        decision = self._decision
+        if decision is None:
+            return ()
+        named = tuple(kind.value for kind in decision.sources) or ("nothing",)
+        if not (decision.retrieval_terms or decision.retrieval_phrases):
+            named = (*named, "no_english_terms")
+        return named
+
     def take(self) -> tuple[str, ...]:
-        """The passage texts that reached region B, clearing the recording.
+        """The passages that reached region B, each as the model read it, clearing the recording.
 
         The slice is `len(passages) - dropped_passages`, which is the count `assemble`
         rendered — see this module's docstring for why the dropped tail is excluded.
+
+        **Each with its label, not only its text** (`passages.rendered`): its number, the kind
+        of source, and its title and page. Tier 2 judges faithfulness against these contexts,
+        and faithfulness is a claim about the words the model could see. Until 2026-10-22 only
+        the text was recorded, so an answer that called its source a preprint or named the
+        paper's title — as §22.4 asks it to — was scored as making a claim the contexts did
+        not support, by the judge and by every second rater of the Arabic validation alike.
         """
         grounding, assembled = self._grounding, self._assembly
-        self._grounding, self._assembly = None, None
+        self._grounding, self._assembly, self._decision = None, None, None
         if grounding is None or assembled is None or not grounding.needed:
             return ()
         included = max(len(grounding.passages) - assembled.dropped_passages, 0)
-        return tuple(passage.text for passage in grounding.passages[:included])
+        return tuple(
+            passage_blocks.rendered(index, passage)
+            for index, passage in enumerate(grounding.passages[:included], start=1)
+        )
 
 
 def _scope_key(pair: GoldPair) -> Scope:
@@ -209,7 +249,7 @@ async def _answer(
     user_id: uuid.UUID,
     subscription: Subscription,
     pair: GoldPair,
-) -> tuple[str, tuple[str, ...], tuple[tuple[str, str, int], ...]]:
+) -> tuple[str, tuple[str, ...], tuple[tuple[str, int], ...], tuple[str, ...]]:
     """One pair through the production turn path.
 
     A thread of its own per pair, because a shared thread would put every previous answer
@@ -247,8 +287,8 @@ async def _answer(
             error = str(event.data.get("code", "unknown"))
     if error is not None:
         raise RuntimeError(f"the turn for pair {pair.id} failed: {error}")
-    consulted = runner.consultation()
-    return "".join(answer), runner.take(), consulted
+    consulted, routed = runner.consultation(), runner.routed()
+    return "".join(answer), runner.take(), consulted, routed
 
 
 def _already_answered(path: Path) -> set[str]:
@@ -284,6 +324,22 @@ async def generate(
         }
     if settings.database_url is None:
         return EXIT_UNRUNNABLE, {"error": "DATABASE_URL is not set, so there is nowhere to run."}
+    # The corpus is embedded under the model the turn embeds its question with, as ingestion
+    # leaves it — from the vectors already recorded for this gold set, not bought again. A
+    # model with none recorded is refused before anything is spent: a run over an unembedded
+    # corpus measures a book library the product never holds once ingested.
+    vectors_file: Path | None = None
+    if settings.embedding_model is not None:
+        vectors_file = vectors_path(settings.embedding_model, directory / "evidence")
+        if not vectors_file.exists():
+            return EXIT_UNRUNNABLE, {
+                "error": (
+                    f"EMBEDDING_MODEL is {settings.embedding_model}, and this gold set holds no "
+                    f"recorded vectors for it ({vectors_file}). Record them with "
+                    "`tools.relevance_floor_eval record`, or run under the model they were "
+                    "recorded for."
+                )
+            }
 
     scratch_database = ScratchDatabase(settings.database_url, prefix="eulen_answers")
     path = directory / ANSWERS_FILE
@@ -297,6 +353,8 @@ async def generate(
     failures: list[dict[str, str]] = []
     rungs: dict[str, int] = {}
     contributed: dict[str, int] = {}
+    named: dict[str, int] = {}
+    corpus_vectors: str | None = None
 
     # Truncated up front so a repeated run cannot leave yesterday's answers interleaved
     # with today's under the same pair ids. `--append` is the deliberate exception: the
@@ -309,7 +367,7 @@ async def generate(
     try:
         scratch = settings.model_copy(update={"database_url": scratch_database.url})
         database = Database(scratch)
-        redis = RedisConnection(scratch)
+        redis = harness_redis(scratch)
         async with httpx2.AsyncClient() as http:
             metering = CreditService(
                 scratch,
@@ -323,6 +381,11 @@ async def generate(
             try:
                 async with database.session() as session:
                     await tier1.load_corpus(session, gold)
+                    if vectors_file is not None:
+                        corpus_vectors, vectors = load_vectors(vectors_file)
+                        await tier1.embed_corpus(
+                            session, gold, model=corpus_vectors or "", vectors=vectors
+                        )
                 students = await _students(database, gold)
 
                 from eulen.chat.runtime import build_embedder, memory_lexing
@@ -344,7 +407,7 @@ async def generate(
                         subscription = await resolve_subscription(session, user_id)
                         session.expunge(subscription)
                     try:
-                        answer, contexts, consulted = await _answer(
+                        answer, contexts, consulted, routed = await _answer(
                             runner,
                             database,
                             user_id=user_id,
@@ -354,10 +417,12 @@ async def generate(
                     except Exception as failure:
                         failures.append({"pair_id": pair.id, "error": repr(failure)})
                         continue
-                    for source, state, count in consulted:
-                        key = f"{source}:{state}"
+                    for key, count in consulted:
+                        source = key.split(":", 1)[0]
                         rungs[key] = rungs.get(key, 0) + 1
                         contributed[source] = contributed.get(source, 0) + count
+                    for name in routed:
+                        named[name] = named.get(name, 0) + 1
                     row = {
                         "pair_id": pair.id,
                         "language": pair.language,
@@ -397,9 +462,11 @@ async def generate(
         "descent_timeout_seconds": settings.retrieval_descent_timeout_seconds,
         "relevance_floor": settings.retrieval_relevance_floor,
         "embedding_model": settings.embedding_model,
+        "corpus_vectors": corpus_vectors,
         "inference_model": settings.inference_model,
         "rung_states": dict(sorted(rungs.items())),
         "passages_by_rung": dict(sorted(contributed.items())),
+        "router_named": dict(sorted(named.items())),
         "failures": failures,
     }
     return (EXIT_INCOMPLETE if failures else EXIT_OK), payload

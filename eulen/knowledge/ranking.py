@@ -193,6 +193,21 @@ class Candidate:
     preprint."""
     lexical_score: float = 0.0
     vector_score: float = 0.0
+    """The similarity the vector arm *listed* this chunk with, and `0.0` for a chunk it did not
+    list — the arm's ranked opinion, which is what `blend` fuses to order candidates. Not a
+    claim about relevance: a chunk outside the arm's nearest `retrieval_candidate_limit` is
+    unlisted, not dissimilar (`similarity` is that claim)."""
+    similarity: float | None = None
+    """This chunk's cosine similarity to the turn's query vector, or `None` where it has none —
+    what `relevance` weighs, so what the floor admits on.
+
+    Filled for every merged candidate (`with_similarities`), not only those the vector arm
+    listed: a chunk the lexical arm found below the arm's cut is as similar as it is, and a
+    zero there would be where the nearest-neighbour list was cut — a cut that falls closer
+    to the query as the corpus grows, away from the corpus the floor was calibrated on.
+    `None` is a fact, not a zero: the chunk has no vector under the consulted model — not
+    embedded yet, or the turn carried no query vector — so `relevance` judges it on the
+    lexical arm alone (§11.6)."""
     match_strength: float = 0.0
     """This candidate's **absolute** match strength: the idf-weighted share of the query's
     discriminating terms the chunk carries (the trailhead evaluation's F1, adopted
@@ -402,7 +417,7 @@ async def vector_arm(
     return [_candidate(row, vector=float(row.score)) for row in rows]
 
 
-def _candidate(row: Any, *, lexical: float = 0.0, vector: float = 0.0) -> Candidate:
+def _candidate(row: Any, *, lexical: float = 0.0, vector: float | None = None) -> Candidate:
     return Candidate(
         chunk_id=row.id,
         document_id=row.document_id,
@@ -418,7 +433,8 @@ def _candidate(row: Any, *, lexical: float = 0.0, vector: float = 0.0) -> Candid
         document_kind=DocumentKind(row.kind),
         preprint=bool(row.preprint),
         lexical_score=lexical,
-        vector_score=vector,
+        vector_score=vector if vector is not None else 0.0,
+        similarity=vector,
     )
 
 
@@ -435,10 +451,12 @@ def merge(lexical: Sequence[Candidate], vector: Sequence[Candidate]) -> list[Can
         if held is None:
             by_chunk[candidate.chunk_id] = candidate
             continue
+        measured = [value for value in (held.similarity, candidate.similarity) if value is not None]
         by_chunk[candidate.chunk_id] = replace(
             held,
             lexical_score=max(held.lexical_score, candidate.lexical_score),
             vector_score=max(held.vector_score, candidate.vector_score),
+            similarity=max(measured) if measured else None,
         )
     return list(by_chunk.values())
 
@@ -534,7 +552,49 @@ async def with_match_strengths(
     ]
 
 
-def relevance(candidate: Candidate, *, vector_arm: bool = True) -> float:
+async def with_similarities(
+    session: AsyncSession,
+    candidates: Sequence[Candidate],
+    *,
+    embedding: Sequence[float],
+    model: str,
+) -> list[Candidate]:
+    """Each candidate with its `similarity` filled, or `None` where its chunk has no vector.
+
+    `with_match_strengths`' reasoning, applied to the other arm. The vector arm lists its
+    nearest `retrieval_candidate_limit` chunks, so a chunk only the lexical arm found had no
+    similarity at all, and the floor weighed it as a zero — not its similarity but where the
+    nearest-neighbour list was cut. Scored here instead, one statement for the whole set, by
+    the expression the vector arm itself ranks with, so a chunk both arms found keeps the
+    number the arm reported.
+
+    **The order is not changed by this.** `vector_score`, the arm's listed opinion, is what
+    `blend` orders by, and it stays as listed: measured on the gold set, ordering by every
+    candidate's similarity moved Arabic nDCG@8 from 0.888 to 0.877 and admitted nothing more
+    at the shipped floor (`eval/launch/relevance_floor.json`). This is the floor's input.
+
+    **A chunk with no vector under `model` comes back `None`**, never zero: it has not been
+    embedded — mid-ingestion, or before `knowledge.reembed` has run after a model change —
+    and `relevance` judges it on the evidence that exists, the lexical arm, instead of capping
+    it at `LEXICAL_WEIGHT` beneath a floor derived for two arms (§11.6).
+    """
+    if not candidates:
+        return []
+    distance = CorpusChunkEmbedding.embedding.cosine_distance(list(embedding))
+    rows = await session.execute(
+        select(CorpusChunkEmbedding.chunk_id, (literal(1.0) - distance).label("score")).where(
+            CorpusChunkEmbedding.model == model,
+            CorpusChunkEmbedding.chunk_id.in_([candidate.chunk_id for candidate in candidates]),
+        )
+    )
+    similarities = {row.chunk_id: float(row.score) for row in rows}
+    return [
+        replace(candidate, similarity=similarities.get(candidate.chunk_id))
+        for candidate in candidates
+    ]
+
+
+def relevance(candidate: Candidate) -> float:
     """One candidate's **absolute** relevance, in `[0, 1]`: what
     `retrieval_relevance_floor` governs.
 
@@ -558,22 +618,26 @@ def relevance(candidate: Candidate, *, vector_arm: bool = True) -> float:
     grounding). Agreement between the arms is evidence in *both* directions — it orders
     here and it admits here — and one strong arm still gets its weighted say.
 
-    **`vector_arm=False` renormalises onto the arms that ran** (§11.6's degradation: no
-    embedding model, or no embeddings yet, and the lexical arm ranks alone). The weights
-    are shares of *present* evidence, so a rung running one arm judges relevance on that
-    arm's own absolute scale — `match_strength` alone — instead of being capped at
-    `LEXICAL_WEIGHT` and failing a floor derived for two arms. A corpus rung degraded to
-    its lexical arm is "less precise ranking, never absent ranking", and the floor must
-    not make it absent.
+    The vector term is the candidate's `similarity` — its real cosine, whether or not the arm
+    listed it (`with_similarities`) — and never `vector_score`, which is the arm's ordering.
+
+    **A candidate with no similarity is judged on the lexical arm alone** (§11.6's
+    degradation: no embedding model, no query vector, or no vector written for this chunk
+    yet). The weights are shares of *present* evidence, so such a candidate is judged on
+    that arm's own absolute scale — `match_strength` alone — instead of being capped at
+    `LEXICAL_WEIGHT` and failing a floor derived for two arms. A corpus rung degraded to its
+    lexical arm is "less precise ranking, never absent ranking", and the floor must not make
+    it absent. The decision is the candidate's rather than the rung's: one book embedded and
+    another still waiting are judged each on what exists for it.
 
     Clamped at zero: a cosine similarity can be negative, and a passage no arm claims is
     not a result — never a negative-scored one.
     """
-    if not vector_arm:
+    if candidate.similarity is None:
         return max(0.0, candidate.match_strength)
     return max(
         0.0,
-        LEXICAL_WEIGHT * candidate.match_strength + VECTOR_WEIGHT * candidate.vector_score,
+        LEXICAL_WEIGHT * candidate.match_strength + VECTOR_WEIGHT * candidate.similarity,
     )
 
 
@@ -670,7 +734,7 @@ async def rank(
     floor: float,
     rerank_ceiling: int = 0,
     charge: Charge | None = None,
-    vector_arm: bool = True,
+    deadline: float | None = None,
 ) -> tuple[Passage, ...]:
     """Stages 2 through 4, and the relevance floor beneath them (§10.5, §10.11).
 
@@ -685,9 +749,9 @@ async def rank(
     The blend is normalised within the candidate set, so its top hit always scored as if it
     were a perfect match and a floor beneath that admitted everything; the floor governs
     the weighted arms' absolute claim (`relevance`), which is what lets a query the corpus
-    only incidentally matches fall through to the rungs beneath. `vector_arm` says which
-    arms this consult ran, so a rung degraded to its lexical arm is judged on that arm's
-    own scale (`relevance`'s renormalisation). The silo boost
+    only incidentally matches fall through to the rungs beneath. A candidate with no
+    similarity is judged on its lexical arm's own scale (`relevance`'s renormalisation). The silo
+    boost
     and the §10.3.3 penalties stay out of the comparison as well, and for two reasons that
     are one: a boost is a preference between matches, not evidence of a match, and a
     flagged chunk is *down-weighted rather than hidden* (§10.3.3) — a penalty inside the
@@ -705,16 +769,14 @@ async def rank(
     is §10.5's "top ~50 → top k", with the candidate limit set by the caller's query and the
     cut set here.
     """
-    scored = [
-        entry
-        for entry in blend(candidates, silo=silo)
-        if relevance(entry[0], vector_arm=vector_arm) >= floor
-    ]
+    scored = [entry for entry in blend(candidates, silo=silo) if relevance(entry[0]) >= floor]
     if not scored:
         return ()
     passages = [as_passage(candidate, score, disclosure=disclosure) for candidate, score in scored]
     shortlist = passages[: max(1, rerank_ceiling)] if rerank_ceiling else passages
-    reordered = await reranker.rerank(query, shortlist, charge=charge)
+    # `deadline` is the rung's own, so the rerank is bounded by what the rung has left
+    # (`rerank.bounded`) rather than by a ceiling that cut the ordinary case short.
+    reordered = await reranker.rerank(query, shortlist, charge=charge, deadline=deadline)
     return tuple(reordered[:top_k])
 
 
@@ -993,4 +1055,5 @@ __all__ = [
     "resolve_page_passages",
     "vector_arm",
     "with_match_strengths",
+    "with_similarities",
 ]

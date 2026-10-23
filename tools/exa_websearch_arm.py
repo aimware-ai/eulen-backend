@@ -36,7 +36,6 @@ import httpx2
 
 from config import Environment, load_settings
 from eulen.analytics.activity import Activity
-from eulen.data.redis import RedisConnection
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.knowledge.external.guard import normalise_url
@@ -49,6 +48,7 @@ from eulen.knowledge.external.websearch import (
 from eulen.knowledge.runtime import build_fetch_policy, build_host_throttle
 from tools import clients
 from tools.paths import REPOSITORY_ROOT, recorded
+from tools.scratch import harness_redis
 from tools.spend import DevelopmentSpend
 from tools.spend import recorder as spend_recorder
 from tools.websearch_provider import (
@@ -151,7 +151,7 @@ async def run(args: argparse.Namespace) -> int:
         ExaSearch(exa_key, client=http),
         BraveSearch(brave_key, client=http, policy=policy),
     ]
-    redis = RedisConnection(settings)
+    redis = harness_redis(settings)
     ladder = FetchLadder(
         policy=policy,
         host_throttle=build_host_throttle(settings, redis),

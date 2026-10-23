@@ -1,0 +1,967 @@
+{
+  "evaluator": "Claude Opus (second blind AI evaluator, fresh context; not a human)",
+  "scored_at": "2026-10-21",
+  "notes": "Scored blind from the evaluator brief and the 40-sample sheet only. Directories read: only the blind2 directory (evaluator_brief.md, evaluator_sheet.json, plus the slice, working and helper files I wrote there); nothing else on the machine was read, listed or searched, and no network calls were made. Things that affected scoring: (1) Most questions are bare research titles; answers that only asked for clarification or mapped the materials scored low-to-moderate on answer_relevancy. (2) Many answers drew substantive content from general knowledge (often flagged as such); per the brief, those claims count as unsupported, which drives several low faithfulness scores. (3) Answers often called sources 'preprints' or 'peer-reviewed'; no passage carries that metadata, so those claims were scored unsupported. (4) In most samples the reference is a passage from the specific Arabic study, which was not among the retrieved passages; topically adjacent passages that did not support the reference's claims were treated as not useful, so context_precision and context_recall are 0.0 for many samples. Partial credit was given only where a passage carried part of the reference's substance. (5) Answers in English (ar-068) or in Egyptian or Levantine dialect to formal Arabic questions (ar-028, ar-032, ar-043, ar-094) were marked down on relevancy for register or language mismatch; ar-040 and ar-070 have English in the question, so an English answer was not penalised there. (6) Answers that replied to a non-existent earlier turn (ar-068, ar-087) were marked down on relevancy. (7) ar-073's answer claims no excerpt mentions proline, but passage 3 does; this was scored as unsupported. (8) context_precision used the mean-precision@k rule with judgement for partially useful passages, so values are approximate rather than exact computations.",
+  "scores": [
+    {
+      "pair_id": "ar-000",
+      "metric": "answer_relevancy",
+      "value": 0.4,
+      "reason": "The input is a research title; the answer asks what is needed and maps the materials, but says nothing substantive about heart-based learning or resilience, the core of the topic."
+    },
+    {
+      "pair_id": "ar-000",
+      "metric": "faithfulness",
+      "value": 0.8,
+      "reason": "The quotes from [3], the rs=0.410 finding [1], the project-based finding [7] and constructivism [4] are supported, but the claim that [4] is a preprint and the HeartMath gloss have no basis in the contexts."
+    },
+    {
+      "pair_id": "ar-000",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns heart-based learning, resilience or the Egyptian secondary-school study the reference describes; [3] on life skills is only tangential."
+    },
+    {
+      "pair_id": "ar-000",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "None of the reference's problem, aim, instruments or results appears in the contexts."
+    },
+    {
+      "pair_id": "ar-002",
+      "metric": "answer_relevancy",
+      "value": 0.15,
+      "reason": "The answer declines to analyse al-Hajiri's place symbolism and only gives a generic definition of the atlal motif."
+    },
+    {
+      "pair_id": "ar-002",
+      "metric": "faithfulness",
+      "value": 0.85,
+      "reason": "The six descriptions of the passages are accurate; only the general-knowledge account of the atlal motif is not in the contexts."
+    },
+    {
+      "pair_id": "ar-002",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "All six passages concern other poets; none is about al-Hajiri or atlal symbolism."
+    },
+    {
+      "pair_id": "ar-002",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "Nothing in the contexts covers symbolism in al-Hajiri's poetry or the atlal as a place symbol."
+    },
+    {
+      "pair_id": "ar-004",
+      "metric": "answer_relevancy",
+      "value": 0.35,
+      "reason": "The answer notes no Syrian sources, summarises general TVET passages and asks what to do next, without addressing TVET for Syrian reconstruction itself."
+    },
+    {
+      "pair_id": "ar-004",
+      "metric": "faithfulness",
+      "value": 0.9,
+      "reason": "The summaries of [1], [2], [4], [5], [6], [7] and the six toolkit features match the contexts; the list of suggested Syrian source organisations is outside advice rather than context."
+    },
+    {
+      "pair_id": "ar-004",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns Syria or rebuilding social and human capital, which is what the reference rests on."
+    },
+    {
+      "pair_id": "ar-004",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The Salmon et al. claim about rebuilding Syria's social and human capital is absent from all passages."
+    },
+    {
+      "pair_id": "ar-008",
+      "metric": "answer_relevancy",
+      "value": 0.85,
+      "reason": "The answer directly covers theory, legal evolution and practice of local elections under Mubarak, as asked."
+    },
+    {
+      "pair_id": "ar-008",
+      "metric": "faithfulness",
+      "value": 0.25,
+      "reason": "Only the decentralisation definitions and quotes from [1], [3], [4], [5] are supported; all Egypt-specific claims (1971 constitution, Law 43/1979, election years, NDP dominance, fraud) come from outside the contexts."
+    },
+    {
+      "pair_id": "ar-008",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "All passages concern Albania and Ukraine decentralisation; none helps reach the reference about Egyptian local administration and Mubarak-era elections."
+    },
+    {
+      "pair_id": "ar-008",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "None of the reference's claims (Law 43/1979, 2014 constitution, Mubarak-era local elections, historical method) is in the contexts."
+    },
+    {
+      "pair_id": "ar-010",
+      "metric": "answer_relevancy",
+      "value": 0.9,
+      "reason": "The answer directly summarises the aim, method, treatments and results of the retinoic-acid/Chemerin in-ovo study named in the question."
+    },
+    {
+      "pair_id": "ar-010",
+      "metric": "faithfulness",
+      "value": 0.95,
+      "reason": "Every aim, design, treatment and result claim matches passage [1]; only the label 'review or preprint' is not supported by the context."
+    },
+    {
+      "pair_id": "ar-010",
+      "metric": "context_precision",
+      "value": 1.0,
+      "reason": "The first-ranked passage is the study itself and contains the reference."
+    },
+    {
+      "pair_id": "ar-010",
+      "metric": "context_recall",
+      "value": 1.0,
+      "reason": "The reference sentence appears verbatim at the start of passage [1]."
+    },
+    {
+      "pair_id": "ar-012",
+      "metric": "answer_relevancy",
+      "value": 0.85,
+      "reason": "The answer squarely discusses causes of state collapse in an Islamic philosophy-of-history frame, with some padding (Western comparison, outline)."
+    },
+    {
+      "pair_id": "ar-012",
+      "metric": "faithfulness",
+      "value": 0.1,
+      "reason": "Only the brief descriptions of the retrieved passages (al-Dihlawi, Sahwa, Mahdi, al-Fatiha, Abd al-Jabbar) are supported; the Quranic, Ibn Khaldun and Bennabi content all comes from outside the contexts."
+    },
+    {
+      "pair_id": "ar-012",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "None of the passages concerns the fall of states or philosophy of history."
+    },
+    {
+      "pair_id": "ar-012",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's focus on causes of collapse through philosophers of history is absent from the contexts."
+    },
+    {
+      "pair_id": "ar-015",
+      "metric": "answer_relevancy",
+      "value": 0.85,
+      "reason": "The answer addresses the legal dimension of racial discrimination with both the South Africa and Palestine models and a comparison, as asked."
+    },
+    {
+      "pair_id": "ar-015",
+      "metric": "faithfulness",
+      "value": 0.3,
+      "reason": "Claims about the advisory opinion's third-state duties, non-recognition and the Israel/OPT distinction are supported by [3], [5], [6], but the CERD, 1973 Convention, Rome Statute, Namibia opinion, the 2024 date and the 'all preprints' claim are not."
+    },
+    {
+      "pair_id": "ar-015",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage addresses apartheid or racial discrimination in South Africa or Palestine, which is what the reference states; the OPT advisory-opinion passages do not support it."
+    },
+    {
+      "pair_id": "ar-015",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's claims about apartheid severity, white settlers and Israeli discriminatory laws are not in the contexts."
+    },
+    {
+      "pair_id": "ar-017",
+      "metric": "answer_relevancy",
+      "value": 0.45,
+      "reason": "The answer mostly asks for clarification and sketches two axes, giving only a partial response to the evaluation topic."
+    },
+    {
+      "pair_id": "ar-017",
+      "metric": "faithfulness",
+      "value": 0.75,
+      "reason": "The description of the materials (teacher identification, social adjustment, programmes, psychological aspects; nothing on standards or applied schools) is accurate, but NAGC-CEC and the Jordan setting are not from the contexts."
+    },
+    {
+      "pair_id": "ar-017",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns international standards or applied schools; the gifted-identification passages do not support the reference."
+    },
+    {
+      "pair_id": "ar-017",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's claim about applying international standards in applied schools and its effect on discovering the gifted is absent."
+    },
+    {
+      "pair_id": "ar-020",
+      "metric": "answer_relevancy",
+      "value": 0.25,
+      "reason": "The answer declines to analyse al-Babbagha's poetry, offers only context pointers and suggested research questions, and never addresses how the social environment appears in his work."
+    },
+    {
+      "pair_id": "ar-020",
+      "metric": "faithfulness",
+      "value": 0.6,
+      "reason": "The descriptions of passages [2], [3], [6], [7] are supported, but the biographical details on al-Babbagha and the Yatimat al-Dahr pointer come from outside the contexts."
+    },
+    {
+      "pair_id": "ar-020",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns al-Babbagha or the social environment in his poetry."
+    },
+    {
+      "pair_id": "ar-020",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's aim and its framing of al-Babbagha as a second-Abbasid-era poet are absent from the contexts."
+    },
+    {
+      "pair_id": "ar-022",
+      "metric": "answer_relevancy",
+      "value": 0.4,
+      "reason": "The answer engages the usul topic but treats it as two prohibited things (shubha mahsura) rather than the obligation-versus-prohibition case the question names, so it largely answers a different question; the opening returns an unsent greeting."
+    },
+    {
+      "pair_id": "ar-022",
+      "metric": "faithfulness",
+      "value": 0.05,
+      "reason": "Apart from the statement that the materials do not cover the topic, every claim is from general usul knowledge and none is in the contexts."
+    },
+    {
+      "pair_id": "ar-022",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage discusses dawaran al-amr bayn al-mahdhurayn, takhyir or tawassuliyyat."
+    },
+    {
+      "pair_id": "ar-022",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "None of the reference's claims (asalat al-takhyir, the five and three views, the preferred positions) is in the contexts."
+    },
+    {
+      "pair_id": "ar-024",
+      "metric": "answer_relevancy",
+      "value": 0.9,
+      "reason": "The answer lists concrete preventive measures for injuries in school physical activity, exactly what was asked."
+    },
+    {
+      "pair_id": "ar-024",
+      "metric": "faithfulness",
+      "value": 0.85,
+      "reason": "Causes from [1], warm-up findings from [3], the Dutch figures and package from [4] and [2]'s point are supported; calling safe-fall training 'evidence-supported' and the graded-difficulty inference overreach the contexts."
+    },
+    {
+      "pair_id": "ar-024",
+      "metric": "context_precision",
+      "value": 0.83,
+      "reason": "Passage 1 (discipline, equipment, collisions) and passage 3 (warm-up) are useful and rank first and third; passages 2, 4 and 5 do not support the reference."
+    },
+    {
+      "pair_id": "ar-024",
+      "metric": "context_recall",
+      "value": 0.45,
+      "reason": "Collisions, unsuitable equipment and places, discipline and warm-up are partly recoverable from [1] and [3], but the study's aim, Chlef sample and specific findings are absent."
+    },
+    {
+      "pair_id": "ar-028",
+      "metric": "answer_relevancy",
+      "value": 0.3,
+      "reason": "The answer, in Egyptian dialect to a formal question, says the study is unavailable and points to adjacent studies, without addressing the study's effect on e-reading skills."
+    },
+    {
+      "pair_id": "ar-028",
+      "metric": "faithfulness",
+      "value": 0.85,
+      "reason": "Descriptions of [1], [3], [4], [5], [7] are accurate and the feedback and text-choice points echo [3]; the general Web 2.0 tool claims (wikis, forums) are outside the contexts."
+    },
+    {
+      "pair_id": "ar-028",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "None of the passages is the Web 2.0 preparatory-school study; they do not help reach the reference."
+    },
+    {
+      "pair_id": "ar-028",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's aim, sample of 60 pupils, blog intervention and results are absent from the contexts."
+    },
+    {
+      "pair_id": "ar-030",
+      "metric": "answer_relevancy",
+      "value": 0.55,
+      "reason": "The answer gives related evidence on achievement and thinking skills but explicitly cannot speak to interactive thinking or the target grade, so it only partly answers the effectiveness question."
+    },
+    {
+      "pair_id": "ar-030",
+      "metric": "faithfulness",
+      "value": 0.9,
+      "reason": "All quoted findings are verbatim from the passages, but the claim that no study covers this grade overlooks the grade VIII junior-high sample in [7]."
+    },
+    {
+      "pair_id": "ar-030",
+      "metric": "context_precision",
+      "value": 0.6,
+      "reason": "Passage 1 (ABI effective on science achievement) is first-ranked and partly useful; passage 8 (ABI, achievement) is useful but last, with non-useful passages between them."
+    },
+    {
+      "pair_id": "ar-030",
+      "metric": "context_recall",
+      "value": 0.1,
+      "reason": "Only the general idea that argumentation-based inquiry improves science achievement is recoverable; the Egyptian sample, interactive thinking results, Blake gain and effect size are absent."
+    },
+    {
+      "pair_id": "ar-032",
+      "metric": "answer_relevancy",
+      "value": 0.35,
+      "reason": "The answer, in Egyptian dialect, says the Mit Asem study is unavailable and lists decision-making variables from other countries, an indirect substitute for what was asked."
+    },
+    {
+      "pair_id": "ar-032",
+      "metric": "faithfulness",
+      "value": 0.85,
+      "reason": "The odds ratios and findings from [1], [2], [3], [5], [6], [7] are accurate, but locating [4] in the Philippines and the preprint classification of sources are not supported by the contexts."
+    },
+    {
+      "pair_id": "ar-032",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns the Egyptian village study or farm and family decision participation of rural men and women there."
+    },
+    {
+      "pair_id": "ar-032",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's aims, Mit Asem location and 300-respondent sample are absent from the contexts."
+    },
+    {
+      "pair_id": "ar-035",
+      "metric": "answer_relevancy",
+      "value": 0.6,
+      "reason": "The answer states the general positive empowerment-satisfaction relationship but says it cannot answer for SABIC employees, the population asked about."
+    },
+    {
+      "pair_id": "ar-035",
+      "metric": "faithfulness",
+      "value": 0.85,
+      "reason": "The [1] quote, the four dimensions from [3], engagement links [2] and the Jordanian mediation finding [6] are supported; labelling [4] a preprint and linking [2] to commitment are not."
+    },
+    {
+      "pair_id": "ar-035",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns SABIC or the study's correlational and causal-comparative design that the reference describes."
+    },
+    {
+      "pair_id": "ar-035",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's aim, method and instruments for the SABIC study do not appear in the contexts."
+    },
+    {
+      "pair_id": "ar-040",
+      "metric": "answer_relevancy",
+      "value": 0.5,
+      "reason": "The answer maps adjacent evidence and states the gap on EFL critical reading, then asks what is needed, which only partly addresses the topic."
+    },
+    {
+      "pair_id": "ar-040",
+      "metric": "faithfulness",
+      "value": 1.0,
+      "reason": "Every quotation and the statement that no passage tests critical reading or secondary EFL students are traceable to the contexts."
+    },
+    {
+      "pair_id": "ar-040",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "Passages on flipped plus discovery learning in biology and science, and on EFL listening and writing, do not support the reference about EFL critical reading."
+    },
+    {
+      "pair_id": "ar-040",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's aim, the effectiveness of discovery learning via flipped classroom for EFL critical reading, is not in the contexts."
+    },
+    {
+      "pair_id": "ar-043",
+      "metric": "answer_relevancy",
+      "value": 0.4,
+      "reason": "The answer, in Egyptian dialect, restates the topic and lists adjacent shot-put and self-regulation findings, but cannot address the effect of the e-supported multilevel self-practice style itself."
+    },
+    {
+      "pair_id": "ar-043",
+      "metric": "faithfulness",
+      "value": 0.8,
+      "reason": "Findings and quotes from [1], [2], [3], [4], [6], [7] are accurate, but the peer-review status of the sources and the general definition of the multilevel self-practice style are not in the contexts."
+    },
+    {
+      "pair_id": "ar-043",
+      "metric": "context_precision",
+      "value": 0.3,
+      "reason": "Only passage 1's remark on the modern trend toward self-regulated learning loosely echoes the reference's opening; nothing else is useful."
+    },
+    {
+      "pair_id": "ar-043",
+      "metric": "context_recall",
+      "value": 0.1,
+      "reason": "Apart from a loose echo of 'modern educational trends', the reference's Yasser Abdel Azim citation and the 150-pupil Dakahlia population are absent."
+    },
+    {
+      "pair_id": "ar-045",
+      "metric": "answer_relevancy",
+      "value": 0.25,
+      "reason": "The answer declines a documented answer and offers only a brief, explicitly general paragraph on Tlemcen agriculture plus source suggestions."
+    },
+    {
+      "pair_id": "ar-045",
+      "metric": "faithfulness",
+      "value": 0.45,
+      "reason": "The descriptions of passages [2], [3], [4] are supported, but the general claims about Tlemcen's fertile plain, the Almoravid and Almohad dates and its crops are not in the contexts."
+    },
+    {
+      "pair_id": "ar-045",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns agriculture in Tlemcen."
+    },
+    {
+      "pair_id": "ar-045",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's subject, agriculture in Tlemcen in the 4th-6th centuries AH, does not appear in the contexts."
+    },
+    {
+      "pair_id": "ar-047",
+      "metric": "answer_relevancy",
+      "value": 0.35,
+      "reason": "The answer explains the retracted sources and declines to discuss Sevin, giving only a general list of Egyptian sculptural traits not tied to his work."
+    },
+    {
+      "pair_id": "ar-047",
+      "metric": "faithfulness",
+      "value": 0.45,
+      "reason": "The retraction quotes, date and the Chinese-sculpture topic are supported, but the specific paper title, the claim that both passages are one paper, and the five Egyptian-sculpture features are not in the contexts."
+    },
+    {
+      "pair_id": "ar-047",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "Both passages concern Chinese sculpture and a retraction notice, neither useful for the reference on Egyptian influence on Sevin."
+    },
+    {
+      "pair_id": "ar-047",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "Nothing about ancient Egyptian sculpture or Vladimir Sevin is in the contexts."
+    },
+    {
+      "pair_id": "ar-051",
+      "metric": "answer_relevancy",
+      "value": 0.65,
+      "reason": "The answer substantively covers the ethical-climate/deviance relationship, but it reinterprets 'ethical organisation', cannot address Libyan banks, and adds an unprompted aside about a faculty of education."
+    },
+    {
+      "pair_id": "ar-051",
+      "metric": "faithfulness",
+      "value": 0.9,
+      "reason": "The effects, beta values, the spirituality findings and the banking contexts [3], [6] are accurately drawn from the passages; the assumption that the student is in a faculty of education has no basis."
+    },
+    {
+      "pair_id": "ar-051",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns the Libyan oasis bank-branch study, its questionnaire or population, which is all the reference contains."
+    },
+    {
+      "pair_id": "ar-051",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's aim, 53-item questionnaire and 102-member census are absent from the contexts."
+    },
+    {
+      "pair_id": "ar-053",
+      "metric": "answer_relevancy",
+      "value": 0.85,
+      "reason": "The answer gives a full theoretical frame (concept, Marx, Durkheim, Seeman, Merton, dimensions, UAE factors) for social alienation among UAE university youth, directly on topic."
+    },
+    {
+      "pair_id": "ar-053",
+      "metric": "faithfulness",
+      "value": 0.05,
+      "reason": "Only the social-media-addiction and sleep findings of [1] are supported; [1] is wrongly placed in the UAE and all theoretical content is from outside the contexts."
+    },
+    {
+      "pair_id": "ar-053",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns social alienation or its theories; the passages cover sleep, innovation, VR, COVID vaccines, CSR and concrete."
+    },
+    {
+      "pair_id": "ar-053",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "None of the reference's content (Seeman's dimensions, Marx, Durkheim, Weber, Emirati social change) appears in the contexts."
+    },
+    {
+      "pair_id": "ar-056",
+      "metric": "answer_relevancy",
+      "value": 0.45,
+      "reason": "The answer asks what is needed and lists adjacent cash-holding and earnings-management studies, without addressing the real-activities relationship in Egyptian listed firms."
+    },
+    {
+      "pair_id": "ar-056",
+      "metric": "faithfulness",
+      "value": 0.9,
+      "reason": "Quotes and details from [2], [4], [5], [7] and the 13-bank sample of [3] are accurate; the claim that [3] is a non-peer-reviewed preprint is not supported."
+    },
+    {
+      "pair_id": "ar-056",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage is the Egyptian real-earnings-management/cash-holding study the reference describes."
+    },
+    {
+      "pair_id": "ar-056",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's aim, three manipulation dimensions, 85-firm 2018-2022 sample and pooled OLS are absent."
+    },
+    {
+      "pair_id": "ar-059",
+      "metric": "answer_relevancy",
+      "value": 0.5,
+      "reason": "The answer unpacks the 2x2 design and maps which parts the sources cover but gives no substantive answer on the interaction effect asked about."
+    },
+    {
+      "pair_id": "ar-059",
+      "metric": "faithfulness",
+      "value": 0.85,
+      "reason": "Descriptions of [1], [2], [4], [5], [6] and the coverage gaps are accurate; the claim that [7] is an unrefereed preprint and the ANOVA convention come from outside the contexts."
+    },
+    {
+      "pair_id": "ar-059",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns brain-based e-learning environments or the Egyptian fifth-grade study in the reference."
+    },
+    {
+      "pair_id": "ar-059",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's design, instruments (Torrance scale, crossing-figures test), sample of 92 and results are absent."
+    },
+    {
+      "pair_id": "ar-062",
+      "metric": "answer_relevancy",
+      "value": 0.85,
+      "reason": "The answer directly profiles Talabuga Khan and his role in Golden Horde politics, as asked."
+    },
+    {
+      "pair_id": "ar-062",
+      "metric": "faithfulness",
+      "value": 0.15,
+      "reason": "Only the remarks that [2] concerns Batu, [3] the later disintegration and [5], [7] are off-topic are supported; all biographical, campaign and source details on Talabuga are outside the contexts."
+    },
+    {
+      "pair_id": "ar-062",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage mentions Talabuga Khan, his Ilkhanid war or the Hungarian campaign."
+    },
+    {
+      "pair_id": "ar-062",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's claims about Talabuga as sixth ruler and his wars with the Ilkhanate and in Hungary are absent from the contexts."
+    },
+    {
+      "pair_id": "ar-066",
+      "metric": "answer_relevancy",
+      "value": 0.6,
+      "reason": "The answer builds a framework, hypotheses and method around entrepreneurial marketing and marketing performance, but treats the title as a request for a proposal rather than addressing the role itself in depth."
+    },
+    {
+      "pair_id": "ar-066",
+      "metric": "faithfulness",
+      "value": 0.85,
+      "reason": "Effects and mediators attributed to [1], [2], [3], [4], [6] and the PLS-SEM use are supported, but the claim that all sources are peer-reviewed and the country list for [3] are not in the contexts."
+    },
+    {
+      "pair_id": "ar-066",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage states the reference's point about a constantly changing business environment and opportunity-seeking making marketing performance a key goal."
+    },
+    {
+      "pair_id": "ar-066",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's claims about environmental change, opportunity capture and growth in firm numbers are absent from the contexts."
+    },
+    {
+      "pair_id": "ar-068",
+      "metric": "answer_relevancy",
+      "value": 0.4,
+      "reason": "The answer is in English to an Arabic question, opens by replying to a non-existent earlier turn, and gives a design and comparator findings rather than any measurement of Baghdad's library."
+    },
+    {
+      "pair_id": "ar-068",
+      "metric": "faithfulness",
+      "value": 0.85,
+      "reason": "The LibQUAL+ description, gap definitions, response rates and Delhi, Kharazmi and FRI findings match the passages, but the reference to a 'previous version', the ARL-universities norming label and the staff-service pattern (contradicted by [7]) are unsupported."
+    },
+    {
+      "pair_id": "ar-068",
+      "metric": "context_precision",
+      "value": 0.5,
+      "reason": "The first-ranked passage defines the adequacy and superiority gaps the reference's finding uses, which is only partly useful; nothing concerns the Baghdad library itself."
+    },
+    {
+      "pair_id": "ar-068",
+      "metric": "context_recall",
+      "value": 0.1,
+      "reason": "Only the generic gap concepts are recoverable; the Baghdad application, the 75/68 sample, the case method and the gap finding for that library are absent."
+    },
+    {
+      "pair_id": "ar-070",
+      "metric": "answer_relevancy",
+      "value": 0.35,
+      "reason": "The answer asks what the user wants and maps loosely related passages, without addressing the economic and environmental returns or adoption drivers of the practices package."
+    },
+    {
+      "pair_id": "ar-070",
+      "metric": "faithfulness",
+      "value": 0.95,
+      "reason": "The descriptions of [1], [2] and [6] (Landsat indices, AKIS pathways, mango panel model, 75% of area) and the stated gap are accurate."
+    },
+    {
+      "pair_id": "ar-070",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage addresses Dakahlia's importance in wheat, maize and cotton or input-price inflation."
+    },
+    {
+      "pair_id": "ar-070",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's claims about Dakahlia's crop importance and rising input prices and wages are absent from the contexts."
+    },
+    {
+      "pair_id": "ar-073",
+      "metric": "answer_relevancy",
+      "value": 0.5,
+      "reason": "The answer addresses the salicylic-acid part with yield figures but cannot address irrigation water source or proline, two of the three factors asked about."
+    },
+    {
+      "pair_id": "ar-073",
+      "metric": "faithfulness",
+      "value": 0.75,
+      "reason": "The salicylic-acid, boron and selenium figures are quoted accurately, but the claim that no excerpt mentions proline is false ([3] reports proline content) and the 'alkaline soil' description of [4] is not in the passage."
+    },
+    {
+      "pair_id": "ar-073",
+      "metric": "context_precision",
+      "value": 1.0,
+      "reason": "The first-ranked passage (salicylic acid on linseed under irrigation regimes) is the only one useful for the reference."
+    },
+    {
+      "pair_id": "ar-073",
+      "metric": "context_recall",
+      "value": 0.2,
+      "reason": "Only the salicylic-acid-on-flax-yield element is partly recoverable; the Anbar field trial, 2019/2020 season, river versus well water and proline spraying are absent."
+    },
+    {
+      "pair_id": "ar-075",
+      "metric": "answer_relevancy",
+      "value": 0.65,
+      "reason": "The answer engages SWF effects on growth and PIF specifically, but concedes it cannot measure PIF's growth effect and leans on other countries' evidence."
+    },
+    {
+      "pair_id": "ar-075",
+      "metric": "faithfulness",
+      "value": 0.8,
+      "reason": "Quotes and figures from [1], [2], [5], [6] and the version discrepancy are accurate, but the claims that all materials are non-peer-reviewed preprints and that Saudi Arabia appears only qualitatively are not supported ([1] runs quantitative panel models including PIF)."
+    },
+    {
+      "pair_id": "ar-075",
+      "metric": "context_precision",
+      "value": 0.6,
+      "reason": "Passage 1 (PIF and SWF-led diversification) is first-ranked and partly useful and passage 5 (PIF diversification) partly useful at rank 5; the duplicate Norway/Singapore passages between them are not."
+    },
+    {
+      "pair_id": "ar-075",
+      "metric": "context_recall",
+      "value": 0.3,
+      "reason": "The role of SWFs and PIF in diversification is partly present, but diversifying investments outside the national economy and preserving wealth for future generations are absent."
+    },
+    {
+      "pair_id": "ar-077",
+      "metric": "answer_relevancy",
+      "value": 0.45,
+      "reason": "The answer summarises mixed literature findings and asks what is needed, without addressing the Iraqi-Jordanian comparison the question names."
+    },
+    {
+      "pair_id": "ar-077",
+      "metric": "faithfulness",
+      "value": 0.9,
+      "reason": "The findings attributed to [1], [2], [4], [5], [6], [7], [8] and the Indonesia/Pakistan origin are accurate; only the claim that [1] and [8] are unrefereed preprints is unsupported."
+    },
+    {
+      "pair_id": "ar-077",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns Iraqi or Jordanian firms, the distinctive element of the reference's aim."
+    },
+    {
+      "pair_id": "ar-077",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's aim, studying capital structure and firm value in Iraqi and Jordanian manufacturing firms, is not in the contexts."
+    },
+    {
+      "pair_id": "ar-082",
+      "metric": "answer_relevancy",
+      "value": 0.3,
+      "reason": "The answer says the material does not cover the topic and offers only a general sketch of al-Kafi and how such a study would proceed, without addressing ta'wil of Quranic words in al-Kafi."
+    },
+    {
+      "pair_id": "ar-082",
+      "metric": "faithfulness",
+      "value": 0.3,
+      "reason": "The description of [1] (Quranic readings in al-Mu'afa's al-Jalis al-Salih al-Kafi) is supported, but al-Mu'afa's death date and all claims about al-Kulayni and al-Kafi are outside the contexts."
+    },
+    {
+      "pair_id": "ar-082",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns al-Kulayni's al-Kafi or its Quranic ta'wil."
+    },
+    {
+      "pair_id": "ar-082",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's claims about al-Kafi's importance and al-Kulayni's ta'wil are absent from the contexts."
+    },
+    {
+      "pair_id": "ar-084",
+      "metric": "answer_relevancy",
+      "value": 0.45,
+      "reason": "The answer gathers related points on Ibn Hisham's method and guesses at the meaning of al-shahid al-nazir, but cannot explain its function for core grammar rules and ends by asking what is wanted."
+    },
+    {
+      "pair_id": "ar-084",
+      "metric": "faithfulness",
+      "value": 0.75,
+      "reason": "Points drawn from [1], [5], [6], [7] are accurate, but the identification of [4]'s author as Ibn Hisham al-Basri (d. 218) and the general definitions of shahid and nazir are not in the contexts."
+    },
+    {
+      "pair_id": "ar-084",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage discusses the nazir citation that follows the original citation, which is the reference's subject."
+    },
+    {
+      "pair_id": "ar-084",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's definitions of nazir and mathil and its finding on original versus subsidiary grammar rules are absent."
+    },
+    {
+      "pair_id": "ar-087",
+      "metric": "answer_relevancy",
+      "value": 0.65,
+      "reason": "The answer lays out an analytical structure for the illicit-gain offence under Law 62/1975, but opens by replying to a non-existent earlier turn, cannot address the 2015 amendment, and adds an unprompted Jordan aside."
+    },
+    {
+      "pair_id": "ar-087",
+      "metric": "faithfulness",
+      "value": 0.3,
+      "reason": "The UNCAC optional-criminalisation point, the three conventions in [2] and the Ethiopia quotes from [4] are supported, but the quoted titles of [1] and [3] do not appear in the passages and all Egyptian-law content is from outside the contexts."
+    },
+    {
+      "pair_id": "ar-087",
+      "metric": "context_precision",
+      "value": 0.7,
+      "reason": "Passages 1, 2 and 4 present illicit enrichment by public officials as an anti-corruption offence, which partly supports the reference; passage 3 is not useful."
+    },
+    {
+      "pair_id": "ar-087",
+      "metric": "context_recall",
+      "value": 0.5,
+      "reason": "The anti-corruption purpose regarding public officials is recoverable, but protecting public money specifically is not stated."
+    },
+    {
+      "pair_id": "ar-089",
+      "metric": "answer_relevancy",
+      "value": 0.35,
+      "reason": "The answer says it cannot confirm or deny the programme's effectiveness and only reviews adjacent evidence, giving a weak response to the question."
+    },
+    {
+      "pair_id": "ar-089",
+      "metric": "faithfulness",
+      "value": 0.85,
+      "reason": "The details of [1], [2], [3], [4] and the near-duplicate passages are accurate, but the claim that most sources are unrefereed manuscripts and the 'reading difficulties' label for [1] are not supported."
+    },
+    {
+      "pair_id": "ar-089",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns a self-regulation programme for mindfulness in kindergarteners with learning difficulties."
+    },
+    {
+      "pair_id": "ar-089",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's stated aim is not found in any passage."
+    },
+    {
+      "pair_id": "ar-091",
+      "metric": "answer_relevancy",
+      "value": 0.5,
+      "reason": "The answer gives comparative interceptive-treatment-need figures for mixed dentition but explicitly cannot speak to Syrian children, the population asked about."
+    },
+    {
+      "pair_id": "ar-091",
+      "metric": "faithfulness",
+      "value": 0.95,
+      "reason": "All percentages, the gender, age and parental-perception findings, and the index names match the passages."
+    },
+    {
+      "pair_id": "ar-091",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns Syrian children, malocclusion types or the appliances used, which the reference describes."
+    },
+    {
+      "pair_id": "ar-091",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's aim on Syrian malocclusion prevalence, types and appliances is absent from the contexts."
+    },
+    {
+      "pair_id": "ar-094",
+      "metric": "answer_relevancy",
+      "value": 0.35,
+      "reason": "The answer, in Levantine dialect to a formal question, offers background kinematics and measurement studies but cannot address balance training's effect on moments, momentum or performance."
+    },
+    {
+      "pair_id": "ar-094",
+      "metric": "faithfulness",
+      "value": 0.85,
+      "reason": "Findings from [1], [2], [3], [4], [6] and the off-topic status of [5] are accurate, but calling [1] a non-peer-reviewed preprint and the inverse-dynamics remark are not from the contexts, and decathletes are mistranslated."
+    },
+    {
+      "pair_id": "ar-094",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns balance training or instantaneous moments and momentum in the hurdle stride."
+    },
+    {
+      "pair_id": "ar-094",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's balance-training intervention, 8-athlete sample, hurdles 1-5-10 and moment/momentum results are absent."
+    },
+    {
+      "pair_id": "ar-097",
+      "metric": "answer_relevancy",
+      "value": 0.35,
+      "reason": "The answer says no source tests VR on the underhand serve and offers only two indirect evidence lines, without addressing the effect asked about."
+    },
+    {
+      "pair_id": "ar-097",
+      "metric": "faithfulness",
+      "value": 0.95,
+      "reason": "Every quote and description of [1] to [5] is traceable to the passages and the stated gap is accurate."
+    },
+    {
+      "pair_id": "ar-097",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns educational technology in physical education as described by al-Sayeh (2004), which is the reference's content."
+    },
+    {
+      "pair_id": "ar-097",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's claim about interactive image, motion and sound programmes in physical education is absent from the contexts."
+    },
+    {
+      "pair_id": "ar-100",
+      "metric": "answer_relevancy",
+      "value": 0.5,
+      "reason": "The answer frames both variables and a testable hypothesis but has no evidence on the effect in the Najaf directorate and ends by asking what to do."
+    },
+    {
+      "pair_id": "ar-100",
+      "metric": "faithfulness",
+      "value": 0.85,
+      "reason": "Points from [1], [2], [3], [4], [5] are supported (the equation of inspirational leadership with inspirational motivation is interpretive), but the claim that [6] is listed as an unrefereed draft is not in the contexts."
+    },
+    {
+      "pair_id": "ar-100",
+      "metric": "context_precision",
+      "value": 0.0,
+      "reason": "No passage concerns the Najaf civil-status directorate study or the inspirational-leadership/strategic-vigilance relationship it tests."
+    },
+    {
+      "pair_id": "ar-100",
+      "metric": "context_recall",
+      "value": 0.0,
+      "reason": "The reference's aim, descriptive-analytic method and sampled departments are absent from the contexts."
+    },
+    {
+      "pair_id": "ar-103",
+      "metric": "answer_relevancy",
+      "value": 0.8,
+      "reason": "The answer directly analyses Iraqi bank credit and its role in growth, though it cannot cover 2021 and spends part of its length on other countries."
+    },
+    {
+      "pair_id": "ar-103",
+      "metric": "faithfulness",
+      "value": 0.85,
+      "reason": "Quotes from [1], [2], [3], [4], [5], [6], [8] are accurate, but the peer-review and preprint classifications attributed to [2] and [5]-[8] do not appear in the passages."
+    },
+    {
+      "pair_id": "ar-103",
+      "metric": "context_precision",
+      "value": 0.9,
+      "reason": "The two top-ranked passages are the Iraqi bank-credit studies, the only ones partly useful for the reference."
+    },
+    {
+      "pair_id": "ar-103",
+      "metric": "context_recall",
+      "value": 0.35,
+      "reason": "The analysis of bank credit's role in Iraqi growth from 2004 is partly present via [1], but the 2004-2021 trend and direction analysis of total credit and the stated importance and reforms are absent."
+    },
+    {
+      "pair_id": "ar-105",
+      "metric": "answer_relevancy",
+      "value": 0.9,
+      "reason": "The answer squarely summarises the aim, agents and results of the cowpea root-rot control study named in the question, with a brief dialect lapse at the end."
+    },
+    {
+      "pair_id": "ar-105",
+      "metric": "faithfulness",
+      "value": 0.95,
+      "reason": "All aims, isolates, inhibition and greenhouse figures match passage [6]; only the hedged VITEK 2 guess goes beyond the context."
+    },
+    {
+      "pair_id": "ar-105",
+      "metric": "context_precision",
+      "value": 0.17,
+      "reason": "The only passage containing the reference is ranked sixth, below five non-matching cowpea root-rot passages."
+    },
+    {
+      "pair_id": "ar-105",
+      "metric": "context_recall",
+      "value": 1.0,
+      "reason": "The reference sentence appears verbatim at the start of passage [6]."
+    }
+  ]
+}

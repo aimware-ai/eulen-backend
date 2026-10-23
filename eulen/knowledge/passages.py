@@ -9,9 +9,10 @@ each passage's own text with a number, its source's plain-language description a
 document title and page, and — where nothing was retrieved — `NOTHING_FOUND` plus one
 `STATE_NOTES` sentence per source that was consulted.
 
-**Token effect:** the framing is about 130 tokens; the passages are whatever was
-retrieved, bounded by `retrieval_top_k` and by §8.4's priority-4 truncation, so on the
-order of 2,000–4,000 tokens on a grounded turn at eight passages and near zero on an
+**Token effect:** the framing is about 210 tokens (213 by `inference.context`'s count; 182
+before the 2026-10-22 rule that the label line above a passage is not quotable); the passages
+are whatever was retrieved, bounded by `retrieval_top_k` and by §8.4's priority-4 truncation,
+so on the order of 2,000–4,000 tokens on a grounded turn at eight passages and near zero on an
 ungrounded one. The framing earns its cost twice over: `CITATION_INSTRUCTION` is what
 makes §10.12's substring check have something to check, and without it every grounded
 answer would need a regeneration to acquire citations rather than to correct them.
@@ -82,7 +83,8 @@ CITATION_INSTRUCTION: Final = (
     '"the exact words" [2]. Where the passage shows a page, include it: "the exact '
     'words" [2, p. 14]. Only cite a number listed below, only quote words that are '
     "actually in the passage you cite, and never cite a page other than the one that "
-    "passage came from."
+    "passage came from. The line above each passage, naming its kind of source and its "
+    "title, describes the passage and is not part of it, so never quote it."
 )
 """What makes §10.12's guarantee checkable in code rather than promised in a prompt.
 
@@ -96,6 +98,13 @@ enforcer would otherwise have to catch after the fact — an invented number, a 
 presented as a quotation, and a page borrowed from a neighbouring passage — and a
 regeneration costs Eulen a whole answer's tokens (§18.9 Group B) while a clause costs
 about twenty.
+
+**The label line is named as unquotable** (2026-10-22). Each passage sits under a line
+`rendered` writes: its number, its kind of source, and its title and page. That line is
+Eulen's description, not the document's text, and verification checks a quotation against
+the chunk's text. A model quoting the label therefore cannot verify. One replay of the
+uncited gold answers showed it quoting "peer-reviewed or preprint literature" (the academic
+rung's own description) as passage 2, twice, until the answer was released uncited.
 
 **ASCII brackets and Western digits in both languages, deliberately.** §22.1 makes Arabic
 an equal language and this instruction is read for Arabic turns too; asking for `[٢]`
@@ -256,6 +265,21 @@ than one dressed to look complete.
 """
 
 
+def rendered(index: int, passage: Passage) -> str:
+    """One passage exactly as the model reads it: its number, the kind of source it came
+    from, its title and page, and its text.
+
+    The label is part of what the model was given, not decoration. §22.4 asks the answer to
+    say what kind of source it rests on, and the citation contract names passages by these
+    numbers, so a record of what the model saw (`tools.gold_answers`, which Tier 2 judges)
+    must carry the label as well as the text.
+    """
+    where = passage.document_title.strip()[:MAX_TITLE_CHARACTERS]
+    if passage.page is not None:
+        where = f"{where}, p. {passage.page}"
+    return f"({index}) {passage.disclosure} — {defang(where)}\n{defang(passage.text)}"
+
+
 def render(passages: Sequence[Passage]) -> str:
     """The numbered passages, in the order they are cited by.
 
@@ -263,13 +287,7 @@ def render(passages: Sequence[Passage]) -> str:
     zero-based citation is the off-by-one nobody notices until an answer cites the wrong
     textbook.
     """
-    blocks: list[str] = []
-    for index, passage in enumerate(passages, start=1):
-        where = passage.document_title.strip()[:MAX_TITLE_CHARACTERS]
-        if passage.page is not None:
-            where = f"{where}, p. {passage.page}"
-        blocks.append(f"({index}) {passage.disclosure} — {defang(where)}\n{defang(passage.text)}")
-    return "\n\n".join(blocks)
+    return "\n\n".join(rendered(index, passage) for index, passage in enumerate(passages, start=1))
 
 
 def block(
@@ -416,5 +434,6 @@ __all__ = [
     "block",
     "defang",
     "render",
+    "rendered",
     "token_ceiling",
 ]

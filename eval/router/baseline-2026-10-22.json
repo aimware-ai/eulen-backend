@@ -1,0 +1,277 @@
+{
+  "label": "baseline-2026-10-22",
+  "measured_from": "2026-10-21T23:58:17.658999+00:00",
+  "measured_to": "2026-10-22T00:20:14.358828+00:00",
+  "commit": "e6ab6c4af7048c7da4da9881ad18a350d0149c9d",
+  "dirty": false,
+  "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "provider": "deepinfra",
+  "price_version": "80e140d6e827",
+  "router_instruction_sha256": "1f46bbe1faf8ea3ed882a7303ad7659db16231f17bdf98be0c25364e5f5238d9",
+  "escalation_clause_sha256": "09e24e71ccfee2d1a5c2cd0c99d8435b9a4669e035624a607e4e0096180daab0",
+  "decision_schema_sha256": "92f7de7c530c9cbeee6f57b57b058a6f65feba346d1de9203c03c5db6401c40e",
+  "sets": [
+    "gold",
+    "c4",
+    "conversational"
+  ],
+  "concurrency": 8,
+  "cases": 811,
+  "failures": [],
+  "events": "eval/router/runs/baseline-2026-10-22.jsonl",
+  "summary": {
+    "gold:en": {
+      "cases": 106,
+      "fell_back": 0,
+      "retrieve_expected": 106,
+      "retrieved_when_expected": 98,
+      "retrieval_recall": 0.9245,
+      "missed": [
+        "en-004",
+        "en-027",
+        "en-037",
+        "en-042",
+        "en-051",
+        "en-068",
+        "en-076",
+        "en-085"
+      ],
+      "no_retrieval_expected": 0,
+      "not_retrieved_when_expected": 0,
+      "no_retrieval_specificity": null,
+      "over_retrieved": [],
+      "output_tokens": {
+        "p50": 388,
+        "p95": 720,
+        "p99": 895,
+        "max": 1047
+      },
+      "latency_ms": {
+        "p50": 10232,
+        "p95": 22285,
+        "p99": 25207,
+        "max": 27070
+      },
+      "cost_usd": "0.013245"
+    },
+    "gold:ar": {
+      "cases": 105,
+      "fell_back": 0,
+      "retrieve_expected": 105,
+      "retrieved_when_expected": 105,
+      "retrieval_recall": 1.0,
+      "missed": [],
+      "no_retrieval_expected": 0,
+      "not_retrieved_when_expected": 0,
+      "no_retrieval_specificity": null,
+      "over_retrieved": [],
+      "output_tokens": {
+        "p50": 417,
+        "p95": 995,
+        "p99": 1123,
+        "max": 1239
+      },
+      "latency_ms": {
+        "p50": 11506,
+        "p95": 26802,
+        "p99": 30944,
+        "max": 32922
+      },
+      "cost_usd": "0.013361"
+    },
+    "c4:en": {
+      "cases": 250,
+      "fell_back": 1,
+      "retrieve_expected": 249,
+      "retrieved_when_expected": 214,
+      "retrieval_recall": 0.8594,
+      "missed": [
+        "cf-en-002",
+        "cf-en-014",
+        "cf-en-019",
+        "cf-en-032",
+        "cf-en-040",
+        "cf-en-051",
+        "en-02",
+        "en-06",
+        "en-10",
+        "en-12",
+        "en-18",
+        "en-23",
+        "en-27",
+        "en-28",
+        "en-29",
+        "en-37",
+        "en-48",
+        "ho-en-015",
+        "ho-en-016",
+        "ho-en-021",
+        "ho-en-023",
+        "ho-en-028",
+        "ho-en-031",
+        "ho-en-032",
+        "ho-en-033",
+        "ho-en-034",
+        "ho-en-035",
+        "ho-en-037",
+        "ho-en-038",
+        "ho-en-039",
+        "ho-en-040",
+        "ho-en-045",
+        "ho-en-053",
+        "ho-en-055",
+        "ho-en-088"
+      ],
+      "no_retrieval_expected": 0,
+      "not_retrieved_when_expected": 0,
+      "no_retrieval_specificity": null,
+      "over_retrieved": [],
+      "output_tokens": {
+        "p50": 311,
+        "p95": 653,
+        "p99": 1123,
+        "max": 16000
+      },
+      "latency_ms": {
+        "p50": 9306,
+        "p95": 20305,
+        "p99": 28642,
+        "max": 208044
+      },
+      "cost_usd": "0.030365"
+    },
+    "c4:ar": {
+      "cases": 250,
+      "fell_back": 1,
+      "retrieve_expected": 249,
+      "retrieved_when_expected": 220,
+      "retrieval_recall": 0.8835,
+      "missed": [
+        "ar-02",
+        "ar-05",
+        "ar-06",
+        "ar-07",
+        "ar-13",
+        "ar-14",
+        "ar-16",
+        "ar-17",
+        "ar-18",
+        "ar-20",
+        "cf-ar-013",
+        "cf-ar-021",
+        "cf-ar-032",
+        "cf-ar-038",
+        "cf-ar-039",
+        "cf-ar-054",
+        "cf-ar-085",
+        "ho-ar-016",
+        "ho-ar-020",
+        "ho-ar-021",
+        "ho-ar-027",
+        "ho-ar-031",
+        "ho-ar-032",
+        "ho-ar-033",
+        "ho-ar-034",
+        "ho-ar-036",
+        "ho-ar-038",
+        "ho-ar-084",
+        "ho-ar-098"
+      ],
+      "no_retrieval_expected": 0,
+      "not_retrieved_when_expected": 0,
+      "no_retrieval_specificity": null,
+      "over_retrieved": [],
+      "output_tokens": {
+        "p50": 340,
+        "p95": 942,
+        "p99": 1620,
+        "max": 16000
+      },
+      "latency_ms": {
+        "p50": 11023,
+        "p95": 25672,
+        "p99": 42598,
+        "max": 291504
+      },
+      "cost_usd": "0.030891"
+    },
+    "conversational:en": {
+      "cases": 50,
+      "fell_back": 0,
+      "retrieve_expected": 19,
+      "retrieved_when_expected": 13,
+      "retrieval_recall": 0.6842,
+      "missed": [
+        "cv-en-032",
+        "cv-en-037",
+        "cv-en-044",
+        "cv-en-045",
+        "cv-en-047",
+        "cv-en-048"
+      ],
+      "no_retrieval_expected": 31,
+      "not_retrieved_when_expected": 25,
+      "no_retrieval_specificity": 0.8065,
+      "over_retrieved": [
+        "cv-en-011",
+        "cv-en-012",
+        "cv-en-019",
+        "cv-en-024",
+        "cv-en-028",
+        "cv-en-031"
+      ],
+      "output_tokens": {
+        "p50": 160,
+        "p95": 543,
+        "p99": 973,
+        "max": 973
+      },
+      "latency_ms": {
+        "p50": 5111,
+        "p95": 17179,
+        "p99": 23081,
+        "max": 23081
+      },
+      "cost_usd": "0.004494"
+    },
+    "conversational:ar": {
+      "cases": 50,
+      "fell_back": 0,
+      "retrieve_expected": 19,
+      "retrieved_when_expected": 11,
+      "retrieval_recall": 0.5789,
+      "missed": [
+        "cv-ar-032",
+        "cv-ar-034",
+        "cv-ar-037",
+        "cv-ar-038",
+        "cv-ar-044",
+        "cv-ar-048",
+        "cv-ar-049",
+        "cv-ar-050"
+      ],
+      "no_retrieval_expected": 31,
+      "not_retrieved_when_expected": 27,
+      "no_retrieval_specificity": 0.871,
+      "over_retrieved": [
+        "cv-ar-003",
+        "cv-ar-010",
+        "cv-ar-016",
+        "cv-ar-018"
+      ],
+      "output_tokens": {
+        "p50": 174,
+        "p95": 429,
+        "p99": 635,
+        "max": 635
+      },
+      "latency_ms": {
+        "p50": 5362,
+        "p95": 14231,
+        "p99": 18427,
+        "max": 18427
+      },
+      "cost_usd": "0.004005"
+    }
+  }
+}

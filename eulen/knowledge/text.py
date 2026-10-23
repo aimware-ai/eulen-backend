@@ -17,14 +17,16 @@ documents — and is exactly why §10.13 scores every metric per language rather
 aggregate.
 
 **The normalisation in `comparable` is the narrowest one that keeps §10.12 a real check.**
-§10.12 specifies a **literal substring** test, and this module does not widen it into a
-fuzzy match: nothing is stemmed, nothing is case-folded, no punctuation is stripped, and a
-paraphrase fails. What it does do is put both strings in the same Unicode normal form and
-collapse runs of whitespace — because the same Arabic sentence has two byte encodings that
-render identically, and because chunking replaces a line break inside a sentence with a
-space that the model, quoting what it read, will not reproduce. Both are the same string
-by every standard except bytes, and a check that failed on them would send Eulen into a
-corrective regeneration (§18.9 Group B) over an encoding.
+§10.12 specifies a **literal substring** test, and this module does not widen it into a fuzzy
+match: nothing is stemmed, nothing is case-folded but a quotation's first letter (`contains`),
+no punctuation is stripped, and a paraphrase fails. What it does do is put both strings in the
+same Unicode normal form, collapse runs of whitespace, drop characters that render as nothing,
+and read the typographic apostrophe and hyphen as their keyboard forms — because the same Arabic
+sentence has two byte encodings that render identically, because chunking replaces a line break
+inside a sentence with a space that the model, quoting what it read, will not reproduce, and
+because a model writes "robot's" where the page printed "robot’s". Each is the same string to a
+reader, and a check that failed on them would send Eulen into a corrective regeneration (§18.9
+Group B) over an encoding.
 
 **Where a chunk may be cut is that same question, asked on the way in.** A cut made at a
 character count lands inside a word about as often as not, and the pieces either side of it put
@@ -70,6 +72,29 @@ upstream language flags are demonstrably noisy.
 """
 
 _WHITESPACE: Final = re.compile(r"\s+")
+
+_INVISIBLE: Final = re.compile("[­؜​‎‏‪-‮⁦-⁩﻿]")
+"""Characters that render as nothing: the soft hyphen, the bidirectional marks and controls
+(ALM, LRM, RLM, the embeddings and overrides, the isolates), the zero-width space and the byte
+order mark. A source can carry them between words a reader sees as adjacent. A gold abstract
+held a right-to-left mark inside "الأخذ ‏بالشفعة", and a model quoting what it read cannot
+reproduce what it cannot see. The zero-width joiner and non-joiner are not here: they change
+how Arabic and Persian letters join, so they are visible, and dropping them would equate two
+spellings."""
+
+_TYPOGRAPHIC: Final = str.maketrans(
+    {"\u2018": "'", "\u2019": "'", "\u02bc": "'", "\u2010": "-", "\u2011": "-"}
+)
+"""The typographic forms of the apostrophe and the hyphen, each read as its keyboard form.
+**[DECIDED — founder, 2026-10-22]**
+
+A typeset source prints the right single quotation mark (U+2019) as its apostrophe and the
+Unicode hyphen (U+2010) in a compound word; a model writes the keyboard apostrophe and
+hyphen-minus. 21 of the gold corpus's 403 chunks hold the curly apostrophe. A gold
+answer quoted one such passage word for word except the apostrophe, was shown the passage's
+exact words on the retry, wrote the keyboard apostrophe again, and was released uncited. These
+are one character in two typefaces, so a reader sees the same words. The dashes and the double
+quotation marks are not here: an en dash and a hyphen mean different things."""
 
 LETTER: Final = re.compile(r"[^\W\d_]", re.UNICODE)
 """Any alphabetic character of any script."""
@@ -200,17 +225,28 @@ def to_tsquery(configuration: str, query: str | Any) -> Any:
 def comparable(value: str) -> str:
     """One string, in the form §10.12's substring check compares (§10.12, §32.38).
 
-    NFC and collapsed whitespace, and **nothing else**. See this module's docstring: the
-    guarantee is a literal substring, so widening this function is widening the guarantee,
-    and a fuzzy match here would make `message_citations.verified` a record of something
-    weaker than what §6.2 promised.
+    NFC, collapsed whitespace and no invisible characters (`_INVISIBLE`), and **nothing
+    else**. See this module's docstring: the guarantee is a literal substring, so widening this
+    function is widening the guarantee, and a fuzzy match here would make
+    `message_citations.verified` a record of something weaker than what §6.2 promised.
 
     NFC rather than NFKC — the direction matters. NFKC folds compatibility characters, so
     a ligature or a presentation form would compare equal to its decomposition and a
     quotation would pass against text that does not literally contain it. NFC only
     composes what is canonically the same character, which is what "the same string" means.
+
+    **An invisible character is dropped for the reason whitespace is collapsed** (2026-10-22).
+    Two strings that differ only by a character that renders as nothing are the same string to
+    every reader. One of the 2026-10-22 generation's uncited Arabic answers had quoted its
+    passage exactly, except for a right-to-left mark the source held between two words.
+
+    **The one visible equation is typographic** (`_TYPOGRAPHIC`, founder decision 2026-10-22):
+    a curly apostrophe reads as the keyboard one and a Unicode hyphen as the keyboard hyphen.
+    Each mapping is one character to one, so an offset into this form is an offset into a
+    string of the same length.
     """
-    return _WHITESPACE.sub(" ", unicodedata.normalize("NFC", value)).strip()
+    folded = unicodedata.normalize("NFC", value).translate(_TYPOGRAPHIC)
+    return _WHITESPACE.sub(" ", _INVISIBLE.sub("", folded)).strip()
 
 
 def contains(haystack: str, needle: str) -> int:
@@ -221,13 +257,29 @@ def contains(haystack: str, needle: str) -> int:
     (§6.2's "the passage, not just a title"). The offset is into the **comparable** form of
     the chunk, which is what the check ran against — an offset into the raw text would be
     wrong by however many collapsed spaces preceded it, and silently so.
+
+    **The quotation's first letter may differ in case** (founder decision, 2026-10-22), and no
+    other character may. A writer lowercases a sentence's capital to fit the quotation into a
+    sentence of their own ("[T]he" in scholarly practice). Three of the four answers the
+    2026-10-22 generation released uncited quoted "bureaucracy is a notion…" for "Bureaucracy
+    is a notion…" or the like. A letter whose other case is not one character (`ß`) gets no
+    second try, so the offset stays exact.
     """
-    if not needle:
-        # An empty quotation is not a quotation. Returning a match at zero would make
-        # `""` verifiable against every chunk in the corpus, which is the cheapest
-        # possible way to defeat §10.12.
+    quote = comparable(needle)
+    if not quote:
+        # An empty quotation is not a quotation, and nor is one that is empty once compared
+        # (only whitespace or invisible marks). Returning a match at zero would make it
+        # verifiable against every chunk in the corpus, which is the cheapest possible way to
+        # defeat §10.12.
         return -1
-    return comparable(haystack).find(comparable(needle))
+    source = comparable(haystack)
+    found = source.find(quote)
+    if found < 0:
+        first = quote[0]
+        other = first.lower() if first.isupper() else first.upper()
+        if len(other) == 1 and other != first:
+            found = source.find(other + quote[1:])
+    return found
 
 
 def word_boundaries(value: str) -> tuple[int, ...]:
