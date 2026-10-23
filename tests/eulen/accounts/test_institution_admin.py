@@ -31,6 +31,7 @@ from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Tier
 from eulen.data.engine import Database
 from tests.conftest import StubIdentityProvider, bearer
+from tests.eulen.accounts.institution_terms import contract
 
 ADMIN_TOKEN = "admin-token"
 SEATS = "/v1/institution/seats"
@@ -51,7 +52,12 @@ async def institution(database: Database, admin: uuid.UUID) -> ProvisionedSeats:
     """A three-seat institution the admin account administers."""
     async with database.session() as session:
         provisioned = await provision(
-            session, name="University of Jordan", tier=Tier.MACH, seats=3, admin_user_id=admin
+            session,
+            **contract(),
+            name="University of Jordan",
+            tier=Tier.MACH,
+            seats=3,
+            admin_user_id=admin,
         )
         session.expunge_all()
         return provisioned
@@ -190,7 +196,12 @@ async def test_a_second_institution_is_invisible(
     other_admin = await _student(api, identity, token="other", email="registrar@yu.edu.jo")
     async with database.session() as session:
         await provision(
-            session, name="Yarmouk University", tier=Tier.ESCAPE, seats=5, admin_user_id=other_admin
+            session,
+            **contract(),
+            name="Yarmouk University",
+            tier=Tier.ESCAPE,
+            seats=5,
+            admin_user_id=other_admin,
         )
 
     response = await api.get(SEATS, headers=bearer(ADMIN_TOKEN))
@@ -328,7 +339,12 @@ async def test_another_institutions_students_are_not_counted(
     other_admin = await _student(api, identity, token="other", email="registrar@yu.edu.jo")
     async with database.session() as session:
         elsewhere = await provision(
-            session, name="Yarmouk University", tier=Tier.MACH, seats=2, admin_user_id=other_admin
+            session,
+            **contract(),
+            name="Yarmouk University",
+            tier=Tier.MACH,
+            seats=2,
+            admin_user_id=other_admin,
         )
         session.expunge_all()
 

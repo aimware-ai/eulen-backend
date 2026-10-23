@@ -104,7 +104,7 @@ from eulen.agent.models import (
     TaskRun,
 )
 from eulen.analytics.models import AccountExport, AccountExportStatus
-from eulen.billing.models import OveragePurchase
+from eulen.billing.models import OveragePurchase, SeatFallbackCharge, SeatFallbackConsent
 from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import Generation, Message, MessageCitation, Thread, TurnRequest
 from eulen.data.base import Base
@@ -273,6 +273,12 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
         "Reference data: the institutional customer, which is not the subject. A seat the "
         "account *holds* is exported (`institution_seats`)."
     ),
+    "institution_events": (
+        "The institutional customer's own history — an operator's lapses and renewals and "
+        "Stripe's reports on the institution's invoice (§32.101). About the counterparty, "
+        "never about a student; what a seat's end did to this account is in "
+        "`entitlement_snapshots`."
+    ),
     "source_records": (
         "The shared external-source cache (§10.7): DOI metadata fetched for whoever asked first. "
         "An account's own fetches are in `retrieval_events`."
@@ -425,6 +431,23 @@ def extracts(subject_user_id: uuid.UUID) -> tuple[tuple[str, Select[Any]], ...]:
         (
             "overage_purchases",
             select(OveragePurchase).where(OveragePurchase.user_id == subject_user_id),
+        ),
+        # What the account agreed to about its own card carrying a seat on, and every charge
+        # that agreement led to (§32.101). The charges are scoped through the seats the
+        # subject redeemed, for the reason `institution_seats` above is.
+        (
+            "seat_fallback_consents",
+            select(SeatFallbackConsent).where(SeatFallbackConsent.user_id == subject_user_id),
+        ),
+        (
+            "seat_fallback_charges",
+            select(SeatFallbackCharge).where(
+                SeatFallbackCharge.seat_id.in_(
+                    select(InstitutionSeat.id)
+                    .where(InstitutionSeat.redeemed_by_user_id == subject_user_id)
+                    .scalar_subquery()
+                )
+            ),
         ),
         ("threads", select(Thread).where(Thread.user_id == subject_user_id)),
         ("messages", select(Message).where(subjects_messages).order_by(Message.created_at)),

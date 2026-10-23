@@ -67,6 +67,7 @@ from eulen.billing.stripe_gateway import PriceRef, StripeGateway
 from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
 from tests.conftest import StubIdentityProvider, bearer
+from tests.eulen.accounts.institution_terms import contract
 
 TOKEN = "student-token"
 MACH_MONTH = "price_mach_month_test"
@@ -571,7 +572,11 @@ async def keys(database: Database) -> tuple[uuid.UUID, tuple[str, ...]]:
     """A provisioned institution and its plaintext activation keys (§19.6)."""
     async with database.session() as session:
         provisioned = await provision(
-            session, name="Jordan University of Science and Technology", tier=Tier.MACH, seats=2
+            session,
+            **contract(),
+            name="Jordan University of Science and Technology",
+            tier=Tier.MACH,
+            seats=2,
         )
         return provisioned.institution.id, provisioned.keys
 
@@ -929,7 +934,10 @@ async def test_a_lapsed_card_subscription_does_not_block_a_seat(
         subscription = await resolve(session, student)
     assert subscription.status is SubscriptionStatus.INSTITUTIONAL
     assert subscription.stripe_subscription_id is None
-    assert subscription.current_period_end is None
+    # The period it names is the seat's own term (§32.101), never the ended plan's.
+    assert subscription.current_period_end == datetime.fromisoformat(
+        response.json()["paid_through"]
+    )
     # The customer is kept: §19.6 wants the billing surface reachable for a seat holder,
     # and the invoice history under that customer is the student's own.
     assert subscription.stripe_customer_id == "cus_lapsed"
