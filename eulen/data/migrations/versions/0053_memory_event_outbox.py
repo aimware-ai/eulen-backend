@@ -1,7 +1,7 @@
 """The outbox in front of the memory event log
 
-Revision ID: 0047
-Revises: 0046
+Revision ID: 0053
+Revises: 0052
 Created: 2026-10-22
 
 **Expand-only** (§30.4): one new table, which the previous application version neither reads
@@ -31,8 +31,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0047"
-down_revision: str | None = "0046"
+revision: str = "0053"
+down_revision: str | None = "0052"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
