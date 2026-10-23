@@ -381,11 +381,15 @@ class TestAggregation:
 
         assert "(cost_kind = 'model_call' OR cost_kind = '')" in str(captured["query"])
 
-    async def test_auxiliary_and_primary_are_one_predicate_and_its_negation(self) -> None:
-        """The row this has to get right is a post-turn embedding: its purpose is `embedding`,
-        the same one an upload's chunks carry inside their own turn, so only the flag
-        separates it from work the student asked for. Two independent `sumIf`s would count it
-        on both sides, and the report would still add up while describing nothing."""
+    async def test_the_three_buckets_are_one_partition(self) -> None:
+        """A row is auxiliary by purpose first; what is left is post-turn work or the answer.
+
+        The distinction is the architecture's, not this report's: `auxiliary` is the five
+        purposes §9.4 rule 2 enumerates, and the memory embedding cannot join them — it is
+        `embedding`, a ComputePurpose. So it is counted in its own bucket rather than
+        relabelled, and the bucket is written once and interpolated into every aggregate,
+        which is what makes a title row (an auxiliary purpose *and* charged post-turn) land in
+        exactly one of the three sums."""
         captured: dict[str, object] = {}
 
         def respond(request: httpx2.Request) -> httpx2.Response:
@@ -399,12 +403,13 @@ class TestAggregation:
             turn_actions=TURN_ACTIONS,
         )
 
-        predicate = "(purpose IN ('router', 'title') OR coalesce(post_turn, 0) = 1)"
         query = str(captured["query"])
-        assert f"sumIf(toDecimal128(real_cost_usd, 10), {predicate}) AS auxiliary_cost_usd" in query
-        primary = f"sumIf(toDecimal128(real_cost_usd, 10), NOT {predicate}) AS primary_cost_usd"
-        assert primary in query
-        assert f"countIf({predicate}) AS auxiliary_calls" in query
+        bucket = "multiIf(purpose IN ('router', 'title'), 1, coalesce(post_turn, 0) = 1, 2, 3)"
+        assert f"{bucket} = 1) AS auxiliary_cost_usd" in query
+        assert f"countIf({bucket} = 1) AS auxiliary_calls" in query
+        assert f"{bucket} = 2) AS post_turn_cost_usd" in query
+        assert f"countIf({bucket} = 2) AS post_turn_calls" in query
+        assert f"{bucket} = 3) AS primary_cost_usd" in query
 
     async def test_absorbed_calls_are_not_part_of_the_students_charge(self) -> None:
         """A post-turn line on a released turn, and a discarded structured retry, both keep
@@ -445,7 +450,7 @@ class TestAggregation:
         )
 
         query = str(captured["query"])
-        assert "sumIf(toDecimal128(real_cost_usd, 10), coalesce(post_turn, 0) = 1)" in query
+        assert "multiIf(coalesce(post_turn, 0) = 1, 2, 3)" in query
         assert "purpose IN ()" not in query
 
     async def test_the_share_is_over_turns_and_not_every_reservation(self) -> None:

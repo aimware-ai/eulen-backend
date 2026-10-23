@@ -533,27 +533,43 @@ class ModelTotals:
 
 @dataclass(frozen=True, slots=True)
 class AuxiliaryShare:
-    """What the work around real turns cost, beside the turns' own answers (§32.57).
+    """What the work around real turns cost, beside the turns' own answers (§9.4, §11.3).
 
-    Every auxiliary call is charged to its turn exactly, like the answer (§18.3), so this is
-    no longer a coefficient's input: it is the monitored share of a turn's cost the student
-    did not ask for — the figure that says whether routing, remembering and titling have
-    grown relative to answering.
+    **Three buckets, because the product draws two distinctions and the report has to keep
+    both.** A turn's cost is its answer, the auxiliary calls §9.4 rule 2 enumerates
+    (routing, remembering, compacting, titling, suggesting a skill), and the post-turn work
+    those purposes cannot name — the memory embeddings, charged to the turn's retention
+    (§11.3). The first distinction is a purpose taxonomy; the second is the `post_turn` flag,
+    because an embedding carries `embedding`, a ComputePurpose that never creates a
+    generation row. Folding the embeddings into `auxiliary_cost_usd` would report them under
+    a name the architecture does not give them; leaving them out would report them as the
+    answer. So they are counted apart, and a consumer that wants "the work around the
+    answer" adds the two — no row is in more than one bucket.
+
+    Every auxiliary and post-turn call is charged to its turn exactly, like the answer
+    (§18.3), so none of this is a coefficient's input: it is the monitored share of a turn's
+    cost the student did not ask for.
     """
 
     turns: int
-    """Distinct reservations seen in the window — the denominator."""
+    """Distinct turn reservations seen in the window — the denominator."""
 
     auxiliary_calls: int
     """How many auxiliary calls those turns caused. Reported beside the cost because a
     coefficient that moved because the *number* of auxiliary calls changed is a different
     finding from one that moved because each got more expensive."""
 
+    post_turn_calls: int
+    """How many post-turn calls those turns caused that no auxiliary purpose names."""
+
     auxiliary_cost_usd: Decimal
+    post_turn_cost_usd: Decimal
+    """The memory embeddings: post-turn work outside `AUXILIARY_PURPOSES` (§11.3)."""
+
     primary_cost_usd: Decimal
-    """Everything that was not auxiliary — the turns' own generations. Carried so the
-    overhead can be read as a ratio as well as an absolute, which is the form §18.3's
-    "effective messages per window" question is actually asked in."""
+    """Everything that was neither — the turns' own generations. Carried so the overhead can
+    be read as a ratio as well as an absolute, which is the form §18.3's "effective messages
+    per window" question is actually asked in."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -899,11 +915,12 @@ class CostLedgerStream:
         auxiliary_purposes: frozenset[str],
         turn_actions: frozenset[str],
     ) -> AuxiliaryShare | None:
-        """Auxiliary spend against the turns that caused it (§32.57, §18.6).
+        """A turn's cost split into its answer, its auxiliary calls and its post-turn work
+        (§9.4, §11.3, §18.6).
 
-        Every auxiliary call carries the **triggering turn's** `reservation_id` (§18.6), so
-        grouping the stream over a set of reservations separates what a turn's own answer cost
-        from what the work around it cost.
+        Every auxiliary and post-turn call carries the **triggering turn's**
+        `reservation_id` (§18.6), so grouping the stream over a set of reservations separates
+        what a turn's own answer cost from what the work around it cost.
 
         **A turn is a message, not every reservation in the window.** `turns` counts
         reservations whose `action` is one the caller names as a turn, because the work this
@@ -914,11 +931,13 @@ class CostLedgerStream:
         (`_stream_lines(written, entry.action, …)`), so the judge, the title and both
         embeddings stay on the turn they belong to.
 
-        **A row is auxiliary when its purpose is one of the caller's, or when it is post-turn
-        work.** The memory embedding cannot be named by purpose — it is `embedding`, the
-        purpose an upload's chunks carry inside their own turn — so the two are one predicate
-        rather than two sums, and `primary_cost_usd` is that predicate's negation. A row with
-        both marks (`title`, charged after the answer) is therefore counted once.
+        **Three buckets, from one expression, so no row is counted twice.** `auxiliary` is a
+        purpose taxonomy — the five purposes §9.4 rule 2 enumerates — and no embedding carries
+        one: an embedding is `embedding`, a ComputePurpose. So a row is auxiliary by purpose
+        first; what is left is post-turn work (the memory embeddings §11.3 says the retention
+        pays for) or the answer itself. The bucket is written once and interpolated into every
+        aggregate, which is what keeps the three sums a partition rather than three
+        independent guesses at one.
 
         Rows written before `post_turn` existed read as false, so a window spanning that
         deploy counts their embeddings as primary: a classification that was never recorded
@@ -945,16 +964,16 @@ class CostLedgerStream:
         turns = ", ".join(f"'{action}'" for action in sorted(turn_actions))
         if auxiliary_purposes:
             auxiliary = ", ".join(f"'{purpose}'" for purpose in sorted(auxiliary_purposes))
-            classified = f"(purpose IN ({auxiliary}) OR coalesce(post_turn, 0) = 1)"
+            bucket = f"multiIf(purpose IN ({auxiliary}), 1, coalesce(post_turn, 0) = 1, 2, 3)"
         else:
-            classified = "coalesce(post_turn, 0) = 1"
+            bucket = "multiIf(coalesce(post_turn, 0) = 1, 2, 3)"
         query = (
             "SELECT countDistinct(reservation_id) AS turns, "
-            f"sumIf(toDecimal128(real_cost_usd, 10), {classified}) "
-            "AS auxiliary_cost_usd, "
-            f"sumIf(toDecimal128(real_cost_usd, 10), NOT {classified}) "
-            "AS primary_cost_usd, "
-            f"countIf({classified}) AS auxiliary_calls "
+            f"sumIf(toDecimal128(real_cost_usd, 10), {bucket} = 1) AS auxiliary_cost_usd, "
+            f"countIf({bucket} = 1) AS auxiliary_calls, "
+            f"sumIf(toDecimal128(real_cost_usd, 10), {bucket} = 2) AS post_turn_cost_usd, "
+            f"countIf({bucket} = 2) AS post_turn_calls, "
+            f"sumIf(toDecimal128(real_cost_usd, 10), {bucket} = 3) AS primary_cost_usd "
             f"FROM {self._datasource} "
             f"WHERE toDate(occurred_at) >= toDate('{since.isoformat()}') "
             f"AND toDate(occurred_at) <= toDate('{until.isoformat()}') "
@@ -971,7 +990,9 @@ class CostLedgerStream:
         return AuxiliaryShare(
             turns=int(row.get("turns") or 0),
             auxiliary_calls=int(row.get("auxiliary_calls") or 0),
+            post_turn_calls=int(row.get("post_turn_calls") or 0),
             auxiliary_cost_usd=Decimal(str(row.get("auxiliary_cost_usd") or "0")),
+            post_turn_cost_usd=Decimal(str(row.get("post_turn_cost_usd") or "0")),
             primary_cost_usd=Decimal(str(row.get("primary_cost_usd") or "0")),
         )
 

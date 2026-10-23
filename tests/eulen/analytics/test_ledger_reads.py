@@ -75,6 +75,8 @@ async def test_the_auxiliary_share_reads_a_single_row_or_none() -> None:
                     "turns": 10,
                     "auxiliary_calls": 30,
                     "auxiliary_cost_usd": "0.02",
+                    "post_turn_calls": 10,
+                    "post_turn_cost_usd": "0.03",
                     "primary_cost_usd": "0.08",
                 }
             ]
@@ -88,6 +90,9 @@ async def test_the_auxiliary_share_reads_a_single_row_or_none() -> None:
 
     assert measured is not None and measured.turns == 10
     assert measured.auxiliary_cost_usd == Decimal("0.02")
+    # The embeddings travel as their own bucket, not inside the auxiliary one.
+    assert measured.post_turn_cost_usd == Decimal("0.03")
+    assert measured.post_turn_calls == 10
     assert empty is not None and empty.turns == 0
 
 
