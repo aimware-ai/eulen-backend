@@ -486,8 +486,10 @@ def lock_violations(catalog: PriceCatalog, locked: Sequence[str]) -> list[str]:
     table, so a model appended after the vendors is still an append.
 
     Presence alone is not append-only. A new entry for a key the catalog already prices must
-    be effective *after* the entry it supersedes; one dated at or before it reprices instants
-    that have already been charged. `backdated_entries` states that half.
+    be effective strictly after the **latest** `effective_from` already pinned for that key —
+    the last instant its pinned entries cover — rather than after the entry in force at the
+    new entry's own date; one dated at or before that latest instant rewrites prices for an
+    instant the catalog has already priced. `backdated_entries` states that half.
     """
     current = set(catalog.versions)
     gone = [
@@ -502,13 +504,31 @@ def backdated_entries(catalog: PriceCatalog, locked: Sequence[str]) -> list[str]
     """New entries that would price an instant the catalog has already priced.
 
     An entry whose version is not pinned is new. New is not the same as harmless: appending a
-    rate for a key the catalog already covers at an instant no later than the entry in force
-    there rewrites what past calls on that key cost. A key the catalog has never priced may
-    start at any date — no charge ever depended on it, and `readiness` already refuses to
-    serve a model with no entry in force — so only an already-pinned key is compared.
+    rate for a key the catalog already prices, dated at or before the last instant that key's
+    pinned entries already cover, would make the catalog price a span it has already priced.
+    The comparison is against the **latest** pinned `effective_from` for the key, not against
+    the entry in force at the new entry's own date: a date can be later than the entry in
+    force there — landing in the gap between two pinned entries — and still fall inside the
+    span the later of them prices. A key the catalog has never priced may start at any date —
+    no charge ever depended on it, and `readiness` already refuses to serve a model with no
+    entry in force — so only an already-pinned key is compared.
+
+    **The rule is about spans, not about the clock.** A new entry dated after the latest
+    pinned one but before now is accepted, because the latest pinned entry has already priced
+    the instants after it. Already-charged lines are not rewritten by that — each ledger line
+    pins the version it was charged against — but the catalog's answer for those instants
+    changes, so an append that is meant to describe the *future* should be dated in it.
+
+    **And it compares the batch to the lock, not to itself.** Several new entries for one key
+    in a single `--lock` run are each measured against the pinned maximum; appending them
+    out of date order is a catch-up, and once pinned the latest is what the next append must
+    follow. That is also why a pinned entry dated in the future makes every earlier date
+    unappendable until then: it is already the last instant the key covers.
 
     The rule binds at append time, under `--lock`, the sanctioned writer. It is not a defence
-    against someone editing `catalog.lock` by hand, which forges the audit record itself.
+    against someone editing `catalog.lock` by hand, and a missing lock pins for the first
+    time and compares nothing — deleting it forges the audit record the rule reads, the same
+    act by a different route.
     """
     pinned = set(locked)
     latest_model: dict[ModelKey, datetime] = {}
