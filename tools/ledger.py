@@ -47,6 +47,7 @@ import httpx2
 
 from config import Environment, load_settings
 from eulen.accounts.ledger import AUXILIARY_PURPOSES
+from eulen.accounts.metering import MESSAGE_DIAL
 from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.analytics.activity import DEVELOPMENT_ACTIVITIES, Activity
 from eulen.analytics.tinybird import VendorTotals, build_cost_ledger_stream
@@ -173,6 +174,15 @@ async def overhead(*, days: int) -> tuple[int, dict[str, Any]]:
     from what the routing, memory and title around it cost — each charged to the student
     exactly, and this is the share of their charge the answer itself was not.
 
+    **A turn here is a message, not every reservation that spent something.** `turns`,
+    `auxiliary_calls_per_turn` and the share itself are over `MESSAGE_DIAL` reservations —
+    the actions a student's message opens, and the only ones §11.3 gives a post-turn
+    retention to. A memory-panel embedding, a library indexing run or a writer draft opens a
+    reservation of its own: counting it as a turn would fold work that is the student's own
+    request into a denominator about conversations, and the share would fall as those
+    features were used. Post-turn work carries its turn's action, so it stays on the turn
+    that caused it.
+
     **Post-turn work counts even where its purpose cannot say so.** The memory judge and the
     title have purposes of their own, but the embedding of a remembered fact shares
     `embedding` with the chunks of an upload, which belong to the turn that uploaded them. So
@@ -194,6 +204,7 @@ async def overhead(*, days: int) -> tuple[int, dict[str, Any]]:
             since=since,
             until=until,
             auxiliary_purposes=frozenset(purpose.value for purpose in AUXILIARY_PURPOSES),
+            turn_actions=frozenset(action.value for action in MESSAGE_DIAL),
         )
 
     if share is None or share.turns == 0:

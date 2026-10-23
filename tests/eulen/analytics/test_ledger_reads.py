@@ -14,6 +14,7 @@ from tests.eulen.analytics.test_activity import stream, totals_transport
 
 SINCE = date(2026, 9, 1)
 UNTIL = date(2026, 9, 25)
+TURN_ACTIONS = frozenset({"medium_reasoning_message"})
 
 
 def _refusing() -> httpx2.MockTransport:
@@ -59,7 +60,9 @@ async def test_an_unmeasurable_read_is_not_an_empty_measurement() -> None:
     assert await unconfigured.vendor_totals(since=SINCE, until=UNTIL) == ()
     assert await refused.vendor_totals(since=SINCE, until=UNTIL) == ()
     assert (
-        await refused.auxiliary_share(since=SINCE, until=UNTIL, auxiliary_purposes=frozenset())
+        await refused.auxiliary_share(
+            since=SINCE, until=UNTIL, auxiliary_purposes=frozenset(), turn_actions=TURN_ACTIONS
+        )
         is None
     )
 
@@ -76,9 +79,11 @@ async def test_the_auxiliary_share_reads_a_single_row_or_none() -> None:
                 }
             ]
         )
-    ).auxiliary_share(since=SINCE, until=UNTIL, auxiliary_purposes=frozenset({"title"}))
+    ).auxiliary_share(
+        since=SINCE, until=UNTIL, auxiliary_purposes=frozenset({"title"}), turn_actions=TURN_ACTIONS
+    )
     empty = await stream(totals_transport([])).auxiliary_share(
-        since=SINCE, until=UNTIL, auxiliary_purposes=frozenset({"title"})
+        since=SINCE, until=UNTIL, auxiliary_purposes=frozenset({"title"}), turn_actions=TURN_ACTIONS
     )
 
     assert measured is not None and measured.turns == 10

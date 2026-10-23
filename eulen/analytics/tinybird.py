@@ -892,13 +892,27 @@ class CostLedgerStream:
         )
 
     async def auxiliary_share(
-        self, *, since: date, until: date, auxiliary_purposes: frozenset[str]
+        self,
+        *,
+        since: date,
+        until: date,
+        auxiliary_purposes: frozenset[str],
+        turn_actions: frozenset[str],
     ) -> AuxiliaryShare | None:
         """Auxiliary spend against the turns that caused it (§32.57, §18.6).
 
         Every auxiliary call carries the **triggering turn's** `reservation_id` (§18.6), so
         grouping the stream over a set of reservations separates what a turn's own answer cost
         from what the work around it cost.
+
+        **A turn is a message, not every reservation in the window.** `turns` counts
+        reservations whose `action` is one the caller names as a turn, because the work this
+        share measures is the post-turn retention only a message's turn is given (§11.3) — a
+        memory-panel embedding or a library indexing run opens a reservation of its own, and is
+        neither a turn nor the overhead of one. Counting them would make the share fall as
+        traffic unrelated to conversations grew. Post-turn rows carry their turn's action
+        (`_stream_lines(written, entry.action, …)`), so the judge, the title and both
+        embeddings stay on the turn they belong to.
 
         **A row is auxiliary when its purpose is one of the caller's, or when it is post-turn
         work.** The memory embedding cannot be named by purpose — it is `embedding`, the
@@ -923,6 +937,12 @@ class CostLedgerStream:
         if not self.is_configured:
             return None
 
+        if not turn_actions:
+            # An overhead share is over turns; without them the query would name no action,
+            # and a figure that measured something else would still be labelled `turns`.
+            raise ValueError("An auxiliary share is over turns; no turn actions were given.")
+
+        turns = ", ".join(f"'{action}'" for action in sorted(turn_actions))
         if auxiliary_purposes:
             auxiliary = ", ".join(f"'{purpose}'" for purpose in sorted(auxiliary_purposes))
             classified = f"(purpose IN ({auxiliary}) OR coalesce(post_turn, 0) = 1)"
@@ -939,6 +959,7 @@ class CostLedgerStream:
             f"WHERE toDate(occurred_at) >= toDate('{since.isoformat()}') "
             f"AND toDate(occurred_at) <= toDate('{until.isoformat()}') "
             "AND user_id IS NOT NULL AND reservation_id IS NOT NULL "
+            f"AND action IN ({turns}) "
             "AND attribution != 'platform' "
             f"AND {MODEL_CALL_ROWS} "
             "FORMAT JSON"

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Final
 
 import httpx2
 import pytest
@@ -38,6 +38,10 @@ from eulen.analytics.vendors import Vendor, VendorUnit, billed_as, unit_for
 from eulen.knowledge.external.pacing import POLICIES
 
 API_URL = "https://api.tinybird.example"
+
+TURN_ACTIONS: Final = frozenset({"medium_reasoning_message"})
+"""One message-dial action stands in for the turn actions: the report only asks whether a
+reservation is a turn, and the build's real set is `MESSAGE_DIAL` itself."""
 TOKEN = "p.test-token"
 DATASOURCE = "eulen_cost_ledger"
 AT = datetime(2026, 9, 21, 12, 0, tzinfo=UTC)
@@ -372,6 +376,7 @@ class TestAggregation:
             since=date(2026, 9, 1),
             until=date(2026, 9, 21),
             auxiliary_purposes=frozenset({"router"}),
+            turn_actions=TURN_ACTIONS,
         )
 
         assert "(cost_kind = 'model_call' OR cost_kind = '')" in str(captured["query"])
@@ -391,6 +396,7 @@ class TestAggregation:
             since=date(2026, 9, 1),
             until=date(2026, 9, 21),
             auxiliary_purposes=frozenset({"router", "title"}),
+            turn_actions=TURN_ACTIONS,
         )
 
         predicate = "(purpose IN ('router', 'title') OR coalesce(post_turn, 0) = 1)"
@@ -416,6 +422,7 @@ class TestAggregation:
             since=date(2026, 9, 1),
             until=date(2026, 9, 21),
             auxiliary_purposes=frozenset({"title"}),
+            turn_actions=TURN_ACTIONS,
         )
 
         assert "AND attribution != 'platform'" in str(captured["query"])
@@ -434,11 +441,50 @@ class TestAggregation:
             since=date(2026, 9, 1),
             until=date(2026, 9, 21),
             auxiliary_purposes=frozenset(),
+            turn_actions=TURN_ACTIONS,
         )
 
         query = str(captured["query"])
         assert "sumIf(toDecimal128(real_cost_usd, 10), coalesce(post_turn, 0) = 1)" in query
         assert "purpose IN ()" not in query
+
+    async def test_the_share_is_over_turns_and_not_every_reservation(self) -> None:
+        """`countDistinct(reservation_id)` over every student-attributed reservation counts a
+        memory-panel embedding, a library indexing run and a writer draft as turns. None is
+        one, and none is overhead *of* one — so `turns`, `auxiliary_calls_per_turn` and the
+        share itself would all move as unrelated features were used.
+
+        The filter is on `action`, which post-turn rows inherit from their turn
+        (`_stream_lines(written, entry.action, …)`), so the judge, the title and both
+        embeddings stay counted against the message that caused them."""
+        captured: dict[str, object] = {}
+
+        def respond(request: httpx2.Request) -> httpx2.Response:
+            captured["query"] = str(request.url.params.get("q"))
+            return httpx2.Response(200, json={"data": []})
+
+        await stream(httpx2.MockTransport(respond)).auxiliary_share(
+            since=date(2026, 9, 1),
+            until=date(2026, 9, 21),
+            auxiliary_purposes=frozenset({"title"}),
+            turn_actions=TURN_ACTIONS,
+        )
+
+        assert "AND action IN ('medium_reasoning_message')" in str(captured["query"])
+
+    async def test_a_share_without_turn_actions_is_refused(self) -> None:
+        """An empty set names no reservation as a turn, so the query would return a share of
+        nothing and the report would label it `turns` anyway. Refused at the call rather than
+        answered with a figure that describes something else."""
+        sink = stream(httpx2.MockTransport(lambda _request: httpx2.Response(200, json={})))
+
+        with pytest.raises(ValueError, match="no turn actions were given"):
+            await sink.auxiliary_share(
+                since=date(2026, 9, 1),
+                until=date(2026, 9, 21),
+                auxiliary_purposes=frozenset({"title"}),
+                turn_actions=frozenset(),
+            )
 
 
 # ------------------------------------------------------------- historical compatibility ---
@@ -474,6 +520,7 @@ class TestHistoricalRows:
                 since=date(2026, 9, 1),
                 until=date(2026, 9, 21),
                 auxiliary_purposes=frozenset({"router"}),
+                turn_actions=TURN_ACTIONS,
             )
 
         assert "cost_kind = ''" in str(captured["query"])
