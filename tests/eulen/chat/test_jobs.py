@@ -38,7 +38,8 @@ from eulen.accounts.metering import (
     LedgerLine,
     LedgerStatus,
 )
-from eulen.accounts.models import University, User
+from eulen.accounts.models import Language, University, User
+from eulen.analytics.tinybird import CostEvent
 from eulen.chat import jobs
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.models import MessageRole, Thread
@@ -756,6 +757,96 @@ async def test_a_fact_deleted_before_the_job_ran_is_not_an_error(api_app: FastAP
     outcome = await jobs.embed_memory(_ctx(replace(runtime, embed=embed)), str(uuid.uuid4()))
 
     assert outcome == "missing"
+
+
+# ---------------------------------------------- §25.3: the turn's dimensions reach the stream ---
+
+
+def _cost_events(monkeypatch: pytest.MonkeyPatch, runtime: ChatRuntime) -> list[CostEvent]:
+    """Keep what the runtime's cost sink is given (§25.2, §25.3).
+
+    `CostEvent` is the only place a turn's dimensions are visible: the ledger row keeps the
+    credits and the action, not how deep the conversation was, so a dimension that never
+    reached the sink is invisible in the database. The service takes its sink at
+    construction and exposes it read-only, so the test replaces the sink it publishes to.
+    """
+    recorded: list[CostEvent] = []
+
+    async def record(*events: CostEvent) -> bool:
+        recorded.extend(events)
+        return True
+
+    monkeypatch.setattr(runtime.metered.credits.stream, "record", record)
+    return recorded
+
+
+async def _follow_up(api: httpx2.AsyncClient, thread_id: uuid.UUID, content: str) -> uuid.UUID:
+    """A second turn on `thread_id`, returning its user message's id."""
+    sent = await api.post(
+        f"/v1/threads/{thread_id}/messages", json={"content": content}, headers=bearer(TOKEN)
+    )
+    assert sent.status_code == status.HTTP_200_OK, sent.text
+    read = await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))
+    assert read.status_code == status.HTTP_200_OK
+    authored = [row for row in read.json()["messages"] if row["role"] == MessageRole.USER.value]
+    return uuid.UUID(authored[-1]["id"])
+
+
+async def test_the_embedding_a_judged_turn_needs_carries_its_dimensions(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§25.3: the vector the judge ranks against is work the turn caused, so its line is
+    labelled with the turn's depth and language like every other line the turn paid for.
+
+    Without them the charge is in the ledger but in no depth band, which understates what a
+    turn at depth k costs by exactly the auxiliary share the dimension exists to expose.
+    """
+    runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="Studies biology")))
+    _, message_id = await _turn(api, identity, "I'm studying biology at JU")
+    recorded = _cost_events(monkeypatch, runtime)
+
+    async def embed(text: str) -> Embedded:
+        return Embedded(vectors=([0.1] * EMBEDDING_DIMENSIONS,), calls=(_embedding_call(text),))
+
+    outcome = await jobs.extract_memory(_ctx(_with_embedder(runtime, embed)), str(message_id))
+
+    assert outcome == MemoryAction.ADD.value
+    [event] = [event for event in recorded if event.purpose == ComputePurpose.EMBEDDING.value]
+    assert event.thread_depth == 1, "the thread's first turn"
+    assert event.language == Language.EN.value
+
+
+async def test_a_remembered_facts_vector_carries_its_turn_s_dimensions(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§11.4's later half: the fact's own vector is charged to the turn that remembered it,
+    and is labelled from that turn's lineage — not from the thread's present, and not with
+    the absent dimension a call that had no turn behind it carries (§25.2).
+    """
+    runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="Studies biology")))
+    thread_id, _ = await _turn(api, identity, "I'm studying biology at JU")
+    second = await _follow_up(api, thread_id, "and I prefer worked examples")
+    assert await jobs.extract_memory(_ctx(runtime), str(second)) == MemoryAction.ADD.value
+    async with runtime.database.session() as session:
+        memory_id = await session.scalar(select(UserMemory.id))
+    assert memory_id is not None
+    recorded = _cost_events(monkeypatch, runtime)
+
+    async def embed(text: str) -> Embedded:
+        return Embedded(vectors=([0.1] * EMBEDDING_DIMENSIONS,), calls=(_embedding_call(text),))
+
+    outcome = await jobs.embed_memory(_ctx(_with_embedder(runtime, embed)), str(memory_id))
+
+    assert outcome == "embedded"
+    [event] = [event for event in recorded if event.purpose == ComputePurpose.EMBEDDING.value]
+    assert event.thread_depth == 2, "the second turn of its thread"
+    assert event.language == Language.EN.value
 
 
 # -------------------------------------------------------------------------- the wiring ---

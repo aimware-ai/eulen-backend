@@ -211,6 +211,9 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "entitlement_transition_reason",
         "institution_status",
         "institution_seat_status",
+        # §32.101: what an institution's history records, and where a fallback charge stands.
+        "institution_event_kind",
+        "seat_fallback_state",
         "credit_window",
         "credit_pool",
         "credit_action",
@@ -290,6 +293,10 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         # How a generation ended and why it failed (§20.5, §25.3): the diagnostic class of a
         # provider failure, kept apart from the typed code a client is told.
         "failure_cause",
+        # §4.4's durable intent for one economic effect: what it is — owed or asked for —
+        # and where it stands (§18.6, §23.3).
+        "balance_movement_kind",
+        "balance_movement_state",
     }
     assert after_types == set()
 
@@ -330,6 +337,11 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "entitlement_snapshots",
         "institutions",
         "institution_seats",
+        # §32.101's seat lifecycle: an institution's history, and §19.6's personal-card
+        # fallback — what a student agreed to, and each charge it led to.
+        "institution_events",
+        "seat_fallback_consents",
+        "seat_fallback_charges",
         "credit_buckets",
         "web_search_quota",
         "overage_balances",
@@ -425,6 +437,10 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "turn_requests",
         # §18.6's exact charges: one row per cost an action caused, priced and attributed.
         "ledger_lines",
+        # §4.4's durable intent for every economic effect (§18.6, §23.3): one row per
+        # operation, inserted beside the write that authorised it and applied to the live
+        # balances only after that transaction commits.
+        "balance_movements",
     }
 
 

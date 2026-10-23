@@ -255,7 +255,7 @@ those two tests rather than an assertion about font names.
 | Probe | Meaning | Codes |
 |---|---|---|
 | `GET /health` | The process can serve a request at all | `200` always, while alive |
-| `GET /health/ready` | Every dependency is reachable | `200` ready, `503` degraded |
+| `GET /health/ready` | Every **required** dependency is reachable; advisory ones are reported in the body without changing the code | `200` ready, `503` degraded |
 
 Readiness distinguishes **"not configured"** from **"configured but failing"** (§25.5) —
 the same four-state honesty §10.11 applies to retrieval, applied to infrastructure. In
@@ -266,6 +266,13 @@ starting beside a gap.
 **A degraded instance should be taken out of rotation, not restarted.** The status code is
 the signal a load balancer reads; a restart against an unreachable Postgres produces a
 crash loop instead of a drained instance.
+
+**The inference provider is advisory.** Its state is in the body — `failing` means the
+catalogue probe did not answer — but it never produces a `503`. The provider is a third
+party whose outage is absorbed by §20.1's queue (§20.5), and draining every replica that
+can still read threads, settle charges and serve stored answers would turn one external
+failure into an Eulen one. So do not read a `200` here as "the provider is healthy"; read
+the `dependencies` object.
 
 ---
 
@@ -279,6 +286,7 @@ to a job that exhausted its retries comes back on the next restart.
 |---|---|---|---|
 | `refresh_disposable_domains` | 24h (configurable) | Immediately | §5.1's abuse signal list |
 | `sweep_stripe_events` | Configured | Immediately | §19.2's webhook sweeper |
+| `sweep_institutional_seats` | 15m | Immediately | §32.101: raises the seven-day `billing` notice before a seat ends, ends every seat whose `paid_through` has passed — §19.6's monthly fallback on the student's own card where they consented and the switch is on, otherwise §19.5's pause (`seat_lapsed`) — and sets a fallback that a late renewal made redundant to end at its period end. Logs `notified paused charged refused retrying fallbacks_ended` |
 | `refresh_retractions` | Configured | Immediately | §32.40's retraction exclusion |
 | `deliver_outbound_events` | 30s | Immediately | §23.3's Track A outbox drain |
 | `snapshot_health` | 15m | Immediately | §25.3's metrics + §23.2's health event |
@@ -428,6 +436,8 @@ admission into a queued posture rather than failing every request individually. 
 absorbed by queueing (§20.1), never by a hard failure.
 
 What to check: `/health/ready` distinguishes an unconfigured provider from a failing one.
+The provider is advisory, so a failing probe shows in the body and leaves the status code
+`200` — the deployment stays in rotation, and the queue is what absorbs the outage.
 If the breaker is open, students see §20.3's `queued` event — which carries no ETA and no
 position, deliberately, so there is nothing for a client to render incorrectly.
 
@@ -499,6 +509,58 @@ closed it, so none is rediscovered as a defect.
   re-bills, that page.** At most `INGESTION_OCR_CONCURRENCY` (default 4) pages, about four cents at the
   layout model's list price, per such crash. Accepted.
 
+### An institution's licence: provisioning, lapse, renewal, and the card fallback
+
+Every operation is a signed request to `/internal/v1/admin` (`ADMIN_API_SECRET`):
+`X-Eulen-Admin-Signature: t=<unix>,v1=<hex hmac-sha256>` over
+`"<t>.<METHOD> <path>[?<raw query>]." + raw body` — the method and the exact target are signed
+as well as the body, so a signature is good for one request only and cannot be replayed
+against another institution (founder, 2026-10-22; `eulen/security/signed_requests.py`). The
+account export and the skill-review surface sign the same way. Every change names the
+operator and the evidence they relied on, and is recorded in the institution's history
+(`institution_events`); a GET signs its method, path and query over empty bytes. Institutional money
+may arrive by invoice, transfer or cash, so **nothing lapses or renews on its own** — Stripe's
+reports on the institution's invoice appear in the history for you to act on (§32.100, §32.101).
+
+```
+POST /internal/v1/admin/institutions                       # provision and mint the keys (returned once)
+  {"name", "tier", "seats", "paid_through": "<ISO-8601 with offset>", "operator", "evidence",
+   "discount"?, "admin_user_id"?, "stripe_customer_id"?: "cus_…"}
+GET  /internal/v1/admin/institutions/{id}                  # standing, seats, paid-through, full history
+POST /internal/v1/admin/institutions/{id}/lapse            # {"operator", "evidence"}
+POST /internal/v1/admin/institutions/{id}/renew            # {"paid_through", "operator", "evidence"}
+```
+
+- **`paid_through` is the contract's term end** and applies to every seat. A redeemed seat stops
+  at it — not when you lapse — and an unredeemed key stops being redeemable at it.
+- **Lapse** when an institution has not paid: new redemptions stop at once; students already on
+  a seat keep it until its `paid_through`. Repeating a lapse changes and records nothing.
+- **Renew** when payment arrives, by any route: every seat is extended to the new date, a lapsed
+  institution returns to `active`, and students whose seat had already ended are put back on it
+  (`holders_resumed` in the response). A renewal can only extend the term; an earlier or past date
+  is a `422`. Repeating the same renewal changes and records nothing.
+- **Seven days before a seat ends**, its holder gets a `billing` notification saying their plan
+  will pause, or — where the fallback applies — that their card will be charged the monthly price.
+- **A student on a card of their own is never moved by any of this**, and cannot redeem a
+  key while that plan is live (founder, 2026-10-23); once they cancel, the key works. A student
+  on a fallback Eulen started can: the seat takes over and the fallback ends at its period end.
+- **A fallback is ended at its period end, never refunded,** whenever it stops being needed:
+  its seat is renewed past the month it is in, the student is covered by a plan or seat of
+  their own, or they withdraw their consent.
+- The `stripe_customer_id` is unique across institutions and may not be a student's: events for
+  it are recorded against the institution and never reach a student's plan.
+
+**The personal-card fallback is off** (`INSTITUTIONAL_CARD_FALLBACK_ENABLED`, default `false`).
+While off, the consent route answers `billing_unavailable`, notices use the pause wording and
+every seat that ends pauses. **Turning it on is the founder's decision** (§32.101), and only after
+a Stripe test-mode run has shown, end to end: consent with a card saved through setup mode; a
+seat ending with consent and a card (a monthly subscription, `seat_fallback`); a declined card and
+an authentication-required card (`refused`, paused, nothing created); and a late renewal (the
+fallback set to end at its period end). It needs no webhook event beyond those already handled —
+`checkout.session.completed` (setup mode) and `customer.subscription.*` — and the monthly price
+id for each tier (`STRIPE_PRICE_MACH_MONTH`, `STRIPE_PRICE_ESCAPE_MONTH`); a tier with no monthly
+price always pauses.
+
 ### A legitimate deletion request (takedown, unlawful content, a verified request)
 
 User content is retained indefinitely (§4.17) and a student's own delete only hides an item (§4.6,
@@ -554,7 +616,7 @@ recorded against Eulen, not the student, and appears in the cost ledger as such.
 Reconstruct what the turn actually saw:
 
 ```
-POST /internal/v1/exports/accounts     # signed with ADMIN_API_SECRET
+POST /internal/v1/exports/accounts     # signed with ADMIN_API_SECRET, over method, target and body
 GET  /internal/v1/exports/accounts/{id}
 ```
 
@@ -1329,7 +1391,7 @@ described, and Arabic stayed refused until this one was written.
 | Statistic | Three-band judgment agreement (unchanged; see below) |
 | Sample | 40 grounded Arabic samples, evenly spaced, **four metrics each** |
 | Judge | `deepseek-ai/DeepSeek-V4-Flash-0731` with `BAAI/bge-m3` embeddings |
-| Second rater | **A blind AI evaluator (Claude Opus, fresh context), not a person.** §32.45 says "human-scored"; that wording is **not met**, and no document may say it is |
+| Second rater | **A blind AI evaluator (Claude Opus, fresh context), not a person.** §32.45 says "human-scored"; the founder **waived** that requirement on 2026-10-23, so this rater is the accepted validation, and no document may describe it as a person |
 | Raw evidence | `eval/gold/v2/validation/` (`agreement.json`, `judge_scores.json`, `evaluator_scores.json`, `evaluator_sheet.json`, `generation.json`) |
 
 **How it was measured.** The judge scored the sheet; the evaluator scored the same judgments
@@ -1380,7 +1442,8 @@ What the audit does **not** establish:
 
 **What is open.**
 
-- **The human-scored wording of §32.45 is still unmet.**
+- **`answer_relevancy` agrees at 0.60, under 0.70.** The cause is measured in `eval/gold/v2/validation/relevancy/rater-check-result.md`: the metric scores whether the answer is on topic, not whether it answers. A completeness grade orders answers far better, but it reads partial answers lower than these raters do. Neither design met its pre-registration, so the metric is unchanged; which scale is right is the founder's call.
+- The human-scored wording of §32.45 was waived by the founder on 2026-10-23.
 
 **When to re-run it.** Re-run after a regeneration of `answers.jsonl`, a change to the gold set, to
 `INFERENCE_MODEL`, to `tier2.JUDGE_EMBEDDING_MODEL`, or to the judge prompts. Two of those are

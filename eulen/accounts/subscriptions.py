@@ -35,7 +35,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Final, Protocol
 
-from sqlalchemy import Enum, ForeignKeyConstraint, UniqueConstraint, inspect, select
+from sqlalchemy import Enum, ForeignKeyConstraint, Index, UniqueConstraint, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -116,10 +116,12 @@ progress rather than one that failed, which §19.5 keeps entitled. Every other s
 to a plan no card of the student's is being charged for: a paused plan has stopped, and §19.6
 bills an institutional seat to the institution.
 
-Two callers ask this one question and must answer it identically — whether an invoice's
-outcome may move a plan (`billing.service`), and whether a student may start a second
-checkout (`billing.router`). Declared once here, beside the statuses it describes, rather
-than as a private copy in each.
+Every caller asks this one question and must answer it identically — whether an invoice's
+outcome may move a plan (`billing.service`), and whether a personal plan is in force
+(`personal_plan_in_force` below), which a second checkout and a seat redemption both ask
+(`billing.router`, §19.6). All of them are §4.2's one-plan-per-account rule arriving by a
+different door. Declared once here, beside the statuses it describes, rather than as a
+private copy in each.
 """
 
 
@@ -160,7 +162,18 @@ class TransitionReason(StrEnum):
     """An institutional activation key was redeemed (§19.6)."""
 
     SEAT_LAPSED = "seat_lapsed"
-    """An institution's renewal lapsed and no personal card was on file (§19.6)."""
+    """A seat reached its own paid-through date unrenewed, and §19.6's personal-card fallback
+    did not take over — no consent, no card, a refused charge, or the fallback switched off
+    (§32.101). §19.5's pause: the tier is kept and everything resumes on renewal."""
+
+    SEAT_RESUMED = "seat_resumed"
+    """A seat the account holds covers it again (§19.6, §32.101): its institution renewed
+    after the seat had paused, or the personal plan that had taken the seat's place ended
+    while the seat was still paid for."""
+
+    SEAT_FALLBACK = "seat_fallback"
+    """The seat ended and the student's own card took over at the seat's tier, monthly, on
+    the consent they gave (§19.6's personal-card fallback, §32.101)."""
 
 
 def _enum(python_type: type[StrEnum], name: str) -> Enum:
@@ -195,6 +208,15 @@ class Subscription(Base, UserScopedMixin):
         # inventing one.
         UniqueConstraint("user_id"),
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_subscriptions_user_id_users"),
+        # The seat sweep's read (`accounts.institutions.seats_ended`): the accounts whose plan
+        # is a seat, by the seat. Partial, because nearly every row is a card or Idle, and an
+        # index over them would cost a write on every webhook to serve a predicate nothing
+        # else asks.
+        Index(
+            "ix_subscriptions_institution_seat_id",
+            "institution_seat_id",
+            postgresql_where=text("status = 'institutional'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -236,11 +258,13 @@ class Subscription(Base, UserScopedMixin):
     """
 
     current_period_end: Mapped[datetime | None] = mapped_column(default=None)
-    """When the paid period ends, as Stripe reports it (§4.2).
+    """When the paid period ends, as Stripe reports it (§4.2) — or, on an institutional seat,
+    the seat's own paid-through date (§19.6, §32.101).
 
-    Read for display and for the institutional lapse path (§19.6). It is **not** an
-    enforcement input: entitlement follows `status`, which Stripe's webhooks move, so a
-    clock skew or a missed webhook can never silently un-entitle a paying student.
+    Read for display. It is **not** an enforcement input: entitlement follows `status`, which
+    Stripe's webhooks move for a card and the seat sweep moves for a seat
+    (`eulen.billing.seats`, from `institution_seats.paid_through`), so a clock skew or a
+    missed webhook can never silently un-entitle a paying student.
     """
 
 
@@ -286,6 +310,22 @@ class EntitlementSnapshot(Base, UserScopedMixin):
     changed, or the audit trail is a record of Eulen's processing rather than of the
     student's account.
     """
+
+
+def personal_plan_in_force(subscription: Subscription) -> bool:
+    """Whether a plan the student pays for with their own card is what the account is on.
+
+    A Stripe subscription on file *and* a paying status: a paused account's subscription id
+    names a plan that has ended, and an institutional seat names none of the student's
+    (§19.6). Three decisions read it and must agree — a second checkout is refused while it
+    holds, so is a key unless the plan is a fallback Eulen started (`billing.router`,
+    founder 2026-10-23), and a seat's expiry or renewal never touches an account it holds for
+    (§32.101). A seat and a personal plan are two different payers, and this is the line
+    between them.
+    """
+    return (
+        subscription.stripe_subscription_id is not None and subscription.status in PAYING_STATUSES
+    )
 
 
 async def resolve(
@@ -440,6 +480,7 @@ async def transition(
     stripe_subscription_id: str | None = None,
     institution_seat_id: uuid.UUID | None = None,
     current_period_end: datetime | None = None,
+    clear_stripe_subscription: bool = False,
 ) -> Subscription:
     """Move an account to `(tier, status)`, recording the snapshot and the Track A event.
 
@@ -471,6 +512,14 @@ async def transition(
     order, so an event for an older period can arrive after a newer one. The stored period
     is a fact about the end of the paid term, which advances; an older event's end must not
     walk the record back to it.
+
+    **`clear_stripe_subscription` is the one exception to carrying identifiers forward**, and
+    it is a caller's *assertion*, never a webhook's. A seat redemption moves an account onto
+    a plan no Stripe subscription pays for, and `stripe_subscription_id`'s own contract says
+    it is null on an institutional seat (§19.6). Leaving a lapsed subscription's id there
+    would be a row that disagrees with its schema, and — worse than cosmetic — a later event
+    about that dead subscription would still match the id and could move the seat's plan.
+    The period goes with it: it named the term of a plan the account has left.
     """
     subscription = await resolve(session, user_id, for_update=True)
     # `resolve` returns a transient instance for an account that has never had a
@@ -509,6 +558,11 @@ async def transition(
         stored_end = subscription.current_period_end
         if stored_end is None or current_period_end > stored_end:
             subscription.current_period_end = current_period_end
+    if clear_stripe_subscription:
+        # Applied after the `None`-means-carry-forward assignments above, so the assertion
+        # wins over a redelivered event that arrived carrying the old identifiers.
+        subscription.stripe_subscription_id = None
+        subscription.current_period_end = None
 
     await session.flush()
 

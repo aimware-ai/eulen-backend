@@ -122,7 +122,16 @@ class FakeBuckets:
         capacities: Capacities,
         now: datetime,
         source: SpendSource = SpendSource.ANY,
+        op_id: str | None = None,
     ) -> SpendResult:
+        """Check `cost` against both of `pool`'s windows and deduct, or refuse.
+
+        `op_id` names the operation the decision belongs to and is taken for the
+        interface's sake; it decides nothing here, because nothing in this double is asked
+        the same operation twice — `Movements.land` answers a terminal movement before it
+        reaches the engine. The once-per-operation guarantee is the real script's, and it is
+        pinned against the real engine (`tests/eulen/accounts/test_movements.py`,
+        `test_admission.py`)."""
         state = self._state(user_id, pool)
         self.calls += 1
         if cost > 0 and any(state[window] < cost for window in Window):
@@ -289,6 +298,13 @@ class ScriptedClient:
 
     def max_output_tokens(self, effort: ReasoningEffort) -> int:
         return 4_096
+
+    def output_bound(self, request: InferenceRequest) -> int:
+        """The cap `request` is sent with: its effort's, or its own tighter bound — as
+        `InferenceClient.output_bound` does, which is what a hold is sized from."""
+        if request.max_output_tokens is None:
+            return self.max_output_tokens(request.effort)
+        return min(self.max_output_tokens(request.effort), request.max_output_tokens)
 
     def _next(self, purpose: str) -> Step:
         steps = self.script.get(purpose)

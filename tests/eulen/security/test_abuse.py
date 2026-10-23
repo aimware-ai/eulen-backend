@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from ipaddress import ip_network
 
 import pytest
 from sqlalchemy import select
@@ -30,10 +31,21 @@ from eulen.security.abuse import (
     DeviceSignalRepository,
     EscalationRung,
     RequestFingerprint,
+    attributable_address,
     client_address,
     fingerprint_from,
     hash_signal,
 )
+
+TRUSTED = (ip_network("10.0.0.0/8"), ip_network("192.168.0.0/16"), ip_network("127.0.0.0/8"))
+"""The proxies this test's deployment trusts — a private space, like the default.
+
+Stated here rather than read from settings for the same reason the thresholds are: what
+these tests describe is the *rule*, and a rule that only holds for one configured set of
+networks is not the rule. `198.51.100.0/24` and `203.0.113.0/24` are outside it, and are
+RFC 5737's documentation ranges — addresses that are real enough to parse and unroutable
+enough to be obviously synthetic.
+"""
 
 THRESHOLDS = CorrelationThresholds(
     window=timedelta(hours=24),
@@ -96,6 +108,7 @@ def test_the_four_inputs_are_extracted_from_one_request() -> None:
             "accept-language": "ar-JO,ar;q=0.9",
         },
         "10.0.0.1",
+        trusted_networks=TRUSTED,
     )
 
     assert fingerprint.signal_hash == hash_signal("visitor-1")
@@ -104,21 +117,74 @@ def test_the_four_inputs_are_extracted_from_one_request() -> None:
     assert fingerprint.header_hash != hash_signal("")
 
 
-def test_the_left_most_forwarded_entry_is_the_client() -> None:
-    """Entries to its right are the proxies in between. Behind Railway the socket peer
-    *is* the proxy, so without this every request would correlate to one address."""
-    assert client_address({"x-forwarded-for": "203.0.113.7, 10.0.0.1"}, "10.0.0.1") == "203.0.113.7"
+def test_each_hop_appends_so_the_client_is_the_last_untrusted_entry() -> None:
+    """The header grows leftwards as it passes through the chain, and every entry left of
+    the last real hop is client-supplied. Behind Railway the socket peer *is* the proxy,
+    so the walk starts at the right and steps over the proxies it recognises."""
+    headers = {"x-forwarded-for": "203.0.113.7, 10.0.0.1"}
+
+    assert client_address(headers, "10.0.0.1", trusted_networks=TRUSTED) == "203.0.113.7"
+
+
+def test_an_entry_the_client_prepended_is_not_believed() -> None:
+    """The spoof this exists for: a client writing its own `X-Forwarded-For` ahead of the
+    address the proxy appended. Reading left to right would make that value the client's
+    identity, and every throttle keyed on it would be the client's to choose."""
+    headers = {"x-forwarded-for": "1.2.3.4, 203.0.113.7"}
+
+    assert client_address(headers, "10.0.0.1", trusted_networks=TRUSTED) == "203.0.113.7"
+
+
+def test_the_forwarding_header_is_ignored_when_nothing_trusted_is_in_front() -> None:
+    """No proxy is a supported deployment, and there the peer *is* the client. Believing a
+    header the client wrote to itself would let it name its own address."""
+    headers = {"x-forwarded-for": "203.0.113.7"}
+
+    assert client_address(headers, "198.51.100.4", trusted_networks=TRUSTED) == "198.51.100.4"
+
+
+def test_a_malformed_chain_is_not_read_past() -> None:
+    """An entry that is not an address means the chain cannot be reconstructed, so the
+    walk stops rather than trusting whatever sits to its left."""
+    headers = {"x-forwarded-for": "203.0.113.7, not-an-address, 10.0.0.1"}
+
+    assert client_address(headers, "10.0.0.1", trusted_networks=TRUSTED) == "10.0.0.1"
 
 
 def test_the_socket_peer_is_the_fallback() -> None:
-    assert client_address({}, "198.51.100.4") == "198.51.100.4"
+    assert client_address({}, "198.51.100.4", trusted_networks=TRUSTED) == "198.51.100.4"
+
+
+def test_a_proxy_is_never_reported_as_a_client() -> None:
+    """`None` is the only honest answer when the walk finds nothing but proxies: keying a
+    bucket on the proxy's address would let one caller spend everybody's allowance."""
+    assert attributable_address({}, "10.0.0.1", trusted_networks=TRUSTED) is None
+    assert (
+        attributable_address({"x-forwarded-for": "10.0.0.9"}, "10.0.0.1", trusted_networks=TRUSTED)
+        is None
+    )
+    assert (
+        attributable_address(
+            {"x-forwarded-for": "203.0.113.7, 10.0.0.1"}, "10.0.0.1", trusted_networks=TRUSTED
+        )
+        == "203.0.113.7"
+    )
+
+
+def test_attribution_follows_the_configured_networks_not_the_address_class() -> None:
+    """A private address this deployment does not trust is a client, not a proxy. The rule
+    is about which proxies are ours, never about which ranges look internal — an operator
+    who fronts the service with a proxy in some other range declares it."""
+    assert attributable_address({}, "172.16.5.4", trusted_networks=TRUSTED) == "172.16.5.4"
 
 
 def test_a_client_that_sends_no_device_signal_still_produces_a_fingerprint() -> None:
     """A supported state, not a degraded one. The signal is client-provided (§6.3), and
     fabricating one would put something in the column that looks like a device
     fingerprint and is not."""
-    fingerprint = fingerprint_from({"user-agent": "curl/8"}, "203.0.113.9")
+    fingerprint = fingerprint_from(
+        {"user-agent": "curl/8"}, "203.0.113.9", trusted_networks=TRUSTED
+    )
 
     assert fingerprint.signal_hash is None
     assert fingerprint.ip_hash == hash_signal("203.0.113.9")
@@ -128,7 +194,7 @@ def test_an_edge_that_supplies_no_asn_leaves_it_unknown() -> None:
     """Resolving an address to an ASN needs a licensed dataset or an edge that already
     did it, and this phase provisions neither. Unknown is stored as null and the ASN
     rung does not fire — configuration is not availability (§32.44)."""
-    assert fingerprint_from({}, "203.0.113.9").asn is None
+    assert fingerprint_from({}, "203.0.113.9", trusted_networks=TRUSTED).asn is None
 
 
 def test_header_entropy_distinguishes_a_browser_from_a_script() -> None:
@@ -142,8 +208,9 @@ def test_header_entropy_distinguishes_a_browser_from_a_script() -> None:
             "accept": "text/html",
         },
         "1.1.1.1",
+        trusted_networks=TRUSTED,
     )
-    script = fingerprint_from({"user-agent": "python-httpx/2"}, "1.1.1.1")
+    script = fingerprint_from({"user-agent": "python-httpx/2"}, "1.1.1.1", trusted_networks=TRUSTED)
 
     assert browser.header_hash != script.header_hash
 
