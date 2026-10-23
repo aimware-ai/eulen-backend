@@ -95,6 +95,27 @@ def test_arabic_blocks_are_marked_right_to_left_and_english_ones_are_not() -> No
     assert '[dir="rtl"] { direction: rtl;' in html
 
 
+def test_a_numbered_list_keeps_the_number_it_starts_at() -> None:
+    """The DOCX writes `w:startOverride` and the PDF wrote a bare `<ol>`, so the same report
+    printed 3, 4 in Word and 1, 2 in the PDF — and the second block of a list split at
+    `MAX_LIST_ITEMS` restarted its count in the middle."""
+    content = DocContent(
+        blocks=(
+            ListBlock(type="numbered_list", items=((Run(text="three"),),), start=3),
+            ListBlock(type="numbered_list", items=((Run(text="first"),),)),
+            ListBlock(type="bullet_list", items=((Run(text="point"),),)),
+        )
+    )
+
+    html = _doc_html(content, title="t", language=Language.EN, sources={}, diagrams={})
+
+    assert '<ol start="3"><li>three</li></ol>' in html
+    # A list that starts where a list normally starts carries no attribute, and a bullet
+    # list never does.
+    assert "<ol><li>first</li></ol>" in html
+    assert "<ul><li>point</li></ul>" in html
+
+
 def test_references_name_their_sources_in_the_students_language() -> None:
     chunk = uuid.uuid4()
     content = DocContent(
@@ -172,6 +193,66 @@ def test_a_rendered_diagram_is_embedded_as_its_picture_and_its_source_is_not_pri
     assert html.count('<pre dir="ltr">') == 1
     assert "graph LR" in html
     assert "graph TD" not in html
+
+
+def test_a_link_in_a_report_keeps_its_destination() -> None:
+    """A PDF renders whatever the HTML says: a link exported as its text is a link the
+    reader can no longer follow."""
+    content = DocContent(
+        blocks=(
+            ParagraphBlock(
+                runs=(
+                    Run(text="See "),
+                    Run(text="the paper", link="https://example.com/paper?q=1&r=2"),
+                    Run(text=" for more."),
+                )
+            ),
+        )
+    )
+
+    html = _doc_html(content, title="t", language=Language.EN, sources={}, diagrams={})
+
+    assert '<a href="https://example.com/paper?q=1&amp;r=2">the paper</a>' in html
+
+
+def test_a_slide_keeps_its_speaker_notes() -> None:
+    """A `slides` document is titles, bullets and speaker notes; PPTX kept all three and the
+    PDF dropped the third, which is the one with no pane to open in a PDF."""
+    content = SlidesContent(
+        slides=(
+            Slide(title="Overview", bullets=("point",), notes=ENGLISH_PARAGRAPH),
+            Slide(title="Silent"),
+        )
+    )
+
+    html = _slides_html(content, language=Language.EN, diagrams={})
+
+    assert "Speaker notes:" in html
+    assert f"<p>{ENGLISH_PARAGRAPH}</p>" in html
+    # A slide with none adds nothing, so a note-less deck is still one page per slide.
+    assert html.count('class="slide-notes"') == 1
+
+
+def test_arabic_speaker_notes_are_marked_right_to_left_and_labelled_in_arabic() -> None:
+    content = SlidesContent(slides=(Slide(title=ARABIC_HEADING, notes=ARABIC_PARAGRAPH),))
+
+    html = _slides_html(content, language=Language.AR, diagrams={})
+
+    assert "ملاحظات المتحدث:" in html
+    assert '<div class="slide-notes" dir="rtl"><p><em>ملاحظات المتحدث:</em></p>' in html
+
+
+def test_arabic_notes_opening_with_a_quotation_mark_are_still_right_to_left() -> None:
+    """Direction was read off the HTML-escaped notes, so a leading `"` became `&quot;` and the
+    entity's `q` — a Latin letter — decided the paragraph: Arabic notes were laid out left to
+    right whenever they opened with a quotation mark, while the slide's title and bullets did
+    not."""
+    content = SlidesContent(slides=(Slide(title=ARABIC_HEADING, notes='"مرحبا بكم" هذه ملاحظة'),))
+
+    html = _slides_html(content, language=Language.AR, diagrams={})
+
+    assert '<div class="slide-notes" dir="rtl">' in html
+    assert "&quot;مرحبا بكم&quot; هذه ملاحظة" in html
 
 
 def test_an_arabic_slide_is_marked_right_to_left() -> None:
@@ -335,6 +416,29 @@ def test_a_slide_deck_renders_one_page_per_slide() -> None:
     assert set(_arabic_letters(ARABIC_HEADING)) <= set(
         _arabic_letters(reader.pages[1].extract_text())
     )
+
+
+@renders
+def test_a_rendered_deck_carries_a_slides_speaker_notes_on_its_page() -> None:
+    """The notes reached the file, on the slide's own page — not dropped as they were, and
+    not spilled onto a page of their own."""
+    require_module("pypdf")
+
+    from pypdf import PdfReader
+
+    from eulen.workspace.export.pdf_export import render_slides_pdf
+
+    data = render_slides_pdf(
+        SlidesContent(
+            slides=(Slide(title="Overview", bullets=("Point one",), notes="Say this slowly."),)
+        ),
+        language=Language.EN,
+        diagrams={},
+    )
+
+    reader = PdfReader(io.BytesIO(data))
+    assert len(reader.pages) == 1
+    assert "Say this slowly." in reader.pages[0].extract_text()
 
 
 ARABIC_CHART = diagrams.validate_chart(

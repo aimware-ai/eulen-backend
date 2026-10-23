@@ -358,6 +358,21 @@ def test_a_cell_value_may_not_carry_a_control_character() -> None:
         '_xlfn.WEBSERVICE("http://evil.test")',
         '_xlws.DDE("cmd")',
         '@HYPERLINK("http://evil.test")',
+        # Spacing and invisible characters, which Excel's lexer ignores around a name — the
+        # bypass that a name check reading `openpyxl`'s tokens alone let through.
+        'WEBSERVICE ("http://evil.test")',
+        'WEBSERVICE\t("http://evil.test")',
+        'WEBSERVICE\n("http://evil.test")',
+        "WEBSERVICE" + chr(0x200B) + '("http://evil.test")',
+        "WEBSERVICE" + chr(0x00AD) + '("http://evil.test")',
+        "WEBSERVICE" + chr(0x3000) + '("http://evil.test")',
+        '_xlfn. _xlws. WEBSERVICE ("http://evil.test")',
+        '@@WEBSERVICE("http://evil.test")',
+        'IF(A1>0, HYPERLINK ("http://evil.test"), 0)',
+        # A character XML refuses, which the writer removes before saving: checked on the
+        # stored spelling it was a name the check never read, written back as the real call.
+        "WEB" + chr(0xFFFE) + 'SERVICE("http://evil.test")',
+        "WEB" + chr(0xFFFF) + 'SERVICE("http://evil.test")',
         # Nothing to vet.
         "",
         "   ",
