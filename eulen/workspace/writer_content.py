@@ -978,7 +978,7 @@ def merge_region(content: BaseModel, target: EditTarget, region: BaseModel) -> d
         blocks = document["blocks"]
         document["blocks"] = [
             *blocks[: target.index],
-            *region_dump(region, "blocks"),
+            *_region_dump(region, "blocks"),
             *blocks[target.index + 1 :],
         ]
         return document
@@ -986,7 +986,7 @@ def merge_region(content: BaseModel, target: EditTarget, region: BaseModel) -> d
         slides = document["slides"]
         document["slides"] = [
             *slides[: target.index],
-            *region_dump(region, "slides"),
+            *_region_dump(region, "slides"),
             *slides[target.index + 1 :],
         ]
         return document
@@ -1000,14 +1000,14 @@ def merge_region(content: BaseModel, target: EditTarget, region: BaseModel) -> d
         )
     for tab in document["sheets"]:
         if tab["name"] == target.tab:
-            tab["cells"] = {**tab["cells"], **region_dump(region, "cells")}
+            tab["cells"] = {**tab["cells"], **_region_dump(region, "cells")}
             return document
     raise TargetMismatchError(  # pragma: no cover — `check_target` found the tab
         f"the spreadsheet has no tab named {target.tab!r}."
     )
 
 
-def region_dump(region: BaseModel, field: str) -> Any:
+def _region_dump(region: BaseModel, field: str) -> Any:
     """One field of a parsed region as JSON, in the shape the document stores."""
     return region.model_dump(mode="json", exclude_unset=True)[field]
 
@@ -1099,6 +1099,7 @@ __all__ = [
     "ListBlock",
     "ParagraphBlock",
     "Run",
+    "RunLink",
     "SheetCell",
     "SheetContent",
     "SheetRegion",
