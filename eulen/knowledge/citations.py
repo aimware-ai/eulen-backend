@@ -2,13 +2,16 @@
 
 ## Model Experience
 
-**Model-visible text:** `CORRECTIVE_INSTRUCTION`, appended as one trailing user message on
-the single regeneration a verification failure triggers. Nothing else in this module
-reaches the model — the citation *format* is authored in `passages.py`, which is where the
-passages it refers to are.
+**Model-visible text:** `corrective()`: `CORRECTIVE_INSTRUCTION` followed by one line per failed
+citation, appended as one trailing user message on the single regeneration a verification
+failure triggers. Nothing else in this module reaches the model — the citation *format* is
+authored in `passages.py`, which is where the passages it refers to are.
 
-**Token effect:** about 90 tokens, on the fraction of grounded turns whose first answer
-failed verification, plus the whole regenerated answer beside it. That regeneration is
+**Token effect:** about 110 tokens, plus about 15 and the quotation for each failed citation it
+names; a quotation not in its passage adds about 8 and the passage's closest words, or about 23
+where the passage holds nothing close (2026-10-22). It is sent on the fraction of grounded turns
+whose first answer failed verification, plus the whole regenerated answer beside it. That
+regeneration is
 **platform cost, not the student's** (§18.9 Group B): it is Eulen's own error rather than
 the student's request, and it is recorded against no bucket.
 
@@ -54,6 +57,7 @@ fuzzy match; widening it would be widening the guarantee.
 
 from __future__ import annotations
 
+import difflib
 import logging
 import re
 import uuid
@@ -68,14 +72,15 @@ from eulen.knowledge.passages import Passage
 logger = logging.getLogger(__name__)
 
 CORRECTIVE_INSTRUCTION: Final = (
-    "One or more citations in that answer did not check out: a quotation did not appear "
-    "in the passage it cited, or a page was cited that the passage did not come from. "
-    "Write the answer again. Quote only words that appear exactly in the passage you "
-    "cite, cite only the numbers listed in the retrieved material, and give a page only "
+    "Some citations in that answer did not check out; each is listed below with the reason. "
+    "Write the answer again. Quote only words that appear exactly in the passage you cite "
+    "(the line above a passage, naming its kind of source and its title, is not part of "
+    "it), cite only the numbers listed in the retrieved material, and give a page only "
     "where that passage shows one. If a claim has no passage that supports it word for "
     "word, make the claim without a citation rather than attaching one that does not fit."
 )
-"""§10.12's "corrective trailing instruction", as the one retry Eulen pays for.
+"""§10.12's "corrective trailing instruction", as the one retry Eulen pays for. `corrective`
+appends the failed citations to it.
 
 The last sentence is the one that changes behaviour. A model told only "your citations were
 wrong" reliably produces the same answer with the citations moved, because it has no
@@ -83,8 +88,25 @@ sanctioned way to state a claim it cannot source — so the instruction gives it
 is also the honest outcome: an uncited sentence is better than a fabricated attribution,
 and §6.2 already requires Eulen to say when it is reasoning from general knowledge.
 
+**It names what failed, not only that something did** (2026-10-22). The 13 gold answers the
+2026-10-21 generation released uncited were replayed twice with every verification recorded, 25
+turns in all:
+- 18 passed on the first attempt;
+- 5 were corrected by the retry;
+- 2 were released uncited again, and in both the retry repeated the quotation that had failed.
+  One was "peer-reviewed or preprint literature", the academic rung's own label, quoted as
+  passage 2. The other was a sentence no retrieved passage contains.
+
+Of the 13 quotations that failed, 11 appear in no passage the model was shown, and 2 are that
+label. A model told which quotation failed, and why, can drop it or quote the passage instead.
+
 Appended as a trailing user message after the failed answer, never prepended (§32.32).
 """
+
+QUOTE_IN_CORRECTION: Final = 300
+"""The most of one failed quotation the corrective message repeats, in characters. The
+quotation is the model's own text, so it carries no student material it did not already have,
+but an answer can quote a whole paragraph, and the retry should not re-pay for it in full."""
 
 QUOTATION_MARKS: Final[tuple[tuple[str, str], ...]] = (
     ('"', '"'),
@@ -325,6 +347,92 @@ def withdrawn(citations: Sequence[Citation]) -> tuple[Citation, ...]:
     return tuple(citation for citation in citations if not citation.verified)
 
 
+CLOSEST_FLOOR: Final = 0.6
+"""How alike a passage's words must read to a failed quotation before the correction offers
+them (`closest`, `difflib`'s ratio). Below it the quotation is not a near miss but words the
+passage does not hold, and offering the passage's nearest words would invite the model to
+attach the quotation to text that says something else."""
+
+
+def closest(passage: str, quote: str) -> str | None:
+    """The run of `passage`'s words that reads most like `quote`, or `None` where none is close.
+
+    **A help to the retry, never to the check.** A near miss is the commonest failed quotation:
+    a name with one letter changed ("البغبغاء" for "الببغاء"), an Arabic word in another
+    spelling ("دلاله احصائيه" for "دلالة إحصائية"), emphasis written into the quotation
+    ("*C. trachomatis*"). Told only that the words are not in the passage, the model repeated
+    them. Shown the words the passage does hold, it can copy them. Verification still asks for
+    a literal substring (`verify`). This only shows the model the substring it nearly wrote.
+
+    Windows of the passage's words around the quotation's length are scored by `difflib`'s
+    ratio, with its cheap upper bounds tried first. It runs only on the retry path, over one
+    passage per failed quotation.
+    """
+    words = text_tools.comparable(passage).split(" ")
+    target = text_tools.comparable(quote)
+    if not target or not words or words == [""]:
+        return None
+    length = len(target.split(" "))
+    best, best_ratio = None, CLOSEST_FLOOR
+    matcher = difflib.SequenceMatcher(autojunk=False)
+    matcher.set_seq2(target)
+    for size in range(max(1, length - 2), length + 3):
+        for start in range(0, max(1, len(words) - size + 1)):
+            candidate = " ".join(words[start : start + size])
+            matcher.set_seq1(candidate)
+            if matcher.real_quick_ratio() < best_ratio or matcher.quick_ratio() < best_ratio:
+                continue
+            ratio = matcher.ratio()
+            if ratio > best_ratio:
+                best, best_ratio = candidate, ratio
+    return best
+
+
+def corrective(violations: Sequence[Citation], passages: Sequence[Passage] = ()) -> str:
+    """`CORRECTIVE_INSTRUCTION`, followed by each failed citation and why it failed.
+
+    One line per violation, in the order the answer made them: the quotation as the answer
+    wrote it (cut at `QUOTE_IN_CORRECTION`), its citation, and the reason in the words the
+    model can act on: the words are not in that passage, there is no such passage, or the
+    passage is not from that page. `passages` are the numbered passages the citations
+    refer to. Where a quotation was not in its passage and the passage holds words close to it
+    (`closest`), the line also gives those words. Where it holds nothing close, the model is
+    quoting the source from memory: told only that the words were missing, it repeated them
+    (en-067 in the 2026-10-22 replay), so the line tells it to state the claim unquoted and
+    uncited, or drop it, as `CORRECTIVE_INSTRUCTION`'s last sentence does for every claim.
+    """
+    lines: list[str] = []
+    for citation in violations:
+        quote = _cut(citation.quote)
+        page = f", p. {citation.page}" if citation.page is not None else ""
+        if citation.verdict is Verdict.UNKNOWN_PASSAGE:
+            reason = f"there is no passage {citation.index}"
+        elif citation.verdict is Verdict.PAGE_MISMATCH:
+            reason = f"passage {citation.index} does not come from page {citation.page}"
+        else:
+            reason = f"these words are not in passage {citation.index}"
+            if 1 <= citation.index <= len(passages):
+                near = closest(passages[citation.index - 1].text, citation.quote)
+                if near is not None:
+                    reason += f'; the closest words it holds are "{_cut(near)}"'
+                else:
+                    reason += (
+                        "; nothing in it reads like this, so state it without quotation marks"
+                        " and without a citation, or leave it out"
+                    )
+        lines.append(f'- "{quote}" [{citation.index}{page}]: {reason}.')
+    if not lines:
+        return CORRECTIVE_INSTRUCTION
+    return "\n\n".join((CORRECTIVE_INSTRUCTION, "\n".join(lines)))
+
+
+def _cut(quote: str) -> str:
+    """`quote`, cut at `QUOTE_IN_CORRECTION` characters with an ellipsis where it was longer."""
+    if len(quote) > QUOTE_IN_CORRECTION:
+        return quote[:QUOTE_IN_CORRECTION].rstrip() + "…"
+    return quote
+
+
 def log_outcome(verification: Verification, *, attempt: int) -> None:
     """One structured line per verification (§25.3).
 
@@ -344,11 +452,15 @@ def log_outcome(verification: Verification, *, attempt: int) -> None:
 
 __all__ = [
     "CITATION_PATTERN",
+    "CLOSEST_FLOOR",
     "CORRECTIVE_INSTRUCTION",
     "QUOTATION_MARKS",
+    "QUOTE_IN_CORRECTION",
     "Citation",
     "Verdict",
     "Verification",
+    "closest",
+    "corrective",
     "extract",
     "log_outcome",
     "strip",

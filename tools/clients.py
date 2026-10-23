@@ -13,12 +13,22 @@ fixtures) and exercise the harness end to end without a network.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 import httpx2
 from openai import AsyncOpenAI
 
 from config.base import AppSettings
+
+EVALUATION_MAX_RETRIES: Final = 6
+"""How often an evaluation tool's inference client retries a transient failure.
+
+A turn retries twice (`inference_max_retries`) because a student is waiting. A harness call has
+nobody waiting, and a call lost to a transient overload is a judgment the measurement does not
+have. The 2026-10-21 English Tier 2 run and the 2026-10-22 Arabic judge validation each lost one
+to HTTP 429 `engine_overloaded`, about one call in 600 to 1,600, and the judge validation's
+pre-registered audit voids a measurement on a single missing judgment. The SDK backs off from
+0.5 s, doubling to 8 s and honouring `retry-after`, so six retries wait about 25 s in all."""
 
 
 def web(**options: Any) -> httpx2.AsyncClient:
@@ -27,5 +37,10 @@ def web(**options: Any) -> httpx2.AsyncClient:
 
 
 def model(settings: AppSettings) -> AsyncOpenAI:
-    """The inference route's client, on the deployment's configured base URL and key."""
-    return AsyncOpenAI(api_key=settings.inference_api_key, base_url=settings.inference_base_url)
+    """The inference route's client, on the deployment's configured base URL and key, retrying
+    a transient failure `EVALUATION_MAX_RETRIES` times."""
+    return AsyncOpenAI(
+        api_key=settings.inference_api_key,
+        base_url=settings.inference_base_url,
+        max_retries=EVALUATION_MAX_RETRIES,
+    )

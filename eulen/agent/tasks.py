@@ -290,6 +290,16 @@ async def create(
     # One account's standing tasks are bounded, counted under its own row lock so two
     # creations at once cannot both take the last place (§14.1). Paused tasks count:
     # they are still the student's, and a resume must not find the cap already spent.
+    #
+    # **`FOR UPDATE` here, and no credits call below it.** `lock_account` takes
+    # `FOR NO KEY UPDATE` instead, deliberately: an admission inserts the student's
+    # `credit_ledger` and `balance_movements` rows from a transaction of its own, and the
+    # foreign-key check that insert makes needs `FOR KEY SHARE` — permitted by
+    # `FOR NO KEY UPDATE`, refused by `FOR UPDATE` (`eulen/accounts/ledger.py`). This
+    # stronger mode is safe only because nothing in this transaction reaches
+    # `CreditService.reserve` or any `MovementLedger` write: that would put the child-row
+    # insert in a second transaction while this one holds `FOR UPDATE`, and it would wait
+    # on a commit waiting on it — the deadlock `lock_account`'s docstring describes.
     await session.execute(select(User.id).where(User.id == user.id).with_for_update())
     standing = await session.scalar(
         select(func.count())
@@ -1053,20 +1063,21 @@ async def _run_monitoring(
     text: str | None = None
     message_id: str | None = None
     try:
-        async with collaborators.database.session() as session:
-            extended = await collaborators.credits.top_up(
-                session,
-                subscription,
-                reservation=scrape,
-                amount=hold_credits(
-                    usd_of(
-                        request_bound(
-                            collaborators.credits, collaborators.client, request, datetime.now(UTC)
-                        )
+        extended = await collaborators.credits.top_up(
+            subscription,
+            reservation=scrape,
+            amount=hold_credits(
+                usd_of(
+                    request_bound(
+                        collaborators.credits, collaborators.client, request, datetime.now(UTC)
                     )
-                ),
-                now=datetime.now(UTC),
-            )
+                )
+            ),
+            # The digest is this check's one extra step, so a check re-run for any reason
+            # finds the top-up it already took rather than holding for it twice.
+            step="digest",
+            now=datetime.now(UTC),
+        )
         if extended is not None:
             turn = _turn(collaborators, subscription, extended)
             text = await _phrase(turn, request)
@@ -1405,15 +1416,12 @@ async def _hold(
     collaborators: TaskCollaborators, subscription: Subscription, amount: Decimal
 ) -> Admission:
     """Hold one agent-task action at `amount`; the admission says whether it was."""
-    async with collaborators.database.session() as session:
-        admission = await collaborators.credits.reserve(
-            session,
-            subscription,
-            action=Action.AGENT_TASK,
-            now=datetime.now(UTC),
-            hold=hold_credits(usd_of(amount)),
-        )
-    return admission
+    return await collaborators.credits.reserve(
+        subscription,
+        action=Action.AGENT_TASK,
+        now=datetime.now(UTC),
+        hold=hold_credits(usd_of(amount)),
+    )
 
 
 def _turn(

@@ -13,6 +13,7 @@ fallback logic, not the real HTTP transport `visual_embedding.py`'s own tests wo
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -328,6 +329,9 @@ async def test_the_holds_refusal_falls_back_and_its_rerank_is_charged_to_the_stu
     rerank_model = "Qwen/Qwen3-Reranker-0.6B"
     document_id = await _cleared_document(database)
     await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
+    # A second matching chunk, so the hybrid arm has an order to rerank: one candidate has one
+    # order, and the stage sends a single candidate to no route (`HostedReranker.rerank`).
+    await _chunk(database, document_id, page=2, text="During mitosis the chromosomes separate.")
     await _page_embedding(database, document_id, page=1, vector=_visual_unit_vector(0))
     embedder = FakeEmbedder(
         raises=ProviderRejectedRequestError(
@@ -350,7 +354,13 @@ async def test_the_holds_refusal_falls_back_and_its_rerank_is_charged_to_the_stu
         max_retries=0,
         http_client=httpx2.AsyncClient(
             transport=httpx2.MockTransport(
-                lambda request: httpx2.Response(200, json={"scores": [0.9], "input_tokens": 217})
+                lambda request: httpx2.Response(
+                    200,
+                    json={
+                        "scores": [0.9] * len(json.loads(request.content)["documents"]),
+                        "input_tokens": 217,
+                    },
+                )
             )
         ),
         record=record,
@@ -362,14 +372,16 @@ async def test_the_holds_refusal_falls_back_and_its_rerank_is_charged_to_the_stu
         subscription = Subscription(
             user_id=student.id, tier=Tier.ESCAPE, status=SubscriptionStatus.ACTIVE
         )
-        # A Deep Research run states its own hold, as the pilot's runs did.
-        admission = await metering.reserve(
-            session,
-            subscription,
-            action=Action.DEEP_RESEARCH,
-            now=datetime.now(UTC),
-            hold=Decimal(42),
-        )
+    # A Deep Research run states its own hold, as the pilot's runs did. The admission holds
+    # a transaction of its own, so the student it is for is committed first — the same order
+    # every production caller has already gone through, since an account exists before
+    # anything is metered against it.
+    admission = await metering.reserve(
+        subscription,
+        action=Action.DEEP_RESEARCH,
+        now=datetime.now(UTC),
+        hold=Decimal(42),
+    )
     assert admission.reservation is not None
 
     outcome = await _rung(database, metering, embedder, reranker=reranker).search(

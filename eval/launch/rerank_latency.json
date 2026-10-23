@@ -1,0 +1,698 @@
+{
+  "kind": "rerank_latency",
+  "measured_at": "2026-10-21",
+  "model": "Qwen/Qwen3-Reranker-0.6B",
+  "route_host": "api.deepinfra.com",
+  "question": "How long does the hosted rerank take on production-shaped payloads, against the 3.0 s `retrieval_reranker_timeout_seconds` that kept the unreranked order on 21 of 106 English turns in the 2026-10-20 gold generation?",
+  "method": "The reranker built by `eulen.knowledge.rerank.build` as `knowledge/runtime.py` builds it, except a 30 s bound (to see the distribution, not cut it) and no retries (one call per sample). 80 calls, sequential, in a seeded random order: 30 Arabic and 30 English with 40 documents (`retrieval_rerank_candidates`, the academic rung's shortlist), 10 of each with 8 (a book-library-sized shortlist). Query: a gold question of that language; documents: drawn without replacement from that language's retrieved contexts in eval/gold/v2/answers.jsonl, after `clean_abstract` — the text production now sends.",
+  "summary": {
+    "en_40_documents": {
+      "calls": 30,
+      "median_seconds": 1.3,
+      "p90_seconds": 1.483,
+      "max_seconds": 4.532,
+      "over_3_seconds": 1,
+      "over_5_seconds": 0,
+      "median_input_tokens": 12623
+    },
+    "ar_40_documents": {
+      "calls": 30,
+      "median_seconds": 1.275,
+      "p90_seconds": 1.774,
+      "max_seconds": 4.763,
+      "over_3_seconds": 3,
+      "over_5_seconds": 0,
+      "median_input_tokens": 12078
+    },
+    "en_8_documents": {
+      "calls": 10,
+      "median_seconds": 0.389,
+      "p90_seconds": 1.554,
+      "max_seconds": 2.782,
+      "over_3_seconds": 0,
+      "over_5_seconds": 0,
+      "median_input_tokens": 2573
+    },
+    "ar_8_documents": {
+      "calls": 10,
+      "median_seconds": 0.384,
+      "p90_seconds": 1.164,
+      "max_seconds": 1.345,
+      "over_3_seconds": 0,
+      "over_5_seconds": 0,
+      "median_input_tokens": 2315
+    }
+  },
+  "reading": "Forty documents take 1.3 s at the median and up to 4.8 s; 4 of 60 exceeded 3.0 s and none exceeded 5.0 s. The setting's own rationale ('a warm GPU answers the whole shortlist in tens of milliseconds') does not hold for this route. The ceiling is raised to 5.0 s, and every caller now bounds the rerank by what its rung has left (`rerank.bounded`), so the descent's worst case is unchanged.",
+  "spend": {
+    "input_tokens": 786561,
+    "usd": 0.00787,
+    "price": "0.01 USD per million input tokens (eulen/accounts/pricing/catalog.toml)",
+    "ledger": "Not filed to the cost ledger: §32.72's Activity enum has no member for a rerank-latency probe and adding one is a founder decision; the spend is recorded here instead."
+  },
+  "samples": [
+    {
+      "index": 0,
+      "language": "ar",
+      "documents": 40,
+      "characters": 37607,
+      "seconds": 1.589,
+      "input_tokens": 11558
+    },
+    {
+      "index": 1,
+      "language": "en",
+      "documents": 40,
+      "characters": 32093,
+      "seconds": 0.618,
+      "input_tokens": 11430
+    },
+    {
+      "index": 2,
+      "language": "ar",
+      "documents": 40,
+      "characters": 38054,
+      "seconds": 0.669,
+      "input_tokens": 11412
+    },
+    {
+      "index": 3,
+      "language": "ar",
+      "documents": 40,
+      "characters": 39007,
+      "seconds": 0.932,
+      "input_tokens": 12078
+    },
+    {
+      "index": 4,
+      "language": "ar",
+      "documents": 40,
+      "characters": 37747,
+      "seconds": 4.763,
+      "input_tokens": 12147
+    },
+    {
+      "index": 5,
+      "language": "en",
+      "documents": 8,
+      "characters": 8131,
+      "seconds": 2.782,
+      "input_tokens": 2697
+    },
+    {
+      "index": 6,
+      "language": "en",
+      "documents": 8,
+      "characters": 7528,
+      "seconds": 0.638,
+      "input_tokens": 2395
+    },
+    {
+      "index": 7,
+      "language": "ar",
+      "documents": 8,
+      "characters": 6688,
+      "seconds": 0.975,
+      "input_tokens": 2315
+    },
+    {
+      "index": 8,
+      "language": "ar",
+      "documents": 40,
+      "characters": 37139,
+      "seconds": 0.771,
+      "input_tokens": 11849
+    },
+    {
+      "index": 9,
+      "language": "ar",
+      "documents": 40,
+      "characters": 39437,
+      "seconds": 0.677,
+      "input_tokens": 12797
+    },
+    {
+      "index": 10,
+      "language": "en",
+      "documents": 40,
+      "characters": 42364,
+      "seconds": 4.532,
+      "input_tokens": 13558
+    },
+    {
+      "index": 11,
+      "language": "ar",
+      "documents": 40,
+      "characters": 39381,
+      "seconds": 3.387,
+      "input_tokens": 11949
+    },
+    {
+      "index": 12,
+      "language": "ar",
+      "documents": 40,
+      "characters": 40850,
+      "seconds": 1.774,
+      "input_tokens": 12862
+    },
+    {
+      "index": 13,
+      "language": "en",
+      "documents": 40,
+      "characters": 40332,
+      "seconds": 1.228,
+      "input_tokens": 12465
+    },
+    {
+      "index": 14,
+      "language": "en",
+      "documents": 8,
+      "characters": 9302,
+      "seconds": 0.394,
+      "input_tokens": 2573
+    },
+    {
+      "index": 15,
+      "language": "en",
+      "documents": 8,
+      "characters": 6729,
+      "seconds": 0.371,
+      "input_tokens": 1971
+    },
+    {
+      "index": 16,
+      "language": "ar",
+      "documents": 8,
+      "characters": 5823,
+      "seconds": 0.356,
+      "input_tokens": 1876
+    },
+    {
+      "index": 17,
+      "language": "en",
+      "documents": 40,
+      "characters": 40797,
+      "seconds": 1.281,
+      "input_tokens": 12248
+    },
+    {
+      "index": 18,
+      "language": "en",
+      "documents": 40,
+      "characters": 37478,
+      "seconds": 0.975,
+      "input_tokens": 12137
+    },
+    {
+      "index": 19,
+      "language": "ar",
+      "documents": 40,
+      "characters": 40076,
+      "seconds": 1.41,
+      "input_tokens": 11616
+    },
+    {
+      "index": 20,
+      "language": "ar",
+      "documents": 8,
+      "characters": 9563,
+      "seconds": 0.395,
+      "input_tokens": 3071
+    },
+    {
+      "index": 21,
+      "language": "en",
+      "documents": 40,
+      "characters": 40905,
+      "seconds": 1.363,
+      "input_tokens": 13013
+    },
+    {
+      "index": 22,
+      "language": "en",
+      "documents": 40,
+      "characters": 37938,
+      "seconds": 1.298,
+      "input_tokens": 12171
+    },
+    {
+      "index": 23,
+      "language": "ar",
+      "documents": 40,
+      "characters": 36880,
+      "seconds": 1.238,
+      "input_tokens": 10968
+    },
+    {
+      "index": 24,
+      "language": "ar",
+      "documents": 40,
+      "characters": 37940,
+      "seconds": 1.287,
+      "input_tokens": 12145
+    },
+    {
+      "index": 25,
+      "language": "en",
+      "documents": 40,
+      "characters": 38570,
+      "seconds": 1.391,
+      "input_tokens": 12951
+    },
+    {
+      "index": 26,
+      "language": "ar",
+      "documents": 40,
+      "characters": 36836,
+      "seconds": 1.268,
+      "input_tokens": 11856
+    },
+    {
+      "index": 27,
+      "language": "en",
+      "documents": 40,
+      "characters": 41273,
+      "seconds": 1.32,
+      "input_tokens": 12979
+    },
+    {
+      "index": 28,
+      "language": "en",
+      "documents": 8,
+      "characters": 10057,
+      "seconds": 0.477,
+      "input_tokens": 3117
+    },
+    {
+      "index": 29,
+      "language": "en",
+      "documents": 40,
+      "characters": 40413,
+      "seconds": 1.556,
+      "input_tokens": 12140
+    },
+    {
+      "index": 30,
+      "language": "en",
+      "documents": 40,
+      "characters": 34223,
+      "seconds": 1.02,
+      "input_tokens": 11266
+    },
+    {
+      "index": 31,
+      "language": "ar",
+      "documents": 40,
+      "characters": 36782,
+      "seconds": 1.437,
+      "input_tokens": 11988
+    },
+    {
+      "index": 32,
+      "language": "ar",
+      "documents": 40,
+      "characters": 41061,
+      "seconds": 1.307,
+      "input_tokens": 12443
+    },
+    {
+      "index": 33,
+      "language": "ar",
+      "documents": 40,
+      "characters": 41980,
+      "seconds": 1.627,
+      "input_tokens": 12512
+    },
+    {
+      "index": 34,
+      "language": "ar",
+      "documents": 40,
+      "characters": 41319,
+      "seconds": 1.518,
+      "input_tokens": 12088
+    },
+    {
+      "index": 35,
+      "language": "ar",
+      "documents": 40,
+      "characters": 39751,
+      "seconds": 1.287,
+      "input_tokens": 11336
+    },
+    {
+      "index": 36,
+      "language": "en",
+      "documents": 40,
+      "characters": 35659,
+      "seconds": 1.249,
+      "input_tokens": 10849
+    },
+    {
+      "index": 37,
+      "language": "en",
+      "documents": 40,
+      "characters": 41037,
+      "seconds": 1.351,
+      "input_tokens": 12649
+    },
+    {
+      "index": 38,
+      "language": "ar",
+      "documents": 40,
+      "characters": 35992,
+      "seconds": 1.047,
+      "input_tokens": 11047
+    },
+    {
+      "index": 39,
+      "language": "ar",
+      "documents": 40,
+      "characters": 36770,
+      "seconds": 4.115,
+      "input_tokens": 12231
+    },
+    {
+      "index": 40,
+      "language": "en",
+      "documents": 8,
+      "characters": 10171,
+      "seconds": 1.554,
+      "input_tokens": 2986
+    },
+    {
+      "index": 41,
+      "language": "en",
+      "documents": 40,
+      "characters": 40768,
+      "seconds": 1.225,
+      "input_tokens": 13437
+    },
+    {
+      "index": 42,
+      "language": "en",
+      "documents": 40,
+      "characters": 39094,
+      "seconds": 1.3,
+      "input_tokens": 12201
+    },
+    {
+      "index": 43,
+      "language": "ar",
+      "documents": 40,
+      "characters": 36702,
+      "seconds": 1.442,
+      "input_tokens": 11933
+    },
+    {
+      "index": 44,
+      "language": "ar",
+      "documents": 40,
+      "characters": 37526,
+      "seconds": 1.239,
+      "input_tokens": 11411
+    },
+    {
+      "index": 45,
+      "language": "ar",
+      "documents": 40,
+      "characters": 37982,
+      "seconds": 1.551,
+      "input_tokens": 13074
+    },
+    {
+      "index": 46,
+      "language": "ar",
+      "documents": 8,
+      "characters": 6629,
+      "seconds": 1.164,
+      "input_tokens": 2057
+    },
+    {
+      "index": 47,
+      "language": "en",
+      "documents": 40,
+      "characters": 43575,
+      "seconds": 1.502,
+      "input_tokens": 13321
+    },
+    {
+      "index": 48,
+      "language": "ar",
+      "documents": 40,
+      "characters": 39247,
+      "seconds": 1.08,
+      "input_tokens": 12127
+    },
+    {
+      "index": 49,
+      "language": "en",
+      "documents": 8,
+      "characters": 8417,
+      "seconds": 0.381,
+      "input_tokens": 2728
+    },
+    {
+      "index": 50,
+      "language": "ar",
+      "documents": 40,
+      "characters": 43883,
+      "seconds": 1.303,
+      "input_tokens": 12945
+    },
+    {
+      "index": 51,
+      "language": "en",
+      "documents": 40,
+      "characters": 40514,
+      "seconds": 1.38,
+      "input_tokens": 14202
+    },
+    {
+      "index": 52,
+      "language": "en",
+      "documents": 40,
+      "characters": 40259,
+      "seconds": 1.307,
+      "input_tokens": 13420
+    },
+    {
+      "index": 53,
+      "language": "ar",
+      "documents": 8,
+      "characters": 7152,
+      "seconds": 0.397,
+      "input_tokens": 2650
+    },
+    {
+      "index": 54,
+      "language": "en",
+      "documents": 40,
+      "characters": 42341,
+      "seconds": 1.253,
+      "input_tokens": 13497
+    },
+    {
+      "index": 55,
+      "language": "ar",
+      "documents": 40,
+      "characters": 42251,
+      "seconds": 1.275,
+      "input_tokens": 13053
+    },
+    {
+      "index": 56,
+      "language": "ar",
+      "documents": 40,
+      "characters": 40688,
+      "seconds": 1.228,
+      "input_tokens": 11634
+    },
+    {
+      "index": 57,
+      "language": "ar",
+      "documents": 8,
+      "characters": 8102,
+      "seconds": 1.345,
+      "input_tokens": 2219
+    },
+    {
+      "index": 58,
+      "language": "en",
+      "documents": 40,
+      "characters": 38688,
+      "seconds": 1.208,
+      "input_tokens": 11752
+    },
+    {
+      "index": 59,
+      "language": "en",
+      "documents": 8,
+      "characters": 6913,
+      "seconds": 0.376,
+      "input_tokens": 2461
+    },
+    {
+      "index": 60,
+      "language": "en",
+      "documents": 40,
+      "characters": 41496,
+      "seconds": 1.339,
+      "input_tokens": 12623
+    },
+    {
+      "index": 61,
+      "language": "en",
+      "documents": 40,
+      "characters": 39272,
+      "seconds": 1.361,
+      "input_tokens": 14017
+    },
+    {
+      "index": 62,
+      "language": "ar",
+      "documents": 8,
+      "characters": 6787,
+      "seconds": 0.384,
+      "input_tokens": 2074
+    },
+    {
+      "index": 63,
+      "language": "en",
+      "documents": 40,
+      "characters": 37757,
+      "seconds": 1.061,
+      "input_tokens": 12030
+    },
+    {
+      "index": 64,
+      "language": "en",
+      "documents": 40,
+      "characters": 39964,
+      "seconds": 1.483,
+      "input_tokens": 12275
+    },
+    {
+      "index": 65,
+      "language": "en",
+      "documents": 40,
+      "characters": 39191,
+      "seconds": 1.297,
+      "input_tokens": 11629
+    },
+    {
+      "index": 66,
+      "language": "en",
+      "documents": 40,
+      "characters": 42328,
+      "seconds": 1.332,
+      "input_tokens": 12765
+    },
+    {
+      "index": 67,
+      "language": "en",
+      "documents": 40,
+      "characters": 44501,
+      "seconds": 1.338,
+      "input_tokens": 12936
+    },
+    {
+      "index": 68,
+      "language": "en",
+      "documents": 40,
+      "characters": 37791,
+      "seconds": 1.27,
+      "input_tokens": 11354
+    },
+    {
+      "index": 69,
+      "language": "ar",
+      "documents": 8,
+      "characters": 6587,
+      "seconds": 0.378,
+      "input_tokens": 2328
+    },
+    {
+      "index": 70,
+      "language": "ar",
+      "documents": 8,
+      "characters": 5579,
+      "seconds": 0.355,
+      "input_tokens": 2006
+    },
+    {
+      "index": 71,
+      "language": "en",
+      "documents": 8,
+      "characters": 6851,
+      "seconds": 0.385,
+      "input_tokens": 2405
+    },
+    {
+      "index": 72,
+      "language": "en",
+      "documents": 40,
+      "characters": 42633,
+      "seconds": 1.35,
+      "input_tokens": 13589
+    },
+    {
+      "index": 73,
+      "language": "ar",
+      "documents": 40,
+      "characters": 38662,
+      "seconds": 1.036,
+      "input_tokens": 11580
+    },
+    {
+      "index": 74,
+      "language": "ar",
+      "documents": 40,
+      "characters": 39682,
+      "seconds": 1.208,
+      "input_tokens": 11732
+    },
+    {
+      "index": 75,
+      "language": "ar",
+      "documents": 40,
+      "characters": 41123,
+      "seconds": 1.204,
+      "input_tokens": 12335
+    },
+    {
+      "index": 76,
+      "language": "en",
+      "documents": 40,
+      "characters": 37162,
+      "seconds": 1.134,
+      "input_tokens": 11710
+    },
+    {
+      "index": 77,
+      "language": "ar",
+      "documents": 8,
+      "characters": 7886,
+      "seconds": 0.38,
+      "input_tokens": 2510
+    },
+    {
+      "index": 78,
+      "language": "ar",
+      "documents": 40,
+      "characters": 38638,
+      "seconds": 1.214,
+      "input_tokens": 12282
+    },
+    {
+      "index": 79,
+      "language": "en",
+      "documents": 8,
+      "characters": 8919,
+      "seconds": 0.389,
+      "input_tokens": 2520
+    }
+  ],
+  "probe_source_sha256": "cb48316ecf1c5184161f4cd8788e4f8a89990e2be855706625e5307502341e1c",
+  "probe_source": "\"\"\"Scratch probe: hosted rerank latency on production-shaped payloads (F7).\n\nBuilds the reranker through `rerank.build` exactly as `knowledge/runtime.py` does, except a\n30 s bound (to see the real distribution) and no retries (one call per sample). Payloads: the\ngold question as the query; documents drawn, seeded, from the same language's retrieved\ncontexts in the committed answers.jsonl, after `clean_abstract` (the production text now).\n\"\"\"\n\nimport asyncio\nimport json\nimport random\nimport statistics\nimport sys\nimport time\nimport uuid\nfrom pathlib import Path\n\nimport httpx2\n\nfrom config import Environment, load_settings\nfrom eulen.inference.client import CredentialReference\nfrom eulen.knowledge import rerank\nfrom eulen.knowledge.external.providers import clean_abstract\nfrom eulen.knowledge.passages import Passage\n\nROOT = Path(sys.argv[1])\nOUT = Path(sys.argv[2])\nCALLS = {(\"en\", 40): 30, (\"ar\", 40): 30, (\"en\", 8): 10, (\"ar\", 8): 10}\n\n\nasync def main() -> None:\n    settings = load_settings(Environment.LOCAL)\n    rows = [json.loads(line) for line in (ROOT / \"eval/gold/v2/answers.jsonl\").read_text(encoding=\"utf-8\").splitlines() if line.strip()]\n    pools = {\n        lang: [clean_abstract(c) for r in rows if r[\"language\"] == lang for c in r[\"retrieved_contexts\"]]\n        for lang in (\"en\", \"ar\")\n    }\n    questions = {lang: [r[\"question\"] for r in rows if r[\"language\"] == lang] for lang in (\"en\", \"ar\")}\n    tokens: list[int] = []\n\n    async def record(call) -> None:\n        tokens.append(call.input_tokens)\n\n    rng = random.Random(20261021)\n    samples = []\n    async with httpx2.AsyncClient() as client:\n        reranker = rerank.build(\n            model=settings.retrieval_reranker_model,\n            model_type=settings.retrieval_reranker_type,\n            base_url=settings.retrieval_reranker_base_url,\n            credential=CredentialReference(\n                entry_point=\"RETRIEVAL_RERANKER_API_KEY\",\n                read=lambda: settings.retrieval_reranker_api_key or settings.inference_api_key,\n            ),\n            timeout_seconds=30.0,\n            max_retries=0,\n            http_client=client,\n            record=record,\n        )\n        plan = [(lang, size) for (lang, size), n in CALLS.items() for _ in range(n)]\n        rng.shuffle(plan)\n        for index, (lang, size) in enumerate(plan):\n            docs = rng.sample(pools[lang], size)\n            query = rng.choice(questions[lang])\n            passages = [\n                Passage(chunk_id=uuid.uuid4(), document_id=uuid.uuid4(), document_title=\"t\", text=d, disclosure=\"x\", score=0.0)\n                for d in docs\n            ]\n            before = len(tokens)\n            started = time.monotonic()\n            await reranker.rerank(query, passages)\n            elapsed = time.monotonic() - started\n            samples.append({\n                \"index\": index, \"language\": lang, \"documents\": size,\n                \"characters\": sum(len(d) for d in docs),\n                \"seconds\": round(elapsed, 3),\n                \"input_tokens\": tokens[before] if len(tokens) > before else None,\n            })\n            print(index, lang, size, round(elapsed, 2), samples[-1][\"input_tokens\"], flush=True)\n    OUT.write_text(json.dumps({\"samples\": samples, \"model\": settings.retrieval_reranker_model,\n                               \"route_host\": (settings.retrieval_reranker_base_url or \"\").split(\"/\")[2] if settings.retrieval_reranker_base_url else None},\n                              indent=2), encoding=\"utf-8\")\n    for key in CALLS:\n        xs = sorted(s[\"seconds\"] for s in samples if (s[\"language\"], s[\"documents\"]) == key)\n        q = lambda p: xs[min(len(xs) - 1, int(round(p * (len(xs) - 1))))]\n        print(key, \"n\", len(xs), \"median\", q(0.5), \"p90\", q(0.9), \"max\", xs[-1], \"over 3s\", sum(x > 3.0 for x in xs))\n    print(\"tokens\", sum(t for t in tokens if t), \"usd\", round(sum(t for t in tokens if t) * 0.01 / 1e6, 5))\n\n\nasyncio.run(main())\n",
+  "reproduce": "PYTHONPATH=<repository> uv run --env-file .env python <probe_source saved as a file> <repository> <output.json>"
+}

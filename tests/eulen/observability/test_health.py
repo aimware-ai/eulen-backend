@@ -164,15 +164,56 @@ async def test_an_empty_registry_reports_nothing() -> None:
     [DependencyState.OK, DependencyState.NOT_CONFIGURED, DependencyState.NOT_CHECKED],
 )
 def test_only_a_failing_dependency_degrades_readiness(state: DependencyState) -> None:
-    assert aggregate({"redis": state}) is ReadinessStatus.READY
+    assert (
+        aggregate([Dependency("redis", is_configured=_configured)], {"redis": state})
+        is ReadinessStatus.READY
+    )
 
 
 def test_a_failing_dependency_degrades_readiness() -> None:
-    assert aggregate({"redis": DependencyState.FAILING}) is ReadinessStatus.DEGRADED
+    assert (
+        aggregate(
+            [Dependency("redis", is_configured=_configured)],
+            {"redis": DependencyState.FAILING},
+        )
+        is ReadinessStatus.DEGRADED
+    )
+
+
+def test_a_failing_advisory_dependency_does_not_degrade_readiness() -> None:
+    """An advisory dependency's outage is its own; the state it reports is still `failing`.
+
+    This is the distinction §25.5 draws between a store this process cannot work without
+    and a service whose failure degrades one feature. Collapsing the two took healthy
+    replicas out of rotation for a third party's transient failure.
+    """
+    assert (
+        aggregate(
+            [Dependency("inference", is_configured=_configured, required=False)],
+            {"inference": DependencyState.FAILING},
+        )
+        is ReadinessStatus.READY
+    )
+
+
+async def test_one_required_failure_degrades_among_advisory_ones() -> None:
+    subject = DependencyRegistry()
+    subject.register(Dependency("postgres", is_configured=_configured, probe=_fails))
+    subject.register(
+        Dependency("inference", is_configured=_configured, probe=_fails, required=False)
+    )
+
+    states = await subject.evaluate()
+
+    assert states == {
+        "postgres": DependencyState.FAILING,
+        "inference": DependencyState.FAILING,
+    }
+    assert subject.aggregate(states) is ReadinessStatus.DEGRADED
 
 
 def test_an_empty_map_is_ready() -> None:
-    assert aggregate({}) is ReadinessStatus.READY
+    assert aggregate([], {}) is ReadinessStatus.READY
 
 
 # --------------------------------------------------------------------- endpoints ---
@@ -257,6 +298,25 @@ def test_readiness_returns_503_when_degraded(bare_client: TestClient) -> None:
 
     assert response.status_code == 503
     assert response.json()["status"] == "degraded"
+
+
+def test_readiness_stays_200_when_only_an_advisory_dependency_fails(
+    bare_client: TestClient,
+) -> None:
+    """The diagnosis survives; the rotation decision does not follow it.
+
+    §25.5: the provider is a third party, and its probe failing says nothing about this
+    process's ability to serve. A load balancer reading the status code keeps the instance
+    in — the body still says exactly what is wrong for whoever is looking.
+    """
+    registry.register(
+        Dependency("inference", is_configured=_configured, probe=_fails, required=False)
+    )
+
+    response = bare_client.get("/health/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "dependencies": {"inference": "failing"}}
 
 
 def test_readiness_discloses_no_internals(bare_client: TestClient) -> None:

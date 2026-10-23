@@ -261,11 +261,11 @@ class _Credits:
 
     async def top_up(
         self,
-        session: object,
         subscription: object,
         *,
         reservation: _Hold,
         amount: Decimal,
+        step: str,
         now: datetime,
     ) -> _Hold:
         await asyncio.sleep(0.05)

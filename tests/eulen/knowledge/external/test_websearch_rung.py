@@ -434,17 +434,16 @@ async def test_a_spent_quota_skips_the_rung_without_failing_the_turn(
 
     async with database.session() as db:
         subscription = await subscriptions.resolve(db, enabled_student)
-        # Drain the separate pool without touching the general one.
-        for _ in range(40):
-            admission = await metering.reserve(
-                db,
-                subscription,
-                action=Action.WEB_SEARCH_CALL,
-                now=datetime.now(UTC),
-                hold=Decimal(5),
-            )
-            if admission.reservation is None:
-                break
+    # Drain the separate pool without touching the general one.
+    for _ in range(40):
+        admission = await metering.reserve(
+            subscription,
+            action=Action.WEB_SEARCH_CALL,
+            now=datetime.now(UTC),
+            hold=Decimal(5),
+        )
+        if admission.reservation is None:
+            break
 
     provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
     outcome = await rung(

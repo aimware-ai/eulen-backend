@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import math
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Final
@@ -45,7 +45,12 @@ from eulen.knowledge import corpus, ranking
 from eulen.knowledge import text as text_tools
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation.gold import GoldPair, GoldSet, SiloExpectation
-from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
+from eulen.knowledge.models import (
+    CapabilityState,
+    CorpusChunk,
+    DocumentKind,
+    NotCheckedReason,
+)
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.retrieval import descend
@@ -331,6 +336,31 @@ async def load_corpus(session: AsyncSession, gold: GoldSet) -> None:
         await session.flush()
 
 
+async def embed_corpus(
+    session: AsyncSession, gold: GoldSet, *, model: str, vectors: Mapping[str, Sequence[float]]
+) -> None:
+    """Give every chunk `load_corpus` wrote its recorded vector under `model`.
+
+    The vectors are the ones `tools/relevance_floor_eval.py record` embedded through the
+    production embedder, keyed `doc:<document>:<chunk>` — the corpus as ingestion leaves it
+    (`ingestion/batch.py` embeds every chunk it writes), replayed rather than re-bought. A
+    harness that drove the turn path over an unembedded corpus measured a book library the
+    product never holds once ingested: every candidate weighed on a vector arm with nothing
+    to say (the 2026-10-20 gold generation). A chunk with no recorded vector is refused rather
+    than skipped — a partly embedded corpus is a different corpus, silently.
+    """
+    for document in gold.documents:
+        for chunk in document.chunks:
+            key = f"doc:{document.id}:{chunk.id}"
+            if key not in vectors:
+                raise ValueError(f"No recorded {model} vector for gold chunk {key}.")
+            row = await session.get(CorpusChunk, chunk.uuid())
+            if row is None:
+                raise ValueError(f"Gold chunk {key} is not loaded; run `load_corpus` first.")
+            await corpus.add_embedding(session, row, model=model, embedding=vectors[key])
+    await session.flush()
+
+
 async def _load_scopes(session: AsyncSession, gold: GoldSet) -> None:
     """Create the universities and majors the gold set names.
 
@@ -442,7 +472,6 @@ async def score(session: AsyncSession, gold: GoldSet, *, k: int = DEFAULT_K) -> 
             disclosure=SourceKind.BOOK_LIBRARY.disclosure,
             top_k=k,
             floor=0.0,
-            vector_arm=False,
         )
         ranked = [passage.chunk_id for passage in passages]
         ranked_documents = gold_document_ids(gold, passages)
@@ -458,13 +487,13 @@ async def score(session: AsyncSession, gold: GoldSet, *, k: int = DEFAULT_K) -> 
                     text_tools.contains(passage.text, pair.supporting_quote) >= 0
                     for passage in passages
                 ),
+                # Lexical-arm candidates carry no vector score, so `relevance` judges them on
+                # `match_strength` alone — the lexical pipeline this tier measures.
                 answerable_relevance=max(
-                    (ranking.relevance(candidate, vector_arm=False) for candidate in candidates),
-                    default=0.0,
+                    (ranking.relevance(candidate) for candidate in candidates), default=0.0
                 ),
                 unanswerable_relevance=max(
-                    (ranking.relevance(candidate, vector_arm=False) for candidate in unanswerable),
-                    default=0.0,
+                    (ranking.relevance(candidate) for candidate in unanswerable), default=0.0
                 ),
             )
         )
@@ -630,6 +659,7 @@ __all__ = [
     "Scores",
     "check_capability_states",
     "document_uuid",
+    "embed_corpus",
     "gold_document_ids",
     "load_corpus",
     "ndcg",

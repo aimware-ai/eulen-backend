@@ -6,6 +6,9 @@ line that Eulen retains indefinitely (§4.6, §21.1).
 
 from __future__ import annotations
 
+import uuid
+from enum import Enum
+
 import pytest
 
 from eulen.observability.redaction import (
@@ -95,6 +98,36 @@ def test_nested_mappings_are_walked(redactor: Redactor) -> None:
         "request": {"headers": {"authorization": REDACTED}, "path": "/v1/threads"},
         "usage": {"input_tokens": 812},
     }
+
+
+class _Field(Enum):
+    """A plain `Enum`, deliberately not a `StrEnum`: its keys are not strings."""
+
+    API_KEY = "api_key"
+    CONTENT = "content"
+    COUNT = "count"
+
+
+def test_integer_keys_are_normalized_rather_than_crashing(redactor: Redactor) -> None:
+    """`is_credential_field` called `.lower()` on the key it was handed.
+
+    An integer id is an ordinary mapping key in a diagnostic payload; the formatter must
+    render it, not raise on it.
+    """
+    assert redactor.mapping({7: "seven", 8: SECRET}) == {"7": "seven", "8": REDACTED}
+
+
+def test_enum_keys_are_classified_by_their_value(redactor: Redactor) -> None:
+    """A credential behind an enum key is still a credential, and a count is still a count."""
+    assert redactor.mapping(
+        {_Field.API_KEY: SECRET, _Field.CONTENT: "a question", _Field.COUNT: 3}
+    ) == {"api_key": REDACTED, "content": REDACTED, "count": 3}
+
+
+def test_uuid_keys_are_normalized_and_their_values_still_scrubbed(redactor: Redactor) -> None:
+    identifier = uuid.UUID("01998f0e-0000-4000-8000-000000000001")
+
+    assert redactor.mapping({identifier: SECRET}) == {str(identifier): REDACTED}
 
 
 @pytest.mark.parametrize(

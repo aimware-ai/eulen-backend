@@ -23,6 +23,7 @@ from eulen.inference.client import Completion, Usage
 from eulen.inference.metered import AdmissionDeadlineError, PlatformWork
 from eulen.inference.wire import Message as WireMessage
 from eulen.retention import recap as recaps
+from tests.eulen.inference.conftest import ATTACHMENT_BYTE_BUDGET
 
 REQUEST = recaps.build_request(
     recaps.Facts(
@@ -77,7 +78,11 @@ class Provider:
 
 
 def work(admission: Admission, provider: Provider) -> PlatformWork:
-    return PlatformWork(client=provider, admission=admission)  # type: ignore[arg-type]
+    return PlatformWork(
+        client=provider,  # type: ignore[arg-type]
+        admission=admission,  # type: ignore[arg-type]
+        attachment_byte_budget=ATTACHMENT_BYTE_BUDGET,
+    )
 
 
 async def test_a_call_not_admitted_by_its_deadline_is_never_sent() -> None:

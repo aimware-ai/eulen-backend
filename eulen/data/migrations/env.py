@@ -28,8 +28,9 @@ from sqlalchemy import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from config import get_settings
-from eulen.accounts.institutions import Institution, InstitutionSeat
+from eulen.accounts.institutions import Institution, InstitutionEvent, InstitutionSeat
 from eulen.accounts.metering import (
+    BalanceMovement,
     CreditBucket,
     CreditLedgerEntry,
     LedgerLine,
@@ -55,7 +56,12 @@ from eulen.agent.models import (
 from eulen.analytics.memory_outbox import PendingMemoryEvent
 from eulen.analytics.models import AccountExport
 from eulen.analytics.outbox import OutboundEvent
-from eulen.billing.models import OveragePurchase, StripeEvent
+from eulen.billing.models import (
+    OveragePurchase,
+    SeatFallbackCharge,
+    SeatFallbackConsent,
+    StripeEvent,
+)
 from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import Generation, Message, MessageCitation, Thread, TurnRequest
 from eulen.data.base import Base
@@ -102,6 +108,7 @@ from eulen.workspace.models import (
 MAPPED_MODELS = (
     AccountExport,
     Attachment,
+    BalanceMovement,
     Card,
     CardAttempt,
     CardSet,
@@ -132,6 +139,7 @@ MAPPED_MODELS = (
     Export,
     Generation,
     Institution,
+    InstitutionEvent,
     InstitutionSeat,
     LedgerLine,
     LibraryItem,
@@ -151,6 +159,8 @@ MAPPED_MODELS = (
     ReferenceManagerConnection,
     RetrievalEvent,
     ScheduledTask,
+    SeatFallbackCharge,
+    SeatFallbackConsent,
     Skill,
     SkillPublication,
     SourceRecord,

@@ -349,7 +349,6 @@ async def test_a_members_exhausted_window_blocks_them_alone(
         # two holds that sum to the window leave less than one: nothing a turn holds fits.
         for hold in (Decimal(100), Decimal(103)):
             held = await chatting.metered.credits.reserve(
-                session,
                 member_plan,
                 action=Action.ATTACHMENT_PROCESSING,
                 now=datetime.now(UTC),

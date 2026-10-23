@@ -98,7 +98,6 @@ from eulen.chat.runtime import build_chat_runtime
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
-from eulen.data.redis import RedisConnection
 from eulen.inference import wire
 from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge.evaluation import gold as gold_set
@@ -111,7 +110,7 @@ from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.knowledge.sources import SourceKind
 from tools import model_experience, thinking_effort
 from tools.collector import COLLECTOR_TOKEN, Collector
-from tools.scratch import ScratchDatabase
+from tools.scratch import ScratchDatabase, harness_redis
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 DIRECTORY: Final = REPOSITORY_ROOT / "eval" / "economics" / "holds"
@@ -417,6 +416,45 @@ def _citations_sends(module: Any) -> dict[str, Any]:
     """
     return {
         "instruction": module.CORRECTIVE_INSTRUCTION,
+        # The failed citations a retry names, one of each kind, the passage words it offers for a
+        # near miss, and what it says of a quotation the passage holds nothing like, where the
+        # module lists them.
+        "named": (
+            module.corrective(
+                [
+                    *(
+                        module.Citation(
+                            "cells divide into two daughter cell",
+                            1,
+                            3 if verdict is module.Verdict.PAGE_MISMATCH else None,
+                            (0, 1),
+                            verdict=verdict,
+                        )
+                        for verdict in module.Verdict
+                        if verdict is not module.Verdict.VERIFIED
+                    ),
+                    module.Citation(
+                        "photosynthesis fixes carbon in the stroma",
+                        1,
+                        None,
+                        (0, 1),
+                        verdict=module.Verdict.QUOTE_NOT_FOUND,
+                    ),
+                ],
+                [
+                    module.Passage(
+                        chunk_id=uuid.UUID(int=1),
+                        document_id=uuid.UUID(int=2),
+                        document_title="Cell Biology",
+                        text="In mitosis, cells divide into two daughter cells alike.",
+                        disclosure="course material",
+                        score=1.0,
+                    )
+                ],
+            )
+            if hasattr(module, "closest")
+            else None
+        ),
         "released": [
             {
                 "citations": [
@@ -1134,7 +1172,7 @@ async def measure(
         await scratch_database.create()
         try:
             database = Database(settings)
-            redis = RedisConnection(settings)
+            redis = harness_redis(settings)
             async with httpx2.AsyncClient() as http:
                 # The product's own metering service, so a measured turn is priced, held and
                 # settled exactly as a student's is — including its startup comparison of the

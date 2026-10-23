@@ -17,18 +17,38 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import Environment, load_settings
 from config.base import AppSettings
+from eulen.knowledge import passages, retrieval
 from eulen.knowledge.evaluation import gold as gold_set
+from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.evaluation.gold import GoldPair
+from eulen.knowledge.models import CapabilityState, CorpusChunkEmbedding, NotCheckedReason
+from eulen.knowledge.routing import RoutingDecision
+from eulen.knowledge.sources import Consultation, SourceKind, SourceOutcome
 from eulen.memory.service import Lexing
 from tests.tools.product_path import Provider, harness_settings, recorded_route
 from tools import gold_answers
+from tools.relevance_floor_eval import load_vectors, vectors_path
+
+QWEN = "Qwen/Qwen3-Embedding-0.6B"
+"""The product's embedding model (§11.5, B6), and the one the gold set records vectors for."""
 
 
 @dataclass(frozen=True)
 class _Passage:
     text: str
+    document_title: str = "A study"
+    disclosure: str = "a peer-reviewed paper"
+    page: int | None = None
+
+
+def _shown(index: int, text: str) -> str:
+    """How `take` records a default `_Passage`: as region B shows it."""
+    return f"({index}) a peer-reviewed paper — A study\n{text}"
 
 
 @dataclass(frozen=True)
@@ -72,14 +92,14 @@ class TestTake:
         passages = tuple(_Passage(text=f"p{index}") for index in range(5))
         _record(runner, _Grounding(needed=True, passages=passages), _Assembly(dropped_passages=2))
 
-        assert runner.take() == ("p0", "p1", "p2")
+        assert runner.take() == (_shown(1, "p0"), _shown(2, "p1"), _shown(3, "p2"))
 
     def test_nothing_dropped_reports_every_passage(self) -> None:
         runner = _runner()
         passages = (_Passage(text="a"), _Passage(text="b"))
         _record(runner, _Grounding(needed=True, passages=passages), _Assembly(dropped_passages=0))
 
-        assert runner.take() == ("a", "b")
+        assert runner.take() == (_shown(1, "a"), _shown(2, "b"))
 
     def test_a_turn_that_needed_no_retrieval_reports_nothing(self) -> None:
         """§10.2 lets an ordinary conversational turn skip the hierarchy entirely, and an
@@ -109,11 +129,130 @@ class TestTake:
             _Assembly(dropped_passages=0),
         )
 
-        assert runner.take() == ("a",)
+        assert runner.take() == (_shown(1, "a"),)
         assert runner.take() == ()
 
     def test_a_turn_that_never_grounded_reports_nothing(self) -> None:
         assert _runner().take() == ()
+
+    def test_each_context_carries_the_label_the_model_read(self) -> None:
+        """Faithfulness is judged against these contexts, and an answer that says its source
+        is a preprint, or names the paper, is repeating what the label showed it (§22.4)."""
+        runner = _runner()
+        shown = _Passage(
+            text="Remittances rose by a third.",
+            document_title="Remittances in Jordan",
+            disclosure="a preprint, not yet peer-reviewed",
+            page=14,
+        )
+        _record(runner, _Grounding(needed=True, passages=(shown,)), _Assembly(dropped_passages=0))
+
+        (context,) = runner.take()
+
+        assert context == passages.render([shown])  # type: ignore[list-item]
+        assert context.startswith(
+            "(1) a preprint, not yet peer-reviewed — Remittances in Jordan, p. 14\n"
+        )
+
+
+class TestRecordedDescent:
+    """What the run summary says about how each turn was grounded — the evidence the
+    2026-10-20 generation lacked, so that why the book library went unread had to be
+    inferred from the descent's code rather than read off the record."""
+
+    def test_a_skipped_rung_says_why_it_was_skipped(self) -> None:
+        runner = _runner()
+        runner._grounding = retrieval.Grounding(
+            consultation=Consultation(
+                outcomes=(
+                    SourceOutcome(
+                        source=SourceKind.BOOK_LIBRARY, rung=1, state=CapabilityState.EMPTY
+                    ),
+                    SourceOutcome(
+                        source=SourceKind.WEB_SEARCH,
+                        rung=5,
+                        state=CapabilityState.NOT_CHECKED,
+                        not_checked_reason=NotCheckedReason.ROUTER_DID_NOT_SELECT,
+                    ),
+                )
+            ),
+            needed=True,
+        )
+
+        assert runner.consultation() == (
+            ("book_library:empty", 0),
+            ("web_search:not_checked:router_did_not_select", 0),
+        )
+
+    def test_what_the_classification_named_is_recorded(self) -> None:
+        """A classification that named nothing and gave no English terms is also what a
+        failed one falls back to, so both are counted where a reader can see them."""
+        runner = _runner()
+        runner._decision = RoutingDecision.unavailable()
+        assert runner.routed() == ("nothing", "no_english_terms")
+
+        runner._decision = RoutingDecision(
+            sources=[SourceKind.ACADEMIC], retrieval_terms=["photosynthesis"]
+        )
+        assert runner.routed() == ("academic",)
+
+    def test_take_clears_the_classification_too(self) -> None:
+        runner = _runner()
+        runner._decision = RoutingDecision.unavailable()
+
+        runner.take()
+
+        assert runner.routed() == ()
+
+
+class TestCorpusVectors:
+    """The corpus the turn path meets is embedded as ingestion leaves it."""
+
+    async def test_every_gold_chunk_is_embedded_under_the_recorded_model(
+        self, session: AsyncSession
+    ) -> None:
+        gold = gold_set.load(gold_set.default_directory(gold_answers.REPOSITORY_ROOT))
+        model, vectors = load_vectors(vectors_path(QWEN))
+        await tier1.load_corpus(session, gold)
+
+        await tier1.embed_corpus(session, gold, model=model or "", vectors=vectors)
+
+        embedded = await session.scalar(
+            select(func.count())
+            .select_from(CorpusChunkEmbedding)
+            .where(CorpusChunkEmbedding.model == QWEN)
+        )
+        assert model == QWEN
+        assert embedded == sum(len(document.chunks) for document in gold.documents)
+
+    async def test_a_chunk_with_no_recorded_vector_is_refused(self, session: AsyncSession) -> None:
+        """A partly embedded corpus is a different corpus, silently."""
+        gold = gold_set.load(gold_set.default_directory(gold_answers.REPOSITORY_ROOT))
+        await tier1.load_corpus(session, gold)
+
+        with pytest.raises(ValueError, match="No recorded"):
+            await tier1.embed_corpus(session, gold, model=QWEN, vectors={})
+
+    def test_a_model_with_no_recorded_vectors_is_refused_before_anything_is_spent(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The 2026-10-20 generation ran under a local `.env`'s `BAAI/bge-m3`, for which the
+        gold set records no vectors, and nothing said so. Refused before the scratch
+        database exists, the first turn is paid for, or `answers.jsonl` is truncated."""
+        settings = load_settings(Environment.TEST).model_copy(
+            update={
+                "inference_base_url": "https://route.invalid/v1",
+                "inference_model": "a-model",
+                "database_url": "postgresql://nobody@127.0.0.1:1/nothing",
+                "embedding_model": "BAAI/bge-m3",
+            }
+        )
+        monkeypatch.setattr(gold_answers, "load_settings", lambda environment: settings)
+        gold = TestGeneration._gold(tmp_path)
+        (gold / gold_answers.ANSWERS_FILE).write_text("kept\n", encoding="utf-8")
+
+        assert gold_answers.main(["--gold", str(gold), "--language", "en", "--limit", "1"]) == 2
+        assert (gold / gold_answers.ANSWERS_FILE).read_text(encoding="utf-8") == "kept\n"
 
 
 class TestScopeKey:

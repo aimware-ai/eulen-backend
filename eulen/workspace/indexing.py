@@ -81,6 +81,10 @@ class Indexing:
     refused: bool = False
     """Whether the student's window refused the hold; nothing further is embedded."""
 
+    _holds: int = field(default=0, repr=False)
+    """How many batches past the first have been held for, and the identity of the next
+    batch's top-up (`top:{reservation}:batch:{n}`)."""
+
     async def embed(self, session: AsyncSession, chunks: Sequence[CorpusChunk]) -> None:
         """Attach vectors to `chunks` in `session`, holding for them first."""
         indexer = self.indexer
@@ -113,27 +117,29 @@ class Indexing:
 
     async def _hold(self, amount: Decimal, now: datetime) -> bool:
         indexer = self.indexer
-        async with indexer.database.session() as session:
-            if self.reservation is None:
-                admission = await indexer.credits.reserve(
-                    session,
-                    self.subscription,
-                    action=Action.LIBRARY_INDEXING,
-                    now=now,
-                    hold=amount,
-                )
-                self.reservation = admission.reservation
-                return admission.reservation is not None
-            extended = await indexer.credits.top_up(
-                session,
+        if self.reservation is None:
+            admission = await indexer.credits.reserve(
                 self.subscription,
-                reservation=self.reservation,
-                amount=amount,
+                action=Action.LIBRARY_INDEXING,
                 now=now,
+                hold=amount,
             )
+            self.reservation = admission.reservation
+            return admission.reservation is not None
+        extended = await indexer.credits.top_up(
+            self.subscription,
+            reservation=self.reservation,
+            amount=amount,
+            # The batch this hold pays for, counted here because nothing about two batches of
+            # one indexing differs except their order — and a batch that runs again finds the
+            # extension it already took rather than holding for its chunks twice.
+            step=f"batch:{self._holds}",
+            now=now,
+        )
         if extended is None:
             return False
         self.reservation = extended
+        self._holds += 1
         return True
 
     async def close(self, *, succeeded: bool) -> None:

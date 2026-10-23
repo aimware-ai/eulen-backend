@@ -41,7 +41,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -49,7 +49,7 @@ from typing import Any, Final
 
 import httpx
 import openai
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, AsyncStream
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from openai.types.completion_usage import CompletionUsage
 
@@ -615,6 +615,16 @@ class InferenceRequest:
     the difference would push the fallback into a second code path.
     """
 
+    max_output_tokens: int | None = None
+    """A tighter output bound than the effort's cap, or `None` for the effort's cap.
+
+    For a purpose whose answer is known to be short: the router, whose rung's cap is sized for
+    the memory judge and titling as well (founder decision, 2026-10-22). It only ever tightens.
+    `InferenceClient.output_bound` takes the smaller of the two, and the payload and metering
+    both read that one number, so a call's cost bound and the bound it is sent with cannot
+    differ.
+    """
+
 
 @dataclass(frozen=True, slots=True)
 class Completion:
@@ -1114,7 +1124,7 @@ class InferenceClient:
             # The hard output bound every call carries (§18.5): what makes every call's cost,
             # and every hold, a number known before the call is made. Reasoning tokens count
             # against it, because the route reports them inside `completion_tokens`.
-            "max_tokens": self.max_output_tokens(request.effort),
+            "max_tokens": self.output_bound(request),
         }
         if request.tools:
             body["tools"] = [tool.as_wire() for tool in request.tools]
@@ -1131,6 +1141,14 @@ class InferenceClient:
             return self._max_output_tokens[effort]
         except KeyError:
             raise ValueError(f"No output cap is configured for wire effort {effort!r}.") from None
+
+    def output_bound(self, request: InferenceRequest) -> int:
+        """The `max_tokens` `request` is sent with: its effort's cap, or the request's own
+        tighter bound (`InferenceRequest.max_output_tokens`), whichever is smaller."""
+        cap = self.max_output_tokens(request.effort)
+        if request.max_output_tokens is None:
+            return cap
+        return min(cap, request.max_output_tokens)
 
     def prepare(self, request: InferenceRequest) -> dict[str, Any]:
         """§9.3's ordering: capability, then credential, then payload."""
@@ -1194,16 +1212,26 @@ class InferenceClient:
             provider_request_id=response.id,
         )
 
-    async def stream(self, request: InferenceRequest) -> AsyncIterator[StreamEvent]:
+    async def stream(self, request: InferenceRequest) -> AsyncGenerator[StreamEvent]:
         """One streamed call, emitting `usage` before completion (§9.3).
 
         `stream_options.include_usage` is **always on** and is set here rather than by a
         caller, because a caller that could omit it is a caller that will: a stream
         without usage settles against nothing, and §18.6 and §25.2 both depend on it.
 
-        **The whole iteration is under a deadline** (`stream_deadline_seconds`), because the
-        transport timeout is a between-bytes gap and bounds nothing here. See that setting
-        for the measurement that motivated it.
+        **The deadline bounds the provider's reads, and nothing else**
+        (`stream_deadline_seconds`), because the transport timeout is a between-bytes gap
+        and bounds nothing here. See that setting for the measurement that motivated it.
+
+        **It is an absolute instant held by this stream, not a context around the whole
+        iteration.** An `asyncio.timeout` spanning the `yield`s belongs to whichever task is
+        iterating: the deadline firing while a consumer was doing its own work cancelled
+        *the consumer* — a pump task or an SSE writer received a `CancelledError` where
+        §20.5 promised a `ProviderTimeoutError`, and a downstream task could be torn down by
+        a clock it never started. Here each provider read is bounded by the remaining time
+        and the deadline is disarmed before every `yield`, so a timeout is only ever
+        observed at a read, is raised as the provider failure it is, and a consumer's own
+        cancellation still propagates untouched.
         """
         body = self.prepare(request)
         content: list[str] = []
@@ -1213,40 +1241,75 @@ class InferenceClient:
         finish_reason: str | None = None
         provider_request_id: str | None = None
         served: str | None = None
+        deadline = (
+            None
+            if self._stream_deadline is None
+            else asyncio.get_running_loop().time() + self._stream_deadline
+        )
+        chunks: AsyncStream[ChatCompletionChunk] | None = None
 
         try:
             # §20.5's honest failure needs a bound the transport does not give it. `httpx`
             # reads the configured timeout as the gap *between* bytes, so a generation that
             # keeps emitting runs forever; one measured turn streamed for 26 minutes without
-            # tripping anything. The deadline covers the whole iteration, so a stream that
-            # never ends fails as a timeout rather than never failing at all.
-            async with asyncio.timeout(self._stream_deadline):
-                chunks = await self.sdk.chat.completions.create(
-                    stream=True, stream_options={"include_usage": True}, **body
-                )
-                async for chunk in chunks:
-                    provider_request_id = provider_request_id or chunk.id
-                    served = served or chunk.model or None
-                    chunk_usage = usage_from(chunk.usage, model_served=chunk.model or served)
-                    if chunk_usage is not None:
-                        usage = chunk_usage
-                    for event in self._consume(chunk, content, reasoning, accumulated):
-                        yield event
-                    if chunk.choices and chunk.choices[0].finish_reason is not None:
-                        finish_reason = chunk.choices[0].finish_reason
-        except TimeoutError as expired:
-            # Deliberately the same type a transport timeout translates to: from the
-            # student's side, and from §20.5's, "the provider did not answer in time" is one
-            # fact however the clock that noticed it was wired.
-            raise ProviderTimeoutError(
-                "The provider did not finish streaming within the configured deadline."
-            ) from expired
+            # tripping anything. The deadline covers every read of the iteration, so a stream
+            # that never ends fails as a timeout rather than never failing at all.
+            try:
+                async with asyncio.timeout_at(deadline):
+                    chunks = await self.sdk.chat.completions.create(
+                        stream=True, stream_options={"include_usage": True}, **body
+                    )
+            except TimeoutError as expired:
+                raise ProviderTimeoutError(
+                    "The provider did not answer within the configured deadline."
+                ) from expired
+
+            while True:
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        chunk = await chunks.__anext__()
+                except StopAsyncIteration:
+                    break
+                except TimeoutError as expired:
+                    # **A stream that has already reported its usage has finished.** The
+                    # usage block is the last one the provider sends, so what is left is the
+                    # connection closing; treating that wait as a failure would throw away
+                    # the exact counts and the answer that are already in hand. Only a
+                    # deadline that lands before the report is the unknown §20.5 bounds.
+                    if usage is not None:
+                        break
+                    raise ProviderTimeoutError(
+                        "The provider did not finish streaming within the configured deadline."
+                    ) from expired
+
+                provider_request_id = provider_request_id or chunk.id
+                served = served or chunk.model or None
+                chunk_usage = usage_from(chunk.usage, model_served=chunk.model or served)
+                if chunk_usage is not None:
+                    usage = chunk_usage
+                for event in self._consume(chunk, content, reasoning, accumulated):
+                    yield event
+                if chunk.choices and chunk.choices[0].finish_reason is not None:
+                    finish_reason = chunk.choices[0].finish_reason
         except (openai.OpenAIError, httpx.HTTPError) as error:
             raise translate(
                 error,
                 prompt_tokens=_prompt_tokens(error, body),
                 window_tokens=self._context_window,
             ) from error
+        finally:
+            # Closing here is what releases the connection when the consumer stops early or
+            # the deadline fires — otherwise the socket stays open until the response is
+            # garbage-collected, and the provider keeps a call running against its own limit.
+            # Its own failure is contained: this runs while the call's real outcome is on its
+            # way out, and a cleanup error must not replace it (the same rule `admission`'s
+            # release follows). `AsyncStream.close` is idempotent, and the SDK closes the
+            # response itself when the body was read to its end.
+            if chunks is not None:
+                try:
+                    await chunks.close()
+                except Exception:
+                    logger.warning("The provider stream could not be closed", exc_info=True)
 
         if usage is None:
             raise WireContractViolationError(

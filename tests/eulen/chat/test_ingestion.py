@@ -638,7 +638,6 @@ async def _hold(
     async with database.session() as session:
         subscription = await resolve_subscription(session, student)
         admission = await metering.reserve(
-            session,
             subscription,
             action=Action.ATTACHMENT_PROCESSING,
             now=now,

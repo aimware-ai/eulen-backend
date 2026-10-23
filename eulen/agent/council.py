@@ -299,7 +299,6 @@ async def start(
         )
 
     admission = await credit_service.reserve(
-        session,
         subscription,
         action=Action.COUNCIL_DELIBERATION,
         now=moment,

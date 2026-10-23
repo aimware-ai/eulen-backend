@@ -1,4 +1,5 @@
-"""`stripe_events` and `overage_purchases` (§4.2, §18.7, §19.2).
+"""`stripe_events`, `overage_purchases`, and §19.6's personal-card fallback (§4.2, §18.7,
+§19.2, §32.101).
 
 **The webhook discipline is a schema property before it is a code property** (§19.2).
 `stripe_events.stripe_event_id` is the primary key, so "idempotent on the Stripe event
@@ -22,6 +23,13 @@ figure. `overage_purchases` therefore records credits — granted, refunded, dis
 the Stripe identifiers that moved them, never what they sold for. "Why this many credits"
 is answerable from those plus Stripe's own record of the payment, and answering it from a
 column here would be keeping a second set of books.
+
+**The fallback's two tables keep the same line** (§32.101). `seat_fallback_consents` holds
+the one figure a consent is *about* — the monthly price the student read and agreed to —
+because a charge at any other price is one they never agreed to, and that comparison has to
+be made against what they saw, not against what Stripe says today. It is a term of consent,
+not revenue. `seat_fallback_charges` records only identifiers and outcomes: what was charged
+is Stripe's to say.
 """
 
 from __future__ import annotations
@@ -29,14 +37,28 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from decimal import Decimal
+from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import ForeignKeyConstraint, Index, Numeric, text
+from sqlalchemy import Enum, ForeignKeyConstraint, Index, Numeric, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.accounts.metering import CREDIT_PRECISION, CREDIT_SCALE
+from eulen.accounts.models import Language
+from eulen.accounts.subscriptions import Tier
 from eulen.data.base import Base, UserScopedMixin
+
+
+def _enum(python_type: type[StrEnum], name: str) -> Enum:
+    """A native Postgres enum storing the members' values, not their names — the helper
+    `accounts/subscriptions.py` carries, for the reason it records there."""
+    return Enum(
+        python_type,
+        name=name,
+        native_enum=True,
+        values_callable=lambda enum_type: [member.value for member in enum_type],
+    )
 
 
 class StripeEvent(Base):
@@ -84,7 +106,39 @@ class StripeEvent(Base):
 
     attempts: Mapped[int] = mapped_column(server_default=text("0"), nullable=False)
     """Processing attempts made, so a poisoned event is distinguishable from a slow
-    one."""
+    one.
+
+    **Diagnostic only, and that is a decision.** It counts failures on both paths — the
+    worker's own retries and the sweeper's recoveries — so it is the number a support
+    conversation quotes. Nothing branches on it: an attempt budget applied to the fast path
+    would be spent within minutes on a transient outage, which is precisely how an event
+    used to stop being retried while the outage was still going on (`recovery_attempts`).
+    """
+
+    recovery_attempts: Mapped[int] = mapped_column(server_default=text("0"), nullable=False)
+    """Sweeper-driven recovery attempts made. This, not `attempts`, bounds the retries.
+
+    Separate from `attempts` because the two answer different questions. `attempts` is how
+    hard this event has been tried; this is how many *durable* retries have been spent, each
+    spaced by its own backoff, so the budget is measured in hours rather than in the second.
+    """
+
+    next_attempt_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the sweeper may try this event again, or null when nothing has failed yet.
+
+    Null means due, so a fresh event — and an event whose worker failed before any recovery
+    was attempted — is collected by the very next sweep rather than after a delay it did not
+    earn.
+    """
+
+    exhausted_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the recovery budget ran out, or null while this event is still being retried.
+
+    **Exhaustion is a state, not a deletion.** The row and its payload stay, so an operator
+    can reprocess it after fixing the cause, and the alert that set this says which event it
+    was. A row that simply stopped being selected would be indistinguishable from one that
+    was never retried.
+    """
 
     last_error: Mapped[str | None] = mapped_column(default=None)
     """Why the most recent attempt failed, so a stuck row says why (§24.3)."""
@@ -147,3 +201,157 @@ class OveragePurchase(Base, UserScopedMixin):
     granted_at: Mapped[datetime] = mapped_column(nullable=False)
     """When the purchase completed at Stripe — not when this row was written. Webhook
     delivery is at-least-once and can be delayed."""
+
+
+class SeatFallbackConsent(Base, UserScopedMixin):
+    """`seat_fallback_consents`: a student's agreement that their own card carries their plan
+    on when their seat ends unrenewed (§19.6, §32.101).
+
+    **Explicit, never inferred** (founder, 2026-10-22). A card on file is not consent: the
+    student switches the fallback on, having read the wording `wording_version` names in
+    `language`, at the price `amount_minor` states. Without a live row nothing is ever
+    charged, and the seat takes §19.5's pause.
+
+    **Withdrawn, never deleted.** Switching it off stamps `withdrawn_at`; agreeing again — or
+    to a new price — is a new row. The table is therefore the history of what the student
+    agreed to and when, which is what a disputed charge is answered from. At most one row per
+    account is live, by the partial unique index.
+    """
+
+    __tablename__ = "seat_fallback_consents"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id"], ["users.id"], name="fk_seat_fallback_consents_user_id_users"
+        ),
+        Index(
+            "uq_seat_fallback_consents_user_id_live",
+            "user_id",
+            unique=True,
+            postgresql_where=text("withdrawn_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    wording_version: Mapped[str] = mapped_column(nullable=False)
+    """Which authored wording the student agreed to (`accounts.copy.SEAT_FALLBACK_CONSENT`).
+    A changed wording is a new version, and the old text stays in the code it was read from."""
+
+    language: Mapped[Language] = mapped_column(_enum(Language, "user_language"), nullable=False)
+    """The language that wording was shown in — the account's own at the time (§22.1)."""
+
+    tier: Mapped[Tier] = mapped_column(_enum(Tier, "subscription_tier"), nullable=False)
+    """The tier whose monthly price the wording named: the seat's, when consent was given."""
+
+    amount_minor: Mapped[int] = mapped_column(nullable=False)
+    """The monthly price the wording stated, in the currency's minor units. The fallback
+    charges only while Stripe's price for `tier` still equals it (§32.101)."""
+
+    currency: Mapped[str] = mapped_column(nullable=False)
+    """The ISO currency of `amount_minor`, lower case, as Stripe reports it."""
+
+    given_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    withdrawn_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class SeatFallbackState(StrEnum):
+    """Where one off-session fallback charge stands (§32.101)."""
+
+    PENDING = "pending"
+    """Recorded before Stripe is asked, and not yet answered — a crash, an outage, or a lost
+    response. Retried until `seats.RETRY_WINDOW` after the seat's own end (`paid_through`),
+    under the row's idempotency key; a key Stripe has answered with its own error is retired
+    only after Stripe has been searched for the subscription that attempt might have made
+    (`key_generation`)."""
+
+    CHARGED = "charged"
+    """Stripe created the monthly subscription and its first invoice was paid."""
+
+    REFUSED = "refused"
+    """The card was declined, the bank asked for authentication the student was not there to
+    give, or Stripe refused the request. The seat paused at once (founder, 2026-10-22)."""
+
+    ABANDONED = "abandoned"
+    """The retry window closed before Stripe gave an answer — whether it was unreachable for
+    all of it, or the sweep first reached the seat after the window had passed — and the seat
+    paused. A subscription Stripe nevertheless created arrives by webhook and is adopted
+    (`billing.service`), so it can never bill a student the record says was not charged."""
+
+
+class SeatFallbackCharge(Base):
+    """`seat_fallback_charges`: one attempt to carry a seat's holder on their own card, per
+    seat per term (§19.6, §32.101).
+
+    **Written before Stripe is called, and committed.** An off-session charge is the one
+    money movement this backend starts on its own initiative, so the intent is durable first
+    and the call second: a process that dies in between leaves a `pending` row whose
+    idempotency key the next sweep reuses, and Stripe answers that retry with the first
+    attempt's result rather than charging again.
+
+    **One per seat per term**, by the unique constraint: a seat that ends twice — renewed in
+    between — is two terms and two rows; the same term can never be charged twice.
+
+    Not user-scoped: the seat names who holds it, and the student's own view of what
+    happened is their plan's snapshot row (`SEAT_FALLBACK` or `SEAT_LAPSED`).
+    """
+
+    __tablename__ = "seat_fallback_charges"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["seat_id"],
+            ["institution_seats.id"],
+            name="fk_seat_fallback_charges_seat_id_institution_seats",
+        ),
+        UniqueConstraint("seat_id", "paid_through"),
+        # The sweep's read of the charges that may have become redundant — charged, by age.
+        Index("ix_seat_fallback_charges_state_started_at", "state", "started_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    seat_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    paid_through: Mapped[datetime] = mapped_column(nullable=False)
+    """The seat term this charge carries on from: the `paid_through` that had passed."""
+
+    state: Mapped[SeatFallbackState] = mapped_column(
+        _enum(SeatFallbackState, "seat_fallback_state"), nullable=False
+    )
+
+    idempotency_key: Mapped[str] = mapped_column(unique=True, nullable=False)
+    """The key every attempt at this charge is sent under, so Stripe dedupes the retries
+    (§26.3) — suffixed with `key_generation` once that is above zero."""
+
+    key_generation: Mapped[int] = mapped_column(server_default=text("0"), nullable=False)
+    """How many times the key has been retired because Stripe answered it with an error of
+    its own (a 5xx, or a key it would not accept again).
+
+    **Why a key is ever retired.** Stripe saves the first result for a key, a 500 included, and
+    returns it to every retry — so after a 500 the same key can never succeed, and the student
+    would sit unpaid-for until the window closed and then pause despite consenting. A connection
+    that never reached Stripe, or a rate limit, saves nothing, and keeps the key. Before an
+    attempt under a retired key's successor, Stripe is searched for a subscription naming this
+    row (`StripeGateway.find_fallback_subscription`), so a 500 that hid a success can never be
+    charged twice."""
+
+    price_id: Mapped[str] = mapped_column(nullable=False)
+    """The monthly price the subscription was asked for — the consented tier's."""
+
+    stripe_subscription_id: Mapped[str | None] = mapped_column(unique=True, default=None)
+    """The subscription Stripe created, once it has; what a late renewal ends at its period
+    end, and how a webhook for it finds this row."""
+
+    failure: Mapped[str | None] = mapped_column(default=None)
+    """Why an attempt failed — Stripe's error class and code, never its message, which can
+    carry card details a log should not."""
+
+    started_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    settled_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the row left `pending`."""
+
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When Stripe was told to end this subscription at its period end because it had become
+    redundant — the seat was renewed past it, the student is covered by another plan or seat,
+    or they withdrew their consent (founder, 2026-10-22: stop charges, never refund)."""

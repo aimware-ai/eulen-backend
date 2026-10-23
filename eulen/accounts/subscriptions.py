@@ -33,9 +33,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Protocol
+from typing import Final, Protocol
 
-from sqlalchemy import Enum, ForeignKeyConstraint, UniqueConstraint, inspect, select
+from sqlalchemy import Enum, ForeignKeyConstraint, Index, UniqueConstraint, inspect, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -105,6 +106,25 @@ class SubscriptionStatus(StrEnum):
     INSTITUTIONAL = "institutional"
 
 
+PAYING_STATUSES: Final[frozenset[SubscriptionStatus]] = frozenset(
+    {SubscriptionStatus.ACTIVE, SubscriptionStatus.PAST_DUE}
+)
+"""The statuses whose plan a card is paying for.
+
+`active` is paid, and `past_due` is a card Stripe is still retrying — a payment in
+progress rather than one that failed, which §19.5 keeps entitled. Every other status belongs
+to a plan no card of the student's is being charged for: a paused plan has stopped, and §19.6
+bills an institutional seat to the institution.
+
+Every caller asks this one question and must answer it identically — whether an invoice's
+outcome may move a plan (`billing.service`), and whether a personal plan is in force
+(`personal_plan_in_force` below), which a second checkout and a seat redemption both ask
+(`billing.router`, §19.6). All of them are §4.2's one-plan-per-account rule arriving by a
+different door. Declared once here, beside the statuses it describes, rather than as a
+private copy in each.
+"""
+
+
 class TransitionReason(StrEnum):
     """Why a tier moved, recorded on the audit row (§19.5).
 
@@ -114,7 +134,13 @@ class TransitionReason(StrEnum):
     """
 
     CHECKOUT = "checkout"
-    """A completed Stripe Checkout raised the tier (§19.2)."""
+    """A completed Stripe Checkout raised the tier (§19.2).
+
+    Recorded by the **subscription** event that follows the checkout, never by the checkout
+    session itself: `checkout.session.completed` says a payment was started, and the
+    subscription's own status is what says whether the plan is live. It is the reason for
+    a first activation — the account had no Stripe subscription and now has one — which is
+    precisely the transition a completed checkout caused."""
 
     RENEWAL = "renewal"
     """A subscription renewed at the same tier."""
@@ -136,7 +162,18 @@ class TransitionReason(StrEnum):
     """An institutional activation key was redeemed (§19.6)."""
 
     SEAT_LAPSED = "seat_lapsed"
-    """An institution's renewal lapsed and no personal card was on file (§19.6)."""
+    """A seat reached its own paid-through date unrenewed, and §19.6's personal-card fallback
+    did not take over — no consent, no card, a refused charge, or the fallback switched off
+    (§32.101). §19.5's pause: the tier is kept and everything resumes on renewal."""
+
+    SEAT_RESUMED = "seat_resumed"
+    """A seat the account holds covers it again (§19.6, §32.101): its institution renewed
+    after the seat had paused, or the personal plan that had taken the seat's place ended
+    while the seat was still paid for."""
+
+    SEAT_FALLBACK = "seat_fallback"
+    """The seat ended and the student's own card took over at the seat's tier, monthly, on
+    the consent they gave (§19.6's personal-card fallback, §32.101)."""
 
 
 def _enum(python_type: type[StrEnum], name: str) -> Enum:
@@ -171,6 +208,15 @@ class Subscription(Base, UserScopedMixin):
         # inventing one.
         UniqueConstraint("user_id"),
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_subscriptions_user_id_users"),
+        # The seat sweep's read (`accounts.institutions.seats_ended`): the accounts whose plan
+        # is a seat, by the seat. Partial, because nearly every row is a card or Idle, and an
+        # index over them would cost a write on every webhook to serve a predicate nothing
+        # else asks.
+        Index(
+            "ix_subscriptions_institution_seat_id",
+            "institution_seat_id",
+            postgresql_where=text("status = 'institutional'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -212,11 +258,13 @@ class Subscription(Base, UserScopedMixin):
     """
 
     current_period_end: Mapped[datetime | None] = mapped_column(default=None)
-    """When the paid period ends, as Stripe reports it (§4.2).
+    """When the paid period ends, as Stripe reports it (§4.2) — or, on an institutional seat,
+    the seat's own paid-through date (§19.6, §32.101).
 
-    Read for display and for the institutional lapse path (§19.6). It is **not** an
-    enforcement input: entitlement follows `status`, which Stripe's webhooks move, so a
-    clock skew or a missed webhook can never silently un-entitle a paying student.
+    Read for display. It is **not** an enforcement input: entitlement follows `status`, which
+    Stripe's webhooks move for a card and the seat sweep moves for a seat
+    (`eulen.billing.seats`, from `institution_seats.paid_through`), so a clock skew or a
+    missed webhook can never silently un-entitle a paying student.
     """
 
 
@@ -264,7 +312,25 @@ class EntitlementSnapshot(Base, UserScopedMixin):
     """
 
 
-async def resolve(session: AsyncSession, user_id: uuid.UUID) -> Subscription:
+def personal_plan_in_force(subscription: Subscription) -> bool:
+    """Whether a plan the student pays for with their own card is what the account is on.
+
+    A Stripe subscription on file *and* a paying status: a paused account's subscription id
+    names a plan that has ended, and an institutional seat names none of the student's
+    (§19.6). Three decisions read it and must agree — a second checkout is refused while it
+    holds, so is a key unless the plan is a fallback Eulen started (`billing.router`,
+    founder 2026-10-23), and a seat's expiry or renewal never touches an account it holds for
+    (§32.101). A seat and a personal plan are two different payers, and this is the line
+    between them.
+    """
+    return (
+        subscription.stripe_subscription_id is not None and subscription.status in PAYING_STATUSES
+    )
+
+
+async def resolve(
+    session: AsyncSession, user_id: uuid.UUID, *, for_update: bool = False
+) -> Subscription:
     """The account's current plan, or a synthetic Idle one if it has never had a row.
 
     Returns a *transient* `Subscription` for an account with no row rather than `None`.
@@ -272,8 +338,17 @@ async def resolve(session: AsyncSession, user_id: uuid.UUID) -> Subscription:
     answer is the same everywhere and already decided: no plan is Idle (§19.2). The
     synthetic instance is deliberately never added to the session — a `GET /v1/me` must
     not create a billing row as a side effect of being read.
+
+    `for_update` takes the row for the rest of the transaction, and every caller that
+    *writes* plan state passes it. A webhook's read-then-write — compare the stored tier to
+    decide the reason, then store the new one — is the shape a second delivery of the same
+    account's event interleaves with, and two transitions under one lock are the only way
+    the snapshot they append is a record of what happened rather than of an interleaving.
     """
-    found = await session.execute(select(Subscription).where(Subscription.user_id == user_id))
+    statement = select(Subscription).where(Subscription.user_id == user_id)
+    if for_update:
+        statement = statement.with_for_update()
+    found = await session.execute(statement)
     existing = found.scalars().first()
     if existing is not None:
         return existing
@@ -282,6 +357,114 @@ async def resolve(session: AsyncSession, user_id: uuid.UUID) -> Subscription:
         tier=DEFAULT_TIER,
         status=SubscriptionStatus.ACTIVE,
     )
+
+
+class Identity(StrEnum):
+    """What a Stripe event's identifiers say about the account it was attributed to.
+
+    The customer id, the subscription id, and whether the event creates a subscription are
+    the three facts that decide whether an event may touch plan state at all (§19.2). The
+    answer is recorded rather than re-derived at each handler, because the same decision —
+    is this event about *this* account's subscription — has to be made identically by a
+    renewal, a failed charge and a cancellation, and a handler that decided it for itself
+    could disagree with its neighbours.
+    """
+
+    ADOPTED = "adopted"
+    """Nothing was on file, so the event's identifiers are now the account's."""
+
+    MATCHED = "matched"
+    """The event names the subscription already on file, or contradicts nothing."""
+
+    SUPERSEDED = "superseded"
+    """The event creates a subscription where a different one was already recorded.
+
+    A second checkout, which Stripe's own flow allows when a student pays twice — the new
+    subscription is the live one, so the dead one's identifiers are replaced rather than
+    merged. Recorded with a warning, because it is a support conversation waiting to
+    happen, not a routine transition."""
+
+    FOREIGN = "foreign"
+    """The event names a different subscription than the one on file, and is not a creation.
+
+    Ignored by every caller. A student's old subscription being cancelled after they have
+    moved to a new one must not pause the plan they are on, and the same holds for an
+    invoice or a deletion that belongs to somebody else's subscription."""
+
+
+async def record_identity(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    customer_id: str | None,
+    subscription_id: str | None,
+    creation: bool,
+) -> Identity:
+    """Record a Stripe event's identifiers on the account, and say whether it may apply.
+
+    **The matrix, and why each row is a decision:**
+
+    - Nothing stored, and the event names a subscription: adopted. A first checkout has no
+      row yet, and the identifiers have to land somewhere before a transition can name them.
+    - Equal: matched.
+    - Differs, and this is `customer.subscription.created`: superseded. Two live
+      subscriptions for one account is a state a second checkout produces and that §4.2's
+      one-plan-per-account model cannot represent; the newest one is what the student is
+      paying for, so it wins, and the warning is what makes the duplicate visible.
+    - Differs otherwise: foreign, and every caller ignores the event. This is the row that
+      stops a cancellation of a dead subscription from pausing a live one.
+
+    **An account with no row adopts without writing anything**, and that is not a gap: the
+    transition this event causes is the call that creates the row, and it carries the same
+    identifiers. Identity recording must never create plan state — a `GET /v1/me` and a
+    webhook would then disagree about who created a plan the student never bought.
+
+    Absent identifiers never contradict. An event that names no customer addresses the
+    account by its metadata alone, which `_user_id` in `billing.service` has already
+    checked; treating silence as a mismatch would refuse every event Stripe sends without
+    the field.
+    """
+    subscription = await resolve(session, user_id, for_update=True)
+    if inspect(subscription).transient:
+        return Identity.ADOPTED
+
+    stored_customer = subscription.stripe_customer_id
+    stored_subscription = subscription.stripe_subscription_id
+    differs = (
+        customer_id is not None and stored_customer is not None and customer_id != stored_customer
+    ) or (
+        subscription_id is not None
+        and stored_subscription is not None
+        and subscription_id != stored_subscription
+    )
+    if differs and not creation:
+        return Identity.FOREIGN
+
+    if differs:
+        subscription.stripe_customer_id = customer_id or stored_customer
+        subscription.stripe_subscription_id = subscription_id
+        # The period named the subscription that has just been replaced; leaving it would
+        # show the student a term ending on a plan they are no longer on, and the new
+        # subscription's own event is what sets the new one.
+        subscription.current_period_end = None
+        await session.flush()
+        logger.warning(
+            "A second Stripe subscription replaced the one on file",
+            extra={"user_id": str(user_id)},
+        )
+        return Identity.SUPERSEDED
+
+    adopted = False
+    if customer_id is not None and stored_customer is None:
+        subscription.stripe_customer_id = customer_id
+        adopted = True
+    if subscription_id is not None and stored_subscription is None:
+        subscription.stripe_subscription_id = subscription_id
+        adopted = True
+    if adopted:
+        await session.flush()
+        return Identity.ADOPTED
+    return Identity.MATCHED
 
 
 async def transition(
@@ -297,6 +480,7 @@ async def transition(
     stripe_subscription_id: str | None = None,
     institution_seat_id: uuid.UUID | None = None,
     current_period_end: datetime | None = None,
+    clear_stripe_subscription: bool = False,
 ) -> Subscription:
     """Move an account to `(tier, status)`, recording the snapshot and the Track A event.
 
@@ -316,13 +500,45 @@ async def transition(
     means "this call knows nothing about that field", not "unset it": a downgrade
     webhook that omitted the customer id would otherwise orphan the student's Stripe
     history on the way to Idle.
+
+    **The row is locked for the transition, and the first one is inserted tolerantly.** Two
+    deliveries of one account's first subscription event can reach here at the same moment;
+    `subscriptions.user_id` refuses the second insert, and the loser re-reads the row the
+    winner committed instead of failing the delivery. Two transitions that then run one
+    after the other under the same lock append two snapshots that describe what actually
+    happened, rather than one snapshot of an interleaving.
+
+    **The period only moves forward.** Stripe delivers at least once and says nothing about
+    order, so an event for an older period can arrive after a newer one. The stored period
+    is a fact about the end of the paid term, which advances; an older event's end must not
+    walk the record back to it.
+
+    **`clear_stripe_subscription` is the one exception to carrying identifiers forward**, and
+    it is a caller's *assertion*, never a webhook's. A seat redemption moves an account onto
+    a plan no Stripe subscription pays for, and `stripe_subscription_id`'s own contract says
+    it is null on an institutional seat (§19.6). Leaving a lapsed subscription's id there
+    would be a row that disagrees with its schema, and — worse than cosmetic — a later event
+    about that dead subscription would still match the id and could move the seat's plan.
+    The period goes with it: it named the term of a plan the account has left.
     """
-    subscription = await resolve(session, user_id)
+    subscription = await resolve(session, user_id, for_update=True)
     # `resolve` returns a transient instance for an account that has never had a
     # row, so this is the one question that decides whether to INSERT. Asked of the
     # mapper rather than of the primary key, because the key's Python-side default
     # is applied at flush and a `None` id would be indistinguishable from a bug.
     is_new = inspect(subscription).transient
+    if is_new:
+        try:
+            # A SAVEPOINT, so the lost insert is the only thing the conflict takes with it.
+            # The unique constraint is what decides; a re-read returns the committed row.
+            async with session.begin_nested():
+                session.add(subscription)
+                await session.flush()
+        except IntegrityError:
+            subscription = await resolve(session, user_id, for_update=True)
+            is_new = inspect(subscription).transient
+            if is_new:  # pragma: no cover — the insert that refused ours is committed
+                raise
 
     previous_tier = subscription.tier
     previous_status = subscription.status
@@ -339,10 +555,15 @@ async def transition(
     if institution_seat_id is not None:
         subscription.institution_seat_id = institution_seat_id
     if current_period_end is not None:
-        subscription.current_period_end = current_period_end
+        stored_end = subscription.current_period_end
+        if stored_end is None or current_period_end > stored_end:
+            subscription.current_period_end = current_period_end
+    if clear_stripe_subscription:
+        # Applied after the `None`-means-carry-forward assignments above, so the assertion
+        # wins over a redelivered event that arrived carrying the old identifiers.
+        subscription.stripe_subscription_id = None
+        subscription.current_period_end = None
 
-    if is_new:
-        session.add(subscription)
     await session.flush()
 
     if unchanged:
@@ -408,7 +629,7 @@ async def pause(
     an audit log. What a paused subscriber may actually do is resolved from the status
     at use time (§32.58), never by rewriting their data.
     """
-    current = await resolve(session, user_id)
+    current = await resolve(session, user_id, for_update=True)
     return await transition(
         session,
         user_id,
