@@ -84,8 +84,13 @@ def verify_operator(
         secret.encode("utf-8"), material(timestamp, method, target, body), sha256
     ).hexdigest()
     # `compare_digest`, never `==`: an early-exit comparison leaks how much of a guess was
-    # correct, and that is enough to reconstruct a signature one byte at a time.
-    return any(hmac.compare_digest(expected, candidate) for candidate in provided)
+    # correct, and that is enough to reconstruct a signature one byte at a time. Compared as
+    # bytes, because `compare_digest` raises `TypeError` on two strings that are not both
+    # ASCII, and a `v1=` value is whatever an unauthenticated caller wrote in the header.
+    expected_bytes = expected.encode("ascii")
+    return any(
+        hmac.compare_digest(expected_bytes, candidate.encode("utf-8")) for candidate in provided
+    )
 
 
 __all__ = [

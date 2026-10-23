@@ -18,6 +18,7 @@ what evidence. The assertions here are the three things that has to mean in prac
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -43,6 +44,7 @@ from eulen.accounts.subscriptions import (
     resolve,
 )
 from eulen.data.engine import Database
+from eulen.security.signed_requests import OPERATOR_SIGNATURE_HEADER
 from tests.conftest import admin_signature
 from tests.eulen.accounts.institution_terms import EVIDENCE, OPERATOR, signed_contract
 
@@ -160,6 +162,22 @@ async def test_an_unsigned_lifecycle_change_is_refused_before_its_body_is_read(
 async def test_an_unsigned_read_is_refused(api: httpx2.AsyncClient) -> None:
     """An institution's history names its operators and their evidence; it is not public."""
     response = await api.get(f"{PROVISION}/{uuid.uuid4()}")
+
+    assert response.status_code == 401
+
+
+async def test_a_signature_that_is_not_ascii_is_refused_rather_than_raised(
+    api: httpx2.AsyncClient,
+) -> None:
+    """The header is whatever an unauthenticated caller wrote. A `v1=` that is not ASCII
+    must be the same `401` as any wrong signature, never the `TypeError` that
+    `compare_digest` raises on two strings that are not both ASCII — PR #42 found the same
+    defect in the verifier this one replaced."""
+    header = f"t={int(time.time())},v1=".encode() + "\u00e9".encode("latin-1") * 64
+
+    response = await api.get(
+        f"{PROVISION}/{uuid.uuid4()}", headers={OPERATOR_SIGNATURE_HEADER.encode(): header}
+    )
 
     assert response.status_code == 401
 
