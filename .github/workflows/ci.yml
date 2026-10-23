@@ -1332,7 +1332,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           branch="judge-evidence/${GITHUB_RUN_ID}"
           git checkout -b "$branch"
-          git add --force eval/gold/v2/validation eval/gold/v2/judge_agreement.json
+          git add --force eval/gold/v2/validation
+          # Absent when the measured rate is under the minimum: `agree` writes the gate file only then.
+          if [ -f eval/gold/v2/judge_agreement.json ]; then git add --force eval/gold/v2/judge_agreement.json; fi
           git commit --message "Judge validation run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: emit, agree, population"
           git push origin "$branch"
 

@@ -60,14 +60,14 @@ from eulen.chat.compaction import SummaryCache
 from eulen.chat.streaming import GenerationStream
 from eulen.chat.turn import TurnRunner
 from eulen.data.engine import Database
-from eulen.data.redis import Cache, RedisConnection
+from eulen.data.redis import Cache
 from eulen.knowledge import routing
 from eulen.knowledge.runtime import build_knowledge_runtime
 from tools import free_stack_data as data
 from tools import free_stack_provenance as provenance
 from tools import free_stack_split as split
 from tools.free_stack_v2 import append, load_queries
-from tools.scratch import ScratchDatabase
+from tools.scratch import ScratchDatabase, harness_redis
 
 EMAIL_DOMAIN: Final = "router.eval.invalid"
 """`.invalid` is reserved by RFC 2606 and can never be delivered to."""
@@ -113,7 +113,7 @@ async def measure(split_: data.Split, *, network: str, per_language: int, resume
     try:
         scratch = settings.model_copy(update={"database_url": scratch_database.url})
         database = Database(scratch)
-        redis = RedisConnection(scratch)
+        redis = harness_redis(scratch)
         async with httpx2.AsyncClient() as http:
             metering = CreditService(
                 scratch,

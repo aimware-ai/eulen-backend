@@ -18,6 +18,7 @@ import uuid
 import pytest
 
 from eulen.knowledge import citations
+from eulen.knowledge import text as text_tools
 from eulen.knowledge.citations import Verdict
 from eulen.knowledge.passages import Passage
 
@@ -196,9 +197,16 @@ def test_an_arabic_quote_verifies_against_arabic_source() -> None:
 def test_an_empty_quotation_never_verifies() -> None:
     """`""` is a substring of every chunk in the corpus, which is the cheapest possible way
     to defeat §10.12 — so the empty needle is refused before the search runs."""
-    from eulen.knowledge import text as text_tools
 
     assert text_tools.contains(BODY, "") == -1
+
+
+def test_a_quotation_blank_once_compared_never_verifies() -> None:
+    """Spaces, or marks that render as nothing, compare as `""`: the same hole by another way in,
+    and the parser does extract them as citations."""
+    for blank in ("   ", "\u200b\u200f"):
+        assert text_tools.contains(BODY, blank) == -1
+        assert not citations.verify(f'"{blank}" [1]', [passage()], chunks()).passed
 
 
 # ---------------------------------------------------------------------- stripping ---
@@ -244,3 +252,151 @@ def test_an_answer_released_uncited_keeps_only_its_failed_citations() -> None:
 
     assert citations.withdrawn((passed, failed, unknown)) == (failed, unknown)
     assert citations.withdrawn(()) == ()
+
+
+def _failed(
+    quote: str, index: int, verdict: citations.Verdict, page: int | None = None
+) -> citations.Citation:
+    return citations.Citation(quote, index, page, (0, 0), verdict=verdict)
+
+
+def test_the_correction_names_each_failed_citation_and_why() -> None:
+    """A retry told only that "a citation" failed repeated the same quotation until the answer
+    was released uncited (gold replay, 2026-10-22). Told which one and why, it can fix that one."""
+    text = citations.corrective(
+        [
+            _failed("peer-reviewed or preprint literature", 2, citations.Verdict.QUOTE_NOT_FOUND),
+            _failed("a finding", 9, citations.Verdict.UNKNOWN_PASSAGE),
+            _failed("the exact words", 1, citations.Verdict.PAGE_MISMATCH, page=14),
+        ]
+    )
+
+    assert text.startswith(citations.CORRECTIVE_INSTRUCTION)
+    assert text.splitlines()[-3:] == [
+        '- "peer-reviewed or preprint literature" [2]: these words are not in passage 2.',
+        '- "a finding" [9]: there is no passage 9.',
+        '- "the exact words" [1, p. 14]: passage 1 does not come from page 14.',
+    ]
+
+
+def test_a_long_failed_quotation_is_cut_in_the_correction() -> None:
+    quote = "word " * 200
+    text = citations.corrective([_failed(quote, 3, citations.Verdict.QUOTE_NOT_FOUND)])
+
+    line = text.splitlines()[-1]
+    assert line.startswith('- "word word')
+    assert "…" in line
+    assert len(line) < citations.QUOTE_IN_CORRECTION + 80
+
+
+def test_with_no_violation_the_correction_is_the_instruction_alone() -> None:
+    assert citations.corrective([]) == citations.CORRECTIVE_INSTRUCTION
+
+
+def test_a_near_miss_is_shown_the_words_the_passage_holds() -> None:
+    """A name with a letter changed was repeated on the retry until the answer was released
+    uncited (2026-10-22). Shown the passage's own words, the model can copy them."""
+    held = "تهدف هذه الدراسة إلى إبراز البيئة الاجتماعية في منجز الببغاء الشعري وأثرها."
+    shown = Passage(
+        chunk_id=CHUNK_ID,
+        document_id=uuid.uuid4(),
+        document_title="t",
+        text=held,
+        disclosure="course material",
+        score=1.0,
+    )
+    failed = _failed(
+        "تهدف هذه الدراسة إلى إبراز البيئة الاجتماعية في منجز البغبغاء الشعري",
+        1,
+        citations.Verdict.QUOTE_NOT_FOUND,
+    )
+
+    line = citations.corrective([failed], [shown]).splitlines()[-1]
+
+    assert "these words are not in passage 1" in line
+    assert "منجز الببغاء الشعري" in line
+
+
+def test_words_the_passage_does_not_hold_get_no_suggestion() -> None:
+    """Offering the nearest words of an unrelated passage would invite the model to attach its
+    claim to text that says something else."""
+    assert citations.closest(BODY, "the global burden of influenza fell after vaccination") is None
+    line = citations.corrective(
+        [_failed("the global burden of influenza fell", 1, citations.Verdict.QUOTE_NOT_FOUND)],
+        [passage()],
+    ).splitlines()[-1]
+    assert "closest" not in line
+    # Told only that the words were missing, the model repeated a sentence it remembered from
+    # the paper; the line now says how to make the claim honestly instead.
+    assert "state it without quotation marks and without a citation, or leave it out" in line
+
+
+def test_emphasis_written_into_a_quotation_is_shown_without_it() -> None:
+    held = "Microbiota could be restored after standard treatment for C. trachomatis in most women."
+
+    assert (
+        citations.closest(held, "could be restored after standard treatment for *C. trachomatis*")
+        == "could be restored after standard treatment for C. trachomatis"
+    )
+
+
+def test_an_invisible_mark_in_the_source_does_not_fail_an_exact_quotation() -> None:
+    """A right-to-left mark between two words renders as nothing; a model quoting what it read
+    cannot reproduce it (2026-10-22 generation, an Arabic answer released uncited for it)."""
+    body = "من حيث وقت الأخذ " + "\u200f" + "بالشفعة بعد العلم بها"
+    answer = '"من حيث وقت الأخذ بالشفعة بعد العلم بها" [1]'
+
+    verification = citations.verify(answer, [passage()], chunks(page=None, body=body))
+
+    assert verification.passed
+
+
+def test_a_typographic_apostrophe_or_hyphen_reads_as_the_keyboard_one() -> None:
+    """The page prints a curly apostrophe and a Unicode hyphen; the model writes the keyboard
+    forms (en-051, 2026-10-22: shown the passage's exact words, the retry wrote "robot's"
+    again). Founder decision 2026-10-22: each pair is one character in two typefaces."""
+    body = "to improve the accuracy of the robot\u2019s movements in biofilm\u2010associated wounds"
+    quote = "the accuracy of the robot's movements in biofilm-associated wounds"
+
+    verification = citations.verify(f'"{quote}" [1]', [passage()], chunks(page=None, body=body))
+
+    assert verification.passed
+    cited = verification.citations[0]
+    assert text_tools.comparable(body)[cited.char_start : cited.char_end] == quote
+
+
+def test_a_dash_is_not_read_as_a_hyphen() -> None:
+    """Only the apostrophe and the hyphen are folded. An en dash marks a range and a hyphen
+    joins a word, so a quotation that turns one into the other is not the passage's words."""
+    body = "Doses of 10\u201320 mg were given."
+
+    verification = citations.verify(
+        '"Doses of 10-20 mg were given." [1]', [passage()], chunks(page=None, body=body)
+    )
+
+    assert not verification.passed
+
+
+def test_a_quotation_may_change_the_case_of_its_first_letter() -> None:
+    """A writer fits a quotation into a sentence of their own by its first letter's case (ar-101,
+    2026-10-22: "bureaucracy is a notion" for "Bureaucracy is a notion"). Founder decision
+    2026-10-22, in either direction."""
+    body = "Bureaucracy is a notion with great social visibility. the smaller the momentum."
+    for quote, held in (
+        ("bureaucracy is a notion", "Bureaucracy is a notion"),
+        ("The smaller the momentum", "the smaller the momentum"),
+    ):
+        verification = citations.verify(f'"{quote}" [1]', [passage()], chunks(page=None, body=body))
+
+        assert verification.passed
+        cited = verification.citations[0]
+        assert text_tools.comparable(body)[cited.char_start : cited.char_end] == held
+
+
+def test_only_the_first_letter_may_differ_in_case() -> None:
+    body = "Bureaucracy is a notion with great social visibility."
+
+    for quote in ("Bureaucracy Is a notion", "bureaucracy Is a notion", "BUREAUCRACY is a notion"):
+        assert not citations.verify(
+            f'"{quote}" [1]', [passage()], chunks(page=None, body=body)
+        ).passed

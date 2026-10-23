@@ -331,7 +331,22 @@ async def test_a_fabricated_quote_in_a_report_never_reaches_the_student(
     _, corrective = provider.bodies(DEEP_RESEARCH_SYNTHESIS)
     # The corrective request replays the rejected report and asks for it to be fixed.
     assert corrective["messages"][-2]["content"] == 'It "was discovered in 1742 by nobody" [1].'
-    assert corrective["messages"][-1]["content"] == citations.CORRECTIVE_INSTRUCTION
+    # It names the failed quotation and why (nothing was gathered, so there is no passage 1),
+    # so the retry can drop or fix that one.
+    assert corrective["messages"][-1]["content"] == citations.corrective(
+        [
+            citations.Citation(
+                "was discovered in 1742 by nobody",
+                1,
+                None,
+                (0, 0),
+                verdict=citations.Verdict.UNKNOWN_PASSAGE,
+            )
+        ]
+    )
+    assert corrective["messages"][-1]["content"].endswith(
+        '- "was discovered in 1742 by nobody" [1]: there is no passage 1.'
+    )
     # The second violation is published with its attribution stripped — the words stay,
     # the reference to a passage that does not say them goes.
     [message] = await _assistant_messages(bounded, thread_id)

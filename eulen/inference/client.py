@@ -615,6 +615,16 @@ class InferenceRequest:
     the difference would push the fallback into a second code path.
     """
 
+    max_output_tokens: int | None = None
+    """A tighter output bound than the effort's cap, or `None` for the effort's cap.
+
+    For a purpose whose answer is known to be short: the router, whose rung's cap is sized for
+    the memory judge and titling as well (founder decision, 2026-10-22). It only ever tightens.
+    `InferenceClient.output_bound` takes the smaller of the two, and the payload and metering
+    both read that one number, so a call's cost bound and the bound it is sent with cannot
+    differ.
+    """
+
 
 @dataclass(frozen=True, slots=True)
 class Completion:
@@ -1114,7 +1124,7 @@ class InferenceClient:
             # The hard output bound every call carries (§18.5): what makes every call's cost,
             # and every hold, a number known before the call is made. Reasoning tokens count
             # against it, because the route reports them inside `completion_tokens`.
-            "max_tokens": self.max_output_tokens(request.effort),
+            "max_tokens": self.output_bound(request),
         }
         if request.tools:
             body["tools"] = [tool.as_wire() for tool in request.tools]
@@ -1131,6 +1141,14 @@ class InferenceClient:
             return self._max_output_tokens[effort]
         except KeyError:
             raise ValueError(f"No output cap is configured for wire effort {effort!r}.") from None
+
+    def output_bound(self, request: InferenceRequest) -> int:
+        """The `max_tokens` `request` is sent with: its effort's cap, or the request's own
+        tighter bound (`InferenceRequest.max_output_tokens`), whichever is smaller."""
+        cap = self.max_output_tokens(request.effort)
+        if request.max_output_tokens is None:
+            return cap
+        return min(cap, request.max_output_tokens)
 
     def prepare(self, request: InferenceRequest) -> dict[str, Any]:
         """§9.3's ordering: capability, then credential, then payload."""

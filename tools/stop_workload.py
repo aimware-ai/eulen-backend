@@ -41,7 +41,6 @@ from eulen.chat.models import Message
 from eulen.chat.runtime import build_embedder
 from eulen.chat.streaming import GenerationStream, NotificationStream, ThreadActivity
 from eulen.data.engine import Database
-from eulen.data.redis import RedisConnection
 from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge import corpus
 from eulen.knowledge.evaluation import gold as gold_set
@@ -51,7 +50,7 @@ from eulen.knowledge.runtime import build_knowledge_runtime
 from tools import spend as development_spend
 from tools import stop_calibration
 from tools.paths import REPOSITORY_ROOT, text_sha256
-from tools.scratch import ScratchDatabase
+from tools.scratch import ScratchDatabase, harness_redis
 from tools.spend import DevelopmentSpend, Usage
 from tools.stop_evidence import journal, prior_spend, require_commit, require_evaluation_route
 
@@ -387,7 +386,7 @@ async def run(path: Path, cap: Decimal, priors: list[Path], seed: int, sha: str)
                 "retrieval_reranker_max_retries": 0,
             }
         )
-        database, redis = Database(scoped), RedisConnection(scoped)
+        database, redis = Database(scoped), harness_redis(scoped)
         try:
             async with (
                 httpx.AsyncClient(

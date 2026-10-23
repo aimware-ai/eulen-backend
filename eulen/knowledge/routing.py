@@ -9,9 +9,12 @@ on it and `SOURCE_MENU`, which lists the sources actually registered in this dep
 The response schema itself travels in `response_format`, outside the message array
 (§9.6).
 
-**Token effect:** about 300 tokens of instruction plus the short menu, and a handful of
-output. **This is the highest-volume model call in the product** — it runs on every turn —
-so the number matters more here than anywhere else in this backend: it is paid once per
+**Token effect:** about 400 tokens of instruction (401 by `inference.context`'s count; 544
+with the five-source menu and the escalation clause). The 2026-10-22 revision added 100 of
+them, to say what needs no retrieval and to bound the term lists. Output is a few hundred
+tokens: a median of 387 across the router calls recorded before the revision. **This is
+the highest-volume model call in the product** — it runs on every turn — so the number
+matters more here than anywhere else in this backend: it is paid once per
 turn, for every student, forever. It runs on the internal reasoning rung (§9.5) because
 classification is not reasoning, it is charged exactly to the triggering turn (§18.6),
 and a cached classification re-pays none of it (§10.2).
@@ -85,10 +88,15 @@ CACHE_ROLE: Final = "router"
 
 ROUTING_INSTRUCTION: Final = (
     "Classify the student's most recent message. Do not answer it.\n\n"
-    "Decide first whether answering it well needs material retrieved from sources, or "
-    "whether it is ordinary conversation — a greeting, a thank-you, a follow-up about "
-    "something you already said, a request to rephrase or shorten. Ordinary conversation "
-    "needs no retrieval, and saying it does is the expensive mistake here.\n\n"
+    "Decide first whether it needs material retrieved from sources. It does whenever it asks "
+    "about a subject — a concept, fact, theory, method, event, study or topic — however short "
+    "or casually phrased, and even when you could answer it from what you already know: "
+    "answers here are grounded in sources, so a bare title or a two-word topic needs retrieval "
+    "too. It needs none only when it is about the conversation itself: a greeting, thanks or "
+    "goodbye; a question about you or how you work; a request to rewrite, shorten, translate "
+    "or reformat what you already said; a question about your previous answer that brings in "
+    "no new subject; or study planning and encouragement. A message that does both needs "
+    "retrieval, and so does one you are unsure about.\n\n"
     "If it does need retrieval, name the sources worth consulting from the list above, "
     "most promising first, and leave out the ones that plainly do not fit. Say whether "
     "the question is about a specific course the student is taking, as opposed to a "
@@ -98,8 +106,9 @@ ROUTING_INSTRUCTION: Final = (
     "if one is recognisable — for Arabic, name the regional dialect rather than the "
     "country.\n\n"
     "Finally, if the message names something worth searching a research index for, give the "
-    "terms an English-language academic index would use: a few concept terms in `retrieval_"
-    "terms`, and any standard multi-word form in `retrieval_phrases` — `type 1 diabetes`, "
+    "terms an English-language academic index would use: up to six concept terms in "
+    "`retrieval_terms`, and up to four standard multi-word forms in `retrieval_phrases` — "
+    "`type 1 diabetes`, "
     "`proximal development`. Translate them into English even when the message is in another "
     "language, because some indexes hold only English. Give the concepts, never the whole "
     "sentence, and leave both empty when the message names no searchable topic."
@@ -107,9 +116,23 @@ ROUTING_INSTRUCTION: Final = (
 """§10.2's classification, as the instruction that produces it.
 
 The order is deliberate. The retrieval question comes first and carries its own worked
-examples, because the failure mode of a router is not choosing badly among five sources —
-it is answering "yes, retrieve" to *every* turn, which makes the classifier a tax rather
-than a saving and puts a retrieval round trip in front of "thanks, that helped".
+examples, because the decision that matters is not which of five sources to choose but
+whether to retrieve at all.
+
+**The failure that was measured is the miss, not the tax.** The earlier wording told the
+model that retrieving for conversation "is the expensive mistake here", and the model read
+"needs material retrieved" as "cannot be answered from what I know". It classified research
+questions as conversation: 12 English and 4 Arabic gold questions in the 2026-10-21
+generation, and 6 to 26 percent of each C4 split. "The difference between perfect
+competition and monopoly" was among them. Each of those turns is an ungrounded answer, and one
+named a paper it was never given. So the no-retrieval side is now defined narrowly, as the
+conversation itself, and doubt resolves toward retrieving. That is the same asymmetry
+`RoutingDecision.needs_retrieval` already states: retrieving for "thanks" costs a round trip,
+while answering a coursework question ungrounded is the failure §6.2 forbids.
+`tools/router_eval.py` measures both sides (`eval/router/`).
+
+**The term lists are bounded** at six terms and four phrases. Retrieval uses a handful, and
+an unbounded list is output the highest-volume call pays for on every turn.
 
 "Do not answer it" is the second-cheapest clause in this module and prevents the most
 expensive output: a model handed a question and a schema will sometimes write the answer
@@ -135,28 +158,28 @@ SOURCE_MENU_HEADING: Final = "Sources available for this question:"
 
 SOURCE_DESCRIPTIONS: Final[dict[SourceKind, str]] = {
     SourceKind.BOOK_LIBRARY: (
-        "course_material — textbooks and course material from the student's university and subject"
+        "textbooks and course material from the student's university and subject"
     ),
-    SourceKind.PERSONAL_MATERIAL: (
-        "own_material — files and saved items the student uploaded themselves"
-    ),
-    SourceKind.ACADEMIC: (
-        "academic_literature — peer-reviewed papers, preprints and open-access journals"
-    ),
-    SourceKind.PAPER_PASSAGES: (
-        "paper_passages — specific passages inside academic papers, for a precise question"
-    ),
+    SourceKind.PERSONAL_MATERIAL: "files and saved items the student uploaded themselves",
+    SourceKind.ACADEMIC: "peer-reviewed papers, preprints and open-access journals",
+    SourceKind.PAPER_PASSAGES: "specific passages inside academic papers, for a precise question",
     SourceKind.WEB_SEARCH: (
-        "web — general web pages, for current events and things no academic source covers"
+        "general web pages, for current events and things no academic source covers"
     ),
 }
-"""How each rung is described to the classifier.
+"""How each rung is described to the classifier, after its name (`source_menu`).
 
 **Described by what it holds, never by its position in the hierarchy.** §10.1.1 makes the
 ordering configuration and §26.3 keeps the tier out of anything disclosed; a menu that
 said "rung 1" would leak the mechanism into the one place a compiled prompt artifact would
-then bake it (§9.7). The names are the enum's own values so that the answer maps back
-without a translation table nobody maintains.
+then bake it (§9.7).
+
+**The name in front of each is the enum's own value, written by `source_menu` rather than
+here**, so the word the classifier is shown is the word `RoutingDecision` accepts. It used to
+be a second spelling — `course_material`, `own_material`, `academic_literature`, `web` —
+which the response schema rejects: the classifier had to translate four of five names on
+its own, and a turn whose answer used the menu's spelling failed validation outright and
+retrieved unclassified (`eval/gold/v2` generation, 2026-10-20).
 
 Only registered sources appear. A deployment without Firecrawl offers no `paper_passages`,
 so the classifier cannot select something the descent would immediately skip — which is
@@ -186,9 +209,12 @@ class RoutingDecision(BaseModel):
     """Which sources to consult, most promising first.
 
     Advisory rather than binding: the descent walks §10.1.1's priority order, and this
-    narrows *which* rungs are eligible rather than reordering them. An empty list from a
-    turn that needs retrieval means the classifier declined to narrow, which
-    `sources.selected` reads as every registered source rather than as none.
+    narrows *which external* rungs are eligible rather than reordering them. The book library
+    and the student's own material are consulted whatever this names
+    (`sources.ALWAYS_CONSULTED`, founder decision 2026-10-21), so naming only those says the
+    external rungs are not worth their cost for this turn. An empty list from a turn that
+    needs retrieval means the classifier declined to narrow, which `sources.selected` reads
+    as every registered source rather than as none.
     """
 
     scope_hint: str | None = None
@@ -312,7 +338,7 @@ def cache_key(thread_id: str, turn: str, *, registered: frozenset[SourceKind]) -
 
 def source_menu(registered: Sequence[SourceKind]) -> str:
     """The sources this deployment actually has, as the classifier reads them."""
-    lines = [f"- {SOURCE_DESCRIPTIONS[kind]}" for kind in registered]
+    lines = [f"- {kind.value} — {SOURCE_DESCRIPTIONS[kind]}" for kind in registered]
     return "\n".join((SOURCE_MENU_HEADING, *lines))
 
 
@@ -347,10 +373,13 @@ class Router:
     keyspace — which is what makes a resend on a *different* replica still a cache hit.
     """
 
-    def __init__(self, cache: Cache, *, ttl: timedelta, resolver: LanguageResolver) -> None:
+    def __init__(
+        self, cache: Cache, *, ttl: timedelta, resolver: LanguageResolver, output_bound: int
+    ) -> None:
         self._cache = cache
         self._ttl = ttl
         self._resolver = resolver
+        self._output_bound = output_bound
 
     def _with_language(self, decision: RoutingDecision, content: str) -> RoutingDecision:
         """`decision`, with the language of the student's message filled in where the model left
@@ -443,6 +472,9 @@ class Router:
             messages=(*replay, Message.user(instruction(registered, escalation=escalation))),
             purpose=Purpose.ROUTER,
             effort=effort_for(Purpose.ROUTER, None),
+            # Its own bound, tighter than the rung's (`inference_max_output_tokens_router`): a
+            # runaway answer costs the turn about a minute and falls back, not several minutes.
+            max_output_tokens=self._output_bound,
         )
         try:
             result = await turn.parse(request, RoutingDecision, on_queued=on_queued)

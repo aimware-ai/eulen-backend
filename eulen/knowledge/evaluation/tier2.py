@@ -153,8 +153,9 @@ other `tier2_*` floors. Every gold pair is answerable from the corpus, so a turn
 nothing is a retrieval miss; the context metrics leave it out of their denominator (`ragas`
 refuses it), which let their means rise as retrieval got worse. Tier 1 gates the same property
 on the lexical arm alone, and cannot see the turn path — assembly, the descent, live sources —
-that this reads. The number is derived from a fresh generation, not from the 2026-09-09 one,
-which predates the relevance floor's rework (`eval/gold/v2/validation/generation.json`).
+that this reads. The number is derived from fresh generations, not from the 2026-09-09 one,
+which predates the relevance floor's rework; `v2`'s `answers.jsonl` is the regeneration, and
+`eval/launch/tier2_retrieval_share.json` records both.
 """
 
 

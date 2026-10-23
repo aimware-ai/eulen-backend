@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Final, Protocol
 
 from eulen.knowledge.external import pacing
+from eulen.knowledge.rerank import ORDERED_OUTCOMES
 from tools import free_stack_data as data
 from tools import free_stack_lattice as lattice
 from tools import free_stack_split as split
@@ -671,7 +672,7 @@ def reranked_vectors(
             continue
         calls = line.get("rerank_calls") or ()
         if line.get("candidates") != 0 and (
-            not calls or any(call["outcome"] != "reordered" for call in calls)
+            not calls or any(call["outcome"] not in ORDERED_OUTCOMES for call in calls)
         ):
             continue
         page = list(line["reranked"])[: data.PAGE]

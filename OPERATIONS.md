@@ -684,9 +684,10 @@ the vendors whose spend the dollar total omits.
 | B6 — memory parameters, live | `gh workflow run ci.yml --ref <branch> -f memory_eval=<tune\|followup\|tune-extraction\|holdout\|confirm\|d11> -f memory_arms=<arms> -f memory_similar_vectors=<MODEL[:VARIANT]> -f tests=<a short selection>` | **Settled 2026-10-03** — `eval/launch/memory_parameters.json`. Embeds, lexes, times and judges the memory gold set, preserving its evidence as a commit to `memory-evidence/<run>`. Spends provider credit (B6's memory measurements in full: about $0.35) |
 | B6 — decision record | `uv run python -m tools.memory_eval report --check` (CI runs it beside Tier 1) | Re-derives every memory decision from the committed evidence; `report` without `--check` writes it. `-f memory_eval=report` re-derives in CI without measuring |
 | Embedding-model change | `python -m eulen.knowledge.reembed`, from the `ingest` image, after the deploy that changes `EMBEDDING_MODEL` | Gives every stored fact and current corpus chunk the configured model's vector, as Eulen's cost (§18.9 Group C). Until it has run, those vectors are never ranked with: facts rank on keyword and recency, chunks on the lexical arm. Safe to re-run |
+| §10.2 router decision | `uv run --env-file <env> python -m tools.router_eval --label <arm>` | Whether the router retrieves where it must and not where it must not: 211 gold, 500 C4 and 100 conversational cases (`eval/router/`); about $0.09 an arm. Needs a local Redis ("A Redis for harness runs") |
 | §32.45 generation pass | `uv run python -m tools.gold_answers` | Writes `answers.jsonl` — the answers Tier 2 judges |
 | §32.45 judge validation | `uv run python -m tools.judge_validation emit` then `agree` | The Arabic judge's agreement rate |
-| §10.13 Tier 2 | `uv run python -m tools.retrieval_eval --tier 2` | Release gate; **refuses Arabic until the judge is validated**, and exits `1` when a metric scored under 0.90 of its eligible samples in either language (`tier2_min_coverage`) or fewer than 0.78 of a language's samples retrieved a passage (`tier2_min_retrieval`); exits `2` for an unreadable `answers.jsonl` or a judge validated on another configuration |
+| §10.13 Tier 2 | `uv run python -m tools.retrieval_eval --tier 2` | Release gate; **refuses Arabic until the judge is validated** (today it is: 0.8125 on the answers regenerated 2026-10-22, after a pre-registered audit; `answer_relevancy` agrees under 0.70), and exits `1` when a metric scored under 0.90 of its eligible samples in either language (`tier2_min_coverage`) or fewer than 0.78 of a language's samples retrieved a passage (`tier2_min_retrieval`); exits `2` for an unreadable `answers.jsonl` or a judge validated on another configuration |
 
 **What returns to the founders rather than being applied:** any outcome that would change
 a user-visible entitlement or price, which is outside the standing selection rule's
@@ -997,6 +998,40 @@ code change this decision does not need), a need for a multi-zone SLA, or an ope
 rather not run a database. Each is answered by Sentinel HA or by pointing `REDIS_URL` back at a
 managed provider.
 
+### A Redis for harness runs
+
+**Rule.** Every harness in `tools/` takes its Redis through `tools.scratch.harness_redis`, which
+refuses a `REDIS_URL` that is not on this machine (`SharedRedisError`) before any command is
+sent. CI already uses a service container at `127.0.0.1`, so nothing changes there. Locally, run
+the server described under "Running it locally" and point `REDIS_URL` in the env file you pass to
+`uv run --env-file` at it. This is the same rule `ScratchDatabase` keeps for Postgres: a harness
+run never touches shared working data.
+
+**Why: a harness exhausted the shared instance's quota.** On 2026-10-21 a gold generation
+(`tools.gold_answers`) ran against the shared development Upstash database. That database has a
+500,000-command monthly cap and is shared with Track A. The generation used up the cap
+part-way through, and every write by every user of the instance was refused (`max requests
+limit exceeded`) until its next period. Development moved to a new Upstash database on
+2026-10-22.
+
+**Where a turn's commands go.** A local server counted about 63,500 commands for 112 gold
+pairs, roughly 570 a turn. Sampled on 2026-10-22, the bulk is:
+- the generation stream, an `XADD` and a `PEXPIRE` for every streamed event;
+- admission control, on every model call;
+- the credit buckets, read, written and expired on every charge.
+
+That is the product working as designed. Railway's own instance (above) bills resources, not
+commands. The rule therefore only keeps load off instances that bill by the command, or that
+other people share.
+
+**Running it locally.**
+1. Download the `redis-windows/redis-windows` 8.10.2 msys2 zip into an empty directory. Its
+   published SHA-256 is `7c8cebd50347eaa1d9e784da842ed47a4f33394637835531d6614777b950ee85`.
+2. Run `redis-server.exe --bind 127.0.0.1 --port <port> --save "" --appendonly no
+   --protected-mode yes`.
+3. Use a database index of your own (`redis://127.0.0.1:<port>/14`) when another session's
+   server shares the machine.
+
 ### Identity: self-hosted Supabase Auth (2026-10-07)
 
 **What it is.** Eulen's identity provider is `supabase/auth` (GoTrue) v2.197.0, run as one Railway
@@ -1176,17 +1211,16 @@ The commit that records a re-measurement carries those bytes; `git show <that br
 against the working tree proves they arrived unaltered. Delete the evidence branch once the record
 it produced is committed here.
 
-**The measurement in force** is run `39175787830` — measured 2026-10-19 at `95436e6`, the integrated
-tree of the 2026-10-18 consolidation, with a clean tree, 108 units and 324 turns, 1,869 of the model
-calls §25.2's stream carries ($0.60 of them), **no failed unit** — for provider `deepinfra`, model
-`deepseek-ai/DeepSeek-V4-Flash-0731`, tier `standard`. It derives to holds of **4 / 5 / 6** credits
-at Low / Medium / High against 94 / 96 / 99 uncalibrated, and supersedes run `39096629453`
-(2026-10-18 at `4fcea8e`), whose holds were 4 / 6 / 7: the merged tree changed what three
-model-visible modules send (`knowledge/external/boundary.py`'s word-boundary cuts,
-`inference/structured.py` and `inference/context.py`), which the staleness gate refuses to hold
-against an older record. 108 real turns per dial put the 95th percentile between two of them, so a
-hold moves by up to a credit from one run to the next on either count. The committed record is the
-number in force rather than any figure quoted here.
+**The measurement in force** is run `39805817397` — measured 2026-10-22 at `9961d6f`
+(`fix/tier2-followups`), with a clean tree, 108 units and 324 turns, 2,008 model calls, **no failed
+unit** — for provider `deepinfra`, model `deepseek-ai/DeepSeek-V4-Flash-0731`, tier `standard`. It
+derives to holds of **3 / 6 / 6** credits at Low / Medium / High, with a post-turn retention of 1. It
+supersedes run `39650097952` (2026-10-21 at `5f29390`, PR #21), whose holds were 4 / 6 / 6: this
+branch changed what `knowledge/routing.py` and `knowledge/citations.py` send, and added the router's
+output bound to the cost settings, which the staleness gate refuses to hold against an older record.
+Run `39647114871` (3 / 5 / 6, PR #22) was never in force. 108 real turns per dial put the 95th
+percentile between two of them, so a hold moves by up to a credit from one run to the next on either
+count. The committed record is the number in force rather than any figure quoted here.
 
 **A record belongs to a configuration, not only to a model.** The key is `INFERENCE_PROVIDER` ×
 `INFERENCE_MODEL` × `INFERENCE_SERVICE_TIER` — the price catalog's key — and the record carries
@@ -1268,60 +1302,91 @@ credit. **Total spend under $2.**
 **Re-derive both timeouts if the default effort ever moves** — they are properties of the
 level, not of the route.
 
-### The Arabic Tier-2 judge gate — measured, and what the number does and does not say
+### The Arabic Tier-2 judge gate — open on the current answers, and what that rests on
 
-`tools.retrieval_eval --tier 2` refuses to score Arabic until
-`eval/gold/v2/judge_agreement.json` records an agreement rate, and refuses again below 0.70
-(§32.45). **That file exists and was written from a measurement.**
+`tools.retrieval_eval --tier 2` refuses to score Arabic until `eval/gold/v2/judge_agreement.json`
+records an agreement rate, and it refuses again below 0.70 (§32.45). **That file exists for the
+current answers, so Arabic Tier 2 is not refused.**
+
+`eval/gold/v2/answers.jsonl` was regenerated on 2026-10-22 from `9961d6f`, after the Tier 2
+follow-ups (§10.13), and the agreement was measured again on it. A rate is only meaningful for
+the answers it was measured over, so the 2026-10-21 agreement file was archived with the answers it
+described, and Arabic stayed refused until this one was written.
 
 | | |
 |---|---|
-| Agreement | **0.8688** (139 of 160 judgments) |
-| Statistic | Three-band judgment agreement (see below) |
+| Agreement | **0.8125** (130 of 160 judgments), meeting the 0.70 minimum |
+| Per metric | `answer_relevancy` **0.60**, `context_precision` 0.95, `context_recall` 0.875, `faithfulness` 0.825; none flagged `degenerate` |
+| Statistic | Three-band judgment agreement (unchanged; see below) |
 | Sample | 40 grounded Arabic samples, evenly spaced, **four metrics each** |
 | Judge | `deepseek-ai/DeepSeek-V4-Flash-0731` with `BAAI/bge-m3` embeddings |
-| Second rater | **Claude Opus 5, not a person** (founder decision, 2026-09-08) |
-| Raw evidence | `eval/gold/v2/validation/` |
+| Second rater | **A blind AI evaluator (Claude Opus, fresh context), not a person.** §32.45 says "human-scored"; that wording is **not met**, and no document may say it is |
+| Raw evidence | `eval/gold/v2/validation/` (`agreement.json`, `judge_scores.json`, `evaluator_scores.json`, `evaluator_sheet.json`, `generation.json`) |
 
-**How it was measured.** Both raters scored the same judgments from the same sheet, without
-the second rater seeing the judge's scores. Agreement is the proportion placed in the same
-band of three — low `[0, ⅓)`, medium `[⅓, ⅔)`, high `[⅔, 1]`. Banding because
-`MINIMUM_AGREEMENT`'s stated meaning is "seven in ten", which needs a countable event;
-thirds rather than a tolerance window because a window width could be widened until the
-gate opened. The statistic was fixed before any score existed.
+**How it was measured.** The judge scored the sheet; the evaluator scored the same judgments
+from a sheet that carries no judge score. Agreement is the proportion placed in the same band of
+three — low `[0, ⅓)`, medium `[⅓, ⅔)`, high `[⅔, 1]`. Banding because `MINIMUM_AGREEMENT`'s
+stated meaning is "seven in ten", which needs a countable event; thirds rather than a tolerance
+window because a window width could be widened until the gate opened. Each retrieved context now
+carries the line the model read above the passage (its kind of source, its title and page), so
+both sides judge what the model saw.
 
-**Every metric now clears the floor on its own**, so `below_floor_metrics` is empty:
+**The measurement was audited before it was believed** (founder decision, 2026-10-21). The four
+voiding criteria were copied unchanged into `eval/gold/v2/validation/audit/preregistration.md`
+(SHA-256 `f01a7619…8f37`) and committed before the judge or any evaluator scored. The first judge
+pass left one judgment unscored after a provider overload (HTTP 429 `engine_overloaded`), so V1
+voided it (`audit/void-judge-pass-1/`). The headline rate was not computed before the founder
+decided to re-run the judge pass under `audit/preregistration-rerun.md`, reusing the raters' blind
+scores. The second pass scored all 160, and no criterion fired (`audit/result.md`):
 
-| Metric | Agreement | Spearman | Judge mean | Rater mean |
-|---|---|---|---|---|
-| `context_precision` | 0.95 | 0.76 | 0.791 | 0.821 |
-| `context_recall` | 0.95 | 0.95 | 0.823 | 0.825 |
-| `answer_relevancy` | 0.80 | 0.64 | 0.736 | 0.783 |
-| `faithfulness` | 0.775 | 0.36 | 0.764 | 0.944 |
+| Criterion | Result |
+|---|---|
+| V1 integrity of the sheet and score files, and each rater's isolation (from its transcript) | Clean |
+| V2 a second blind evaluator against the first, voids below 0.70 | **0.95** |
+| V3 a fresh instance re-scoring 10 of the 40, voids below 0.70 | **0.95** |
+| V4 five or more evaluator departures from the brief sharing one rule, voids | 0 evaluator departures; 6 judge departures (reported, not decisive) |
 
-**`answer_relevancy` was 0.50 and is now 0.80** — see §7b for the four defects behind that
-and for the change that was measured, rejected and left out. The three other metrics moved
-by a few points between the two runs in both directions; nothing in that change touches
-them, and that spread is what one judge run differs from another by. Read it as the noise
-floor on every number in this table.
+So 0.8125 stands, `judge_agreement.json` is written, and the gate is open. The judge agrees with
+the second evaluator at 0.8063, so the rate does not depend on which evaluator scored. Since
+`2198bff` the evaluation tools' inference client retries a transient failure six times rather than
+twice, so a single overloaded call no longer costs a measurement a judgment.
 
-`faithfulness` is worth watching: high band agreement (0.775) on a low rank correlation
-(0.36), because both raters put most samples in the top band while ordering them
-differently, and the judge is markedly harsher than the rater (0.764 against 0.944).
+What the audit does **not** establish:
 
-**When to re-run it.** The rate is recorded beside the gold set because it is only
-meaningful for the set it was measured over. Re-run after a change to the gold set, to
-`INFERENCE_MODEL`, to `tier2.JUDGE_EMBEDDING_MODEL`, or to the judge prompts. Two of those are enforced:
-the file records the judge and embedding models it was measured on, and Tier 2 refuses Arabic
-when either differs from the one Tier 2 runs (`JudgeConfigurationChangedError`). The embedding
-model is the instrument's own, `tier2.JUDGE_EMBEDDING_MODEL` (`BAAI/bge-m3`), not
+- Every rater and the reviewer are models of one family. Agreement between them shows the
+  scoring is reproducible, not that it is correct.
+- `answer_relevancy` agrees at 0.60, under 0.70. `judge_agreement.json` publishes it as a
+  `below_floor_metrics` entry, so an Arabic Tier 2 relevancy figure is weaker evidence than the
+  headline. Four of the six judge departures are relevancy judgments the judge scored 0.0, its
+  "noncommittal" verdict, on answers that address the titled study.
+
+**The earlier rates.** No earlier rate is substituted for the current one.
+
+- **2026-10-21 generation: 0.7438**, `faithfulness` 0.60, against contexts that lacked the label
+  line. Archived with its audit and its `judge_agreement.json` in
+  `eval/gold/v2/validation/archive-2026-10-21/`.
+- **2026-10-20 generation: 0.6813, under the minimum.** Its audit fired no criterion, so it stood
+  and the gate refused Arabic. Archived in `eval/gold/v2/validation/archive-2026-10-20/`.
+- **2026-09-09 generation: 0.8688.** Archived in `eval/gold/v2/validation/archive-2026-09-09/`.
+
+**What is open.**
+
+- **The human-scored wording of §32.45 is still unmet.**
+
+**When to re-run it.** Re-run after a regeneration of `answers.jsonl`, a change to the gold set, to
+`INFERENCE_MODEL`, to `tier2.JUDGE_EMBEDDING_MODEL`, or to the judge prompts. Two of those are
+enforced: the file records the judge and embedding models it was measured on, and Tier 2 refuses
+Arabic when either differs from the one Tier 2 runs (`JudgeConfigurationChangedError`). The
+embedding model is the instrument's own, `tier2.JUDGE_EMBEDDING_MODEL` (`BAAI/bge-m3`), not
 `EMBEDDING_MODEL`: re-validated on the product's Qwen model after B6, `answer_relevancy` agreement
 fell from 0.80 to 0.625, so the judge was kept on the model it was tuned on (founder decision,
-2026-10-03; `eval/gold/v2/validation/relevancy/README.md`). Re-run in CI —
-`gh workflow run ci.yml --ref <branch> -f judge_validation=true -f tests=<a short selection>` —
-which scores the sample (`emit`), compares it with the recorded second rater (`agree`), measures
-answer relevancy over every answer (`population`, the basis for `tier2_answer_relevancy`), and
-commits the evidence to `judge-evidence/<run>`. It spends provider credit (about $0.10).
+2026-10-03; `eval/gold/v2/validation/relevancy/README.md`). `tools.judge_validation emit` scores
+the sample and writes the evaluator's sheet; `agree` compares the evaluator's scores with the judge's
+and writes `judge_agreement.json` only when the rate meets the minimum. In CI —
+`gh workflow run ci.yml --ref <branch> -f judge_validation=true -f tests=<a short selection>` — it
+also measures answer relevancy over every answer (`population`, the basis for
+`tier2_answer_relevancy`) and commits the evidence to `judge-evidence/<run>`; that step adds
+`judge_agreement.json` only if it exists. It spends provider credit (about $0.10).
 
 ### 7b. Arabic `answer_relevancy` — how 0.50 became 0.80
 
@@ -1370,7 +1435,7 @@ ar silo, 0.933 against 0.88. The Arabic recall and citation figures *rose* from 
 because the removed pair's labelled chunk was never retrieved, so it was a zero leaving the
 mean; silo fell a hair (0.934 -> 0.933) because that pair had been silo-correct. Tier 2's
 `answer_relevancy` was re-derived over the 211 surviving answers
-(`eval/gold/v2/validation/relevancy/population_211.json`): the removed pair scored 0.8947,
+(`eval/gold/v2/validation/archive-2026-09-09/population_211.json`, since archived with the answers it measured): the removed pair scored 0.8947,
 above the Arabic mean, so Arabic moves 0.6632 -> 0.6610 while English holds at 0.5624 —
 English is still the worse language, so the floor stays 0.46. The held-out confirmation drops
 the one Persian sample and recomputes to 0.7179 over 39, still above the 0.70 floor. The Arabic
@@ -1539,7 +1604,7 @@ provider relationship.
 | `RETRIEVAL_RERANKER_BASE_URL` | `https://api.deepinfra.com/v1/inference` | the rerank route *root*; the client posts to `{base}/{model}` |
 | `RETRIEVAL_RERANKER_MODEL` | `Qwen/Qwen3-Reranker-0.6B` | the multilingual reranker; $0.010 / 1M input tokens on that account, the same as the embedders |
 | `RETRIEVAL_RERANKER_API_KEY` | *(unset)* | falls back to `INFERENCE_API_KEY`; set only if the reranker sits on another account |
-| `RETRIEVAL_RERANKER_TIMEOUT_SECONDS` | `3.0` (default) | hard per-call bound; a slower route degrades the ordering, never the rung |
+| `RETRIEVAL_RERANKER_TIMEOUT_SECONDS` | `5.0` (default) | per-call ceiling, measured: forty documents take 1.3 s at the median and up to 4.8 s (`eval/launch/rerank_latency.json`). Each call is also bounded by what its rung has left, so a slower route degrades the ordering, never the rung |
 | `RETRIEVAL_RERANK_CANDIDATES` | `40` (default) | candidates scored at most, cut from the ranked order |
 | `RETRIEVAL_RERANKER_MAX_RETRIES` | `2` (default) | transient (429/5xx) retries before the produced order is kept |
 

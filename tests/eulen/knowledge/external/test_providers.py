@@ -1095,6 +1095,89 @@ def test_the_abstract_bound_is_enforced() -> None:
     assert clean_abstract(12) == ""
 
 
+JATS_ABSTRACT = (
+    "<jats:title>Abstract</jats:title>\n"
+    "                <jats:sec>\n"
+    "                  <jats:title>Background</jats:title>\n"
+    "                  <jats:p>Strains of <jats:italic>E. coli</jats:italic> explained "
+    "R<jats:sup>2</jats:sup> = 0.41 of the variance (p &lt; 0.05).</jats:p>\n"
+    "                </jats:sec>\n"
+    "                <jats:p>Results &amp; discussion follow.</jats:p>"
+)
+"""A Crossref abstract as the 2026-10-20 gold generation received them: JATS markup, block
+and inline, with entities — in 1,120 of its 1,132 retrieved passages."""
+
+
+def test_a_marked_up_abstract_is_stored_as_the_text_it_marks_up() -> None:
+    """Every passage reaches the model, the reranker and the stored chunk as this text, so the
+    tags were tokens spent on markup and, worse, a sentence carrying an inline tag could never
+    be quoted: a model writes `E. coli`, and §10.12's literal check looks for it in
+    `<jats:italic>E. coli</jats:italic>`. Blocks become paragraphs — the boundaries
+    `boundary.chunk_text` cuts on — and inline elements dissolve without inserting a space."""
+    from eulen.knowledge.external.providers import clean_abstract
+
+    assert clean_abstract(JATS_ABSTRACT) == (
+        "Abstract\n\nBackground\n\n"
+        "Strains of E. coli explained R2 = 0.41 of the variance (p < 0.05).\n\n"
+        "Results & discussion follow."
+    )
+
+
+def test_a_quotation_spanning_inline_markup_verifies_against_the_stored_text() -> None:
+    """The property the conversion is for, stated as §10.12 checks it."""
+    from eulen.knowledge import text as text_tools
+    from eulen.knowledge.external.providers import clean_abstract
+
+    quote = "Strains of E. coli explained R2 = 0.41 of the variance"
+
+    assert text_tools.contains(JATS_ABSTRACT, quote) == -1
+    assert text_tools.contains(clean_abstract(JATS_ABSTRACT), quote) >= 0
+
+
+@pytest.mark.parametrize(
+    "plain",
+    [
+        "Mortality fell (P<0.05) where a < b > c held.",
+        "Treatment <y> was compared with treatment <z> in two arms.",
+        "  Whitespace   inside a plain abstract\n\nis the provider's own.  ",
+        "Fish &amp; chips, written by an author who escaped the ampersand.",
+    ],
+)
+def test_a_plain_abstract_keeps_its_exact_bytes(plain: str) -> None:
+    """Nothing is converted unless the record is markup: a comparison sign, a bracketed label
+    that names no element, or an escape an author typed into plain text is the provider's
+    text, and stored as it arrived (stripped and bounded, as before)."""
+    from eulen.knowledge.external.providers import clean_abstract
+
+    assert clean_abstract(plain) == plain.strip()
+
+
+def test_html_escaped_inside_jats_is_unwrapped_too() -> None:
+    """Crossref wraps some deposits' HTML, entity-escaped, inside its own JATS; one layer of
+    unwrapping left `<p><em>This study…` in front of the model (120 elements in the
+    2026-10-20 gold generation's passages)."""
+    from eulen.knowledge.external.providers import clean_abstract
+
+    escaped = "<jats:p>&lt;p&gt;&lt;em&gt;This study&lt;/em&gt; explores&lt;/p&gt;</jats:p>"
+
+    assert clean_abstract(escaped) == "This study explores"
+
+
+def test_a_namespaced_or_html_element_is_markup_wherever_it_appears() -> None:
+    """The prefixes Crossref is seen to emit (`jats:`, `JATS1:`, `mml:`) and the HTML some
+    repositories hand OpenAlex and DOAJ are all tags; so is a self-closing break."""
+    from eulen.knowledge.external.providers import clean_abstract
+
+    assert clean_abstract("<JATS1:p>One.</JATS1:p><p>Two<br/>three.</p>") == (
+        "One.\n\nTwo\n\nthree."
+    )
+    assert clean_abstract("x = <mml:math><mml:mi>y</mml:mi></mml:math> here") == "x = y here"
+    # Legacy HTML a repository's form saved, as ar-078's passage carried it on 2026-10-21.
+    assert clean_abstract(
+        '<font size="3"><font face="Times New Roman">Up until the Crusades</font></font>'
+    ) == ("Up until the Crusades")
+
+
 def test_json_round_trips_through_the_shared_helpers() -> None:
     """A guard that the field readers accept both spellings providers actually use."""
     from eulen.knowledge.external.providers import int_field, text_field

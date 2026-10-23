@@ -52,7 +52,8 @@ import json
 import logging
 import sys
 import time
-from dataclasses import asdict
+import uuid
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -65,11 +66,11 @@ from eulen.accounts.pricing.readiness import meter_for
 from eulen.analytics.activity import Activity
 from eulen.data.engine import Database
 from eulen.inference.runtime import build_inference_client
-from eulen.knowledge import corpus, ranking
+from eulen.knowledge import ranking
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.ingest import build_embedder
-from eulen.knowledge.models import CorpusChunk, DocumentKind
+from eulen.knowledge.models import DocumentKind
 from eulen.knowledge.silos import Silo
 from tools import clients, spend
 from tools.scratch import ScratchDatabase
@@ -95,9 +96,11 @@ EXIT_UNRUNNABLE: Final = 2
 logger = logging.getLogger(__name__)
 
 
-def _vectors_path(model: str) -> Path:
+def vectors_path(model: str, evidence: Path = EVIDENCE_DIRECTORY) -> Path:
+    """Where `record` files one embedding model's vectors for a gold set's evidence — the
+    name `load_vectors` reads the model back out of."""
     safe = model.replace("/", "--")
-    return EVIDENCE_DIRECTORY / f"vectors-{safe}.jsonl.gz"
+    return evidence / f"vectors-{safe}.jsonl.gz"
 
 
 def plan(model: str | None) -> dict[str, Any]:
@@ -270,6 +273,11 @@ def load_vectors(path: Path) -> tuple[str | None, dict[str, list[float]]]:
     return model, stored
 
 
+def _blended(candidates: list[ranking.Candidate], silo: Silo) -> list[uuid.UUID]:
+    """Chunk ids in `ranking.blend`'s order — the order the rung hands the reranker."""
+    return [candidate.chunk_id for candidate, _ in ranking.blend(candidates, silo=silo)]
+
+
 def _rates(values: dict[str, float], threshold: float) -> float:
     return sum(1 for value in values.values() if value >= threshold) / len(values)
 
@@ -291,17 +299,7 @@ async def analyse(vectors_file: Path, database_url: str, out: Path) -> dict[str,
         database = Database(settings)
         async with database.session() as session:
             await tier1.load_corpus(session, gold)
-            for document in gold.documents:
-                for chunk in document.chunks:
-                    row = await session.get(CorpusChunk, chunk.uuid())
-                    assert row is not None
-                    await corpus.add_embedding(
-                        session,
-                        row,
-                        model=model or "",
-                        embedding=vectors[f"doc:{document.id}:{chunk.id}"],
-                    )
-            await session.flush()
+            await tier1.embed_corpus(session, gold, model=model or "", vectors=vectors)
             for pair in gold.pairs:
                 relevant = gold_set.relevant_uuids(pair, tuple(chunks.values()))
                 excluded_documents = {
@@ -345,8 +343,16 @@ async def analyse(vectors_file: Path, database_url: str, out: Path) -> dict[str,
                         limit=CANDIDATE_LIMIT,
                     )
                     merged = ranking.merge(lexical, vector)
-                    strengths = await ranking.with_match_strengths(
-                        session, merged, query=pair.query, configuration=configuration
+                    # The rung's own sequence (`library.CorpusSource._candidates`): strengths,
+                    # then every candidate's real cosine, so a lexical match the vector arm did
+                    # not list is weighed on its similarity rather than on a zero.
+                    strengths = await ranking.with_similarities(
+                        session,
+                        await ranking.with_match_strengths(
+                            session, merged, query=pair.query, configuration=configuration
+                        ),
+                        embedding=vectors[f"query:{pair.id}"],
+                        model=model or "",
                     )
                     lexical_strengths = await ranking.with_match_strengths(
                         session, lexical, query=pair.query, configuration=configuration
@@ -359,55 +365,40 @@ async def analyse(vectors_file: Path, database_url: str, out: Path) -> dict[str,
                             (score for _, score in ranking.blend(strengths, silo=silo)),
                             default=0.0,
                         ),
+                        # Lexical-arm candidates carry no similarity: judged on strength alone.
                         "lexical_only": max(
-                            (
-                                ranking.relevance(candidate, vector_arm=False)
-                                for candidate in lexical_strengths
-                            ),
+                            (ranking.relevance(candidate) for candidate in lexical_strengths),
                             default=0.0,
                         ),
                     }
                     if condition == "answerable":
-                        shipped = sorted(
-                            ranking.blend(strengths, silo=silo), key=lambda item: -item[1]
-                        )
-                        absolute = sorted(strengths, key=ranking.relevance, reverse=True)
-                        lexical_only = sorted(
-                            ranking.blend(lexical_strengths, silo=silo), key=lambda item: -item[1]
-                        )
-                        entry["recall"] = {
-                            "shipped": tier1.recall(
-                                [candidate.chunk_id for candidate, _ in shipped],
-                                relevant,
-                                tier1.DEFAULT_K,
-                            ),
-                            "absolute": tier1.recall(
-                                [candidate.chunk_id for candidate in absolute],
-                                relevant,
-                                tier1.DEFAULT_K,
-                            ),
-                            "shipped_lexical_only": tier1.recall(
-                                [candidate.chunk_id for candidate, _ in lexical_only],
-                                relevant,
-                                tier1.DEFAULT_K,
+                        orderings = {
+                            "shipped": _blended(strengths, silo),
+                            "absolute": [
+                                candidate.chunk_id
+                                for candidate in sorted(
+                                    strengths, key=ranking.relevance, reverse=True
+                                )
+                            ],
+                            "shipped_lexical_only": _blended(lexical_strengths, silo),
+                            # The variant `ranking.with_similarities` rejects: the same blend,
+                            # ordering every candidate by its similarity rather than by what
+                            # the vector arm listed it with.
+                            "similarity_ordered": _blended(
+                                [
+                                    replace(candidate, vector_score=candidate.similarity or 0.0)
+                                    for candidate in strengths
+                                ],
+                                silo,
                             ),
                         }
+                        entry["recall"] = {
+                            name: tier1.recall(ranked, relevant, tier1.DEFAULT_K)
+                            for name, ranked in orderings.items()
+                        }
                         entry["ndcg"] = {
-                            "shipped": tier1.ndcg(
-                                [candidate.chunk_id for candidate, _ in shipped],
-                                relevant,
-                                tier1.DEFAULT_K,
-                            ),
-                            "absolute": tier1.ndcg(
-                                [candidate.chunk_id for candidate in absolute],
-                                relevant,
-                                tier1.DEFAULT_K,
-                            ),
-                            "shipped_lexical_only": tier1.ndcg(
-                                [candidate.chunk_id for candidate, _ in lexical_only],
-                                relevant,
-                                tier1.DEFAULT_K,
-                            ),
+                            name: tier1.ndcg(ranked, relevant, tier1.DEFAULT_K)
+                            for name, ranked in orderings.items()
                         }
                 pairs.append(entry)
         await database.dispose()
@@ -473,7 +464,7 @@ def _summarise(model: str | None, pairs: list[dict[str, Any]]) -> dict[str, Any]
                 "recall_at_k": sum(p["recall"][name] for p in subset) / len(subset),
                 "ndcg_at_k": sum(p["ndcg"][name] for p in subset) / len(subset),
             }
-            for name in ("shipped", "absolute", "shipped_lexical_only")
+            for name in ("shipped", "absolute", "shipped_lexical_only", "similarity_ordered")
         }
         cell["defect"] = {
             "blend_max_rejection_at_0.05": 1.0
@@ -635,7 +626,7 @@ def main(argv: list[str] | None = None) -> int:
         if arguments.command == "record":
             if arguments.journal is None or arguments.budget_usd is None:
                 raise ValueError("record requires --journal and an approved --budget-usd.")
-            vectors = _vectors_path(settings.embedding_model or "embedder")
+            vectors = vectors_path(settings.embedding_model or "embedder")
             asyncio.run(
                 record(vectors, arguments.journal, arguments.budget_usd, arguments.prior_journal)
             )
@@ -643,7 +634,7 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_OK
         if not settings.database_url:
             raise ValueError("analyse runs the gold corpus on a scratch database.")
-        vectors = arguments.vectors or _vectors_path(settings.embedding_model or "embedder")
+        vectors = arguments.vectors or vectors_path(settings.embedding_model or "embedder")
         report = asyncio.run(analyse(vectors, settings.database_url, arguments.out))
         print(json.dumps(report["recommendation"], indent=2, sort_keys=True))  # noqa: T201
         return EXIT_OK

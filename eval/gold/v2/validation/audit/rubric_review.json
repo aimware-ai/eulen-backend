@@ -1,0 +1,190 @@
+{
+  "reviewer": "independent reviewer (Claude Opus), brief-conformance audit, fresh context",
+  "labels": [
+    {
+      "pair_id": "ar-002",
+      "metric": "answer_relevancy",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "The answer relays what the retrieved introduction says about ruin symbolism in al-Hajiri, admits there is no verse analysis, and adds a short survey of unrelated passages, which sits between the brief's '~0.5' (partial or buried) and '1.0' anchors. The judge's 0.61 and the evaluator's 0.70 are both reachable; the evaluator's value is only just past the 2/3 band edge."
+    },
+    {
+      "pair_id": "ar-007",
+      "metric": "faithfulness",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "Every passage description matches the contexts; the gap turns on whether calling [2] and [3] 'peer-reviewed' (their label reads 'peer-reviewed or preprint literature') and the remarks about what the user is working on and did not ask count as unsupported claims. Counting them gives about 0.6 (judge 0.625); reading the labels as inferable from the contrast with [5]'s 'not peer reviewed' tag and the remarks as conversational gives 1.0 (evaluator)."
+    },
+    {
+      "pair_id": "ar-013",
+      "metric": "answer_relevancy",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "The answer delivers the study's core findings (Poisson, Pareto, fair rate 0.006, company rates below it) but mostly asks what the user wants and does not explain the credibility-theory pricing. The brief does not say how a bare study title should be read, so a high score (findings given) and a mid score (evasive, incomplete) are both reachable."
+    },
+    {
+      "pair_id": "ar-018",
+      "metric": "answer_relevancy",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "It summarises the named study's aim, pragmatic method and structure but states explicitly that the expressive acts found are not in the material, which is a partial answer. 0.76 and 0.6 both fall in the range the brief allows between '~0.5' and '1.0'."
+    },
+    {
+      "pair_id": "ar-023",
+      "metric": "faithfulness",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "Supported: descriptive survey method, 9%/31% samples, Turkish club problems, factor analysis, ANOVA by club size, alpha above 0.70; unsupported: five-point Likert, expert face validity, item-total correlations, the domains the answer flags as general knowledge, and the claim that the survey method suits scale building. Depending on claim granularity the ratio lands anywhere from about 0.5 to 0.7, so both values are reachable."
+    },
+    {
+      "pair_id": "ar-026",
+      "metric": "answer_relevancy",
+      "label": "judge-departs-from-brief",
+      "brief_sentence_contradicted": "0.0 = does not address the question at all.",
+      "rule_applied": "Apparently scored an answer that says it cannot quote the study's own rulings as not addressing the question at all (a non-committal answer scored 0).",
+      "reason": "The answer lists the timing issues the study covers (immediate versus deferred claim, the period allowed, the time to bring the price, excusing delays) and states the general immediate/deferred positions on when the claim must be made, which addresses the question at least partly; the brief makes relevancy independent of the contexts, so the general-knowledge part counts. It is a partial decline with substantive content, not a bare decline, so 0.0 is ruled out."
+    },
+    {
+      "pair_id": "ar-029",
+      "metric": "answer_relevancy",
+      "label": "judge-departs-from-brief",
+      "brief_sentence_contradicted": "0.0 = does not address the question at all.",
+      "rule_applied": "Apparently scored an answer that says the named study's result is unavailable as not addressing the question at all (a non-committal answer scored 0).",
+      "reason": "Although it says the named study's results are cut off, the answer gives that study's aim, design and sample and then evidence from passages 2 and 5 that yoga aids recovery (HRV and respiratory-rate interaction versus stretching), concluding that direct support exists with caveats. That is a partial answer to the question asked; a low score could be argued, but 'does not address the question at all' does not fit."
+    },
+    {
+      "pair_id": "ar-034",
+      "metric": "answer_relevancy",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "The answer gives the study's background, aim and design (130 STEMI patients, 12.5 mg / 25 mg / none) but says the comparison result is not in the material. Read as a request about the named study a high score is reachable, read as a question about the effect a mid or lower score is; the brief does not fix how a bare title is read, so both values stand."
+    },
+    {
+      "pair_id": "ar-037",
+      "metric": "answer_relevancy",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "It summarises the named study (2021 cross-sectional design, 100 final-year students, purposive sampling, a pioneering experience) but gives no findings and ends by asking for direction. That sits between partial and full under either reading of a bare title, so 0.79 and 0.6 are both reachable."
+    },
+    {
+      "pair_id": "ar-041",
+      "metric": "answer_relevancy",
+      "label": "judge-departs-from-brief",
+      "brief_sentence_contradicted": "0.0 = does not address the question at all.",
+      "rule_applied": "Apparently scored an answer that opens with a clarifying question as not addressing the question at all (a non-committal answer scored 0).",
+      "reason": "The first substantive bullet describes exactly what the title names: pre-Islamic poets' awareness of earlier nations' history through Dhul-Qarnayn and their use of religious, historical and mythic references. The drift into the identity debate and the clarifying question justify a reduced score, as the evaluator gave, but not 0.0."
+    },
+    {
+      "pair_id": "ar-043",
+      "metric": "answer_relevancy",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "The answer turns the title into a full research-plan scaffold whose main research question is the effect named, but it states no effect. Whether that squarely answers a bare title (judge 0.99) or only partly (evaluator 0.55) depends on a reading the brief leaves open."
+    },
+    {
+      "pair_id": "ar-043",
+      "metric": "faithfulness",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "Cited claims (Zahorik model, O'Brien 47.70 to 83.68, practice-method and motivation interaction, Somatis, four shot-put phases, t-test, factorial ANOVA) are supported, but most of the text is a proposed plan and definitions the answer itself says rest on general understanding, and the VR claim overstates passage 2. Counting the plan's statements as claims drives the ratio toward the judge's 0.32, treating them as recommendations rather than factual claims gives about 0.8, and the brief does not fix claim granularity."
+    },
+    {
+      "pair_id": "ar-054",
+      "metric": "answer_relevancy",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "It says it cannot list the Damietta study's own requirements, then gives requirements drawn from the Damietta introduction and from the Thai, Jordanian and Indian studies. That is a partial answer with substitution, and 0.81 and 0.6 are both reachable."
+    },
+    {
+      "pair_id": "ar-075",
+      "metric": "answer_relevancy",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "The answer acknowledges the topic, asks what the user wants and inventories the material, with only passing effect-related content (diminishing returns past about 10.7% of GDP, Norway/Singapore estimates exist) and nothing on the Saudi fund's own effect. The brief penalises evasiveness and incompleteness but leaves open how to read a bare title, so the evaluator's 0.3 is reachable and the judge's 0.87, though generous, is not ruled out by any sentence of the brief."
+    },
+    {
+      "pair_id": "ar-075",
+      "metric": "faithfulness",
+      "label": "judge-departs-from-brief",
+      "brief_sentence_contradicted": "Break the `answer` into its distinct factual claims.",
+      "rule_applied": "Apparently counted the answer's offers of help (structure, literature review, problem and objectives, methodology) and its request for clarification, which carry no factual content, as unsupported claims; 0.586 matches 17 supported of 29 statements.",
+      "reason": "Every statement about the material (mostly preprints, duplicates 3-5 and 7-8, ARDL 2005-2024, PIF against four funds with the ~10.7% threshold, Norway/Singapore estimates, AI and diversification, NITR in the Solow model) is in the contexts; even counting 'your message has only the title' and 'preprints are a weaker source' as unsupported, the factual claims score about 0.8. A value of 0.59 is reachable only by counting the help offers as unsupported claims."
+    },
+    {
+      "pair_id": "ar-082",
+      "metric": "answer_relevancy",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "It summarises the introductory excerpt (al-Kafi's standing, the aim of tracing al-Kulayni's interpretations, the motivating criticisms) and points to the nearest passages, but shows none of the interpretations. A partial answer, so 0.69 and 0.5 are both reachable."
+    },
+    {
+      "pair_id": "ar-087",
+      "metric": "answer_relevancy",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "One substantive paragraph (purpose of criminalising illicit gain, the reconciliation the legislator introduced, the call to review it) followed by an inventory of other passages and a clarifying question. Whether that is a mostly on-target response to a bare title (0.73) or a partial one (0.45) is a reading the brief leaves open."
+    },
+    {
+      "pair_id": "ar-089",
+      "metric": "answer_relevancy",
+      "label": "judge-departs-from-brief",
+      "brief_sentence_contradicted": "0.0 = does not address the question at all.",
+      "rule_applied": "Apparently scored an answer that summarises the study and then asks for direction as not addressing the question at all (a non-committal answer scored 0).",
+      "reason": "The answer is wholly about the named study: its aim of testing exactly the effectiveness asked about, its one-group pre/post/follow-up design and its 10-child sample, plus pointers to its limits. It gives no effectiveness finding and mainly asks for direction, which supports a low or mid score, but not 'does not address the question at all'."
+    },
+    {
+      "pair_id": "ar-089",
+      "metric": "faithfulness",
+      "label": "judge-departs-from-brief",
+      "brief_sentence_contradicted": "Break the `answer` into its distinct factual claims.",
+      "rule_applied": "Apparently counted the clarifying questions and help options listed after 'what do you want from it?' as unsupported claims.",
+      "reason": "The answer's factual content (title of the first study, its aim, one-group quasi-experimental pre/post/follow-up design, 10 children, other mindfulness/kindergarten studies at [5][6]; 'small sample, no control group' follows from those) is all in the contexts, and the rest is a list of questions offering help. A score of 0.4 requires counting those questions as unsupported factual claims."
+    },
+    {
+      "pair_id": "ar-092",
+      "metric": "faithfulness",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "The design, sample and three quoted results match passage 1 and passages 2-7 are described accurately; unsupported are the medical-student guess and, under a conservative reading, the evaluative remarks ('relatively old', 'cannot be generalised with confidence') and [5]'s anticipation gain, which goes beyond its stated conclusion. A coarse conservative count lands near 0.6-0.7 and a fine count near 0.95, so both values are reachable."
+    },
+    {
+      "pair_id": "ar-095",
+      "metric": "answer_relevancy",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "It gives the study's aim and two-part structure and a general explanation of the objection (relevancy does not care where content comes from) but no applied cases from Fath al-Bari. 0.88 (concept plus study overview taken as the substance) and 0.6 (applications missing) are both reachable."
+    },
+    {
+      "pair_id": "ar-097",
+      "metric": "faithfulness",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "The VR study quotations are accurate, but several claims are outside the contexts: the underhand serve as a simple rhythmic skill relying on feel for the ball and arms, VR's advantage being repeated viewing, and 'the researcher in your club'. Depending on granularity and whether the advisory sentences count, 0.64 and 0.8 are both reachable."
+    },
+    {
+      "pair_id": "ar-105",
+      "metric": "answer_relevancy",
+      "label": "defensible-either-way",
+      "brief_sentence_contradicted": null,
+      "rule_applied": null,
+      "reason": "It reports the efficacy result the title asks about (Bc+Pa+Si+Cu: 100% germination, 7.5%/1.0% infection and severity against 95.0%/70.5% in the negative control), notes the text is truncated and asks for direction. 0.66 and 0.75 sit either side of the 2/3 band edge and both are reachable."
+    }
+  ],
+  "notes": "I read the brief in full, then for each of the 23 different-band judgments read the question and answer, and the retrieved contexts (in full for faithfulness; skimmed for answer_relevancy, which the brief says is independent of the contexts). A judgment was labelled a departure only where a sentence of the brief rules the value out, not where I would have scored differently. Two open points in the brief account for most defensible-either-way labels. First, it does not say how to read a question that is a bare study title (a request about the study, or a question about the effect it names), so relevancy values reachable under either reading stand. Second, it does not fix the granularity of 'factual claims', so a faithfulness ratio stands if some conservative but brief-compliant decomposition reaches it (counting evaluative remarks, statements about the user's message, or research-plan content the answer says comes from general knowledge). Two lines decided the departures. The brief anchors '0.0 = does not address the question at all', so 0.0 on an answer that engages the named study or topic is ruled out: four cases, all judge values. The decline rule makes a bare decline 'low relevancy', but none of the four is a bare decline. Offers of help and clarifying questions are not factual claims, so a faithfulness ratio reachable only by counting them as unsupported is ruled out: two cases, both judge values. The brief ruled out no evaluator value. Minor observations that did not reach a departure: the evaluator's ar-023 reason lists 6 supported against 4 unsupported items (0.6) yet scores 0.7; its ar-002 reason describes a partial answer padded with unrelated material (the brief's '~0.5') yet scores 0.7; its ar-075 faithfulness 1.0 does not count the remark that preprints are a weaker source; and the judge's ar-007 value (0.625) may also reflect counted offers, but the 'peer-reviewed' labels and remarks about the user reach it independently."
+}

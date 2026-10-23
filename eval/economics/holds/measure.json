@@ -16,7 +16,7 @@
   "scenarios": 18,
   "units": 108,
   "turns_indexed": 324,
-  "calls_collected": 1884,
+  "calls_collected": 2008,
   "calls_refused": 0,
   "seed": 20260921,
   "concurrency": 10,
@@ -24,10 +24,10 @@
   "service_tier": "standard",
   "model": "deepseek-ai/DeepSeek-V4-Flash-0731",
   "revision": {
-    "commit": "5f2939015cef7ee17b386d8285646bb264362d10",
+    "commit": "9961d6f08b35ddb9e6cd88eb812463a9cd9ace6d",
     "dirty": false
   },
-  "run": "39650097952",
+  "run": "39805817397",
   "inputs": {
     "configuration": {
       "provider": "deepinfra",
@@ -44,6 +44,7 @@
       "inference_max_output_tokens_medium": 32000,
       "inference_max_output_tokens_high": 48000,
       "inference_max_output_tokens_max": 64000,
+      "inference_max_output_tokens_router": 4096,
       "inference_attachment_byte_budget": 262144,
       "retrieval_top_k": 8,
       "ingestion_chunk_characters": 1400,
@@ -79,7 +80,7 @@
       },
       {
         "path": "eulen/knowledge/citations.py",
-        "sha256": "8aa634f3a02f54519c9fb755f31319671df8c606ce532c250d84e8c55024f867"
+        "sha256": "f42e7ba6fd90b5a7421b9d02dd9983a0fe3ee5164211f95dc4e41ace93d7b313"
       },
       {
         "path": "eulen/knowledge/external/boundary.py",
@@ -95,11 +96,11 @@
       },
       {
         "path": "eulen/knowledge/passages.py",
-        "sha256": "2eeddc635b111c69cea1ba0fc4bbc39d9195dd1660fb6054342f41acf7802209"
+        "sha256": "85ff95e8f7cb79f0ed1c43f4266537616e8aece87a4f8a925e03050bf2dad1d8"
       },
       {
         "path": "eulen/knowledge/routing.py",
-        "sha256": "92f9d2804cb47cdca21a5e997a2516fb2da5a222182191d5775dfeb4e3a23821"
+        "sha256": "183e189229eb312b61d4088622de7035afcdd550a28e6695adffd3a421e89329"
       },
       {
         "path": "eulen/memory/lifecycle.py",
