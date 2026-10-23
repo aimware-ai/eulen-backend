@@ -112,20 +112,34 @@ def retry_delay(attempts: int) -> timedelta:
 
 
 def job_id(work: DueWork) -> str:
-    """The deterministic ARQ job id for one due row: the row's identity, per occurrence.
+    """The deterministic ARQ job id for one due row: its id *and* its reference.
 
-    **Not the caller's `reference`.** That is a schedule key — a recurring job's successor
-    carries the same `reference` every interval, by design, so `due_work`'s uniqueness
-    collapses competing schedules for one slot onto one row. Using it as the job id would
-    give every occurrence the same ARQ identity, and because ARQ keeps a finished job's
-    result under that id for an hour, the second occurrence would be refused with `None`
-    while the dispatcher reported a successful dispatch.
+    **Neither half alone is enough, and each fails in a different direction.**
 
-    The row's id is unique per occurrence and is the same id when the same row is dispatched
-    twice, which is exactly the two properties wanted: distinct executions never collide, and
-    a redelivery of one row still collapses onto one job.
+    The `reference` alone is a schedule key — a recurring job's successor carries the same
+    one every interval, by design, so `due_work`'s uniqueness collapses competing schedules
+    for one slot onto one row. Keying the job on it gave every occurrence the same ARQ
+    identity, and because ARQ keeps a finished job's result under that id for an hour, the
+    second occurrence was refused with `None` while the dispatcher reported a successful
+    dispatch.
+
+    The row's id alone fails the other way, and less visibly. `due_work`'s id is not always
+    per occurrence: a dormant finite task is *re-armed* (`eulen.agent.tasks._freeze`) by a
+    fresh row that deliberately keeps the run's own id and carries a new token in its
+    reference, so the re-check is not deduplicated against the run that just finished — the
+    docstring there states that contract. With the id alone, the re-check arrives under the
+    id of the dispatch whose result ARQ is still keeping (`KEEP_RESULT_SECONDS` an hour,
+    against a re-check at `scheduled_task_dormant_recheck_minutes`), the enqueue answers
+    `None`, and the acknowledgement path settles the row: a dormant task would never re-arm.
+
+    Together they name the execution: a new row gets a new id whatever its reference, and a
+    re-arm of one row gets a new reference whatever its id, while a redelivery of the same
+    row — same id, same reference — still collapses onto one job. Without a reference there
+    is nothing to disambiguate beyond the id, which is the existing redelivery case.
     """
-    return f"{work.kind}:{work.id}"
+    if work.reference is None:
+        return f"{work.kind}:{work.id}"
+    return f"{work.kind}:{work.id}:{work.reference}"
 
 
 class Dispatcher:

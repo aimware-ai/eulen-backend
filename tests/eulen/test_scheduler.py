@@ -112,18 +112,21 @@ def test_the_poll_interval_is_far_finer_than_the_finest_schedule() -> None:
     assert timedelta(seconds=1) <= POLL_INTERVAL <= timedelta(minutes=1)
 
 
-def test_a_job_id_is_the_rows_own_identity() -> None:
-    """The job id names the execution, and the row is the execution (§24.3).
+def test_a_job_id_names_the_row_and_its_occurrence_token() -> None:
+    """The job id names the execution, and an execution is a row *plus* its reference
+    (§24.3).
 
-    The caller's `reference` is a *schedule* key — the key `due_work` is unique on — and a
-    recurring job's successor carries the same one every interval. ARQ keeps a finished
-    job's result under its id for an hour, so keying the job on the reference made every
-    occurrence after the first a refused enqueue that still counted as a dispatch.
+    The reference alone is a schedule key — a recurring job's successor carries the same one
+    every interval — and ARQ keeps a finished job's result under its id for an hour, so
+    keying on the reference made every occurrence after the first a refused enqueue that
+    still counted as a dispatch. A row with no reference has only its id to be named by.
     """
     identifier = uuid.uuid4()
-    work = DueWork(id=identifier, kind="task.run", reference="task-7@2026-08-22T12:00Z")
+    referenced = DueWork(id=identifier, kind="task.run", reference="task-7@2026-08-22T12:00Z")
+    bare = DueWork(id=identifier, kind="task.run", reference=None)
 
-    assert job_id(work) == f"task.run:{identifier}"
+    assert job_id(referenced) == f"task.run:{identifier}:task-7@2026-08-22T12:00Z"
+    assert job_id(bare) == f"task.run:{identifier}"
 
 
 def test_two_occurrences_of_one_schedule_have_different_job_ids() -> None:
@@ -138,6 +141,29 @@ def test_two_occurrences_of_one_schedule_have_different_job_ids() -> None:
 
     assert first.reference == second.reference
     assert job_id(first) != job_id(second)
+
+
+def test_a_re_armed_row_keeps_its_id_and_still_gets_a_new_job_id() -> None:
+    """The direction the row's id alone fails, and the one that loses work silently.
+
+    `eulen.agent.tasks._freeze` re-arms a dormant finite task with a fresh `due_work` row
+    that deliberately carries the *same* id as the run it points at and a new uuid token in
+    its reference, precisely so "a re-check is never deduplicated against a run that already
+    finished". The re-check is due in thirty minutes and ARQ keeps results for an hour, so a
+    job id built from the row alone would be refused as a duplicate — and because `None` is
+    read as the acknowledgement a redelivery produces, the row would be settled and the task
+    would never wake.
+    """
+    identifier = uuid.uuid4()
+    dispatched = DueWork(
+        id=identifier, kind="run_scheduled_task", reference="task-7@2026-08-22T12:00Z"
+    )
+    re_armed = DueWork(
+        id=identifier, kind="run_scheduled_task", reference="task-7@2026-08-22T12:00Z:fresh"
+    )
+
+    assert dispatched.id == re_armed.id
+    assert job_id(dispatched) != job_id(re_armed)
 
 
 def test_this_process_labels_its_own_logs_as_the_scheduler(
@@ -261,6 +287,41 @@ async def test_a_redelivered_row_produces_one_job(database: Database, queue: Arq
     assert await queue.zcard(JobQueue.SCHEDULED.value) == 1
     async with database.session() as session:
         assert (await session.execute(select(DueWork))).scalars().all() == []
+
+
+async def test_a_re_armed_occurrence_is_enqueued_while_the_first_job_still_holds_the_id(
+    database: Database, queue: ArqRedis
+) -> None:
+    """The re-arm must not be mistaken for the redelivery it resembles.
+
+    `eulen.agent.tasks._freeze` keeps the run's id and mints a fresh token into the
+    reference, which is the opposite arrangement from a redelivery: same id, different
+    reference. The `None` an enqueue answers is read as an acknowledgement and settles the
+    row, so an id-only job id would make the re-check look like a duplicate of the job that
+    just ran — here the job still queued, in production its result kept for the hour ARQ
+    holds results, against a re-check due in thirty minutes.
+    """
+    reference = f"task-{uuid.uuid4()}"
+    async with database.session() as session:
+        identifier = (
+            await schedule_due_work(session, "run_scheduled_task", PAST, reference=reference)
+        ).id
+
+    assert await Dispatcher(database, queue, "dispatcher-a").poll_once(NOW) == 1
+
+    # The re-arm exactly as `_freeze` writes it: the same run id, a fresh reference token.
+    async with database.session() as session:
+        session.add(
+            DueWork(
+                id=identifier,
+                kind="run_scheduled_task",
+                reference=f"{reference}:{uuid.uuid4().hex}",
+                next_run_at=PAST,
+            )
+        )
+
+    assert await Dispatcher(database, queue, "dispatcher-b").poll_once(NOW) == 1
+    assert await queue.zcard(JobQueue.SCHEDULED.value) == 2
 
 
 async def test_a_failed_dispatch_releases_the_row_with_a_reason(
