@@ -236,6 +236,47 @@ async def test_a_run_plans_searches_and_publishes_a_verified_report(
     assert await _ledger_status(bounded, run.reservation_id) is LedgerStatus.SETTLED
 
 
+async def test_a_reports_citations_are_stored_in_the_order_its_markers_appear(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    bounded: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """A report's sources are in the order the report stated them.
+
+    Both spans quote the one passage, so both verify; every row of one report is written in
+    one transaction, so `created_at` is identical across them and cannot say which marker
+    came first. `ordinal` is what the sources list and an export read.
+    """
+    await _student(api, identity, subscribe)
+    await _corpus(bounded)
+    run_id, _thread_id = await _started(api)
+    provider.say(DEEP_RESEARCH_PLAN, answer(PLAN))
+    provider.say(
+        DEEP_RESEARCH_ROUND,
+        tool_call("mitosis chromosomes nuclei"),
+        answer("Found a textbook passage on mitosis; the nuclei part is thin."),
+    )
+    provider.say(
+        DEEP_RESEARCH_SYNTHESIS,
+        answer('Mitosis "separates the chromosomes" [1] and "identical sets" [1].'),
+    )
+
+    assert await jobs.run_deep_research(_ctx(bounded), str(run_id)) == "completed"
+
+    async with bounded.database.session() as session:
+        stored = list(
+            (await session.execute(select(MessageCitation).order_by(MessageCitation.ordinal)))
+            .scalars()
+            .all()
+        )
+    assert [(row.quote, row.ordinal) for row in stored] == [
+        ("separates the chromosomes", 0),
+        ("identical sets", 1),
+    ]
+
+
 async def _first_events(
     runtime: AgentRuntime, key: str, stop: Callable[[Event], bool]
 ) -> list[Event]:
