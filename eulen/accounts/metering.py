@@ -508,6 +508,11 @@ class BalanceMovement(Base, UserScopedMixin):
         Index("ix_balance_movements_user_id_created_at", "user_id", "created_at"),
         UniqueConstraint("op_id", name="uq_balance_movements_op_id"),
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_balance_movements_user_id_users"),
+        ForeignKeyConstraint(
+            ["reservation_id"],
+            ["credit_ledger.reservation_id"],
+            name="fk_balance_movements_reservation_id_credit_ledger",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

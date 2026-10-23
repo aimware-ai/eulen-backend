@@ -26,7 +26,7 @@ from eulen.inference.runtime import (
     build_inference_runtime,
     register_inference_dependency,
 )
-from eulen.observability.health import DependencyRegistry, DependencyState
+from eulen.observability.health import DependencyRegistry, DependencyState, ReadinessStatus
 
 CONFIGURED = {
     "inference_base_url": "https://inference.test/v1",
@@ -127,7 +127,13 @@ async def test_readiness_reports_not_configured_where_no_provider_exists(
 async def test_readiness_reports_failing_where_the_provider_is_unreachable(
     metering: CreditService,
 ) -> None:
-    """The distinction §25.5 exists for: configured, probed, and it did not answer."""
+    """The distinction §25.5 exists for: configured, probed, and it did not answer.
+
+    **And the report does not take the instance out of rotation.** Another service's
+    unreachable `/models` endpoint is not this process's unreadiness — a thread read, a
+    billing event and an answer already written all still work — so the dependency is
+    registered advisory: `failing` in the body, `ready` in the aggregate.
+    """
     settings = load_settings(Environment.TEST).model_copy(
         update={**CONFIGURED, "inference_base_url": "http://127.0.0.1:1/v1"}
     )
@@ -137,6 +143,7 @@ async def test_readiness_reports_failing_where_the_provider_is_unreachable(
     states = await registry.evaluate()
 
     assert states == {INFERENCE: DependencyState.FAILING}
+    assert registry.aggregate(states) is ReadinessStatus.READY
 
 
 def test_the_runtime_exposes_a_tool_registry_for_later_phases_to_fill(

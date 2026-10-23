@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from enum import Enum
 from typing import Any, Final
 
 REDACTED: Final = "[redacted]"
@@ -130,9 +131,32 @@ _TEXT_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
 )
 
 
-def is_credential_field(name: str) -> bool:
+def field_name(name: object) -> str:
+    """The text a structured field's name is classified, and serialized, under.
+
+    **A mapping's keys are not guaranteed to be strings.** An enum member, an integer id or
+    a `uuid.UUID` is an ordinary key in an error payload or a diagnostic mapping, and
+    calling `.lower()` on one raised inside the log formatter — a redaction boundary that
+    crashes on the record it was handed is worse than one that redacts too much, because
+    the record is lost *and* the exception replaces whatever was being reported. Normalizing
+    here rather than at each call site is also what makes the log formatter and Sentry's
+    event walker classify the same key the same way.
+
+    An enum is read by its **value**, so `Purpose.CHAT` matches the text `chat` its wire
+    form uses. Every other non-string key is rendered with `str`, which is what the JSON
+    serializer would have written for it.
+    """
+    if isinstance(name, str):
+        return name
+    if isinstance(name, Enum):
+        value = name.value
+        return value if isinstance(value, str) else str(value)
+    return str(name)
+
+
+def is_credential_field(name: object) -> bool:
     """Whether a structured field's name says its value is a credential."""
-    segments = [segment for segment in _SEGMENT_SPLIT.split(name.lower()) if segment]
+    segments = [segment for segment in _SEGMENT_SPLIT.split(field_name(name).lower()) if segment]
     return any(
         segment not in NON_CREDENTIAL_SEGMENTS
         and any(segment.startswith(marker) for marker in CREDENTIAL_FIELD_MARKERS)
@@ -140,9 +164,9 @@ def is_credential_field(name: str) -> bool:
     )
 
 
-def is_content_field(name: str) -> bool:
+def is_content_field(name: object) -> bool:
     """Whether a structured field's name says its value is user or model-visible content."""
-    return name.lower() in CONTENT_FIELD_NAMES
+    return field_name(name).lower() in CONTENT_FIELD_NAMES
 
 
 class Redactor:
@@ -187,19 +211,26 @@ class Redactor:
             return self.text(f"{type(value).__name__}: {value}")
         return value
 
-    def mapping(self, values: Mapping[str, Any], *, _depth: int = 0) -> dict[str, Any]:
-        """Redact every entry of a structured mapping by field name and by value."""
+    def mapping(self, values: Mapping[Any, Any], *, _depth: int = 0) -> dict[str, Any]:
+        """Redact every entry of a structured mapping by field name and by value.
+
+        Keys are normalized with `field_name`, so a mapping an application built with enum,
+        integer or `uuid.UUID` keys is walked instead of raising in the formatter, and the
+        result is always JSON-serializable. Two keys that normalize to the same text become
+        one field — which is what the serializer would have produced for them anyway.
+        """
         if _depth >= _MAX_DEPTH:
             return {}
         redacted: dict[str, Any] = {}
         for name, value in values.items():
-            if is_credential_field(name) or is_content_field(name):
-                redacted[name] = REDACTED
+            key = field_name(name)
+            if is_credential_field(key) or is_content_field(key):
+                redacted[key] = REDACTED
             else:
-                redacted[name] = self.value(value, _depth=_depth)
+                redacted[key] = self.value(value, _depth=_depth)
         return redacted
 
-    def arguments(self, args: Sequence[object] | Mapping[str, Any] | None) -> object:
+    def arguments(self, args: Sequence[object] | Mapping[Any, Any] | None) -> object:
         """Redact the `%`-style arguments carried on a log record."""
         if args is None:
             return None
