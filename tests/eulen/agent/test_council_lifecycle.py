@@ -223,10 +223,14 @@ async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running
     with pytest.raises(ProviderError):
         await council.execute(session_id, _collaborators(world), final_attempt=False)
 
-    # Only the call that finished before the failure is stored and on the ledger.
+    # Only the call that finished before the failure is stored and on the ledger. Which
+    # panelist index that is is not fixed: the script is answered in the order the provider is
+    # called, and `_take` awaits `guard.check()` — a database round trip — before it calls, so
+    # the first-created task is not reliably the first to arrive. That the stored answer is the
+    # one the script gave is what the test is about.
     row = await _row(world, session_id)
-    assert [(t.stage, t.position) for t in await _takes(world, session_id)] == [
-        (CouncilStage.TAKE, 0)
+    assert [(t.stage, t.content) for t in await _takes(world, session_id)] == [
+        (CouncilStage.TAKE, "take 0")
     ]
     assert len(await _lines(world, row)) == 1
     assert row.status is CouncilStatus.RUNNING and row.lease_token is None
