@@ -943,6 +943,11 @@ class CostLedgerStream:
         deploy counts their embeddings as primary: a classification that was never recorded
         cannot be recovered here.
 
+        **`post_turn` has to be a boolean or numeric column**, receiving the row's JSON
+        `true`/`false` — the shape `estimated` already has. Declared as `String` the predicate
+        is a type mismatch and the query fails; that returns `None` below, so the report says
+        it could not measure. Nothing here degrades into a measured zero.
+
         Restricted to **student-attributed** model calls. A call Eulen absorbed is not part of
         what the student paid, a call with no triggering turn has no turn to be an overhead
         *of*, and a vendor call a turn caused is a different measure from the model work this

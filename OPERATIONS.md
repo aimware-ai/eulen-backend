@@ -850,7 +850,12 @@ below, the three §25.3 conversation dimensions, and `post_turn` — `provider`,
 deploying; an append the datasource rejects is lost from the analytical copy, and the nightly
 reconciliation will say so. `post_turn` is what marks a row as work its turn's retention pays
 for — the memory judge, the title and the memory embeddings — because the embedding shares
-its purpose with an upload's chunks, which belong to the turn that uploaded them.
+its purpose with an upload's chunks, which belong to the turn that uploaded them. Declare it
+as a boolean or numeric column (`Bool` or `UInt8`) receiving the row's JSON `true`/`false`, the
+shape `estimated` already has: `tools/ledger.py --report overhead` reads it as
+`coalesce(post_turn, 0) = 1`, and a `String` column would make that read fail on a type
+mismatch — the report then says it could not measure, rather than reporting that no post-turn
+work happened.
 
 ### Company-borne cost — what to set at each vendor, and when to raise a ceiling
 
