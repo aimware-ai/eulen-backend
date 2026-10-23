@@ -556,10 +556,26 @@ async def test_semantic_scholar_is_admitted_once_a_second_fleet_wide(
         async with gate.reserve("semanticscholar", timeout_seconds=1.0) as decision:
             return decision.allowed
 
+    # The bucket's own clock is pinned an hour ahead of the broker's, so `now > at` never holds
+    # and no token refills between the five calls however long the loop takes to reach them. A
+    # loaded runner once stretched five round trips past the 1.1 s interval and admitted a second
+    # call on the refilled token (issue #34). `tokens` is written with `at` because the script
+    # fills both when it finds the key empty.
+    seconds, microseconds = await cast(Awaitable[tuple[int, int]], redis.client.time())
+    tick = seconds * 1000 + microseconds // 1000
+    await cast(
+        Awaitable[Any],
+        redis.client.hset(key_name, mapping={"tokens": "1", "at": tick + 3_600_000}),
+    )
+
     first = await asyncio.gather(*(ask() for _ in range(5)))
     assert first.count(True) == 1
     assert await ask() is False
-    await asyncio.sleep(1.2)
+
+    # The interval still has to be earned. Moving the stored tick the 1.2 s back a real wait
+    # would have moved it exercises the same refill arithmetic without depending on wall time;
+    # `TIME` itself stays the broker's, as the module docstring requires.
+    await cast(Awaitable[Any], redis.client.hset(key_name, mapping={"at": tick - 1_200}))
     assert await ask() is True
     await cast(Awaitable[Any], redis.client.delete(key_name))
 
