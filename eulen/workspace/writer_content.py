@@ -34,7 +34,7 @@ from typing import Annotated, Any, Final, Literal
 
 from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import TokenizerError
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from eulen.workspace import diagrams
 from eulen.workspace.models import EditorKind
@@ -88,6 +88,14 @@ def link_destination(address: str | None) -> str | None:
     return address
 
 
+RunLink = Annotated[str | None, AfterValidator(link_destination)]
+"""A run's address, filtered by `link_destination` as the run is built.
+
+The filter is the annotation rather than a `@field_validator` method because the method is
+reached only by Pydantic, so `tools/unused_code` cannot see the reference and reports it —
+the same problem `ThreadTitle` solves the same way in `eulen/chat/schemas.py`."""
+
+
 class Run(BaseModel):
     """One span of text within a paragraph, optionally cited, linked or emphasised."""
 
@@ -97,18 +105,13 @@ class Run(BaseModel):
     bold: bool = False
     italic: bool = False
     citation: Citation | None = None
-    link: str | None = None
+    link: RunLink = None
     """Where the run's text points, as an `http`/`https`/`mailto` URL, or `None`.
 
     Only those three schemes are kept — `link_destination` drops anything else — because a run
     reaches the PDF as an `<a href>` and a DOCX as an external relationship, and a
     `javascript:` or `data:` target there is a payload rather than a link. A dropped link
     keeps its text: the words are the document, the address is the decoration."""
-
-    @field_validator("link")
-    @classmethod
-    def _permitted_link(cls, link: str | None) -> str | None:
-        return link_destination(link)
 
 
 class HeadingBlock(BaseModel):
