@@ -57,6 +57,9 @@ class Recorder:
     async def update_async(self, *arguments: Any) -> Any:
         return await self._answer(*arguments)
 
+    async def list_async(self, *arguments: Any) -> Any:
+        return await self._answer(*arguments)
+
 
 def fallback_gateway(
     *,
@@ -176,7 +179,6 @@ async def test_a_bank_asking_for_authentication_is_refused_too() -> None:
             stripe.InvalidRequestError("No such payment method.", None, code="resource_missing"),  # type: ignore[no-untyped-call]
             "InvalidRequestError:resource_missing",
         ),
-        (stripe.IdempotencyError("Keys for idempotent requests..."), "IdempotencyError"),
     ],
 )
 async def test_a_request_stripe_will_not_accept_is_refused(
@@ -201,11 +203,67 @@ async def test_a_request_stripe_will_not_accept_is_refused(
 )
 async def test_no_answer_from_stripe_is_unavailable_not_refused(error: stripe.StripeError) -> None:
     """Stripe being down is not the student's card being refused. These are retried under
-    the same key until the window closes, rather than pausing a student who consented."""
+    the same key — nothing was saved against it — until the window closes, rather than
+    pausing a student who consented."""
     attempt = await start(fallback_gateway(subscriptions=Recorder(error=error)))
 
     assert attempt.outcome is FallbackOutcome.UNAVAILABLE
     assert attempt.failure == type(error).__name__
+    assert attempt.key_spent is False
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        stripe.APIError("Stripe had a problem.", http_status=500),
+        stripe.IdempotencyError("Keys for idempotent requests can only be used once."),
+    ],
+    ids=["server_error", "idempotency"],
+)
+async def test_an_answer_saved_against_the_key_retires_it(error: stripe.StripeError) -> None:
+    """Stripe saves its own 5xx against the key and replays it to every retry, and a key it
+    will not accept again never succeeds: unavailable, with the key marked spent, so the next
+    attempt searches and then uses a new one."""
+    attempt = await start(fallback_gateway(subscriptions=Recorder(error=error)))
+
+    assert attempt.outcome is FallbackOutcome.UNAVAILABLE
+    assert attempt.key_spent is True
+
+
+async def test_a_search_finds_the_subscription_an_attempt_made_by_its_row() -> None:
+    """Matched on the metadata the attempt was sent with, among the customer's own
+    subscriptions — the one way a success hidden behind a 5xx is found before a second."""
+    made = subscription()
+    made.metadata = stripe.StripeObject.construct_from({"eulen_seat_fallback": "row-1"}, "sk_test")
+    other = subscription()
+    other.id = "sub_other"
+    other.metadata = stripe.StripeObject.construct_from({}, "sk_test")
+    subscriptions = Recorder(answer=SimpleNamespace(data=[other, made]))
+
+    found = await fallback_gateway(subscriptions=subscriptions).find_fallback_subscription(
+        customer_id="cus_student", metadata_key="eulen_seat_fallback", metadata_value="row-1"
+    )
+
+    assert found is not None
+    assert (found.outcome, found.subscription_id) == (FallbackOutcome.CHARGED, "sub_fallback_1")
+    (parameters,) = subscriptions.calls[0]
+    assert parameters == {"customer": "cus_student", "status": "all", "limit": 100}
+
+
+async def test_a_search_that_finds_nothing_says_so_and_one_that_fails_raises() -> None:
+    """ "Not found" is said only by Stripe: a search that could not ask raises, so the sweep
+    retries rather than charging under a new key while a success may exist."""
+    empty = fallback_gateway(subscriptions=Recorder(answer=SimpleNamespace(data=[])))
+    failing = fallback_gateway(subscriptions=Recorder(error=unreachable()))
+    arguments = {
+        "customer_id": "cus_student",
+        "metadata_key": "eulen_seat_fallback",
+        "metadata_value": "row-1",
+    }
+
+    assert await empty.find_fallback_subscription(**arguments) is None
+    with pytest.raises(StripeUnavailableError):
+        await failing.find_fallback_subscription(**arguments)
 
 
 @pytest.mark.parametrize("status", ["incomplete", "past_due", "unpaid"])

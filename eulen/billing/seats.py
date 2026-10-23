@@ -3,7 +3,7 @@ card where they agreed to it (§19.5, §32.100, §32.101).
 
 **Every seat stops at its own `paid_through`** (the founder's decision of 2026-10-22), and
 this module is what makes that true. One scheduled sweep (`billing.jobs`) does three things
-in order, each bounded and each idempotent:
+in order, each idempotent, paged by key and bounded by `SWEEP_BUDGET`:
 
 1. **Tells the holder, seven days ahead** (CLAUDE.md §6's "no unexplained cliffs"). A
    `billing` notification, in the variant that is true for them: their card will carry the
@@ -13,18 +13,23 @@ in order, each bounded and each idempotent:
    charges that card for the seat's tier, monthly; otherwise — and whenever the charge is
    declined or needs an authentication the student is not there to give — §19.5's pause,
    `SEAT_LAPSED`, with nothing lost.
-3. **Ends a fallback a late renewal made redundant**, at its period end: the student keeps
-   the month they paid for, then the seat takes over again (`EventProcessor`'s deletion
-   handler puts them back on it). Nothing is refunded.
+3. **Ends a fallback that has become redundant**, at its period end: its seat was renewed
+   past it, the student is covered by another plan or seat, or they withdrew their consent.
+   The student keeps the month they paid for; nothing is refunded (founder, 2026-10-22).
 
 **The charge is written before it is made.** A `seat_fallback_charges` row in `pending`, and
-committed, before Stripe is asked; its idempotency key goes with every attempt, so a process
-that dies mid-call, or a response lost on the way back, costs a retry that Stripe answers
-with the first attempt's outcome. Stripe keeps a key for at least 24 hours, and attempts stop
-at `RETRY_WINDOW`, inside it — so there is no retry a key does not protect.
+committed, before Stripe is asked. Every attempt goes under the row's idempotency key, so a
+process that dies mid-call or a response lost on the way back costs a retry Stripe answers
+with the first attempt's outcome. A key Stripe has itself answered with an error — a 5xx,
+which it saves and replays — can never succeed, so it is retired, and the next attempt first
+searches Stripe for a subscription naming the row and starts one under a new key only if
+there is none. Attempts stop at `RETRY_WINDOW` after the seat's own end.
 
-**A seat and a personal plan stay apart.** Only an account whose plan *is* the seat is ever
-ended or notified here; one on a card of its own is untouched, whatever its seat does.
+**A fallback never replaces other cover.** Neither author of its outcome — the sweep, from
+Stripe's answer, and the webhook for the subscription it created — moves a plan the student
+pays for, or a seat still paid for, onto it (`institutions.covered_otherwise`); a fallback
+that finds one is ended at its period end instead. And only an account whose plan *is* a seat
+is ever ended or notified here.
 
 **Off by default** (`institutional_card_fallback_enabled`, §32.101). With the switch off the
 consent route refuses, every notice uses the pause wording, and every seat that ends pauses —
@@ -34,6 +39,7 @@ the lifecycle runs, and no money moves on Eulen's initiative.
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
@@ -41,12 +47,13 @@ from enum import StrEnum
 from typing import Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select
+from sqlalchemy import and_, exists, literal, not_, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.institutions import (
     InstitutionSeat,
     SeatTerm,
+    covered_otherwise,
     lock_ended,
     mark_notice_raised,
     pause_ended,
@@ -55,7 +62,9 @@ from eulen.accounts.institutions import (
 )
 from eulen.accounts.models import Language, User
 from eulen.accounts.subscriptions import (
+    PAYING_STATUSES,
     BillingInterval,
+    Subscription,
     SubscriptionStatus,
     Tier,
     TransitionReason,
@@ -71,6 +80,7 @@ from eulen.billing.service import (
     PURPOSE_SEAT_FALLBACK,
 )
 from eulen.billing.stripe_gateway import (
+    FallbackAttempt,
     FallbackOutcome,
     Price,
     StripeGateway,
@@ -86,15 +96,23 @@ NOTICE_LEAD: Final = timedelta(days=7)
 """How far ahead of a seat's end its holder is told (founder, 2026-10-22)."""
 
 RETRY_WINDOW: Final = timedelta(hours=23)
-"""How long after a seat's end an unanswered fallback is retried before the seat pauses.
+"""How long after a seat's end its fallback is retried before the seat pauses.
 
-Inside the 24 hours Stripe keeps an idempotency key for, so every retry reuses a key Stripe
-still remembers and can only return the first attempt's outcome (founder, 2026-10-22: a
-Stripe outage is retried for up to a day under one key, then the pause applies)."""
+Measured from the seat's own `paid_through`, so the whole of a consenting student's wait is
+bounded rather than restarted by each attempt (founder, 2026-10-22: a Stripe outage is
+retried for up to a day, then the pause applies). Inside the 24 hours Stripe keeps a key,
+so a retry under the first key can only return the first attempt's outcome."""
 
 SWEEP_BATCH: Final = 100
-"""Seats each of the sweep's three passes takes per run — a bound, so a backlog after an
-outage drains over successive runs instead of holding one worker."""
+"""Seats one page holds. The passes read page after page by key until they run out, so a
+page of seats the sweep could not finish never hides the seats behind it."""
+
+SWEEP_BUDGET: Final = timedelta(minutes=10)
+"""How long one sweep keeps working before it leaves the rest to the next.
+
+Inside both the job's ceiling and the sweep's own 15-minute interval
+(`eulen.worker.JOB_TIMEOUT_SECONDS`, `billing.jobs.SEAT_SWEEP_INTERVAL`), so a sweep slowed by
+Stripe is never cancelled mid-charge and never overlaps the one after it."""
 
 
 def display_price(price: Price) -> str:
@@ -188,6 +206,57 @@ async def withdraw_consent(session: AsyncSession, user_id: uuid.UUID, *, at: dat
     return True
 
 
+async def fallback_in_force(
+    session: AsyncSession, subscription: Subscription
+) -> SeatFallbackCharge | None:
+    """The fallback charge whose subscription is the account's plan in force, or `None`.
+
+    What tells a fallback Eulen started from a plan the student bought: redeeming a new key
+    puts a fallback's student onto the seat, where a plan of their own would keep the seat
+    waiting behind it, and withdrawing consent ends a fallback in force (founder,
+    2026-10-22).
+    """
+    if not personal_plan_in_force(subscription):
+        return None
+    found = await session.execute(
+        select(SeatFallbackCharge)
+        .where(SeatFallbackCharge.stripe_subscription_id == subscription.stripe_subscription_id)
+        .where(SeatFallbackCharge.state == SeatFallbackState.CHARGED)
+    )
+    return found.scalars().first()
+
+
+async def end_fallback(
+    database: Database, gateway: StripeGateway, charge_id: uuid.UUID, *, now: datetime
+) -> bool:
+    """Tell Stripe to end one fallback at its period end, and record that it was told.
+
+    Stripe is called outside any transaction, under a key of the charge's own, so a retry of
+    this — the sweep's next pass, or a student's second withdrawal — is the same request.
+    Whether this call recorded the end; `False` where Stripe could not be reached, and the
+    sweep asks again.
+    """
+    async with database.session() as session:
+        charge = await session.get(SeatFallbackCharge, charge_id)
+        if charge is None or charge.cancel_requested_at is not None:
+            return False
+        subscription_id = charge.stripe_subscription_id
+        key = f"{charge.idempotency_key}:end"
+    if subscription_id is None:
+        return False
+    if not await gateway.end_at_period_end(subscription_id, idempotency_key=key):
+        return False
+    async with database.session() as session:
+        charge = await session.get(
+            SeatFallbackCharge, charge_id, with_for_update=True, populate_existing=True
+        )
+        if charge is None or charge.cancel_requested_at is not None:
+            return False
+        charge.cancel_requested_at = now
+    logger.info("A seat fallback was set to end at its period end")
+    return True
+
+
 @dataclass(frozen=True, slots=True)
 class FallbackPlan:
     """Everything one fallback charge needs, decided before any row is locked."""
@@ -235,6 +304,13 @@ class SweepReport:
         )
 
 
+def _key(charge: SeatFallbackCharge) -> str:
+    """The idempotency key the next attempt at this charge goes under."""
+    if charge.key_generation == 0:
+        return charge.idempotency_key
+    return f"{charge.idempotency_key}:{charge.key_generation}"
+
+
 class SeatLifecycle:
     """The seat sweep's collaborators, assembled once per worker (`eulen.worker`)."""
 
@@ -252,10 +328,11 @@ class SeatLifecycle:
         self._fallback_enabled = fallback_enabled
 
     async def sweep(self, now: datetime) -> SweepReport:
-        """Notices, then ends, then late renewals — each pass bounded by `SWEEP_BATCH`."""
-        notified = await self._notices(now)
-        paused, charged, refused, retrying = await self._ends(now)
-        ended = await self._late_renewals(now)
+        """Notices, then ends, then redundant fallbacks — inside one `SWEEP_BUDGET`."""
+        deadline = time.monotonic() + SWEEP_BUDGET.total_seconds()
+        notified = await self._notices(now, deadline)
+        paused, charged, refused, retrying = await self._ends(now, deadline)
+        ended = await self._redundant(now, deadline)
         return SweepReport(
             notified=notified,
             paused=paused,
@@ -300,22 +377,31 @@ class SeatLifecycle:
 
     # ------------------------------------------------------------------------ notices ---
 
-    async def _notices(self, now: datetime) -> int:
-        async with self._database.session() as session:
-            terms = await seats_ending(session, now=now, until=now + NOTICE_LEAD, limit=SWEEP_BATCH)
+    async def _notices(self, now: datetime, deadline: float) -> int:
         raised = 0
-        for term in terms:
-            try:
-                plan = await self._plan(term.user_id, term.tier)
-            except SeatTransientError:
-                # Which of the two notices is true cannot be said yet; the next sweep asks
-                # again rather than telling a student something that may be wrong.
-                continue
-            if await self._notify(term, plan, now):
+        after: tuple[datetime, uuid.UUID] | None = None
+        while time.monotonic() < deadline:
+            async with self._database.session() as session:
+                terms = await seats_ending(
+                    session, now=now, until=now + NOTICE_LEAD, limit=SWEEP_BATCH, after=after
+                )
+            for term in terms:
+                if time.monotonic() >= deadline:
+                    return raised
+                try:
+                    plan = await self._plan(term.user_id, term.tier)
+                except SeatTransientError:
+                    # Which of the two notices is true cannot be said yet; the next sweep asks
+                    # again rather than telling a student something that may be wrong.
+                    continue
+                await self._notify(term, plan, now)
                 raised += 1
+            if len(terms) < SWEEP_BATCH:
+                break
+            after = (terms[-1].paid_through, terms[-1].seat_id)
         return raised
 
-    async def _notify(self, term: SeatTerm, plan: FallbackPlan | None, now: datetime) -> bool:
+    async def _notify(self, term: SeatTerm, plan: FallbackPlan | None, now: datetime) -> None:
         """Raise one seven-day notice and record that it was raised, in one transaction."""
         row: Notification | None
         async with self._database.session() as session:
@@ -337,21 +423,27 @@ class SeatLifecycle:
                 session.expunge(row)
         if row is not None:
             await self._notifier.deliver(row, at=now)
-        return True
 
     # --------------------------------------------------------------------------- ends ---
 
-    async def _ends(self, now: datetime) -> tuple[int, int, int, int]:
-        async with self._database.session() as session:
-            terms = await seats_ended(session, now=now, limit=SWEEP_BATCH)
+    async def _ends(self, now: datetime, deadline: float) -> tuple[int, int, int, int]:
         tally = dict.fromkeys(_Ended, 0)
-        for term in terms:
-            try:
-                tally[await self._end(term, now)] += 1
-            except Exception:
-                # One seat must not stop the rest; its state is unchanged, and the next sweep
-                # finds it again.
-                logger.exception("Ending a seat failed", extra={"seat_id": str(term.seat_id)})
+        after: tuple[datetime, uuid.UUID] | None = None
+        while time.monotonic() < deadline:
+            async with self._database.session() as session:
+                terms = await seats_ended(session, now=now, limit=SWEEP_BATCH, after=after)
+            for term in terms:
+                if time.monotonic() >= deadline:
+                    break
+                try:
+                    tally[await self._end(term, now)] += 1
+                except Exception:
+                    # One seat must not stop the rest; its state is unchanged, and the next
+                    # sweep finds it again.
+                    logger.exception("Ending a seat failed", extra={"seat_id": str(term.seat_id)})
+            if len(terms) < SWEEP_BATCH:
+                break
+            after = (terms[-1].paid_through, terms[-1].seat_id)
         refused = tally[_Ended.REFUSED]
         return (
             tally[_Ended.PAUSED] + refused,
@@ -366,8 +458,7 @@ class SeatLifecycle:
         **One deadline for every retry**: `term.paid_through + RETRY_WINDOW`. Until it, a
         Stripe that cannot be read or does not answer leaves the student on the seat and is
         asked again next sweep; at it, the seat pauses. Measured from the seat's end rather
-        than from the first attempt, so the whole of a student's wait is bounded — and every
-        attempt falls inside the day Stripe keeps their charge's idempotency key.
+        than from the first attempt, so the whole of a student's wait is bounded.
         """
         deadline = term.paid_through + RETRY_WINDOW
         try:
@@ -385,25 +476,49 @@ class SeatLifecycle:
         if now >= deadline:
             return await self._pause(term, now)
 
-        attempt = await self._gateway.start_fallback_subscription(
-            customer_id=plan.customer_id,
-            price_id=charge.price_id,
-            payment_method_id=plan.payment_method_id,
-            metadata={
-                METADATA_USER_ID: str(term.user_id),
-                METADATA_PURPOSE: PURPOSE_SEAT_FALLBACK,
-                METADATA_SEAT_FALLBACK: str(charge.id),
-            },
-            idempotency_key=charge.idempotency_key,
-        )
+        attempt: FallbackAttempt | None = None
+        if charge.key_generation > 0:
+            # The previous key was answered with Stripe's own error, which can hide a success:
+            # ask Stripe for what that attempt made before making anything under a new key.
+            try:
+                attempt = await self._gateway.find_fallback_subscription(
+                    customer_id=plan.customer_id,
+                    metadata_key=METADATA_SEAT_FALLBACK,
+                    metadata_value=str(charge.id),
+                )
+            except StripeUnavailableError:
+                return _Ended.RETRYING
+        if attempt is None:
+            attempt = await self._gateway.start_fallback_subscription(
+                customer_id=plan.customer_id,
+                price_id=charge.price_id,
+                payment_method_id=plan.payment_method_id,
+                metadata={
+                    METADATA_USER_ID: str(term.user_id),
+                    METADATA_PURPOSE: PURPOSE_SEAT_FALLBACK,
+                    METADATA_SEAT_FALLBACK: str(charge.id),
+                },
+                idempotency_key=_key(charge),
+            )
+        return await self._settle(term, plan, charge.id, attempt, now)
+
+    async def _settle(
+        self,
+        term: SeatTerm,
+        plan: FallbackPlan,
+        charge_id: uuid.UUID,
+        attempt: FallbackAttempt,
+        now: datetime,
+    ) -> _Ended:
+        """Record Stripe's answer to one attempt, and move the plan if it is the student's to
+        carry on — seat, then plan, then charge: the order every writer of these rows takes."""
         async with self._database.session() as session:
-            # Seat, then plan, then charge — the order every other writer of these rows takes.
             await session.get(
                 InstitutionSeat, term.seat_id, with_for_update=True, populate_existing=True
             )
             subscription = await resolve(session, term.user_id, for_update=True)
             stored = await session.get(
-                SeatFallbackCharge, charge.id, with_for_update=True, populate_existing=True
+                SeatFallbackCharge, charge_id, with_for_update=True, populate_existing=True
             )
             if stored is None:  # pragma: no cover — committed by `_write_ahead`
                 return _Ended.LEFT
@@ -413,6 +528,8 @@ class SeatLifecycle:
 
             if attempt.outcome is FallbackOutcome.UNAVAILABLE:
                 stored.failure = attempt.failure
+                if attempt.key_spent:
+                    stored.key_generation += 1
                 return _Ended.RETRYING
 
             stored.settled_at = now
@@ -426,13 +543,14 @@ class SeatLifecycle:
                 return _Ended.REFUSED
 
             stored.state = SeatFallbackState.CHARGED
-            if personal_plan_in_force(subscription):
-                # The student bought a plan of their own while the charge was in flight. The
-                # fallback is redundant from the moment it began, so it is ended at its period
-                # end with the late-renewal cases (`_late_renewals`) rather than replacing the
-                # plan the student chose.
+            if await covered_otherwise(
+                session, subscription, besides=attempt.subscription_id, now=now
+            ):
+                # While the charge was in flight the student bought a plan of their own,
+                # redeemed another key, or had their seat renewed. That cover stays in force;
+                # the fallback is ended at its period end by `_redundant`, in this same sweep.
                 logger.warning(
-                    "A seat fallback was charged beside a personal plan",
+                    "A seat fallback was charged for an account already covered",
                     extra={"user_id": str(term.user_id)},
                 )
                 return _Ended.CHARGED
@@ -473,9 +591,9 @@ class SeatLifecycle:
         """The pending charge row for this seat's term, committed before Stripe is asked.
 
         An existing pending row is the earlier attempt at the same term and is returned as it
-        is, so its idempotency key goes with the retry. `None` where the account has left the
-        seat, or the term's charge has already settled — the outcome that settled it has
-        already moved the account.
+        is, so its key goes with the retry. `None` where the account has left the seat, or the
+        term's charge has already settled — the outcome that settled it has already moved the
+        account.
         """
         reference = self._gateway.price_ref_for(term.tier, BillingInterval.MONTH)
         if reference is None:  # pragma: no cover — `_plan` required it
@@ -492,6 +610,7 @@ class SeatLifecycle:
                     paid_through=term.paid_through,
                     state=SeatFallbackState.PENDING,
                     idempotency_key=f"eulen-seat-fallback:{charge_id}",
+                    key_generation=0,
                     price_id=reference.price_id,
                     started_at=now,
                 )
@@ -513,53 +632,83 @@ class SeatLifecycle:
         )
         return found.scalars().first()
 
-    # ------------------------------------------------------------------ late renewals ---
+    # ------------------------------------------------------------- redundant fallbacks ---
 
-    async def _late_renewals(self, now: datetime) -> int:
-        """End, at their period end, the fallbacks whose seat has been renewed since."""
-        async with self._database.session() as session:
-            rows = (
-                await session.execute(
-                    select(SeatFallbackCharge.id, InstitutionSeat.redeemed_by_user_id)
-                    .join(InstitutionSeat, InstitutionSeat.id == SeatFallbackCharge.seat_id)
-                    .where(SeatFallbackCharge.state == SeatFallbackState.CHARGED)
-                    .where(SeatFallbackCharge.cancel_requested_at.is_(None))
-                    .where(InstitutionSeat.paid_through > now)
-                    .where(InstitutionSeat.paid_through > SeatFallbackCharge.paid_through)
-                    .order_by(SeatFallbackCharge.started_at)
-                    .limit(SWEEP_BATCH)
+    async def _redundant(self, now: datetime, deadline: float) -> int:
+        """End, at their period end, the fallbacks that no longer carry a plan on (§32.101).
+
+        A charged fallback not yet told to end is redundant once any of three holds:
+
+        - **its seat was renewed past it** — and, while the fallback is the account's plan,
+          past that plan's own period end too, so a short renewal that would itself run out
+          before the fallback's month is not swapped for a pause nobody was told about;
+        - **something else covers the student** — a plan of their own, or a seat;
+        - **they withdrew their consent** while the fallback was their plan.
+        """
+        on_this = and_(
+            Subscription.stripe_subscription_id == SeatFallbackCharge.stripe_subscription_id,
+            Subscription.status.in_(PAYING_STATUSES),
+        )
+        not_on_this = or_(
+            Subscription.stripe_subscription_id.is_distinct_from(
+                SeatFallbackCharge.stripe_subscription_id
+            ),
+            Subscription.status.not_in(PAYING_STATUSES),
+        )
+        renewed_past_it = and_(
+            InstitutionSeat.paid_through > now,
+            InstitutionSeat.paid_through > SeatFallbackCharge.paid_through,
+            or_(
+                not_on_this,
+                Subscription.current_period_end.is_(None),
+                InstitutionSeat.paid_through >= Subscription.current_period_end,
+            ),
+        )
+        covered_elsewhere = and_(
+            not_on_this,
+            or_(
+                Subscription.status == SubscriptionStatus.INSTITUTIONAL,
+                Subscription.status.in_(PAYING_STATUSES),
+            ),
+        )
+        withdrawn = and_(
+            on_this,
+            not_(
+                exists().where(
+                    SeatFallbackConsent.user_id == Subscription.user_id,
+                    SeatFallbackConsent.withdrawn_at.is_(None),
                 )
-            ).tuples()
-            pending = list(rows)
-
+            ),
+        )
         ended = 0
-        for charge_id, user_id in pending:
+        after: tuple[datetime, uuid.UUID] | None = None
+        while time.monotonic() < deadline:
+            statement = (
+                select(SeatFallbackCharge.started_at, SeatFallbackCharge.id)
+                .join(InstitutionSeat, InstitutionSeat.id == SeatFallbackCharge.seat_id)
+                .join(Subscription, Subscription.user_id == InstitutionSeat.redeemed_by_user_id)
+                .where(SeatFallbackCharge.state == SeatFallbackState.CHARGED)
+                .where(SeatFallbackCharge.cancel_requested_at.is_(None))
+                .where(SeatFallbackCharge.stripe_subscription_id.is_not(None))
+                .where(or_(renewed_past_it, covered_elsewhere, withdrawn))
+                .order_by(SeatFallbackCharge.started_at, SeatFallbackCharge.id)
+                .limit(SWEEP_BATCH)
+            )
+            if after is not None:
+                statement = statement.where(
+                    tuple_(SeatFallbackCharge.started_at, SeatFallbackCharge.id)
+                    > tuple_(literal(after[0]), literal(after[1]))
+                )
             async with self._database.session() as session:
-                charge = await session.get(SeatFallbackCharge, charge_id, with_for_update=True)
-                if charge is None or charge.cancel_requested_at is not None:
-                    continue
-                subscription_id = charge.stripe_subscription_id
-                key = f"{charge.idempotency_key}:end"
-                still_billing = False
-                if user_id is not None and subscription_id is not None:
-                    current = await resolve(session, user_id)
-                    still_billing = (
-                        personal_plan_in_force(current)
-                        and current.stripe_subscription_id == subscription_id
-                    )
-            # Called outside the transaction; a fallback the student already left — or one
-            # that names no subscription — has nothing left to end.
-            if (
-                still_billing
-                and subscription_id is not None
-                and not await self._gateway.end_at_period_end(subscription_id, idempotency_key=key)
-            ):
-                continue
-            async with self._database.session() as session:
-                charge = await session.get(SeatFallbackCharge, charge_id, with_for_update=True)
-                if charge is not None and charge.cancel_requested_at is None:
-                    charge.cancel_requested_at = now
+                rows = list((await session.execute(statement)).tuples())
+            for _, charge_id in rows:
+                if time.monotonic() >= deadline:
+                    return ended
+                if await end_fallback(self._database, self._gateway, charge_id, now=now):
                     ended += 1
+            if len(rows) < SWEEP_BATCH:
+                break
+            after = rows[-1]
         return ended
 
 
@@ -580,11 +729,14 @@ __all__ = [
     "NOTICE_LEAD",
     "RETRY_WINDOW",
     "SWEEP_BATCH",
+    "SWEEP_BUDGET",
     "FallbackPlan",
     "SeatLifecycle",
     "SweepReport",
     "covers",
     "display_price",
+    "end_fallback",
+    "fallback_in_force",
     "give_consent",
     "live_consent",
     "minor_units",

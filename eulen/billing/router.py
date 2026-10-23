@@ -33,8 +33,8 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from datetime import UTC, datetime, timedelta
-from enum import StrEnum
 from typing import Annotated, Final
 
 import stripe
@@ -42,6 +42,7 @@ from arq import ArqRedis
 from fastapi import APIRouter, Header, Request, Response, status
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.buckets import overage_purchases_blocked
@@ -50,6 +51,7 @@ from eulen.accounts.dependencies import Principal, PrincipalDep, runtime_of
 from eulen.accounts.institutions import HeldSeat, cover, held_seat, institution_of, redeem
 from eulen.accounts.subscriptions import (
     BillingInterval,
+    Subscription,
     SubscriptionStatus,
     Tier,
     TransitionReason,
@@ -64,6 +66,8 @@ from eulen.billing.runtime import billing_runtime
 from eulen.billing.seats import (
     covers,
     display_price,
+    end_fallback,
+    fallback_in_force,
     give_consent,
     live_consent,
     monthly_price,
@@ -79,6 +83,7 @@ from eulen.billing.service import (
     PURPOSE_SUBSCRIPTION,
 )
 from eulen.billing.stripe_gateway import SIGNATURE_HEADER, Price, StripeUnavailableError
+from eulen.data.locks import lock_redemption
 from eulen.security.abuse import client_address
 from eulen.worker import queue_for
 
@@ -140,26 +145,13 @@ class PortalResponse(BaseModel):
     portal_url: str
 
 
-class PlanCover(StrEnum):
-    """Which plan covers a student once their key is redeemed (§19.6, §32.101)."""
-
-    INSTITUTION = "institution"
-    """The seat is the plan in force."""
-
-    PERSONAL_PLAN = "personal_plan"
-    """A plan the student already pays for stays in force, and the seat is held behind
-    it: it takes over when that plan ends, so nothing about their billing changed on
-    redeeming (founder, 2026-10-22)."""
-
-
 class RedeemResponse(BaseModel):
-    """The seat an activation key claimed, and which plan now covers the student (§19.6)."""
+    """The plan an activation key put the student on (§19.6)."""
 
     model_config = ConfigDict(frozen=True)
 
     tier: Tier
     institution_name: str
-    covered_by: PlanCover
     paid_through: datetime
     """When the seat's paid term ends — the date it stops unless the institution renews."""
 
@@ -356,15 +348,21 @@ async def redeem_key(
     guessing rather than to stop a student — and a limiter that ran after the database
     lookup would be a limiter that still costs a lookup per guess.
 
-    **Two refusals and two outcomes, by the founder's decisions of 2026-10-22** (§32.101):
+    **Three refusals, by the founder's decisions** (§32.101):
 
     - A student already covered by a seat that is still paid for is refused as already
-      subscribed — asked before the key is looked up, so the answer says nothing about the
-      key — and the key stays unredeemed for someone it would cover.
+      subscribed; one whose seat has run out may redeem another key (2026-10-22, 2026-10-23).
+    - A student paying for a plan of their own is refused too (2026-10-23, superseding the
+      2026-10-22 rule that held the seat behind it): §4.2 has one plan per account, and a
+      seat taken over a live card plan would be a second plan with the card still charged.
+      The key stays redeemable once they cancel. A fallback Eulen started when an earlier
+      seat ended is not such a plan — the new seat replaces it, and the seat sweep ends the
+      fallback at its period end.
     - A key whose seat is past its own paid-through date is refused like any invalid key.
-    - A student on a plan of their own keeps it: the seat is claimed and held behind it,
-      takes over when that plan ends, and nothing about their billing changes now.
-    - Anyone else is put on the seat, dated to its own paid-through.
+
+    The first two are asked before the key is looked up, so the answer says nothing about
+    the key, and asked again under the lock, where a refusal rolls the claim back. Anyone
+    else is put on the seat, dated to its own paid-through.
     """
     # No billing runtime here on purpose: redeeming a seat charges nothing and calls
     # Stripe not at all. §19.6 makes possessing a valid key the whole proof of
@@ -383,35 +381,36 @@ async def redeem_key(
         raise errors.rate_limited(decision.retry_after_seconds)
 
     now = datetime.now(UTC)
+    # Asked first, and on its own, so the refusal says nothing about the key: a student who
+    # may not redeem learns the same thing whatever they typed.
     async with accounts.database.session() as session:
-        # Locked before the key is claimed, so two keys raced by one student cannot both be
-        # redeemed past the check below.
-        current = await resolve(session, principal.user_id, for_update=True)
-        if await held_seat(session, current, now=now) is not None:
+        if await _covered(session, await resolve(session, principal.user_id), now=now):
             raise errors.already_subscribed()
 
+    async with accounts.database.session() as session:
+        # One student's redemptions are one decision at a time — an account with no plan row
+        # yet has nothing else to lock (`eulen.data.locks`).
+        await lock_redemption(session, principal.user_id)
         seat = await redeem(session, key=body.key, user_id=principal.user_id, now=now)
         if seat is None:
             raise errors.activation_key_invalid()
 
+        # Seat, then plan: the order the seat sweep and a renewal take the same rows in.
+        current = await resolve(session, principal.user_id, for_update=True)
+        if await _covered(session, current, now=now, besides=seat.id):
+            # Covered since the check above; raising rolls the claim back with it.
+            raise errors.already_subscribed()
+
         institution = await institution_of(session, seat)
-        if personal_plan_in_force(current):
-            # Held, not applied: the plan the student pays for stays in force, and the seat
-            # takes over when it ends (`EventProcessor._resume_seat`).
-            current.institution_seat_id = seat.id
-            await session.flush()
-            covered_by = PlanCover.PERSONAL_PLAN
-        else:
-            # §19.6: the seat is covered by the institution's invoice, not the student's
-            # card. The status says who is paying; it changes no entitlement.
-            await cover(
-                session,
-                principal.user_id,
-                HeldSeat(seat=seat, institution=institution),
-                reason=TransitionReason.SEAT_REDEEMED,
-                at=now,
-            )
-            covered_by = PlanCover.INSTITUTION
+        # §19.6: the seat is covered by the institution's invoice, not the student's card.
+        # The status says who is paying; it changes no entitlement.
+        await cover(
+            session,
+            principal.user_id,
+            HeldSeat(seat=seat, institution=institution),
+            reason=TransitionReason.SEAT_REDEEMED,
+            at=now,
+        )
         await Outbox(session).record(
             EventType.INSTITUTION_LICENSE_ACTIVATED,
             now,
@@ -428,11 +427,28 @@ async def redeem_key(
         response = RedeemResponse(
             tier=institution.tier,
             institution_name=institution.name,
-            covered_by=covered_by,
             paid_through=seat.paid_through,
         )
 
     return response
+
+
+async def _covered(
+    session: AsyncSession,
+    subscription: Subscription,
+    *,
+    now: datetime,
+    besides: uuid.UUID | None = None,
+) -> bool:
+    """Whether a key may not be redeemed onto this account: it holds a seat still paid for
+    (other than `besides`, the one being claimed), or it pays for a plan of its own that is
+    not a fallback Eulen started (founder, 2026-10-23)."""
+    held = await held_seat(session, subscription, now=now)
+    if held is not None and held.seat.id != besides:
+        return True
+    return personal_plan_in_force(subscription) and (
+        await fallback_in_force(session, subscription) is None
+    )
 
 
 async def _fallback_terms(request: Request, principal: Principal) -> tuple[HeldSeat, Price] | None:
@@ -567,9 +583,21 @@ async def consent_to_seat_fallback(
 async def withdraw_from_seat_fallback(request: Request, principal: PrincipalDep) -> Response:
     """Withdraw the consent. Always allowed — switched on or off, on a seat or not — because
     a student must always be able to say no. The saved card stays; cards are managed in the
-    billing portal."""
-    async with runtime_of(request).database.session() as session:
-        await withdraw_consent(session, principal.user_id, at=datetime.now(UTC))
+    billing portal.
+
+    **A fallback already charging is ended too**, at its period end (founder, 2026-10-22):
+    the wording promises the student can turn it off, and a consent withdrawn while the
+    charges went on would not be off. They keep the month they paid for; nothing is refunded.
+    If Stripe cannot be reached now, the seat sweep ends it on its next pass.
+    """
+    now = datetime.now(UTC)
+    database = runtime_of(request).database
+    async with database.session() as session:
+        await withdraw_consent(session, principal.user_id, at=now)
+        running = await fallback_in_force(session, await resolve(session, principal.user_id))
+        charge_id = running.id if running is not None else None
+    if charge_id is not None:
+        await end_fallback(database, billing_runtime(request).gateway, charge_id, now=now)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

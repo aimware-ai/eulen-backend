@@ -57,6 +57,7 @@ from eulen.accounts.institutions import (
     Institution,
     InstitutionEventKind,
     cover,
+    covered_otherwise,
     held_seat,
     institution_for_customer,
     record_signal,
@@ -321,6 +322,13 @@ def _subscription_period_end(subscription: dict[str, Any]) -> datetime | None:
     data = items.get("data") if isinstance(items, dict) else None
     first = data[0] if isinstance(data, list) and data else None
     return _instant(first.get("current_period_end")) if isinstance(first, dict) else None
+
+
+def _is_seat_fallback(subscription: dict[str, Any]) -> bool:
+    """Whether a subscription is one §19.6's fallback started (§32.101), by the purpose Eulen
+    wrote onto it."""
+    metadata = subscription.get("metadata")
+    return isinstance(metadata, dict) and metadata.get(METADATA_PURPOSE) == PURPOSE_SEAT_FALLBACK
 
 
 def _user_id(payload: dict[str, Any]) -> uuid.UUID | None:
@@ -905,19 +913,7 @@ class EventProcessor:
         current = await resolve(session, user_id, for_update=True)
         on_file = current.stripe_subscription_id
         first_activation = on_file is None
-        identity = await record_identity(
-            session,
-            user_id,
-            customer_id=_stripe_id(obj.get("customer"), CUSTOMER_PREFIX),
-            subscription_id=_stripe_id(obj.get("id"), SUBSCRIPTION_PREFIX),
-            creation=creation,
-        )
-        if identity is Identity.FOREIGN:
-            logger.warning(
-                "Subscription event names a subscription this account is not on; ignoring",
-                extra={"user_id": str(user_id)},
-            )
-            return
+        subscription_id = _stripe_id(obj.get("id"), SUBSCRIPTION_PREFIX)
 
         raw_status = obj.get("status")
         status = _STRIPE_STATUS.get(raw_status) if isinstance(raw_status, str) else None
@@ -928,8 +924,37 @@ class EventProcessor:
             )
             status = SubscriptionStatus.PAUSED
 
-        subscription_id = _stripe_id(obj.get("id"), SUBSCRIPTION_PREFIX)
-        fallback = await self._settle_fallback(session, obj, subscription_id, status)
+        fallback = _is_seat_fallback(obj)
+        if fallback and await covered_otherwise(
+            session, current, besides=subscription_id, now=datetime.now(UTC)
+        ):
+            # A fallback never replaces other cover (§32.101): asked before identity is
+            # recorded, because a fallback's creation would otherwise supersede the plan the
+            # student pays for, or the seat they are on, on the account's one row. Its charge
+            # is still settled — it was paid — and the seat sweep ends it at its period end.
+            await self._settle_fallback(session, obj, subscription_id, status)
+            logger.warning(
+                "A seat fallback arrived for an account covered otherwise; not applied",
+                extra={"user_id": str(user_id)},
+            )
+            return
+
+        identity = await record_identity(
+            session,
+            user_id,
+            customer_id=_stripe_id(obj.get("customer"), CUSTOMER_PREFIX),
+            subscription_id=subscription_id,
+            creation=creation,
+        )
+        if identity is Identity.FOREIGN:
+            logger.warning(
+                "Subscription event names a subscription this account is not on; ignoring",
+                extra={"user_id": str(user_id)},
+            )
+            return
+
+        if fallback:
+            await self._settle_fallback(session, obj, subscription_id, status)
         if status is SubscriptionStatus.PAUSED and await self._resume_seat(session, current, at):
             return
 
@@ -972,8 +997,8 @@ class EventProcessor:
         """Put an account whose personal plan just ended back on a seat it still holds.
 
         **A seat and a personal plan are two payers** (§32.101). A student on a seat may buy a
-        plan of their own, or redeem a key while already paying; either way the seat waits
-        behind that plan, still paid for by the institution. When the plan ends, the seat is
+        plan of their own (§19.6 lets them, as a standing fallback); the seat then waits behind
+        that plan, still paid for by the institution. When the plan ends, the seat is
         what covers them — pausing instead would take away a plan their institution is still
         paying for. Whether the seat is still paid is asked now, not as of the event: a
         delivery that arrives after the seat's own date has passed finds nothing to resume.
@@ -990,40 +1015,33 @@ class EventProcessor:
         subscription: dict[str, Any],
         subscription_id: str | None,
         status: SubscriptionStatus,
-    ) -> bool:
-        """Whether this subscription is a seat fallback — settling its charge row if so.
+    ) -> None:
+        """Settle the charge row a paid seat-fallback subscription names.
 
         The webhook is the fallback's second author (§32.101). The sweep that started the
         charge records its outcome from Stripe's own answer, but a process that died before
         it could — or an attempt abandoned while Stripe was unreachable that Stripe had in
         fact completed — leaves the row unsettled, and this is where it is adopted: a paid
         subscription naming its row marks that row charged, so the record never says a
-        student was not charged when they were.
+        student was not charged when they were. A row recorded as refused is adopted too: if
+        Stripe says the subscription is live and paid, it was charged, whatever an attempt was
+        told — and only a charged row is ever ended when it becomes redundant.
         """
         metadata = subscription.get("metadata")
-        if (
-            not isinstance(metadata, dict)
-            or metadata.get(METADATA_PURPOSE) != PURPOSE_SEAT_FALLBACK
-        ):
-            return False
-        raw = metadata.get(METADATA_SEAT_FALLBACK)
+        raw = metadata.get(METADATA_SEAT_FALLBACK) if isinstance(metadata, dict) else None
         try:
             charge_id = uuid.UUID(raw) if isinstance(raw, str) else None
         except ValueError:
             charge_id = None
         if charge_id is None or subscription_id is None or status is not SubscriptionStatus.ACTIVE:
-            return True
+            return
         charge = await session.get(SeatFallbackCharge, charge_id, with_for_update=True)
-        if charge is not None and charge.state in (
-            SeatFallbackState.PENDING,
-            SeatFallbackState.ABANDONED,
-        ):
+        if charge is not None and charge.state is not SeatFallbackState.CHARGED:
             charge.state = SeatFallbackState.CHARGED
             charge.stripe_subscription_id = subscription_id
             charge.settled_at = datetime.now(UTC)
             await session.flush()
             logger.info("A seat fallback charge was settled by its webhook")
-        return True
 
     async def _subscription_deleted(
         self, session: AsyncSession, payload: dict[str, Any], at: datetime

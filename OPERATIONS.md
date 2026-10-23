@@ -511,10 +511,14 @@ closed it, so none is rediscovered as a defect.
 
 ### An institution's licence: provisioning, lapse, renewal, and the card fallback
 
-Every operation is a signed request to `/internal/v1/admin` (`ADMIN_API_SECRET`, §23.2's
-scheme: `X-Eulen-Admin-Signature: t=<unix>,v1=<hex hmac-sha256 of "t." + body>`). Every
-change names the operator and the evidence they relied on, and is recorded in the
-institution's history (`institution_events`); a GET signs empty bytes. Institutional money
+Every operation is a signed request to `/internal/v1/admin` (`ADMIN_API_SECRET`):
+`X-Eulen-Admin-Signature: t=<unix>,v1=<hex hmac-sha256>` over
+`"<t>.<METHOD> <path>[?<raw query>]." + raw body` — the method and the exact target are signed
+as well as the body, so a signature is good for one request only and cannot be replayed
+against another institution (founder, 2026-10-22; `eulen/security/signed_requests.py`). The
+account export and the skill-review surface sign the same way. Every change names the
+operator and the evidence they relied on, and is recorded in the institution's history
+(`institution_events`); a GET signs its method, path and query over empty bytes. Institutional money
 may arrive by invoice, transfer or cash, so **nothing lapses or renews on its own** — Stripe's
 reports on the institution's invoice appear in the history for you to act on (§32.100, §32.101).
 
@@ -537,8 +541,12 @@ POST /internal/v1/admin/institutions/{id}/renew            # {"paid_through", "o
   is a `422`. Repeating the same renewal changes and records nothing.
 - **Seven days before a seat ends**, its holder gets a `billing` notification saying their plan
   will pause, or — where the fallback applies — that their card will be charged the monthly price.
-- **A student on a card of their own is never moved by any of this.** A key they redeem waits
-  behind that plan and takes over when it ends.
+- **A student on a card of their own is never moved by any of this**, and cannot redeem a
+  key while that plan is live (founder, 2026-10-23); once they cancel, the key works. A student
+  on a fallback Eulen started can: the seat takes over and the fallback ends at its period end.
+- **A fallback is ended at its period end, never refunded,** whenever it stops being needed:
+  its seat is renewed past the month it is in, the student is covered by a plan or seat of
+  their own, or they withdraw their consent.
 - The `stripe_customer_id` is unique across institutions and may not be a student's: events for
   it are recorded against the institution and never reach a student's plan.
 
@@ -608,7 +616,7 @@ recorded against Eulen, not the student, and appears in the cost ledger as such.
 Reconstruct what the turn actually saw:
 
 ```
-POST /internal/v1/exports/accounts     # signed with ADMIN_API_SECRET
+POST /internal/v1/exports/accounts     # signed with ADMIN_API_SECRET, over method, target and body
 GET  /internal/v1/exports/accounts/{id}
 ```
 

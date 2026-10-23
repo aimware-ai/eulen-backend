@@ -316,9 +316,10 @@ def personal_plan_in_force(subscription: Subscription) -> bool:
     A Stripe subscription on file *and* a paying status: a paused account's subscription id
     names a plan that has ended, and an institutional seat names none of the student's
     (§19.6). Three decisions read it and must agree — a second checkout is refused while it
-    holds (`billing.router`), a redeemed key waits behind it rather than replacing it, and a
-    seat's expiry or renewal never touches an account it holds for (§32.101). A seat and a
-    personal plan are two different payers, and this is the line between them.
+    holds, so is a key unless the plan is a fallback Eulen started (`billing.router`,
+    founder 2026-10-23), and a seat's expiry or renewal never touches an account it holds for
+    (§32.101). A seat and a personal plan are two different payers, and this is the line
+    between them.
     """
     return (
         subscription.stripe_subscription_id is not None and subscription.status in PAYING_STATUSES

@@ -486,6 +486,8 @@ async def test_a_fallback_subscription_settles_its_pending_charge(
     fallback they consented to, not as a checkout (§32.101)."""
     _, keys = await _institution(database)
     seat_id = await _on_seat(database, student, keys[0])
+    # A fallback is only ever started for a seat that has ended.
+    await _expire(database, seat_id)
     charge_id = await _charge(database, seat_id, SeatFallbackState.PENDING)
 
     await _deliver(
@@ -536,3 +538,87 @@ async def test_an_abandoned_charge_stripe_completed_is_adopted(
     tier, status, _, _, _ = await _account(database, student)
     assert (tier, status) == (Tier.MACH, SubscriptionStatus.ACTIVE)
     assert (await _reasons(database, student))[-1] is TransitionReason.SEAT_FALLBACK
+
+
+async def test_a_fallback_never_replaces_a_plan_the_student_pays_for(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """The student bought a plan of their own after their seat ended, and the fallback's own
+    event arrives late. Its creation must not supersede that plan on the account's one row —
+    which is how both used to bill with only the fallback recorded. The charge is settled,
+    and the seat sweep ends the fallback at its period end."""
+    _, keys = await _institution(database)
+    seat_id = await _on_seat(database, student, keys[0])
+    await _expire(database, seat_id)
+    charge_id = await _charge(database, seat_id, SeatFallbackState.ABANDONED)
+    async with database.session() as session:
+        await transition(
+            session,
+            student,
+            tier=Tier.MACH,
+            status=SubscriptionStatus.ACTIVE,
+            reason=TransitionReason.CHECKOUT,
+            at=datetime.now(UTC),
+            stripe_customer_id="cus_test_1",
+            stripe_subscription_id="sub_own",
+        )
+
+    await _deliver(
+        billing_app,
+        api,
+        database,
+        "customer.subscription.created",
+        _fallback_subscription(student, charge_id),
+    )
+
+    charge = await _settled(database, charge_id)
+    assert charge.state is SeatFallbackState.CHARGED
+    _, status, _, subscription_id, _ = await _account(database, student)
+    assert (status, subscription_id) == (SubscriptionStatus.ACTIVE, "sub_own")
+
+
+async def test_a_fallback_never_replaces_a_seat_still_paid_for(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """The seat was renewed while the charge was in flight. The seat is still paid for, so
+    the fallback is settled and left for the sweep to end, and the student stays on it."""
+    _, keys = await _institution(database)
+    seat_id = await _on_seat(database, student, keys[0])
+    charge_id = await _charge(database, seat_id, SeatFallbackState.PENDING)
+
+    await _deliver(
+        billing_app,
+        api,
+        database,
+        "customer.subscription.created",
+        _fallback_subscription(student, charge_id),
+    )
+
+    assert (await _settled(database, charge_id)).state is SeatFallbackState.CHARGED
+    _, status, _, subscription_id, _ = await _account(database, student)
+    assert (status, subscription_id) == (SubscriptionStatus.INSTITUTIONAL, None)
+
+
+async def test_a_refused_charge_stripe_reports_live_is_adopted(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """If Stripe says the fallback subscription is live and paid, the student was charged,
+    whatever an attempt was told — and only a charged row is ever ended when it becomes
+    redundant, so a refused one left as it was could bill on unseen."""
+    _, keys = await _institution(database)
+    seat_id = await _on_seat(database, student, keys[0])
+    await _expire(database, seat_id)
+    async with database.session() as session:
+        await pause(session, student, reason=TransitionReason.SEAT_LAPSED, at=datetime.now(UTC))
+    charge_id = await _charge(database, seat_id, SeatFallbackState.REFUSED)
+
+    await _deliver(
+        billing_app,
+        api,
+        database,
+        "customer.subscription.created",
+        _fallback_subscription(student, charge_id),
+    )
+
+    assert (await _settled(database, charge_id)).state is SeatFallbackState.CHARGED
+    assert (await _account(database, student))[1] is SubscriptionStatus.ACTIVE

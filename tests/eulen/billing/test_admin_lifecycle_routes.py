@@ -49,23 +49,25 @@ from tests.eulen.accounts.institution_terms import EVIDENCE, OPERATOR, signed_co
 PROVISION = "/internal/v1/admin/institutions"
 
 
-def _signed(body: dict[str, Any] | None) -> tuple[bytes, dict[str, str]]:
-    """A request body and the headers that authenticate it; `None` signs an empty body."""
+def _signed(method: str, target: str, body: dict[str, Any] | None) -> tuple[bytes, dict[str, str]]:
+    """A request body and the headers that authenticate it for exactly this method and
+    target; `None` signs an empty body."""
     payload = b"" if body is None else json.dumps(body).encode("utf-8")
-    headers = {"X-Eulen-Admin-Signature": admin_signature(payload)}
+    headers = {"X-Eulen-Admin-Signature": admin_signature(payload, method=method, target=target)}
     if body is not None:
         headers["Content-Type"] = "application/json"
     return payload, headers
 
 
 async def _post(api: httpx2.AsyncClient, path: str, body: dict[str, Any]) -> httpx2.Response:
-    payload, headers = _signed(body)
+    payload, headers = _signed("POST", path, body)
     return await api.post(path, content=payload, headers=headers)
 
 
 async def _read(api: httpx2.AsyncClient, institution_id: str) -> httpx2.Response:
-    _, headers = _signed(None)
-    return await api.get(f"{PROVISION}/{institution_id}", headers=headers)
+    path = f"{PROVISION}/{institution_id}"
+    _, headers = _signed("GET", path, None)
+    return await api.get(path, headers=headers)
 
 
 async def _provisioned(api: httpx2.AsyncClient, seats: int = 2) -> dict[str, Any]:
@@ -303,3 +305,51 @@ async def test_the_read_shows_the_seats_and_the_whole_history_in_order(
             .all()
         )
     assert len(redeemed) == 1
+
+
+# --------------------------------------------- a signature means one request (§32.101) ---
+
+
+async def test_a_signature_for_one_institution_cannot_renew_another(
+    api: httpx2.AsyncClient,
+) -> None:
+    """The signature covers the method and the path as well as the body (founder,
+    2026-10-22). Over the body alone, a captured renewal of institution A was a valid
+    renewal of B for the rest of its five minutes — the institution is in the path."""
+    first = await _provisioned(api)
+    second = await _provisioned(api)
+    body = signed_contract(days=400)
+    payload, headers = _signed("POST", f"{PROVISION}/{first['institution_id']}/renew", body)
+
+    replayed = await api.post(
+        f"{PROVISION}/{second['institution_id']}/renew", content=payload, headers=headers
+    )
+
+    assert replayed.status_code == 401
+
+
+async def test_a_signed_read_of_one_institution_cannot_read_another(
+    api: httpx2.AsyncClient,
+) -> None:
+    """A GET signs empty bytes, so before the target was signed one read of one
+    institution's history was a read of every institution's, evidence included."""
+    first = await _provisioned(api)
+    second = await _provisioned(api)
+    _, headers = _signed("GET", f"{PROVISION}/{first['institution_id']}", None)
+
+    replayed = await api.get(f"{PROVISION}/{second['institution_id']}", headers=headers)
+
+    assert replayed.status_code == 401
+
+
+async def test_a_signed_read_cannot_be_replayed_as_a_lapse(api: httpx2.AsyncClient) -> None:
+    """The method is signed too: the same path, body and timestamp under another verb is
+    another request."""
+    provisioned = await _provisioned(api)
+    path = f"{PROVISION}/{provisioned['institution_id']}/lapse"
+    body = {"operator": OPERATOR, "evidence": EVIDENCE}
+    payload, headers = _signed("PUT", path, body)
+
+    replayed = await api.post(path, content=payload, headers=headers)
+
+    assert replayed.status_code == 401

@@ -63,8 +63,10 @@ SEAT_SWEEP_INTERVAL: Final = timedelta(minutes=15)
 """How often seats are looked at.
 
 A seat ends at an instant a contract names, and nothing about it needs a finer clock than a
-quarter of an hour: a student on a seat that has just ended keeps their plan for at most
-that long, and the read is a partial-index scan of the accounts on a seat."""
+quarter of an hour: a student on a seat that has just ended keeps their plan for at most that
+long while Stripe answers, and for up to `seats.RETRY_WINDOW` while a consented fallback waits
+on a Stripe that does not. The read is a partial-index scan of the accounts on a seat, paged
+by key and bounded by `seats.SWEEP_BUDGET`, which is shorter than this interval."""
 
 SWEEP_INTERVAL: Final = timedelta(minutes=5)
 """How often the sweeper runs.

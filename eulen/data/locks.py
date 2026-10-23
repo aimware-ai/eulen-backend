@@ -19,6 +19,11 @@ already hold that row in *their* transaction, so a reservation taking it from a 
 of its own would wait for a commit that is waiting for the reservation. A lock keyed on the
 student and on nothing else has no such cycle, and it serialises exactly the same set.
 
+**The third is a redemption** (§19.6, §32.101). "Does this student already hold a seat that is
+still paid for" is checked and then a key is claimed, and a student with no `subscriptions` row
+yet — every new account — has no row to lock across the two: two keys redeemed at the same
+moment both passed the check and both consumed a seat, leaving one referenced by nothing.
+
 **Why `pg_advisory_xact_lock` rather than `SELECT … FOR UPDATE`.** There is no row to lock yet —
 the whole point is that neither request has inserted one. An advisory lock is the only thing in
 Postgres that serialises a *predicate* rather than a row, and the `xact` form releases it with
@@ -53,6 +58,11 @@ locks answer different questions and neither may ever be mistaken for the other,
 property of the key derivation and not of what the callers happen to pass."""
 
 
+REDEMPTION_NAMESPACE: Final = "eulen.seat-redemption"
+"""The same, for one student's activation-key redemptions — a third question, so a third
+namespace."""
+
+
 def _key(namespace: str, *parts: str) -> int:
     """The signed 64-bit advisory-lock key for these parts under this namespace.
 
@@ -75,6 +85,11 @@ def content_address_key(*parts: str) -> int:
 def admission_key(user_id: uuid.UUID | str) -> int:
     """The advisory-lock key for one student's admissions."""
     return _key(ADMISSION_NAMESPACE, str(user_id))
+
+
+def redemption_key(user_id: uuid.UUID | str) -> int:
+    """The advisory-lock key for one student's key redemptions."""
+    return _key(REDEMPTION_NAMESPACE, str(user_id))
 
 
 async def _lock(session: AsyncSession, key: int) -> None:
@@ -103,11 +118,20 @@ async def lock_admission(session: AsyncSession, user_id: uuid.UUID | str) -> Non
     await _lock(session, admission_key(user_id))
 
 
+async def lock_redemption(session: AsyncSession, user_id: uuid.UUID | str) -> None:
+    """Take this transaction's lock for one student's key redemptions, so a check that they
+    hold no seat and the claim of a new one are a single decision (`billing.router`)."""
+    await _lock(session, redemption_key(user_id))
+
+
 __all__ = [
     "ADMISSION_NAMESPACE",
     "NAMESPACE",
+    "REDEMPTION_NAMESPACE",
     "admission_key",
     "content_address_key",
     "lock_admission",
     "lock_content_address",
+    "lock_redemption",
+    "redemption_key",
 ]

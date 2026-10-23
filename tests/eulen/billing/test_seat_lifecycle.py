@@ -22,6 +22,7 @@ The assertions divide the way the founder's decisions of 2026-10-22 do:
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -53,7 +54,7 @@ from eulen.accounts.subscriptions import (
 from eulen.analytics.outbox import EventType, OutboundEvent
 from eulen.billing.jobs import CONTEXT_SEATS, SWEEP_INSTITUTIONAL_SEATS, sweep_institutional_seats
 from eulen.billing.models import SeatFallbackCharge, SeatFallbackState
-from eulen.billing.seats import RETRY_WINDOW, SeatLifecycle, give_consent
+from eulen.billing.seats import RETRY_WINDOW, SeatLifecycle, give_consent, withdraw_consent
 from eulen.billing.stripe_gateway import (
     FallbackAttempt,
     FallbackOutcome,
@@ -103,14 +104,19 @@ class ScriptedGateway(StripeGateway):
         self.amount = Decimal("10.00")
         self.card: str | None = CARD
         self.card_unreadable = False
+        # A monthly fallback: its first period ends a month from now.
         self.outcome = FallbackAttempt(
             outcome=FallbackOutcome.CHARGED,
             subscription_id=FALLBACK,
             status="active",
-            period_end=datetime(2030, 1, 1, tzinfo=UTC),
+            period_end=datetime.now(UTC).replace(microsecond=0) + timedelta(days=30),
         )
         self.charges: list[dict[str, Any]] = []
         self.ended: list[tuple[str, str]] = []
+        self.found: FallbackAttempt | None = None
+        self.searches: list[str] = []
+        self.during: Callable[[], Awaitable[None]] | None = None
+        """Run while the charge is "in flight" — between the request and Stripe's answer."""
 
     async def price(self, reference: PriceRef) -> Price | None:
         return Price(
@@ -144,7 +150,15 @@ class ScriptedGateway(StripeGateway):
                 "idempotency_key": idempotency_key,
             }
         )
+        if self.during is not None:
+            await self.during()
         return self.outcome
+
+    async def find_fallback_subscription(
+        self, *, customer_id: str, metadata_key: str, metadata_value: str
+    ) -> FallbackAttempt | None:
+        self.searches.append(metadata_value)
+        return self.found
 
     async def end_at_period_end(self, subscription_id: str, *, idempotency_key: str) -> bool:
         self.ended.append((subscription_id, idempotency_key))
@@ -759,12 +773,12 @@ async def test_a_late_renewal_ends_the_fallback_at_its_period_end_once(
     assert (await plan(database, holder.user_id))[1] is SubscriptionStatus.ACTIVE
 
 
-async def test_a_fallback_the_student_already_left_is_closed_without_asking_stripe(
+async def test_a_fallback_the_student_has_left_is_still_ended_at_stripe(
     database: Database, gateway: ScriptedGateway, redis: RedisConnection
 ) -> None:
-    """Once the fallback is no longer the plan the account is on — here it ended and the
-    renewal put the student back on their seat — there is no subscription left to end, and
-    the row is closed without a Stripe call that could only fail."""
+    """The account's row no longer naming the fallback says nothing about whether it still
+    bills at Stripe — a plan bought or a seat redeemed meanwhile leaves it running. So it is
+    ended there regardless; Stripe answers a subscription already gone as nothing to end."""
     holder = await seated(database)
     await consented(database, holder)
     sweep = lifecycle(database, gateway, redis, enabled=True)
@@ -785,9 +799,9 @@ async def test_a_fallback_the_student_already_left_is_closed_without_asking_stri
 
     report = await sweep.sweep(after(holder, timedelta(minutes=2)))
 
-    assert report.fallbacks_ended == 1
-    assert gateway.ended == []
     (charge,) = await charges(database, holder.seat_id)
+    assert report.fallbacks_ended == 1
+    assert gateway.ended == [(FALLBACK, f"{charge.idempotency_key}:end")]
     assert charge.cancel_requested_at is not None
     assert (await plan(database, holder.user_id))[1] is SubscriptionStatus.INSTITUTIONAL
 
@@ -828,3 +842,159 @@ async def test_the_job_schedules_its_successor_and_reports_what_it_did(
     assert len(scheduled) == 1
     assert scheduled[0].reference == SWEEP_INSTITUTIONAL_SEATS
     assert scheduled[0].next_run_at > datetime.now(UTC)
+
+
+# --------------------------------------------------------- review round (§32.101) ---
+
+
+async def test_a_renewal_shorter_than_the_fallbacks_month_leaves_it_running(
+    database: Database, gateway: ScriptedGateway, redis: RedisConnection
+) -> None:
+    """A renewal that runs out before the month the student already paid for would swap
+    their fallback for a seat that ends, unannounced, before it — so the fallback stays the
+    plan until a renewal outlasts it."""
+    holder = await seated(database)
+    await consented(database, holder)
+    sweep = lifecycle(database, gateway, redis, enabled=True)
+    await sweep.sweep(after(holder))
+    period_end = gateway.outcome.period_end
+    assert period_end is not None
+
+    async with database.session() as session:
+        await renew(
+            session,
+            holder.institution_id,
+            paid_through=period_end - timedelta(days=5),
+            actor=OPERATOR,
+            evidence=EVIDENCE,
+            at=datetime.now(UTC),
+        )
+    report = await sweep.sweep(after(holder, timedelta(minutes=2)))
+
+    assert report.fallbacks_ended == 0
+    assert gateway.ended == []
+    assert (await plan(database, holder.user_id))[3] == FALLBACK
+
+
+async def test_a_plan_bought_while_the_charge_was_in_flight_stays_and_the_fallback_ends(
+    database: Database, gateway: ScriptedGateway, redis: RedisConnection
+) -> None:
+    """The student bought a plan of their own in the seconds the off-session charge was in
+    flight. That plan stays in force — the fallback never replaces other cover — and the
+    fallback is ended at its period end in the same sweep, so it does not bill beside it."""
+    holder = await seated(database)
+    await consented(database, holder)
+
+    async def buys_own_plan() -> None:
+        async with database.session() as session:
+            await transition(
+                session,
+                holder.user_id,
+                tier=Tier.ESCAPE,
+                status=SubscriptionStatus.ACTIVE,
+                reason=TransitionReason.CHECKOUT,
+                at=datetime.now(UTC),
+                stripe_subscription_id="sub_own",
+            )
+
+    gateway.during = buys_own_plan
+    report = await lifecycle(database, gateway, redis, enabled=True).sweep(after(holder))
+
+    (charge,) = await charges(database, holder.seat_id)
+    assert charge.state is SeatFallbackState.CHARGED
+    tier, status, _, subscription_id, _ = await plan(database, holder.user_id)
+    assert (tier, status, subscription_id) == (Tier.ESCAPE, SubscriptionStatus.ACTIVE, "sub_own")
+    assert report.fallbacks_ended == 1
+    assert gateway.ended == [(FALLBACK, f"{charge.idempotency_key}:end")]
+
+
+async def test_withdrawn_consent_ends_a_running_fallback_at_its_period_end(
+    database: Database, gateway: ScriptedGateway, redis: RedisConnection
+) -> None:
+    """The sweep is the backstop for a withdrawal whose own Stripe call failed: a fallback
+    whose student no longer consents is ended at its period end."""
+    holder = await seated(database)
+    await consented(database, holder)
+    sweep = lifecycle(database, gateway, redis, enabled=True)
+    await sweep.sweep(after(holder))
+    async with database.session() as session:
+        await withdraw_consent(session, holder.user_id, at=datetime.now(UTC))
+
+    report = await sweep.sweep(after(holder, timedelta(minutes=2)))
+
+    (charge,) = await charges(database, holder.seat_id)
+    assert report.fallbacks_ended == 1
+    assert gateway.ended == [(FALLBACK, f"{charge.idempotency_key}:end")]
+
+
+async def test_stripes_own_error_retires_the_key_and_the_retry_searches_first(
+    database: Database, gateway: ScriptedGateway, redis: RedisConnection
+) -> None:
+    """Stripe saves its own 5xx against a key and replays it to every retry, so the same key
+    could never succeed. The key is retired, and before anything is made under the next one
+    Stripe is searched for what the first attempt may have made — here nothing, so the
+    charge is made under the new key."""
+    holder = await seated(database)
+    await consented(database, holder)
+    sweep = lifecycle(database, gateway, redis, enabled=True)
+    charged = gateway.outcome
+    gateway.outcome = FallbackAttempt(
+        outcome=FallbackOutcome.UNAVAILABLE, failure="APIError", key_spent=True
+    )
+
+    await sweep.sweep(after(holder))
+    gateway.outcome = charged
+    await sweep.sweep(after(holder, timedelta(minutes=15)))
+
+    (charge,) = await charges(database, holder.seat_id)
+    assert [call["idempotency_key"] for call in gateway.charges] == [
+        charge.idempotency_key,
+        f"{charge.idempotency_key}:1",
+    ]
+    assert gateway.searches == [str(charge.id)]
+    assert charge.state is SeatFallbackState.CHARGED
+    assert charge.key_generation == 1
+
+
+async def test_a_subscription_a_5xx_hid_is_adopted_rather_than_made_twice(
+    database: Database, gateway: ScriptedGateway, redis: RedisConnection
+) -> None:
+    """The first attempt succeeded at Stripe but came back as Stripe's error. The search
+    finds the subscription it made, and the student is moved onto it with no second charge."""
+    holder = await seated(database)
+    await consented(database, holder)
+    sweep = lifecycle(database, gateway, redis, enabled=True)
+    charged = gateway.outcome
+    gateway.outcome = FallbackAttempt(
+        outcome=FallbackOutcome.UNAVAILABLE, failure="APIError", key_spent=True
+    )
+    await sweep.sweep(after(holder))
+    gateway.found = charged
+
+    await sweep.sweep(after(holder, timedelta(minutes=15)))
+
+    assert len(gateway.charges) == 1
+    (charge,) = await charges(database, holder.seat_id)
+    assert charge.state is SeatFallbackState.CHARGED
+    assert (await plan(database, holder.user_id))[3] == FALLBACK
+
+
+async def test_one_sweep_reads_past_a_full_page_of_seats(
+    database: Database,
+    gateway: ScriptedGateway,
+    redis: RedisConnection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seats of one institution share their `paid_through`, so a page is read by key, not by
+    `LIMIT` alone — a first page the sweep cannot finish must never hide the rest."""
+    monkeypatch.setattr("eulen.billing.seats.SWEEP_BATCH", 1)
+    first = await seated(database)
+    second = await seated(database)
+
+    report = await lifecycle(database, gateway, redis, enabled=False).sweep(
+        max(after(first), after(second))
+    )
+
+    assert report.paused == 2
+    for holder in (first, second):
+        assert (await plan(database, holder.user_id))[1] is SubscriptionStatus.PAUSED

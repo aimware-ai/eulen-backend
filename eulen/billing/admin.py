@@ -17,10 +17,11 @@ rather than by a bearer token.
 
 1. **Outside `/v1`, and out of the published schema.** It is not product API. A route a
    client could discover is a route a client will eventually call.
-2. **Signed requests, not bearer tokens.** The scheme is §23.2's, reused rather than
-   invented: HMAC-SHA256 over `f"{t}." + raw body bytes`, hex-encoded lowercase, with a
-   300-second timestamp tolerance. Reusing a published scheme means one implementation
-   to get right and one to review.
+2. **Signed requests, not bearer tokens, and a signature means one request.** HMAC-SHA256 over
+   the timestamp, the method, the path and query, and the raw body
+   (`eulen.security.signed_requests`). §23.2's body-only material was reused here first, and
+   it let a captured `…/institutions/A/renew` be replayed against institution B for the rest
+   of its window (founder, 2026-10-22).
 3. **Constant-time comparison, and a timestamp window.** A signature checked with `==`
    leaks its own prefix; a signature with no timestamp window is a replay away from
    minting a second seat pool.
@@ -43,14 +44,11 @@ or cash, and the record of a human decision is what an audit reads afterwards.
 
 from __future__ import annotations
 
-import hmac
 import logging
-import time
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
-from hashlib import sha256
-from typing import Annotated, Final
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -71,21 +69,15 @@ from eulen.accounts.institutions import (
     renew,
 )
 from eulen.accounts.subscriptions import Tier
+from eulen.security.signed_requests import (
+    OPERATOR_SIGNATURE_HEADER,
+    request_target,
+    verify_operator,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/internal/v1/admin", tags=["internal"], include_in_schema=False)
-
-SIGNATURE_HEADER: Final = "X-Eulen-Admin-Signature"
-"""The signed-request header, in §23.2's format: `t=<unix-ts>,v1=<hex hmac-sha256>`."""
-
-TOLERANCE_SECONDS: Final = 300
-"""How far a request's timestamp may be from now (§23.2's own tolerance).
-
-Five minutes covers ordinary clock skew between an operator's machine and this service.
-Beyond it a captured request stops being replayable, which is the whole reason the
-timestamp is inside the signed material rather than beside it.
-"""
 
 
 Operator = Annotated[str, Field(min_length=1, max_length=200)]
@@ -235,49 +227,19 @@ class QuoteResponse(BaseModel):
     where §19.6 puts the figure in a negotiation rather than in a table."""
 
 
-def _verify(secret: str | None, signature: str | None, body: bytes) -> bool:
-    """Check a signed request (§23.2's scheme).
-
-    Returns `False` for every failure — absent secret, absent or malformed header, stale
-    timestamp, wrong signature. One outcome, because the caller is a machine and the
-    differences between those cases are useful only to someone attacking the surface.
-    """
-    if secret is None or signature is None:
-        return False
-
-    timestamp: str | None = None
-    provided: str | None = None
-    for part in signature.split(","):
-        name, _, value = part.strip().partition("=")
-        if name == "t":
-            timestamp = value
-        elif name == "v1":
-            provided = value
-    if timestamp is None or provided is None:
-        return False
-
-    try:
-        issued = int(timestamp)
-    except ValueError:
-        return False
-    if abs(int(time.time()) - issued) > TOLERANCE_SECONDS:
-        return False
-
-    expected = hmac.new(
-        secret.encode("utf-8"),
-        f"{timestamp}.".encode() + body,
-        sha256,
-    ).hexdigest()
-    # `compare_digest`, never `==`: an early-exit comparison leaks how much of a guess
-    # was correct, and that is enough to reconstruct a signature one byte at a time.
-    return hmac.compare_digest(expected, provided)
-
-
 async def _refuse_unless_signed(
     request: Request, signature: str | None, secret: str | None, *, surface: str
 ) -> None:
+    """Refuse a request whose signature does not cover exactly this method, target and body.
+
+    One outcome for every failure — absent secret, absent or malformed header, stale
+    timestamp, wrong signature — because the caller is a machine and the differences between
+    those cases are useful only to someone attacking the surface.
+    """
     body = await request.body()
-    if not _verify(secret, signature, body):
+    if not verify_operator(
+        secret, signature, method=request.method, target=request_target(request), body=body
+    ):
         logger.warning("Signed request refused", extra={"surface": surface})
         # A bare status, with no typed bilingual body: the caller is an operator's
         # tooling, not a student, and these surfaces are outside the product API whose
@@ -287,7 +249,7 @@ async def _refuse_unless_signed(
 
 async def require_signed_request(
     request: Request,
-    signature: Annotated[str | None, Header(alias=SIGNATURE_HEADER)] = None,
+    signature: Annotated[str | None, Header(alias=OPERATOR_SIGNATURE_HEADER)] = None,
 ) -> None:
     """Refuse anything that is not a valid signed request to the administrative surface.
 
@@ -308,7 +270,7 @@ async def require_signed_request(
 
 async def require_skill_review_request(
     request: Request,
-    signature: Annotated[str | None, Header(alias=SIGNATURE_HEADER)] = None,
+    signature: Annotated[str | None, Header(alias=OPERATOR_SIGNATURE_HEADER)] = None,
 ) -> None:
     """Refuse anything that is not a valid signed request to the skill-review surface (§15.4).
 

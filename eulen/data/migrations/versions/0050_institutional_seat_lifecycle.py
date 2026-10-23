@@ -193,6 +193,7 @@ def upgrade() -> None:
         sa.Column("paid_through", sa.DateTime(timezone=True), nullable=False),
         sa.Column("state", SEAT_FALLBACK_STATE, nullable=False),
         sa.Column("idempotency_key", sa.Text(), nullable=False),
+        sa.Column("key_generation", sa.Integer(), server_default=sa.text("0"), nullable=False),
         sa.Column("price_id", sa.Text(), nullable=False),
         sa.Column("stripe_subscription_id", sa.Text(), nullable=True),
         sa.Column("failure", sa.Text(), nullable=True),

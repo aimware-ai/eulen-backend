@@ -74,8 +74,10 @@ from sqlalchemy import (
     Select,
     UniqueConstraint,
     func,
+    literal,
     or_,
     select,
+    tuple_,
     update,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -88,6 +90,7 @@ from eulen.accounts.subscriptions import (
     Tier,
     TransitionReason,
     pause,
+    personal_plan_in_force,
     resolve,
     transition,
 )
@@ -685,6 +688,31 @@ async def held_seat(
     return HeldSeat(seat=seat, institution=await institution_of(session, seat))
 
 
+async def covered_otherwise(
+    session: AsyncSession,
+    subscription: Subscription,
+    *,
+    besides: str | None,
+    now: datetime,
+) -> bool:
+    """Whether the account is covered by something §19.6's fallback must never replace: a plan
+    the student pays for other than the subscription `besides`, or a seat still paid for.
+
+    Asked by both authors of a fallback's outcome — the sweep, from Stripe's answer, and the
+    webhook for the subscription it created — before either moves the plan. Moving it
+    anyway is how a fallback started in the seconds before a student bought their own plan,
+    or redeemed another institution's key, or had their seat renewed, became the plan in force
+    while the other kept billing (§32.101). Such a fallback is left where it is, and the seat
+    sweep ends it at its period end.
+    """
+    if personal_plan_in_force(subscription) and subscription.stripe_subscription_id != besides:
+        return True
+    return (
+        subscription.status is SubscriptionStatus.INSTITUTIONAL
+        and await held_seat(session, subscription, now=now) is not None
+    )
+
+
 async def cover(
     session: AsyncSession,
     user_id: uuid.UUID,
@@ -972,13 +1000,21 @@ class SeatTerm:
     paid_through: datetime
 
 
-def _on_a_seat() -> Select[tuple[uuid.UUID, uuid.UUID, str, Tier, datetime]]:
-    """Every account whose plan is a seat, with that seat's institution and term.
+type Cursor = tuple[datetime, uuid.UUID]
+"""Where a page of seats resumes: the last `(paid_through, seat_id)` the previous page held."""
+
+
+def _on_a_seat(after: Cursor | None) -> Select[tuple[uuid.UUID, uuid.UUID, str, Tier, datetime]]:
+    """Every account whose plan is a seat, with that seat's institution and term, in
+    `(paid_through, seat id)` order and after `after`.
 
     Driven from `subscriptions`, through the partial index on its institutional rows, so the
-    sweep reads the seats in force rather than every seat that has ever expired.
+    sweep reads the seats in force rather than every seat that has ever expired. Paged by the
+    key rather than by `LIMIT` alone: every seat of one institution shares its `paid_through`,
+    so a first page of seats the sweep could not finish — Stripe unreachable — would otherwise
+    be the only page it ever read, and every other seat behind it would wait.
     """
-    return (
+    statement = (
         select(
             Subscription.user_id,
             InstitutionSeat.id,
@@ -989,16 +1025,27 @@ def _on_a_seat() -> Select[tuple[uuid.UUID, uuid.UUID, str, Tier, datetime]]:
         .join(InstitutionSeat, InstitutionSeat.id == Subscription.institution_seat_id)
         .join(Institution, Institution.id == InstitutionSeat.institution_id)
         .where(Subscription.status == SubscriptionStatus.INSTITUTIONAL)
-        .order_by(InstitutionSeat.paid_through)
+        .order_by(InstitutionSeat.paid_through, InstitutionSeat.id)
     )
+    if after is not None:
+        statement = statement.where(
+            tuple_(InstitutionSeat.paid_through, InstitutionSeat.id)
+            > tuple_(literal(after[0]), literal(after[1]))
+        )
+    return statement
 
 
 async def seats_ending(
-    session: AsyncSession, *, now: datetime, until: datetime, limit: int
+    session: AsyncSession,
+    *,
+    now: datetime,
+    until: datetime,
+    limit: int,
+    after: Cursor | None = None,
 ) -> tuple[SeatTerm, ...]:
     """Accounts on a seat that ends after `now` and by `until`, not yet told it will."""
     rows = await session.execute(
-        _on_a_seat()
+        _on_a_seat(after)
         .where(InstitutionSeat.paid_through > now)
         .where(InstitutionSeat.paid_through <= until)
         .where(
@@ -1012,10 +1059,12 @@ async def seats_ending(
     return tuple(SeatTerm(*row) for row in rows.tuples())
 
 
-async def seats_ended(session: AsyncSession, *, now: datetime, limit: int) -> tuple[SeatTerm, ...]:
+async def seats_ended(
+    session: AsyncSession, *, now: datetime, limit: int, after: Cursor | None = None
+) -> tuple[SeatTerm, ...]:
     """Accounts still on a seat whose `paid_through` has passed, oldest first."""
     rows = await session.execute(
-        _on_a_seat().where(InstitutionSeat.paid_through <= now).limit(limit)
+        _on_a_seat(after).where(InstitutionSeat.paid_through <= now).limit(limit)
     )
     return tuple(SeatTerm(*row) for row in rows.tuples())
 

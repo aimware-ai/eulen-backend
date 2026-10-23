@@ -140,8 +140,9 @@ class FallbackOutcome(StrEnum):
     Stripe refused. Final: the seat pauses (founder, 2026-10-22)."""
 
     UNAVAILABLE = "unavailable"
-    """No answer — connection, rate limit, Stripe's own error. Retried under the same
-    idempotency key, so a retry can only return what the first attempt did."""
+    """No usable answer — a connection that failed, a rate limit, a concurrent use of the key,
+    or Stripe's own error. Retried; `FallbackAttempt.key_spent` says whether under the same
+    key or, after a search, a new one."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +160,33 @@ class FallbackAttempt:
 
     failure: str | None = None
     """Stripe's error class and code, never its message (`SeatFallbackCharge.failure`)."""
+
+    key_spent: bool = False
+    """Whether Stripe saved this answer against the idempotency key, so a retry under the same
+    key would only be told it again: its own 5xx, or a key it will not accept again. A failed
+    connection or a rate limit reaches no saved result and leaves the key usable."""
+
+
+def _attempt(subscription: stripe.Subscription) -> FallbackAttempt:
+    """What a fallback subscription Stripe reports amounts to: charged if it is paid and live,
+    refused otherwise — unreachable from a creation under `error_if_incomplete`, and refused
+    if it is ever reached, because a subscription nobody has paid for is not a plan carrying
+    on. The period end is read from the first item, where the pinned API version reports it."""
+    items = subscription.items.data
+    period_end = datetime.fromtimestamp(items[0].current_period_end, tz=UTC) if items else None
+    if subscription.status not in ("active", "trialing"):
+        return FallbackAttempt(
+            outcome=FallbackOutcome.REFUSED,
+            subscription_id=subscription.id,
+            status=subscription.status,
+            failure=f"status:{subscription.status}",
+        )
+    return FallbackAttempt(
+        outcome=FallbackOutcome.CHARGED,
+        subscription_id=subscription.id,
+        status=subscription.status,
+        period_end=period_end,
+    )
 
 
 def _code(error: stripe.StripeError) -> str:
@@ -590,42 +618,65 @@ class StripeGateway:
             created = await self._require().v1.subscriptions.create_async(
                 cast(Any, parameters), cast(Any, {"idempotency_key": idempotency_key})
             )
-        except (stripe.CardError, stripe.InvalidRequestError, stripe.IdempotencyError) as error:
+        except stripe.IdempotencyError as error:
+            # The key was used with other parameters — the student's card changed between two
+            # attempts — or is in use right now. Not a refusal of the charge, and not something
+            # the same key will ever get past: retried under a new key, after a search.
+            logger.warning(
+                "Seat fallback charge could not use its key", extra={"stripe_error": _code(error)}
+            )
+            return FallbackAttempt(
+                outcome=FallbackOutcome.UNAVAILABLE, failure=_code(error), key_spent=True
+            )
+        except (stripe.CardError, stripe.InvalidRequestError) as error:
             # A decline and an authentication request arrive as a card error; a request
-            # Stripe will not accept — a detached card, a removed price, a key reused with
-            # different parameters — will not be accepted on a retry either.
+            # Stripe will not accept — a detached card, a removed price — will not be accepted
+            # on a retry either.
             logger.warning("Seat fallback charge refused", extra={"stripe_error": _code(error)})
             return FallbackAttempt(outcome=FallbackOutcome.REFUSED, failure=_code(error))
         except stripe.StripeError as error:
+            # Stripe saves its own 5xx against the key and replays it to every retry; nothing
+            # else here reached a saved result.
+            spent = isinstance(error, stripe.APIError) and (error.http_status or 0) >= 500
             logger.warning(
                 "Seat fallback charge could not reach Stripe", extra={"stripe_error": _code(error)}
             )
-            return FallbackAttempt(outcome=FallbackOutcome.UNAVAILABLE, failure=_code(error))
-
-        items = created.items.data
-        period_end = datetime.fromtimestamp(items[0].current_period_end, tz=UTC) if items else None
-        if created.status not in ("active", "trialing"):
-            # Unreachable under `error_if_incomplete`, and refused if it is ever reached: a
-            # subscription Stripe has not been paid for is not a plan carrying on.
             return FallbackAttempt(
-                outcome=FallbackOutcome.REFUSED,
-                subscription_id=created.id,
-                status=created.status,
-                failure=f"status:{created.status}",
+                outcome=FallbackOutcome.UNAVAILABLE, failure=_code(error), key_spent=spent
             )
-        return FallbackAttempt(
-            outcome=FallbackOutcome.CHARGED,
-            subscription_id=created.id,
-            status=created.status,
-            period_end=period_end,
-        )
+
+        return _attempt(created)
+
+    async def find_fallback_subscription(
+        self, *, customer_id: str, metadata_key: str, metadata_value: str
+    ) -> FallbackAttempt | None:
+        """The subscription an earlier attempt at a fallback charge created, if Stripe has one.
+
+        Asked before an attempt under a new idempotency key (`SeatFallbackCharge.key_generation`):
+        a 5xx can hide a success, and a new key would then be a second subscription. Read from
+        the customer's own subscriptions — few, and listed consistently the moment one exists —
+        matched on the metadata the attempt was sent with. Raises `StripeUnavailableError`
+        where Stripe cannot say; "not found" is only ever said by Stripe.
+        """
+        try:
+            listed = await self._require().v1.subscriptions.list_async(
+                cast(Any, {"customer": customer_id, "status": "all", "limit": 100})
+            )
+        except stripe.StripeError as error:
+            raise StripeUnavailableError(type(error).__name__) from error
+        for subscription in listed.data:
+            # `to_dict`, because the SDK's objects are not mappings since v15.
+            if subscription.metadata.to_dict().get(metadata_key) == metadata_value:
+                return _attempt(subscription)
+        return None
 
     async def end_at_period_end(self, subscription_id: str, *, idempotency_key: str) -> bool:
         """Set a fallback subscription to end when its paid period does (§32.101).
 
-        Used only once a late renewal has made the fallback redundant: the student keeps
-        the month they paid for, then the seat takes over. Nothing is refunded or prorated
-        (founder, 2026-10-22). `False` where Stripe could not be reached; the sweep asks
+        Used only once the fallback has become redundant — a renewal outlasting it, another
+        plan or seat covering the student, or their consent withdrawn: the student keeps the
+        month they paid for, then the seat takes over or the plan pauses. Nothing is refunded
+        or prorated (founder, 2026-10-22). `False` where Stripe could not be reached; the sweep asks
         again. A request Stripe refuses outright — the subscription is gone or already
         cancelled — is `True`: there is nothing left to end, and asking again forever would
         not change that.

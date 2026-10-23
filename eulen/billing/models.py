@@ -228,8 +228,10 @@ class SeatFallbackState(StrEnum):
 
     PENDING = "pending"
     """Recorded before Stripe is asked, and not yet answered — a crash, an outage, or a lost
-    response. Retried under the row's own idempotency key until `seats.RETRY_WINDOW` from
-    `started_at` has passed, so a retry can only ever return the first attempt's result."""
+    response. Retried until `seats.RETRY_WINDOW` after the seat's own end (`paid_through`),
+    under the row's idempotency key; a key Stripe has answered with its own error is retired
+    only after Stripe has been searched for the subscription that attempt might have made
+    (`key_generation`)."""
 
     CHARGED = "charged"
     """Stripe created the monthly subscription and its first invoice was paid."""
@@ -239,8 +241,9 @@ class SeatFallbackState(StrEnum):
     give, or Stripe refused the request. The seat paused at once (founder, 2026-10-22)."""
 
     ABANDONED = "abandoned"
-    """Stripe could not be reached for the whole retry window, and the seat paused. A
-    subscription Stripe nevertheless created arrives by webhook and is adopted
+    """The retry window closed before Stripe gave an answer — whether it was unreachable for
+    all of it, or the sweep first reached the seat after the window had passed — and the seat
+    paused. A subscription Stripe nevertheless created arrives by webhook and is adopted
     (`billing.service`), so it can never bill a student the record says was not charged."""
 
 
@@ -269,8 +272,7 @@ class SeatFallbackCharge(Base):
             name="fk_seat_fallback_charges_seat_id_institution_seats",
         ),
         UniqueConstraint("seat_id", "paid_through"),
-        # The sweep's two reads: pending attempts to retry, and charges a late renewal has
-        # made redundant.
+        # The sweep's read of the charges that may have become redundant — charged, by age.
         Index("ix_seat_fallback_charges_state_started_at", "state", "started_at"),
     )
 
@@ -286,7 +288,20 @@ class SeatFallbackCharge(Base):
     )
 
     idempotency_key: Mapped[str] = mapped_column(unique=True, nullable=False)
-    """Sent with every attempt at this charge, so Stripe dedupes the retries (§26.3)."""
+    """The key every attempt at this charge is sent under, so Stripe dedupes the retries
+    (§26.3) — suffixed with `key_generation` once that is above zero."""
+
+    key_generation: Mapped[int] = mapped_column(server_default=text("0"), nullable=False)
+    """How many times the key has been retired because Stripe answered it with an error of
+    its own (a 5xx, or a key it would not accept again).
+
+    **Why a key is ever retired.** Stripe saves the first result for a key, a 500 included, and
+    returns it to every retry — so after a 500 the same key can never succeed, and the student
+    would sit unpaid-for until the window closed and then pause despite consenting. A connection
+    that never reached Stripe, or a rate limit, saves nothing, and keeps the key. Before an
+    attempt under a retired key's successor, Stripe is searched for a subscription naming this
+    row (`StripeGateway.find_fallback_subscription`), so a 500 that hid a success can never be
+    charged twice."""
 
     price_id: Mapped[str] = mapped_column(nullable=False)
     """The monthly price the subscription was asked for — the consented tier's."""
@@ -305,5 +320,6 @@ class SeatFallbackCharge(Base):
     """When the row left `pending`."""
 
     cancel_requested_at: Mapped[datetime | None] = mapped_column(default=None)
-    """When the seat was renewed after this charge and Stripe was told to end the
-    subscription at its period end (founder, 2026-10-22: stop charges, never refund)."""
+    """When Stripe was told to end this subscription at its period end because it had become
+    redundant — the seat was renewed past it, the student is covered by another plan or seat,
+    or they withdrew their consent (founder, 2026-10-22: stop charges, never refund)."""

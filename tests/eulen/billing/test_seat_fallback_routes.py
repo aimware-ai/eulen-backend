@@ -17,6 +17,7 @@ hour, and the suite's Redis is shared and never flushed.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -27,7 +28,7 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from config.base import AppSettings
 from eulen.accounts.copy import SEAT_FALLBACK_CONSENT, SEAT_FALLBACK_CONSENT_VERSION
@@ -52,7 +53,7 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
-from eulen.billing.models import SeatFallbackConsent
+from eulen.billing.models import SeatFallbackCharge, SeatFallbackConsent, SeatFallbackState
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import METADATA_PURPOSE, METADATA_USER_ID, PURPOSE_SEAT_FALLBACK
@@ -72,6 +73,7 @@ TOKEN = "seat-fallback-token"
 SETUP_URL = "https://checkout.stripe.com/c/setup/test"
 CREATED_CUSTOMER = "cus_created_for_fallback"
 MONTHLY = Decimal("10.00")
+FALLBACK_SUBSCRIPTION = "sub_fallback_route"
 
 
 class FallbackGateway(RecordingGateway):
@@ -85,6 +87,7 @@ class FallbackGateway(RecordingGateway):
         super().__init__(**arguments)
         self.customers: list[dict[str, Any]] = []
         self.setups: list[dict[str, Any]] = []
+        self.ended: list[tuple[str, str]] = []
         self.card: str | None = None
 
     async def price(self, reference: PriceRef) -> Price | None:
@@ -110,6 +113,10 @@ class FallbackGateway(RecordingGateway):
 
     async def default_payment_method(self, customer_id: str) -> str | None:
         return self.card
+
+    async def end_at_period_end(self, subscription_id: str, *, idempotency_key: str) -> bool:
+        self.ended.append((subscription_id, idempotency_key))
+        return True
 
 
 def _gateway(settings: AppSettings, redis: RedisConnection) -> FallbackGateway:
@@ -223,6 +230,56 @@ async def _hold(database: Database, key: str, user_id: uuid.UUID) -> None:
         await cover(session, user_id, held, reason=TransitionReason.SEAT_REDEEMED, at=now)
 
 
+async def _on_fallback(database: Database, key: str, user_id: uuid.UUID) -> uuid.UUID:
+    """Put the student on a fallback Eulen started when the seat `key` redeems ended: a
+    charged `seat_fallback_charges` row, and their plan on its monthly subscription."""
+    await _hold(database, key, user_id)
+    async with database.session() as session:
+        # The fallback exists only once the seat has ended.
+        await session.execute(
+            update(InstitutionSeat)
+            .where(InstitutionSeat.activation_key_hash == hash_key(key))
+            .values(paid_through=datetime.now(UTC) - timedelta(days=1))
+        )
+    seat = await _seat(database, key)
+    charge_id = uuid.uuid4()
+    async with database.session() as session:
+        session.add(
+            SeatFallbackCharge(
+                id=charge_id,
+                seat_id=seat.id,
+                paid_through=seat.paid_through,
+                state=SeatFallbackState.CHARGED,
+                idempotency_key=f"eulen-seat-fallback:{charge_id}",
+                key_generation=0,
+                price_id=MACH_MONTH,
+                stripe_subscription_id=FALLBACK_SUBSCRIPTION,
+                started_at=datetime.now(UTC),
+                settled_at=datetime.now(UTC),
+            )
+        )
+        await transition(
+            session,
+            user_id,
+            tier=Tier.MACH,
+            status=SubscriptionStatus.ACTIVE,
+            reason=TransitionReason.SEAT_FALLBACK,
+            at=datetime.now(UTC),
+            billing_interval=BillingInterval.MONTH,
+            stripe_customer_id="cus_fallback",
+            stripe_subscription_id=FALLBACK_SUBSCRIPTION,
+        )
+    return charge_id
+
+
+async def _charge(database: Database, charge_id: uuid.UUID) -> SeatFallbackCharge:
+    async with database.session() as session:
+        charge = await session.get(SeatFallbackCharge, charge_id)
+        assert charge is not None
+        session.expunge(charge)
+        return charge
+
+
 async def _consents(database: Database, user_id: uuid.UUID) -> list[SeatFallbackConsent]:
     async with database.session() as session:
         rows = await session.execute(
@@ -266,11 +323,12 @@ async def test_a_seat_past_its_term_cannot_be_redeemed(
     assert (await _seat(database, minted[0])).status is SeatStatus.AVAILABLE
 
 
-async def test_a_personal_plan_stays_in_force_and_the_seat_waits_behind_it(
+async def test_a_student_paying_for_a_plan_of_their_own_is_refused(
     api: httpx2.AsyncClient, database: Database, student: uuid.UUID, keys: Keys
 ) -> None:
-    """Founder, 2026-10-22: redeeming while paying claims the seat and changes nothing about
-    the student's billing — the seat takes over when their own plan ends."""
+    """Founder, 2026-10-23, superseding 2026-10-22's held seat: §4.2 has one plan per account,
+    and a seat taken over a live card plan would be a second plan with the card still
+    charged. The key stays unredeemed, usable once the student cancels."""
     async with database.session() as session:
         await transition(
             session,
@@ -286,16 +344,76 @@ async def test_a_personal_plan_stays_in_force_and_the_seat_waits_behind_it(
 
     response = await api.post("/v1/billing/redeem-key", headers=_from(3), json={"key": minted[0]})
 
-    assert response.status_code == 200
-    assert response.json()["covered_by"] == "personal_plan"
-    seat = await _seat(database, minted[0])
-    assert seat.status is SeatStatus.REDEEMED
+    assert response.status_code == 409
+    assert _code(response) == ErrorCode.ALREADY_SUBSCRIBED
+    assert (await _seat(database, minted[0])).status is SeatStatus.AVAILABLE
     async with database.session() as session:
         subscription = await resolve(session, student)
-    assert subscription.status is SubscriptionStatus.ACTIVE
-    assert subscription.tier is Tier.ESCAPE
+    assert (subscription.status, subscription.tier) == (SubscriptionStatus.ACTIVE, Tier.ESCAPE)
     assert subscription.stripe_subscription_id == "sub_own"
+    assert subscription.institution_seat_id is None
+
+
+async def test_a_student_on_a_fallback_goes_onto_the_new_seat(
+    api: httpx2.AsyncClient, database: Database, student: uuid.UUID, keys: Keys
+) -> None:
+    """Founder, 2026-10-23: a fallback Eulen started when an earlier seat ended is a bridge,
+    not a plan the student bought — a new seat replaces it, and the seat sweep ends the
+    fallback at its period end."""
+    earlier = await keys()
+    await _on_fallback(database, earlier[0], student)
+    minted = await keys()
+
+    response = await api.post("/v1/billing/redeem-key", headers=_from(9), json={"key": minted[0]})
+
+    assert response.status_code == 200
+    seat = await _seat(database, minted[0])
+    async with database.session() as session:
+        subscription = await resolve(session, student)
+    assert subscription.status is SubscriptionStatus.INSTITUTIONAL
     assert subscription.institution_seat_id == seat.id
+
+
+async def test_a_seat_that_has_run_out_can_be_replaced_by_a_new_key(
+    api: httpx2.AsyncClient, database: Database, student: uuid.UUID, keys: Keys
+) -> None:
+    """Founder, 2026-10-23: a held seat refuses a second key only while it is still paid
+    for. One whose term has passed — a transfer, an institution that did not renew — is
+    replaced, not a reason to turn the student away."""
+    old = await keys()
+    await _hold(database, old[0], student)
+    async with database.session() as session:
+        await session.execute(
+            update(InstitutionSeat)
+            .where(InstitutionSeat.activation_key_hash == hash_key(old[0]))
+            .values(paid_through=datetime.now(UTC) - timedelta(minutes=1))
+        )
+    minted = await keys()
+
+    response = await api.post("/v1/billing/redeem-key", headers=_from(10), json={"key": minted[0]})
+
+    assert response.status_code == 200
+    async with database.session() as session:
+        subscription = await resolve(session, student)
+    assert subscription.institution_seat_id == (await _seat(database, minted[0])).id
+
+
+async def test_two_keys_redeemed_at_once_by_a_new_account_claim_one_seat(
+    api: httpx2.AsyncClient, database: Database, student: uuid.UUID, keys: Keys
+) -> None:
+    """An account with no plan row yet has nothing to lock, so both requests used to pass
+    the check and both claim a seat, one of them left redeemed and referenced by nothing.
+    The per-student advisory lock makes them one decision at a time (`eulen.data.locks`)."""
+    minted = await keys()
+
+    responses = await asyncio.gather(
+        api.post("/v1/billing/redeem-key", headers=_from(11), json={"key": minted[0]}),
+        api.post("/v1/billing/redeem-key", headers=_from(12), json={"key": minted[1]}),
+    )
+
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    statuses = [(await _seat(database, key)).status for key in minted]
+    assert statuses.count(SeatStatus.REDEEMED) == 1
 
 
 async def test_an_ordinary_redeem_puts_the_student_on_the_seat_dated_to_its_term(
@@ -309,7 +427,6 @@ async def test_an_ordinary_redeem_puts_the_student_on_the_seat_dated_to_its_term
 
     assert response.status_code == 200
     seat = await _seat(database, minted[0])
-    assert response.json()["covered_by"] == "institution"
     assert datetime.fromisoformat(response.json()["paid_through"]) == seat.paid_through
     async with database.session() as session:
         subscription = await resolve(session, student)
@@ -595,6 +712,26 @@ async def test_withdrawing_stops_the_consent(
     assert response.status_code == 204
     (consent,) = await _consents(database, student)
     assert consent.withdrawn_at is not None
+
+
+async def test_withdrawing_ends_a_fallback_that_is_already_charging(
+    api: httpx2.AsyncClient,
+    database: Database,
+    gateway: FallbackGateway,
+    student: uuid.UUID,
+    keys: Keys,
+) -> None:
+    """Founder, 2026-10-22: the wording promises the student can turn it off, so a consent
+    withdrawn while the fallback charges ends that fallback too — at its period end, the
+    month they paid for kept, nothing refunded."""
+    charge_id = await _on_fallback(database, (await keys())[0], student)
+
+    response = await api.delete("/v1/billing/seat-fallback", headers=bearer(TOKEN))
+
+    assert response.status_code == 204
+    charge = await _charge(database, charge_id)
+    assert gateway.ended == [(FALLBACK_SUBSCRIPTION, f"{charge.idempotency_key}:end")]
+    assert charge.cancel_requested_at is not None
 
 
 async def test_withdrawing_is_always_allowed(
