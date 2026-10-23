@@ -28,3 +28,14 @@ async def test_the_model_client_is_the_deployments_route(settings: AppSettings) 
         assert str(client.base_url) == "https://inference.example/v1/"
     finally:
         await client.close()
+
+
+async def test_the_model_client_retries_more_patiently_than_a_turn(settings: AppSettings) -> None:
+    """A harness call lost to a transient overload is a judgment the measurement lacks, and
+    nobody is waiting on it (2026-10-22: one such loss voided a judge validation)."""
+    client = clients.model(settings.model_copy(update={"inference_api_key": "route-key"}))
+    try:
+        assert client.max_retries == clients.EVALUATION_MAX_RETRIES
+        assert client.max_retries > settings.inference_max_retries
+    finally:
+        await client.close()

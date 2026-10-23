@@ -78,6 +78,7 @@ COST_SETTINGS: Final[tuple[str, ...]] = (
     "inference_max_output_tokens_medium",
     "inference_max_output_tokens_high",
     "inference_max_output_tokens_max",
+    "inference_max_output_tokens_router",
     "inference_attachment_byte_budget",
     "retrieval_top_k",
     "ingestion_chunk_characters",

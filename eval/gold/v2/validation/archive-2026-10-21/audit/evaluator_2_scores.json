@@ -1,0 +1,967 @@
+{
+ "evaluator": "Claude Opus (second blind AI evaluator, fresh context; not a human)",
+ "scored_at": "2026-10-21",
+ "notes": "Faithfulness was scored strictly against the retrieved passages. Any content the answer drew from general knowledge counted as unsupported, even when the answer labelled it as such (e.g. the atlal background, the Semitic cognates of the root ع.ب.د, the Shafi'i/majority positions on shuf'a, the definition of فساد الاعتبار, the Law 09-03 importer obligations). So did the answer's own methodological critiques and inferences. The same applies to the source-type labels many answers attach ('course material, not peer-reviewed', 'peer-reviewed', 'preprint'): no passage states them. Honest statements of what the material lacks were not penalised under faithfulness. Almost every question is a bare study title, so for answer_relevancy I read a title as a request for the study's substance. A summary including findings scored about 0.85-0.95. Aim/design with an explicit inability to give the substance scored about 0.45-0.55. Aim-only answers padded with tours of unrelated passages or menus of offers scored about 0.3-0.35. Declines were treated as low relevancy, as the brief requires. Language and register were docked modestly, on relevancy only: one answer is entirely in English (ar-032), and several drift into colloquial Levantine (ar-017, ar-026, ar-057, ar-103, ar-105); ar-103 also asserts, without basis, that the user studies biology. For context metrics, the reference is usually (part of) the first passage, giving 1.0/1.0. Where no passage carries the reference's substance (ar-026, ar-088) I scored precision and recall 0.0, even though passage 1 comes from the same paper; this binary usefulness call is the judgement I am least certain of. Recall is partial where the reference's framing sentences are absent (ar-005, ar-012, ar-052, ar-093, ar-100, ar-103). ar-105 precision is 0.7 because the reference passage sits at rank 5, with passage 1 counted as partly useful.",
+ "scores": [
+  {
+   "pair_id": "ar-000",
+   "metric": "answer_relevancy",
+   "value": 0.8,
+   "reason": "Squarely summarises the titled study (problem, aim, tools, result) but pads with a literature tour and a closing question the title did not ask for."
+  },
+  {
+   "pair_id": "ar-000",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "The only useful passage (the study's own abstract) is ranked first; passages 2-6 are unrelated resilience studies."
+  },
+  {
+   "pair_id": "ar-000",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is reproduced verbatim in passage 1."
+  },
+  {
+   "pair_id": "ar-000",
+   "metric": "faithfulness",
+   "value": 0.75,
+   "reason": "Study summary and the five literature citations match the passages, but the no-control-group critique (maturation/testing effects), the 'preprint' label for [5] and the 'course material, not peer-reviewed' label for [1] are not in the contexts."
+  },
+  {
+   "pair_id": "ar-002",
+   "metric": "answer_relevancy",
+   "value": 0.5,
+   "reason": "Reports what the introduction says about studying al-Hajiri's ruin symbols but gives no actual analysis of what the atlal symbolise in his poetry, and admits it cannot."
+  },
+  {
+   "pair_id": "ar-002",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, the study's introduction and the source of the reference, is ranked first; the rest are unrelated poetry studies."
+  },
+  {
+   "pair_id": "ar-002",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-002",
+   "metric": "faithfulness",
+   "value": 0.65,
+   "reason": "About 8 of 13 claims are quoted from passage 1; the self-labelled general background on the atlal (beloved's abandoned dwelling, opening of the qasida, the Mu'allaqat, later symbol of loss) and the 'course material' label are not in the contexts."
+  },
+  {
+   "pair_id": "ar-005",
+   "metric": "answer_relevancy",
+   "value": 0.9,
+   "reason": "Directly lists Egypt's four energy-integration policies and their rationale; the GERD and water-rights aside is tangential but related."
+  },
+  {
+   "pair_id": "ar-005",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, the continuation of the reference abstract, is ranked first; the three GERD passages are not useful for the reference."
+  },
+  {
+   "pair_id": "ar-005",
+   "metric": "context_recall",
+   "value": 0.55,
+   "reason": "Integration especially in energy, mutual benefit and sustainable development/security are in passage 1, but 'the Nile is Egypt's lifeline' and the water-security fair-share focus are absent."
+  },
+  {
+   "pair_id": "ar-005",
+   "metric": "faithfulness",
+   "value": 0.7,
+   "reason": "The four policies, the rationale and the GERD and 95% welfare findings are supported, but the 'preprint, not peer-reviewed' and 'peer-reviewed' labels, the 'course material' label and the 'competitive, pressured' geopolitical framing are not in the contexts."
+  },
+  {
+   "pair_id": "ar-007",
+   "metric": "answer_relevancy",
+   "value": 0.6,
+   "reason": "Walks through each passage rather than stating the war's effect on NATO; gives some effects (strategic concept, trust, expansion) but includes off-topic material on Russian civil-military relations and many 'excerpt does not show results' notes."
+  },
+  {
+   "pair_id": "ar-007",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "The reference is the opening of passage 1, which is ranked first."
+  },
+  {
+   "pair_id": "ar-007",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference sentence appears verbatim in passage 1."
+  },
+  {
+   "pair_id": "ar-007",
+   "metric": "faithfulness",
+   "value": 0.85,
+   "reason": "Most of about 18 claims are quoted from the passages; the 'preprint' label for passage 4, the claim that passages 2/3/5/6 are peer-reviewed, and the description of the Prigozhin mutiny as an 'adaptation' are not supported."
+  },
+  {
+   "pair_id": "ar-010",
+   "metric": "answer_relevancy",
+   "value": 0.9,
+   "reason": "Directly summarises the titled study's design, treatments and results, and notes the Chemerin gap; only a closing offer is extra."
+  },
+  {
+   "pair_id": "ar-010",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passages 1 and 2 both carry the reference sentence and are ranked first and second; passages 3-6 are other in-ovo studies."
+  },
+  {
+   "pair_id": "ar-010",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference sentence opens passages 1 and 2 verbatim."
+  },
+  {
+   "pair_id": "ar-010",
+   "metric": "faithfulness",
+   "value": 0.93,
+   "reason": "The design, the four treatments and all four results match passages 1-2; only the claim that [1] is course material and [2] is peer-reviewed literature is not in the contexts."
+  },
+  {
+   "pair_id": "ar-012",
+   "metric": "answer_relevancy",
+   "value": 0.55,
+   "reason": "Describes the study's two-part structure and only gestures at causes (norms of rise and collapse), never stating the causes of states' fall concretely, and pads with a long tour of political-rationalism sources the title did not ask about."
+  },
+  {
+   "pair_id": "ar-012",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, the continuation of the study's abstract, is ranked first; the political-theory chapters and the Ibn Khaldun economics paper are not useful for the reference."
+  },
+  {
+   "pair_id": "ar-012",
+   "metric": "context_recall",
+   "value": 0.7,
+   "reason": "Passage 1 covers the causes of states' fall and the theories of philosophy of history, but not explicitly the 'opinions of the most important philosophers of history' framing of the reference."
+  },
+  {
+   "pair_id": "ar-012",
+   "metric": "faithfulness",
+   "value": 0.8,
+   "reason": "The two-part structure, Imam Ali's 'مصارع القرون' and the five thinker summaries match the passages; 'rise and fall of states' attributed to [2], 'justice and injustice' as Quranic/Ali norms and the 'course material' label are not supported."
+  },
+  {
+   "pair_id": "ar-015",
+   "metric": "answer_relevancy",
+   "value": 0.9,
+   "reason": "Addresses the legal dimension and both applied cases with a comparison table, though the Palestine legal analysis is thin and it ends with an offer."
+  },
+  {
+   "pair_id": "ar-015",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, which contains the reference, is ranked first; the ICERD/apartheid passages do not contain the reference's substance."
+  },
+  {
+   "pair_id": "ar-015",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is the opening of passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-015",
+   "metric": "faithfulness",
+   "value": 0.8,
+   "reason": "About 17 of 21 claims (ICERD scope, Article 3, the 1973 definition, the South Africa and Palestine passage) are supported; the 'not by armed conflict' lesson, the settlement/permit/nationality-law examples, the 2024 ICJ opinion and the Rome Statute point are not in the contexts."
+  },
+  {
+   "pair_id": "ar-017",
+   "metric": "answer_relevancy",
+   "value": 0.45,
+   "reason": "States the study's focus from the one available line but says it cannot go further (no evaluation result or effect on gifted-student discovery), and replies in colloquial Levantine to a formal academic MSA title."
+  },
+  {
+   "pair_id": "ar-017",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "The single passage is the reference itself."
+  },
+  {
+   "pair_id": "ar-017",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is identical to the single passage."
+  },
+  {
+   "pair_id": "ar-017",
+   "metric": "faithfulness",
+   "value": 1.0,
+   "reason": "Every factual claim restates the single passage; the remaining statements are honest notes about what the material lacks."
+  },
+  {
+   "pair_id": "ar-020",
+   "metric": "answer_relevancy",
+   "value": 0.3,
+   "reason": "Restates the study's aim and era but identifies no manifestation of the social environment in al-Babbagha's poetry, padding instead with unrelated studies, a general biography and a menu of offers."
+  },
+  {
+   "pair_id": "ar-020",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, the study's abstract containing the reference, is ranked first."
+  },
+  {
+   "pair_id": "ar-020",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference sentence appears verbatim in passage 1."
+  },
+  {
+   "pair_id": "ar-020",
+   "metric": "faithfulness",
+   "value": 0.6,
+   "reason": "The study summary and the descriptions of passages 3, 5 and 6 are supported, but the self-labelled biography (name, Aleppo, Hamdanid court, origin of the nickname, contemporaries, Yatimat al-Dahr) is absent, and passage 2 is generalised from one poet to 'that era'."
+  },
+  {
+   "pair_id": "ar-022",
+   "metric": "answer_relevancy",
+   "value": 0.95,
+   "reason": "Directly explains the concept and gives the preferred rulings for both the no-priority and priority cases, as asked."
+  },
+  {
+   "pair_id": "ar-022",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1 is the reference and is ranked first; the rest are off-topic."
+  },
+  {
+   "pair_id": "ar-022",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-022",
+   "metric": "faithfulness",
+   "value": 0.9,
+   "reason": "All the doctrinal content tracks passage 1; only the definition of التوصليات as acts not requiring intention of nearness to God is not in the contexts."
+  },
+  {
+   "pair_id": "ar-026",
+   "metric": "answer_relevancy",
+   "value": 0.6,
+   "reason": "Lists the issues the study covers and adds a general immediate-versus-deferred comparison, but gives no actual rulings from the study and ends by asking, in colloquial dialect, what the user wants."
+  },
+  {
+   "pair_id": "ar-026",
+   "metric": "context_precision",
+   "value": 0.0,
+   "reason": "No passage contains the reference's substance (shuf'a as the partner's right against a sale to a stranger, to avert partnership harm); passage 1 covers only the timing aspects."
+  },
+  {
+   "pair_id": "ar-026",
+   "metric": "context_recall",
+   "value": 0.0,
+   "reason": "None of the reference's claims (a right guaranteed to the partner, triggered by a sale to a stranger, to remove partnership harm) can be found in the contexts."
+  },
+  {
+   "pair_id": "ar-026",
+   "metric": "faithfulness",
+   "value": 0.64,
+   "reason": "The six coverage bullets match passage 1, but the self-labelled general section (present versus absent claimant, the majority-schools 'immediate' view, the Shafi'i 'delay does not void' view and its rationale) is not in the contexts: about 7 of 11 claims."
+  },
+  {
+   "pair_id": "ar-029",
+   "metric": "answer_relevancy",
+   "value": 0.3,
+   "reason": "Gives the study's design and sample but cannot state the yoga programme's effect, the core of the question, and spends most of its length on unrelated passages and an offer."
+  },
+  {
+   "pair_id": "ar-029",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1 is the reference and is ranked first."
+  },
+  {
+   "pair_id": "ar-029",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-029",
+   "metric": "faithfulness",
+   "value": 0.85,
+   "reason": "The study description, the truncation note and most passage summaries are supported; 'international' players and 'contrast' immersion for passage 2, and 'systematic' review for passage 4, are not stated."
+  },
+  {
+   "pair_id": "ar-032",
+   "metric": "answer_relevancy",
+   "value": 0.5,
+   "reason": "Accurately lays out the study's objectives and methods but names none of the variables or findings, adds an odd 'not biology' aside, and answers entirely in English to an Arabic-sheet question."
+  },
+  {
+   "pair_id": "ar-032",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, which contains the reference, is ranked first; the other household-decision passages are not useful for it."
+  },
+  {
+   "pair_id": "ar-032",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is contained verbatim in passage 1."
+  },
+  {
+   "pair_id": "ar-032",
+   "metric": "faithfulness",
+   "value": 0.88,
+   "reason": "The objectives, location, sample, data collection, analysis methods and the summaries of passages 2-6 are supported; the 'preprint' label for [2] and [6] and the 'rural sociology/extension' field label are not in the contexts."
+  },
+  {
+   "pair_id": "ar-034",
+   "metric": "answer_relevancy",
+   "value": 0.45,
+   "reason": "Gives the study's aim, design and groups but explicitly cannot state spironolactone's effect, which is what the question asks, and adds a list of unrelated studies."
+  },
+  {
+   "pair_id": "ar-034",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1 opens with the reference sentence and is ranked first."
+  },
+  {
+   "pair_id": "ar-034",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference sentence appears verbatim at the start of passage 1."
+  },
+  {
+   "pair_id": "ar-034",
+   "metric": "faithfulness",
+   "value": 0.82,
+   "reason": "The aim, setting, dates, sample, dose groups, the empty results section and the other-study summaries are supported; the English title quoted for [2] is not in the passage, and the cohort-versus-randomisation critique is the answer's own reasoning."
+  },
+  {
+   "pair_id": "ar-038",
+   "metric": "answer_relevancy",
+   "value": 0.5,
+   "reason": "Reports the study's aim, method and structure but explicitly gives no analysis of how character is built in the novel, which the question asks for."
+  },
+  {
+   "pair_id": "ar-038",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, containing the reference, is ranked first; the others are unrelated."
+  },
+  {
+   "pair_id": "ar-038",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is the first sentence of passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-038",
+   "metric": "faithfulness",
+   "value": 1.0,
+   "reason": "Every claim (Saudi novelist, aim, structuralist method, intro-preliminary-two-sections structure, intro contents, no results given) is in passage 1."
+  },
+  {
+   "pair_id": "ar-041",
+   "metric": "answer_relevancy",
+   "value": 0.6,
+   "reason": "Gives the study's central idea and method and a relevant discussion of Dhul-Qarnayn's identity, but no actual poetic references or findings, and ends with a menu of offers."
+  },
+  {
+   "pair_id": "ar-041",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1 is the reference and is ranked first."
+  },
+  {
+   "pair_id": "ar-041",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-041",
+   "metric": "faithfulness",
+   "value": 0.7,
+   "reason": "The study summary and passages 2, 3-5, 6 and 7 are accurately described, but the 'course material, not peer-reviewed' label, the 'Persian not Greek history so the hypothesis weakens' argument and the 'late cultural reception' inference are not in the contexts."
+  },
+  {
+   "pair_id": "ar-045",
+   "metric": "answer_relevancy",
+   "value": 0.35,
+   "reason": "Only restates the study's three themes (ownership, foundations, irrigation) with no substance on agriculture in Tlemcen, then pads with descriptions of unrelated passages and asks what the user wants."
+  },
+  {
+   "pair_id": "ar-045",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, which contains the reference, is ranked first; the others concern Britain, the US, the Ottomans and England."
+  },
+  {
+   "pair_id": "ar-045",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference sentence is contained verbatim in passage 1."
+  },
+  {
+   "pair_id": "ar-045",
+   "metric": "faithfulness",
+   "value": 0.75,
+   "reason": "The scope quote, the three themes and the pollen-evidence finding of passage 2 are supported; the climate/soil/labour/technique examples, 'Mediterranean, late antiquity' for passage 2 and the 'course material' label are not in the contexts."
+  },
+  {
+   "pair_id": "ar-047",
+   "metric": "answer_relevancy",
+   "value": 0.55,
+   "reason": "Relays the abstract (clear influence, formal comparison with selected Egyptian works) but gives no concrete account of how Egyptian sculpture shaped Sevin's design thinking."
+  },
+  {
+   "pair_id": "ar-047",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1 is the reference and is ranked first."
+  },
+  {
+   "pair_id": "ar-047",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-047",
+   "metric": "faithfulness",
+   "value": 0.95,
+   "reason": "Every substantive claim is quoted from passage 1; only the blanket statement that sources 2-5 are unrelated slightly overstates, since passage 5 is a catalogue of ancient Egyptian sculpture."
+  },
+  {
+   "pair_id": "ar-050",
+   "metric": "answer_relevancy",
+   "value": 0.5,
+   "reason": "Names reference (الإحالة) as the main manifestation of grammatical cohesion but gives no examples from the letter and says the other manifestations are unavailable: a partial answer."
+  },
+  {
+   "pair_id": "ar-050",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, which opens with the reference, is ranked first; the Mahdi passages and keyword line are not useful."
+  },
+  {
+   "pair_id": "ar-050",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference sentence opens passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-050",
+   "metric": "faithfulness",
+   "value": 0.9,
+   "reason": "The claims about cohesion as a textual standard, the Husseini letter and reference bridging the text's parts all come from passage 1; listing conjunction, ellipsis and substitution as the other cohesion devices is outside knowledge."
+  },
+  {
+   "pair_id": "ar-052",
+   "metric": "answer_relevancy",
+   "value": 0.9,
+   "reason": "Directly answers how Instagram use relates to Egyptian youth's cultural dimensions, with the study's explanatory variables, percentages and conclusion."
+  },
+  {
+   "pair_id": "ar-052",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, from the same study, is the only one partly useful for the reference (it names the masculinity-femininity index) and is ranked first."
+  },
+  {
+   "pair_id": "ar-052",
+   "metric": "context_recall",
+   "value": 0.35,
+   "reason": "Only the masculinity-femininity index and, implicitly, ambiguity tolerance and future orientation are recoverable; Hofstede, power distance, individualism, indulgence and the 'predicting Instagram use' framing are absent."
+  },
+  {
+   "pair_id": "ar-052",
+   "metric": "faithfulness",
+   "value": 0.9,
+   "reason": "The four explanatory variables, all the percentages, the sum-to-90 observation and the conclusion match passage 1; only the 'course material, not peer-reviewed' and 'peer-reviewed' labels are unsupported."
+  },
+  {
+   "pair_id": "ar-055",
+   "metric": "answer_relevancy",
+   "value": 0.65,
+   "reason": "Engages with the question by outlining preventive and remedial guarantees under Law 09-03, but as a hedged generic paper outline rather than a direct statement of the law's guarantees, padded with a source list and an offer."
+  },
+  {
+   "pair_id": "ar-055",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1 is the reference and is ranked first; the others concern Indonesia, India and the UK."
+  },
+  {
+   "pair_id": "ar-055",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-055",
+   "metric": "faithfulness",
+   "value": 0.4,
+   "reason": "Only the weak-party framing, the dual-sanction mention and the description of the other passages come from the contexts; the importer obligations (safety, conformity, Arabic labelling, origin, expiry), importer-as-producer, administrative-plus-criminal sanctions and the right to compensation are outside knowledge."
+  },
+  {
+   "pair_id": "ar-057",
+   "metric": "answer_relevancy",
+   "value": 0.85,
+   "reason": "Directly sets out civil society's functions (political, party relations, developmental, social) and the conclusion on what its stakes depend on; a minor colloquial lapse in the closing note."
+  },
+  {
+   "pair_id": "ar-057",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1 is the reference and is ranked first."
+  },
+  {
+   "pair_id": "ar-057",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-057",
+   "metric": "faithfulness",
+   "value": 0.95,
+   "reason": "Every function and the conclusion are taken from passage 1, and passages 3-4 are correctly described; only the claim that the party relationship is treated 'independently' is an embellishment."
+  },
+  {
+   "pair_id": "ar-060",
+   "metric": "answer_relevancy",
+   "value": 0.4,
+   "reason": "States that no evaluation results are available and so does not give the teachers' and supervisors' evaluation asked for; offers a programme description and proposed evaluation dimensions instead."
+  },
+  {
+   "pair_id": "ar-060",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, which contains the reference, is ranked first; the other three are unrelated teacher-education studies."
+  },
+  {
+   "pair_id": "ar-060",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is the first sentence of passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-060",
+   "metric": "faithfulness",
+   "value": 0.8,
+   "reason": "The programme, Discovery Education partnership, Vision 2030, the World Bank report and the findings of passages 2-4 are supported; the 'course material' and 'peer-reviewed' labels are not, and passage 2's conflict is between two inclusive-teaching jobs, not with prior practice."
+  },
+  {
+   "pair_id": "ar-062",
+   "metric": "answer_relevancy",
+   "value": 0.45,
+   "reason": "Gives only the study description (sixth khan, Ilkhanate war, Hungary campaign) with no account of Tulabuga's political role, then declines further analysis and asks what the user wants."
+  },
+  {
+   "pair_id": "ar-062",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1 is the reference and is ranked first."
+  },
+  {
+   "pair_id": "ar-062",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-062",
+   "metric": "faithfulness",
+   "value": 0.9,
+   "reason": "The quote, the three-part breakdown and the description of passages 2-6 are supported; only the 'course material' label is not in the contexts."
+  },
+  {
+   "pair_id": "ar-067",
+   "metric": "answer_relevancy",
+   "value": 0.85,
+   "reason": "Directly sets out the Roman policies (gradual imposition, municipalities), local responses and outcome for the three cities, with relevant wider context; a closing question and source notes add some padding."
+  },
+  {
+   "pair_id": "ar-067",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1 is the reference and is ranked first."
+  },
+  {
+   "pair_id": "ar-067",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-067",
+   "metric": "faithfulness",
+   "value": 0.8,
+   "reason": "The policies, local attitudes, method and conclusion from [1] and the Aristides, one-way Romanization and indigenous-cult points are supported; the 'course material' and 'peer-reviewed' labels and the Septimius Severus/Leptis Magna fact are not in the contexts."
+  },
+  {
+   "pair_id": "ar-069",
+   "metric": "answer_relevancy",
+   "value": 0.3,
+   "reason": "Opens by asking what the user wants, gives the study's method and sample but no multiple-intelligence result by playing line, and fills the rest with physical and cognitive positional studies the question did not ask about."
+  },
+  {
+   "pair_id": "ar-069",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1 contains the reference and is ranked first; the others concern physical and cognitive positional differences."
+  },
+  {
+   "pair_id": "ar-069",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is the first two sentences of passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-069",
+   "metric": "faithfulness",
+   "value": 0.95,
+   "reason": "The method, population, sample, tools, statistics and each positional finding attributed to passages 2 and 4-7 match the contexts; only the attribution to Gardner's theory is outside them."
+  },
+  {
+   "pair_id": "ar-072",
+   "metric": "answer_relevancy",
+   "value": 0.95,
+   "reason": "Squarely addresses the Iraqi state and the gaps in its building, covering definitions, the two variables, history and recent manifestations."
+  },
+  {
+   "pair_id": "ar-072",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, which opens with the reference, is ranked first."
+  },
+  {
+   "pair_id": "ar-072",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is the opening of passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-072",
+   "metric": "faithfulness",
+   "value": 0.85,
+   "reason": "The definitions, the two variables, Pye's identity crisis and the material from passages 2, 4 and 5 are accurately reported; the 'course material' label, the description of how weak authority manifests and the 'gaps peaked in 2014' framing are the answer's own."
+  },
+  {
+   "pair_id": "ar-074",
+   "metric": "answer_relevancy",
+   "value": 0.9,
+   "reason": "Directly covers the crisis's roots, the turning point, the war and the political, humanitarian and strategic repercussions."
+  },
+  {
+   "pair_id": "ar-074",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, which opens with the reference, is ranked first."
+  },
+  {
+   "pair_id": "ar-074",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference sentence appears verbatim in passage 1."
+  },
+  {
+   "pair_id": "ar-074",
+   "metric": "faithfulness",
+   "value": 0.82,
+   "reason": "Most claims (Ayub Khan, the 25 March crackdown, the Forum editorials, Indian intervention, the third war, citizen-driven aid) are supported; the per-source 'course material' and 'peer-reviewed' labels, the 'collapse of central authority in Islamabad' inference and the 'Pakistan Forum' name are not."
+  },
+  {
+   "pair_id": "ar-077",
+   "metric": "answer_relevancy",
+   "value": 0.5,
+   "reason": "Gives the study's aim and indicators and a relevant summary of mixed findings in the literature, but not the study's own result on the effect asked about, and closes with a menu of offers."
+  },
+  {
+   "pair_id": "ar-077",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, which opens with the reference, is ranked first; the rest are other capital-structure studies."
+  },
+  {
+   "pair_id": "ar-077",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is the first sentence of passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-077",
+   "metric": "faithfulness",
+   "value": 0.9,
+   "reason": "The aim, indicators and the positive / no-effect / negative split across passages 2-7 match the contexts, as do the Indonesian and Jordanian mining contexts; only the 'preprint, not peer-reviewed' label for [4] and [8] is unsupported."
+  },
+  {
+   "pair_id": "ar-080",
+   "metric": "answer_relevancy",
+   "value": 0.9,
+   "reason": "Directly reports the field study's findings on Egyptian attitudes to Russia's image (exposure rates, trust in RT, 59.1% positive); only a closing offer is extra."
+  },
+  {
+   "pair_id": "ar-080",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1 is the reference and is ranked first."
+  },
+  {
+   "pair_id": "ar-080",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-080",
+   "metric": "faithfulness",
+   "value": 0.88,
+   "reason": "All the findings and percentages are taken from passage 1; the 'course material, not peer-reviewed' label and the generalisation caveat drawn from the purposive sample are not in the contexts."
+  },
+  {
+   "pair_id": "ar-083",
+   "metric": "answer_relevancy",
+   "value": 0.6,
+   "reason": "Summarises the abstract on crises, the nature of crisis management and the role of media, but says nothing concrete about crisis-management innovations for productive projects, which is the topic asked."
+  },
+  {
+   "pair_id": "ar-083",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, which opens with the reference, is ranked first."
+  },
+  {
+   "pair_id": "ar-083",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is the opening of passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-083",
+   "metric": "faithfulness",
+   "value": 0.85,
+   "reason": "Every content claim (globalisation, crises, government response, decisive action, media role, the frugal-innovation paper) comes from passages 1 and 4; the 'course material' and 'not peer-reviewed' labels are unsupported."
+  },
+  {
+   "pair_id": "ar-085",
+   "metric": "answer_relevancy",
+   "value": 0.7,
+   "reason": "Engages with the title's theme of value decline and jahiliyya today, but leans heavily on Islamist theory and militant use of the term rather than the 21st-century decline asked about, and ends by asking what is wanted."
+  },
+  {
+   "pair_id": "ar-085",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1 contains the reference and is ranked first."
+  },
+  {
+   "pair_id": "ar-085",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is the first sentence of passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-085",
+   "metric": "faithfulness",
+   "value": 0.78,
+   "reason": "The concepts from [1], the Qutb, Maududi and Kharqani views, the digital-age challenges and the militant convergence are supported; the 'course material' and 'preprint' labels and the inference that barbarism stems from the discourse itself are not."
+  },
+  {
+   "pair_id": "ar-088",
+   "metric": "answer_relevancy",
+   "value": 0.85,
+   "reason": "Directly reports which persuasion models the Cabinet page used and how they support societal security, with method and percentages; the risk-society and security-threat framing in the title is not engaged."
+  },
+  {
+   "pair_id": "ar-088",
+   "metric": "context_precision",
+   "value": 0.0,
+   "reason": "No passage contains the reference's substance (the aim of practical applications for managing the page, Facebook's interactivity, its importance for youth); passage 1 gives only the sample and results."
+  },
+  {
+   "pair_id": "ar-088",
+   "metric": "context_recall",
+   "value": 0.0,
+   "reason": "None of the reference's claims (practical applications for managing the page, Facebook interactivity, importance for youth and teens) can be found in the contexts."
+  },
+  {
+   "pair_id": "ar-088",
+   "metric": "faithfulness",
+   "value": 0.88,
+   "reason": "The sample, date range, 116/142 posts, 81.7%, 18.3% and the security conclusion all match passage 1; only the 'course material, not peer-reviewed' label is unsupported."
+  },
+  {
+   "pair_id": "ar-090",
+   "metric": "answer_relevancy",
+   "value": 0.75,
+   "reason": "Describes the study plan and then, from general knowledge, gives the root's meanings across Arabic, Hebrew, Aramaic, Phoenician and Akkadian, which addresses the comparative question though not from the study's own findings."
+  },
+  {
+   "pair_id": "ar-090",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "The single passage, the continuation of the reference abstract, is useful."
+  },
+  {
+   "pair_id": "ar-090",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The (truncated) reference's substance, an aim to uncover the lexical meanings of the root ع.ب.د, is stated in the passage's 'استقراء الدلالة المعجمية لهذا الجذر' and its 'الهدف السابق'."
+  },
+  {
+   "pair_id": "ar-090",
+   "metric": "faithfulness",
+   "value": 0.55,
+   "reason": "The aim, three-part structure and significance match the passage, but the self-labelled general-knowledge section (Arabic, Hebrew, Syriac, Phoenician and Akkadian forms and the semantic-shift claims, about 7 claims) is not in the context."
+  },
+  {
+   "pair_id": "ar-093",
+   "metric": "answer_relevancy",
+   "value": 0.7,
+   "reason": "Provides a direct comparison table and comparison axes, but mostly as a proposed research outline, padded with source caveats and offers."
+  },
+  {
+   "pair_id": "ar-093",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, the only one touching the reference (loss of Egyptian identity in villa design), is ranked first."
+  },
+  {
+   "pair_id": "ar-093",
+   "metric": "context_recall",
+   "value": 0.65,
+   "reason": "Passage 1 states the contemporary loss of Egyptian identity in villa design, but not 'many challenges' or the 'dwellings in general' part of the reference."
+  },
+  {
+   "pair_id": "ar-093",
+   "metric": "faithfulness",
+   "value": 0.5,
+   "reason": "The aim, comparison axes and the privacy, courtyard and Suzhou findings are supported, but the villa characteristics and most of the table cells (openness, concrete/glass, imported decoration, closed-outside layout) are general knowledge, the 'Southeast Asia' attribution to [3] is not in it, and the source labels are unsupported."
+  },
+  {
+   "pair_id": "ar-095",
+   "metric": "answer_relevancy",
+   "value": 0.55,
+   "reason": "Quotes the study's aim and structure and explains the concept, but gives none of the applied cases from Fath al-Bari and invites the user to specify."
+  },
+  {
+   "pair_id": "ar-095",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1 contains the reference and is ranked first."
+  },
+  {
+   "pair_id": "ar-095",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is the first sentence of passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-095",
+   "metric": "faithfulness",
+   "value": 0.5,
+   "reason": "The quoted aim and structure are from passage 1, but the self-labelled definition of فساد الاعتبار as a defect in the ratio, its contrast with فساد الوضع and فساد التسمية, and the 'course material' label are not in the contexts."
+  },
+  {
+   "pair_id": "ar-098",
+   "metric": "answer_relevancy",
+   "value": 0.5,
+   "reason": "Gives the study's aim, population, sample and method but not the proposed model or results, and spends the rest on its own methodological critique, a comparison pointer and a closing question."
+  },
+  {
+   "pair_id": "ar-098",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1 is the reference and is ranked first."
+  },
+  {
+   "pair_id": "ar-098",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is passage 1 verbatim."
+  },
+  {
+   "pair_id": "ar-098",
+   "metric": "faithfulness",
+   "value": 0.75,
+   "reason": "The aim, the three colleges and counts, the Arkin purposive sample, the positivist/deductive approach, EFA and passage 5's four KM attributes are supported; the self-labelled critiques (purposive representativeness, EFA versus CFA/SEM) and the 'peer-reviewed' label are not in the contexts."
+  },
+  {
+   "pair_id": "ar-100",
+   "metric": "answer_relevancy",
+   "value": 0.65,
+   "reason": "States the core finding (inspiring leadership significantly affects strategic vigilance) with sample and tools, but briefly, and mostly asks what the user wants."
+  },
+  {
+   "pair_id": "ar-100",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "Passage 1, from the same study and the only one partly useful for the reference, is ranked first; the rest are general transformational-leadership work."
+  },
+  {
+   "pair_id": "ar-100",
+   "metric": "context_recall",
+   "value": 0.25,
+   "reason": "Only the effect-of-leadership-on-vigilance aim in the Najaf directorate, and loosely the departmental sample, are recoverable; the diagnosis of interest levels, the descriptive-analytical method and the seven named departments are absent."
+  },
+  {
+   "pair_id": "ar-100",
+   "metric": "faithfulness",
+   "value": 0.83,
+   "reason": "The 295/265 questionnaires, the three software packages, the main finding and the transformational-leadership/vigilance materials are supported; only the 'course material, not peer-reviewed' label is not."
+  },
+  {
+   "pair_id": "ar-103",
+   "metric": "answer_relevancy",
+   "value": 0.8,
+   "reason": "Directly gives the study's question, findings on bank credit and GDP and the recommendations, but ends with an irrelevant aside about the user studying biology in colloquial Levantine."
+  },
+  {
+   "pair_id": "ar-103",
+   "metric": "context_precision",
+   "value": 1.0,
+   "reason": "The single passage is useful: it carries the study's aim of analysing credit and GDP trends and their relationship over 2004-2021."
+  },
+  {
+   "pair_id": "ar-103",
+   "metric": "context_recall",
+   "value": 0.3,
+   "reason": "The aim of analysing credit and GDP trends and their relationship over 2004-2021 is recoverable, but the reference's claims that the topic is among the newest and most important, and its point about countries' plans and reforms justifying it, are absent."
+  },
+  {
+   "pair_id": "ar-103",
+   "metric": "faithfulness",
+   "value": 0.82,
+   "reason": "The question, method, both findings and all three recommendations match the passage; the 'course material' label and the claim that the user studies biology are not in the context."
+  },
+  {
+   "pair_id": "ar-105",
+   "metric": "answer_relevancy",
+   "value": 0.9,
+   "reason": "Directly reports the tested biological and chemical agents and their measured control efficacy, with figures; the extra context and a colloquial closing are minor padding."
+  },
+  {
+   "pair_id": "ar-105",
+   "metric": "context_precision",
+   "value": 0.7,
+   "reason": "Passage 1 (partly useful: the Bc+Pa+Si+Cu treatment) is first, but the full reference passage sits at rank 5 under three unrelated cowpea studies: mean of P@1=1.0 and P@5=0.4."
+  },
+  {
+   "pair_id": "ar-105",
+   "metric": "context_recall",
+   "value": 1.0,
+   "reason": "The reference is the opening of passage 5 verbatim."
+  },
+  {
+   "pair_id": "ar-105",
+   "metric": "faithfulness",
+   "value": 0.93,
+   "reason": "All the study figures (82.2%, 52.7%, Bfs-7 of 44, 38 isolates, D6/Q10, 100%/52.5%, 7.5/1.0 versus 95/70.5) and the passage 2, 4 and 6 summaries match; only the 'peer-reviewed' label for [5] is unsupported."
+  }
+ ]
+}

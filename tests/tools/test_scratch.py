@@ -1,4 +1,4 @@
-"""The harnesses' throwaway database, against a real Postgres.
+"""The harnesses' throwaway database, against a real Postgres, and their Redis guard.
 
 Created empty and migrated to head, dropped afterwards — and dropped too when the migration
 fails, which the copies this replaced did not do.
@@ -10,9 +10,11 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from config import Environment, load_settings
 from eulen.data.engine import normalise_database_url
+from eulen.data.redis import RedisConnection
 from tools import scratch
-from tools.scratch import ScratchDatabase
+from tools.scratch import ScratchDatabase, SharedRedisError, harness_redis
 
 
 async def _exists(database_url: str, name: str) -> bool:
@@ -62,3 +64,32 @@ async def test_a_failed_migration_leaves_no_database_behind(
         await database.create()
 
     assert not await _exists(postgres_url, database.name)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "rediss://default:secret@dashing-example-1.upstash.io:6379",
+        "redis://redis.railway.internal:6379",
+        "redis://10.0.0.5:6379/0",
+    ],
+)
+def test_a_harness_refuses_a_redis_that_is_not_on_this_machine(url: str) -> None:
+    """One gold generation sent ~63,500 commands to the shared development instance and
+    exhausted its monthly cap for everyone on it (2026-10-21)."""
+    settings = load_settings(Environment.TEST).model_copy(update={"redis_url": url})
+
+    with pytest.raises(SharedRedisError) as refused:
+        harness_redis(settings)
+
+    assert refused.value.host == url.split("@")[-1].split("//")[-1].split(":")[0]
+    assert "secret" not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "url", ["redis://127.0.0.1:6379", "redis://localhost:56380/14", "redis://[::1]:6379"]
+)
+def test_a_harness_runs_against_a_redis_on_this_machine(url: str) -> None:
+    settings = load_settings(Environment.TEST).model_copy(update={"redis_url": url})
+
+    assert isinstance(harness_redis(settings), RedisConnection)

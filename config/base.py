@@ -400,6 +400,20 @@ class AppSettings(BaseSettings):
     charged exactly what was generated (§18.5): that was their dial's choice, and it is
     the same exact charge every other turn carries."""
 
+    inference_max_output_tokens_router: int = Field(default=4_096, gt=0)
+    """The router's own output bound (§10.2), tighter than its rung's
+    `inference_max_output_tokens_low`. **[DECIDED — founder, 2026-10-22]**
+
+    The router shares the `low` rung with the memory judge and titling, whose cap is 16,000.
+    The router's answer is a short JSON object. Across the 811 cases `tools.router_eval`
+    measured after the 2026-10-22 instruction revision, the longest was 1,199 tokens. Before
+    that revision, about 1 router call in 125 ran away: 9 of 1,157 recorded calls generated
+    to 16,000 tokens, and the turn waited 160 to 415 s before falling back to unclassified
+    retrieval (`eval/router/`, `eval/papers/free-stack-v2/router-*.jsonl`). At 4,096, 3.4
+    times the longest healthy answer, no healthy call is cut, and a runaway costs its turn
+    about 40 to 100 s rather than minutes. It still falls back, as before. The memory judge
+    and titling keep 16,000."""
+
     embedding_model: str | None = None
     """Provider-served embedding model, dimension ceiling 2000 (§32.14)."""
 
@@ -641,8 +655,9 @@ class AppSettings(BaseSettings):
     (`retrieval_reranker_base_url`) on the same provider account the text and visual embedders
     already use, reached over that account's native `/v1/inference/{model}` rerank contract
     exactly as `VisualEmbeddingClient` reaches its own: a second route on one account, not a
-    second provider relationship. A warm GPU scores the whole shortlist in tens of milliseconds,
-    well inside the budget.
+    second provider relationship. Measured on that route, forty documents take 1.3 s at the
+    median and up to 4.8 s (`eval/launch/rerank_latency.json`) — inside the budget, and bounded
+    by what each rung has left (`retrieval_reranker_timeout_seconds`).
 
     **When it is set, use a multilingual reranker.** `Qwen/Qwen3-Reranker-0.6B` is served on that
     account at the same $0.01 per million input tokens the embedders cost, and the Qwen3 reranker
@@ -678,21 +693,37 @@ class AppSettings(BaseSettings):
     Resolved per request from a reference rather than read as a literal (§9.3, §21.1), and named in
     an error only as its variable name."""
 
-    retrieval_reranker_timeout_seconds: float = Field(default=3.0, gt=0.0)
-    """How long one hosted rerank call may take before the stage keeps the produced order.
+    retrieval_reranker_timeout_seconds: float = Field(default=5.0, gt=0.0)
+    """The longest one rerank call may take before the stage keeps the produced order — a
+    ceiling; each call is also bounded by what its rung has left (`rerank.bounded`).
 
-    **A hard per-call budget, deliberately short relative to the eight-second descent.** The
-    reranker runs inside one rung's own timeout, so a slow endpoint must degrade the *ordering* —
-    which `rerank.py` already does on every failure path — rather than consume the rung's deadline
-    and turn a quality stage into a retrieval `error`. Three seconds leaves the fan-out and the
-    remaining rungs their share; a warm GPU answers the whole shortlist in tens of milliseconds, so
-    this is a ceiling rather than a target."""
+    **Five seconds, because that is what the route takes.** Measured on production-shaped
+    payloads, forty documents take 1.3 s at the median and up to 4.8 s, and none of 80 calls took
+    longer (`eval/launch/rerank_latency.json`). The earlier three seconds rested on "a warm GPU
+    answers the whole shortlist in tens of milliseconds", which this route does not, and it kept
+    the unreranked order on 21 of 106 English turns of the 2026-10-20 gold generation.
+
+    **The rung's deadline is what makes a longer ceiling safe.** The reranker runs inside one
+    rung's own timeout, so a slow endpoint must degrade the *ordering* — which `rerank.py` does on
+    every failure path — rather than consume the rung's deadline and turn a quality stage into a
+    retrieval `error`. Every caller passes its deadline, so the stage uses the time the descent
+    already allows and never extends it."""
 
     retrieval_reranker_max_retries: int = Field(default=2, ge=0)
     """Retries on a transient rerank failure (429, 500, 502, 503, 504) before the stage keeps the
     produced order — the same retryable set and posture `VisualEmbeddingClient` uses, because it is
     the same provider account and the same failure modes, and a rerank that fails must cost the
     ordering rather than the answer (§10.5)."""
+
+    retrieval_reranker_hedge_seconds: float | None = Field(default=1.5, gt=0)
+    """How long a hosted rerank request may go unanswered before one duplicate is sent, and
+    whichever answers first is used (`rerank.HostedReranker._post`); `None` sends none.
+
+    Rerank latency is the provider's, not the payload's. In the 2026-10-22 replay of the gold
+    turns, two-document reranks ran from 0.4 s to the 5 s ceiling, and the same small call took
+    0.31 s at the median on a warm connection. 1.5 s sits above the warm p90 (0.54 s) and the
+    cold p90 (1.18 s), so a duplicate goes out on about a fifth of calls. Simulated over the
+    replay's latencies, it cuts five-second outcomes about tenfold. The order is unchanged."""
 
     retrieval_rerank_candidates: int = Field(default=40, gt=0)
     """How many candidates the rerank stage is asked to score, at most (§10.5).

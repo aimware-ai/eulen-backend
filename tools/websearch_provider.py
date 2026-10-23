@@ -89,7 +89,6 @@ from typing import Any, Final
 from config import Environment, load_settings
 from eulen.analytics.activity import Activity
 from eulen.analytics.vendors import billed_as
-from eulen.data.redis import RedisConnection
 from eulen.knowledge.external import boundary
 from eulen.knowledge.external.fetch import BrowserFetcher, FetchLadder, NoBilledRungs
 from eulen.knowledge.external.firecrawl import FirecrawlClient
@@ -101,6 +100,7 @@ from eulen.knowledge.external.websearch import MAX_FETCHES, BraveSearch, TavilyS
 from eulen.knowledge.runtime import build_fetch_policy, build_host_throttle
 from tools import clients
 from tools.paths import REPOSITORY_ROOT, recorded
+from tools.scratch import harness_redis
 from tools.spend import DevelopmentSpend
 from tools.spend import recorder as spend_recorder
 
@@ -508,7 +508,7 @@ async def run(args: argparse.Namespace) -> int:
     if brave_key:
         providers.append(BraveSearch(brave_key, client=http, policy=policy))
 
-    redis = RedisConnection(settings)
+    redis = harness_redis(settings)
     ladder = FetchLadder(
         policy=policy,
         # The product's own throttle object, from the product's own constructor: the run has

@@ -138,7 +138,7 @@ provider account the text and visual embedders already use and configured by
 `retrieval_reranker_base_url` + `retrieval_reranker_model` + a credential that falls back to
 `inference_api_key` — a second route on one account, not a second provider relationship, exactly as
 `VisualEmbeddingClient` already does. A warm GPU scores the whole shortlist in tens of milliseconds,
-inside the eight-second descent. The candidate bound is now enforced on the corpus rung as well
+inside the eight-second descent. **[Correction of record, 2026-10-21: measured on this route with production-shaped payloads, forty documents take 1.3 s at the median and up to 4.8 s, not tens of milliseconds — `eval/launch/rerank_latency.json`. The adoption stands; the three-second bound it shipped with did not, and is now a 5 s ceiling bounded by each rung's deadline.]** The candidate bound is now enforced on the corpus rung as well
 (`ranking.rank`), the call carries its own hard timeout so a slow route degrades the ordering rather
 than the rung, and every failure path keeps the produced order. `rerankers` is retained as the
 in-process alternative for a deployment with a transformer runtime on the host. The measurement that
@@ -152,7 +152,7 @@ the default is hosted rather than local. **(CLOSED — C3.)**
 | In-process CPU (the original default) | **Rejected** | The measurement above: ~2.4 s/candidate, ~93 s at forty. Independently, the `api` image installs no transformer runtime (`transformers`/`torch` live in the `ingest` group), so the stage could not load on the request path at all. |
 | A smaller or quantised CPU cross-encoder | **Rejected** | Even at a quarter of the size the arithmetic is tens of seconds at forty candidates, and a small multilingual model gives up the Arabic quality that is half the product — a dependency class (`onnxruntime` plus model artifacts on every replica) for a stage fusion already carries. |
 | Self-hosted GPU, dedicated GPU host, serverless GPU | **Accepted as configuration** | All three expose the same rerank contract, so pointing `RETRIEVAL_RERANKER_BASE_URL` at a HuggingFace TEI server, a dedicated GPU box or a serverless GPU endpoint uses the identical client. The one caveat is a serverless cold start: keep the endpoint warm, or the call degrades to the fused order inside its timeout — which is a ranking cost, never an outage. |
-| Hosted rerank route on the existing inference account | **Adopted (default)** | Warm GPU answers in tens of milliseconds; the account is already held and its key already resolved per request (§9.3); the catalogued price is **$0.010 per 1M input tokens**, identical to the embedders; and it is the same native `/v1/inference/{model}` shape the visual embedder already reaches. No new vendor, credential or contract. |
+| Hosted rerank route on the existing inference account | **Adopted (default)** | Warm GPU answers in tens of milliseconds (corrected 2026-10-21: 1.3 s median, 4.8 s max for forty documents, `eval/launch/rerank_latency.json`); the account is already held and its key already resolved per request (§9.3); the catalogued price is **$0.010 per 1M input tokens**, identical to the embedders; and it is the same native `/v1/inference/{model}` shape the visual embedder already reaches. No new vendor, credential or contract. |
 | A third-party rerank API (Cohere, Jina, Voyage, …) | **Supported, not default** | The same variables reach it when a deployment prefers its own vendor. It is a route, so it is a configuration change rather than a code change (§30.3), and an indexed `results` body is understood as well as the positional one. |
 | A different cross-encoder model | **Configuration** | The identifier is a variable (§30.3); the default is multilingual and any model the configured route serves can be named instead. The one hard constraint is multilingual: an English-only cross-encoder scoring Arabic pairs would score noise — worse than the fused order, because it would look like a ranking. |
 | Removing the stage entirely | **Rejected** | Fusion already carries an order, but the measured English nDCG gain is real and separated (+0.160 [+0.080, +0.239] at ten candidates). With latency no longer binding, there is no reason to give it up. |
@@ -206,7 +206,8 @@ graded run has yet had it answering. That is a measurement owed, not a block (§
    eight-second rung. Default unset (§2). This reverses a change I made earlier on reasoning rather
    than measurement. **Resolved 2026-09-29:** the stage ships as a hosted GPU route, where the
    latency is tens of milliseconds — the CPU number was never a reason to give up the stage, only a
-   reason not to run it in-process (§2).
+   reason not to run it in-process (§2). (Corrected 2026-10-21: 1.3 s at the median and up to
+   4.8 s for forty documents, `eval/launch/rerank_latency.json`.)
 3. **Ungraded works were scored as irrelevant** in the translated arm, overstating its failure by
    0.100. Fixed by a grading step; the failure is real but half as large.
 4. **A sub-agent's rerank grades used a second grader** (`free_stack_rerank`). Grades from two

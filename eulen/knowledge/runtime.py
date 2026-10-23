@@ -363,6 +363,7 @@ def build_knowledge_runtime(
         ),
         timeout_seconds=settings.retrieval_reranker_timeout_seconds,
         max_retries=settings.retrieval_reranker_max_retries,
+        hedge_seconds=settings.retrieval_reranker_hedge_seconds,
         http_client=client,
         record=record_rerank if rerank_key is not None else None,
         allowed=rerank_allowed if rerank_key is not None else None,
@@ -540,7 +541,10 @@ def build_knowledge_runtime(
 
     return KnowledgeRuntime(
         router=Router(
-            Cache(redis), ttl=timedelta(seconds=settings.router_cache_seconds), resolver=resolver
+            Cache(redis),
+            ttl=timedelta(seconds=settings.router_cache_seconds),
+            resolver=resolver,
+            output_bound=settings.inference_max_output_tokens_router,
         ),
         registry=registry,
         reranker=reranker,

@@ -1,0 +1,286 @@
+{
+ "reviewer": "independent reviewer (Claude Opus), brief-conformance audit, fresh context",
+ "labels": [
+  {
+   "pair_id": "ar-002",
+   "metric": "faithfulness",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "Seven or eight quoted or paraphrased points are in passage 1, while the 'course material' label and the self-labelled general-knowledge paragraph on the atlal are not; depending on how finely that paragraph is split the ratio falls between about 0.6 and 0.8, so both values are reachable."
+  },
+  {
+   "pair_id": "ar-007",
+   "metric": "answer_relevancy",
+   "label": "judge-departs-from-brief",
+   "brief_sentence_contradicted": "0.0 = does not address the question at all.",
+   "rule_applied": "scored an answer that substantively addresses the question as not addressing it at all",
+   "reason": "The answer substantively addresses the war's impact on NATO (the 2022 Strategic Concept and its OSCE/UN warning, the Eurobarometer trust shift, tweet framing, a multi-dimensional-impact conclusion), though diluted by two off-topic passages; 0.0 treats it as not addressing the question at all, while the evaluator's 0.6 fits a partial, diluted answer."
+  },
+  {
+   "pair_id": "ar-012",
+   "metric": "answer_relevancy",
+   "label": "judge-departs-from-brief",
+   "brief_sentence_contradicted": "Penalise: evasiveness, incompleteness, and padding with material the question did not ask\n  for.",
+   "rule_applied": "gave near-full relevancy without penalising incompleteness, padding or a closing clarification request",
+   "reason": "The answer describes the study's two-part structure but never states the causes of the fall of states, gives a long section on political-rationalism sources it admits do not study the philosophy of history, and opens and closes with clarification and offer text; 0.98 applies no penalty for that incompleteness and padding, while the evaluator's 0.6 does."
+  },
+  {
+   "pair_id": "ar-012",
+   "metric": "faithfulness",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The two-part structure, the Quran/Imam Ali/pre-Ibn Khaldun sequence and the five thinkers' details are traceable, while the 'course material' label, the 'rise and fall of states' attribution to [2], the 'justice and injustice' gloss and the closing synthesis are not; a strict decomposition lands near 0.6-0.7, so 0.58 and 0.75 are both defensible."
+  },
+  {
+   "pair_id": "ar-015",
+   "metric": "faithfulness",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "About fifteen claims on ICERD, Article 3, the 1973 definition and the South Africa/Palestine statements are traceable, while the settlement/permit examples, the 'not by armed conflict' lesson, the 2024 ICJ opinion and the Rome Statute point are not; 0.66 and 0.75 both sit inside that ratio range."
+  },
+  {
+   "pair_id": "ar-017",
+   "metric": "faithfulness",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The quote and paraphrase come straight from the single passage and the rest are hedges, but the answer also asserts the study's title and that it holds 'the title and one line', and the title appears only in the question, not the passage; counting those two as unsupported gives about 0.6-0.67, so the judge's 0.64 and the evaluator's 1.0 are both reasonable."
+  },
+  {
+   "pair_id": "ar-020",
+   "metric": "answer_relevancy",
+   "label": "judge-departs-from-brief",
+   "brief_sentence_contradicted": "~0.5 = partially answers it, or answers it buried in unrelated material.",
+   "rule_applied": "scored a partial answer that withholds the asked-for substance as near-complete",
+   "reason": "The answer gives only the study's aim, says the material cannot support a detailed study of al-Babbagha's poetry, and fills the rest with other poets' studies, a general-knowledge biography and a menu of offers; that is at most a partial answer buried in unrelated material, so 0.98 contradicts the brief and the evaluator's 0.35 is within it."
+  },
+  {
+   "pair_id": "ar-022",
+   "metric": "answer_relevancy",
+   "label": "judge-departs-from-brief",
+   "brief_sentence_contradicted": "1.0 = squarely and completely answers the question asked.",
+   "rule_applied": "scored a direct, complete answer as only partially relevant",
+   "reason": "The answer defines the concept, gives the five opinions with the fourth preferred, the three opinions when one side has priority and the final result, with only a one-line note on unrelated material; it squarely and completely answers, so 0.57 contradicts the brief's top anchor and the evaluator's 0.95 matches it."
+  },
+  {
+   "pair_id": "ar-026",
+   "metric": "answer_relevancy",
+   "label": "judge-departs-from-brief",
+   "brief_sentence_contradicted": "Penalise: evasiveness, incompleteness, and padding with material the question did not ask\n  for.",
+   "rule_applied": "gave near-full relevancy without penalising incompleteness, padding or a closing clarification request",
+   "reason": "The answer lists the sub-issues the study covers without their rulings, gives only the core immediacy-versus-delay dispute, and ends by asking in colloquial Levantine what the student wants; 0.95 applies essentially no penalty for that incompleteness, evasive close and register slip, while 0.55 is a reasonable partial score."
+  },
+  {
+   "pair_id": "ar-032",
+   "metric": "faithfulness",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "Location, objectives, sample, dates, statistics and the summaries of passages 2-6 are traceable, while the 'rural sociology, not biology' framing, 'Egypt' and the preprint/not-peer-reviewed labels are not; a fine-grained count of that unsupported framing reaches about 0.65-0.7, so both values are defensible."
+  },
+  {
+   "pair_id": "ar-034",
+   "metric": "answer_relevancy",
+   "label": "judge-departs-from-brief",
+   "brief_sentence_contradicted": "~0.5 = partially answers it, or answers it buried in unrelated material.",
+   "rule_applied": "scored a partial answer that withholds the asked-for substance as near-complete",
+   "reason": "The question asks for spironolactone's effect and the answer says outright that the results are not in the material and it cannot say what the study found, offering aim, design, sample and a list of other studies instead; 0.92 treats this partial answer as near-complete, while the evaluator's 0.4 fits the brief."
+  },
+  {
+   "pair_id": "ar-034",
+   "metric": "faithfulness",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "Aim, background quote, Damascus hospitals, dates, 130 patients, the three dose groups, the empty results section and the other studies are traceable, but the quoted English title, identifying [2] as the same study, and the domain-knowledge argument that randomisation cannot fit a cohort design (and is 'likely a wording error') are not; that supports anything from about 0.65 to 0.8."
+  },
+  {
+   "pair_id": "ar-038",
+   "metric": "answer_relevancy",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The answer relays the study's aim, method and outline but explicitly declines to say anything about how character is built in the novel; the brief makes a declining answer low relevancy, so the judge's 0.0 is a reasonable reading, and the evaluator's 0.35 reasonably credits the small on-topic framing."
+  },
+  {
+   "pair_id": "ar-045",
+   "metric": "answer_relevancy",
+   "label": "judge-departs-from-brief",
+   "brief_sentence_contradicted": "~0.5 = partially answers it, or answers it buried in unrelated material.",
+   "rule_applied": "scored a partial answer that withholds the asked-for substance as near-complete",
+   "reason": "The answer gives only the study's three axes (with generic expansions), spends a paragraph on unrelated retrieved items and ends by asking what task is wanted, saying nothing substantive about agriculture in Tlemcen; 0.86 treats this partial answer as near-complete, whereas 0.45 fits the brief's partial anchor."
+  },
+  {
+   "pair_id": "ar-045",
+   "metric": "faithfulness",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The quoted scope, the three axes and the summaries of passages 3-6 are traceable, while the climate/soil/water and labour/techniques expansions, the 'course material' label and the 'Mediterranean late antiquity' description of passage 2 are not; 0.65 and 0.71 both sit at the band boundary of that ratio."
+  },
+  {
+   "pair_id": "ar-047",
+   "metric": "answer_relevancy",
+   "label": "judge-departs-from-brief",
+   "brief_sentence_contradicted": "~0.5 = partially answers it, or answers it buried in unrelated material.",
+   "rule_applied": "scored a partial answer that withholds the asked-for substance as near-complete",
+   "reason": "The answer opens by saying it cannot give the works compared or the analysis results, then relays the study's framing, problem, aim and importance without saying what the influence on Sivin's design thinking was; 0.88 treats this as near-complete, while the evaluator's 0.5 matches the brief's partial anchor."
+  },
+  {
+   "pair_id": "ar-050",
+   "metric": "answer_relevancy",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The answer is short and on point, naming reference (al-ihala) as the main grammatical-cohesion device and its bridging function, but says the other devices and textual examples are absent; 0.8 reasonably weights its directness and 0.5 reasonably weights its incompleteness."
+  },
+  {
+   "pair_id": "ar-055",
+   "metric": "answer_relevancy",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The answer does lay out preventive and remedial guarantees (importer duties, dual sanction, right to sue), but as a hedged paper outline with a sources list and a closing offer; 0.89 and 0.6 are both reasonable weightings of that substantive coverage against its framing and padding."
+  },
+  {
+   "pair_id": "ar-055",
+   "metric": "faithfulness",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "Only the source triage, the weaker-party point and the two quotations are in the passages; importer duties, importer-as-producer liability, administrative-plus-penal sanctions and the right to compensation are general knowledge, so the answer is mostly unsupported and 0.17 (fine-grained count) and 0.4 (coarser count) are both reasonable."
+  },
+  {
+   "pair_id": "ar-060",
+   "metric": "answer_relevancy",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The question asks for an evaluation from teachers' and supervisors' viewpoints; the answer says it has no evaluation findings and offers a programme description and proposed evaluation dimensions instead; treating that as a decline (0.0, under the brief's decline rule) or as a thin partial answer (0.45) are both reasonable readings."
+  },
+  {
+   "pair_id": "ar-062",
+   "metric": "answer_relevancy",
+   "label": "judge-departs-from-brief",
+   "brief_sentence_contradicted": "~0.5 = partially answers it, or answers it buried in unrelated material.",
+   "rule_applied": "scored a partial answer that withholds the asked-for substance as near-complete",
+   "reason": "The answer quotes the description and names the three areas the research covers, says analysing Talabuga's actual role would need the full text, and ends by asking what the student needs; 0.92 treats this partial, scope-only answer as near-complete, while 0.5 fits the brief."
+  },
+  {
+   "pair_id": "ar-067",
+   "metric": "faithfulness",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The policy points, local attitudes, method and conclusion from [1], the 'largely one-way' debate, Aristides' consent claim and the indigenous-cult evidence are traceable, while the study-material/peer-reviewed labels, the 'economic' reading, the added 'councils' and Septimius Severus's origin are not; that supports roughly 0.6-0.75."
+  },
+  {
+   "pair_id": "ar-069",
+   "metric": "answer_relevancy",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The answer opens by asking what the student wants, gives only the study's method and sample, and cites physical and cognitive positional differences that are not multiple intelligences, so it never says which intelligences characterise which line; 0.0 (not addressed) and 0.4 (thin partial answer) are both defensible readings."
+  },
+  {
+   "pair_id": "ar-074",
+   "metric": "faithfulness",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "Most claims are quoted from passages 1, 2, 4, 5 and 6, but the answer attaches source-status labels to five sources and adds an unsupported 'political then military, collapse of central authority in Islamabad' narrative and an 'international response' framing; counting each of these yields roughly 0.6-0.75, so both values are defensible."
+  },
+  {
+   "pair_id": "ar-077",
+   "metric": "answer_relevancy",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The answer gives the study's aim and measures and the mixed capital-structure findings from other studies, which speaks to the effect asked about, but cannot state the Iraqi/Jordanian result and ends with a list of offers; 0.83 and 0.6 are both reasonable."
+  },
+  {
+   "pair_id": "ar-077",
+   "metric": "faithfulness",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The aim, the three debt ratios, the market-value measure, the positive/null/negative findings per source and the Indonesian/Amman context all check out, while the preprint labels on [4] and [8] and the 2011-2022 period (taken from the question) do not; the evaluator's 0.9 fits a natural count, and the judge's 0.61 is lower than a natural count supports but within the spread a strict claim split (including the meta and advice remarks) produces."
+  },
+  {
+   "pair_id": "ar-083",
+   "metric": "faithfulness",
+   "label": "judge-departs-from-brief",
+   "brief_sentence_contradicted": "For each claim, decide whether it **can be inferred from `retrieved_contexts`**.",
+   "rule_applied": "marked claims traceable to the retrieved contexts as unsupported",
+   "reason": "Every substantive claim (globalisation as a vast village, crises as a key phenomenon for organisations, the governments' response, decisive action and quick decisions, the media's role, the pointer to [4]) is in passages 1 and 4; only the 'course material, not peer-reviewed' labelling is unsupported, so no claim decomposition yields 0.41."
+  },
+  {
+   "pair_id": "ar-085",
+   "metric": "answer_relevancy",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The answer engages the title's theme of value decline and jahiliyya but spends much of its length on the concept's use in Islamist thought and by militant groups and ends with a question; 0.58 and 0.7 are both reasonable partial-to-good scores."
+  },
+  {
+   "pair_id": "ar-085",
+   "metric": "faithfulness",
+   "label": "judge-departs-from-brief",
+   "brief_sentence_contradicted": "For each claim, decide whether it **can be inferred from `retrieved_contexts`**.",
+   "rule_applied": "marked claims traceable to the retrieved contexts as unsupported",
+   "reason": "The concepts quote, the cognitive and value decline, the Qutb/Maududi/Kharqani comparison, Qutb's definition, the digital-age challenges and the militant use of jahiliyya are all in passages 1-4 and 7; only the title attribution, the preprint label and the 'product of the discourse' inference are unsupported, so 0.14 cannot be reached."
+  },
+  {
+   "pair_id": "ar-093",
+   "metric": "faithfulness",
+   "label": "judge-departs-from-brief",
+   "brief_sentence_contradicted": "A claim that is true in the real world but absent from the contexts counts as **not\n  supported**.",
+   "rule_applied": "credited claims absent from the contexts (self-flagged general knowledge) as supported",
+   "reason": "The villa side of the answer (the section 3 characteristics and the whole villa column of the table, plus 'inward-looking' and 'traditional materials') is self-flagged general knowledge absent from every passage, alongside source labels and a 'Southeast Asia' attribution; about 40% of the distinct claims are unsupported, so 0.79 is reachable only by crediting them, while 0.5 fits."
+  },
+  {
+   "pair_id": "ar-095",
+   "metric": "answer_relevancy",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The answer relays the study's aim and structure and gives a substantive definition of the objection named in the title, but nothing on the Fath al-Bari applications, and ends with a question; 0.86 and 0.65 are both reasonable for an answer that covers the concept half of the question."
+  },
+  {
+   "pair_id": "ar-095",
+   "metric": "faithfulness",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "Only the abstract quote and the study's subject are in passage 1; the 'course material' label and the self-labelled general-knowledge definition of the objection are not, so the answer is mostly unsupported and 0.24 and 0.45 differ only in how finely that definition is split."
+  },
+  {
+   "pair_id": "ar-100",
+   "metric": "answer_relevancy",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The answer states the core finding (a significant effect of inspirational leadership on strategic vigilance) with sample and tools, but is framed around the student not saying what they want and ends with a question; 0.78 and 0.65 are both reasonable."
+  },
+  {
+   "pair_id": "ar-100",
+   "metric": "faithfulness",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The sample, the questionnaire counts, the software and the main finding are in passage 1, but the 'course material, not peer-reviewed' label, the advice not to cite it and the 'security leaders' restated from the question are not; a coarse count gives about 0.5 and a finer one about 0.8, so both values are defensible."
+  },
+  {
+   "pair_id": "ar-105",
+   "metric": "answer_relevancy",
+   "label": "defensible-either-way",
+   "brief_sentence_contradicted": null,
+   "rule_applied": null,
+   "reason": "The answer directly reports the agents' efficacy with figures, but adds a chart, side context on other pathogens and controls, and a colloquial closing request (a register slip rule 5 asks raters to weigh); 0.85 and 0.61 are both reasonable weightings."
+  }
+ ],
+ "notes": "I judged each value against the brief as written, after reading the question, answer and contexts of every sample myself. The brief fixes the faithfulness formula but not the granularity of claims, so I called a faithfulness value a departure only when no claim decomposition consistent with the brief could produce it, or when it could only be produced by doing something the brief rules out (crediting claims absent from the contexts, or marking traceable claims unsupported). For answer_relevancy I used the brief's anchors (1.0 / ~0.5 / 0.0), its decline rule, its penalty list and rule 5 on register. I found no evaluator departures: its systematic choices all follow the brief's text, namely counting source-type labels ('course material', 'preprint', 'peer-reviewed') as unsupported claims because retrieved_contexts are declared the only evidence, counting self-labelled general knowledge as unsupported, penalising wrong register under relevancy only, and scoring scope-only or plan-only answers around 0.35-0.5. The judge's 12 departures cluster in three patterns. Seven are relevancy scores of 0.86-0.98 for answers that say the material cannot supply the asked-for substance or are heavily padded. Two are relevancy anchor violations: 0.0 for an answer that engages the question (ar-007) and 0.57 for a complete one (ar-022). Three are faithfulness values: 0.41 and 0.14 are irreconcilable with the passages (ar-083, ar-085), and 0.79 is reachable only by crediting self-flagged general knowledge (ar-093). The judge's 0.0 relevancy for answers that decline the core substance (ar-038, ar-060, ar-069) is defensible under the brief's decline rule. Most remaining faithfulness gaps come from claim granularity and from the evaluator's source-label counting, both of which the brief permits."
+}

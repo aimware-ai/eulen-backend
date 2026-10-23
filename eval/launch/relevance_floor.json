@@ -1,5 +1,5 @@
 {
-  "derived_at": "2026-10-18T13:28:32.070388+00:00",
+  "derived_at": "2026-10-21T03:18:33.471685+00:00",
   "founder_decision": "F1 (2026-10-18): the floor ships at 0.42. The founders chose the production-balanced operating point over the perfect-grounding point (0.28), the maximum-fallback point (0.46), and separate per-pipeline floors, on the trade measured under `trade_off`.",
   "k": 8,
   "languages": {
@@ -444,8 +444,8 @@
       ],
       "ordering": {
         "absolute": {
-          "ndcg_at_k": 0.8706214997461145,
-          "recall_at_k": 0.976303317535545
+          "ndcg_at_k": 0.8729911679925599,
+          "recall_at_k": 0.981042654028436
         },
         "shipped": {
           "ndcg_at_k": 0.8532011856579431,
@@ -454,6 +454,10 @@
         "shipped_lexical_only": {
           "ndcg_at_k": 0.7512118439800431,
           "recall_at_k": 0.9478672985781991
+        },
+        "similarity_ordered": {
+          "ndcg_at_k": 0.8478927660053218,
+          "recall_at_k": 0.981042654028436
         }
       },
       "pairs": 211,
@@ -536,12 +540,12 @@
         {
           "answerable_grounding": 0.995260663507109,
           "floor": 0.3,
-          "unanswerable_fallback": 0.2654028436018957
+          "unanswerable_fallback": 0.26066350710900477
         },
         {
           "answerable_grounding": 0.990521327014218,
           "floor": 0.32,
-          "unanswerable_fallback": 0.39336492890995256
+          "unanswerable_fallback": 0.3886255924170616
         },
         {
           "answerable_grounding": 0.990521327014218,
@@ -1126,6 +1130,10 @@
         "shipped_lexical_only": {
           "ndcg_at_k": 0.7209516060502692,
           "recall_at_k": 0.9238095238095239
+        },
+        "similarity_ordered": {
+          "ndcg_at_k": 0.8768299055814299,
+          "recall_at_k": 0.9714285714285714
         }
       },
       "pairs": 105,
@@ -1208,7 +1216,7 @@
         {
           "answerable_grounding": 0.9904761904761905,
           "floor": 0.3,
-          "unanswerable_fallback": 0.38095238095238093
+          "unanswerable_fallback": 0.37142857142857144
         },
         {
           "answerable_grounding": 0.9809523809523809,
@@ -1788,8 +1796,8 @@
       ],
       "ordering": {
         "absolute": {
-          "ndcg_at_k": 0.852305668699471,
-          "recall_at_k": 0.9905660377358491
+          "ndcg_at_k": 0.8570226498315465,
+          "recall_at_k": 1.0
         },
         "shipped": {
           "ndcg_at_k": 0.8183777933756945,
@@ -1798,6 +1806,10 @@
         "shipped_lexical_only": {
           "ndcg_at_k": 0.7811866079670833,
           "recall_at_k": 0.9716981132075472
+        },
+        "similarity_ordered": {
+          "ndcg_at_k": 0.8192286183120073,
+          "recall_at_k": 0.9905660377358491
         }
       },
       "pairs": 106,
@@ -1885,7 +1897,7 @@
         {
           "answerable_grounding": 1.0,
           "floor": 0.32,
-          "unanswerable_fallback": 0.3207547169811321
+          "unanswerable_fallback": 0.3113207547169812
         },
         {
           "answerable_grounding": 1.0,
