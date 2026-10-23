@@ -508,6 +508,11 @@ class BalanceMovement(Base, UserScopedMixin):
         Index("ix_balance_movements_user_id_created_at", "user_id", "created_at"),
         UniqueConstraint("op_id", name="uq_balance_movements_op_id"),
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_balance_movements_user_id_users"),
+        ForeignKeyConstraint(
+            ["reservation_id"],
+            ["credit_ledger.reservation_id"],
+            name="fk_balance_movements_reservation_id_credit_ledger",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -532,12 +537,8 @@ class BalanceMovement(Base, UserScopedMixin):
     a settle — where the reservation appears in `op_id` and in `reference` instead, because
     those effects are addressed by an action rather than *of* one.
 
-    **Not a foreign key**, for the reason `generations.reservation_id` is not one:
-    `credit_ledger` is append-only, and a row recording what happened must not become
-    undeletable because a metering record enforces it. The apply is what keeps the
-    reference honest rather than a constraint: it writes the row this points at and
-    refuses a missing or no-longer-open one (`ledger.admit`, `ledger.extend_hold` raise
-    `LookupError`)."""
+    A real foreign key rather than a name in `reference`: the apply writes the row this
+    points at, and a hold whose action does not exist is a row that must not be applied."""
 
     pool: Mapped[Pool | None] = mapped_column(_enum(Pool, "credit_pool"), nullable=True)
     """Which window pair this effect lands on. Null when it lands on the overage ledger and
