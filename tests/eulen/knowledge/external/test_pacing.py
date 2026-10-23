@@ -10,6 +10,7 @@ clock that the script cannot see.
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Awaitable
 from typing import Any, Final, cast
 
@@ -37,9 +38,16 @@ from eulen.security.ratelimit import TokenBucket
 
 pytestmark = pytest.mark.usefixtures("redis")
 
-VENDOR: Final = "test"
+VENDOR: Final = os.environ.get("PYTEST_XDIST_WORKER", "serial") + "_test"
 """The vendor every case here declares for itself, so a rate can be precise rather than a
-vendor's published one. `POLICIES`' own rows are asserted structurally below."""
+vendor's published one. `POLICIES`' own rows are asserted structurally below.
+
+The worker's name is in it because every case here reserves against the one hash its vendor
+names, and `-n 4 --dist worksteal` runs cases from a single file on different workers at the
+same time: one case's `fresh()` dropped the tokens another had just spent, so which cases
+failed changed on every run — 34 passed at `--dist loadfile`, and 1, 6 and 2 failed on three
+consecutive `--dist worksteal` runs. A worker still runs its own cases one after another, so
+this is the only sharing there was to remove."""
 
 
 def pacer(
