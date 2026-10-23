@@ -215,10 +215,6 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "credit_pool",
         "credit_action",
         "credit_ledger_status",
-        # 0046 — the movement ledger's two (§4.4, §18.5): what a movement asks of the
-        # bucket, and where it currently stands.
-        "balance_movement_kind",
-        "balance_movement_state",
         # Phase 5 — §9.5's dial, on `users` (§4.2).
         "reasoning_temperature",
         # Phase 6 — §7's conversation model and §11.2's memory rows.
@@ -294,6 +290,10 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         # How a generation ended and why it failed (§20.5, §25.3): the diagnostic class of a
         # provider failure, kept apart from the typed code a client is told.
         "failure_cause",
+        # §4.4's durable intent for one economic effect: what it is — owed or asked for —
+        # and where it stands (§18.6, §23.3).
+        "balance_movement_kind",
+        "balance_movement_state",
     }
     assert after_types == set()
 
@@ -340,10 +340,6 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "credit_ledger",
         "overage_purchases",
         "stripe_events",
-        # 0046 — §4.4's movement ledger: one durable intent per economic effect, written in
-        # the transaction that authorises it so the post-commit apply survives a rollback
-        # and a replay (§18.5, §23.3).
-        "balance_movements",
         # Phase 6 — §4.2's `chat` domain as far as §7 owns it, and §11.2's one memory
         # table.
         "threads",
@@ -433,6 +429,10 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "turn_requests",
         # §18.6's exact charges: one row per cost an action caused, priced and attributed.
         "ledger_lines",
+        # §4.4's durable intent for every economic effect (§18.6, §23.3): one row per
+        # operation, inserted beside the write that authorised it and applied to the live
+        # balances only after that transaction commits.
+        "balance_movements",
     }
 
 
