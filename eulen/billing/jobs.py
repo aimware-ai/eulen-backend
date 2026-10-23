@@ -18,6 +18,15 @@ silently never happened (§24.3). The exception is re-raised so the worker's bou
 backoff gets its turn (`eulen/worker.py`'s `retrying`), and the sweeper picks the row up
 again afterwards regardless.
 
+**The sweeper's retries are durable and separately budgeted.** A transient processor
+failure used to consume a ten-attempt budget shared with the worker's own fast retries, so
+~25 minutes of Stripe being unreachable stopped the event being retried at all — silently,
+while it still looked pending. `recovery_attempts`, `next_attempt_at` and `exhausted_at`
+make that a real schedule with an alert at the end of it: failures are spaced by
+`RECOVERY_DELAYS` up to `MAX_RECOVERY_ATTEMPTS`, and the last one raises an error rather
+than a shrug. The row is never deleted, so an exhausted event is recoverable after the
+cause is fixed.
+
 **Which queue, and why.** The post-turn class (§24.1), whose contract is "seconds, must
 not block the response" — the closest match by latency requirement to a payment that has
 already been acknowledged and now has to reach a student's entitlements quickly. It is
@@ -67,16 +76,54 @@ for as long as the backlog takes and re-run the whole thing on any failure; a bo
 drains at a steady rate across successive runs.
 """
 
-MAX_ATTEMPTS: Final = 10
-"""Attempts before the sweeper stops re-picking an event.
+RECOVERY_DELAYS: Final = (
+    timedelta(minutes=5),
+    timedelta(minutes=15),
+    timedelta(hours=1),
+    timedelta(hours=3),
+    timedelta(hours=6),
+)
+"""The waits between the sweeper's durable retries of one event, in order.
 
-The row is never deleted and `last_error` keeps saying why, so a genuinely poisoned event
-becomes a visible, queryable fact rather than an infinite loop against the database. Ten
-is well past any transient failure and well short of a permanent one.
+Bounded in both directions, for `eulen.scheduler.retry_delay`'s reasons. The first wait is
+the sweep interval, so a transient failure that has already cleared by the next pass costs
+nothing. The rest widen: a processor that is failing because Stripe is unreachable, or
+because a bug is being deployed past, comes back in minutes at best and hours at worst, and
+retrying every five minutes for two days would be a busy loop wearing a schedule's clothes.
+The ceiling is six hours so a recovered system does not leave a delivered-but-unapplied plan
+change waiting most of a day for its next attempt.
+"""
+
+MAX_RECOVERY_ATTEMPTS: Final = 12
+"""Durable retries before an event is marked exhausted.
+
+Twelve attempts across `RECOVERY_DELAYS` span just over two days — long enough to outlast any
+transient outage or a deploy window, short enough that a permanently poisoned event stops
+consuming a sweep slot within a working week. **Exhaustion is alerted, never silent**
+(`exhausted_at`, and the `logger.error` that sets it): the old budget was ten attempts, which
+a single failing fast path consumed in about twenty-five minutes and then stopped retrying
+without saying so.
+
+`attempts` deliberately does not bound this. It counts failures on both paths, so budgeting
+on it would let the fast path exhaust the retry allowance before the first recovery attempt
+was ever made.
 """
 
 
-async def _process(runtime: BillingRuntime, database: Database, event_id: str) -> bool:
+def recovery_delay(recovery_attempts: int) -> timedelta:
+    """How long to wait after the `recovery_attempts`-th recovery attempt failed.
+
+    Saturates at the last entry rather than growing, so a row that failed more times than the
+    table has entries — which is only reachable if `MAX_RECOVERY_ATTEMPTS` is raised without
+    extending the table — still gets a finite wait instead of an ever-larger one.
+    """
+    index = min(max(recovery_attempts, 1), len(RECOVERY_DELAYS)) - 1
+    return RECOVERY_DELAYS[index]
+
+
+async def _process(
+    runtime: BillingRuntime, database: Database, event_id: str, *, recovering: bool = False
+) -> bool:
     """Apply one persisted event. Returns whether it was processed on this call.
 
     The whole unit of work is one transaction: the plan transition, its
@@ -93,6 +140,12 @@ async def _process(runtime: BillingRuntime, database: Database, event_id: str) -
     it is recorded in a *second* transaction, because the first one has rolled back and
     an attempt count that vanished with the failure it was counting would make a poisoned
     event look untouched on every inspection.
+
+    **`recovering` is the sweeper saying so**, and it is what spends the durable budget: the
+    failure is charged to `recovery_attempts` and the next attempt is scheduled by
+    `recovery_delay`, or the event is marked `exhausted_at` and alerted. The fast path passes
+    nothing, because ARQ already owns that retry budget — charging the same failure to both
+    would spend the durable one inside a minute, which is the defect this replaced.
     """
     try:
         async with database.session() as session:
@@ -112,6 +165,8 @@ async def _process(runtime: BillingRuntime, database: Database, event_id: str) -
             event.processed_at = datetime.now(UTC)
             event.last_error = None
     except Exception as error:
+        now = datetime.now(UTC)
+        exhausted = False
         async with database.session() as recording:
             # Locked, as the success path is: two failures of one event recorded at the
             # same moment would otherwise each read the same count and each write one
@@ -120,6 +175,21 @@ async def _process(runtime: BillingRuntime, database: Database, event_id: str) -
             if failed is not None:
                 failed.attempts += 1
                 failed.last_error = f"{type(error).__name__}: {error}"
+                if recovering:
+                    failed.recovery_attempts += 1
+                    if failed.recovery_attempts >= MAX_RECOVERY_ATTEMPTS:
+                        failed.exhausted_at = now
+                        exhausted = True
+                    else:
+                        failed.next_attempt_at = now + recovery_delay(failed.recovery_attempts)
+        if exhausted:
+            # Error level, which is what reaches Sentry: this is the one failure in the
+            # whole path that no further retry will pick up on its own, so it has to be
+            # something an operator is told about rather than something they may query for.
+            logger.error(
+                "Stripe event exhausted its recovery budget; it will not be retried",
+                extra={"stripe_event_id": event_id},
+            )
         raise
 
     logger.info(
@@ -147,11 +217,12 @@ async def sweep_stripe_events(ctx: dict[str, Any]) -> int:
     """
     runtime: BillingRuntime = ctx[CONTEXT_BILLING]
     database: Database = ctx[CONTEXT_DATABASE]
+    now = datetime.now(UTC)
 
     async with database.session() as session:
         await DueWorkRepository(session).ensure_scheduled(
             SWEEP_STRIPE_EVENTS,
-            datetime.now(UTC) + SWEEP_INTERVAL,
+            now + SWEEP_INTERVAL,
             reference=SWEEP_STRIPE_EVENTS,
         )
 
@@ -161,7 +232,18 @@ async def sweep_stripe_events(ctx: dict[str, Any]) -> int:
                 await session.execute(
                     select(StripeEvent.stripe_event_id)
                     .where(StripeEvent.processed_at.is_(None))
-                    .where(StripeEvent.attempts < MAX_ATTEMPTS)
+                    # Exhausted events are kept, not deleted, so a sweep that ignored the
+                    # mark would retry a poisoned event forever against a table nothing
+                    # prunes. The mark is what makes the retry budget finite *and* the
+                    # event still recoverable by hand.
+                    .where(StripeEvent.exhausted_at.is_(None))
+                    # Null means due. An event that has not failed a recovery attempt yet —
+                    # a fresh row, or one whose worker failed before the sweeper reached it
+                    # — is collected on this pass rather than waiting out a backoff it has
+                    # not earned.
+                    .where(
+                        StripeEvent.next_attempt_at.is_(None) | (StripeEvent.next_attempt_at <= now)
+                    )
                     .order_by(StripeEvent.created_at)
                     .limit(SWEEP_BATCH)
                 )
@@ -173,12 +255,13 @@ async def sweep_stripe_events(ctx: dict[str, Any]) -> int:
     processed = 0
     for event_id in pending:
         try:
-            if await _process(runtime, database, event_id):
+            if await _process(runtime, database, event_id, recovering=True):
                 processed += 1
         except Exception:
-            # One poisoned event must not stop the sweep. It is recorded on its own row
-            # and the next one is attempted; ARQ's retry is for the per-event job, and
-            # this loop's job is to make progress on everything else.
+            # One poisoned event must not stop the sweep. It is recorded on its own row —
+            # including its next attempt, or the exhaustion alert on its last — and the next
+            # one is attempted; ARQ's retry is for the per-event job, and this loop's job is
+            # to make progress on everything else.
             logger.exception(
                 "Stripe event processing failed during sweep",
                 extra={"stripe_event_id": event_id},

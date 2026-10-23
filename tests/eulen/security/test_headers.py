@@ -182,16 +182,47 @@ def test_the_allowed_methods_are_the_ones_the_api_actually_offers() -> None:
 
 def test_the_allowed_request_headers_are_named_rather_than_wildcarded() -> None:
     """Each one is a header §26 actually defines, and the two signed machine surfaces are
-    absent deliberately: an operator's tooling and Track A are not browsers."""
+    absent deliberately: an operator's tooling and Track A are not browsers.
+
+    Exact on purpose. A preflight answers with this set, so a header missing from it is a
+    route a browser cannot call at all — the request never leaves the page. `If-Match`
+    and `X-Device-Signal` were both missing, and both are headers §16.2 and §6.3 define.
+    """
     assert set(ALLOWED_HEADERS) == {
         "Authorization",
         "Content-Type",
         "Idempotency-Key",
+        "If-Match",
         "Last-Event-ID",
+        "X-Device-Signal",
         "X-Turnstile-Token",
     }
     assert "X-Aimware-Signature" not in ALLOWED_HEADERS
     assert "X-Eulen-Admin-Signature" not in ALLOWED_HEADERS
+
+
+def test_a_preflight_permits_the_headers_the_routes_require() -> None:
+    """The wiring half: what the browser is actually told, not just what the constant says.
+
+    A document save sends `If-Match`, and a first authenticated request sends the §6.3
+    device signal. If the preflight does not name them, a browser strips both before the
+    request is sent — and the server sees a save with no concurrency check, or a signup
+    with no device signal, neither of which is an error it can report.
+    """
+    response = bare(origins=("https://eulen.ai",)).options(
+        "/thing",
+        headers={
+            "Origin": "https://eulen.ai",
+            "Access-Control-Request-Method": "PATCH",
+            "Access-Control-Request-Headers": "if-match, x-device-signal",
+        },
+    )
+
+    assert response.status_code == 200
+    allowed = {
+        name.strip().lower() for name in response.headers["access-control-allow-headers"].split(",")
+    }
+    assert {"if-match", "x-device-signal"} <= allowed
 
 
 def test_the_default_profile_configures_no_origin() -> None:
