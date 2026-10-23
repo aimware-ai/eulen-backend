@@ -34,7 +34,7 @@ from sqlalchemy import select
 from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
 from eulen.data.engine import Database
-from eulen.data.scheduling import DueWork
+from eulen.data.scheduling import DueWork, DueWorkRepository
 from eulen.scheduler import (
     MAX_BACKOFF_DOUBLINGS,
     POLL_INTERVAL,
@@ -284,6 +284,42 @@ async def test_a_redelivered_row_produces_one_job(database: Database, queue: Arq
         session.add(DueWork(id=identifier, kind="task.run", reference=reference, next_run_at=PAST))
 
     assert await Dispatcher(database, queue, "dispatcher-b").poll_once(NOW) == 1
+    assert await queue.zcard(JobQueue.SCHEDULED.value) == 1
+    async with database.session() as session:
+        assert (await session.execute(select(DueWork))).scalars().all() == []
+
+
+async def test_a_lost_reply_is_retried_after_its_backoff_and_still_produces_one_job(
+    database: Database, queue: ArqRedis
+) -> None:
+    """A reply that never arrived is not a second execution (§24.3).
+
+    The interleaving: the enqueue reaches Redis, the dispatcher dies before `complete`, and
+    the row is released with a backoff — so the retry carries the same id and the same
+    reference against a *different* `next_run_at`. Keying the job on anything that moves
+    with the retry, the due instant included, would enqueue the work a second time; keyed on
+    the row and its occurrence token it collapses onto the job already in the queue, and the
+    `None` that collapse answers is what settles the row.
+    """
+    reference = f"task-{uuid.uuid4()}"
+    async with database.session() as session:
+        identifier = (await schedule_due_work(session, "task.run", PAST, reference=reference)).id
+
+    # The enqueue exactly as `_dispatch` makes it, then the process gone before `complete`.
+    await queue.enqueue_job(
+        "task.run",
+        str(identifier),
+        _due_work_reference=reference,
+        _queue_name=JobQueue.SCHEDULED.value,
+        _job_id=job_id(DueWork(id=identifier, kind="task.run", reference=reference)),
+    )
+    async with database.session() as session:
+        await DueWorkRepository(session).release(identifier, NOW + RETRY_BASE, error="reply lost")
+
+    # Not due until the backoff elapses, and then dispatched exactly once.
+    assert await Dispatcher(database, queue, "dispatcher-a").poll_once(NOW) == 0
+
+    assert await Dispatcher(database, queue, "dispatcher-b").poll_once(NOW + RETRY_BASE) == 1
     assert await queue.zcard(JobQueue.SCHEDULED.value) == 1
     async with database.session() as session:
         assert (await session.execute(select(DueWork))).scalars().all() == []
