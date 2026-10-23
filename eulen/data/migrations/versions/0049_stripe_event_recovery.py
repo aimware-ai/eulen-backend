@@ -1,7 +1,7 @@
 """Durable retry for a Stripe event: `stripe_events` gains a recovery budget
 
-Revision ID: 0048
-Revises: 0047
+Revision ID: 0049
+Revises: 0048
 Created: 2026-10-22
 
 **Expand-only** (§30.4). Three columns, each with a constant default Postgres applies without
@@ -42,8 +42,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0048"
-down_revision: str | None = "0047"
+revision: str = "0049"
+down_revision: str | None = "0048"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
