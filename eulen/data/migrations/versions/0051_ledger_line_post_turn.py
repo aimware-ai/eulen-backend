@@ -1,7 +1,7 @@
 """Mark the costs a turn's retention pays for: `ledger_lines.post_turn`
 
-Revision ID: 0048
-Revises: 0047
+Revision ID: 0051
+Revises: 0050
 Created: 2026-10-23
 
 **Expand-only** (§30.4). One column with a constant default, which Postgres adds without
@@ -32,8 +32,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0048"
-down_revision: str | None = "0047"
+revision: str = "0051"
+down_revision: str | None = "0050"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

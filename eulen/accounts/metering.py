@@ -873,7 +873,7 @@ class LedgerLine(Base, UserScopedMixin):
     (`accounts.ledger.Line.post_turn`), and a turn's retention can be recomputed from its
     lines alone — the same audit §18.6's exactness rests on for the charge itself.
 
-    Lines written before migration 0048 read as false. Every one of them was charged before
+    Lines written before migration 0051 read as false. Every one of them was charged before
     the retention was measured against them, so none is misread as a cost the retention has
     to cover a second time."""
 
