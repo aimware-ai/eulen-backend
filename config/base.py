@@ -904,6 +904,17 @@ class AppSettings(BaseSettings):
     stripe_price_overage_credits: str | None = None
     """Stripe price id for an overage credit purchase (§18.7)."""
 
+    institutional_card_fallback_enabled: bool = False
+    """Whether §19.6's personal-card fallback may charge a student when their seat ends.
+
+    **Off until a Stripe test-mode run has proven it** (founder, 2026-10-22, §32.101). It is
+    the one path on which this backend moves money on its own initiative — an off-session
+    charge against a card the student saved — and nothing in this repository can reach
+    Stripe to prove it end to end. While off, the consent route answers
+    `billing_unavailable`, the seven-day notice uses the pause wording, and every seat that
+    ends takes §19.5's pause; everything else about the seat lifecycle runs regardless.
+    Turning it on is the founder's call, not a deploy's."""
+
     # ------------------------------------- entitlements & metering (§18) — P4 ---
     #
     # **A credit is $0.001 of cost, fixed** (`eulen.accounts.pricing.units.CREDIT_USD`, founder
