@@ -828,7 +828,13 @@ bounded their *sum*, so every diagram in a long answer drew at full size: measur
 response. This holds the drawn payload to the same order as
 `eulen.chat.schemas.MAX_MESSAGE_CHARACTERS`, the bound on the text that produced it. A chart
 that would cross it is described as `too_large` and shown as its source — the same
-degradation an invalid specification gets, and one a client needs no new behaviour for."""
+degradation an invalid specification gets, and one a client needs no new behaviour for.
+
+**[DECIDED — founders, 2026-10-24]**: this ceiling is retained, the constant stays `Final` and
+independent of `document_content_max_bytes` — the two bound different resources — and
+degradation stays greedy in fence order, with a refused chart carrying no charge against the
+budget. Recorded as §32.101 in `EULEN_BACKEND_ARCHITECTURE.md`, together with the conditions
+under which a founder would revisit it."""
 
 
 def inline_diagrams(markdown: str, *, max_characters: int) -> tuple[InlineDiagram, ...]:
