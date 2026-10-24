@@ -1461,11 +1461,11 @@ What the audit does **not** establish:
   and the gate refused Arabic. Archived in `eval/gold/v2/validation/archive-2026-10-20/`.
 - **2026-09-09 generation: 0.8688.** Archived in `eval/gold/v2/validation/archive-2026-09-09/`.
 
-**What is open.**
+**Decided.** Nothing about this gate is open. These are the founder's decisions:
 
-- **The faithfulness and context-precision judges' pass-to-pass variation** (above) is measured, not yet studied. Whether to pre-register a study of it is the founder's call.
-- **The relevancy grade's reading of an answer that declines and then answers in part** (`ar-029`, above) is ambiguous. Tightening the instruction changes `relevancy.INSTRUMENT`, so it needs its own pre-registered round; whether to run one is the founder's call.
-- The human-scored wording of §32.45 was waived by the founder on 2026-10-23.
+- **2026-10-24: the judges' pass-to-pass variation is left as recorded.** The faithfulness and context-precision variation (above) is measured but not studied. No study is run now; it is revisited at the next regeneration of `answers.jsonl`.
+- **2026-10-24: the relevancy grade is not tightened now.** It is ambiguous on an answer that declines and then answers in part (`ar-029`, above). Tightening it changes `relevancy.INSTRUMENT`, so it would need its own pre-registered round. It is revisited at the next regeneration.
+- **2026-10-23: the human-scored wording of §32.45 was waived.**
 
 **When to re-run it.** Re-run after a regeneration of `answers.jsonl`, a change to the gold set, to
 `INFERENCE_MODEL`, to the relevancy grade, or to the judge prompts. Two of those are enforced: the
