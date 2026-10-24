@@ -470,27 +470,24 @@ async def test_the_manifest_references_object_keys_rather_than_inlining_objects(
 
 
 async def test_the_archive_is_deterministic_for_unchanged_data(session: AsyncSession) -> None:
-    """Two exports of unchanged data produce identical bytes.
+    """Two exports of unchanged data produce identical bytes, manifest included.
 
     Which matters because §32.22 content-addresses what is stored: a nondeterministic
     archive would store a new object on every re-run of an investigation that changed
     nothing.
+
+    The comparison is over **every** entry, and that is the assertion that has teeth: the
+    manifest once carried `assembled_at`, so the archive differed on a re-run by the
+    instant of the run rather than by anything about the account. A test that skipped the
+    manifest, as this one did, could not see that. Nothing in the manifest is about the
+    run; when it was assembled is on the audit row.
     """
     user_id = await seed(session)
 
     first = await account_export.assemble(session, user_id)
     second = await account_export.assemble(session, user_id)
 
-    # The manifests differ only by their assembly instant, which is a fact about the run
-    # rather than about the account — so the comparison is over the table sections.
-    def tables(archive: account_export.Archive) -> dict[str, bytes]:
-        return {
-            name: payload
-            for name, payload in entries(archive.as_zip()).items()
-            if name != account_export.MANIFEST_NAME
-        }
-
-    assert tables(first) == tables(second)
+    assert first.as_zip() == second.as_zip()
 
 
 # --------------------------------------------------------------- credential exclusion ---

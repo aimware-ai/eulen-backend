@@ -70,7 +70,7 @@ import uuid
 import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 from typing import Any, Final
@@ -141,8 +141,9 @@ from eulen.workspace.models import (
 logger = logging.getLogger(__name__)
 
 MANIFEST_NAME: Final = "manifest.json"
-"""The archive's index: what it holds, who ran it, and the object-storage keys it
-references rather than contains (§25.4)."""
+"""The archive's index: what it holds and the object-storage keys it references rather than
+contains (§25.4). Who asked for it, and why, is the `account_exports` section — the audit row
+is written before the export runs and is carried as a table like any other record."""
 
 ARCHIVE_CONTENT_TYPE: Final = "application/zip"
 
@@ -635,10 +636,14 @@ async def assemble(session: AsyncSession, subject_user_id: uuid.UUID) -> Archive
         subject_user_id=subject_user_id,
         subject_deleted=subject.deleted_at is not None,
         manifest={
+            # **Nothing here is about the run.** `assembled_at` lived in this manifest and was
+            # the one thing that made two exports of unchanged data differ; §32.22
+            # content-addresses what is stored, so a re-run that changed nothing must reach
+            # the same object. When this archive was assembled is on the audit row
+            # (`account_exports.completed_at`), which is where an investigation reads it.
             "subject_user_id": str(subject_user_id),
             # §25.4's fifth control, in the archive itself as well as on the audit row.
             "subject_deleted": subject.deleted_at is not None,
-            "assembled_at": datetime.now(UTC).isoformat(),
             "tables": {table.name: len(table.rows) for table in tables},
             # §25.4: a manifest of object-storage keys "rather than the objects
             # themselves". The archive references them; an operator with bucket access
