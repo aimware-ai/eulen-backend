@@ -1384,32 +1384,32 @@ class TurnRunner:
         list keeps the failures, because §25.3 monitors the verification failure rate and a
         record of only successes would report zero forever.
 
-        **Every attempt contributes to that list, not only the last.** The first attempt's
-        failures are the whole reason a regeneration happened, and keeping only the final
-        attempt's spans hid them from §25.3 — the metric saw the corrected answer's clean
-        citations and none of the evidence that the correction was needed. A span checked
-        in both attempts is kept once: `verify` is a deterministic substring test on the
-        same chunk and the same words, so the two rows would differ in nothing.
+        **Every attempt's failures belong in that list, not only the last attempt's.** The
+        first attempt's failures are the whole reason a regeneration happened, and keeping
+        only the final attempt's spans hid them from §25.3 — the metric saw the corrected
+        answer's clean citations and none of the evidence that the correction was needed. A
+        span that *verified* in an attempt the student never saw is not kept: it is no claim
+        the released answer makes, and a `verified` row is a source shown beneath the answer
+        (`citations.withdrawn` drops it for the same reason). The released answer's spans
+        come first and in its own order, because a row's place in this list is its `ordinal`
+        — the order the thread reads its sources back in. A span is recorded once (`_span`).
 
         The regeneration is **platform cost** (§18.9 Group B): it is Eulen's own error rather
         than the student's request, so it is recorded as `CITATION_REGENERATION`, moves no
         bucket, and is made only while the student's absorbed budget can cover it.
         """
-        checked: dict[tuple[uuid.UUID | None, str, int, int], citation_rules.Citation] = {}
+        failed: dict[tuple[uuid.UUID | None, str, int, int], citation_rules.Citation] = {}
         current = answer
         for attempt in range(1, MAX_CITATION_ATTEMPTS + 1):
             verification = await self._verify(current, grounding)
             citation_rules.log_outcome(verification, attempt=attempt)
-            for citation in verification.citations:
-                # Keyed by the span itself rather than by list position: the same words in
-                # the same chunk are the same citation, and `verify` is a deterministic
-                # substring test, so a repeat carries the same outcome and a second row
-                # would be the same span counted twice.
-                checked[
-                    (citation.chunk_id, citation.quote, citation.char_start, citation.char_end)
-                ] = citation
             if verification.passed:
-                return current, tuple(checked.values())
+                recorded = {_span(citation): citation for citation in verification.citations}
+                for span, citation in failed.items():
+                    recorded.setdefault(span, citation)
+                return current, tuple(recorded.values())
+            for citation in citation_rules.withdrawn(verification.citations):
+                failed[_span(citation)] = citation
             if attempt == MAX_CITATION_ATTEMPTS:
                 break
             corrected = await self._regenerate(
@@ -1432,7 +1432,7 @@ class TurnRunner:
             "the answer is released uncited",
             extra={"generation_id": str(prepared.generation_id)},
         )
-        return citation_rules.strip_all(current), citation_rules.withdrawn(tuple(checked.values()))
+        return citation_rules.strip_all(current), tuple(failed.values())
 
     async def _verify(
         self, answer: str, grounding: retrieval.Grounding
@@ -1561,9 +1561,10 @@ class TurnRunner:
         position inside the chunk and a fabricated zero would read as the first character
         of it.
 
-        `ordinal` is the span's position in `checked`, which is the order the answer's
-        markers appear in — the one thing `created_at` cannot express, since every row
-        here is written in one transaction.
+        `ordinal` is the span's position in `checked`, which is the order the released
+        answer's markers appear in, then any earlier attempt's failures (`_enforce`) — the
+        one thing `created_at` cannot express, since every row here is written in one
+        transaction.
         """
         if not checked:
             return
@@ -1774,6 +1775,15 @@ class TurnRunner:
             },
         )
         return won
+
+
+def _span(citation: citation_rules.Citation) -> tuple[uuid.UUID | None, str, int, int]:
+    """A checked span's identity: the same words at the same place in the same chunk.
+
+    `verify` is a deterministic substring test, so two checks of one span carry the same
+    outcome, and a second row for it would count it twice.
+    """
+    return (citation.chunk_id, citation.quote, citation.char_start, citation.char_end)
 
 
 def _check(interrupt: Interrupt | None) -> None:
