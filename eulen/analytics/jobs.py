@@ -418,17 +418,37 @@ async def roll_usage_windows(
                 }
             )
 
-    await jobs.streams.usage.append(*rows)
-    await _warn_approaching(jobs, approaching, window=window, at=now)
+    if not summaries:
+        return "0"
 
-    if summaries:
-        async with jobs.database.session() as session:
+    # **The durable event is written first, and it gates the two best-effort halves.**
+    # The event is the only one of the three that cannot be replayed: it is committed to
+    # Postgres under a window-derived id, so recording it twice is impossible by
+    # construction, whereas the stream append has no dedupe key and `_warn_approaching`
+    # promises one notice per student, per pool, per window. Putting the stream first —
+    # which this did — meant a retry re-streamed every row before colliding on the event
+    # and failing the whole job, so the rollup was both duplicated and never recorded.
+    event_id = _summary_event_id(window, after)
+    async with jobs.database.session() as session:
+        published = (
             await Outbox(session).record(
                 EventType.USAGE_WINDOW_SUMMARY,
                 now,
                 {"window": window, "accounts": summaries},
-                event_id=_summary_event_id(window, after),
+                event_id=event_id,
             )
+            is not None
+        )
+    if not published:
+        # This pass's event already exists: the same window was rolled up by an earlier
+        # run and this is a retry of it, or a re-dispatch after a dispatcher restart.
+        # Whatever that run managed to do afterwards is what the stream and the notices
+        # hold; replaying them would duplicate rows and repeat a notice.
+        logger.info("Usage window already published", extra={"event_id": event_id})
+        return f"{len(summaries)}"
+
+    await jobs.streams.usage.append(*rows)
+    await _warn_approaching(jobs, approaching, window=window, at=now)
     return f"{len(summaries)}"
 
 

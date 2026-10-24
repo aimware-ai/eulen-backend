@@ -19,7 +19,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.analytics.outbox import (
@@ -82,6 +81,7 @@ async def test_the_envelope_carries_every_field_of_schema_version_one(
 
     event = await Outbox(session).record(EventType.USER_REGISTERED, occurred, {"user_id": "u-1"})
 
+    assert event is not None
     assert event.payload == {
         "schema_version": SCHEMA_VERSION,
         "event_id": event.event_id,
@@ -101,6 +101,7 @@ async def test_the_envelope_is_json_serializable_as_stored(
         EventType.ABUSE_FLAG_RAISED, datetime.now(UTC), {"signal": "captcha_failed"}
     )
 
+    assert event is not None
     assert json.loads(json.dumps(event.payload)) == event.payload
 
 
@@ -113,6 +114,7 @@ async def test_the_schema_version_is_stored_rather_than_inferred(
         EventType.USER_REGISTERED, datetime.now(UTC), {"user_id": "u-1"}
     )
 
+    assert event is not None
     assert event.payload["schema_version"] == 1
 
 
@@ -127,6 +129,7 @@ async def test_the_event_id_is_the_primary_key(session: AsyncSession) -> None:
         EventType.USER_REGISTERED, datetime.now(UTC), {"user_id": "u-1"}
     )
 
+    assert event is not None
     assert list(TABLE.primary_key.columns.keys()) == ["event_id"]
     assert event.payload["event_id"] == event.event_id
 
@@ -157,27 +160,35 @@ async def test_a_caller_may_supply_a_natural_idempotency_key(
         event_id="usage:u-1:2026-08-22T00",
     )
 
+    assert event is not None
     assert event.event_id == "usage:u-1:2026-08-22T00"
 
 
-async def test_two_events_with_one_supplied_id_collide(database: Database) -> None:
-    """Which is the point of supplying one: the database refuses the duplicate rather
-    than Track A receiving the same logical event twice.
+async def test_a_supplied_id_that_is_already_recorded_is_a_no_op(database: Database) -> None:
+    """Which is the point of supplying one: the second attempt records nothing and says so
+    by returning `None`, rather than Track A receiving the same logical event twice.
 
-    Each attempt gets its own transaction, because an integrity error poisons the one it
-    happens in — which is exactly the behaviour a caller relies on to keep the duplicate
-    out.
+    A no-op rather than a raised `IntegrityError` because the second attempt is a *retry*:
+    the caller still has work to do in that transaction (the rollup has a stream to append
+    and a notice to send), and an integrity error would poison all of it — under
+    `worker.retrying` the job would then fail identically on every attempt until its
+    retries ran out.
     """
     async with database.session() as first:
-        await Outbox(first).record(
-            EventType.USAGE_WINDOW_SUMMARY, datetime.now(UTC), {}, event_id="fixed"
+        assert (
+            await Outbox(first).record(
+                EventType.USAGE_WINDOW_SUMMARY, datetime.now(UTC), {}, event_id="fixed"
+            )
+            is not None
         )
 
-    with pytest.raises(IntegrityError):
-        async with database.session() as second:
+    async with database.session() as second:
+        assert (
             await Outbox(second).record(
                 EventType.USAGE_WINDOW_SUMMARY, datetime.now(UTC), {}, event_id="fixed"
             )
+            is None
+        )
 
     async with database.session() as reader:
         assert len(await _all(reader)) == 1
@@ -196,6 +207,7 @@ async def test_a_new_event_rests_pending_and_due_immediately(
 
     event = await Outbox(session).record(EventType.USER_REGISTERED, occurred, {})
 
+    assert event is not None
     assert event.status == DeliveryStatus.PENDING.value
     assert event.attempts == 0
     assert event.last_error is None
@@ -250,6 +262,7 @@ async def test_the_row_is_visible_before_the_commit_within_its_own_transaction(
     from another row in the same transaction — has it without committing first."""
     event = await Outbox(session).record(EventType.USER_REGISTERED, datetime.now(UTC), {})
 
+    assert event is not None
     found = await session.get(OutboundEvent, event.event_id)
 
     assert found is not None
