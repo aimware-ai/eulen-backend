@@ -1384,18 +1384,32 @@ class TurnRunner:
         list keeps the failures, because §25.3 monitors the verification failure rate and a
         record of only successes would report zero forever.
 
+        **Every attempt's failures belong in that list, not only the last attempt's.** The
+        first attempt's failures are the whole reason a regeneration happened, and keeping
+        only the final attempt's spans hid them from §25.3 — the metric saw the corrected
+        answer's clean citations and none of the evidence that the correction was needed. A
+        span that *verified* in an attempt the student never saw is not kept: it is no claim
+        the released answer makes, and a `verified` row is a source shown beneath the answer
+        (`citations.withdrawn` drops it for the same reason). The released answer's spans
+        come first and in its own order, because a row's place in this list is its `ordinal`
+        — the order the thread reads its sources back in. A span is recorded once (`_span`).
+
         The regeneration is **platform cost** (§18.9 Group B): it is Eulen's own error rather
         than the student's request, so it is recorded as `CITATION_REGENERATION`, moves no
         bucket, and is made only while the student's absorbed budget can cover it.
         """
-        checked: tuple[citation_rules.Citation, ...] = ()
+        failed: dict[tuple[uuid.UUID | None, str, int, int], citation_rules.Citation] = {}
         current = answer
         for attempt in range(1, MAX_CITATION_ATTEMPTS + 1):
             verification = await self._verify(current, grounding)
             citation_rules.log_outcome(verification, attempt=attempt)
-            checked = verification.citations
             if verification.passed:
-                return citation_rules.strip_bare(current), checked
+                recorded = {_span(citation): citation for citation in verification.citations}
+                for span, citation in failed.items():
+                    recorded.setdefault(span, citation)
+                return citation_rules.strip_bare(current), tuple(recorded.values())
+            for citation in citation_rules.withdrawn(verification.citations):
+                failed[_span(citation)] = citation
             if attempt == MAX_CITATION_ATTEMPTS:
                 break
             corrected = await self._regenerate(
@@ -1418,7 +1432,7 @@ class TurnRunner:
             "the answer is released uncited",
             extra={"generation_id": str(prepared.generation_id)},
         )
-        return citation_rules.strip_all(current), citation_rules.withdrawn(checked)
+        return citation_rules.strip_all(current), tuple(failed.values())
 
     async def _verify(
         self, answer: str, grounding: retrieval.Grounding
@@ -1546,17 +1560,22 @@ class TurnRunner:
         `(-1, -1)` sentinel for an unverified span, because a failed citation has no
         position inside the chunk and a fabricated zero would read as the first character
         of it.
+
+        `ordinal` is the span's position in `checked`, which is the order the released
+        answer's markers appear in, then any earlier attempt's failures (`_enforce`) — the
+        one thing `created_at` cannot express, since every row here is written in one
+        transaction.
         """
         if not checked:
             return
+        # The answer cited a number that was in no passage. There is no chunk to reference,
+        # so there is no row to write — the failure is counted in the log line `_enforce`
+        # already emitted, and a citation row with a null chunk would be a row nothing
+        # could render or verify later. It spends no ordinal, so the rows that are written
+        # are numbered contiguously in the answer's own order.
+        written = [citation for citation in checked if citation.chunk_id is not None]
         async with self._database.session() as session:
-            for citation in checked:
-                if citation.chunk_id is None:
-                    # The answer cited a number that was in no passage. There is no chunk
-                    # to reference, so there is no row to write — the failure is counted in
-                    # the log line `_enforce` already emitted, and a citation row with a
-                    # null chunk would be a row nothing could render or verify later.
-                    continue
+            for ordinal, citation in enumerate(written):
                 session.add(
                     MessageCitation(
                         message_id=prepared.assistant_message_id,
@@ -1566,6 +1585,7 @@ class TurnRunner:
                         char_end=citation.char_end,
                         page=citation.page,
                         verified=citation.verified,
+                        ordinal=ordinal,
                     )
                 )
             await session.flush()
@@ -1755,6 +1775,15 @@ class TurnRunner:
             },
         )
         return won
+
+
+def _span(citation: citation_rules.Citation) -> tuple[uuid.UUID | None, str, int, int]:
+    """A checked span's identity: the same words at the same place in the same chunk.
+
+    `verify` is a deterministic substring test, so two checks of one span carry the same
+    outcome, and a second row for it would count it twice.
+    """
+    return (citation.chunk_id, citation.quote, citation.char_start, citation.char_end)
 
 
 def _check(interrupt: Interrupt | None) -> None:

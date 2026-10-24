@@ -267,7 +267,9 @@ class ExportResponse(BaseModel):
 
     Deleted after seven days by the bucket's own lifecycle rule, after which this is
     `None` again on a row that still says `ready` — which is the honest state: the export
-    happened, and its artifact has expired.
+    happened, and its artifact has expired. The last hour of that window is `None` too
+    (`account_export.EXPIRY_MARGIN`), because a link issued then can be dead by the time
+    it is clicked — the same margin the student export surface applies to `exp/`.
     """
 
     created_at: datetime
@@ -277,7 +279,11 @@ class ExportResponse(BaseModel):
 
 async def _response(runtime: AnalyticsRuntime, row: AccountExport) -> ExportResponse:
     url: str | None = None
-    if row.storage_key is not None and runtime.storage.is_configured():
+    if (
+        row.storage_key is not None
+        and runtime.storage.is_configured()
+        and not account_export.is_expired(row, datetime.now(UTC))
+    ):
         url = await runtime.storage.presigned_read_url(row.storage_key)
     return ExportResponse(
         id=row.id,

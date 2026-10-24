@@ -20,6 +20,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts import ledger
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus, Pool
 from eulen.accounts.models import User
 from eulen.accounts.pricing.units import CREDIT_USD
@@ -108,17 +109,36 @@ async def chunk(session: AsyncSession, *, language: str) -> CorpusChunk:
 
 
 async def turn(session: AsyncSession, user: User, *, language: str | None = None) -> Generation:
-    """One answered turn: a thread, an assistant message, and its generation."""
+    """One answered turn: the question, the answer that hangs off it, and its generation.
+
+    **The language travels on the question.** `turn.compose` writes `detected_language`
+    on the user message (§7.8) and `turn._record_citations` hangs the citations on the
+    assistant message that answers it. Seeding both on one message would encode the
+    defect §10.13's split exists to catch: the join has to go through `parent_message_id`.
+    """
     thread = Thread(user_id=user.id, title="Course")
     session.add(thread)
+    await session.flush()
+    question_id = uuid.uuid4()
+    session.add(
+        Message(
+            id=question_id,
+            thread_id=thread.id,
+            role=MessageRole.USER,
+            content="Why does enthalpy matter?",
+            branch_root_id=question_id,
+            sequence=0,
+            detected_language=language,
+        )
+    )
     await session.flush()
     message = Message(
         thread_id=thread.id,
         role=MessageRole.ASSISTANT,
         content="Grounded answer",
-        branch_root_id=uuid.uuid4(),
+        parent_message_id=question_id,
+        branch_root_id=question_id,
         sequence=1,
-        detected_language=language,
     )
     session.add(message)
     await session.flush()
@@ -207,6 +227,37 @@ async def test_the_citation_failure_rate_is_measured_and_split_by_language(
     assert any("[ar]" in breach for breach in snapshot.breaches())
 
 
+async def test_a_citation_with_no_question_behind_it_counts_overall_only(
+    session: AsyncSession,
+) -> None:
+    """A reply delivered at the tip of a thread has no question to inherit a language from.
+
+    It is still a citation that failed, so it belongs in §10.12's rate; filing it under
+    some language would be a guess. The outer join is what lets both be true at once.
+    """
+    user = await account(session)
+    await answered(session, user, language="en", verified=[True])
+    orphan = await turn(session, user)
+    cited = await chunk(session, language="en")
+    session.add(
+        MessageCitation(
+            message_id=orphan.message_id,
+            chunk_id=cited.id,
+            quote="a literal span",
+            char_start=0,
+            char_end=14,
+            verified=False,
+        )
+    )
+    await session.flush()
+
+    snapshot = await metrics.collect(session, None, now=now())
+
+    assert (snapshot.citation_failures.numerator, snapshot.citation_failures.denominator) == (1, 2)
+    assert set(snapshot.citation_failures_by_language) == {"en"}
+    assert snapshot.citation_failures_by_language["en"].numerator == 0
+
+
 # ------------------------------------------------------- holds and absorbed cost ---
 
 
@@ -225,6 +276,35 @@ async def test_the_overrun_rate_counts_actions_charged_beyond_their_hold(
     assert snapshot.settlements == 4
     assert (snapshot.hold_overruns.numerator, snapshot.hold_overruns.denominator) == (1, 4)
     assert any("hold_overrun_rate" in breach for breach in snapshot.breaches())
+
+
+async def test_post_turn_work_that_outgrows_the_retention_is_an_overrun(
+    session: AsyncSession,
+) -> None:
+    """§18.6's overrun is charged after the turn has settled, so it must still be seen.
+
+    The turn held 6 and was settled for 3 plus a retained 3 — exactly its hold, no overrun
+    at settle, and `overrun_credits` frozen at zero. Its post-turn work then cost 4 against
+    a retention of 3: `ledger.charge_retention` puts the whole 4 on `charged_credits` and
+    debits the uncovered 1 from the source, and never touches `overrun_credits`. Comparing
+    the charge against the hold is what notices the hold was 1 credit too tight; reading
+    the stored column would say this action fit.
+    """
+    user = await account(session)
+    entry = settled_row(user, Action.LOW_REASONING_MESSAGE, Decimal(6), Decimal(3))
+    entry.retained_credits = Decimal(3)
+    entry.retention_charged_credits = Decimal(0)
+    session.add(entry)
+    await session.flush()
+
+    charge = await ledger.charge_retention(
+        session, reservation_id=entry.reservation_id, amount=Decimal(4)
+    )
+
+    assert charge is not None
+    assert charge.debited_credits == Decimal(1)
+    snapshot = await metrics.collect(session, None, now=now())
+    assert (snapshot.hold_overruns.numerator, snapshot.hold_overruns.denominator) == (1, 1)
 
 
 async def test_the_absorbed_share_includes_what_released_actions_cost(

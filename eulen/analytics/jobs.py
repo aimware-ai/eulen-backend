@@ -1,13 +1,14 @@
-"""§23 and §25's background work: the outbox drain, health telemetry, usage rollups, and
-the account export.
+"""§23 and §25's background work: the outbox drain, health telemetry, usage rollups, the
+cost-ledger reconciliation, and the account export.
 
-Four jobs, and each one is on the queue its shape belongs to (§24.1):
+Five jobs, and each one is on the queue its shape belongs to (§24.1):
 
 | Job | Queue | Why |
 |---|---|---|
 | `deliver_outbound_events` | scheduled | A recurring drain; delivery is at-least-once (§23.3) |
 | `snapshot_health` | scheduled | §25.3's metrics, and §23.2's `system.health_snapshot` |
 | `roll_usage_windows` | scheduled | §4.5's usage rollups, and §23.2's `usage.window_summary` |
+| `reconcile_cost_ledger` | scheduled | §25.2's two halves, checked a day at a time |
 | `run_account_export` | long-running | A complete account record is minutes, not seconds (§25.4) |
 
 **Every one is idempotent, because §24.3 assumes at-least-once execution.** The drain
@@ -35,7 +36,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 
 from sqlalchemy import select
@@ -65,7 +66,7 @@ SNAPSHOT_HEALTH: Final = "snapshot_health"
 ROLL_USAGE_WINDOWS: Final = "roll_usage_windows"
 RECONCILE_COST_LEDGER: Final = "reconcile_cost_ledger"
 RUN_ACCOUNT_EXPORT: Final = "run_account_export"
-"""The four job names, each the same string in the ARQ registry and in `due_work.kind`."""
+"""The five job names, each the same string in the ARQ registry and in `due_work.kind`."""
 
 CONTEXT_ANALYTICS: Final = "analytics"
 """Key under which the worker parks these jobs' collaborators."""
@@ -114,6 +115,16 @@ The same second `DRAIN_FOLLOW_UP` uses: a chain whose next link is already known
 not wait an hour for it.
 """
 
+RECONCILE_RETRY_INTERVAL: Final = timedelta(minutes=15)
+"""How soon a day whose stream could not be read is tried again.
+
+The reconciliation already waits `RECONCILIATION_DELAY` for the day's last appends to
+land, so a stream read that still fails is a transport or availability problem rather
+than a timing one — and the nightly row advances to the next day regardless, which is
+why the retry has to exist at all. Fifteen minutes reconciles the day within the hour
+once the stream reads again; while it does not, the cost is one read per interval.
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class AnalyticsJobs:
@@ -140,6 +151,15 @@ class AnalyticsJobs:
 
     Optional, because the rollup's other half — §4.5's stream and §23.2's summary — is
     worth producing in a process that has no notifier wired.
+    """
+
+    max_tries: int = 5
+    """How many attempts a job gets before the queue abandons it (`eulen.worker.MAX_TRIES`).
+
+    What an export needs to recognise its last attempt: a failure on any earlier one is
+    retried, and only the last one may close the audit row as `failed` — writing that on
+    the first attempt would make every retry a no-op, because `account_export.run` treats
+    a `failed` row as closed.
     """
 
 
@@ -236,11 +256,27 @@ async def snapshot_health(ctx: dict[str, Any]) -> str:
     return f"{len(breaches)}"
 
 
-async def reconcile_cost_ledger(ctx: dict[str, Any]) -> str:
+async def reconcile_cost_ledger(
+    ctx: dict[str, Any],
+    _due_work_id: str | None = None,
+    *,
+    _due_work_reference: str | None = None,
+) -> str:
     """Reconcile yesterday's cost ledger against its stream (§25.2), then schedule tomorrow's.
 
     The day is the one that ended at least `RECONCILIATION_DELAY` ago, so a run the
     dispatcher starts late still checks the day it was scheduled for.
+
+    **A day whose stream could not be read is retried rather than skipped.** The
+    successor row advances to the next day whatever this run found, so an unreconciled
+    day would otherwise never be looked at again — and noticing a stream that lost an
+    append is the entire purpose of the job. The retry is a second row whose **reference
+    carries the day**, so it can run after midnight has moved "yesterday" on and still
+    reconcile the day it was scheduled for rather than whichever day is most recent when
+    it finally runs.
+
+    `_due_work_id` is accepted and not read: `scheduler.Dispatcher._dispatch` always
+    passes it, and the row's identity is not something this job needs.
     """
     jobs = _jobs(ctx)
     now = datetime.now(UTC)
@@ -250,12 +286,40 @@ async def reconcile_cost_ledger(ctx: dict[str, Any]) -> str:
             reconciliation.next_run(now),
             reference=RECONCILE_COST_LEDGER,
         )
-    day = (now - reconciliation.RECONCILIATION_DELAY).date() - timedelta(days=1)
+    day = _reconcile_day(_due_work_reference, now)
     async with jobs.database.session() as session:
         result = await reconciliation.reconcile(session, jobs.credits.stream, day)
     if result.stream is None:
+        async with jobs.database.session() as session:
+            await DueWorkRepository(session).ensure_scheduled(
+                RECONCILE_COST_LEDGER,
+                now + RECONCILE_RETRY_INTERVAL,
+                reference=f"{RECONCILE_COST_LEDGER}:{day.isoformat()}",
+            )
         return f"{day.isoformat()} unreconciled"
     return f"{day.isoformat()} {'reconciled' if result.reconciled else 'disagrees'}"
+
+
+def _reconcile_day(reference: str | None, now: datetime) -> date:
+    """The day this run reconciles.
+
+    The recurring row names no day, so it reconciles the day that ended at least
+    `reconciliation.RECONCILIATION_DELAY` ago. A retry row names its day in its reference,
+    because it exists for a day the stream could not be read for and may run well after
+    that day stopped being yesterday.
+
+    A reference this cannot read — one written by anything other than the retry below —
+    falls back to the recurring row's day rather than guessing, the same way
+    `_cursor_from_reference` falls back to the start of the roster. Reconciling is
+    read-only, so a run of the wrong day costs a read rather than a wrong number.
+    """
+    prefix = f"{RECONCILE_COST_LEDGER}:"
+    if reference is not None and reference.startswith(prefix):
+        try:
+            return date.fromisoformat(reference[len(prefix) :])
+        except ValueError:
+            pass
+    return (now - reconciliation.RECONCILIATION_DELAY).date() - timedelta(days=1)
 
 
 def _window_key(now: datetime, interval: timedelta) -> str:
@@ -409,17 +473,37 @@ async def roll_usage_windows(
                 }
             )
 
-    await jobs.streams.usage.append(*rows)
-    await _warn_approaching(jobs, approaching, window=window, at=now)
+    if not summaries:
+        return "0"
 
-    if summaries:
-        async with jobs.database.session() as session:
+    # **The durable event is written first, and it gates the two best-effort halves.**
+    # The event is the only one of the three that cannot be replayed: it is committed to
+    # Postgres under a window-derived id, so recording it twice is impossible by
+    # construction, whereas the stream append has no dedupe key and `_warn_approaching`
+    # promises one notice per student, per pool, per window. Putting the stream first —
+    # which this did — meant a retry re-streamed every row before colliding on the event
+    # and failing the whole job, so the rollup was both duplicated and never recorded.
+    event_id = _summary_event_id(window, after)
+    async with jobs.database.session() as session:
+        published = (
             await Outbox(session).record(
                 EventType.USAGE_WINDOW_SUMMARY,
                 now,
                 {"window": window, "accounts": summaries},
-                event_id=_summary_event_id(window, after),
+                event_id=event_id,
             )
+            is not None
+        )
+    if not published:
+        # This pass's event already exists: the same window was rolled up by an earlier
+        # run and this is a retry of it, or a re-dispatch after a dispatcher restart.
+        # Whatever that run managed to do afterwards is what the stream and the notices
+        # hold; replaying them would duplicate rows and repeat a notice.
+        logger.info("Usage window already published", extra={"event_id": event_id})
+        return f"{len(summaries)}"
+
+    await jobs.streams.usage.append(*rows)
+    await _warn_approaching(jobs, approaching, window=window, at=now)
     return f"{len(summaries)}"
 
 
@@ -466,25 +550,71 @@ async def run_account_export(ctx: dict[str, Any], export_id: str) -> str:
     A failure writes a durable reason on the row rather than raising into silence (§24.3),
     because an audit row stuck at `running` forever is indistinguishable from an export
     still in flight.
+
+    **That reason is written in its own transaction, and only on the last attempt.** The
+    session this job runs in rolls back when the failure is re-raised — the re-raise is
+    what asks the queue for another attempt — so a `fail()` flushed into it would be
+    rolled back with everything else and leave the row at `requested` with no reason at
+    all. Writing after the rollback, from a fresh session, also avoids waiting on the row
+    lock the failed transaction is still holding. It waits for the final attempt because
+    `account_export.run` treats a `failed` row as closed: recording the failure earlier
+    would turn a transient fault into a permanently failed export.
     """
     jobs = _jobs(ctx)
     identifier = uuid.UUID(export_id)
     at = datetime.now(UTC)
 
-    async with jobs.database.session() as session:
-        row = await session.get(AccountExport, identifier)
-        if row is None:
-            return "missing"
-        try:
-            completed = await account_export.run(session, jobs.storage, row, at=at)
-        except account_export.SubjectNotFoundError:
-            await account_export.fail(session, row, reason="subject_not_found", at=at)
-            return "subject_not_found"
-        except Exception as error:
-            await account_export.fail(session, row, reason=type(error).__name__, at=at)
-            raise
-        status = completed.status.value
+    try:
+        async with jobs.database.session() as session:
+            row = await session.get(AccountExport, identifier)
+            if row is None:
+                return "missing"
+            try:
+                completed = await account_export.run(session, jobs.storage, row, at=at)
+            except account_export.SubjectNotFoundError:
+                await account_export.fail(session, row, reason="subject_not_found", at=at)
+                return "subject_not_found"
+            status = completed.status.value
+    except Exception as error:
+        if _is_final_attempt(ctx, jobs):
+            await _record_export_failure(jobs, identifier, type(error).__name__, at=at)
+        raise
     return status
+
+
+def _is_final_attempt(ctx: dict[str, Any], jobs: AnalyticsJobs) -> bool:
+    """Whether the queue will make no further attempt at this job (`ctx["job_try"]`)."""
+    return int(ctx.get("job_try", 1)) >= jobs.max_tries
+
+
+async def _record_export_failure(
+    jobs: AnalyticsJobs, identifier: uuid.UUID, reason: str, *, at: datetime
+) -> None:
+    """Close the audit row as `failed` in a transaction of its own (§24.3).
+
+    A second transaction, because the caller re-raises so the queue can retry: the
+    session that failed has already rolled back, and anything written there is gone.
+
+    Never raises. The reason is a diagnostic and losing it is bad; replacing the failure
+    the caller is about to re-raise with a different one would be worse, because that
+    exception is what the queue's retry decision and the log are both about.
+    """
+    try:
+        async with jobs.database.session() as session:
+            row = await session.get(AccountExport, identifier)
+            if row is None:  # pragma: no cover — the row was read a moment ago
+                return
+            await account_export.fail(session, row, reason=reason, at=at)
+    except Exception:
+        logger.exception(
+            "Account export failure could not be recorded",
+            extra={"account_export_id": str(identifier)},
+        )
+        return
+    logger.error(
+        "Account export failed",
+        extra={"account_export_id": str(identifier), "error_reason": reason},
+    )
 
 
 # ------------------------------------------------------------------- schedules ---

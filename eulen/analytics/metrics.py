@@ -51,6 +51,7 @@ from typing import Any, Final
 
 from sqlalchemy import Float, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
 from eulen.chat.models import ANSWERED, Generation, Message, MessageCitation
@@ -248,19 +249,31 @@ async def _citation_failures(
 
     `message_citations.verified` records the outcome of the literal-substring check, so a
     `false` row is a citation that did not survive verification — the exact quantity
-    §10.12 says is monitored. The language comes from the message the citation hangs on,
-    which is where §7.8 records the turn's detected language.
+    §10.12 says is monitored.
+
+    **The language is the question's, not the answer's.** §7.8 writes
+    `detected_language` on the *user* message, and a citation hangs on the *assistant*
+    message that answers it (`turn._record_citations`), whose own `detected_language` is
+    always null. Reading it off the citing message therefore bucketed nothing and left
+    the split empty on every deployment. The join goes to the parent — the message this
+    one answers (`turn.compose` opens every pair that way) — and it is an outer join so a
+    citation whose parent is missing (a Deep Research report delivered at the tip of a
+    thread, a snapshot copy) still counts in the overall rate. It simply has no language
+    to be filed under, which is the truth about it.
     """
+    asked = aliased(Message)
     rows = await session.execute(
         select(
-            Message.detected_language,
+            asked.detected_language,
             func.count().label("total"),
             func.count(case((MessageCitation.verified.is_(False), 1))).label("failed"),
         )
+        .select_from(MessageCitation)
         .join(Message, Message.id == MessageCitation.message_id)
+        .outerjoin(asked, asked.id == Message.parent_message_id)
         .where(MessageCitation.created_at >= since)
         .where(MessageCitation.created_at < until)
-        .group_by(Message.detected_language)
+        .group_by(asked.detected_language)
     )
     per_language: dict[str, Rate] = {}
     total = 0
@@ -276,10 +289,22 @@ async def _citation_failures(
 
 
 async def _hold_overruns(session: AsyncSession, *, since: datetime, until: datetime) -> Rate:
-    """§18.5's hold sizing, observed: how many settled actions cost more than they held."""
+    """§18.5's hold sizing, observed: how many settled actions cost more than they held.
+
+    **The charge is compared against the hold, not `overrun_credits` against zero.** At
+    settle the two agree by construction — `ledger.settle` writes
+    `overrun_credits = max(0, charged - held)` — but a turn keeps a retention back for its
+    post-turn work (§11.3), and `ledger.charge_retention` adds that work's cost to
+    `charged_credits` as it lands and never touches `overrun_credits`. Reading the stored
+    column therefore missed every action whose post-turn work was what pushed it past its
+    hold: the hold was too tight, the student was charged the difference, and the metric
+    that exists to notice holds sized too tight reported nothing.
+    """
     row = await session.execute(
         select(
-            func.count(case((CreditLedgerEntry.overrun_credits > 0, 1))),
+            func.count(
+                case((CreditLedgerEntry.charged_credits > CreditLedgerEntry.held_credits, 1))
+            ),
             func.count(),
         )
         .select_from(CreditLedgerEntry)

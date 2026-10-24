@@ -62,6 +62,32 @@ def test_a_paragraph_run_may_carry_a_citation() -> None:
     assert found[0].page == 3
 
 
+@pytest.mark.parametrize(
+    ("address", "kept"),
+    [
+        ("https://example.edu.jo/paper", "https://example.edu.jo/paper"),
+        ("HTTP://example.edu.jo/paper", "HTTP://example.edu.jo/paper"),
+        ("mailto:tutor@example.edu.jo", "mailto:tutor@example.edu.jo"),
+        ("javascript:alert(1)", None),
+        ("data:text/html;base64,PHNjcmlwdD4=", None),
+        ("file:///etc/passwd", None),
+        ("example.edu.jo/paper", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_a_run_keeps_only_the_link_schemes_a_reader_can_follow(
+    address: str | None, kept: str | None
+) -> None:
+    """A run reaches a PDF as an `<a href>` and a DOCX as an external relationship, so the
+    address survives only where it is a destination — `http`, `https` or `mailto`.
+
+    **`Run`'s own validator does the filtering, not the producers.** A producer that decides
+    whether an address is worth carrying calls `link_destination` too, but the model is what
+    makes the rule unbypassable: any run built anywhere is filtered here."""
+    assert content.Run(text="a source", link=address).link == kept
+
+
 def test_a_sheet_holds_a_sparse_cell_map() -> None:
     parsed = _validate(
         EditorKind.SHEET,
@@ -358,6 +384,21 @@ def test_a_cell_value_may_not_carry_a_control_character() -> None:
         '_xlfn.WEBSERVICE("http://evil.test")',
         '_xlws.DDE("cmd")',
         '@HYPERLINK("http://evil.test")',
+        # Spacing and invisible characters, which Excel's lexer ignores around a name — the
+        # bypass that a name check reading `openpyxl`'s tokens alone let through.
+        'WEBSERVICE ("http://evil.test")',
+        'WEBSERVICE\t("http://evil.test")',
+        'WEBSERVICE\n("http://evil.test")',
+        "WEBSERVICE" + chr(0x200B) + '("http://evil.test")',
+        "WEBSERVICE" + chr(0x00AD) + '("http://evil.test")',
+        "WEBSERVICE" + chr(0x3000) + '("http://evil.test")',
+        '_xlfn. _xlws. WEBSERVICE ("http://evil.test")',
+        '@@WEBSERVICE("http://evil.test")',
+        'IF(A1>0, HYPERLINK ("http://evil.test"), 0)',
+        # A character XML refuses, which the writer removes before saving: checked on the
+        # stored spelling it was a name the check never read, written back as the real call.
+        "WEB" + chr(0xFFFE) + 'SERVICE("http://evil.test")',
+        "WEB" + chr(0xFFFF) + 'SERVICE("http://evil.test")',
         # Nothing to vet.
         "",
         "   ",

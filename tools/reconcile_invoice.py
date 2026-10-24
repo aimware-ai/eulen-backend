@@ -318,6 +318,20 @@ async def run(
             }
         totals = await stream.model_totals(since=since, until=until)
         vendor_totals = await stream.vendor_totals(since=since, until=until)
+    if totals is None or vendor_totals is None:
+        # Configured but did not answer. Reported as unmeasured rather than compared:
+        # an unread window would otherwise appear as one that recorded no spend at all,
+        # which reads as a divergence no invoice caused.
+        return EXIT_UNMEASURED, {
+            "month": month,
+            "since": since.isoformat(),
+            "until": until.isoformat(),
+            "error": (
+                "§25.2's stream is configured but did not answer one of the reads, so the "
+                "comparison cannot be made. A comparison against an unread window would "
+                "report spend that was never measured as missing."
+            ),
+        }
     database = Database(settings)
     try:
         flagged = await substituted(database, since, until)

@@ -184,6 +184,109 @@ async def test_the_citation_is_returned_with_its_document_and_rectangle(
     assert citation["bbox"]["width"] == 0.5
 
 
+async def test_one_answers_citations_are_stored_in_the_order_its_markers_appear(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """§10.12's order is the answer's own, and `created_at` cannot express it.
+
+    Both spans quote the same passage, so both verify and the answer needs no second
+    document to have two sources. Every citation of one answer is written in one
+    transaction, so the whole set shares that instant exactly; the stored `ordinal` is what
+    says which marker came first — and it must be the marker's position, not the
+    database's.
+    """
+    from sqlalchemy import select
+
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                'It says "separates the chromosomes" [1, p. 41] and "identical sets" [1, p. 41].'
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("ordered", email="ordered@example.edu.jo")
+    thread = await _thread(api, "ordered")
+
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("ordered"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    async with runtime.database.session() as session:
+        found = await session.execute(select(MessageCitation).order_by(MessageCitation.ordinal))
+        stored = list(found.scalars().all())
+
+    assert [citation.quote for citation in stored] == [
+        "separates the chromosomes",
+        "identical sets",
+    ]
+    assert [citation.ordinal for citation in stored] == [0, 1]
+
+    detail = await api.get(f"/v1/threads/{thread}", headers=bearer("ordered"))
+    assistant = [message for message in detail.json()["messages"] if message["role"] == "assistant"]
+    assert [citation["quote"] for citation in assistant[-1]["citations"]] == [
+        "separates the chromosomes",
+        "identical sets",
+    ], "the sources beneath the answer are in the order its markers appear"
+
+
+async def test_a_bare_number_spends_no_ordinal_and_is_never_stored(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """A number with no quotation in front of it is not a source, so it takes no ordinal.
+
+    `extract` reads a marker only where it follows a quotation — the quote-only rule a
+    student is shown — so a `[2]` written after a paraphrase is neither verified nor stored.
+    It must not spend an ordinal either: numbering every marker in the text would number the
+    two sources this answer does quote 0 and 2, leaving the exported list with a gap where a
+    passage nobody quoted used to be.
+    """
+    from sqlalchemy import select
+
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                'It says "separates the chromosomes" [1, p. 41]. '
+                'A paraphrase follows [2]. Then "identical sets" [1, p. 41].'
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("bare", email="bare@example.edu.jo")
+    thread = await _thread(api, "bare")
+
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("bare"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    async with runtime.database.session() as session:
+        found = await session.execute(select(MessageCitation).order_by(MessageCitation.ordinal))
+        stored = list(found.scalars().all())
+
+    assert [citation.quote for citation in stored] == [
+        "separates the chromosomes",
+        "identical sets",
+    ]
+    assert [citation.ordinal for citation in stored] == [0, 1], (
+        "the bare [2] neither earns a row nor leaves a hole between the two that do"
+    )
+
+    detail = await api.get(f"/v1/threads/{thread}", headers=bearer("bare"))
+    assistant = [message for message in detail.json()["messages"] if message["role"] == "assistant"]
+    assert [citation["quote"] for citation in assistant[-1]["citations"]] == [
+        "separates the chromosomes",
+        "identical sets",
+    ]
+
+
 async def test_every_consulted_and_skipped_rung_is_recorded(
     api: httpx2.AsyncClient, grounded: FastAPI, identity: Any
 ) -> None:
@@ -361,7 +464,12 @@ async def test_a_failed_span_is_recorded_so_the_rate_can_be_monitored(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
 ) -> None:
     """§25.3 monitors the verification failure rate, and a table holding only successes
-    would report zero forever."""
+    would report zero forever.
+
+    **Both attempts count.** The first answer's quotation is the failure that caused the
+    regeneration; keeping only the corrected answer's rows would record the recovery and
+    hide the evidence, which is the one thing the rate exists to catch.
+    """
     runtime = install(
         api_app,
         responding(
@@ -383,7 +491,106 @@ async def test_a_failed_span_is_recorded_so_the_rate_can_be_monitored(
     )
 
     stored = await _citations(runtime)
-    assert any(citation.verified for citation in stored)
+    assert sorted((citation.quote, citation.verified) for citation in stored) == [
+        ("not in the passage", False),
+        ("separates the chromosomes", True),
+    ]
+
+
+async def _sources_beneath_the_answer(
+    api: httpx2.AsyncClient, thread: str, token: str
+) -> list[str]:
+    """The quotes the thread read shows under the latest answer, in the order it shows them."""
+    detail = await api.get(f"/v1/threads/{thread}", headers=bearer(token))
+    assistant = [message for message in detail.json()["messages"] if message["role"] == "assistant"]
+    return [citation["quote"] for citation in assistant[-1]["citations"]]
+
+
+async def test_a_source_the_corrected_answer_dropped_is_not_shown_beneath_it(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """A span that verified only in an answer the student never saw is not a source.
+
+    The first answer quotes one span that verifies and one that does not, so it is
+    regenerated; the corrected answer cites a different span. The failure stays recorded for
+    §25.3. The span that verified in the discarded answer is no claim the released answer
+    makes, and a `verified` row for it would put a source beneath the answer for words the
+    answer does not contain — the reason `citations.withdrawn` drops verified spans too.
+    """
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                'It says "identical sets" [1, p. 41] and "not in the passage" [1].',
+                'It says "separates the chromosomes" [1, p. 41].',
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("dropped", email="dropped@example.edu.jo")
+    thread = await _thread(api, "dropped")
+
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("dropped"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    stored = await _citations(runtime)
+    assert sorted((citation.quote, citation.verified) for citation in stored) == [
+        ("not in the passage", False),
+        ("separates the chromosomes", True),
+    ]
+    assert await _sources_beneath_the_answer(api, thread, "dropped") == [
+        "separates the chromosomes"
+    ]
+
+
+async def test_after_a_regeneration_the_sources_follow_the_released_answer_s_order(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """The order beneath an answer is the released answer's own, not the order spans were
+    first checked in.
+
+    "identical sets" is checked first, in the discarded answer, and cited second in the
+    corrected one. The sources must follow the corrected answer's markers, so the released
+    answer's spans are numbered before any earlier attempt's failure.
+    """
+    from sqlalchemy import select
+
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                'It says "identical sets" [1, p. 41] and "not in the passage" [1].',
+                'It says "separates the chromosomes" [1, p. 41] and "identical sets" [1, p. 41].',
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("reordered", email="reordered@example.edu.jo")
+    thread = await _thread(api, "reordered")
+
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("reordered"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    async with runtime.database.session() as session:
+        found = await session.execute(select(MessageCitation).order_by(MessageCitation.ordinal))
+        stored = [(row.quote, row.verified, row.ordinal) for row in found.scalars().all()]
+    assert stored == [
+        ("separates the chromosomes", True, 0),
+        ("identical sets", True, 1),
+        ("not in the passage", False, 2),
+    ]
+    assert await _sources_beneath_the_answer(api, thread, "reordered") == [
+        "separates the chromosomes",
+        "identical sets",
+    ]
 
 
 @pytest.mark.parametrize(

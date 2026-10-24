@@ -25,7 +25,7 @@ from eulen.knowledge.ingestion.candidates import (
     PADDLEOCR_ENGINE,
     PADDLEOCR_VL_ENGINE,
 )
-from eulen.knowledge.ingestion.ocr import RAPIDOCR_ENGINE
+from eulen.knowledge.ingestion.ocr import RAPIDOCR_ENGINE, RapidOcrEngine
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.runtime import (
     HANDWRITING_CLEARED,
@@ -268,6 +268,21 @@ def test_accepted_types_follow_the_engines_rather_than_the_registry(
     assert "text/plain" in offered
 
 
+# What the engine has to be able to do before this test can mean anything. Same shape as
+# `test_ocr.py`'s `real_engine`, and for the same reason: `onnxruntime` is declared in
+# `bakeoff`, not `ingest`, so a shell that has not installed that group has the wrapper
+# (`rapidocr`, which `docling` pulls in) and no backend under it. `test_ocr.py` skips its
+# real-engine cases there rather than failing on an assertion that names no cause, and this
+# is that same case one level up: it composes accepted types from an engine that has to
+# actually serve. `test_ocr.py::test_no_inference_backend_means_no_engine` is what proves
+# the unavailable answer; this proves what a *serving* engine publishes.
+real_engine = pytest.mark.skipif(
+    not RapidOcrEngine().available(),
+    reason="the bakeoff group is not installed; rapidocr has no inference backend here",
+)
+
+
+@real_engine
 def test_images_are_offered_when_an_engine_serves_them(
     settings: AppSettings, client: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

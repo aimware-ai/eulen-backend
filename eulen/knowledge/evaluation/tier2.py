@@ -65,7 +65,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final
 
 from eulen.knowledge.evaluation import gold as gold_set
 
@@ -102,17 +102,6 @@ still looked successful, which is the shape of a number nobody notices is missin
 
 Generous rather than exact, because the cost of being slightly too high is a few unused
 tokens and the cost of being too low is a metric that disappears without saying so.
-"""
-
-JUDGE_EMBEDDING_MODEL: Final = "BAAI/bge-m3"
-"""The embedding model answer relevancy reads — the instrument's, not the deployment's.
-
-An instrument that moved whenever the product did would measure the product with something
-new every time. Relevancy was tuned on this model (`relevancy.py`) and its Arabic agreement was
-validated on it (0.80); re-validated on the product's `Qwen/Qwen3-Embedding-0.6B` after B6 it
-fell to 0.625, beneath `MINIMUM_AGREEMENT` (`eval/gold/v2/validation/relevancy/`). So the judge
-keeps this model whatever `EMBEDDING_MODEL` names (founder decision, B6, 2026-10-03), and a
-change to it is a change to the instrument that `tools.judge_validation` must re-validate.
 """
 
 FAITHFULNESS: Final = "faithfulness"
@@ -177,25 +166,6 @@ class ArabicJudgeUnvalidatedError(RuntimeError):
         )
 
 
-class MetricsUnavailableError(RuntimeError):
-    """Tier 2 was asked to run without everything §10.13 requires it to measure.
-
-    **Fail closed rather than score three of four.** The earlier behaviour omitted answer
-    relevancy whenever no embedding model was configured, and `score_one` swallowed the
-    rest — so a run reported a clean bill of health over a metric set nobody chose. A
-    release gate that quietly narrows what it measures is worse than one that refuses,
-    because only the refusal is visible.
-    """
-
-    def __init__(self, missing: Sequence[str]) -> None:
-        self.missing = tuple(missing)
-        super().__init__(
-            f"Tier 2 cannot score {', '.join(self.missing)}: no embedding model is "
-            "configured. §10.13 requires all four metrics, so this refuses rather than "
-            "reporting a partial run as a complete one. Set EMBEDDING_MODEL."
-        )
-
-
 class JudgeNotCalibratedError(RuntimeError):
     """The recorded agreement rate is below `MINIMUM_AGREEMENT`."""
 
@@ -212,10 +182,13 @@ class JudgeNotCalibratedError(RuntimeError):
 class JudgeConfigurationChangedError(RuntimeError):
     """The judge being run is not the configuration its recorded agreement was measured on.
 
-    A rate describes a judge model and the embedding model answer relevancy reads, so a change
-    to either leaves the recorded rate describing a judge that is no longer the one running —
-    and the gate open on a validation of something else. B6's change of `EMBEDDING_MODEL` was
-    exactly that case, which is why the configuration is checked rather than trusted.
+    A rate describes a judge model and the relevancy grade it ran (`relevancy.INSTRUMENT`), so a
+    change to either leaves the recorded rate describing a judge that is no longer the one
+    running — and the gate open on a validation of something else. The configuration is checked
+    rather than trusted for that reason. Before answer relevancy became a graded judgment
+    (2026-10-24) the second half was the embedding model its cosine read, and B6's change of
+    `EMBEDDING_MODEL` was exactly the case this caught; a record from then names no instrument
+    and is refused.
     """
 
     def __init__(
@@ -479,10 +452,10 @@ def read_agreement(directory: Path) -> dict[str, float]:
 
 
 def read_validated_configuration(directory: Path) -> dict[str, str | None]:
-    """The judge and embedding models the recorded agreement was measured on."""
+    """The judge model and relevancy grade the recorded agreement was measured on."""
     path = directory / AGREEMENT_FILE
     raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    return {key: raw.get(key) for key in ("judge_model", "embedding_model")}
+    return {key: raw.get(key) for key in ("judge_model", "relevancy_instrument")}
 
 
 def require_validated_judge(
@@ -490,15 +463,18 @@ def require_validated_judge(
     languages: Sequence[str],
     *,
     judge_model: str | None,
-    embedding_model: str | None,
 ) -> dict[str, float]:
     """Refuse to score a language whose judge has not been validated (§32.45).
 
     English is exempt and Arabic is not, and the asymmetry is the obligation's own: the
     judge prompts and the models behind them are tuned and published in English, so an
     English score is evidence by default and an Arabic one is a claim that has to be earned —
-    by the judge and embedding models being run, not by whichever were run when it was.
+    by the judge being run, not by whichever was run when it was.
     """
+    # Imported here, as `build_judge` imports the metric: `relevancy` loads `ragas`, which
+    # nothing outside a judged run should pay for.
+    from eulen.knowledge.evaluation.relevancy import INSTRUMENT
+
     agreement = read_agreement(directory)
     for language in languages:
         if language == gold_set.ENGLISH:
@@ -509,7 +485,7 @@ def require_validated_judge(
         if rate < MINIMUM_AGREEMENT:
             raise JudgeNotCalibratedError(language, rate)
         recorded = read_validated_configuration(directory)
-        configured = {"judge_model": judge_model, "embedding_model": embedding_model}
+        configured = {"judge_model": judge_model, "relevancy_instrument": INSTRUMENT}
         if recorded != configured:
             raise JudgeConfigurationChangedError(recorded, configured)
     return agreement
@@ -570,16 +546,15 @@ class MeasuredClient:
     anything `ragas` reaches for still exists, including whatever a future release reaches
     for, because nothing is being stood in front of it.
 
-    Both surfaces are instrumented because both cost money: three of the four metrics are
-    LLM calls and answer relevancy additionally embeds. Measuring only the first would
-    report a Tier-2 run as cheaper than it was.
+    The chat-completions surface is the one instrumented because it is the one the judge
+    spends on: all four metrics are LLM calls, and none embeds since answer relevancy became a
+    graded judgment (2026-10-24).
     """
 
     def __init__(self, inner: Any) -> None:
         self.client = inner
         self.usage = JudgeUsage()
         self._instrument(inner.chat.completions)
-        self._instrument(inner.embeddings)
 
     def _instrument(self, surface: Any) -> None:
         """Replace one `create` with a coroutine that records the response's `usage`.
@@ -599,8 +574,8 @@ class MeasuredClient:
         surface.create = create
 
 
-def build_judge(*, client: Any, model: str, embedding_model: str | None) -> dict[str, Any]:
-    """The four `ragas` metrics, over Eulen's own provider client.
+def build_judge(*, client: Any, model: str) -> dict[str, Any]:
+    """The four Tier 2 metrics, over Eulen's own provider client.
 
     Eulen's client rather than a second one, for the reason `structured.py` gives about
     `instructor`: a second SDK client is a second configuration to keep in step, and the one
@@ -608,13 +583,9 @@ def build_judge(*, client: Any, model: str, embedding_model: str | None) -> dict
     endpoint the product runs on, which is what makes a Tier-2 number describe *this*
     deployment.
 
-    Answer relevancy needs an embedding model and the other three do not. When none is
-    configured this **raises** rather than quietly returning three metrics: a relevancy
-    score computed against an absent embedder would be a number with nothing behind it,
-    but a report that silently dropped the metric was worse — it looked complete. §10.13
-    names four metrics, so a run that cannot produce four is not a Tier-2 run.
+    All four are judgments by `model` and nothing else: answer relevancy needs no embedding
+    model since it became a graded judgment (`relevancy.py`, 2026-10-24).
     """
-    from ragas.embeddings.base import embedding_factory
     from ragas.llms import llm_factory
     from ragas.metrics.collections import ContextPrecisionWithReference, ContextRecall, Faithfulness
 
@@ -626,21 +597,10 @@ def build_judge(*, client: Any, model: str, embedding_model: str | None) -> dict
         CONTEXT_PRECISION: ContextPrecisionWithReference(llm=judge),
         CONTEXT_RECALL: ContextRecall(llm=judge),
     }
-    if embedding_model is None:
-        raise MetricsUnavailableError([ANSWER_RELEVANCY])
-    # `embedding_factory` is a compatibility shim: it returns the modern
-    # `BaseRagasEmbedding` for a `provider`/`client` call and the legacy interface for the
-    # older argument shapes, so its declared type is the union of both. The metric takes
-    # only the modern one, and the cast records that this call site asks for it — rather
-    # than relaxing the type checker for the whole module over one shim.
-    embeddings = cast(
-        "Any", embedding_factory(provider="openai", model=embedding_model, client=client)
-    )
-    # `CalibratedAnswerRelevancy` rather than `ragas`'s class directly: the stock question
-    # generation drifts into English and into generic phrasing on Arabic answers, which
-    # cost more agreement with a human rater than anything the answers themselves did.
-    # See `relevancy.py` for what was measured and what was rejected.
-    metrics[ANSWER_RELEVANCY] = CalibratedAnswerRelevancy(llm=judge, embeddings=embeddings)
+    # `CalibratedAnswerRelevancy` rather than `ragas`'s `AnswerRelevancy`: the stock metric
+    # scores whether an answer is on topic, not whether it answers, and agreed with the Arabic
+    # rater at 0.60. See `relevancy.py` for what was measured and how the grade was validated.
+    metrics[ANSWER_RELEVANCY] = CalibratedAnswerRelevancy(llm=judge)
     return metrics
 
 
@@ -746,7 +706,6 @@ __all__ = [
     "CONTEXT_PRECISION",
     "CONTEXT_RECALL",
     "FAITHFULNESS",
-    "JUDGE_EMBEDDING_MODEL",
     "METRICS",
     "MINIMUM_AGREEMENT",
     "MINIMUM_COVERAGE",
@@ -757,7 +716,6 @@ __all__ = [
     "JudgeUsage",
     "LanguageScores",
     "MeasuredClient",
-    "MetricsUnavailableError",
     "Report",
     "Sample",
     "build_judge",

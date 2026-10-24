@@ -717,13 +717,6 @@ allowed-confusables = [
     # splitter rather than look-alikes for a hyphen and a semicolon.
     "۔",
     "؟",
-    # JS line/paragraph separators (Phase 11) -- eulen/workspace/diagrams.py escapes
-    # these two code points explicitly when embedding a Mermaid specification inside
-    # an inline <script> block, because a browser treats them as JS line terminators
-    # inside a string literal. They are literals in that escaping table, not
-    # look-alikes for anything.
-    " ",
-    " ",
 ]
 select = [
     "E",     # pycodestyle errors

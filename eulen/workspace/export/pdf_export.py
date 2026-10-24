@@ -36,14 +36,13 @@ from collections.abc import Mapping
 from html import escape as _escape
 from typing import Any, Final
 
-from eulen.accounts.copy import EXPORT_DIAGRAM_SOURCE, EXPORT_REFERENCES
+from eulen.accounts.copy import EXPORT_DIAGRAM_SOURCE, EXPORT_NOTES, EXPORT_REFERENCES
 from eulen.accounts.models import Language
 from eulen.knowledge.ingestion.ocr import render_pages
 from eulen.workspace.diagrams import RASTER_SCALE, RenderedDiagram, scale_to_fit
 from eulen.workspace.export.bidi import is_rtl
 from eulen.workspace.export.metadata import EXPORT_AUTHOR
 from eulen.workspace.export.references import References, Source, collect
-from eulen.workspace.export.text import xml_safe
 from eulen.workspace.writer_content import (
     DiagramBlock,
     DocContent,
@@ -54,6 +53,7 @@ from eulen.workspace.writer_content import (
     Slide,
     SlidesContent,
 )
+from eulen.workspace.xml_text import xml_safe
 
 
 def escape(text: str) -> str:
@@ -103,6 +103,9 @@ h1, h2, h3 { margin-top: 1em; }
 .slide:last-child { break-after: auto; }
 .slide-body { display: flex; gap: 0.25in; align-items: flex-start; }
 .slide-body > * { flex: 1 1 0; min-width: 0; margin: 0; }
+.slide-notes { font-size: 0.75em; border-top: 1px solid #ccc; margin-top: 0.25em;
+               padding-top: 0.15em; }
+.slide-notes p { margin: 0; }
 .slide-body figure.diagram { text-align: center; }
 .citation { font-size: 0.8em; vertical-align: super; }
 .references { font-size: 0.9em; margin-top: 2em; border-top: 1px solid #ccc; }
@@ -150,7 +153,11 @@ def _doc_html(
         elif isinstance(block, ListBlock):
             tag = "ul" if block.type == "bullet_list" else "ol"
             items = "".join(_runs_html("li", item, references) for item in block.items)
-            parts.append(f"<{tag}>{items}</{tag}>")
+            # A numbered list keeps the number it starts at — the guarantee DOCX makes with
+            # `w:startOverride`. Without it a report's list written from 3 prints 1, 2, and
+            # the second block of a split list restarts at 1 in the middle of the count.
+            start = f' start="{block.start}"' if tag == "ol" and block.start != 1 else ""
+            parts.append(f"<{tag}{start}>{items}</{tag}>")
         elif isinstance(block, DiagramBlock):
             rendered = diagrams.get(index)
             if rendered is not None:
@@ -199,6 +206,11 @@ def _runs_html(tag: str, runs: tuple[Run, ...], references: References) -> str:
             run_html = f"<b>{run_html}</b>"
         if run.italic:
             run_html = f"<i>{run_html}</i>"
+        if run.link is not None:
+            # `Run.link` only ever holds a scheme a destination may use (`writer_content`
+            # validates it), so this cannot carry markup — it is still escaped as an
+            # attribute, because the text beside it is.
+            run_html = f'<a href="{escape(run.link)}">{run_html}</a>'
         if run.citation is not None:
             run_html += f'<span class="citation">[{references.number(run.citation)}]</span>'
         spans.append(run_html)
@@ -267,11 +279,37 @@ def _slide_html(slide: Slide, *, language: Language, picture: RenderedDiagram | 
                 f'</em></p><pre dir="ltr">{escape(slide.diagram.spec)}</pre></div>'
             )
     direction = _direction_attr(" ".join((slide.title, *slide.bullets)))
+    notes = _notes_html(slide, language)
     return (
         f'<div class="slide">'
         f"<h1{_direction_attr(slide.title)}>{escape(slide.title)}</h1>"
         f'<div class="slide-body"{direction}>{"".join(body)}</div>'
+        f"{notes}"
         f"</div>"
+    )
+
+
+def _notes_html(slide: Slide, language: Language) -> str:
+    """The slide's speaker notes, set apart beneath its body on the same page.
+
+    **PPTX keeps a slide's notes; the PDF dropped them.** A `slides` document is titles,
+    bullets and speaker notes (`writer_content.Slide`), so a deck exported to PDF lost one of
+    the three things it is made of — and nothing in the PDF could stand in for it, because a
+    PDF has no notes pane to open. They are set on the slide's own page, under a rule, in a
+    smaller face and labelled, so the slide itself still reads as the slide and the notes
+    still reach the student (§16.4). A slide with no notes adds nothing, so a deck of
+    note-less slides is still exactly one page each.
+    """
+    if not slide.notes:
+        return ""
+    label = EXPORT_NOTES.resolve(language)
+    text = escape(slide.notes)
+    # Direction from the notes as written, not from their HTML: escaping turns a leading
+    # quote into `&quot;`, whose first strong character is the Latin `q` — and an Arabic
+    # note opening with a quotation mark was laid out left to right.
+    return (
+        f'<div class="slide-notes"{_direction_attr(slide.notes)}>'
+        f"<p><em>{escape(label)}</em></p><p>{text}</p></div>"
     )
 
 

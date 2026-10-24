@@ -30,11 +30,15 @@ from datetime import UTC, datetime, timedelta
 
 import httpx2
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.analytics.outbox import DeliveryStatus, EventType, OutboundEvent, Outbox
 from eulen.analytics.sender import (
     ACCEPTED,
+    DEFAULT_BATCH,
+    DEFAULT_LEASE,
+    DELIVERY_TIMEOUT,
     NO_SECRET_YET,
     RATE_LIMITED,
     TERMINAL,
@@ -113,6 +117,7 @@ async def queue(session: AsyncSession, *, count: int = 1, at: datetime | None = 
             moment + timedelta(microseconds=index),
             {"user_id": str(uuid.uuid4()), "institutional_email_detected": False},
         )
+        assert event is not None, "a minted id cannot collide, so this row is new"
         ids.append(event.event_id)
     await session.commit()
     return ids
@@ -234,6 +239,75 @@ async def test_a_delivered_event_is_not_sent_again(
     assert len(receiver.bodies) == 1
 
 
+# ----------------------------------------------------- the claim and the backoff ---
+
+
+def test_the_lease_outlasts_the_longest_drain_a_sender_can_hold() -> None:
+    """The lease is what stops a second replica claiming rows the first is still sending,
+    so it has to cover a whole batch of attempts rather than one round trip.
+
+    It used to be a minute — shorter than a maximal drain of fifty events at ten seconds
+    each — and the docstring claimed the opposite. A second replica polling during a slow
+    drain re-claimed rows the first was still delivering.
+    """
+    assert timedelta(seconds=DEFAULT_BATCH * DELIVERY_TIMEOUT) <= DEFAULT_LEASE
+
+
+async def test_a_retry_is_backed_off_from_the_attempt_not_from_the_drain(
+    session: AsyncSession, database: Database
+) -> None:
+    """`drain`'s `now` is the *batch's* start, and a full batch can run for minutes.
+
+    A failure measured from it would already have elapsed by the time the last event of a
+    slow batch failed — and, because the claim moves `next_attempt_at` forward by the lease,
+    would move the row back behind its own claim marker, due again while a drain was still
+    running. This drains with a start instant well in the past, which is what a slow batch
+    looks like to the row that failed last.
+    """
+    # Queued a minute before the drain's own start instant, which is what a row sitting in
+    # a batch that began twelve minutes ago looks like.
+    [event_id] = await queue(session, at=datetime.now(UTC) - timedelta(minutes=13))
+    stale = datetime.now(UTC) - timedelta(minutes=12)
+
+    async with database.session() as batch:
+        await sender(Receiver(RATE_LIMITED)).drain(batch, stale)
+
+    async with database.session() as reread:
+        row = await reread.get(OutboundEvent, event_id)
+        assert row is not None
+        assert row.attempts == 1
+        # Strictly after the stale anchor's own backoff: pre-fix this was exactly it.
+        assert row.next_attempt_at > stale + retry_delay(1)
+
+
+async def test_each_attempt_is_stamped_when_it_starts(
+    session: AsyncSession, database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the call site hands `deliver`, observed directly — two events in one batch
+    must not be given the same instant unless the clock says so."""
+    # Already due when the batch starts: a claim at `drain_at` only takes what had come
+    # due by then, so these rows must have been queued before it.
+    await queue(session, count=2, at=datetime.now(UTC) - timedelta(minutes=6))
+    drain_at = datetime.now(UTC) - timedelta(minutes=5)
+    stamped: list[datetime] = []
+    original = OutboxSender.deliver
+
+    async def record(
+        instance: OutboxSender, db: AsyncSession, event: OutboundEvent, now: datetime
+    ) -> bool:
+        stamped.append(now)
+        return await original(instance, db, event, now)
+
+    monkeypatch.setattr(OutboxSender, "deliver", record)
+
+    async with database.session() as batch:
+        await sender(Receiver()).drain(batch, drain_at)
+
+    assert len(stamped) == 2
+    assert all(moment > drain_at for moment in stamped)
+    assert stamped == sorted(stamped)
+
+
 # ------------------------------------------- the event and the change it describes ---
 
 
@@ -248,6 +322,7 @@ async def test_an_event_does_not_survive_a_rolled_back_cause(database: Database)
         event = await Outbox(session).record(
             EventType.USER_PLAN_CHANGED, datetime.now(UTC), {"tier": "mach"}
         )
+        assert event is not None, "a minted id cannot collide, so this row is new"
         event_id = event.event_id
         await session.rollback()
 
@@ -264,25 +339,29 @@ async def test_a_caller_supplied_event_id_makes_production_idempotent_too(
     idempotency key of its own", which is what makes *producing* the event idempotent as
     well as delivering it — the property §23.2's `usage.window_summary` and
     `system.health_snapshot` both depend on.
-    """
-    async with database.session() as session:
-        await Outbox(session).record(
-            EventType.SYSTEM_HEALTH_SNAPSHOT,
-            datetime.now(UTC),
-            {"queue_waiting": 0},
-            event_id="health:2026-09-06T00:00:00+00:00",
-        )
-        await session.commit()
 
-    with pytest.raises(Exception):  # noqa: B017 — a primary-key violation, whatever it is
-        async with database.session() as second:
-            await Outbox(second).record(
-                EventType.SYSTEM_HEALTH_SNAPSHOT,
-                datetime.now(UTC),
-                {"queue_waiting": 1},
-                event_id="health:2026-09-06T00:00:00+00:00",
-            )
-            await second.commit()
+    Re-producing it is a no-op that answers `None`, not an `IntegrityError`: the insert is
+    `ON CONFLICT DO NOTHING`, so a rollup's retry neither poisons the transaction it is
+    part of nor fails the job on every attempt — and the row keeps the data it was first
+    produced with.
+    """
+    key = "health:2026-09-06T00:00:00+00:00"
+    async with database.session() as session:
+        first = await Outbox(session).record(
+            EventType.SYSTEM_HEALTH_SNAPSHOT, datetime.now(UTC), {"queue_waiting": 0}, event_id=key
+        )
+        assert first is not None, "the key is new, so this is its one production"
+
+    async with database.session() as second:
+        again = await Outbox(second).record(
+            EventType.SYSTEM_HEALTH_SNAPSHOT, datetime.now(UTC), {"queue_waiting": 1}, event_id=key
+        )
+        assert again is None, "the key is already recorded; re-producing it produces nothing"
+
+    async with database.session() as reread:
+        rows = (await reread.execute(select(OutboundEvent))).scalars().all()
+    assert [row.event_id for row in rows] == [key]
+    assert rows[0].payload["data"] == {"queue_waiting": 0}, "the existing row is untouched"
 
 
 # ------------------------------------------------------- §23.2's response semantics ---
@@ -429,6 +508,7 @@ async def test_envelopes_are_returned_verbatim(session: AsyncSession) -> None:
     event = await Outbox(session).record(
         EventType.ABUSE_FLAG_RAISED, datetime.now(UTC), {"signal": "device_correlation"}
     )
+    assert event is not None, "a minted id cannot collide, so this row is new"
     await session.flush()
 
     assert envelopes([event]) == [event.payload]

@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from docx import Document as DocxDocument
+from docx.oxml.ns import qn
 from docx.shared import Emu
 from openpyxl import load_workbook
 from PIL import Image
@@ -28,7 +29,9 @@ from eulen.workspace.export.docx_export import (
 from eulen.workspace.export.pptx_export import render_slides_pptx
 from eulen.workspace.export.references import Source
 from eulen.workspace.export.xlsx_export import (
+    SheetInvalidError,
     SheetTooLargeError,
+    iter_sheet_csv,
     render_sheet_csv,
     render_sheet_xlsx,
 )
@@ -464,6 +467,28 @@ def test_xlsx_export_keeps_a_formula_shaped_value_as_text() -> None:
         assert "<f>" not in package.read("xl/worksheets/sheet1.xml").decode()
 
 
+def test_xlsx_export_does_not_run_a_formula_the_writer_would_have_altered() -> None:
+    """A document stored before the gate can hold `WEB\\ufffeSERVICE(…)`, which is invalid XML
+    and so is saved as `WEBSERVICE(…)` — a character the check never saw removed from the text
+    it vetted. The export asks the same rule the write does, so the formula goes out as text."""
+    content = SheetContent(
+        sheets=(
+            SheetTab(
+                name="Sheet1",
+                cells={
+                    "A1": SheetCell(formula="WEB" + chr(0xFFFE) + 'SERVICE("http://evil.test")')
+                },
+            ),
+        )
+    )
+    data = render_sheet_xlsx(content)
+    cell = load_workbook(io.BytesIO(data))["Sheet1"]["A1"]
+    assert cell.data_type == "s"
+    assert cell.value == '=WEBSERVICE("http://evil.test")'
+    with zipfile.ZipFile(io.BytesIO(data)) as package:
+        assert "<f>" not in package.read("xl/worksheets/sheet1.xml").decode()
+
+
 def test_xlsx_export_still_writes_a_vetted_formula_and_a_plain_number() -> None:
     """The defence is narrow: a formula the schema vetted is a formula, and a number is a
     number — a control that broke the spreadsheet would be a different bug (§16.2, §16.4)."""
@@ -668,6 +693,12 @@ def test_pptx_export_names_eulen_and_not_its_library() -> None:
     properties = Presentation(io.BytesIO(data)).core_properties
     assert properties.author == "Eulen"
     assert properties.last_modified_by == "Eulen"
+    # The core properties are a different part from `docProps/app.xml`, which kept naming the
+    # template's own authoring application (§26.3).
+    with zipfile.ZipFile(io.BytesIO(data)) as package:
+        application = package.read("docProps/app.xml").decode()
+    assert "<Application>Eulen</Application>" in application
+    assert "Microsoft" not in application
 
 
 def test_xlsx_export_names_eulen_and_not_its_library() -> None:
@@ -698,3 +729,234 @@ def test_a_bold_arabic_run_carries_complex_script_emphasis() -> None:
     paragraph = next(p for p in reopened.paragraphs if p.text == ARABIC_PARAGRAPH)
     assert "w:bCs" in paragraph._p.xml
     assert "w:iCs" in paragraph._p.xml
+
+
+# ---------------------------------------------------- one Arabic word is not a direction ---
+
+
+def test_a_latin_sentence_holding_one_arabic_word_is_not_reversed() -> None:
+    """A paragraph is written in one language and quotes another (§22.1).
+
+    Direction used to be decided by "does any of this text contain Arabic", so one Arabic
+    word inside an English sentence reversed the whole paragraph — and one Arabic comment in
+    an English workbook turned every cell on the sheet right-to-left. It is now the first
+    strong character's direction, which is the rule HTML's `dir="auto"` applies.
+    """
+    mixed = f"The word {ARABIC_HEADING} appears in an English sentence."
+    content = DocContent(blocks=(ParagraphBlock(runs=(Run(text=mixed),)),))
+
+    data = render_doc_docx(content, title="t", language=Language.EN, sources={}, diagrams={})
+    paragraph = DocxDocument(io.BytesIO(data)).paragraphs[1]
+
+    assert not _bidi_present(paragraph._p.xml)
+
+    workbook = load_workbook(
+        io.BytesIO(
+            render_sheet_xlsx(
+                SheetContent(
+                    sheets=(
+                        SheetTab(name="Mixed", cells={"A1": SheetCell(value=mixed)}),
+                        SheetTab(name="Arabic", cells={"A1": SheetCell(value=ARABIC_PARAGRAPH)}),
+                    )
+                )
+            )
+        )
+    )
+
+    assert workbook["Mixed"].sheet_view.rightToLeft is False
+    assert workbook["Arabic"].sheet_view.rightToLeft is True
+
+
+# ------------------------------------------------------------ numbered list isolation ---
+
+
+def _number_id(paragraph: Any) -> str | None:
+    properties = paragraph._p.pPr
+    numbering = properties.find(qn("w:numPr")) if properties is not None else None
+    if numbering is None:
+        return None
+    instance = numbering.find(qn("w:numId"))
+    return instance.get(qn("w:val")) if instance is not None else None
+
+
+def test_two_numbered_lists_count_independently() -> None:
+    """Every "List Number" paragraph shared the one numbering instance its style named, so a
+    second list continued the first's sequence (§16.4)."""
+    content = DocContent(
+        blocks=(
+            ListBlock(type="numbered_list", items=((Run(text="first"),), (Run(text="second"),))),
+            ParagraphBlock(runs=(Run(text="A break."),)),
+            ListBlock(type="numbered_list", items=((Run(text="third"),),), start=3),
+        )
+    )
+
+    reopened = DocxDocument(
+        io.BytesIO(
+            render_doc_docx(content, title="t", language=Language.EN, sources={}, diagrams={})
+        )
+    )
+    by_text = {paragraph.text: paragraph for paragraph in reopened.paragraphs}
+
+    first, second, third = (_number_id(by_text[text]) for text in ("first", "second", "third"))
+    assert first is not None
+    assert first == second, "one list is one numbering instance"
+    assert third is not None and third != first, "the second list is its own instance"
+
+    numbering = reopened.part.numbering_part.element
+    instance = next(
+        number for number in numbering.findall(qn("w:num")) if number.get(qn("w:numId")) == third
+    )
+    override = instance.find(f"{qn('w:lvlOverride')}/{qn('w:startOverride')}")
+    assert override is not None and override.get(qn("w:val")) == "3", (
+        "a list the model wrote from 3 begins at 3"
+    )
+
+
+# ------------------------------------------------------------- spreadsheet safety ---
+
+
+def test_a_tab_name_xml_cannot_carry_is_repaired_not_refused() -> None:
+    """`U+FFFE` is not a character an XLSX may hold. It named the tab, so `openpyxl` raised
+    for the whole workbook — a failure the student could never get past, over a character
+    that renders as nothing."""
+    content = SheetContent(sheets=(SheetTab(name="A￾B", cells={"A1": SheetCell(value="x")}),))
+
+    workbook = load_workbook(io.BytesIO(render_sheet_xlsx(content)))
+
+    assert workbook.sheetnames == ["AB"]
+
+
+def test_a_tab_named_only_by_an_impossible_character_still_gets_a_name() -> None:
+    content = SheetContent(sheets=(SheetTab(name="￾", cells={"A1": SheetCell(value="x")}),))
+
+    assert load_workbook(io.BytesIO(render_sheet_xlsx(content))).sheetnames == ["Sheet"]
+
+
+def test_a_formula_only_cell_reaches_the_csv_as_its_text() -> None:
+    """CSV has no formula cells, so a formula was read as nothing and exported as an empty
+    field — the student's own formula, gone. Its text is what it says, and `neutralise` makes
+    it text rather than an instruction (§16.4)."""
+    content = SheetContent(
+        sheets=(
+            SheetTab(
+                name="Sheet1",
+                cells={
+                    "A1": SheetCell(formula="SUM(B1:B2)"),
+                    "A2": SheetCell(value="=1+1"),
+                },
+            ),
+        )
+    )
+
+    rows = render_sheet_csv(content).decode("utf-8-sig").strip().splitlines()
+
+    assert rows == ["'=SUM(B1:B2)", "'=1+1"]
+
+
+def test_both_formats_refuse_one_address_given_twice() -> None:
+    """`A1` and `a1` are the same cell. XLSX refused it while CSV silently kept whichever
+    came last, so one document exported two different sheets depending on the format."""
+    content = SheetContent(
+        sheets=(
+            SheetTab(
+                name="Sheet1",
+                cells={"A1": SheetCell(value="first"), "a1": SheetCell(value="second")},
+            ),
+        )
+    )
+
+    with pytest.raises(SheetInvalidError, match="given twice"):
+        render_sheet_xlsx(content)
+    with pytest.raises(SheetInvalidError, match="given twice"):
+        # Nothing is emitted first: the stream carries no rows when the tab is refused.
+        next(iter_sheet_csv(content))
+
+
+# --------------------------------------------------------------------- links ---
+
+ADDRESS = "https://example.com/paper"
+
+
+def test_a_link_in_a_report_is_a_link_in_the_docx() -> None:
+    """Word follows the relationship a `w:hyperlink` names and ignores a URL left in the text,
+    so a link exported as plain text is a link that no longer works."""
+    content = DocContent(
+        blocks=(
+            ParagraphBlock(
+                runs=(
+                    Run(text="See "),
+                    Run(text="the paper", link=ADDRESS),
+                )
+            ),
+        )
+    )
+
+    data = render_doc_docx(content, title="t", language=Language.EN, sources={}, diagrams={})
+    reopened = DocxDocument(io.BytesIO(data))
+    paragraph = next(p for p in reopened.paragraphs if "the paper" in p.text)
+
+    (element,) = paragraph._p.findall(qn("w:hyperlink"))
+    relationship = element.get(qn("r:id"))
+    assert relationship is not None
+    assert reopened.part.rels[relationship].target_ref == ADDRESS
+    run = element.find(qn("w:r"))
+    assert run is not None
+    text = run.find(qn("w:t"))
+    assert text is not None
+    assert text.text == "the paper"
+
+
+def test_run_properties_are_written_in_the_order_their_schema_declares() -> None:
+    """`w:rPr` and `w:pPr` are sequences: `w:bCs` after `w:rtl`, or `w:bidi` after `w:jc`, is a
+    part out of the order its schema declares, which Word may refuse to open."""
+    content = DocContent(
+        blocks=(
+            ParagraphBlock(runs=(Run(text=ARABIC_PARAGRAPH, bold=True, italic=True),)),
+            ListBlock(type="numbered_list", items=((Run(text=ARABIC_HEADING),),)),
+        )
+    )
+
+    reopened = DocxDocument(
+        io.BytesIO(
+            render_doc_docx(content, title="t", language=Language.AR, sources={}, diagrams={})
+        )
+    )
+    by_text = {paragraph.text: paragraph for paragraph in reopened.paragraphs}
+    run_properties = by_text[ARABIC_PARAGRAPH].runs[0]._r.rPr
+    paragraph_properties = by_text[ARABIC_HEADING]._p.pPr
+
+    def _tags(properties: Any) -> list[str]:
+        return [child.tag.split("}")[1] for child in properties]
+
+    assert _tags(run_properties) == ["b", "bCs", "i", "iCs", "rtl"]
+    assert _tags(paragraph_properties)[-3:] == ["numPr", "bidi", "jc"]
+
+
+# ------------------------------------------------------- a multiline bullet in PPTX ---
+
+
+def test_a_multiline_bullet_is_one_paragraph_in_one_direction() -> None:
+    """`TextFrame.text` splits a newline into *separate paragraphs*, and only the first was
+    given a direction — so an Arabic bullet's second line was laid out left-to-right."""
+    bullet = f"{ARABIC_PARAGRAPH}\n{ARABIC_HEADING}"
+
+    deck = Presentation(
+        io.BytesIO(
+            render_slides_pptx(
+                SlidesContent(slides=(Slide(title="T", bullets=(bullet,)),)),
+                language=Language.AR,
+                diagrams={},
+            )
+        )
+    )
+    body = next(
+        shape
+        for shape in deck.slides[0].shapes
+        if shape.has_text_frame and shape.text_frame.text.startswith(ARABIC_PARAGRAPH)
+    )
+
+    (paragraph,) = body.text_frame.paragraphs
+    assert paragraph._p.get_or_add_pPr().get("rtl") == "1"
+    # One paragraph, one direction: the newline is a line break inside it, not a second
+    # paragraph (`LineBreak` renders as a vertical tab in `paragraph.text`).
+    assert paragraph.text.split("\v") == bullet.split("\n")

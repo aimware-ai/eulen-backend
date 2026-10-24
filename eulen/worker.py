@@ -602,13 +602,16 @@ there are (`OPERATIONS.md`, sizing). Its own entry point still runs a pool alone
 `python -m eulen.worker long_running_agent` — should one ever need scaling apart."""
 
 READS_DUE_WORK_ID: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset(
-    {run_scheduled_task, roll_usage_windows}
+    {run_scheduled_task, roll_usage_windows, reconcile_cost_ledger}
 )
 """The scheduled jobs the dispatcher's injected arguments reach directly (`dispatched`).
 
-`run_scheduled_task` reads the row id; `roll_usage_windows` reads the row's reference,
-whose successor carries the cursor between rollup passes. Both are registered raw rather
-than through the adapter, so both arguments are in their signatures."""
+`run_scheduled_task` reads the row id. `roll_usage_windows` reads the row's reference,
+whose successor carries the cursor between rollup passes, and `reconcile_cost_ledger`
+reads it for the day a retry row was scheduled for — the recurring row names no day, and a
+retry must reconcile the day it exists for, not whichever day is most recent by the time
+the stream reads again. All three are registered raw rather than through the adapter, so
+both injected arguments are in their signatures."""
 
 JOB_QUEUES: Final[dict[str, JobQueue]] = {
     function.__qualname__: queue
@@ -955,6 +958,9 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         # reports their windows to Track A — two passes an hour apart could disagree, and
         # the one that did would be whichever ran second.
         notifier=notifier,
+        # §24.3's terminal-failure rule reads the same number the queue retries on, so an
+        # export is closed as `failed` by the attempt that is actually the last one.
+        max_tries=MAX_TRIES,
     )
 
 

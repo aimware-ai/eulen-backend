@@ -59,6 +59,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, Final
 
 from sqlalchemy import case, func, literal, null, select, text
@@ -70,6 +71,7 @@ from eulen.accounts.ledger import lock_account
 from eulen.accounts.models import Major, University, User
 from eulen.accounts.reference import normalise
 from eulen.analytics.streams import record_memory_event
+from eulen.data.engine import queue_after_commit
 from eulen.knowledge import text as text_tools
 from eulen.knowledge.corpus import UnstorableEmbeddingError, storable_embedding
 from eulen.memory.models import (
@@ -106,13 +108,53 @@ class _Recorded:
         return _Recorded(user_id=memory.user_id, memory_id=memory.id, category=memory.category)
 
 
-async def _log(memory: UserMemory, *, action: str, actor: str) -> None:
-    await _log_recorded(_Recorded.of(memory), action=action, actor=actor)
+async def _log(session: AsyncSession, memory: UserMemory, *, action: str, actor: str) -> None:
+    await _log_recorded(session, _Recorded.of(memory), action=action, actor=actor)
 
 
-async def _log_recorded(recorded: _Recorded, *, action: str, actor: str) -> None:
+async def _log_recorded(
+    session: AsyncSession, recorded: _Recorded, *, action: str, actor: str
+) -> None:
+    """Record one lifecycle transition, and append it once the write has committed.
+
+    **The append is registered on the after-commit seam, not awaited here.** `add` takes the
+    student's row lock (`lock_account`) and holds it to the end of the caller's transaction;
+    awaiting a Tinybird POST inside that transaction held the lock — and the transaction —
+    open across a third party's latency for up to `INGEST_TIMEOUT`, so a slow analytics sink
+    became a queue in front of one student's memory panel. Registering it keeps the
+    transaction to the row it changes, and a write that rolls back appends nothing: a log
+    event describing an edit that never happened is worse than a missing row. The same
+    route `CreditService._queue_lines` takes for the cost ledger.
+
+    **What it registers is best-effort and unswept**, and the delete path is where that
+    matters: a `DELETE` removes the row the event describes, so the append is the only
+    surviving record that it happened, and a process that stops between the commit and the
+    callback drops it with nothing to retry it. Making that durable takes an outbox row
+    written in this transaction plus a sweeper, as §25.2's metering has — a design decision
+    for the owners of §11.6's audit trail, recorded here so this call site is not read as
+    if it already had one.
+    """
+    queue_after_commit(
+        session,
+        partial(
+            _append,
+            recorded,
+            occurred_at=datetime.now(UTC),
+            action=action,
+            actor=actor,
+        ),
+    )
+
+
+async def _append(recorded: _Recorded, *, occurred_at: datetime, action: str, actor: str) -> None:
+    """Append one transition, once the transaction that recorded it has committed.
+
+    Stamped at the transition rather than at the send, so the event describes when the
+    thing happened; the sink's answer is whether the append was sent, and nothing is
+    waiting on it (`user_memories` is the live store, §11.6).
+    """
     await record_memory_event(
-        occurred_at=datetime.now(UTC),
+        occurred_at=occurred_at,
         user_id=str(recorded.user_id),
         memory_id=str(recorded.memory_id),
         action=action,
@@ -686,7 +728,7 @@ async def add(
     )
     session.add(memory)
     await session.flush()
-    await _log(memory, action="created", actor=_actor(source_turn_id))
+    await _log(session, memory, action="created", actor=_actor(source_turn_id))
     return memory
 
 
@@ -734,7 +776,7 @@ async def edit(
         memory.university_id = anchored_to.university_id
         memory.major_id = anchored_to.major_id
     await session.flush()
-    await _log(memory, action="edited", actor=actor)
+    await _log(session, memory, action="edited", actor=actor)
     return memory
 
 
@@ -746,7 +788,7 @@ async def delete(session: AsyncSession, memory: UserMemory) -> None:
     # Read off the row **before** the delete: the instance is stale afterwards, and a
     # deletion that could not be logged because the thing it deleted is gone would be the
     # one memory event the audit trail most needs.
-    await _log_recorded(recorded, action="deleted", actor=ACTOR_STUDENT)
+    await _log_recorded(session, recorded, action="deleted", actor=ACTOR_STUDENT)
     logger.info("Memory deleted by its owner", extra={"memory_id": str(memory.id)})
 
 
@@ -760,7 +802,7 @@ async def supersede(session: AsyncSession, memory: UserMemory) -> UserMemory:
     """
     memory.status = MemoryStatus.SUPERSEDED
     await session.flush()
-    await _log(memory, action="superseded", actor=ACTOR_SYSTEM)
+    await _log(session, memory, action="superseded", actor=ACTOR_SYSTEM)
     return memory
 
 

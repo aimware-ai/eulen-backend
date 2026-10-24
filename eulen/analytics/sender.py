@@ -52,7 +52,7 @@ import json
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 import httpx2
@@ -72,11 +72,21 @@ unbounded claim lets one replica take the whole backlog and then delay all of it
 process dies.
 """
 
-DEFAULT_LEASE: Final = timedelta(seconds=60)
+DELIVERY_TIMEOUT: Final = 10.0
+"""Seconds one delivery attempt may take. A slow receiver is a retry, not a hung worker."""
+
+DEFAULT_LEASE: Final = timedelta(seconds=(DEFAULT_BATCH + 1) * DELIVERY_TIMEOUT)
 """How long a claimed event waits before another sender may take it.
 
-Comfortably longer than one HTTP round trip plus its timeout, so an ordinary delivery
-finishes inside its own lease and the lease only ever matters when a process died.
+Derived from the worst case rather than picked. One drain claims `DEFAULT_BATCH` events
+and each attempt may take `DELIVERY_TIMEOUT` to answer, so a sender can legitimately still
+own a row for the whole of that, plus one more timeout of slack for the claim statement and
+the write that records each outcome. The minute this used to be was far shorter than a
+maximal drain — fifty events at ten seconds is over eight minutes — so a second replica
+polling during a slow drain re-claimed rows the first was still sending: a duplicate
+delivery the lease exists to prevent. The cost of the long lease is that a sender which
+dies strands its batch for its length, which §23.1's low volume and Track A's own
+reconciliation (§23.4) already make acceptable.
 """
 
 RETRY_BASE: Final = timedelta(seconds=30)
@@ -97,9 +107,6 @@ The ceiling clamps the result; this clamps the arithmetic. `2 ** attempts` on a 
 has failed thousands of times is an integer `timedelta` raises on rather than clamping —
 the same guard `eulen/scheduler.py` carries, for the same reason.
 """
-
-DELIVERY_TIMEOUT: Final = 10.0
-"""Seconds one delivery attempt may take. A slow receiver is a retry, not a hung worker."""
 
 ACCEPTED: Final = 200
 TERMINAL: Final = 400
@@ -216,6 +223,12 @@ class OutboxSender:
     async def deliver(self, session: AsyncSession, event: OutboundEvent, now: datetime) -> bool:
         """Send one event and record the outcome. Returns whether it was accepted.
 
+        `now` is the instant **this attempt** starts, not the instant its batch was
+        claimed — a retry's backoff is measured from it. A full batch can run for
+        `DEFAULT_BATCH` delivery timeouts, so a failure at the end of a slow drain would
+        otherwise have its backoff counted from a moment minutes in the past: the row
+        would come due again immediately, and possibly before the lease the claim set.
+
         **The body is serialised once and both signed and sent as those bytes** (§23.2).
         `json.dumps` runs here rather than being handed to the HTTP client's `json=`
         argument precisely so that the bytes under the signature and the bytes on the wire
@@ -304,7 +317,9 @@ class OutboxSender:
         delivered = 0
         failed = 0
         for event in claimed:
-            if await self.deliver(session, event, now):
+            # Stamped per attempt, not per batch: see `deliver`. The claim's `now` is the
+            # lease's anchor; this one is the backoff's.
+            if await self.deliver(session, event, datetime.now(UTC)):
                 delivered += 1
             elif event.status == DeliveryStatus.FAILED.value:
                 failed += 1

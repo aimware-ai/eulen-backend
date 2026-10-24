@@ -491,6 +491,8 @@ async def snapshot(
 
 
 def _copied_citation(citation: MessageCitation, message_id: uuid.UUID) -> MessageCitation:
+    """A copy's citation carries its original's `ordinal`: the copy is of the *same answer*,
+    so its sources are in the same order the student who wrote it saw them in."""
     return MessageCitation(
         message_id=message_id,
         chunk_id=citation.chunk_id,
@@ -499,6 +501,7 @@ def _copied_citation(citation: MessageCitation, message_id: uuid.UUID) -> Messag
         char_end=citation.char_end,
         page=citation.page,
         verified=citation.verified,
+        ordinal=citation.ordinal,
     )
 
 
@@ -877,6 +880,12 @@ async def citations_for(
     One query for a whole thread rather than one per message: the thread read renders every
     message's sources at once, and a per-message query would be a page of round trips on
     the most-read endpoint in the product.
+
+    **Ordered by the answer's own sequence** (`MessageCitation.ordinal`, §10.12): the
+    sources beneath an answer appear in the order its markers do. `created_at` cannot say
+    that — every citation of one answer shares its transaction instant — so `(created_at,
+    id)` remains as the tie-break for rows numbered by a writer that predates the column,
+    which reproduces exactly the order they had before.
     """
     if not message_ids:
         return {}
@@ -897,7 +906,7 @@ async def citations_for(
             MessageCitation.message_id.in_(tuple(message_ids)),
             MessageCitation.verified.is_(True),
         )
-        .order_by(MessageCitation.created_at, MessageCitation.id)
+        .order_by(MessageCitation.ordinal, MessageCitation.created_at, MessageCitation.id)
     )
     grouped: dict[uuid.UUID, list[CitedPassage]] = {}
     for row in found:

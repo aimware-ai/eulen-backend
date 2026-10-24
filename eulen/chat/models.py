@@ -429,6 +429,26 @@ class MessageCitation(Base):
     verified: Mapped[bool] = mapped_column(Boolean, nullable=False)
     """Whether both of §10.12's checks passed for this span."""
 
+    ordinal: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
+    """Where this span sits in the answer's own citation sequence, from `0`.
+
+    **`created_at` could not give this order.** Every citation of one answer is written in
+    one transaction, and `now()` is the transaction instant, so the whole set shares a
+    timestamp — leaving `id`, a random uuid, as the only tie-break. Two spans quoting the
+    same passage (two ingested copies of one paper) were therefore in an arbitrary order,
+    and a reader that hands one row to each `[n]` marker by position could credit the
+    wrong source: the sources list a student sees and an export of the same answer need
+    not agree, and need not agree with themselves twice over.
+
+    The writers number the rows as they write them, in the order `knowledge.citations.verify`
+    returned them — the order the answer's markers appear in, not an approximation of it. A
+    span whose passage number names no retrieved passage is not written at all, so it
+    spends no ordinal and the stored rows stay contiguous. `0` is the value a row written
+    by the previous application version carries (§30.4), which is why the reads order by
+    `ordinal` and then by `(created_at, id)`: a row numbered by a writer that predates this
+    column falls back to exactly the order it had before.
+    """
+
 
 class Generation(Base, UserScopedMixin):
     """§4.2's `generations`: one model invocation, reattachable (§7.5).

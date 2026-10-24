@@ -86,6 +86,9 @@ async def queue_events(app: FastAPI, count: int) -> list[dict[str, object]]:
                 datetime(2026, 9, 1, tzinfo=UTC) + timedelta(seconds=index),
                 {"user_id": str(uuid.uuid4()), "institutional_email_detected": False},
             )
+            # A minted id is globally unique, so this write cannot collide with an existing
+            # row — `None` is the answer to a supplied id that already exists, not to this.
+            assert event is not None
             payloads.append(dict(event.payload))
         await session.commit()
     return payloads
@@ -373,6 +376,87 @@ async def test_an_export_can_be_read_back_and_listed(
     assert read.status_code == 200
     assert read.json()["reason"] == "reconstructing a turn"
     assert [row["id"] for row in listed.json()] == [created["id"]]
+
+
+async def test_an_expired_archive_is_not_offered_for_download(
+    internal: httpx2.AsyncClient, internal_app: FastAPI
+) -> None:
+    """The row still says `ready`; the object it names is gone (§4.3, §25.4).
+
+    The bucket deletes an archive after seven days and the audit row stays, so a row that
+    was `ready` seven days ago is still `ready` today. A presigned URL is built from the
+    key alone — it cannot tell a live object from an expired one — so the row's own record
+    has to decide, or the operator is handed a dead link that looks like a download.
+    """
+    from dataclasses import replace
+    from typing import cast
+
+    from eulen.analytics.models import AccountExport, AccountExportStatus
+    from eulen.data.objects import ObjectStorage
+
+    asked: list[str] = []
+
+    class Recording:
+        """A bucket that records what it was asked to sign.
+
+        The suite's real bucket is unreachable (§29.3), and the question here is only
+        whether it was asked at all.
+        """
+
+        def is_configured(self) -> bool:
+            return True
+
+        async def presigned_read_url(self, key: str) -> str:
+            asked.append(key)
+            return f"https://object-storage.invalid/{key}"
+
+    runtime = getattr(internal_app.state, ANALYTICS_STATE)
+    assert isinstance(runtime, AnalyticsRuntime)
+    wired = replace(runtime, storage=cast(ObjectStorage, Recording()))
+    setattr(internal_app.state, ANALYTICS_STATE, wired)
+
+    now = datetime.now(UTC)
+    async with wired.database.session() as session:
+        live = AccountExport(
+            subject_user_id=uuid.uuid4(),
+            requested_by="ops@aimware",
+            reason="investigation",
+            status=AccountExportStatus.READY,
+            storage_key="account-export/live.zip",
+            completed_at=now - timedelta(days=1),
+            created_at=now - timedelta(days=1),
+        )
+        expired = AccountExport(
+            subject_user_id=uuid.uuid4(),
+            requested_by="ops@aimware",
+            reason="investigation",
+            status=AccountExportStatus.READY,
+            storage_key="account-export/expired.zip",
+            completed_at=now - timedelta(days=8),
+            created_at=now - timedelta(days=8),
+        )
+        session.add_all([live, expired])
+        await session.flush()
+        live_id, expired_id = live.id, expired.id
+        await session.commit()
+
+    # An operator signature covers the method and the path it was made for (#31), so each
+    # read is signed for its own archive.
+    live_path, expired_path = f"{EXPORTS}/{live_id}", f"{EXPORTS}/{expired_id}"
+    fetched = await internal.get(
+        live_path,
+        headers={ADMIN_SIGNATURE_HEADER: admin_signature(b"", method="GET", target=live_path)},
+    )
+    gone = await internal.get(
+        expired_path,
+        headers={ADMIN_SIGNATURE_HEADER: admin_signature(b"", method="GET", target=expired_path)},
+    )
+
+    assert (
+        fetched.json()["download_url"] == "https://object-storage.invalid/account-export/live.zip"
+    )
+    assert gone.json()["download_url"] is None
+    assert asked == ["account-export/live.zip"]
 
 
 async def test_an_unknown_export_is_not_found(internal: httpx2.AsyncClient) -> None:

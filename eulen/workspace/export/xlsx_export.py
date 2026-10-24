@@ -42,16 +42,17 @@ from openpyxl import Workbook
 from eulen.workspace.csv_safety import looks_like_formula, neutralise
 from eulen.workspace.export.bidi import is_rtl
 from eulen.workspace.export.metadata import rewrite_application, stamp_xlsx
-from eulen.workspace.export.text import xml_safe
 from eulen.workspace.writer_content import (
     EXCEL_MAX_SHEET_NAME,
     MAX_CSV_CELLS,
+    SheetCell,
     SheetContent,
     SheetTab,
     is_dangerous_formula,
     layout_of,
     normalise_reference,
 )
+from eulen.workspace.xml_text import xml_safe
 
 _ILLEGAL_TAB_CHARACTERS: Final = re.compile(r"[\[\]:*?/\\\x00-\x1f]")
 
@@ -74,11 +75,17 @@ def _tab_name(name: str, taken: set[str]) -> str:
     A name the write gate accepted is returned as it is; this only repairs one it would
     refuse. The repair is deterministic, so exporting the same document twice names its tabs
     the same way.
+
+    **A name has two sets of rules to satisfy, and both are applied here.** Excel's own — no
+    `[ ] : * ? / \\`, no apostrophe at either end, 31 characters — and XML's, because the
+    name is written into the workbook as XML: `U+FFFE`, `U+FFFF` and a lone surrogate are
+    characters `openpyxl` refuses at save, which failed the whole workbook rather than the
+    tab. A name that is nothing but such a character falls back to "Sheet" like an empty one.
     """
-    cleaned = _ILLEGAL_TAB_CHARACTERS.sub("-", name).strip().strip("'").strip() or "Sheet"
+    cleaned = xml_safe(_ILLEGAL_TAB_CHARACTERS.sub("-", name)).strip().strip("'").strip() or "Sheet"
     if cleaned.casefold() == "history":
         cleaned = f"{cleaned}-"
-    candidate = cleaned[:EXCEL_MAX_SHEET_NAME]
+    candidate = cleaned[:EXCEL_MAX_SHEET_NAME].strip().strip("'").strip() or "Sheet"
     suffix = 1
     while candidate.casefold() in taken:
         suffix += 1
@@ -88,9 +95,34 @@ def _tab_name(name: str, taken: set[str]) -> str:
     return candidate
 
 
-def _csv_field(value: str | float | int | bool | None) -> str:
-    """One cell as CSV text, neutralised where a spreadsheet would otherwise evaluate it."""
-    return "" if value is None else neutralise(str(value))
+def _csv_field(cell: SheetCell) -> str:
+    """One cell as CSV text, neutralised where a spreadsheet would otherwise evaluate it.
+
+    **A formula is part of the cell, and CSV has no formula cells.** Reading only the stored
+    value exported a formula-only cell as an empty field — the student's formula vanished
+    from the one format it cannot survive in anyway. Its text is what the formula says, so
+    the text is what is written: `=SUM(A1:A3)`, neutralised like any other field a
+    spreadsheet would evaluate, which is text and not an instruction.
+    """
+    text = f"={cell.formula}" if cell.formula else cell.value
+    return "" if text is None else neutralise(str(text))
+
+
+def _placed(tab: SheetTab) -> Iterator[tuple[str, int, int, SheetCell]]:
+    """Each cell of `tab` by its canonical address, columns and rows, in stored order.
+
+    **One address may be named once.** `A1` and `a1` are the same cell; XLSX refused a tab
+    that gave both while CSV silently kept whichever came last, so one document exported two
+    different sheets depending on the format. Both refuse it now, and both do so before
+    writing anything — a stream that has already emitted rows cannot be taken back.
+    """
+    written: set[str] = set()
+    for reference, cell in tab.cells.items():
+        canonical, column, row = _locate(reference)
+        if canonical in written:
+            raise SheetInvalidError(f"the cell {canonical} is given twice")
+        written.add(canonical)
+        yield canonical, column, row, cell
 
 
 def _locate(reference: str) -> tuple[str, int, int]:
@@ -113,12 +145,7 @@ def render_sheet_xlsx(content: SheetContent) -> bytes:
         worksheet = workbook.create_sheet(title=_tab_name(tab.name, taken))
         sample = " ".join(str(cell.value) for cell in tab.cells.values() if cell.value is not None)
         worksheet.sheet_view.rightToLeft = is_rtl(sample)
-        written: set[str] = set()
-        for reference, cell in tab.cells.items():
-            canonical, _, _ = _locate(reference)
-            if canonical in written:
-                raise SheetInvalidError(f"the cell {canonical} is given twice")
-            written.add(canonical)
+        for canonical, _column, _row, cell in _placed(tab):
             target = worksheet[canonical]
             # One choke point for the cell's text: a stored document may carry a character
             # `openpyxl` refuses (§16.4), and that is true of a value, of the text of a
@@ -159,6 +186,7 @@ def iter_sheet_csv(content: SheetContent) -> Iterator[bytes]:
     """
     tab = content.sheets[0] if content.sheets else None
     widest = 0
+    by_row: dict[int, dict[int, str]] = {}
     if tab is not None:
         rows, widest = _extent(tab)
         if rows * widest > MAX_CSV_CELLS:
@@ -166,13 +194,14 @@ def iter_sheet_csv(content: SheetContent) -> Iterator[bytes]:
                 f"this tab lays out {rows:,} rows to column {widest:,}, over the "
                 f"{MAX_CSV_CELLS:,} cells a CSV export writes"
             )
+        # Every address is checked, and every cell read, before the first byte is yielded:
+        # an address off the grid or given twice refuses the tab rather than leaving the
+        # caller with half a file.
+        for _canonical, column, row, cell in _placed(tab):
+            by_row.setdefault(row, {})[column] = _csv_field(cell)
     yield codecs.BOM_UTF8
     if tab is None:
         return
-    by_row: dict[int, dict[int, str]] = {}
-    for reference, cell in tab.cells.items():
-        _, column, row = _locate(reference)
-        by_row.setdefault(row, {})[column] = _csv_field(cell.value)
 
     line = io.StringIO()
     writer = csv.writer(line)

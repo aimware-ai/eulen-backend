@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
+
 from eulen.workspace.export.message_content import (
     RUN_CHARACTERS,
     StoredCitation,
@@ -16,6 +18,9 @@ from eulen.workspace.export.message_content import (
 )
 from eulen.workspace.writer_content import (
     DIAGRAM_SPEC_CHARACTERS,
+    MAX_CITATION_QUOTE,
+    MAX_DOC_BLOCKS,
+    MAX_LIST_ITEMS,
     Citation,
     DiagramBlock,
     HeadingBlock,
@@ -114,6 +119,21 @@ def test_a_diagram_the_answer_never_closed_stays_text() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "separator",
+    [chr(codepoint) for codepoint in (0x0B, 0x0C, 0x85, 0x2028, 0x2029)],
+)
+def test_a_separator_that_is_not_a_line_ending_still_draws_the_diagram(separator: str) -> None:
+    """A closed block was read against `str.splitlines()`, which breaks on eight characters
+    CommonMark does not; one of them above the block made the export carry a valid diagram as
+    source while chat drew it."""
+    text = f"Before{separator}words.\n\n```mermaid\nflowchart TD\n  A --> B\n```\n\nAfter."
+
+    blocks = document_from(text, []).blocks
+
+    assert DiagramBlock(format="mermaid", spec="flowchart TD\n  A --> B") in blocks
+
+
 def test_a_diagram_longer_than_a_block_holds_stays_text() -> None:
     spec = "flowchart TD\n" + "  A --> B\n" * (DIAGRAM_SPEC_CHARACTERS // 10)
 
@@ -151,3 +171,221 @@ def test_text_longer_than_a_run_allows_is_split_not_refused() -> None:
 
 def test_an_empty_report_is_an_empty_document() -> None:
     assert document_from("", []).blocks == ()
+
+
+def test_a_quotation_wrapped_differently_still_finds_its_source() -> None:
+    """A stored quote carries the source's own line wrapping; the answer quotes it on one
+    line. Verification compared the two with whitespace collapsed (`knowledge.text.comparable`)
+    and found them the same, so the export has to as well — an exact string key matched
+    neither, and the answer was exported with an orphaned marker and no reference behind it.
+    """
+    stored = StoredCitation(quote="separates the\nchromosomes", chunk_id=CHUNK, page=None)
+
+    content = document_from('It "separates the chromosomes" [1].', [stored])
+
+    [paragraph] = content.blocks
+    assert isinstance(paragraph, ParagraphBlock)
+    assert paragraph.runs[0].citation == Citation(
+        chunk_id=CHUNK, quote="separates the\nchromosomes"
+    )
+
+
+def test_two_markers_quoting_one_passage_keep_their_own_sources() -> None:
+    """Two ingested copies of one paper carry the same sentence.
+
+    Keying the stored rows by their quote gave both markers whichever row was written last —
+    one source silently standing in for another. Each row belongs to one marker, in the order
+    the answer stated them.
+    """
+    first, second = uuid.uuid4(), uuid.uuid4()
+    stored = [
+        StoredCitation(quote="separates the chromosomes", chunk_id=first, page=None),
+        StoredCitation(quote="separates the chromosomes", chunk_id=second, page=3),
+    ]
+
+    content = document_from(
+        'One "separates the chromosomes" [1] and two "separates the chromosomes" [2].', stored
+    )
+
+    [paragraph] = content.blocks
+    assert isinstance(paragraph, ParagraphBlock)
+    assert [run.citation.chunk_id for run in paragraph.runs if run.citation] == [first, second]
+
+
+def test_a_marker_with_no_source_left_is_dropped_rather_than_borrowing_one() -> None:
+    """Surplus markers are the unverified spans §10.12 strips: their words stay, their
+    number goes — never a citation copied from a neighbouring marker."""
+    stored = [StoredCitation(quote="separates the chromosomes", chunk_id=CHUNK, page=None)]
+
+    content = document_from(
+        'One "separates the chromosomes" [1] two "separates the chromosomes" [2].', stored
+    )
+
+    [paragraph] = content.blocks
+    assert isinstance(paragraph, ParagraphBlock)
+    assert sum(1 for run in paragraph.runs if run.citation) == 1
+    assert "two" in "".join(run.text for run in paragraph.runs)
+
+
+def test_a_fenced_diagram_inside_a_list_item_is_exported_as_the_diagram() -> None:
+    """A step list with a diagram is the ordinary shape of a study plan; the fence carried
+    no bullet's text, so it was dropped with the token it arrived in."""
+    text = "1. draw it\n2. label it\n\n   ```mermaid\n   flowchart TD\n     A --> B\n   ```\n"
+
+    blocks = document_from(text, []).blocks
+
+    assert blocks[0] == ListBlock(
+        type="numbered_list", items=((Run(text="draw it"),), (Run(text="label it"),))
+    )
+    assert blocks[1] == DiagramBlock(format="mermaid", spec="flowchart TD\n  A --> B")
+
+
+def test_a_list_item_written_as_two_paragraphs_stays_one_item() -> None:
+    """A blank line inside an item makes it loose, not a second bullet."""
+    blocks = document_from("1. first paragraph\n\n   second paragraph\n2. next\n", []).blocks
+
+    [items] = blocks
+    assert isinstance(items, ListBlock)
+    assert ["".join(run.text for run in item) for item in items.items] == [
+        "first paragraph\nsecond paragraph",
+        "next",
+    ]
+
+
+def test_an_image_survives_as_its_alternative_text() -> None:
+    """The picture is not in the document model; the words a reader without it needs are."""
+    blocks = document_from("Before ![a water cycle](https://example.com/w.png) after.", []).blocks
+
+    [paragraph] = blocks
+    assert isinstance(paragraph, ParagraphBlock)
+    assert "".join(run.text for run in paragraph.runs) == "Before a water cycle after."
+    assert paragraph.runs[1].link == "https://example.com/w.png"
+
+
+def test_an_image_with_no_alternative_text_keeps_its_address() -> None:
+    """An image-only paragraph used to vanish outright. Its address is the fallback — and
+    only an address a link may point at, so a `data:` URI is not pasted into the report."""
+    content = document_from("![](https://example.com/x.png)", [])
+
+    [paragraph] = content.blocks
+    assert isinstance(paragraph, ParagraphBlock)
+    assert paragraph.runs[0].text == "https://example.com/x.png"
+    assert paragraph.runs[0].link == "https://example.com/x.png"
+
+    assert document_from("![](data:image/png;base64,AAAA)", []).blocks == ()
+
+
+def test_a_link_keeps_its_text_and_its_destination() -> None:
+    content = document_from("See [the paper](https://example.com/paper) for more.", [])
+
+    [paragraph] = content.blocks
+    assert isinstance(paragraph, ParagraphBlock)
+    assert [(run.text, run.link) for run in paragraph.runs] == [
+        ("See ", None),
+        ("the paper", "https://example.com/paper"),
+        (" for more.", None),
+    ]
+
+
+def test_a_link_showing_no_text_does_not_erase_its_paragraph() -> None:
+    """`[](https://…)` has no words to show, and the paragraph it sat in was dropped for
+    being empty — taking whatever else was written there with it."""
+    blocks = document_from(
+        "Sources: [](https://example.com/a) [](https://example.com/b)", []
+    ).blocks
+
+    [paragraph] = blocks
+    assert isinstance(paragraph, ParagraphBlock)
+    assert "".join(run.text for run in paragraph.runs) == (
+        "Sources: https://example.com/a https://example.com/b"
+    )
+
+
+def test_a_link_the_model_will_not_keep_still_keeps_its_words() -> None:
+    """The report can name a scheme a run may not point at; the text is the document."""
+    blocks = document_from("[click](ftp://example.com/paper)", []).blocks
+
+    [paragraph] = blocks
+    assert isinstance(paragraph, ParagraphBlock)
+    assert paragraph.runs[0].text == "click"
+    assert paragraph.runs[0].link is None
+
+
+def test_a_form_feed_or_line_separator_does_not_hide_a_diagram() -> None:
+    """`str.splitlines` splits on `\\x0c` and `U+2028`; CommonMark splits on `\\r\\n`, `\\r`
+    and `\\n` only. Counting lines by the wrong rule left `fence_closed` reading the wrong
+    line, so a diagram the answer closed was exported as its source text.
+    """
+    for separator in (chr(0x0C), chr(0x2028), chr(0x85)):
+        blocks = document_from(
+            f"Note.{separator}\n\n```mermaid\nflowchart TD\n  A --> B\n```\n", []
+        ).blocks
+
+        assert DiagramBlock(format="mermaid", spec="flowchart TD\n  A --> B") in blocks, (
+            f"a {separator!r} before the fence hid the diagram"
+        )
+
+
+def test_a_report_longer_than_the_document_holds_is_split_not_refused() -> None:
+    """A report that crossed `DocContent`'s bound failed its export outright, and the same
+    text produced the same refusal — a permanent failure the student could not get past."""
+    paragraphs = [f"paragraph {index}" for index in range(MAX_DOC_BLOCKS + 500)]
+
+    blocks = document_from("\n\n".join(paragraphs), []).blocks
+
+    assert len(blocks) <= MAX_DOC_BLOCKS
+    text = "\n".join(run.text for block in blocks if hasattr(block, "runs") for run in block.runs)
+    assert "paragraph 0" in text
+    assert f"paragraph {MAX_DOC_BLOCKS + 499}" in text
+
+
+def test_a_list_longer_than_a_block_holds_splits_and_its_numbering_continues() -> None:
+    """Two lists, not one list of two hundred and a fresh list starting at 1."""
+    items = "\n".join(f"{number}. step {number}" for number in range(1, MAX_LIST_ITEMS + 51))
+
+    blocks = document_from(items, []).blocks
+
+    numbered = [block for block in blocks if isinstance(block, ListBlock)]
+    assert len(numbered) == len(blocks)
+    assert [(block.type, block.start, len(block.items)) for block in numbered] == [
+        ("numbered_list", 1, MAX_LIST_ITEMS),
+        ("numbered_list", MAX_LIST_ITEMS + 1, 50),
+    ]
+
+
+def test_an_ordered_list_keeps_the_number_it_starts_at() -> None:
+    """`3.` is where the report's list begins; renumbering it from 1 changes what it says."""
+    [block] = document_from("3. three\n4. four\n", []).blocks
+
+    assert isinstance(block, ListBlock)
+    assert block.start == 3
+
+
+def test_a_list_beginning_at_zero_keeps_its_zero() -> None:
+    """`0.` is where the report's list begins and CommonMark renders it as `<ol start="0">`;
+    reading the parser's attribute as `start or 1` turned a real start of 0 into 1."""
+    [block] = document_from("0. zero\n1. one\n", []).blocks
+
+    assert isinstance(block, ListBlock)
+    assert block.start == 0
+    assert ["".join(run.text for run in item) for item in block.items] == ["zero", "one"]
+
+
+def test_a_heading_longer_than_a_heading_can_be_is_the_paragraph_it_is() -> None:
+    [block] = document_from("# " + "x" * 600, []).blocks
+
+    assert isinstance(block, ParagraphBlock)
+    assert "".join(run.text for run in block.runs) == "x" * 600
+
+
+def test_a_quote_too_long_to_cite_keeps_its_words_and_loses_its_number() -> None:
+    """A passage pasted whole rather than quoted: refusing the export for it would cost the
+    student the report over one citation."""
+    quote = "q" * (MAX_CITATION_QUOTE + 1)
+    stored = StoredCitation(quote=quote, chunk_id=CHUNK, page=None)
+
+    [paragraph] = document_from(f'"{quote}" [1] after.', [stored]).blocks
+
+    assert isinstance(paragraph, ParagraphBlock)
+    assert paragraph.runs[0].citation is None
+    assert "after." in "".join(run.text for run in paragraph.runs)

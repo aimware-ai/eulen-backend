@@ -781,3 +781,14 @@ EXPORT_DIAGRAM_SOURCE: Final = LocalisedText(
 could not draw it, and any diagram whose specification no longer validates. The
 specification itself is what the student gets, labelled as what it is, never a placeholder
 that silently drops what they wrote."""
+
+EXPORT_NOTES: Final = LocalisedText(
+    en="Speaker notes:",
+    ar="ملاحظات المتحدث:",
+)
+"""The label over a slide's speaker notes in a PDF deck (§16.4).
+
+A `slides` document is titles, bullets *and* speaker notes (`writer_content`), and the deck's
+PPTX carries all three. A PDF has no notes pane — nothing to open, nothing to hover — so the
+notes are set on the slide's own page, marked as what they are rather than left out of the
+one format a student may hand in or present from."""
