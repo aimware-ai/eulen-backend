@@ -3,6 +3,13 @@
 # endings, and never diff or count it as this repository's own code.
 eulen/workspace/assets/mermaid.min.js -text -diff linguist-vendored
 deploy/diagram-browser/serve.sh text eol=lf
+deploy/diagram-browser/proxy.mjs text eol=lf
+
+# The licence beside the vendored build is compared as bytes too (`tests/eulen/workspace/
+# test_diagrams.py` pins its sha256), so a Windows checkout must not rewrite its endings. It
+# was committed with CRLF, which made the vendored file differ from upstream's own and left
+# every pre-commit run rewriting it back — a permanently dirty tree.
+eulen/workspace/assets/MERMAID_LICENSE -text linguist-vendored
 
 # The B2 evidence dataset is verified against `SHA256SUMS`, so its line endings must be
 # byte-identical on every checkout. Pinned to LF rather than left to `core.autocrlf`, which

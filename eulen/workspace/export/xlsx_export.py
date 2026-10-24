@@ -42,7 +42,6 @@ from openpyxl import Workbook
 from eulen.workspace.csv_safety import looks_like_formula, neutralise
 from eulen.workspace.export.bidi import is_rtl
 from eulen.workspace.export.metadata import rewrite_application, stamp_xlsx
-from eulen.workspace.export.text import xml_safe
 from eulen.workspace.writer_content import (
     EXCEL_MAX_SHEET_NAME,
     MAX_CSV_CELLS,
@@ -52,6 +51,7 @@ from eulen.workspace.writer_content import (
     layout_of,
     normalise_reference,
 )
+from eulen.workspace.xml_text import xml_safe
 
 _ILLEGAL_TAB_CHARACTERS: Final = re.compile(r"[\[\]:*?/\\\x00-\x1f]")
 

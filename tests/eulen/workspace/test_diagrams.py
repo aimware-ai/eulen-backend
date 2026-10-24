@@ -21,6 +21,7 @@ effect — only by a selection that leaves them out and says so in the log.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -31,11 +32,14 @@ import socket
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 from PIL import Image
 
 from eulen.workspace import diagrams
+
+ASSETS = Path(diagrams.__file__).resolve().parent / "assets"
 
 
 def test_a_flowchart_specification_validates() -> None:
@@ -263,6 +267,42 @@ def test_the_vendored_mermaid_is_the_pinned_release() -> None:
     script = diagrams.mermaid_script()
 
     assert f'{{version:"{diagrams.MERMAID_VERSION}"}}' in script
+
+
+def test_the_vendored_licence_is_upstreams_own_bytes() -> None:
+    """The licence beside the bundle is the release's own file, byte for byte.
+
+    Checked as bytes because it is vendored: committed with CRLF it was neither upstream's
+    file nor a stable one — every pre-commit run rewrote it to LF and left the tree dirty."""
+    data = (ASSETS / "MERMAID_LICENSE").read_bytes()
+
+    assert b"\r\n" not in data
+    assert hashlib.sha256(data).hexdigest() == (
+        "ec9fb67dcb25eccc416ed56e1aab819222c805a2a4bfe4cb19e7556bf2ffde80"
+    )
+
+
+def test_the_render_configuration_enables_no_sanitiser_option() -> None:
+    """The vendored Mermaid bundles DOMPurify 3.4.12, four patch releases below the one the
+    advisories are fixed in, and no Mermaid release — 12.2.0 included — bundles a fixed one.
+
+    Every one of those advisories needs an option the caller must switch on (`IN_PLACE`,
+    `SAFE_FOR_TEMPLATES`, `PARSER_MEDIA_TYPE`, an attacker-chosen `ALLOWED_URI_REGEXP`), and
+    this configuration sets none — so the bundle is a known-exposure decision for the
+    founders, not a live defect. This test is what keeps it that way: an option added here
+    would have to justify itself against the advisories."""
+    configured = diagrams.MERMAID_CONFIG.get("dompurifyConfig", {})
+
+    assert isinstance(configured, dict)
+    assert not {
+        "ADD_ATTR",
+        "ALLOWED_URI_REGEXP",
+        "FORBID_TAGS",
+        "IN_PLACE",
+        "PARSER_MEDIA_TYPE",
+        "SAFE_FOR_TEMPLATES",
+        "USE_PROFILES",
+    } & set(configured)
 
 
 def test_an_altered_vendored_mermaid_is_refused(
@@ -799,3 +839,169 @@ def test_a_cartesian_chart_draws_a_labelled_value_axis() -> None:
     )
     svg = diagrams.render_chart_svg(chart).decode("utf-8")
     assert ">100<" in svg
+
+
+# ------------------------------------------------- defects measured on 2026-10-23 ---
+
+
+def _parsed(svg: str) -> ElementTree.Element:
+    """`svg` as XML, refusing a document type declaration first.
+
+    The input is this module's own drawing, never external XML — the guard means the parse can
+    only ever be a well-formedness check, never an entity expansion."""
+    assert "<!DOCTYPE" not in svg and "<!ENTITY" not in svg
+    return ElementTree.fromstring(svg)
+
+
+@pytest.mark.parametrize("character", ["\u0001", "\x00", "\u000b", "\u001f", chr(0xFFFE)])
+def test_a_character_xml_forbids_never_makes_the_drawing_ill_formed(character: str) -> None:
+    """An SVG is XML. `ChartSpec` bounds a label's length only, so a control character reached
+    the escaped output and left it unparseable — WeasyPrint then dropped the image without
+    failing the export, embedding a blank figure."""
+    chart = diagrams.validate_chart(
+        {
+            "kind": "bar",
+            "title": f"t{character}x",
+            "categories": [f"c{character}x", "d"],
+            "series": [{"name": f"s{character}x", "values": [1, 2]}],
+        }
+    )
+
+    svg = diagrams.render_chart_svg(chart).decode("utf-8")
+
+    _parsed(svg)
+    assert "tx" in svg and "cx" in svg and "sx" in svg
+
+
+def test_a_pie_whose_shares_overflow_a_float_is_refused() -> None:
+    """Every share is finite, but their sum need not be: two 1e308 shares summed to `inf`,
+    passed validation, and drew a sweep of 0.0 — a "valid" pie with no wedge at all."""
+    with pytest.raises(diagrams.DiagramValidationError):
+        diagrams.validate_chart(
+            {
+                "kind": "pie",
+                "categories": ["a", "b"],
+                "series": [{"name": "s", "values": [1e308, 1e308]}],
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        'link Animal "https://example.test"',
+        'links A "https://example.test"',
+        'href A "https://example.test"',
+        'click A "https://example.test"',
+    ],
+)
+def test_every_spelling_of_an_interactive_statement_is_refused(statement: str) -> None:
+    """`click` was the only spelling refused, so a class or sequence diagram could carry an
+    `http(s)` link — one `securityLevel: 'strict'` leaves intact — inside a drawn diagram."""
+    with pytest.raises(diagrams.DiagramValidationError) as refused:
+        diagrams.validate_mermaid(
+            f"classDiagram\n  class Animal\n  {statement}\n", max_characters=10_000
+        )
+
+    assert refused.value.reason is diagrams.DiagramInvalidReason.DISALLOWED_CONSTRUCT
+
+
+def test_linkstyle_is_a_styling_statement_and_still_validates() -> None:
+    """`linkStyle` is a styling statement, not a link: the word boundary after `link` falls
+    inside it, so the interactivity pattern does not match it."""
+    diagrams.validate_mermaid(
+        "classDiagram\n  class A\n  linkStyle 0 stroke:#f00\n", max_characters=10_000
+    )
+
+
+def test_a_specification_opening_with_a_comment_validates() -> None:
+    """Mermaid's comment is a `%%` line and may precede the directive; reading only the literal
+    first line refused a valid diagram."""
+    validated = diagrams.validate_mermaid(
+        "%% Eulen drew this\n%% second line\nflowchart TD\n  A --> B\n", max_characters=10_000
+    )
+
+    assert validated.text.startswith("%%")
+
+
+def test_a_specification_of_nothing_but_comments_is_still_refused() -> None:
+    with pytest.raises(diagrams.DiagramValidationError) as refused:
+        diagrams.validate_mermaid("%% one\n%% two\n", max_characters=10_000)
+
+    assert refused.value.reason is diagrams.DiagramInvalidReason.UNSUPPORTED_KIND
+
+
+SEPARATORS_THAT_ARE_NOT_LINE_ENDINGS = tuple(
+    chr(codepoint) for codepoint in (0x0B, 0x0C, 0x1C, 0x1D, 0x1E, 0x85, 0x2028, 0x2029)
+)
+"""Every character `str.splitlines()` breaks on, and CommonMark does not."""
+
+
+@pytest.mark.parametrize("separator", SEPARATORS_THAT_ARE_NOT_LINE_ENDINGS)
+def test_a_separator_that_is_not_a_markdown_line_ending_does_not_shift_a_fence(
+    separator: str,
+) -> None:
+    """`str.splitlines()` breaks on eight more characters than CommonMark does, so a line read
+    by the parser's own number was the wrong line: a closed block read as cut short, and a
+    truncated one read as closed."""
+    closed = f"first{separator}second\n\n```mermaid\ngraph TD\n  A --> B\n```\n"
+    truncated = f"first{separator}second\n\n```mermaid\ngraph TD\n  A --> B\n"
+
+    assert [block.complete for block in diagrams.fenced_diagrams(closed)] == [True]
+    assert [block.complete for block in diagrams.fenced_diagrams(truncated)] == [False]
+
+
+def test_a_fence_run_deeper_than_a_closing_fence_may_be_is_content() -> None:
+    """A closing fence may be indented three spaces past its container, and no further. The
+    unbounded pattern before it read a six-space run as the close of a block opened at none, so
+    a truncated diagram was drawn and exported as the whole thing."""
+    text = "```mermaid\ngraph TD\n  A --> B\n      ```\n"
+
+    (block,) = diagrams.fenced_diagrams(text)
+
+    assert block.complete is False
+    assert "      ```" in block.spec
+
+
+def test_a_closing_fence_may_be_indented_up_to_three_spaces() -> None:
+    (block,) = diagrams.fenced_diagrams("```mermaid\ngraph TD\n   ```\n")
+
+    assert block.complete is True
+
+
+def test_a_legend_label_wider_than_its_column_is_cut_with_an_ellipsis() -> None:
+    """A 49-character category in the fourth pie column reached x = 742 on a 640-pixel canvas.
+    Cut rather than wrapped: a legend is a key, and a two-line entry misaligns with its row."""
+    longest = "K" * 100
+    chart = diagrams.validate_chart(
+        {
+            "kind": "pie",
+            "categories": [longest, "b"],
+            "series": [{"name": "s", "values": [1, 1]}],
+        }
+    )
+
+    labels = re.findall(
+        r'font-size="11">([^<]*)</text>', diagrams.render_chart_svg(chart).decode("utf-8")
+    )
+
+    assert labels[1] == "b"
+    assert labels[0].startswith("KKK")
+    assert labels[0].endswith("…")
+    assert len(labels[0]) < len(longest)
+
+
+def test_an_answer_past_its_svg_budget_carries_later_charts_as_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each chart is bounded by its schema and nothing bounded their sum: ten maximal charts
+    turned a 40-kilobyte answer into 2.6 megabytes of SVG in one response."""
+    one = len(diagrams.render_chart_svg(diagrams.validate_chart(json.loads(CHART))).decode())
+    answer = "\n\n".join(f"```chart\n{CHART}\n```" for _ in range(3))
+    monkeypatch.setattr(diagrams, "MAX_ANSWER_SVG_CHARACTERS", one + 10)
+
+    judged = diagrams.inline_diagrams(answer, max_characters=10_000)
+
+    assert [entry.status for entry in judged] == ["valid", "invalid", "invalid"]
+    assert [entry.reason for entry in judged[1:]] == [diagrams.DiagramInvalidReason.TOO_LARGE] * 2
+    assert all(entry.svg is None for entry in judged[1:])

@@ -34,7 +34,10 @@ somebody is looking at.
 
 `diagram-browser` is the one service not built from `Procfile`: Playwright's official server
 (`mcr.microsoft.com/playwright`, pinned by digest to the release `uv.lock` pins for the Python
-client) with Noto fonts added, reachable only on the project's private network.
+client) with Noto fonts added, reachable only on the project's private network. `serve.sh`
+starts `proxy.mjs` in front of it, which checks the request path against the token and starts
+Playwright on loopback with the token in neither its arguments nor its environment — so the
+credential cannot be read from a process list.
 `worker-long-running` connects once per export that contains Mermaid diagrams, is handed a
 fresh browser, draws every diagram with the Mermaid build vendored in
 `eulen/workspace/assets/`, and closes it. Charts never touch it. Chosen 2026-09-27 over a

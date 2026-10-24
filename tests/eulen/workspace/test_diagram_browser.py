@@ -6,8 +6,9 @@ misbehaves — across releases. These tests fail the build the moment the image,
 package and the lock disagree, so an upgrade is one reviewed change rather than a production
 outage discovered on the first export.
 
-**The token is the credential**, so `serve.sh` must refuse to serve without a real one. Run
-here against a stand-in `playwright` on `PATH`, which records what it was started with.
+**The token is the credential**, so `serve.sh` must refuse to serve without a real one, and
+must never put it in an argument list. Run here against stand-in `node` and `playwright`
+executables on `PATH`, which record how they were started.
 """
 
 from __future__ import annotations
@@ -54,6 +55,12 @@ def test_the_image_installs_the_faces_diagrams_are_set_in() -> None:
     assert "fonts-noto-core" in DOCKERFILE
 
 
+def test_the_image_ships_the_authenticating_proxy() -> None:
+    """`serve.sh` starts `proxy.mjs`; an image missing it would start nothing."""
+    assert "COPY --chmod=0644 deploy/diagram-browser/proxy.mjs" in DOCKERFILE
+    assert (DEPLOY / "proxy.mjs").is_file()
+
+
 def test_the_service_config_builds_this_image() -> None:
     import json
 
@@ -76,9 +83,22 @@ posix_shell = pytest.mark.skipif(
 
 
 def _serve(tmp_path: Path, **environment: str) -> subprocess.CompletedProcess[str]:
-    stand_in = tmp_path / "playwright"
-    stand_in.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
-    stand_in.chmod(0o755)
+    """Run `serve.sh` with a stand-in `node`, which records how it was started.
+
+    `playwright` is stood in for as well, so a `serve.sh` that still started it directly would
+    fail rather than quietly serve.
+    """
+    for name, script in (
+        (
+            "node",
+            '#!/bin/sh\nprintf "%s\\n" "$@"\nprintf "token-in-environment=%s\\n" '
+            '"${DIAGRAM_BROWSER_TOKEN:+yes}"\n',
+        ),
+        ("playwright", '#!/bin/sh\nprintf "playwright-was-started\\n"\n'),
+    ):
+        stand_in = tmp_path / name
+        stand_in.write_text(script, encoding="utf-8")
+        stand_in.chmod(0o755)
     assert SHELL is not None
     return subprocess.run(
         [SHELL, str(DEPLOY / "serve.sh")],
@@ -103,20 +123,22 @@ def test_the_server_refuses_to_start_without_a_real_token(tmp_path: Path, token:
 
 
 @posix_shell
-def test_the_server_serves_only_its_token_path(tmp_path: Path) -> None:
+def test_the_server_hands_the_token_over_in_the_environment_only(tmp_path: Path) -> None:
+    """The credential never reaches an argument list (`proxy.mjs`).
+
+    `playwright run-server --path /<token>` put it in the server's argv, which `ps` and
+    `/proc/<pid>/cmdline` expose to every process in the container. `serve.sh` now starts the
+    proxy, which authenticates the request itself and starts Playwright with no secret at all.
+    """
     token = "Ab0_-" * 8
 
     served = _serve(tmp_path, DIAGRAM_BROWSER_TOKEN=token, PORT="3000")
 
     assert served.returncode == 0, served.stderr
     assert served.stdout.split() == [
-        "run-server",
-        "--host",
-        "::",
-        "--port",
-        "3000",
-        "--path",
-        f"/{token}",
-        "--max-clients",
-        "10",
+        "/usr/local/bin/diagram-browser-proxy.mjs",
+        "token-in-environment=yes",
     ]
+    assert token not in served.stdout
+    assert token not in served.stderr
+    assert "playwright-was-started" not in served.stdout
