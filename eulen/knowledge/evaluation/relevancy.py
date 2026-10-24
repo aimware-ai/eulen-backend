@@ -66,7 +66,7 @@ that caught it reports rank correlation beside agreement.
 
 from __future__ import annotations
 
-from typing import Any, Final, cast
+from typing import Any, Final, Literal, cast
 
 from pydantic import BaseModel, Field
 from ragas.metrics.collections import AnswerRelevancy
@@ -119,6 +119,56 @@ Deliberately forbids adding or removing subject matter: the value of this step i
 in changing *form*, and a rewrite that enriched the query would be scoring the answer
 against something the student never asked.
 """
+
+COVERAGE_INSTRUCTION: Final = (
+    "Judge how completely the answer responds to the question."
+    "\n\n"
+    "complete: it squarely and completely answers the question that was asked."
+    "\n"
+    "mostly: it answers the main point but leaves a lesser part unanswered, or adds a little "
+    "material the question did not ask for."
+    "\n"
+    "partial: it answers only part of the question, or answers it amid much material the "
+    "question did not ask for."
+    "\n"
+    "slight: it touches the subject but mostly does not answer, for example it mostly asks the "
+    "user what they want or mostly lists sources."
+    "\n"
+    "none: it declines (for example, says the material does not cover this) or does not "
+    "address the question at all."
+    "\n\n"
+    "Judge only whether the question is answered, not whether the answer is true or what "
+    "source it rests on."
+    "\n\n"
+    "Question: {question}"
+    "\n\n"
+    "Answer: {answer}"
+)
+"""What the coverage grade asks, on the brief's scale (`evaluator_brief.md` §2).
+
+It sees the question as `normalise` restated it, so a title is graded as the question it stands
+for.
+"""
+
+Grade = Literal["complete", "mostly", "partial", "slight", "none"]
+
+COVERAGE_GRADES: Final[dict[Grade, float]] = {
+    "complete": 1.0,
+    "mostly": 0.75,
+    "partial": 0.5,
+    "slight": 0.25,
+    "none": 0.0,
+}
+"""What each grade is worth. The ends are the brief's anchors: "1.0 = squarely and completely
+answers the question asked", "0.0 = does not address the question at all"."""
+
+
+class Coverage(BaseModel):
+    """How completely an answer responds to its question."""
+
+    coverage: Grade = Field(
+        ..., description="one of the five grades, as the instruction defines them"
+    )
 
 
 class ArabicAwareRelevancePrompt(AnswerRelevancePrompt):
@@ -175,13 +225,33 @@ class CalibratedAnswerRelevancy(AnswerRelevancy):
         """
         if not user_input:
             raise ValueError("user_input cannot be empty")
-        return await super().ascore(await self.normalise(user_input), response)
+        if not response:
+            raise ValueError("response cannot be empty")
+        grades = await self.grades(await self.normalise(user_input), response)
+        return MetricResult(value=sum(COVERAGE_GRADES[grade] for grade in grades) / len(grades))
+
+    async def grades(self, question: str, response: str) -> list[Grade]:
+        """`strictness` coverage grades of how completely `response` answers `question`."""
+        graded: list[Grade] = []
+        for _ in range(self.strictness):
+            coverage = cast(
+                "Coverage",
+                await self.llm.agenerate(
+                    COVERAGE_INSTRUCTION.format(question=question, answer=response), Coverage
+                ),
+            )
+            graded.append(coverage.coverage)
+        return graded
 
 
 __all__ = [
+    "COVERAGE_GRADES",
+    "COVERAGE_INSTRUCTION",
     "NORMALISE_INSTRUCTION",
     "RELEVANCY_INSTRUCTION",
     "ArabicAwareRelevancePrompt",
     "CalibratedAnswerRelevancy",
+    "Coverage",
+    "Grade",
     "NormalisedQuery",
 ]
