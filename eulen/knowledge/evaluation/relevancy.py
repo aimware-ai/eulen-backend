@@ -1,107 +1,63 @@
-"""§32.45's Arabic-calibrated answer relevancy: what `ragas` measures, measured in Arabic.
+"""§32.45's answer relevancy: how completely an answer answers the question that was asked.
 
-**Why this exists at all.** `ragas`'s `AnswerRelevancy` scores an answer by generating
-questions from it and taking the mean cosine between those and the user's own question. The
-construct is sound and the implementation is the maintained one — everything here delegates
-to it. What was not sound was what the *generation* step produced on Arabic material, and
-what the *comparison* step was handed when a student pastes a title rather than typing a
-question. Both were measured, not guessed:
+**What it measures.** The judge restates the user's input as the question it stands for
+(`normalise`), then grades the answer against that question three times on five levels —
+complete, mostly, partial, slight, none — and the score is the mean of the three grades' values
+(`COVERAGE_GRADES`). The levels are `evaluator_brief.md` §2's scale put into words a judge can
+apply: "1.0 = squarely and completely answers the question asked", "~0.5 = partially answers it",
+"0.0 = does not address the question at all".
 
-| Change | Agreement with an independent Arabic rater |
-|---|---|
-| stock `ragas` | 0.475 |
-| + same language, specific subject | 0.700 |
-| + asked directly, no source framing | 0.725 |
-| + user input normalised to question form | **0.750** |
+**Why the measure changed (2026-10-24).** Until then this module repaired `ragas`'s own metric,
+which generates questions from the answer and takes their mean cosine against the user's
+question. On the 2026-10-22 answers it agreed with the blind Arabic rater at 0.60, under the 0.70
+minimum, while the judge's two passes agreed with each other at 0.90 — a systematic gap, not
+noise. The cause was measured (`eval/gold/v2/validation/relevancy/rater-check-result.md`): a
+question generated from a partial answer is about the same subject as the user's question, so
+the cosine scored partial answers 0.69 to 0.99, and `ragas`'s all-noncommittal gate zeroed
+others unstably (ar-089 scored 0.929 in one pass and 0.0 in the next). On a held-out set its
+rank correlation with the rater was 0.26–0.29. It measured whether an answer was on topic, not
+whether it answered.
 
-Measured three times on the final configuration, because one number at a threshold is not a
-result: 0.750 on the samples it was developed against, **0.725 on forty grounded Arabic
-samples those forty did not contain**, and 0.800 through the production path in
-`tools/judge_validation`. The floor is 0.70. The held-out figure is the one that matters —
-three iterations against one set of forty is how a principled change stops generalising,
-and it did not.
+**How the grade earned its place.** Three pre-registered rounds, each committed before its first
+run (`eval/gold/v2/validation/relevancy/`):
 
-**The bias the baseline had is gone, which is the part that says this is calibration.** At
-0.475 every single mismatch ran the same way: twenty-one samples the judge scored into a
-lower band than the rater, and *none* the other way. On held-out the residual runs four low
-against seven high. A metric that had merely been pushed upwards would still be
-one-directional.
+1. A coverage grade multiplied by the cosine, and then the grade alone at the brief's values. Both
+   failed their criteria: the grade ordered answers well (Spearman 0.84–0.90), but on the
+   development set it scored partial answers lower than the raters did.
+2. A rater check: a fresh rater scoring relevancy alone agreed with both development raters at
+   0.875, so their scale was not an artefact of scoring four metrics at once.
+3. The values of `mostly`, `partial` and `slight` fitted once, on the development set alone, to
+   the mean of its three raters, then tested where the fit never looked. Agreement was 0.80–0.825
+   on 40 held-out answers and 0.79–0.83 on 24 answers scored by a further blind rater, with
+   Spearman 0.86–0.89 and 18–19 of 40 held-out answers in the middle band. Every criterion held
+   (`fitted-grades-result.md`).
 
-**Three defects in the generation step, each measured before it was fixed.**
-
-1. *English drift.* The stock instruction and all three of its examples are English, so an
-   Arabic answer frequently produced an English question, which was then compared
-   cross-lingually against Arabic. Worth about 0.05 of cosine — real, and the smallest of
-   the three, because `BAAI/bge-m3` is genuinely cross-lingual.
-2. *Generic questions.* The step routinely emitted "ما هو هدف البحث في الدراسة المذكورة؟"
-   — "what is the objective of the mentioned study?" — a question whose embedding carries
-   none of the subject matter. Cosine against a specific title collapsed to ~0.45 no matter
-   how relevant the answer had been. This was the largest single cause.
-3. *Source framing.* Questions arrived wrapped in "according to the sent materials", "the
-   first study of the attached documents", and in one case a stray `[1]` citation marker.
-   The subject survived but was averaged with boilerplate the user's question never had.
-
-**And one in the comparison step.** `ragas` assumes `user_input` is a question; §10.13's
-gold set is title-as-query, and students paste titles too. Cosine between an interrogative
-and a bare noun phrase is depressed by a *measured* 0.0824 on every sample tested — not
-because the answer was worse, but because the two texts are different kinds of text.
-`normalise` puts the user's own words into the form the metric assumes, so the comparison
-is the like-for-like one it was designed for.
+**The middle band is part of the evidence, not a by-product.** A scale can be pushed until more
+answers land in whichever band the rater uses most; agreement rises while the ability to say
+"partly answers" disappears. That is the shape of a metric optimised against its own validation,
+and it is why the criteria required the middle band and the rank correlation to hold as well as
+agreement — and why the fit could not see the sets it was tested on.
 
 **The normalisation cannot leak the answer, by construction.** It sees the user's query and
-nothing else, so it cannot smuggle the answer's content into the thing the answer is scored
-against — which is the one way this could have become circular. On an input that is already
-a question it is close to an identity, which is what keeps it honest for ordinary traffic.
+nothing else, so it cannot carry the answer's content into what the answer is graded against.
+On an input that is already a question it is close to an identity.
 
-**What was tried and rejected, because a headline is not a measurement.** Swapping the
-judge's embedding to `intfloat/multilingual-e5-large` with its prefix convention scored
-0.850 — higher than anything here. It was rejected: Spearman against the rater was
-unchanged (0.713 against `bge-m3`'s 0.724) and the band distribution collapsed to
-`{low: 5, high: 35}` with **nothing in the middle band at all**. It had not learned to
-judge better, it had shifted the scale until more samples landed in whichever band the
-rater used most, and it lost the ability to say "partly relevant" doing it. That is the
-shape of a metric optimised against its own validation set, and the reason the diagnostic
-that caught it reports rank correlation beside agreement.
+**No embedding model.** The grade reads text and nothing else, so the judge is the judge model
+alone; `tier2.build_judge` builds no embedder and the recorded configuration names none
+(founder decision, 2026-10-24, superseding the 2026-10-03 `bge-m3` pin the cosine needed). The
+cosine's calibration history stays in `eval/gold/v2/validation/relevancy/README.md`.
 """
 
 from __future__ import annotations
 
-from typing import Any, Final, cast
+import hashlib
+import json
+from typing import Any, Final, Literal, cast
 
 from pydantic import BaseModel, Field
-from ragas.metrics.collections import AnswerRelevancy
-from ragas.metrics.collections.answer_relevancy.util import AnswerRelevancePrompt
+from ragas.llms.base import InstructorBaseRagasLLM
+from ragas.metrics.collections.base import BaseMetric
 from ragas.metrics.result import MetricResult
-
-RELEVANCY_INSTRUCTION: Final = (
-    "Generate a question that the given answer answers, and identify if the answer is "
-    "noncommittal."
-    "\n\n"
-    "Write the question in the SAME LANGUAGE as the answer. If the answer is in Arabic, the "
-    "question must be in Arabic."
-    "\n\n"
-    "The question must be SPECIFIC: name the actual subject matter, entities, place, period "
-    'or phenomenon the answer is about. Never write a generic question such as "What is this '
-    'study about?", "What is the objective of the research?" or "What does the mentioned '
-    'paper discuss?" — a question that would fit thousands of different answers is wrong.'
-    "\n\n"
-    "Ask DIRECTLY about the subject itself, the way someone curious about that subject would "
-    'ask it. Do not frame the question around the source: no "according to the study", "in '
-    'the attached material", "what does the abstract say", "the sent documents", and never '
-    "include citation markers such as [1]. Write the question that the subject deserves, not "
-    "a question about a document."
-    "\n\n"
-    "Give noncommittal as 1 if the answer is noncommittal (evasive, vague, or ambiguous) and "
-    "0 if it is substantive. An answer that reports what a source says is substantive, even "
-    "if it also notes what the source does not cover."
-)
-"""The generation instruction, replacing `ragas`'s English-only one.
-
-Each paragraph after the first repairs one measured failure — see this module's docstring
-for which, and for what each was worth. The `ragas` examples are left in place: they
-demonstrate the bare, direct form this asks for, so they support the instruction rather
-than contradicting it.
-"""
 
 NORMALISE_INSTRUCTION: Final = (
     "Express the following user query as the natural question it is asking."
@@ -113,18 +69,85 @@ NORMALISE_INSTRUCTION: Final = (
     "\n\n"
     "Query: {query}"
 )
-"""How a query that is not a question is put into the form the metric assumes.
+"""How a query that is not a question is put into the form the grade assumes.
 
 Deliberately forbids adding or removing subject matter: the value of this step is entirely
 in changing *form*, and a rewrite that enriched the query would be scoring the answer
 against something the student never asked.
 """
 
+COVERAGE_INSTRUCTION: Final = (
+    "Judge how completely the answer responds to the question."
+    "\n\n"
+    "complete: it squarely and completely answers the question that was asked."
+    "\n"
+    "mostly: it answers the main point but leaves a lesser part unanswered, or adds a little "
+    "material the question did not ask for."
+    "\n"
+    "partial: it answers only part of the question, or answers it amid much material the "
+    "question did not ask for."
+    "\n"
+    "slight: it touches the subject but mostly does not answer, for example it mostly asks the "
+    "user what they want or mostly lists sources."
+    "\n"
+    "none: it declines (for example, says the material does not cover this) or does not "
+    "address the question at all."
+    "\n\n"
+    "Judge only whether the question is answered, not whether the answer is true or what "
+    "source it rests on."
+    "\n\n"
+    "Question: {question}"
+    "\n\n"
+    "Answer: {answer}"
+)
+"""What the grade asks, on the brief's scale (`evaluator_brief.md` §2).
 
-class ArabicAwareRelevancePrompt(AnswerRelevancePrompt):
-    """`ragas`'s question-generation prompt, anchored to the answer's own language."""
+It sees the question as `normalise` restated it, so a title is graded as the question it stands
+for. Truth and support are left out on purpose: they are faithfulness's, and a relevancy grade
+that also weighed them would count one defect twice.
+"""
 
-    instruction = RELEVANCY_INSTRUCTION
+Grade = Literal["complete", "mostly", "partial", "slight", "none"]
+
+COVERAGE_GRADES: Final[dict[Grade, float]] = {
+    "complete": 1.0,
+    "mostly": 0.8,
+    "partial": 0.65,
+    "slight": 0.5,
+    "none": 0.0,
+}
+"""What each grade is worth. The ends are the brief's anchors: "1.0 = squarely and completely
+answers the question asked", "0.0 = does not address the question at all". The middle three were
+fitted once, on the development set alone, to the mean of its three raters
+(`eval/gold/v2/validation/relevancy/fitted-grades-preregistration.md`, 2026-10-24). A change to
+any of them is a change to the instrument, and `tools.judge_validation` re-validates it."""
+
+GRADES_PER_ANSWER: Final = 3
+"""How many grades an answer's score averages. One verdict per answer let a single sampling
+decide the score, which is how `ragas`'s noncommittal gate swung ar-089 between 0.929 and 0.0;
+three is the count every validation of this grade was measured with."""
+
+INSTRUMENT: Final = hashlib.sha256(
+    json.dumps(
+        [NORMALISE_INSTRUCTION, COVERAGE_INSTRUCTION, COVERAGE_GRADES, GRADES_PER_ANSWER],
+        ensure_ascii=False,
+        sort_keys=True,
+    ).encode("utf-8")
+).hexdigest()[:16]
+"""Which grade this is: a digest of everything that decides a relevancy score.
+
+`judge_agreement.json` records it and `tier2.require_validated_judge` compares it, so a rate
+measured on another instrument — the cosine metric before 2026-10-24, or this grade with a value
+or an instruction since changed — never opens Arabic Tier 2. Derived rather than numbered, so a
+change to the grade cannot forget to change its identity."""
+
+
+class Coverage(BaseModel):
+    """How completely an answer responds to its question."""
+
+    coverage: Grade = Field(
+        ..., description="one of the five grades, as the instruction defines them"
+    )
 
 
 class NormalisedQuery(BaseModel):
@@ -133,24 +156,28 @@ class NormalisedQuery(BaseModel):
     question: str = Field(..., description="The user's input expressed as a natural question")
 
 
-class CalibratedAnswerRelevancy(AnswerRelevancy):
-    """`ragas`'s metric with the generation prompt and the compared query both repaired.
+class CalibratedAnswerRelevancy(BaseMetric):
+    """Answer relevancy as a graded judgment, on `ragas`'s metric base.
 
-    A subclass rather than a fork: the scoring, the embedding handling and the noncommittal
-    rule are all still `ragas`'s, and a release that changes them changes them here too.
-    Only the two inputs it was giving itself on Arabic material are different.
+    `BaseMetric` rather than a hand-rolled class: it is the base `ragas`'s own metrics share, so
+    this one validates its judge, scores and batches exactly as the other three Tier 2 metrics do.
     """
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.prompt = ArabicAwareRelevancePrompt()
+    llm: InstructorBaseRagasLLM
+
+    def __init__(
+        self, llm: InstructorBaseRagasLLM, name: str = "answer_relevancy", **kwargs: Any
+    ) -> None:
+        # Set before `super().__init__`, which validates the judge it finds on the instance.
+        self.llm = llm
+        super().__init__(name=name, **kwargs)
 
     async def normalise(self, user_input: str) -> str:
         """The user's query in question form, or the query unchanged if that fails.
 
-        **Degrades rather than raises.** A normalisation that fails leaves the metric
-        exactly as `ragas` ships it, which scores lower but scores; refusing the sample
-        would cost a judgment over a rewrite that is an optimisation, not a requirement.
+        **Degrades rather than raises.** A normalisation that fails leaves the query as the
+        student wrote it, which the grade can still read; refusing the sample would cost a
+        judgment over a rewrite that is an optimisation, not a requirement.
         """
         try:
             rewritten = cast(
@@ -166,22 +193,41 @@ class CalibratedAnswerRelevancy(AnswerRelevancy):
     async def ascore(  # type: ignore[override]
         self, user_input: str, response: str
     ) -> MetricResult:
-        """Score against the question form of `user_input` (§32.45).
+        """The mean value of `GRADES_PER_ANSWER` grades of `response` against `user_input`.
 
-        The named signature is `ragas`'s own `AnswerRelevancy.ascore`, which is already
-        narrower than the `**kwargs` its base declares. Matching the class being extended
-        keeps the call sites checkable; the ignore records that the looser base is what is
-        being deviated from, and `ragas` deviates from it identically.
+        The named signature is `ragas`'s own `AnswerRelevancy.ascore`, narrower than the
+        `**kwargs` its base declares, so the call sites stay checkable; the ignore records that
+        the looser base is what is deviated from.
         """
         if not user_input:
             raise ValueError("user_input cannot be empty")
-        return await super().ascore(await self.normalise(user_input), response)
+        if not response:
+            raise ValueError("response cannot be empty")
+        grades = await self.grades(await self.normalise(user_input), response)
+        return MetricResult(value=sum(COVERAGE_GRADES[grade] for grade in grades) / len(grades))
+
+    async def grades(self, question: str, response: str) -> list[Grade]:
+        """`GRADES_PER_ANSWER` grades of how completely `response` answers `question`."""
+        graded: list[Grade] = []
+        for _ in range(GRADES_PER_ANSWER):
+            coverage = cast(
+                "Coverage",
+                await self.llm.agenerate(
+                    COVERAGE_INSTRUCTION.format(question=question, answer=response), Coverage
+                ),
+            )
+            graded.append(coverage.coverage)
+        return graded
 
 
 __all__ = [
+    "COVERAGE_GRADES",
+    "COVERAGE_INSTRUCTION",
+    "GRADES_PER_ANSWER",
+    "INSTRUMENT",
     "NORMALISE_INSTRUCTION",
-    "RELEVANCY_INSTRUCTION",
-    "ArabicAwareRelevancePrompt",
     "CalibratedAnswerRelevancy",
+    "Coverage",
+    "Grade",
     "NormalisedQuery",
 ]
