@@ -440,11 +440,16 @@ async def test_an_expired_archive_is_not_offered_for_download(
         live_id, expired_id = live.id, expired.id
         await session.commit()
 
+    # An operator signature covers the method and the path it was made for (#31), so each
+    # read is signed for its own archive.
+    live_path, expired_path = f"{EXPORTS}/{live_id}", f"{EXPORTS}/{expired_id}"
     fetched = await internal.get(
-        f"{EXPORTS}/{live_id}", headers={ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET)}
+        live_path,
+        headers={ADMIN_SIGNATURE_HEADER: admin_signature(b"", method="GET", target=live_path)},
     )
     gone = await internal.get(
-        f"{EXPORTS}/{expired_id}", headers={ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET)}
+        expired_path,
+        headers={ADMIN_SIGNATURE_HEADER: admin_signature(b"", method="GET", target=expired_path)},
     )
 
     assert (
