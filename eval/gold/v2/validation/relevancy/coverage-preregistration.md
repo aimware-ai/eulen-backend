@@ -99,3 +99,29 @@ sets. Agreement uses `tools.judge_validation.compare`'s three-band rule.
   - the population of the new metric is measured over every answer;
   - `tier2_answer_relevancy` is re-derived by the manifest's rule (founder, 2026-10-23);
   - Tier 2 is re-run in both languages.
+
+## Addendum, 2026-10-23: design 1 failed; design 2, frozen before any of its runs
+
+**Design 1 (above) is not adopted.** Its three runs on each set (`../relevancy/coverage_runs/`) failed A2 and A5:
+
+| | Development | Held-out |
+|---|---|---|
+| Agreement, three runs | 0.525, 0.55, 0.65 (fails A2) | 0.775, 0.725, 0.725 |
+| Spearman | 0.81–0.82 | 0.82–0.83 (current metric 0.26–0.29) |
+| Middle band | 14–17 | 12 (current metric 3–5) |
+| Disagreements, judge lower / higher | 14–19 / 0 | 9–11 / 0–1 (fails A5) |
+
+The ordering is right: Spearman rose from about 0.27 to 0.82. The scale is too low. The cosine sits near 0.8 even for an answer that fully answers its question (development mean 0.80, range 0.39–0.99), so multiplying it by the grade pushed complete answers down a band. A decomposition run on the development set only (`dev_parts.json`: cosine and three grades per sample) showed two things:
+- the grade alone orders the answers as the rater does;
+- three levels cannot say "mostly answers it": the rater placed answers the judge called `partial` anywhere from 0.4 to 0.85.
+
+**Design 2.** The score is the mean of three coverage grades against the normalised question, on five levels. These are the brief's three anchors and the midpoints of its continuous 0–1 scale, so they are fixed by the brief, not fitted:
+- `complete` 1.0;
+- `mostly` 0.75 (the main point answered, a lesser part not, or a little unasked material);
+- `partial` 0.5;
+- `slight` 0.25 (touches the subject but mostly does not answer: mostly asks the user what they want, or mostly lists sources);
+- `none` 0.0.
+
+The cosine is not part of the score. That leaves the judge's embedding model (`tier2.JUDGE_EMBEDDING_MODEL`, founder decision 2026-10-03) unused by relevancy. Its plumbing is left in place for this measurement, and what becomes of it is put to the founder if design 2 is adopted.
+
+Design 2 was developed on the development set only. It runs three times on each set, and A1–A5 apply unchanged. This is the one revision the iteration discipline allows. If it fails, neither design is adopted and the current metric stays.
