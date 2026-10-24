@@ -18,7 +18,7 @@
     "manifest.json": "04e8743031168702dfd9c2aa10333af771ea129022a285744e161232e9cd35ce"
   },
   "output": {
-    "answers.jsonl": "722aebfb4ef1e084577891c82a4ce5de104f95f340ae1846e735681ab3ff5708",
+    "answers.jsonl": "d6664699963933cf0bbb192150b28f6a9984b7d1bf213bec57a2591b9c803778",
     "note": "Rows ar then en, by pair id, CRLF-terminated; the two languages ran as separate processes and were merged."
   },
   "run": {
@@ -168,5 +168,39 @@
       "descent_timeout_seconds": 8.0,
       "inference_model": "deepseek-ai/DeepSeek-V4-Flash-0731"
     }
+  },
+  "re_answered_2026_10_23": {
+    "pairs": [
+      "en-100",
+      "ar-093",
+      "ar-094",
+      "ar-101"
+    ],
+    "why": "The four answers inferred to have been released uncited in this generation (compared_with_2026_10_21.note). They were answered again so the committed answers carry verified citations, after text.contains began accepting a quotation's first letter in either case (bc37ef4, founder decision 2026-10-22).",
+    "code": "173ee44 (main after PR #28 and PR #30), run from a detached worktree pinned at that commit with a clean tracked tree",
+    "command": "python -m tools.gold_answers --gold <scratch copy of eval/gold/v2 holding only these four pairs> --language en|ar --resume",
+    "environment": "Local Redis 8.10.2 on 127.0.0.1:56380. Local PostgreSQL 16.15 with pgvector 0.8.6 on 127.0.0.1:55435, from conda-forge, because the machine no longer had PostgreSQL 18 or the toolchain that had built pgvector 0.8.1 for it. The rest of the generation ran on PostgreSQL 18 with pgvector 0.8.1.",
+    "configuration": {
+      "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
+      "corpus_vectors": "Qwen/Qwen3-Embedding-0.6B",
+      "relevance_floor": 0.42,
+      "descent_timeout_seconds": 8.0,
+      "inference_model": "deepseek-ai/DeepSeek-V4-Flash-0731"
+    },
+    "turns": {
+      "answered": 4,
+      "grounded": 4,
+      "failures": [],
+      "released_uncited": 0,
+      "rerank_timeouts": 0
+    },
+    "citations": {
+      "ar-093": "12 quoted citations, all verified",
+      "ar-094": "2 quoted citations, all verified",
+      "ar-101": "7 quoted citations, all verified",
+      "en-100": "no quotation. The summary is attributed to passage [1] with bare markers, which §10.12's check cannot verify; its claims (five MFM patients, iPSCs from non-integrative vectors, pluripotency without genomic abnormalities, matching SNP profiles, three germ layers) are passage 1's. Bare markers across the generation are put to the founder separately."
+    },
+    "verification": "Each quoted citation was re-checked against the passage its number names, as recorded in retrieved_contexts. The quotation must be in the passage text by eulen.knowledge.text.contains, and a cited page must be the one the passage's label names. The same check finds all 385 quoted citations of the 111 other cited answers verified.",
+    "derived_shares": "Unchanged: every one of the four was grounded before and after, and the reference quote is in context for the same pairs (tier2_reference_in_context.json, tier2_retrieval_share.json)."
   }
 }
