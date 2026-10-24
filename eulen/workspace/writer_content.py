@@ -27,16 +27,33 @@ from __future__ import annotations
 import json
 import math
 import re
+import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Final, Literal
 
 from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import TokenizerError
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from eulen.workspace import diagrams
 from eulen.workspace.models import EditorKind
+from eulen.workspace.xml_text import xml_safe
+
+MAX_CITATION_QUOTE: Final = 2_000
+MAX_HEADING_TEXT: Final = 500
+MAX_PARAGRAPH_RUNS: Final = 200
+MAX_LIST_ITEMS: Final = 200
+MAX_DOC_BLOCKS: Final = 2_000
+MAX_RUN_TEXT: Final = 20_000
+"""The structural bounds, named so a producer can satisfy them rather than be refused.
+
+`export/message_content.py` builds these blocks from a report the model wrote, and a report
+that happened to cross one of them used to fail its export outright — permanently, because
+the same text produces the same refusal. Splitting to the bound is the fix; these names are
+what it splits to, and the field declarations below use the same constants, so a split and
+the check can never disagree.
+"""
 
 
 class Citation(BaseModel):
@@ -51,19 +68,50 @@ class Citation(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     chunk_id: uuid.UUID
-    quote: str = Field(min_length=1, max_length=2000)
+    quote: str = Field(min_length=1, max_length=MAX_CITATION_QUOTE)
     page: int | None = None
 
 
+_LINK_SCHEMES: Final = ("http://", "https://", "mailto:")
+
+
+def link_destination(address: str | None) -> str | None:
+    """`address` where a run may point at it, and `None` where the model drops it.
+
+    A run reaches the PDF as an `<a href>` and a DOCX as an external relationship, and a
+    `javascript:` or `data:` target there is a payload rather than a link. Only
+    `http`/`https`/`mailto` therefore survive — here, by `Run`'s own validator, and by a
+    producer deciding whether an address is worth carrying as text.
+    """
+    if address is None or not address.lower().startswith(_LINK_SCHEMES):
+        return None
+    return address
+
+
+RunLink = Annotated[str | None, AfterValidator(link_destination)]
+"""A run's address, filtered by `link_destination` as the run is built.
+
+The filter is the annotation rather than a `@field_validator` method because the method is
+reached only by Pydantic, so `tools/unused_code` cannot see the reference and reports it —
+the same problem `ThreadTitle` solves the same way in `eulen/chat/schemas.py`."""
+
+
 class Run(BaseModel):
-    """One span of text within a paragraph, optionally cited or emphasised."""
+    """One span of text within a paragraph, optionally cited, linked or emphasised."""
 
     model_config = ConfigDict(frozen=True)
 
-    text: str = Field(max_length=20_000)
+    text: str = Field(max_length=MAX_RUN_TEXT)
     bold: bool = False
     italic: bool = False
     citation: Citation | None = None
+    link: RunLink = None
+    """Where the run's text points, as an `http`/`https`/`mailto` URL, or `None`.
+
+    Only those three schemes are kept — `link_destination` drops anything else — because a run
+    reaches the PDF as an `<a href>` and a DOCX as an external relationship, and a
+    `javascript:` or `data:` target there is a payload rather than a link. A dropped link
+    keeps its text: the words are the document, the address is the decoration."""
 
 
 class HeadingBlock(BaseModel):
@@ -71,21 +119,30 @@ class HeadingBlock(BaseModel):
 
     type: Literal["heading"] = "heading"
     level: int = Field(ge=1, le=3)
-    text: str = Field(max_length=500)
+    text: str = Field(max_length=MAX_HEADING_TEXT)
 
 
 class ParagraphBlock(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     type: Literal["paragraph"] = "paragraph"
-    runs: tuple[Run, ...] = Field(min_length=1, max_length=200)
+    runs: tuple[Run, ...] = Field(min_length=1, max_length=MAX_PARAGRAPH_RUNS)
 
 
 class ListBlock(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     type: Literal["bullet_list", "numbered_list"]
-    items: tuple[tuple[Run, ...], ...] = Field(min_length=1, max_length=200)
+    items: tuple[tuple[Run, ...], ...] = Field(min_length=1, max_length=MAX_LIST_ITEMS)
+    start: int = Field(default=1, ge=0)
+    """The number a `numbered_list`'s first item carries; ignored for a bullet list.
+
+    A numbered list longer than `MAX_LIST_ITEMS` is split across several blocks, and without
+    this the second block would restart at 1. It is also what makes two *independent* lists
+    keep their own numbering: each block is numbered from its own start.
+
+    Zero is a start a report can write — CommonMark renders `0.` as `<ol start="0">` — so the
+    bound admits it; every renderer writes the number as given."""
 
 
 DIAGRAM_SPEC_CHARACTERS: Final = 20_000
@@ -121,7 +178,7 @@ class DocContent(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    blocks: tuple[Block, ...] = Field(max_length=2_000)
+    blocks: tuple[Block, ...] = Field(max_length=MAX_DOC_BLOCKS)
 
 
 class SheetCell(BaseModel):
@@ -166,8 +223,6 @@ to column 16,384. Unbounded, a few kilobytes of JSON asked a shared worker for g
 
 _A1: Final = re.compile(r"^([A-Z]{1,3})([1-9][0-9]{0,6})$")
 _ILLEGAL_TAB_NAME: Final = re.compile(r"[\[\]:*?/\\]")
-_ILLEGAL_XML_CHARACTERS: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-"""Characters an XLSX part cannot carry; `openpyxl` refuses a cell that holds one."""
 
 _DANGEROUS_FUNCTIONS: Final[frozenset[str]] = frozenset(
     {
@@ -203,18 +258,57 @@ posture §21.4 takes toward untrusted content, applied to a spreadsheet cell.
 **Matched against tokens, never against text** — see `validate_formula`."""
 
 
+_XL_PREFIXES: Final = ("_XLFN.", "_XLWS.")
+
+
 def _function_name(token_value: str) -> str:
     """The function a `FUNC` token calls, normalised.
 
     `openpyxl`'s token keeps the parenthesis (`"HYPERLINK("`), and Excel marks a function newer
     than the file format with a `_xlfn.`/`_xlws.` prefix (and an implicit-intersection `@`).
-    All three are stripped, so the comparison is against the name Excel would actually call.
+    All three are stripped, **repeatedly** — `_xlfn._xlws.WEBSERVICE(` and `@@WEBSERVICE(` are
+    the same call as `WEBSERVICE(`, and a control that unwraps one layer is not a control.
     """
-    name = token_value.rstrip("(").lstrip("@")
-    for prefix in ("_XLFN.", "_XLWS."):
-        if name.upper().startswith(prefix):
-            return name[len(prefix) :].upper()
-    return name.upper()
+    name = token_value.rstrip("(").strip().lstrip("@")
+    while True:
+        upper = name.upper()
+        for prefix in _XL_PREFIXES:
+            if upper.startswith(prefix):
+                name = name[len(prefix) :].lstrip("@").strip()
+                break
+        else:
+            return upper
+
+
+def _without_spacing(formula: str) -> str:
+    """`formula` with whitespace and format characters removed outside quoted strings.
+
+    Excel's lexer ignores spacing, so `WEBSERVICE ("http://x")` is the `WEBSERVICE` call, but
+    `openpyxl`'s tokenizer reads the gap as the end of a name: it yields a range operand and a
+    separate parenthesis rather than a `FUNC` token, and a name check that reads tokens then
+    sees no call at all. Removing the spacing outside strings — and only there, so a quoted
+    `"a b"` keeps its own text — makes the two spellings tokenise the same way.
+
+    Format characters (`Cf`: zero-width space, soft hyphen, word joiner) are invisible to a
+    reader and are not `str.isspace()`, so they are removed by category as well as by
+    `isspace()`. `""` is a literal quote inside a string and does not close it.
+    """
+    pieces: list[str] = []
+    in_string = False
+    index = 0
+    while index < len(formula):
+        character = formula[index]
+        if character == '"':
+            pieces.append(character)
+            if in_string and formula[index + 1 : index + 2] == '"':
+                pieces.append('"')
+                index += 2
+                continue
+            in_string = not in_string
+        elif in_string or not (character.isspace() or unicodedata.category(character) == "Cf"):
+            pieces.append(character)
+        index += 1
+    return "".join(pieces)
 
 
 def validate_formula(formula: str) -> str:
@@ -238,16 +332,30 @@ def validate_formula(formula: str) -> str:
     - a **reference into another workbook** (`[book.xlsx]Sheet1!A1`), which is how a formula
       reads a file the student does not have.
 
+    **Checked without the spacing Excel ignores.** The tokens are taken from
+    `_without_spacing(formula)`, because Excel treats whitespace (and invisible format
+    characters) as insignificant around a name — `WEBSERVICE ("http://x")` is the call — while
+    `openpyxl`'s tokenizer splits that spelling into pieces that carry no `FUNC` token at all.
+    The formula **returned** is the one passed in, spacing and all: this is a check, not a
+    rewriting.
+
     Everything else is left alone: arithmetic, `SUM`/`IF`/`VLOOKUP`, numbers including `-5` and
     `1e5`, and strings that merely contain a dangerous word.
+
+    **Refused when the file cannot hold it as written.** XML admits no `U+FFFE`, `U+FFFF` or
+    lone surrogate, so an XLSX writer *removes* one — and a character the check saw and the
+    written formula no longer carries is a name the check never read: `WEB\\ufffeSERVICE(…)`
+    tokenised as an unknown name and was written back as a live `WEBSERVICE` call. The
+    comparison is against `xml_safe`, the one rule every writer applies, so the spelling
+    checked and the spelling written are the same by construction.
     """
     stripped = formula.strip()
     if not stripped:
         raise ValueError("a formula must not be empty")
-    if _ILLEGAL_XML_CHARACTERS.search(stripped):
-        raise ValueError("a formula carries a control character")
+    if xml_safe(stripped) != stripped:
+        raise ValueError("a formula holds a character the file cannot carry")
     try:
-        tokens = Tokenizer(f"={stripped}").items
+        tokens = Tokenizer(f"={_without_spacing(stripped)}").items
     except TokenizerError as error:
         raise ValueError(f"the formula could not be parsed: {error}") from error
     for token in tokens:
@@ -378,8 +486,10 @@ def _check_tab_name(name: str, where: str) -> None:
         raise ContentValidationError(
             f"{where}: a tab name is at most {EXCEL_MAX_SHEET_NAME} characters"
         )
-    if _ILLEGAL_TAB_NAME.search(name) or _ILLEGAL_XML_CHARACTERS.search(name):
+    if _ILLEGAL_TAB_NAME.search(name):
         raise ContentValidationError(f"{where}: a tab name cannot contain any of [ ] : * ? / \\")
+    if xml_safe(name) != name:
+        raise ContentValidationError(f"{where}: a tab name holds a character the file cannot carry")
     if name.startswith("'") or name.endswith("'") or name.casefold() == "history":
         raise ContentValidationError(f"{where}: that tab name is reserved or malformed")
 
@@ -398,8 +508,10 @@ def _check_cell(reference: str, cell: SheetCell, where: str) -> None:
             raise ContentValidationError(
                 f"{where}: {reference} holds more than {EXCEL_MAX_CELL_TEXT} characters"
             )
-        if _ILLEGAL_XML_CHARACTERS.search(cell.value):
-            raise ContentValidationError(f"{where}: {reference} holds a control character")
+        if xml_safe(cell.value) != cell.value:
+            raise ContentValidationError(
+                f"{where}: {reference} holds a character the file cannot carry"
+            )
     if isinstance(cell.value, float) and not math.isfinite(cell.value):
         raise ContentValidationError(f"{where}: {reference} is not a finite number")
     if cell.formula is not None:
@@ -866,7 +978,7 @@ def merge_region(content: BaseModel, target: EditTarget, region: BaseModel) -> d
         blocks = document["blocks"]
         document["blocks"] = [
             *blocks[: target.index],
-            *region_dump(region, "blocks"),
+            *_region_dump(region, "blocks"),
             *blocks[target.index + 1 :],
         ]
         return document
@@ -874,7 +986,7 @@ def merge_region(content: BaseModel, target: EditTarget, region: BaseModel) -> d
         slides = document["slides"]
         document["slides"] = [
             *slides[: target.index],
-            *region_dump(region, "slides"),
+            *_region_dump(region, "slides"),
             *slides[target.index + 1 :],
         ]
         return document
@@ -888,14 +1000,14 @@ def merge_region(content: BaseModel, target: EditTarget, region: BaseModel) -> d
         )
     for tab in document["sheets"]:
         if tab["name"] == target.tab:
-            tab["cells"] = {**tab["cells"], **region_dump(region, "cells")}
+            tab["cells"] = {**tab["cells"], **_region_dump(region, "cells")}
             return document
     raise TargetMismatchError(  # pragma: no cover — `check_target` found the tab
         f"the spreadsheet has no tab named {target.tab!r}."
     )
 
 
-def region_dump(region: BaseModel, field: str) -> Any:
+def _region_dump(region: BaseModel, field: str) -> Any:
     """One field of a parsed region as JSON, in the shape the document stores."""
     return region.model_dump(mode="json", exclude_unset=True)[field]
 
@@ -964,7 +1076,13 @@ __all__ = [
     "EXCEL_MAX_ROWS",
     "EXCEL_MAX_SHEET_NAME",
     "MAX_CELLS_PER_TAB",
+    "MAX_CITATION_QUOTE",
     "MAX_CSV_CELLS",
+    "MAX_DOC_BLOCKS",
+    "MAX_HEADING_TEXT",
+    "MAX_LIST_ITEMS",
+    "MAX_PARAGRAPH_RUNS",
+    "MAX_RUN_TEXT",
     "OUTLINE_LIMIT",
     "REGION_LIMIT",
     "TARGET_MODEL",
@@ -981,6 +1099,7 @@ __all__ = [
     "ListBlock",
     "ParagraphBlock",
     "Run",
+    "RunLink",
     "SheetCell",
     "SheetContent",
     "SheetRegion",
@@ -999,6 +1118,7 @@ __all__ = [
     "gate",
     "is_dangerous_formula",
     "layout_of",
+    "link_destination",
     "merge_region",
     "normalise_reference",
     "outline",

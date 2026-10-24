@@ -32,7 +32,7 @@ from eulen.accounts.models import Language
 from eulen.workspace.diagrams import RenderedDiagram, scale_to_fit
 from eulen.workspace.export.bidi import apply_pptx_paragraph_direction, is_rtl
 from eulen.workspace.export.docx_export import EMU_PER_CSS_PIXEL, MONOSPACE
-from eulen.workspace.export.metadata import stamp_pptx
+from eulen.workspace.export.metadata import rewrite_application, stamp_pptx
 from eulen.workspace.writer_content import DiagramBlock, Slide, SlidesContent
 from eulen.workspace.xml_text import xml_safe
 
@@ -100,7 +100,10 @@ def render_slides_pptx(
 
     buffer = io.BytesIO()
     presentation.save(buffer)
-    return buffer.getvalue()
+    # `docProps/app.xml` still names the template's authoring application; the package is
+    # rewritten so it says Eulen did (§26.3), as the DOCX and XLSX writers are. Core
+    # properties alone do not cover it — that part is `docProps/core.xml`.
+    return rewrite_application(buffer.getvalue())
 
 
 def columns(area: Box, *, rtl: bool) -> tuple[Box, Box]:
@@ -150,8 +153,16 @@ def _remove(shape: BaseShape) -> None:
 
 
 def _fill_bullets(body: SlidePlaceholder, bullets: tuple[str, ...]) -> None:
+    """One paragraph per bullet, each with its own direction.
+
+    `TextFrame.text` splits on a newline into *separate paragraphs* — so a bullet the report
+    wrote across two lines arrived as two paragraphs, and only the first was given a
+    direction: an Arabic continuation line was laid out left-to-right beside its
+    right-to-left opening line. A paragraph's own `.text` keeps the newline inside the one
+    paragraph as a line break, which is what a wrapped bullet is.
+    """
     text_frame = body.text_frame
-    text_frame.text = bullets[0]
+    text_frame.paragraphs[0].text = bullets[0]
     apply_pptx_paragraph_direction(text_frame.paragraphs[0], rtl=is_rtl(bullets[0]))
     for bullet in bullets[1:]:
         paragraph = text_frame.add_paragraph()

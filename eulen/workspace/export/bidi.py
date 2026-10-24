@@ -8,23 +8,159 @@ every renderer calls one function per format rather than re-deriving the XML.
 
 **Direction is decided per span, not per document.** A document has no declared
 language column (`Document` carries none — Writer content mixes languages freely), so
-whether one run, cell or paragraph is Arabic is read from its own text via
-`eulen/knowledge/text.py`'s script heuristic, exactly as §10.5's own lexical arm falls
-back to it when nothing declared a language.
+whether one run, cell or paragraph is Arabic is read from its own text.
+
+**Read the way every platform reads it: the first strong character (§22.1).** UAX #9's
+paragraph rules P2 and P3 take a paragraph's direction from its first strong character —
+the rule behind HTML's `dir="auto"`, Word's automatic direction and a browser's own
+default — because a paragraph is written in one language and quotes another. The
+heuristic §10.5 uses to choose a *stemmer* is a different question and answers a different
+one: "does any of this text contain Arabic" is right for indexing and wrong for layout,
+where one Arabic word inside an English sentence — the ordinary bilingual sentence —
+reversed the whole paragraph, and one Arabic comment in an English workbook turned every
+cell on the sheet right-to-left. A text with no strong character at all (digits, a URL, an
+empty cell) is left alone, which is P3's default too.
 """
 
 from __future__ import annotations
+
+import unicodedata
+from typing import Any, Final
 
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph as DocxParagraph
 from docx.text.run import Run as DocxRun
 from pptx.text.text import _Paragraph as PptxParagraph
 
-from eulen.knowledge.text import is_arabic
+_RIGHT_TO_LEFT: Final = frozenset({"AL", "R"})
+"""Unicode bidi classes that are strong and right-to-left: Arabic and Hebrew."""
+
+_LEFT_TO_RIGHT: Final = "L"
+"""The class of a strong left-to-right character, which settles the question once reached."""
 
 
 def is_rtl(text: str) -> bool:
-    return is_arabic(None, sample=text)
+    """Whether `text` — a paragraph, a run, a cell — should be set right-to-left.
+
+    The first character whose bidi class is strong decides, and nothing else: not a count, not
+    a share, not a later character. A neutral or weak character (a digit, a bracket, a space,
+    an Arabic-Indic numeral) is passed over because it takes its direction from its
+    surroundings rather than giving one.
+    """
+    for character in text:
+        direction = unicodedata.bidirectional(character)
+        if direction in _RIGHT_TO_LEFT:
+            return True
+        if direction == _LEFT_TO_RIGHT:
+            return False
+    return False
+
+
+_PARAGRAPH_PROPERTIES: Final = tuple(
+    f"w:{name}"
+    for name in (
+        "pStyle",
+        "keepNext",
+        "keepLines",
+        "pageBreakBefore",
+        "framePr",
+        "widowControl",
+        "numPr",
+        "suppressLineNumbers",
+        "pBdr",
+        "shd",
+        "tabs",
+        "suppressAutoHyphens",
+        "kinsoku",
+        "wordWrap",
+        "overflowPunct",
+        "topLinePunct",
+        "autoSpaceDE",
+        "autoSpaceDN",
+        "bidi",
+        "adjustRightInd",
+        "snapToGrid",
+        "spacing",
+        "ind",
+        "contextualSpacing",
+        "mirrorIndents",
+        "suppressOverlap",
+        "jc",
+        "textDirection",
+        "textAlignment",
+        "textboxTightWrap",
+        "outlineLvl",
+        "divId",
+        "cnfStyle",
+        "rPr",
+        "sectPr",
+        "pPrChange",
+    )
+)
+"""`CT_PPr`'s children, in the order the schema requires them."""
+
+_RUN_PROPERTIES: Final = tuple(
+    f"w:{name}"
+    for name in (
+        "rStyle",
+        "rFonts",
+        "b",
+        "bCs",
+        "i",
+        "iCs",
+        "caps",
+        "smallCaps",
+        "strike",
+        "dstrike",
+        "outline",
+        "shadow",
+        "emboss",
+        "imprint",
+        "noProof",
+        "snapToGrid",
+        "vanish",
+        "webHidden",
+        "color",
+        "spacing",
+        "w",
+        "kern",
+        "position",
+        "sz",
+        "szCs",
+        "highlight",
+        "u",
+        "effect",
+        "bdr",
+        "shd",
+        "fitText",
+        "vertAlign",
+        "rtl",
+        "cs",
+        "em",
+        "lang",
+        "eastAsianLayout",
+        "specVanish",
+        "oMath",
+    )
+)
+"""`CT_RPr`'s children, in the order the schema requires them."""
+
+
+def _element_in_order(properties: Any, sequence: tuple[str, ...], name: str, element: Any) -> None:
+    """Add `element` to `properties` at `name`'s place in `sequence`.
+
+    **`w:pPr` and `w:rPr` are sequences, not sets.** Appending to the end put `w:bCs` after
+    `w:rtl` and `w:bidi` after `w:jc`, and a part whose children are out of the order its
+    schema declares is a part Word may refuse to open — the file is what a student hands in,
+    so "may" is enough to matter. The element goes before the first sibling the schema puts
+    after it, and at the end only when nothing follows.
+    """
+    later = frozenset(qn(tag) for tag in sequence[sequence.index(name) + 1 :])
+    successor = next((child for child in properties if child.tag in later), None)
+    if successor is None:
+        properties.append(element)
+    else:
+        successor.addprevious(element)
 
 
 def apply_docx_paragraph_direction(paragraph: DocxParagraph, *, rtl: bool) -> None:
@@ -37,8 +173,12 @@ def apply_docx_paragraph_direction(paragraph: DocxParagraph, *, rtl: bool) -> No
     if not rtl:
         return
     paragraph_properties = paragraph._p.get_or_add_pPr()
-    bidi = paragraph_properties.makeelement(qn("w:bidi"), {})
-    paragraph_properties.append(bidi)
+    _element_in_order(
+        paragraph_properties,
+        _PARAGRAPH_PROPERTIES,
+        "w:bidi",
+        paragraph_properties.makeelement(qn("w:bidi"), {}),
+    )
 
     from docx.enum.text import WD_ALIGN_PARAGRAPH
 
@@ -58,12 +198,20 @@ def apply_docx_run_direction(
     if not rtl:
         return
     run_properties = run._r.get_or_add_rPr()
-    rtl_element = run_properties.makeelement(qn("w:rtl"), {qn("w:val"): "1"})
-    run_properties.append(rtl_element)
+    _element_in_order(
+        run_properties,
+        _RUN_PROPERTIES,
+        "w:rtl",
+        run_properties.makeelement(qn("w:rtl"), {qn("w:val"): "1"}),
+    )
     if bold:
-        run_properties.append(run_properties.makeelement(qn("w:bCs"), {}))
+        _element_in_order(
+            run_properties, _RUN_PROPERTIES, "w:bCs", run_properties.makeelement(qn("w:bCs"), {})
+        )
     if italic:
-        run_properties.append(run_properties.makeelement(qn("w:iCs"), {}))
+        _element_in_order(
+            run_properties, _RUN_PROPERTIES, "w:iCs", run_properties.makeelement(qn("w:iCs"), {})
+        )
 
 
 def apply_pptx_paragraph_direction(paragraph: PptxParagraph, *, rtl: bool) -> None:
