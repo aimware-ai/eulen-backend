@@ -15,6 +15,7 @@ rehearsal of it.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -56,9 +57,17 @@ FUTURE = NOW + timedelta(minutes=1)
 
 
 @pytest.fixture
-async def queue(redis_settings_: AppSettings) -> AsyncIterator[ArqRedis]:
-    """A real ARQ pool, cleaned of the queue this module writes to."""
-    pool = await create_pool(redis_settings(redis_settings_))
+async def queue(redis_settings_: AppSettings, worker_id: str) -> AsyncIterator[ArqRedis]:
+    """A real ARQ pool, cleaned of the queue this module writes to.
+
+    One Redis serves every xdist worker while the queue's key is fixed, so each worker
+    gets a logical database of its own: otherwise one worker's jobs land in another's
+    count, and its cleanup deletes them mid-test.
+    """
+    settings = redis_settings(redis_settings_)
+    if worker_id != "master":
+        settings = dataclasses.replace(settings, database=1 + int(worker_id.removeprefix("gw")))
+    pool = await create_pool(settings)
     try:
         await pool.delete(JobQueue.SCHEDULED.value)
         yield pool
