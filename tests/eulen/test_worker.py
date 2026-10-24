@@ -24,7 +24,7 @@ import signal
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Sequence
 from typing import Any
 
 import httpx2
@@ -1561,3 +1561,61 @@ async def test_a_warm_up_that_fails_is_logged_and_never_stops_the_worker(
         await task
 
     assert any("could not be warmed" in record.getMessage() for record in caplog.records)
+
+
+async def test_serve_puts_every_queue_of_the_process_on_one_pool_and_ctx(
+    redis_settings_: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What `serve` composes, which is the half `supervise`'s own tests cannot see.
+
+    One pool and one `ctx` for every queue the process serves: a second of either would give
+    the queues different collaborators inside one process, which is the arrangement §24.2's
+    `SERVED_WITH` exists to avoid. One ARQ worker per queue, the startup hook awaited with
+    that shared context, and the warm-up it starts cancelled when supervision ends rather
+    than outliving the service it was started for (§32.89).
+    """
+    queue = JobQueue.LONG_RUNNING
+    queues = (queue, *SERVED_WITH[queue])
+    started: list[dict[str, Any]] = []
+    seen: dict[str, Any] = {}
+
+    async def startup(context: dict[str, Any]) -> None:
+        started.append(context)
+
+    async def shutdown(context: dict[str, Any]) -> None:
+        return None
+
+    async def supervised(
+        workers: Sequence[Worker],
+        pool: ArqRedis,
+        ctx: dict[str, Any],
+        *,
+        startup: Callable[[dict[str, Any]], Any],
+        shutdown: Callable[[dict[str, Any]], Any],
+    ) -> None:
+        await startup(ctx)
+        seen.update(workers=list(workers), pool=pool, ctx=ctx)
+        await shutdown(ctx)
+
+    async def idle() -> None:
+        await asyncio.sleep(3600)
+
+    warming = asyncio.get_running_loop().create_task(idle())
+    monkeypatch.setattr(worker_module, "on_startup", startup)
+    monkeypatch.setattr(worker_module, "on_shutdown", shutdown)
+    monkeypatch.setattr(worker_module, "supervise", supervised)
+    monkeypatch.setattr(worker_module, "start_warm_up", lambda queues, ctx: warming)
+
+    try:
+        await worker_module.serve(queues, redis_settings_)
+    finally:
+        pool = seen["pool"]
+        await pool.aclose()
+
+    assert [worker.queue_name for worker in seen["workers"]] == [queue.value for queue in queues]
+    assert all(worker.pool is seen["pool"] for worker in seen["workers"])
+    assert all(worker.ctx is seen["ctx"] for worker in seen["workers"])
+    assert all(worker.functions for worker in seen["workers"])
+    assert seen["ctx"]["redis"] is seen["pool"]
+    assert started == [seen["ctx"]]
+    assert warming.cancelled()
