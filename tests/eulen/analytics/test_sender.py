@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx2
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.analytics.outbox import DeliveryStatus, EventType, OutboundEvent, Outbox
@@ -263,7 +264,9 @@ async def test_a_retry_is_backed_off_from_the_attempt_not_from_the_drain(
     running. This drains with a start instant well in the past, which is what a slow batch
     looks like to the row that failed last.
     """
-    [event_id] = await queue(session)
+    # Queued a minute before the drain's own start instant, which is what a row sitting in
+    # a batch that began twelve minutes ago looks like.
+    [event_id] = await queue(session, at=datetime.now(UTC) - timedelta(minutes=13))
     stale = datetime.now(UTC) - timedelta(minutes=12)
 
     async with database.session() as batch:
@@ -282,7 +285,9 @@ async def test_each_attempt_is_stamped_when_it_starts(
 ) -> None:
     """What the call site hands `deliver`, observed directly — two events in one batch
     must not be given the same instant unless the clock says so."""
-    await queue(session, count=2)
+    # Already due when the batch starts: a claim at `drain_at` only takes what had come
+    # due by then, so these rows must have been queued before it.
+    await queue(session, count=2, at=datetime.now(UTC) - timedelta(minutes=6))
     drain_at = datetime.now(UTC) - timedelta(minutes=5)
     stamped: list[datetime] = []
     original = OutboxSender.deliver
@@ -334,25 +339,29 @@ async def test_a_caller_supplied_event_id_makes_production_idempotent_too(
     idempotency key of its own", which is what makes *producing* the event idempotent as
     well as delivering it — the property §23.2's `usage.window_summary` and
     `system.health_snapshot` both depend on.
-    """
-    async with database.session() as session:
-        await Outbox(session).record(
-            EventType.SYSTEM_HEALTH_SNAPSHOT,
-            datetime.now(UTC),
-            {"queue_waiting": 0},
-            event_id="health:2026-09-06T00:00:00+00:00",
-        )
-        await session.commit()
 
-    with pytest.raises(Exception):  # noqa: B017 — a primary-key violation, whatever it is
-        async with database.session() as second:
-            await Outbox(second).record(
-                EventType.SYSTEM_HEALTH_SNAPSHOT,
-                datetime.now(UTC),
-                {"queue_waiting": 1},
-                event_id="health:2026-09-06T00:00:00+00:00",
-            )
-            await second.commit()
+    Re-producing it is a no-op that answers `None`, not an `IntegrityError`: the insert is
+    `ON CONFLICT DO NOTHING`, so a rollup's retry neither poisons the transaction it is
+    part of nor fails the job on every attempt — and the row keeps the data it was first
+    produced with.
+    """
+    key = "health:2026-09-06T00:00:00+00:00"
+    async with database.session() as session:
+        first = await Outbox(session).record(
+            EventType.SYSTEM_HEALTH_SNAPSHOT, datetime.now(UTC), {"queue_waiting": 0}, event_id=key
+        )
+        assert first is not None, "the key is new, so this is its one production"
+
+    async with database.session() as second:
+        again = await Outbox(second).record(
+            EventType.SYSTEM_HEALTH_SNAPSHOT, datetime.now(UTC), {"queue_waiting": 1}, event_id=key
+        )
+        assert again is None, "the key is already recorded; re-producing it produces nothing"
+
+    async with database.session() as reread:
+        rows = (await reread.execute(select(OutboundEvent))).scalars().all()
+    assert [row.event_id for row in rows] == [key]
+    assert rows[0].payload["data"] == {"queue_waiting": 0}, "the existing row is untouched"
 
 
 # ------------------------------------------------------- §23.2's response semantics ---
