@@ -14,10 +14,12 @@ duplicated turn count nor a second recap for the same seven days.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,20 +34,30 @@ from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
 from eulen.inference.client import Completion, Usage
+from eulen.inference.metered import AdmissionDeadlineError
 from eulen.inference.wire import Message as WireMessage
 from eulen.retention import jobs as retention_jobs
 from eulen.retention import recap as recaps
 from eulen.retention.models import DailyActivity, Notification, NotificationCategory, Recap
+from eulen.retention.notifications import Notifier
 from eulen.retention.streak import MILESTONES, local_day, resolve_zone
+from tests.conftest import until_waiting_on_a_lock
 
 AMMAN = "Asia/Amman"
 
 
 class RecordingNotifier:
-    """A notifier that records what it was asked to raise."""
+    """A notifier that records what it was asked to raise, and with which occurrence.
+
+    Every raise is recorded as raised, so what it shows is what the job asked for; whether
+    the database then refuses a repeated occurrence is the real `Notifier`'s, held below and
+    in `test_notifications.py`.
+    """
 
     def __init__(self) -> None:
         self.raised: list[tuple[uuid.UUID, NotificationCategory, dict[str, Any]]] = []
+        self.occurrences: list[str | None] = []
+        self.delivered: list[Notification] = []
 
     async def raise_for(
         self,
@@ -54,9 +66,44 @@ class RecordingNotifier:
         category: NotificationCategory,
         payload: dict[str, Any],
         at: datetime,
+        occurrence: str | None = None,
     ) -> Notification | None:
         self.raised.append((user_id, category, payload))
-        return None
+        self.occurrences.append(occurrence)
+        return Notification(user_id=user_id, category=category, payload=payload)
+
+    async def record_for(
+        self,
+        session: AsyncSession,
+        user_id: uuid.UUID,
+        *,
+        category: NotificationCategory,
+        payload: dict[str, Any],
+        occurrence: str | None = None,
+    ) -> Notification | None:
+        self.raised.append((user_id, category, payload))
+        self.occurrences.append(occurrence)
+        return Notification(user_id=user_id, category=category, payload=payload)
+
+    async def deliver(self, row: Notification, *, at: datetime) -> None:
+        self.delivered.append(row)
+
+
+class NullStream:
+    async def publish(self, user_id: str, event: object) -> object:
+        return event
+
+
+class NullMailer:
+    is_configured = False
+
+    async def send(self, *, to: str, subject: str, body: str) -> bool:
+        return False
+
+
+def real_notifier(database: Database) -> Notifier:
+    """The production `Notifier`, so the database's own uniqueness is what is exercised."""
+    return Notifier(database, NullStream(), NullMailer())  # type: ignore[arg-type]
 
 
 class RefusingInference:
@@ -75,7 +122,7 @@ class RefusingInference:
         @asynccontextmanager
         async def opened() -> Any:
             class Work:
-                async def complete(self, _request: Any) -> Any:
+                async def complete(self, _request: Any, **_: Any) -> Any:
                     raise InferenceError("unreachable")
 
             yield Work()
@@ -252,6 +299,111 @@ async def test_a_milestone_raises_exactly_one_notification(
     assert notifier.raised[0][2] == {"days": rung}
 
 
+async def streak_at_rung(session: AsyncSession, user: User, at: datetime, rung: int) -> None:
+    """The days before `at` that put the student one turn short of `rung`."""
+    today = local_day(at, resolve_zone(AMMAN))
+    for offset in range(1, rung):
+        session.add(
+            DailyActivity(
+                user_id=user.id, local_day=today - timedelta(days=offset), turns=1, timezone=AMMAN
+            )
+        )
+    await session.flush()
+
+
+async def milestones(database: Database, user: User) -> list[Notification]:
+    async with database.session() as reread:
+        return list(
+            (
+                await reread.execute(
+                    select(Notification)
+                    .where(Notification.user_id == user.id)
+                    .where(Notification.category == NotificationCategory.STREAK_MILESTONE)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+async def test_every_turn_on_the_milestone_day_and_every_retry_notifies_once(
+    database: Database, session: AsyncSession
+) -> None:
+    """The defect this holds: the streak is at its rung for the whole day it reached it, so
+    every answered turn that day — and every retry of the job behind each — raised the
+    milestone again. The occurrence is the streak's first day and the rung, and the database
+    records it once."""
+    user = await account(session)
+    at = datetime.now(UTC)
+    rung = MILESTONES[1]
+    await streak_at_rung(session, user, at, rung)
+    first = await answered_turn(session, user, at=at)
+    second = await answered_turn(session, user, at=at + timedelta(seconds=1))
+    await session.commit()
+    built = jobs(database, real_notifier(database))
+
+    results = [
+        await retention_jobs.record_activity(context(built), str(first.id)),
+        await retention_jobs.record_activity(context(built), str(second.id)),
+        await retention_jobs.record_activity(context(built), str(first.id)),
+    ]
+
+    assert results == ["milestone", "rolled", "rolled"]
+    [notified] = await milestones(database, user)
+    today = local_day(at, resolve_zone(AMMAN))
+    assert notified.payload == {"days": rung}
+    assert notified.occurrence == f"{(today - timedelta(days=rung - 1)).isoformat()}:{rung}"
+
+
+async def test_two_workers_rolling_the_milestone_day_at_once_notify_once(
+    database: Database, session: AsyncSession
+) -> None:
+    """Concurrency rather than sequence: two turns' jobs reaching the rung together."""
+    user = await account(session)
+    at = datetime.now(UTC)
+    rung = MILESTONES[0]
+    await streak_at_rung(session, user, at, rung)
+    turns = [await answered_turn(session, user, at=at + timedelta(seconds=n)) for n in range(2)]
+    await session.commit()
+    built = jobs(database, real_notifier(database))
+
+    results = await asyncio.gather(
+        *(retention_jobs.record_activity(context(built), str(turn.id)) for turn in turns)
+    )
+
+    assert sorted(results) == ["milestone", "rolled"]
+    assert len(await milestones(database, user)) == 1
+
+
+async def test_a_streak_rebuilt_after_a_break_is_told_its_rung_again(
+    database: Database, session: AsyncSession
+) -> None:
+    """Once per streak and rung, not once per account: a run that broke and was rebuilt
+    reaching the same rung is a new achievement, and its first day says so."""
+    user = await account(session)
+    at = datetime.now(UTC)
+    rung = MILESTONES[0]
+    await streak_at_rung(session, user, at, rung)
+    earlier_start = local_day(at, resolve_zone(AMMAN)) - timedelta(days=40)
+    session.add(
+        Notification(
+            user_id=user.id,
+            category=NotificationCategory.STREAK_MILESTONE,
+            payload={"days": rung},
+            occurrence=f"{earlier_start.isoformat()}:{rung}",
+        )
+    )
+    turn = await answered_turn(session, user, at=at)
+    await session.commit()
+
+    result = await retention_jobs.record_activity(
+        context(jobs(database, real_notifier(database))), str(turn.id)
+    )
+
+    assert result == "milestone"
+    assert len(await milestones(database, user)) == 2
+
+
 async def test_a_day_that_is_not_a_rung_notifies_nobody(
     database: Database, session: AsyncSession
 ) -> None:
@@ -295,15 +447,16 @@ async def test_only_students_who_studied_in_the_window_are_selected(session: Asy
         session, week_start=week_start, week_end=week_end, limit=100
     )
 
-    assert active.id in eligible
-    assert quiet.id not in eligible
+    assert active.id in eligible.candidates
+    assert quiet.id not in eligible.candidates
+    assert eligible.next_after is None
 
 
 async def test_a_student_whose_week_is_already_written_is_not_selected_again(
     session: AsyncSession,
 ) -> None:
-    """What makes the sweep re-runnable, and what stops a full batch's successor from
-    regenerating the batch before it."""
+    """What makes the sweep re-runnable, and what stops a later pass from regenerating what
+    an earlier one served."""
     user = await account(session)
     week_start, week_end = recaps.week_bounds(date(2026, 9, 7))
     await studied(session, user, week_start, days=3)
@@ -321,13 +474,54 @@ async def test_a_student_whose_week_is_already_written_is_not_selected_again(
         session, week_start=week_start, week_end=week_end, limit=100
     )
 
-    assert user.id not in eligible
+    assert user.id not in eligible.candidates
+
+
+async def test_a_page_is_cut_from_the_population_so_the_next_one_starts_past_it(
+    session: AsyncSession,
+) -> None:
+    """A served student still occupies their place in the page, so the cursor moves past
+    them: cut from the students still waiting, a page of students the generator declines
+    would be the first page for ever."""
+    week_start, week_end = recaps.week_bounds(date(2026, 9, 7))
+    students = sorted([await account(session) for _ in range(3)], key=lambda user: user.id)
+    for user in students:
+        await studied(session, user, week_start, days=1)
+    session.add(Recap(user_id=students[0].id, week_start=week_start, facts={}, summary="Served."))
+    await session.flush()
+
+    first = await retention_jobs.eligible_for_recap(
+        session, week_start=week_start, week_end=week_end, limit=2
+    )
+    rest = await retention_jobs.eligible_for_recap(
+        session, week_start=week_start, week_end=week_end, limit=2, after=first.next_after
+    )
+
+    assert first.candidates == (students[1].id,)
+    assert first.next_after == students[1].id
+    assert rest.candidates == (students[2].id,)
+    assert rest.next_after is None
+
+
+async def test_a_deleted_account_is_not_part_of_the_population(session: AsyncSession) -> None:
+    user = await account(session)
+    user.deleted_at = datetime.now(UTC)
+    week_start, week_end = recaps.week_bounds(date(2026, 9, 7))
+    await studied(session, user, week_start, days=2)
+
+    eligible = await retention_jobs.eligible_for_recap(
+        session, week_start=week_start, week_end=week_end, limit=10
+    )
+
+    assert eligible.candidates == ()
 
 
 async def test_the_sweep_schedules_its_successor_and_generates_nothing_for_a_quiet_week(
     database: Database, session: AsyncSession
 ) -> None:
-    """A quiet week costs a schedule and nothing else — no recap row and no notification."""
+    """A quiet week costs its schedules and nothing else — no recap row and no notification.
+    The schedules are next Monday's run and this week's next pass, both laid down before any
+    work."""
     await account(session)
     await session.commit()
     notifier = RecordingNotifier()
@@ -336,17 +530,12 @@ async def test_the_sweep_schedules_its_successor_and_generates_nothing_for_a_qui
 
     assert result == "0"
     assert notifier.raised == []
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    assert await sweep_references(database) == {
+        retention_jobs.GENERATE_WEEKLY_RECAPS,
+        page_reference(week_start, 2),
+    }
     async with database.session() as reread:
-        rows = list(
-            (
-                await reread.execute(
-                    select(DueWork).where(DueWork.kind == retention_jobs.GENERATE_WEEKLY_RECAPS)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        assert len(rows) == 1
         assert (await reread.execute(select(Recap))).scalars().all() == []
 
 
@@ -445,6 +634,10 @@ class PhrasingInference:
         self.finish_reason = finish_reason
         self.requests: list[Any] = []
 
+    def saturated_for(self, _call: int) -> bool:
+        """Whether call number `_call` waits for admission for ever. Never, here."""
+        return False
+
     def platform(self) -> Any:
         from contextlib import asynccontextmanager
 
@@ -453,7 +646,17 @@ class PhrasingInference:
         @asynccontextmanager
         async def opened() -> Any:
             class Work:
-                async def complete(self, request: Any) -> Completion:
+                async def complete(
+                    self, request: Any, *, admit_by: float | None = None
+                ) -> Completion:
+                    if recorder.saturated_for(len(recorder.requests) + 1):
+                        # Waiting for capacity that never frees, until the caller's deadline —
+                        # what `PlatformWork.complete` does with `admit_by`.
+                        try:
+                            async with asyncio.timeout_at(admit_by):
+                                await asyncio.Event().wait()
+                        except TimeoutError as error:
+                            raise AdmissionDeadlineError from error
                     recorder.requests.append(request)
                     return Completion(
                         message=WireMessage.assistant(recorder.summary),
@@ -614,8 +817,14 @@ async def test_a_full_batch_schedules_an_immediate_successor(
             .all()
         )
 
-    # The recurring row plus the window-specific follow-up.
-    assert len(rows) == 2
+    # The recurring row, the next pass, and this pass's next page — whose cursor is the
+    # last student of this page.
+    first = min(row.user_id for row in await subscriptions(database))
+    assert {row.reference for row in rows} == {
+        retention_jobs.GENERATE_WEEKLY_RECAPS,
+        page_reference(week_start, 2),
+        page_reference(week_start, 1, first),
+    }
 
 
 async def test_a_missing_user_row_is_skipped_rather_than_raised(
@@ -635,6 +844,482 @@ async def test_a_missing_user_row_is_skipped_rather_than_raised(
             week_start=week_start,
             week_end=week_end,
             now=datetime.now(UTC),
+            deadline=asyncio.get_running_loop().time() + 60,
         )
         is False
     )
+
+
+async def subscriptions(database: Database) -> list[Subscription]:
+    async with database.session() as reread:
+        return list((await reread.execute(select(Subscription))).scalars().all())
+
+
+def page_reference(week_start: date, attempt: int, after: uuid.UUID | None = None) -> str:
+    return f"{retention_jobs.GENERATE_WEEKLY_RECAPS}:{week_start.isoformat()}:{attempt}:" + (
+        "" if after is None else str(after)
+    )
+
+
+async def sweep_references(database: Database) -> set[str | None]:
+    async with database.session() as reread:
+        rows = (
+            await reread.execute(
+                select(DueWork.reference).where(
+                    DueWork.kind == retention_jobs.GENERATE_WEEKLY_RECAPS
+                )
+            )
+        ).scalars()
+        return set(rows.all())
+
+
+async def recapped(database: Database) -> set[uuid.UUID]:
+    async with database.session() as reread:
+        return set((await reread.execute(select(Recap.user_id))).scalars().all())
+
+
+async def test_students_the_sweep_declines_never_keep_it_from_the_rest(
+    database: Database, session: AsyncSession, monkeypatch: Any
+) -> None:
+    """The defect this holds: a page was the first `RECAP_BATCH` students still without a
+    recap, so a student the generator declines — an Idle tier — or fails for was in every
+    page, and a page full of them was the whole sweep for ever. The successor now starts
+    past this page, and its cursor travels in its reference."""
+    monkeypatch.setattr(retention_jobs, "RECAP_BATCH", 1)
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    idle, mach = await account(session, tier=Tier.IDLE), await account(session)
+    for user in (idle, mach):
+        await studied(session, user, week_start, days=2)
+    await session.commit()
+    first, second = sorted((idle, mach), key=lambda user: user.id)
+    # Whichever sorts first, the declined student is put there by giving it the Idle tier.
+    async with database.session() as writer:
+        for user, tier in ((first, Tier.IDLE), (second, Tier.MACH)):
+            stored = (
+                await writer.execute(select(Subscription).where(Subscription.user_id == user.id))
+            ).scalar_one()
+            stored.tier = tier
+    built = jobs(database, RecordingNotifier(), PhrasingInference())
+
+    assert await retention_jobs.generate_weekly_recaps(context(built)) == "0"
+    successor = page_reference(week_start, 1, first.id)
+    assert successor in await sweep_references(database)
+    assert (
+        await retention_jobs.generate_weekly_recaps(
+            context(built), str(uuid.uuid4()), _due_work_reference=successor
+        )
+        == "1"
+    )
+
+    assert await recapped(database) == {second.id}
+
+
+async def test_a_failed_phrasing_is_tried_again_by_the_next_pass(
+    database: Database, session: AsyncSession
+) -> None:
+    """A later pass is the sweep's retry: it finds the student the provider failed for,
+    while a served one is dropped before any model call."""
+    user = await account(session)
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    await studied(session, user, week_start, days=3)
+    await session.commit()
+    notifier = RecordingNotifier()
+
+    assert await retention_jobs.generate_weekly_recaps(context(jobs(database, notifier))) == "0"
+    retry = page_reference(week_start, 2)
+    async with database.session() as reread:
+        [scheduled] = (
+            (await reread.execute(select(DueWork).where(DueWork.reference == retry)))
+            .scalars()
+            .all()
+        )
+    assert scheduled.next_run_at > datetime.now(UTC) + retention_jobs.RETRY_PASS_DELAY - timedelta(
+        minutes=1
+    )
+
+    phrasing = PhrasingInference()
+    assert (
+        await retention_jobs.generate_weekly_recaps(
+            context(jobs(database, notifier, phrasing)),
+            str(uuid.uuid4()),
+            _due_work_reference=retry,
+        )
+        == "1"
+    )
+    assert await recapped(database) == {user.id}
+    assert page_reference(week_start, 3) in await sweep_references(database)
+
+    # A further pass over a served week makes no model call at all.
+    assert (
+        await retention_jobs.generate_weekly_recaps(
+            context(jobs(database, notifier, phrasing)),
+            str(uuid.uuid4()),
+            _due_work_reference=page_reference(week_start, 3),
+        )
+        == "0"
+    )
+    assert len(phrasing.requests) == 1
+
+
+async def test_the_last_pass_schedules_no_further_one(
+    database: Database, session: AsyncSession
+) -> None:
+    """Bounded: a recap that fails on every pass costs that student their week, §17.3's own
+    default, rather than a model call on every pass for the rest of the week."""
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    await account(session)
+    await session.commit()
+
+    await retention_jobs.generate_weekly_recaps(
+        context(jobs(database, RecordingNotifier())),
+        str(uuid.uuid4()),
+        _due_work_reference=page_reference(week_start, retention_jobs.RECAP_PASSES),
+    )
+
+    assert await sweep_references(database) == {retention_jobs.GENERATE_WEEKLY_RECAPS}
+
+
+async def test_a_page_reports_the_week_its_reference_names_not_the_clocks(
+    database: Database, session: AsyncSession
+) -> None:
+    """A page that runs late — after the week has turned — still describes the week its
+    pass began on."""
+    user = await account(session)
+    this_week, _ = recaps.week_bounds(datetime.now(UTC).date())
+    earlier = this_week - timedelta(days=7)
+    await studied(session, user, earlier, days=2)
+    await session.commit()
+
+    result = await retention_jobs.generate_weekly_recaps(
+        context(jobs(database, RecordingNotifier(), PhrasingInference())),
+        str(uuid.uuid4()),
+        _due_work_reference=page_reference(earlier, 2),
+    )
+
+    assert result == "1"
+    async with database.session() as reread:
+        [stored] = (await reread.execute(select(Recap))).scalars().all()
+    assert stored.week_start == earlier
+
+
+async def test_one_students_failure_costs_only_that_students_recap(
+    database: Database, session: AsyncSession, monkeypatch: Any
+) -> None:
+    """An error for one student is logged and the page goes on; the next pass tries that
+    student again. Before, it failed the page, and every retry of it, for all of them."""
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    broken, fine = await account(session), await account(session)
+    for user in (broken, fine):
+        await studied(session, user, week_start, days=2)
+    await session.commit()
+    collect = recaps.collect
+
+    async def failing_for_one(session: AsyncSession, user_id: uuid.UUID, **kwargs: Any) -> Any:
+        if user_id == broken.id:
+            raise RuntimeError("this student's facts could not be read")
+        return await collect(session, user_id, **kwargs)
+
+    monkeypatch.setattr(recaps, "collect", failing_for_one)
+
+    result = await retention_jobs.generate_weekly_recaps(
+        context(jobs(database, RecordingNotifier(), PhrasingInference()))
+    )
+
+    assert result == "1"
+    assert await recapped(database) == {fine.id}
+    assert page_reference(week_start, 2) in await sweep_references(database)
+
+
+async def test_a_recap_is_never_stored_without_its_notification(
+    database: Database, session: AsyncSession
+) -> None:
+    """The recap and its notification are one transaction (§32.56). Committed apart, a
+    worker lost between them left a recap nobody was told about, which every later pass
+    then skipped as served."""
+    user = await account(session)
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    await studied(session, user, week_start, days=2)
+    await session.commit()
+
+    class FailingNotifier(RecordingNotifier):
+        async def record_for(self, *args: Any, **kwargs: Any) -> Notification | None:
+            raise ConnectionError("the database went away mid-transaction")
+
+    result = await retention_jobs.generate_weekly_recaps(
+        context(jobs(database, FailingNotifier(), PhrasingInference()))
+    )
+
+    assert result == "0"
+    assert await recapped(database) == set()
+
+
+async def test_the_recap_notification_is_recorded_with_the_recap_and_delivered_after(
+    database: Database, session: AsyncSession
+) -> None:
+    user = await account(session)
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    await studied(session, user, week_start, days=2)
+    await session.commit()
+    notifier = RecordingNotifier()
+
+    await retention_jobs.generate_weekly_recaps(
+        context(jobs(database, notifier, PhrasingInference()))
+    )
+
+    [delivered] = notifier.delivered
+    assert delivered.category is NotificationCategory.WEEKLY_RECAP
+
+
+async def test_two_sweeps_storing_one_students_week_at_once_store_one_recap(
+    database: Database, session: AsyncSession
+) -> None:
+    """Passes can overlap; the second writer waits on the first's uncommitted recap and then
+    finds it, rather than failing on the unique pair."""
+    user = await account(session)
+    week_start, week_end = recaps.week_bounds(date(2026, 9, 7))
+    await session.commit()
+    facts = recaps.Facts(
+        week_start=week_start,
+        week_end=week_end,
+        days_studied=1,
+        turns=1,
+        streak_days=1,
+        topics=(),
+        task_results=(),
+        milestones=(),
+    )
+
+    async def store() -> Recap | None:
+        async with database.session() as writer:
+            return await recaps.store(writer, user.id, facts=facts, summary="Second.")
+
+    async with database.session() as first:
+        held = await recaps.store(first, user.id, facts=facts, summary="First.")
+        second = asyncio.create_task(store())
+        await until_waiting_on_a_lock(database)
+
+    assert held is not None
+    assert await second is None
+    async with database.session() as reread:
+        [stored] = (await reread.execute(select(Recap))).scalars().all()
+    assert stored.summary == "First."
+
+
+def test_a_page_reference_reads_back_as_the_page_it_names() -> None:
+    after = uuid.uuid4()
+    page = retention_jobs._SweepPage(week_start=date(2026, 10, 12), attempt=2, after=after)
+
+    assert retention_jobs._sweep_page(page.reference(), datetime.now(UTC)) == page
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        None,
+        retention_jobs.GENERATE_WEEKLY_RECAPS,
+        # The follow-up reference written before pages carried a cursor.
+        f"{retention_jobs.GENERATE_WEEKLY_RECAPS}:2026-10-12",
+        f"{retention_jobs.GENERATE_WEEKLY_RECAPS}:not-a-date:1:",
+        f"{retention_jobs.GENERATE_WEEKLY_RECAPS}:2026-10-12:x:",
+        f"{retention_jobs.GENERATE_WEEKLY_RECAPS}:2026-10-12:1:not-a-uuid",
+    ],
+)
+def test_an_unreadable_reference_starts_this_weeks_sweep(reference: str | None) -> None:
+    """Every page is idempotent, so starting over costs a repeated look, never a second
+    recap — and guessing at a cursor could skip students."""
+    now = datetime(2026, 10, 19, 0, 5, tzinfo=UTC)
+
+    page = retention_jobs._sweep_page(reference, now)
+
+    assert page == retention_jobs._SweepPage(
+        week_start=recaps.week_bounds(now.date())[0], attempt=1, after=None
+    )
+
+
+# ------------------------------------------------------------ a page bounded in time ---
+
+
+class StallingInference(PhrasingInference):
+    """Answers like `PhrasingInference`, except that call number `stall_on` is never admitted —
+    a phrasing call queued behind a saturated provider, which admission waits on without a
+    deadline of its own (§20.1) and which only the caller's `admit_by` ends."""
+
+    def __init__(self, *, stall_on: int) -> None:
+        super().__init__()
+        self.stall_on = stall_on
+
+    def saturated_for(self, call: int) -> bool:
+        return call == self.stall_on
+
+
+class TimingOutOnce(PhrasingInference):
+    """Answers like `PhrasingInference`, except that the first call raises the client's own
+    `TimeoutError` — a read timeout inside the provider call, not the page's budget."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.timed_out = False
+
+    def platform(self) -> Any:
+        from contextlib import asynccontextmanager
+
+        recorder = self
+        answering = super().platform
+
+        @asynccontextmanager
+        async def opened() -> Any:
+            if not recorder.timed_out:
+                recorder.timed_out = True
+                raise TimeoutError("the client's own read timeout")
+            async with answering() as work:
+                yield work
+
+        return opened()
+
+
+def budgeted(database: Database, metered: Any, budget: timedelta) -> retention_jobs.RetentionJobs:
+    return retention_jobs.RetentionJobs(
+        database=database,
+        notifier=RecordingNotifier(),  # type: ignore[arg-type]
+        metered=metered,
+        page_budget=budget,
+    )
+
+
+async def three_students(database: Database, session: AsyncSession) -> tuple[date, list[User]]:
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    students = [await account(session) for _ in range(3)]
+    for user in students:
+        await studied(session, user, week_start, days=2)
+    await session.commit()
+    return week_start, sorted(students, key=lambda user: user.id)
+
+
+def remainder_reference(week_start: date, after: uuid.UUID | None, until: uuid.UUID) -> str:
+    return f"{page_reference(week_start, 1, after)}:{until}"
+
+
+async def test_a_page_out_of_time_hands_its_unfinished_students_on(
+    database: Database, session: AsyncSession
+) -> None:
+    """The defect this holds: a page waiting on a saturated provider ran into its job's timeout
+    and failed as a whole, and the students it had not reached waited for the next pass — or,
+    on the last, lost their week. The page now stops at its budget, stops waiting for the
+    call not yet admitted — never sent, so never billed — and schedules exactly the students
+    it did not finish."""
+    week_start, (first, second, third) = await three_students(database, session)
+
+    # Long enough that the first student is always served on a slow runner; the second waits
+    # out the rest of it.
+    result = await retention_jobs.generate_weekly_recaps(
+        context(budgeted(database, StallingInference(stall_on=2), timedelta(seconds=3)))
+    )
+
+    assert result == "1"
+    assert await recapped(database) == {first.id}
+    remainder = remainder_reference(week_start, first.id, third.id)
+    assert remainder in await sweep_references(database)
+
+    phrasing = PhrasingInference()
+    assert (
+        await retention_jobs.generate_weekly_recaps(
+            context(jobs(database, RecordingNotifier(), phrasing)),
+            str(uuid.uuid4()),
+            _due_work_reference=remainder,
+        )
+        == "2"
+    )
+    assert await recapped(database) == {first.id, second.id, third.id}
+    assert len(phrasing.requests) == 2, "nothing finished is redone"
+
+
+async def test_a_page_with_no_time_left_hands_everybody_on_and_spends_nothing(
+    database: Database, session: AsyncSession
+) -> None:
+    """A remainder whose budget is gone before its first student — a provider saturated for
+    the whole of it — hands the same students on again rather than dropping them, and
+    schedules no retry pass of its own: only a page cut from the population starts one."""
+    week_start, (_first, _second, third) = await three_students(database, session)
+    phrasing = PhrasingInference()
+    remainder = remainder_reference(week_start, None, third.id)
+
+    result = await retention_jobs.generate_weekly_recaps(
+        context(budgeted(database, phrasing, timedelta(0))),
+        str(uuid.uuid4()),
+        _due_work_reference=remainder,
+    )
+
+    assert result == "0"
+    assert phrasing.requests == []
+    assert await sweep_references(database) == {retention_jobs.GENERATE_WEEKLY_RECAPS, remainder}
+
+
+async def test_a_timeout_inside_the_provider_client_is_one_students_failure(
+    database: Database, session: AsyncSession
+) -> None:
+    """Only the page's own budget hands students on. A timeout raised by the call itself is
+    that student's failure — the next pass tries them — and the page goes on to the rest."""
+    week_start, (_first, second, third) = await three_students(database, session)
+
+    result = await retention_jobs.generate_weekly_recaps(
+        context(budgeted(database, TimingOutOnce(), timedelta(minutes=5)))
+    )
+
+    assert result == "2"
+    assert await recapped(database) == {second.id, third.id}
+    assert await sweep_references(database) == {
+        retention_jobs.GENERATE_WEEKLY_RECAPS,
+        page_reference(week_start, 2),
+    }, "no remainder: the page finished"
+
+
+async def test_a_page_hands_nothing_on_past_the_weeks_horizon(database: Database) -> None:
+    """The chain of remainders ends: once the next week's sweep has run its own passes, this
+    week's students are logged as unserved instead of being chased for ever."""
+    week_start = date(2026, 8, 31)
+    page = retention_jobs._SweepPage(week_start=week_start, attempt=1, after=None)
+    began = datetime.combine(week_start, datetime.min.time(), tzinfo=UTC)
+    built = jobs(database, RecordingNotifier())
+
+    assert not await retention_jobs._hand_on(
+        built, page, None, uuid.uuid4(), now=began + retention_jobs.RECAP_HORIZON
+    )
+    assert await sweep_references(database) == set()
+    assert await retention_jobs._hand_on(
+        built, page, None, uuid.uuid4(), now=began + timedelta(days=1)
+    )
+    assert len(await sweep_references(database)) == 1
+
+
+async def test_a_remainder_page_covers_exactly_the_students_it_names(
+    session: AsyncSession,
+) -> None:
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    students = sorted([await account(session) for _ in range(4)], key=lambda user: user.id)
+    for user in students:
+        await studied(session, user, week_start, days=1)
+
+    found = await retention_jobs.eligible_for_recap(
+        session,
+        week_start=week_start,
+        week_end=week_start + timedelta(days=6),
+        limit=10,
+        after=students[0].id,
+        until=students[2].id,
+    )
+
+    assert found.candidates == (students[1].id, students[2].id)
+    assert found.next_after is None
+
+
+def test_a_remainder_reference_reads_back_as_the_page_it_names() -> None:
+    page = retention_jobs._SweepPage(
+        week_start=date(2026, 10, 12), attempt=2, after=None, until=uuid.uuid4()
+    )
+
+    assert retention_jobs._sweep_page(page.reference(), datetime.now(UTC)) == page
+
+
+def test_a_page_budget_always_leaves_room_inside_the_job_ceiling() -> None:
+    assert retention_jobs.page_budget(timedelta(hours=2)) == retention_jobs.RECAP_PAGE_BUDGET
+    assert retention_jobs.page_budget(timedelta(minutes=20)) == timedelta(minutes=10)

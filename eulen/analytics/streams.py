@@ -246,12 +246,15 @@ _registered: AnalyticsStreams | None = None
 
 **A process-level registry rather than a collaborator threaded through every write path**,
 following `eulen/data/__init__.py`'s health registration and
-`eulen/inference/runtime.py`'s inference registration. The two producers below —
-`memory/service.py` and `knowledge/events.py` — are called from a request handler, a
-worker job and a scheduled sweep, and each of those reaches them through a different
-runtime. Threading an optional stream through all three would put a nullable analytics
-parameter on the signature of every memory mutation in the product, for a sink whose
-entire failure mode is "the row was not recorded".
+`eulen/inference/runtime.py`'s inference registration. The producer below —
+`knowledge/events.py` — is called from a request handler, a worker job and a scheduled
+sweep, and each of those reaches it through a different runtime. Threading an optional
+stream through all three would put a nullable analytics parameter on every retrieval path,
+for a sink whose entire failure mode is "the row was not recorded".
+
+The memory event log is not sent from here. A memory write records its event in its own
+transaction (`analytics/memory_outbox.py`), and the scheduled drain sends it through the
+worker's own `AnalyticsStreams` once the write has committed.
 
 The registry is process-global and is emptied between tests by the suite's own fixture,
 exactly as the health registry is.
@@ -267,37 +270,6 @@ def register_streams(streams: AnalyticsStreams | None) -> None:
 def registered_streams() -> AnalyticsStreams | None:
     """The process's streams, or `None` where none were registered."""
     return _registered
-
-
-async def record_memory_event(
-    *,
-    occurred_at: datetime,
-    user_id: str,
-    memory_id: str,
-    action: str,
-    category: str,
-    actor: str,
-) -> bool:
-    """Append one memory-lifecycle transition (§11.6, §4.5).
-
-    A no-op when no streams are registered, which is the state of every unit test and of a
-    deployment with no Tinybird — and the correct one: `user_memories` is the live store
-    (§11.6 is explicit that Tinybird never is), so the log is an audit trail rather than a
-    record anything reads back.
-    """
-    streams = _registered
-    if streams is None:
-        return False
-    return await streams.memory.append(
-        MemoryEvent(
-            occurred_at=occurred_at,
-            user_id=user_id,
-            memory_id=memory_id,
-            action=action,
-            category=category,
-            actor=actor,
-        )
-    )
 
 
 async def record_retrieval_events(*rows: RetrievalTelemetry) -> bool:
@@ -348,7 +320,6 @@ __all__ = [
     "TinybirdStream",
     "UsageRollup",
     "build_streams",
-    "record_memory_event",
     "record_retrieval_events",
     "register_streams",
     "registered_streams",

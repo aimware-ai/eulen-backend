@@ -1243,7 +1243,7 @@ class _Execution:
             checkpoint.draft = current
             checkpoint.draft_attempts += 1
             await self._save()
-        return _Report(text=current, citations=checked)
+        return _Report(text=citation_rules.strip_bare(current), citations=checked)
 
     # ------------------------------------------------------------------------ endings ---
 

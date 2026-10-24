@@ -26,9 +26,13 @@ student looks for it, and never pushed as a loss-aversion notification." Reading
 streak is what `current` below does; there is no member of `NotificationCategory` this
 module could raise for one even if it wanted to.
 
-**A milestone is real or it is not sent.** `MILESTONES` is a fixed ladder and a
-notification fires exactly once, on the day the count first reaches a rung — which is
-possible to state honestly only because the roll is idempotent per local day.
+**A milestone is real or it is not sent, and it is sent once.** `MILESTONES` is a fixed
+ladder, and a streak is at a rung for the whole of the day it reached it — every turn that
+day, and every retry of the job behind each, finds it there. So "once" is not a property of
+reading the streak; it is the notification's `occurrence`: the streak's first day and the
+rung (`Streak.started_on`), which the database records once (`retention.jobs.record_activity`).
+A streak that breaks and is rebuilt starts on a later day, so reaching the same rung again is
+a new achievement and is told as one.
 """
 
 from __future__ import annotations
@@ -122,6 +126,17 @@ class Streak:
     question from how long the streak is.
     """
 
+    @property
+    def started_on(self) -> date | None:
+        """The first day of this unbroken run, or `None` where there is none.
+
+        What tells one streak from another: a run's first day never moves while it lasts,
+        and a run rebuilt after a break begins on a later one.
+        """
+        if self.days == 0 or self.last_active_day is None:
+            return None
+        return self.last_active_day - timedelta(days=self.days - 1)
+
 
 async def qualifying_turns(
     session: AsyncSession, user_id: uuid.UUID, *, since: datetime, until: datetime
@@ -194,18 +209,27 @@ async def record_turn(
 async def current(
     session: AsyncSession, user_id: uuid.UUID, *, at: datetime, timezone_name: str | None
 ) -> Streak:
-    """The student's streak right now (§17.2).
+    """The student's streak right now (§17.2): `as_of` the day `at` falls on in their own
+    timezone."""
+    return await as_of(session, user_id, day=local_day(at, resolve_zone(timezone_name)))
 
-    Counted backwards from today in the student's own timezone. **Today not yet having a
+
+async def as_of(session: AsyncSession, user_id: uuid.UUID, *, day: date) -> Streak:
+    """The student's streak as it stood on their own calendar day `day` (§17.2).
+
+    Counted backwards from `day`, which is already the student's own date — the roll stores
+    local days (`record_turn`), so no timezone is needed to read one. **`day` not yet having a
     qualifying turn does not break the streak** — the day is not over — so a streak that
-    ended yesterday is still live, and one that ended the day before is not.
+    ended the day before is still live, and one that ended earlier is not. **Nothing after
+    `day` is read**, so a past day's streak is what it was then, whatever the student has done
+    since: the weekly recap describes its week as of the week's last day (`recap.collect`),
+    not as of whenever the sweep happened to run.
 
     Reads the roll rather than recomputing from `messages`: the roll is what §17.2
     specifies, and deriving a streak from the message DAG on every Dashboard read would
     make a cheap widget a join across two tables per view.
     """
-    zone = resolve_zone(timezone_name)
-    today = local_day(at, zone)
+    today = day
     earliest = today - timedelta(days=MAX_STREAK_LOOKBACK)
 
     rows = await session.execute(
@@ -226,11 +250,11 @@ async def current(
 
     length = 0
     expected = last_active
-    for day in days:
-        if day != expected:
+    for active in days:
+        if active != expected:
             break
         length += 1
-        expected = day - timedelta(days=1)
+        expected = active - timedelta(days=1)
     return Streak(days=length, last_active_day=last_active, active_today=active_today)
 
 
@@ -245,6 +269,40 @@ def milestone_reached(streak: Streak) -> int | None:
     if not streak.active_today:
         return None
     return streak.days if streak.days in MILESTONES else None
+
+
+async def milestones_reached(
+    session: AsyncSession, user_id: uuid.UUID, *, since: date, until: date
+) -> tuple[int, ...]:
+    """The rungs the student's streak reached on a day from `since` to `until`, inclusive, each
+    once, in the order it first reached them (§17.2).
+
+    Exactly the days a run of consecutive active days reached a rung of `MILESTONES`, read
+    from the roll alone — the same moments `retention.jobs.record_activity` notifies on, so the
+    recap and the notifications cannot tell two stories about one week. A rung reached before
+    `since` is not this window's, and one reached after `until` is not read at all. A run broken
+    and rebuilt inside the window reaches a rung twice; it is one rung to report.
+
+    Read from `since` minus the top rung, which is exact rather than a bound: a run that began
+    earlier is already past the top rung when the window opens, so its length there being
+    under-counted can never make a rung appear.
+    """
+    rows = await session.execute(
+        select(DailyActivity.local_day)
+        .where(DailyActivity.user_id == user_id)
+        .where(DailyActivity.local_day >= since - timedelta(days=MILESTONES[-1]))
+        .where(DailyActivity.local_day <= until)
+        .order_by(DailyActivity.local_day)
+    )
+    reached: list[int] = []
+    run = 0
+    previous: date | None = None
+    for day in rows.scalars().all():
+        run = run + 1 if previous is not None and day == previous + timedelta(days=1) else 1
+        previous = day
+        if day >= since and run in MILESTONES and run not in reached:
+            reached.append(run)
+    return tuple(reached)
 
 
 async def active_days(
@@ -270,9 +328,11 @@ __all__ = [
     "MILESTONES",
     "Streak",
     "active_days",
+    "as_of",
     "current",
     "local_day",
     "milestone_reached",
+    "milestones_reached",
     "qualifying_turns",
     "record_turn",
     "resolve_zone",

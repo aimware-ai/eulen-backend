@@ -500,12 +500,75 @@ async def test_a_stored_fact_is_queued_for_its_embedding(
         async def enqueue_job(self, name: str, *args: str, _queue_name: str) -> None:
             enqueued.append((name, _queue_name))
 
-    runtime = replace(installed, queue=cast("ArqRedis", _Queue()))
+    runtime = replace(_with_embedder(installed, _vector), queue=cast("ArqRedis", _Queue()))
     _, message_id = await _turn(api, identity, "I'm studying biology")
 
     await jobs.extract_memory(_ctx(runtime), str(message_id))
 
     assert enqueued == [("embed_memory", JobQueue.POST_TURN.value)]
+
+
+async def test_a_fact_the_judge_retires_is_never_queued_for_a_vector(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """The defect this holds: a `delete` outcome carries the superseded fact, and the job
+    queued it for an embedding like any other — a vector nothing will ever rank, bought with
+    the turn's student's credits (§18.9)."""
+    install(api_app, _transport("unused"))
+    await _sign_in(api, identity)
+    retired = await _remembered(api)
+    judged = install(api_app, _transport(_judgement(MemoryAction.DELETE, target_id=str(retired))))
+    enqueued: list[tuple[str, tuple[str, ...]]] = []
+
+    class _Queue:
+        async def enqueue_job(self, name: str, *args: str, _queue_name: str) -> None:
+            enqueued.append((name, args))
+
+    runtime = replace(_with_embedder(judged, _vector), queue=cast("ArqRedis", _Queue()))
+    _, message_id = await _turn(api, identity, "I don't want worked examples any more")
+
+    assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == MemoryAction.DELETE.value
+
+    assert enqueued == []
+    async with runtime.database.session() as session:
+        stored = await session.get(UserMemory, retired)
+        assert stored is not None and stored.status is MemoryStatus.SUPERSEDED
+
+
+@pytest.mark.parametrize(
+    ("action", "status", "embedded_by", "model", "queued"),
+    [
+        (MemoryAction.ADD, MemoryStatus.ACTIVE, None, EMBEDDING_MODEL, True),
+        (MemoryAction.UPDATE, MemoryStatus.ACTIVE, None, EMBEDDING_MODEL, True),
+        (MemoryAction.DELETE, MemoryStatus.SUPERSEDED, None, EMBEDDING_MODEL, False),
+        (MemoryAction.NOOP, MemoryStatus.ACTIVE, None, EMBEDDING_MODEL, False),
+        (MemoryAction.ADD, MemoryStatus.ACTIVE, EMBEDDING_MODEL, EMBEDDING_MODEL, False),
+        (MemoryAction.ADD, MemoryStatus.ACTIVE, "an/older-model", EMBEDDING_MODEL, True),
+        (MemoryAction.ADD, MemoryStatus.ACTIVE, None, None, False),
+    ],
+)
+def test_only_new_words_on_an_active_fact_are_queued_for_a_vector(
+    action: MemoryAction,
+    status: MemoryStatus,
+    embedded_by: str | None,
+    model: str | None,
+    queued: bool,
+) -> None:
+    """Action-aware and state-aware: an `add` or `update` writes words that need a vector; a
+    `delete` retires a fact and a `noop` changes none; a fact already embedded by the
+    configured model needs nothing, and with no model nothing can be bought."""
+    memory = UserMemory(
+        id=uuid.uuid4(),
+        user_id=uuid.uuid4(),
+        content="Prefers diagrams",
+        category=MemoryCategory.PREFERENCE,
+        status=status,
+        embedding_model=embedded_by,
+    )
+
+    chosen = jobs._to_embed(lifecycle.Outcome(action=action, memory=memory), model)
+
+    assert chosen == (memory.id if queued else None)
 
 
 async def test_a_fact_the_student_writes_or_corrects_is_queued_as_their_own_action(
@@ -662,6 +725,10 @@ async def _remembered(api: httpx2.AsyncClient) -> uuid.UUID:
     return uuid.UUID(written.json()["id"])
 
 
+async def _vector(text: str) -> Embedded:
+    return Embedded(vectors=([0.1] * EMBEDDING_DIMENSIONS,), calls=(_embedding_call(text),))
+
+
 def _with_embedder(runtime: ChatRuntime, embed: Callable[..., Any]) -> ChatRuntime:
     """`runtime` with an embedding model configured and `embed` standing in for its route."""
     settings = runtime.settings.model_copy(update={"embedding_model": EMBEDDING_MODEL})
@@ -757,6 +824,76 @@ async def test_a_fact_deleted_before_the_job_ran_is_not_an_error(api_app: FastAP
     outcome = await jobs.embed_memory(_ctx(replace(runtime, embed=embed)), str(uuid.uuid4()))
 
     assert outcome == "missing"
+
+
+async def _retire(runtime: ChatRuntime, memory_id: uuid.UUID) -> None:
+    async with runtime.database.session() as session:
+        stored = await session.get(UserMemory, memory_id)
+        assert stored is not None
+        await memory_service.supersede(session, stored)
+
+
+@pytest.mark.parametrize("panel", [True, False])
+async def test_a_fact_retired_before_its_job_ran_buys_no_vector(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, panel: bool
+) -> None:
+    """Decided before any hold, call or charge: a superseded fact is never ranked again."""
+    runtime = install(api_app, _transport("unused"))
+    await _sign_in(api, identity)
+    memory_id = await _remembered(api)
+    await _retire(runtime, memory_id)
+    asked: list[str] = []
+
+    async def embed(text: str) -> Embedded:
+        asked.append(text)
+        return await _vector(text)
+
+    outcome = await jobs.embed_memory(
+        _ctx(_with_embedder(runtime, embed)), str(memory_id), panel=panel
+    )
+
+    assert outcome == "superseded"
+    assert asked == []
+    assert await _panel_entries(runtime) == []
+
+
+async def test_a_fact_already_embedded_by_the_configured_model_buys_nothing_again(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """A redelivered job, or a re-embedding pass that got there first, finds the vector and
+    pays for nothing."""
+    runtime = _with_embedder(install(api_app, _transport("unused")), _vector)
+    await _sign_in(api, identity)
+    memory_id = await _remembered(api)
+
+    assert await jobs.embed_memory(_ctx(runtime), str(memory_id), panel=True) == "embedded"
+    assert await jobs.embed_memory(_ctx(runtime), str(memory_id), panel=True) == "already_embedded"
+    assert len(await _panel_entries(runtime)) == 1
+
+
+async def test_a_fact_retired_during_the_call_is_not_given_the_vector_and_its_hold_is_released(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """Superseded while the vector was being computed: written anyway, it would be a vector
+    nothing ranks. The student is charged nothing for it (§18.9)."""
+    runtime = install(api_app, _transport("unused"))
+    await _sign_in(api, identity)
+    memory_id = await _remembered(api)
+
+    async def retiring(text: str) -> Embedded:
+        await _retire(runtime, memory_id)
+        return await _vector(text)
+
+    outcome = await jobs.embed_memory(
+        _ctx(_with_embedder(runtime, retiring)), str(memory_id), panel=True
+    )
+
+    assert outcome == "superseded"
+    [entry] = await _panel_entries(runtime)
+    assert entry.status is LedgerStatus.RELEASED
+    async with runtime.database.session() as session:
+        stored = await session.get(UserMemory, memory_id)
+        assert stored is not None and stored.embedding is None
 
 
 # ---------------------------------------------- §25.3: the turn's dimensions reach the stream ---

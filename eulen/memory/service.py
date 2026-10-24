@@ -45,10 +45,10 @@ silently — no error, no "your memory was overridden" surface.
 **never** the live store the panel reads and writes." The log carries the transition, the
 category and the actor — never the fact's text, because a student's hard delete (§4.6)
 must not leave a copy of what they deleted in an analytics store nobody would think to
-purge. It is emitted here rather than at each of the three call sites for the reason
-`analytics/streams.py` records: those sites reach this module through three different
-runtimes, and a nullable analytics parameter on every memory mutation would be the price
-of a sink whose entire failure mode is a missing row.
+purge. It is recorded here rather than at each of the three call sites, because those sites
+reach this module through three different runtimes — and recorded, not sent: each event is
+a row of `analytics.memory_outbox`, written in the transaction that made the change, so it
+exists exactly when the change does and no write here waits on the sink.
 """
 
 from __future__ import annotations
@@ -59,7 +59,6 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import Any, Final
 
 from sqlalchemy import case, func, literal, null, select, text
@@ -70,8 +69,7 @@ from sqlalchemy.orm import defer
 from eulen.accounts.ledger import lock_account
 from eulen.accounts.models import Major, University, User
 from eulen.accounts.reference import normalise
-from eulen.analytics.streams import record_memory_event
-from eulen.data.engine import queue_after_commit
+from eulen.analytics import memory_outbox
 from eulen.knowledge import text as text_tools
 from eulen.knowledge.corpus import UnstorableEmbeddingError, storable_embedding
 from eulen.memory.models import (
@@ -108,55 +106,23 @@ class _Recorded:
         return _Recorded(user_id=memory.user_id, memory_id=memory.id, category=memory.category)
 
 
-async def _log(session: AsyncSession, memory: UserMemory, *, action: str, actor: str) -> None:
-    await _log_recorded(session, _Recorded.of(memory), action=action, actor=actor)
+def _log(session: AsyncSession, memory: UserMemory, *, action: str, actor: str) -> None:
+    _log_recorded(session, _Recorded.of(memory), action=action, actor=actor)
 
 
-async def _log_recorded(
-    session: AsyncSession, recorded: _Recorded, *, action: str, actor: str
-) -> None:
-    """Record one lifecycle transition, and append it once the write has committed.
+def _log_recorded(session: AsyncSession, recorded: _Recorded, *, action: str, actor: str) -> None:
+    """Owe the event log one transition, **in the transaction that made it**.
 
-    **The append is registered on the after-commit seam, not awaited here.** `add` takes the
-    student's row lock (`lock_account`) and holds it to the end of the caller's transaction;
-    awaiting a Tinybird POST inside that transaction held the lock — and the transaction —
-    open across a third party's latency for up to `INGEST_TIMEOUT`, so a slow analytics sink
-    became a queue in front of one student's memory panel. Registering it keeps the
-    transaction to the row it changes, and a write that rolls back appends nothing: a log
-    event describing an edit that never happened is worse than a missing row. The same
-    route `CreditService._queue_lines` takes for the cost ledger.
-
-    **What it registers is best-effort and unswept**, and the delete path is where that
-    matters: a `DELETE` removes the row the event describes, so the append is the only
-    surviving record that it happened, and a process that stops between the commit and the
-    callback drops it with nothing to retry it. Making that durable takes an outbox row
-    written in this transaction plus a sweeper, as §25.2's metering has — a design decision
-    for the owners of §11.6's audit trail, recorded here so this call site is not read as
-    if it already had one.
+    The sink is append-only and outside the transaction, so an event sent from here would
+    stand when the change rolled back, and its HTTP call would run under the student's lock.
+    An outbox row is kept or discarded with the change instead, and sent after the commit by
+    `analytics.jobs.deliver_memory_events` (`analytics.memory_outbox`).
     """
-    queue_after_commit(
+    memory_outbox.record(
         session,
-        partial(
-            _append,
-            recorded,
-            occurred_at=datetime.now(UTC),
-            action=action,
-            actor=actor,
-        ),
-    )
-
-
-async def _append(recorded: _Recorded, *, occurred_at: datetime, action: str, actor: str) -> None:
-    """Append one transition, once the transaction that recorded it has committed.
-
-    Stamped at the transition rather than at the send, so the event describes when the
-    thing happened; the sink's answer is whether the append was sent, and nothing is
-    waiting on it (`user_memories` is the live store, §11.6).
-    """
-    await record_memory_event(
-        occurred_at=occurred_at,
-        user_id=str(recorded.user_id),
-        memory_id=str(recorded.memory_id),
+        occurred_at=datetime.now(UTC),
+        subject_user_id=recorded.user_id,
+        memory_id=recorded.memory_id,
         action=action,
         category=recorded.category.value,
         actor=actor,
@@ -330,7 +296,8 @@ def _recency_score(updated_at: datetime, now: datetime) -> float:
     """Exponential decay on `updated_at`, halving every `RECENCY_HALF_LIFE`.
 
     On `updated_at` rather than `created_at`, so an edited fact is recent again — the
-    student just told Eulen it still matters (§11.2).
+    student just told Eulen it still matters (§11.2) — and only an edit moves it, never a
+    vector landing or a supersession (`UserMemory.updated_at`).
     """
     age = max(timedelta(0), now - updated_at)
     return math.pow(0.5, age / RECENCY_HALF_LIFE)
@@ -511,6 +478,29 @@ async def held(session: AsyncSession, user_id: uuid.UUID) -> list[Held]:
         )
         for memory, university, major in found.all()
     ]
+
+
+async def locked(
+    session: AsyncSession, user_id: uuid.UUID, memory_id: uuid.UUID
+) -> UserMemory | None:
+    """One of a student's facts, read and locked in `session` for the change about to be made.
+
+    **What every change to an existing fact starts from.** A fact read in an earlier session is
+    a snapshot: changing it changes nothing in the database, and merging it back writes the
+    snapshot's every field over whatever happened since — a supersession undone, a deleted
+    row inserted again. The row as it stands now is read here instead, scoped to its owner in
+    the query (§32.21), and held `FOR UPDATE` so that the extraction judge and the student's
+    own panel cannot interleave on it: the second waits, then sees the first one's change.
+    `None` where the student holds no such fact, whatever its status.
+    """
+    found = await session.execute(
+        select(UserMemory)
+        .where(UserMemory.id == memory_id, UserMemory.user_id == user_id)
+        .with_for_update()
+        # The values the lock was granted on, even where this session already holds the row.
+        .execution_options(populate_existing=True)
+    )
+    return found.scalars().first()
 
 
 async def _in_context(
@@ -728,7 +718,7 @@ async def add(
     )
     session.add(memory)
     await session.flush()
-    await _log(session, memory, action="created", actor=_actor(source_turn_id))
+    _log(session, memory, action="created", actor=_actor(source_turn_id))
     return memory
 
 
@@ -763,9 +753,14 @@ async def edit(
     **A student's edit marks the fact theirs** (`edited_by_student_at`): whatever it says and
     wherever it came from, it is no longer something Eulen may give up to make room
     (`evictable`). The judge's own revisions leave the mark alone.
+
+    **Every edit makes the fact recent again** (`UserMemory.updated_at`), whoever made it: the
+    one place that clock moves after the fact is written.
     """
+    edited_at = datetime.now(UTC)
     if actor == ACTOR_STUDENT:
-        memory.edited_by_student_at = datetime.now(UTC)
+        memory.edited_by_student_at = edited_at
+    memory.updated_at = edited_at
     if content is not None:
         memory.content = content
         memory.embedding = None
@@ -776,7 +771,7 @@ async def edit(
         memory.university_id = anchored_to.university_id
         memory.major_id = anchored_to.major_id
     await session.flush()
-    await _log(session, memory, action="edited", actor=actor)
+    _log(session, memory, action="edited", actor=actor)
     return memory
 
 
@@ -788,7 +783,7 @@ async def delete(session: AsyncSession, memory: UserMemory) -> None:
     # Read off the row **before** the delete: the instance is stale afterwards, and a
     # deletion that could not be logged because the thing it deleted is gone would be the
     # one memory event the audit trail most needs.
-    await _log_recorded(session, recorded, action="deleted", actor=ACTOR_STUDENT)
+    _log_recorded(session, recorded, action="deleted", actor=ACTOR_STUDENT)
     logger.info("Memory deleted by its owner", extra={"memory_id": str(memory.id)})
 
 
@@ -802,7 +797,7 @@ async def supersede(session: AsyncSession, memory: UserMemory) -> UserMemory:
     """
     memory.status = MemoryStatus.SUPERSEDED
     await session.flush()
-    await _log(session, memory, action="superseded", actor=ACTOR_SYSTEM)
+    _log(session, memory, action="superseded", actor=ACTOR_SYSTEM)
     return memory
 
 
@@ -824,6 +819,22 @@ async def apply_embedding(
     memory.embedding_model = model
     await session.flush()
     return memory
+
+
+def needs_embedding(memory: UserMemory, model: str | None) -> bool:
+    """Whether a vector should be bought for this fact now (§11.4, §32.14).
+
+    Only for a fact still active — a superseded one is never ranked again, so its vector would
+    be paid for and never read — and only where it holds no vector from `model`, the configured
+    embedding model: a fact already embedded by it needs nothing, and one with no model
+    configured cannot be embedded at all. The one test every embedding path asks before it
+    spends, so the judge's outcome, a queued job and a retry cannot disagree about it.
+    """
+    return (
+        model is not None
+        and memory.status is MemoryStatus.ACTIVE
+        and memory.embedding_model != model
+    )
 
 
 async def make_room(session: AsyncSession, user_id: uuid.UUID) -> UserMemory | None:
@@ -853,11 +864,18 @@ async def make_room(session: AsyncSession, user_id: uuid.UUID) -> UserMemory | N
     entries = await held(session, user_id)
     if len(entries) < PER_USER_CEILING:
         return None
-    candidates = [entry for entry in entries if evictable(entry.memory)]
-    if not candidates:
-        return None
-    victim = min(
-        candidates,
+    candidates = sorted(
+        (entry for entry in entries if evictable(entry.memory)),
         key=lambda entry: (entry.applies_now, entry.memory.updated_at, str(entry.memory.id)),
     )
-    return await supersede(session, victim.memory)
+    for entry in candidates:
+        # Read unlocked above: the student's panel may be changing this very fact, and the
+        # account lock does not stop it. Locked and read again before it is given up, so a
+        # correction made meanwhile keeps it theirs, and a delete made meanwhile has already
+        # made the room — `add` counts again under the same lock and decides.
+        victim = await locked(session, user_id, entry.memory.id)
+        if victim is None:
+            return None
+        if victim.status is MemoryStatus.ACTIVE and evictable(victim):
+            return await supersede(session, victim)
+    return None

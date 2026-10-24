@@ -39,7 +39,7 @@ from eulen.accounts.reference import Entity, display_name
 from eulen.chat.runtime import runtime_of as chat_runtime_of
 from eulen.chat.schemas import MemoryCreate, MemoryPage, MemoryPatch, MemoryResponse
 from eulen.memory import service
-from eulen.memory.models import MemoryAnchor, MemoryCategory, StudentContext, UserMemory
+from eulen.memory.models import MemoryAnchor, MemoryCategory, StudentContext
 
 logger = logging.getLogger(__name__)
 
@@ -131,23 +131,6 @@ async def _embed_later(request: Request, memory_id: uuid.UUID) -> None:
         logger.warning("A fact's embedding could not be enqueued; it ranks without one")
 
 
-async def _owned(request: Request, memory_id: uuid.UUID, user_id: uuid.UUID) -> UserMemory | None:
-    """One fact, scoped to its owner.
-
-    The tenant filter is in the query rather than a check after it (§32.21): a filter that
-    runs is stronger than a comparison somebody has to remember to write, and this table
-    holds the most personal rows in the schema.
-    """
-    async with runtime_of(request).database.session() as session:
-        found = await session.execute(
-            select(UserMemory).where(UserMemory.id == memory_id, UserMemory.user_id == user_id)
-        )
-        memory = found.scalars().first()
-        if memory is not None:
-            session.expunge(memory)
-        return memory
-
-
 @router.get("/memories", summary="What Eulen remembers")
 async def list_memories(request: Request, principal: PrincipalDep) -> MemoryPage:
     """The panel's whole read (§11.4).
@@ -216,7 +199,7 @@ async def create_memory(
             # Refused, never paid for by giving up another fact (§32.77): the student asked
             # for this one, and the panel shows them everything they could delete instead.
             raise errors.memory_full(limit=full.limit, stored=full.stored) from full
-        # Rendered inside the session: `updated_at` carries an `onupdate`, so it is
+        # Rendered inside the session: `updated_at` is the database's own default, so it is
         # expired after a flush and reading it on a detached row would raise rather than
         # return the value the database just wrote.
         [rendered] = await _render(
@@ -241,11 +224,13 @@ async def edit_memory(
     text with no `depends_on` keeps what the fact depended on, and is tied as well to the
     present university or major it names (`service.bound`); a stated `depends_on` is final.
     """
-    memory = await _owned(request, memory_id, principal.user_id)
-    if memory is None:
-        raise errors.not_found()
     arabic = principal.user.preferred_language is Language.AR
     async with runtime_of(request).database.session() as session:
+        # Read and locked in the session that changes it (`service.locked`): a copy read
+        # earlier and merged back would write its every field over a change made since.
+        memory = await service.locked(session, principal.user_id, memory_id)
+        if memory is None:
+            raise errors.not_found()
         student = await session.get(User, principal.user_id)
         if student is None:  # pragma: no cover — the principal is an account
             raise errors.not_found()
@@ -263,18 +248,17 @@ async def edit_memory(
                 patch.content,
                 context,
             )
-        merged = await session.merge(memory)
         await service.edit(
             session,
-            merged,
+            memory,
             content=patch.content,
             anchored_to=anchored_to,
             standing=patch.applies_to_every_answer,
         )
-        await session.refresh(merged)
+        await session.refresh(memory)
         [rendered] = await _render(
             session,
-            [service.Held(memory=merged, applies_now=service.holds(merged, context))],
+            [service.Held(memory=memory, applies_now=service.holds(memory, context))],
             arabic=arabic,
         )
     if patch.content is not None:
@@ -297,10 +281,9 @@ async def delete_memory(
     the same words: "a real `DELETE FROM user_memories WHERE id = ?` — never a soft flag,
     when it's the student pressing the button."
     """
-    memory = await _owned(request, memory_id, principal.user_id)
-    if memory is None:
-        raise errors.not_found()
     async with runtime_of(request).database.session() as session:
-        merged = await session.merge(memory)
-        await service.delete(session, merged)
+        memory = await service.locked(session, principal.user_id, memory_id)
+        if memory is None:
+            raise errors.not_found()
+        await service.delete(session, memory)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

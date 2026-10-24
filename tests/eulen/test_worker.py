@@ -43,6 +43,7 @@ from eulen.agent.jobs import run_council, run_deep_research
 from eulen.agent.recovery import sweep_agent_runs
 from eulen.agent.tasks import run_scheduled_task
 from eulen.analytics.jobs import (
+    deliver_memory_events,
     deliver_outbound_events,
     reconcile_cost_ledger,
     roll_usage_windows,
@@ -209,8 +210,10 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
 
     Phase 12 adds four: §17.3's weekly recap sweep, §23.3's outbox drain — the "outbox-
     style retries" §24.1 already anticipated — §25.3's metrics snapshot, and §4.5's usage
-    rollup. Every one is a recurring system-owned row seeded by the dispatcher at startup
-    (§24.4), and every one schedules its own successor before it does any work.
+    rollup. §11.6's memory event log has a drain of its own beside §23.3's, so a memory write
+    only records its event and never waits on the sink. Every one is a recurring system-owned
+    row seeded by the dispatcher at startup (§24.4), and every one schedules its own successor
+    before it does any work.
 
     §10.3.6's corpus retention sweep joins them: superseding a chunk rather than deleting
     one keeps a released answer's citation resolvable, and this is what stops the text it
@@ -240,6 +243,7 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         run_scheduled_task,
         generate_weekly_recaps,
         deliver_outbound_events,
+        deliver_memory_events,
         snapshot_health,
         roll_usage_windows,
         sweep_superseded_chunks,
@@ -1146,8 +1150,8 @@ def test_every_scheduled_job_accepts_the_dispatchers_arguments() -> None:
 
     Pinned here because the two drifted once: the maintenance jobs took only `ctx`, raised
     `TypeError` on every attempt, and — rescheduling themselves only on success — never ran
-    again (`eval/launch/capacity_sim/REPORT.md` §6, F1). The job that reads the reference
-    today is the usage rollup, whose successor carries the cursor between passes in it.
+    again (`eval/launch/capacity_sim/REPORT.md` §6, F1). The jobs that read the reference
+    today are the usage rollup and the recap sweep, whose successors carry their cursors in it.
     """
     for job in QUEUE_FUNCTIONS[JobQueue.SCHEDULED]:
         parameters = list(inspect.signature(job).parameters)

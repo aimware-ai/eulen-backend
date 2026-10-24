@@ -62,6 +62,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Final
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import Purpose
@@ -72,7 +73,7 @@ from eulen.inference.client import InferenceRequest
 from eulen.inference.reasoning import effort_for
 from eulen.inference.wire import Message as WireMessage
 from eulen.retention.models import Recap
-from eulen.retention.streak import MILESTONES, Streak, active_days
+from eulen.retention.streak import active_days, as_of, milestones_reached
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +127,15 @@ class Facts:
     days_studied: int
     turns: int
     streak_days: int
+    """The streak as it stood at the close of `week_end`, the student's own last day of the
+    week (§17.2): zero unless that day was studied, since by its close a run it did not extend
+    is broken.
+
+    Not as it stands when the sweep runs: the recap is about the seven days it names, and a
+    turn on the Monday it is generated is next week's — counting it would report a streak the
+    week never had.
+    """
+
     topics: tuple[str, ...]
     """Titles of threads real activity touched, capped at `MAX_TOPICS`.
 
@@ -144,7 +154,7 @@ class Facts:
     """
 
     milestones: tuple[int, ...]
-    """Streak milestones crossed during the week (§17.2). Real, or absent."""
+    """Streak milestones reached on a day of the week (§17.2), in order. Real, or absent."""
 
     def as_json(self) -> dict[str, Any]:
         """The stored `facts` column — what the summary must be checkable against."""
@@ -166,10 +176,15 @@ async def collect(
     *,
     week_start: date,
     week_end: date,
-    streak: Streak,
     include_tasks: bool,
 ) -> Facts | None:
     """Measure one student's week, or return `None` where there is nothing to report.
+
+    **Everything is measured as of `week_end`** — the student's own last day of the week,
+    since the roll stores their local days (§17.2). The streak is the one they held at its
+    close and the milestones are the ones reached on a day of the week (`streak.as_of`,
+    `streak.milestones_reached`); nothing they did afterwards is read, so a sweep that runs on
+    Monday, or is retried on Tuesday, reports the same week.
 
     **`None` is the ordinary outcome for an inactive week and is not a failure.** The
     threshold is one qualifying day: a student who studied at all has a week worth
@@ -190,27 +205,20 @@ async def collect(
         if include_tasks
         else ()
     )
+    # `as_of` keeps a run that ended the day before alive, because a day in progress may
+    # still extend it. `week_end` is over by the time a recap is made, so a run it did not
+    # extend was broken by its close — what `streak.current` says on the Monday after.
+    closing = await as_of(session, user_id, day=week_end)
     return Facts(
         week_start=week_start,
         week_end=week_end,
         days_studied=len(days),
         turns=sum(day.turns for day in days),
-        streak_days=streak.days,
+        streak_days=closing.days if closing.active_today else 0,
         topics=topics,
         task_results=results,
-        milestones=_milestones_in(streak, days_studied=len(days)),
+        milestones=await milestones_reached(session, user_id, since=week_start, until=week_end),
     )
-
-
-def _milestones_in(streak: Streak, *, days_studied: int) -> tuple[int, ...]:
-    """Milestones the streak crossed during this week (§17.2).
-
-    Derived from the streak's current length and how much of it this week accounts for,
-    which is the honest arithmetic: a rung sits inside the week exactly when the streak
-    reached it after the week began.
-    """
-    started_at = streak.days - days_studied
-    return tuple(rung for rung in MILESTONES if started_at < rung <= streak.days)
 
 
 async def _topics(
@@ -382,6 +390,14 @@ def clean(summary: str) -> str | None:
     return text[:MAX_SUMMARY_CHARACTERS]
 
 
+async def stored(session: AsyncSession, user_id: uuid.UUID, *, week_start: date) -> bool:
+    """Whether this student already holds their recap for the week starting `week_start`."""
+    found = await session.scalar(
+        select(Recap.id).where(Recap.user_id == user_id).where(Recap.week_start == week_start)
+    )
+    return found is not None
+
+
 async def store(
     session: AsyncSession, user_id: uuid.UUID, *, facts: Facts, summary: str
 ) -> Recap | None:
@@ -389,21 +405,24 @@ async def store(
 
     Idempotent per `(user_id, week_start)` under §24.3's at-least-once execution: a
     retried job finds the row and declines rather than producing a second recap and a
-    second notification for the same seven days.
+    second notification for the same seven days. **One statement, an insert that does
+    nothing on the unique pair**, so two sweeps writing the same student's week at once
+    produce one row and one `None` rather than a unique violation: the second waits for the
+    first and then finds it.
     """
-    existing = await session.execute(
-        select(Recap).where(Recap.user_id == user_id).where(Recap.week_start == facts.week_start)
+    statement = (
+        pg_insert(Recap)
+        .values(
+            id=uuid.uuid4(),
+            user_id=user_id,
+            week_start=facts.week_start,
+            facts=facts.as_json(),
+            summary=summary,
+        )
+        .on_conflict_do_nothing(index_elements=["user_id", "week_start"])
+        .returning(Recap)
     )
-    if existing.scalars().first() is not None:
-        return None
-
-    recap = Recap(
-        user_id=user_id,
-        week_start=facts.week_start,
-        facts=facts.as_json(),
-        summary=summary,
-    )
-    session.add(recap)
+    recap: Recap | None = (await session.execute(statement)).scalars().first()
     await session.flush()
     return recap
 
@@ -445,5 +464,6 @@ __all__ = [
     "listing",
     "request_messages",
     "store",
+    "stored",
     "week_bounds",
 ]

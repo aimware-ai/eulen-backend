@@ -1407,7 +1407,7 @@ class TurnRunner:
                 recorded = {_span(citation): citation for citation in verification.citations}
                 for span, citation in failed.items():
                     recorded.setdefault(span, citation)
-                return current, tuple(recorded.values())
+                return citation_rules.strip_bare(current), tuple(recorded.values())
             for citation in citation_rules.withdrawn(verification.citations):
                 failed[_span(citation)] = citation
             if attempt == MAX_CITATION_ATTEMPTS:

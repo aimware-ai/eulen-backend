@@ -79,6 +79,7 @@ from eulen.memory.models import (
     MAX_FACT_LENGTH,
     MemoryAnchor,
     MemoryCategory,
+    MemoryStatus,
     StudentContext,
     UserMemory,
 )
@@ -347,8 +348,8 @@ async def apply(
 
     Every branch validates the judge's answer against what actually exists before acting.
     A model that named a fact belonging to another student, or one that has since been
-    deleted, is a model whose answer is discarded — the row set is the authority and the
-    judgement is a proposal about it.
+    deleted, superseded or changed, is a model whose answer is discarded — the row set is the
+    authority and the judgement is a proposal about it (`_as_shown`).
 
     `existing` is the comparison set the judge was shown (`service.comparison_set`), so a
     fact from another context is not a row the judge can name. `context` is the student's
@@ -391,9 +392,13 @@ async def apply(
         return Outcome(action=MemoryAction.ADD, memory=memory)
 
     if judgement.action is MemoryAction.UPDATE and judgement.content:
-        target = by_id.get(judgement.target_id) if judgement.target_id else None
-        if target is None:
+        shown = by_id.get(judgement.target_id) if judgement.target_id else None
+        if shown is None:
             logger.info("Memory update named no existing fact; treated as a no-op")
+            return Outcome(action=MemoryAction.NOOP)
+        target = await _as_shown(session, user_id, shown)
+        if target is None:
+            logger.info("Memory update's fact changed since the judge read it; treated as a no-op")
             return Outcome(action=MemoryAction.NOOP)
         # Absent, the fact keeps what it depended on; a judge that says otherwise is
         # re-filing it under the context the student is in now. Either way the new words
@@ -416,14 +421,58 @@ async def apply(
         )
 
     if judgement.action is MemoryAction.DELETE:
-        target = by_id.get(judgement.target_id) if judgement.target_id else None
-        if target is None:
+        shown = by_id.get(judgement.target_id) if judgement.target_id else None
+        if shown is None:
             logger.info("Memory supersession named no existing fact; treated as a no-op")
+            return Outcome(action=MemoryAction.NOOP)
+        target = await _as_shown(session, user_id, shown)
+        if target is None:
+            logger.info(
+                "Memory supersession's fact changed since the judge read it; treated as a no-op"
+            )
             return Outcome(action=MemoryAction.NOOP)
         # A model's judgement is never a hard delete (§4.6, §11.3).
         return Outcome(action=MemoryAction.DELETE, memory=await service.supersede(session, target))
 
     return Outcome(action=MemoryAction.NOOP)
+
+
+async def _as_shown(
+    session: AsyncSession, user_id: uuid.UUID, shown: UserMemory
+) -> UserMemory | None:
+    """The fact the judge named, locked in `session`, or `None` where it is not the one it saw.
+
+    **`shown` is a snapshot** — read in the job's earlier session and detached, as everything
+    is that outlives the model call. Changing it would change nothing in the database while
+    the memory event said otherwise, so the change is made to the row as it stands now
+    (`service.locked`). That row is the judge's to change only while it is still the fact
+    the judge was shown: active, saying what it said and filed where it was filed. A student
+    who deleted, corrected or re-filed it during the call has the last word; the judge's
+    proposal was about words that are no longer there, and a system revision over a student's
+    correction would undo it.
+
+    Compared on what the judge was shown, never on the row as a whole: a vector arriving for the
+    fact meanwhile (`embed_memory`, a re-embedding pass) changes the row and nothing the judge
+    read, and taking it for an edit would drop a correct judgement for no reason.
+    """
+    current = await service.locked(session, user_id, shown.id)
+    if current is None or current.status is not MemoryStatus.ACTIVE:
+        return None
+    if _as_judged(current) != _as_judged(shown):
+        return None
+    return current
+
+
+def _as_judged(memory: UserMemory) -> tuple[object, ...]:
+    """What the judge reads of a fact (`render_comparison`), and what a student's change moves."""
+    return (
+        memory.content,
+        memory.category,
+        memory.university_id,
+        memory.major_id,
+        memory.standing,
+        memory.edited_by_student_at,
+    )
 
 
 def instruction_message(

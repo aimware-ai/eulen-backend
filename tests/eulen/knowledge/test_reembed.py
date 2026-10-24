@@ -18,7 +18,7 @@ from eulen.knowledge import corpus, reembed
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.models import CorpusChunkEmbedding, DocumentKind
 from eulen.memory import service as memory_service
-from eulen.memory.models import EMBEDDING_DIMENSIONS, MemoryCategory, UserMemory
+from eulen.memory.models import EMBEDDING_DIMENSIONS, MemoryCategory, MemoryStatus, UserMemory
 
 pytestmark = pytest.mark.usefixtures("database")
 
@@ -123,6 +123,42 @@ async def test_a_provider_failure_leaves_facts_rankable_and_says_so(database: Da
     done, failed = await reembed.reembed_memories(database, _Embedder(answers=False), NEW, record)
 
     assert (done, failed) == (0, True)
+
+
+async def test_a_fact_superseded_during_the_call_is_not_given_the_vector(
+    database: Database,
+) -> None:
+    """The pass reads its page, then calls the provider outside any transaction. A fact the
+    judge retires meanwhile is never ranked again, so the vector is not written onto it — the
+    same rule `chat.jobs.embed_memory` keeps for the vector a fact was written with."""
+    student = await _student(database)
+    async with database.session() as session:
+        memory = await memory_service.add(
+            session,
+            student,
+            content="preparing for the March exam",
+            category=MemoryCategory.PREFERENCE,
+            source_turn_id=uuid.uuid4(),
+        )
+    answering = _Embedder()
+
+    async def retiring(texts: Sequence[str]) -> Embedded:
+        async with database.session() as session:
+            current = await memory_service.locked(session, student, memory.id)
+            assert current is not None
+            await memory_service.supersede(session, current)
+        return await answering(texts)
+
+    async def record(calls: Sequence[ModelCall]) -> None:
+        return None
+
+    done, failed = await reembed.reembed_memories(database, retiring, NEW, record)
+
+    assert (done, failed) == (0, False)
+    async with database.session() as session:
+        stored = await session.get(UserMemory, memory.id)
+        assert stored is not None
+        assert (stored.status, stored.embedding_model) == (MemoryStatus.SUPERSEDED, None)
 
 
 async def test_every_current_chunk_gets_a_row_for_the_configured_model(

@@ -246,6 +246,86 @@ async def test_an_account_that_has_never_studied_has_no_last_active_day(
     assert current.last_active_day is None
 
 
+async def test_a_past_days_streak_is_what_it_was_that_day_whatever_came_after(
+    session: AsyncSession,
+) -> None:
+    """The defect this holds: the weekly recap read the streak at the moment its sweep ran, so
+    a turn on the Monday it was generated lengthened the streak it reported for the week before.
+    `as_of` reads nothing after the day it is asked about."""
+    user = await account(session)
+    sunday = date(2026, 9, 6)
+    await roll(
+        session,
+        user,
+        *(sunday - timedelta(days=offset) for offset in range(4)),
+        sunday + timedelta(days=1),
+        sunday + timedelta(days=2),
+    )
+
+    then = await streaks.as_of(session, user.id, day=sunday)
+
+    assert (then.days, then.last_active_day, then.active_today) == (4, sunday, True)
+
+
+async def test_a_past_day_not_yet_studied_keeps_the_run_that_ended_the_day_before(
+    session: AsyncSession,
+) -> None:
+    """The same rule `current` keeps for today, applied to the day asked about — and a run that
+    ended two days before it is broken, even if the student studied again afterwards."""
+    user = await account(session)
+    sunday = date(2026, 9, 6)
+    await roll(session, user, sunday - timedelta(days=1), sunday - timedelta(days=2))
+    other = User(email="classmate@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(other)
+    await session.flush()
+    await roll(session, other, sunday - timedelta(days=2), sunday + timedelta(days=1))
+
+    live = await streaks.as_of(session, user.id, day=sunday)
+    broken = await streaks.as_of(session, other.id, day=sunday)
+
+    assert (live.days, live.active_today) == (2, False)
+    assert (broken.days, broken.last_active_day) == (0, sunday - timedelta(days=2))
+
+
+async def test_the_rungs_a_window_reached_are_exactly_the_days_a_run_reached_them(
+    session: AsyncSession,
+) -> None:
+    """Read day by day, not from the streak's length at the end: a run that started long
+    before the window reached its lower rungs then, a run that broke inside the window still
+    reached what it reached, and a rung reached again after a break is one rung."""
+    user = await account(session)
+    monday, sunday = date(2026, 8, 31), date(2026, 9, 6)
+    # 27 days before the window, then Monday to Wednesday: the run reaches 30 on Wednesday,
+    # having reached 3, 7 and 14 long before. A gap on Thursday; Friday to Sunday rebuild a
+    # run that reaches 3 again.
+    await roll(
+        session,
+        user,
+        *(monday - timedelta(days=offset) for offset in range(1, 28)),
+        monday,
+        monday + timedelta(days=1),
+        monday + timedelta(days=2),
+        monday + timedelta(days=4),
+        monday + timedelta(days=5),
+        sunday,
+    )
+
+    reached = await streaks.milestones_reached(session, user.id, since=monday, until=sunday)
+
+    assert reached == (30, 3)
+
+
+async def test_a_run_longer_than_the_top_rung_reaches_nothing_new(session: AsyncSession) -> None:
+    """The read starts the top rung before the window. A run older than that is under-counted
+    there, and must still never appear to reach a rung — it is past all of them."""
+    user = await account(session)
+    monday, sunday = date(2026, 8, 31), date(2026, 9, 6)
+    top = streaks.MILESTONES[-1]
+    await roll(session, user, *(sunday - timedelta(days=offset) for offset in range(top + 40)))
+
+    assert await streaks.milestones_reached(session, user.id, since=monday, until=sunday) == ()
+
+
 # ------------------------------------------------------------------ milestones ---
 
 

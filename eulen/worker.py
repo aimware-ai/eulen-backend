@@ -64,6 +64,7 @@ from eulen.agent.tasks import CONTEXT_TASKS, TaskCollaborators, run_scheduled_ta
 from eulen.analytics.jobs import (
     CONTEXT_ANALYTICS,
     AnalyticsJobs,
+    deliver_memory_events,
     deliver_outbound_events,
     reconcile_cost_ledger,
     roll_usage_windows,
@@ -134,6 +135,7 @@ from eulen.retention.jobs import (
     CONTEXT_RETENTION,
     RetentionJobs,
     generate_weekly_recaps,
+    page_budget,
     record_activity,
 )
 from eulen.retention.mail import build_mailer
@@ -346,8 +348,8 @@ def dispatched(job: Callable[[dict[str, Any]], Awaitable[Any]]) -> Callable[...,
 
     The dispatcher enqueues each due row's job with the row's id and its reference
     (`eulen/scheduler.py`, `Dispatcher._dispatch`). `run_scheduled_task` reads the id; the
-    one job that reads a reference — the usage rollup, whose successor carries the cursor
-    between passes in it — is registered raw and listed in `READS_DUE_WORK_ID`. The
+    jobs that read a reference — the usage rollup and the recap sweep, whose successors carry
+    the cursor between passes in it — are registered raw and listed in `READS_DUE_WORK_ID`. The
     recurring maintenance jobs, which find their own work, read neither. Those jobs took
     only `ctx`, so every one of them raised `TypeError` on every attempt and, rescheduling
     itself only on success, never ran again: the stalled-turn sweeper, the hold sweeper,
@@ -552,6 +554,7 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
         run_scheduled_task,
         generate_weekly_recaps,
         deliver_outbound_events,
+        deliver_memory_events,
         snapshot_health,
         roll_usage_windows,
         sweep_superseded_chunks,
@@ -602,16 +605,16 @@ there are (`OPERATIONS.md`, sizing). Its own entry point still runs a pool alone
 `python -m eulen.worker long_running_agent` — should one ever need scaling apart."""
 
 READS_DUE_WORK_ID: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset(
-    {run_scheduled_task, roll_usage_windows, reconcile_cost_ledger}
+    {run_scheduled_task, roll_usage_windows, generate_weekly_recaps, reconcile_cost_ledger}
 )
 """The scheduled jobs the dispatcher's injected arguments reach directly (`dispatched`).
 
-`run_scheduled_task` reads the row id. `roll_usage_windows` reads the row's reference,
-whose successor carries the cursor between rollup passes, and `reconcile_cost_ledger`
-reads it for the day a retry row was scheduled for — the recurring row names no day, and a
-retry must reconcile the day it exists for, not whichever day is most recent by the time
-the stream reads again. All three are registered raw rather than through the adapter, so
-both injected arguments are in their signatures."""
+`run_scheduled_task` reads the row id. `roll_usage_windows` and `generate_weekly_recaps`
+read the row's reference, whose successor carries the cursor between their pages, and
+`reconcile_cost_ledger` reads it for the day a retry row was scheduled for — the recurring
+row names no day, and a retry must reconcile the day it exists for, not whichever day is
+most recent by the time the stream reads again. All four are registered raw rather than
+through the adapter, so both injected arguments are in their signatures."""
 
 JOB_QUEUES: Final[dict[str, JobQueue]] = {
     function.__qualname__: queue
@@ -935,6 +938,9 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         # triggering turn, so it goes through `MeteredInference.platform` on the same
         # metered layer everything else uses (§0.3).
         metered=inference.metered,
+        # Inside the ceiling `worker_functions` cuts the sweep off at, so a page hands its
+        # unfinished students on before its job could be cancelled.
+        page_budget=page_budget(admitted_work_ceiling(settings)),
     )
 
     # §23 and §25.4. `register_streams` connects §4.5's memory-event and retrieval-

@@ -335,6 +335,11 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
         "§23.3's platform outbox: the signed aggregate feed to Track A, which is not the "
         "account's record and is never assembled per person."
     ),
+    "memory_event_outbox": (
+        "§11.6's queue in front of the Tinybird memory event log: ids, an action and a category "
+        "owed to an analytics copy, deleted once sent. Operational machinery like `due_work`; "
+        "the facts themselves are in `user_memories`, which the archive carries."
+    ),
     "balance_movements": (
         "§4.4's economic outbox (`eulen.accounts.movements`): the queue that carries an effect "
         "into the live balances, not the record of what was held and charged. That record is "

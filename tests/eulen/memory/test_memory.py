@@ -14,17 +14,20 @@ at-least-once job safe to retry (§24.3).
 
 from __future__ import annotations
 
-import json
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx2
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import Major, University, User
 from eulen.accounts.service import ProfileEdit, apply_profile_edit
 from eulen.analytics import streams
+from eulen.analytics.memory_outbox import PendingMemoryEvent
 from eulen.chat import service as chat_service
 from eulen.chat.models import MessageRole
 from eulen.data.engine import Database
@@ -37,6 +40,7 @@ from eulen.memory.models import (
     StudentContext,
     UserMemory,
 )
+from tests.conftest import until_waiting_on_a_lock
 
 pytestmark = pytest.mark.usefixtures("database")
 
@@ -286,6 +290,138 @@ async def test_recency_breaks_a_tie_toward_the_newer_fact(
         )
 
     assert ranked[0].id == new.id
+
+
+# --------------------------------------- recency is the fact's, never the row's (§11.5) ---
+
+
+async def _age(database: Database, memory_id: uuid.UUID, *, days: int) -> datetime:
+    """Make a fact last said `days` ago, and return that instant."""
+    stamp = datetime.now(UTC) - timedelta(days=days)
+    async with database.session() as session:
+        stored = await session.get(UserMemory, memory_id)
+        assert stored is not None
+        stored.updated_at = stamp
+    return stamp
+
+
+async def _embed(database: Database, student: uuid.UUID, memory_id: uuid.UUID) -> None:
+    """A vector landing for the fact's unchanged words, as `embed_memory` writes one."""
+    async with database.session() as session:
+        current = await service.locked(session, student, memory_id)
+        assert current is not None
+        await service.apply_embedding(session, current, [0.2] * EMBEDDING_DIMENSIONS, model=MODEL)
+
+
+async def test_a_vector_landing_on_unchanged_words_leaves_the_fact_as_old_as_it_was(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The defect this holds: `updated_at` carried an `onupdate`, so the embedding written
+    after every fact — and every re-embedding pass — made an untouched fact look newly said."""
+    memory = await _add(database, student, "prefers examples")
+    said = await _age(database, memory.id, days=90)
+
+    await _embed(database, student, memory.id)
+
+    stored = await _stored(database, memory.id)
+    assert stored is not None and stored.embedding is not None
+    assert stored.updated_at == said
+
+
+async def test_a_supersession_leaves_the_fact_as_old_as_it_was(
+    database: Database, student: uuid.UUID
+) -> None:
+    """A system resolution is bookkeeping on the row; the audit trail keeps when the fact was
+    last said, not when Eulen retired it."""
+    memory = await _add(
+        database, student, "preparing for the March exam", learned_from=uuid.uuid4()
+    )
+    said = await _age(database, memory.id, days=30)
+
+    async with database.session() as session:
+        current = await service.locked(session, student, memory.id)
+        assert current is not None
+        await service.supersede(session, current)
+
+    stored = await _stored(database, memory.id)
+    assert stored is not None and stored.status is MemoryStatus.SUPERSEDED
+    assert stored.updated_at == said
+
+
+@pytest.mark.parametrize("actor", [service.ACTOR_STUDENT, service.ACTOR_SYSTEM])
+async def test_an_edit_makes_the_fact_recent_again_whoever_made_it(
+    database: Database, student: uuid.UUID, actor: str
+) -> None:
+    """The one thing that should move it: the student, or the judge hearing them, said it again."""
+    memory = await _add(database, student, "prefers examples")
+    said = await _age(database, memory.id, days=90)
+
+    async with database.session() as session:
+        current = await service.locked(session, student, memory.id)
+        assert current is not None
+        await service.edit(session, current, standing=True, actor=actor)
+
+    stored = await _stored(database, memory.id)
+    assert stored is not None
+    assert stored.updated_at > said + timedelta(days=89)
+
+
+async def test_a_vector_does_not_lift_an_older_fact_over_a_newer_one(
+    database: Database, student: uuid.UUID
+) -> None:
+    """Recency breaks a tie toward what was said more recently — not toward whichever fact's
+    vector happened to land last."""
+    old = await _add(database, student, "identical wording here")
+    new = await _add(database, student, "identical wording here")
+    await _age(database, old.id, days=180)
+    await _embed(database, student, old.id)
+
+    async with database.session() as session:
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="identical wording here", top_k=2
+        )
+
+    assert [entry.id for entry in ranked] == [new.id, old.id]
+
+
+async def test_a_vector_does_not_keep_an_old_standing_fact_in_the_slot(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The slot keeps the most recently *said* `STANDING_LIMIT`; a re-embedding pass over the
+    oldest must not push a newer one out of it."""
+    limit = service.STANDING_LIMIT
+    stood = [
+        await _stand(database, student, f"answer style rule {index}", age_days=index + 1)
+        for index in range(limit + 1)
+    ]
+    await _embed(database, student, stood[limit].id)
+
+    async with database.session() as session:
+        ranked = await service.retrieve(
+            session, student, lexing=LEXING, query="nothing in common", top_k=1
+        )
+
+    assert [entry.id for entry in ranked if entry.standing] == [m.id for m in stood[:limit]]
+
+
+async def test_a_vector_does_not_spare_the_least_recent_fact_from_making_room(
+    database: Database, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At the ceiling the least recently said inference is given up (§32.77). Its vector
+    arriving late is not the student saying it again."""
+    monkeypatch.setattr(service, "PER_USER_CEILING", 3)
+    facts = [
+        await _add(database, student, f"inferred fact {index}", learned_from=uuid.uuid4())
+        for index in range(3)
+    ]
+    for index, memory in enumerate(facts):
+        await _age(database, memory.id, days=30 - index)
+    await _embed(database, student, facts[0].id)
+
+    async with database.session() as session:
+        given_up = await service.make_room(session, student)
+
+    assert given_up is not None and given_up.id == facts[0].id
 
 
 async def _stand(
@@ -750,18 +886,12 @@ async def test_an_update_keeps_what_the_fact_depended_on_unless_the_judge_says_o
 
 
 async def test_the_judges_revision_is_logged_as_the_systems_and_a_panel_edit_as_the_students(
-    database: Database, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+    database: Database, student: uuid.UUID
 ) -> None:
     """§4.6: the log tells the two actors apart. A revision the judge made used to be filed
     under the student, which is exactly the confusion the distinction exists to prevent."""
-    logged: list[dict[str, Any]] = []
-
-    async def record(**event: Any) -> None:
-        logged.append(event)
-
-    monkeypatch.setattr(service, "record_memory_event", record)
     memory = await _add(database, student, "prefers examples")
-    logged.clear()
+    await _forget_events(database, student)
 
     async with database.session() as session:
         stored = await session.get(UserMemory, memory.id)
@@ -780,68 +910,10 @@ async def test_the_judges_revision_is_logged_as_the_systems_and_a_panel_edit_as_
         )
         await service.edit(session, stored, content="prefers proofs")
 
-    assert [(event["action"], event["actor"]) for event in logged] == [
+    assert await _events(database, student) == [
         ("edited", service.ACTOR_SYSTEM),
         ("edited", service.ACTOR_STUDENT),
     ]
-
-
-async def test_the_memory_stream_append_waits_for_the_transaction_to_commit(
-    database: Database, student: uuid.UUID
-) -> None:
-    """The append used to be awaited inside the write, and `add` holds the student's row
-    lock to the end of that transaction (§11.5, §32.77).
-
-    So a Tinybird POST — up to `INGEST_TIMEOUT` of a third party's latency — kept the
-    student's row locked and the transaction open. Registered on the after-commit seam, the
-    transaction covers the row it changes and nothing more.
-    """
-    from tests.eulen.analytics.test_streams import built, capturing
-
-    transport, seen = capturing()
-    streams.register_streams(built(transport))
-    try:
-        async with database.session() as session:
-            await service.add(
-                session,
-                student,
-                content="prefers worked examples",
-                category=MemoryCategory.PREFERENCE,
-                source_turn_id=None,
-            )
-            assert seen == [], "registered, not sent, while the row lock is still held"
-
-        assert [datasource for datasource, _ in seen] == ["eulen_memory_events"]
-        [row] = [json.loads(line) for line in seen[0][1].splitlines()]
-        assert (row["action"], row["actor"]) == ("created", service.ACTOR_STUDENT)
-    finally:
-        streams.register_streams(None)
-
-
-async def test_a_rolled_back_memory_write_is_not_logged(
-    database: Database, student: uuid.UUID
-) -> None:
-    """The other half of after-commit: an event describing a fact that was never stored
-    would report a transition that did not happen (§11.6)."""
-    from tests.eulen.analytics.test_streams import built, capturing
-
-    transport, seen = capturing()
-    streams.register_streams(built(transport))
-    try:
-        with pytest.raises(RuntimeError):
-            async with database.session() as session:
-                await service.add(
-                    session,
-                    student,
-                    content="prefers worked examples",
-                    category=MemoryCategory.PREFERENCE,
-                    source_turn_id=None,
-                )
-                raise RuntimeError("the write was abandoned")
-
-        assert seen == []
-    finally:
-        streams.register_streams(None)
 
 
 async def test_changing_only_what_a_fact_depends_on_keeps_its_words_and_its_embedding(
@@ -1290,3 +1362,352 @@ async def test_an_unstorable_vector_attached_later_is_refused_too(
             )
         assert row.embedding is None
         assert row.embedding_model is None
+
+
+# ------------------------------------------- the judge's writes persist (§11.3, §24.3) ---
+#
+# The extraction job reads the facts it shows the judge in one session and applies the
+# answer in another, after the model call: what `lifecycle.apply` is handed is a detached
+# snapshot. Changing that snapshot changed nothing in the database while the memory event
+# said it had, so every case below reads its snapshot in its own session, as production does.
+
+
+async def _snapshot(database: Database, memory_id: uuid.UUID) -> UserMemory:
+    """A fact as the extraction job holds it across the model call: read, then detached."""
+    async with database.session() as session:
+        stored = await session.get(UserMemory, memory_id)
+        assert stored is not None
+        session.expunge(stored)
+        return stored
+
+
+async def _stored(database: Database, memory_id: uuid.UUID) -> UserMemory | None:
+    async with database.session() as session:
+        found = await session.get(UserMemory, memory_id)
+        if found is not None:
+            session.expunge(found)
+        return found
+
+
+async def _judge(
+    database: Database,
+    student: uuid.UUID,
+    judgement: lifecycle.MemoryJudgement,
+    shown: UserMemory,
+) -> lifecycle.Outcome:
+    async with database.session() as session:
+        return await lifecycle.apply(
+            session,
+            student,
+            judgement,
+            source_turn_id=uuid.uuid4(),
+            existing=(shown,),
+            context=StudentContext(),
+        )
+
+
+async def _events(database: Database, student: uuid.UUID) -> list[tuple[str, str]]:
+    """The transitions owed to the event log for `student`, oldest first, as (action, actor)."""
+    async with database.session() as session:
+        found = await session.execute(
+            select(PendingMemoryEvent.action, PendingMemoryEvent.actor)
+            .where(PendingMemoryEvent.subject_user_id == student)
+            .order_by(PendingMemoryEvent.occurred_at)
+        )
+        return [(action, actor) for action, actor in found.all()]
+
+
+async def _forget_events(database: Database, student: uuid.UUID) -> None:
+    """Drop what is owed so far, so a test sees only the transitions it causes."""
+    async with database.session() as session:
+        await session.execute(
+            delete(PendingMemoryEvent).where(PendingMemoryEvent.subject_user_id == student)
+        )
+
+
+async def test_the_judges_update_of_a_fact_read_in_an_earlier_session_is_stored(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The defect this holds: an `UPDATE` applied to the detached snapshot committed nothing,
+    and the event said `edited`."""
+    original = await _add(
+        database, student, "prefers examples", embedding=[0.1] * EMBEDDING_DIMENSIONS
+    )
+    shown = await _snapshot(database, original.id)
+    await _forget_events(database, student)
+
+    outcome = await _judge(
+        database,
+        student,
+        lifecycle.MemoryJudgement(
+            action=lifecycle.MemoryAction.UPDATE,
+            content="prefers worked examples with diagrams",
+            target_id=original.id,
+        ),
+        shown,
+    )
+
+    assert outcome.action is lifecycle.MemoryAction.UPDATE
+    stored = await _stored(database, original.id)
+    assert stored is not None
+    assert stored.content == "prefers worked examples with diagrams"
+    assert stored.embedding is None, "the vector described the old words"
+    assert stored.edited_by_student_at is None, "a system revision is not the student's"
+    assert await _events(database, student) == [("edited", service.ACTOR_SYSTEM)]
+
+
+async def test_the_judges_supersession_of_a_fact_read_in_an_earlier_session_is_stored(
+    database: Database, student: uuid.UUID
+) -> None:
+    original = await _add(database, student, "preparing for the March exam")
+    shown = await _snapshot(database, original.id)
+    await _forget_events(database, student)
+
+    outcome = await _judge(
+        database,
+        student,
+        lifecycle.MemoryJudgement(action=lifecycle.MemoryAction.DELETE, target_id=original.id),
+        shown,
+    )
+
+    assert outcome.action is lifecycle.MemoryAction.DELETE
+    stored = await _stored(database, original.id)
+    assert stored is not None and stored.status is MemoryStatus.SUPERSEDED
+    assert [action for action, _ in await _events(database, student)] == ["superseded"]
+    assert await _contents(database, student) == []
+
+
+async def test_a_fact_the_student_deleted_during_the_call_is_not_brought_back(
+    database: Database, student: uuid.UUID
+) -> None:
+    original = await _add(database, student, "prefers examples")
+    shown = await _snapshot(database, original.id)
+    async with database.session() as session:
+        current = await service.locked(session, student, original.id)
+        assert current is not None
+        await service.delete(session, current)
+    await _forget_events(database, student)
+
+    for judgement in (
+        lifecycle.MemoryJudgement(
+            action=lifecycle.MemoryAction.UPDATE, content="prefers diagrams", target_id=original.id
+        ),
+        lifecycle.MemoryJudgement(action=lifecycle.MemoryAction.DELETE, target_id=original.id),
+    ):
+        outcome = await _judge(database, student, judgement, shown)
+        assert outcome.action is lifecycle.MemoryAction.NOOP
+
+    assert await _stored(database, original.id) is None
+    assert await _events(database, student) == []
+
+
+async def test_a_fact_the_student_corrected_during_the_call_keeps_the_students_words(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The judge's proposal was about words that are no longer there; a system revision
+    over the student's correction would undo it."""
+    original = await _add(database, student, "prefers examples")
+    shown = await _snapshot(database, original.id)
+    async with database.session() as session:
+        current = await service.locked(session, student, original.id)
+        assert current is not None
+        await service.edit(session, current, content="prefers proofs")
+
+    outcome = await _judge(
+        database,
+        student,
+        lifecycle.MemoryJudgement(
+            action=lifecycle.MemoryAction.UPDATE, content="prefers diagrams", target_id=original.id
+        ),
+        shown,
+    )
+
+    assert outcome.action is lifecycle.MemoryAction.NOOP
+    stored = await _stored(database, original.id)
+    assert stored is not None and stored.content == "prefers proofs"
+
+
+async def test_a_fact_already_superseded_is_not_revised_back_into_use(
+    database: Database, student: uuid.UUID
+) -> None:
+    original = await _add(database, student, "works at the bookshop")
+    shown = await _snapshot(database, original.id)
+    async with database.session() as session:
+        current = await service.locked(session, student, original.id)
+        assert current is not None
+        await service.supersede(session, current)
+
+    outcome = await _judge(
+        database,
+        student,
+        lifecycle.MemoryJudgement(
+            action=lifecycle.MemoryAction.UPDATE,
+            content="works at the library",
+            target_id=original.id,
+        ),
+        shown,
+    )
+
+    assert outcome.action is lifecycle.MemoryAction.NOOP
+    stored = await _stored(database, original.id)
+    assert stored is not None
+    assert (stored.status, stored.content) == (MemoryStatus.SUPERSEDED, "works at the bookshop")
+
+
+async def test_the_judge_waits_for_a_students_edit_in_flight_and_then_defers_to_it(
+    database: Database, student: uuid.UUID
+) -> None:
+    """Concurrency rather than sequence: the panel holds the row while it edits, the judge
+    blocks on that lock instead of interleaving, and then finds the fact changed."""
+    original = await _add(database, student, "prefers examples")
+    shown = await _snapshot(database, original.id)
+
+    async with database.session() as panel:
+        current = await service.locked(panel, student, original.id)
+        assert current is not None
+        await service.edit(panel, current, content="prefers proofs")
+        judged = asyncio.create_task(
+            _judge(
+                database,
+                student,
+                lifecycle.MemoryJudgement(
+                    action=lifecycle.MemoryAction.UPDATE,
+                    content="prefers diagrams",
+                    target_id=original.id,
+                ),
+                shown,
+            )
+        )
+        await until_waiting_on_a_lock(database)
+
+    assert (await judged).action is lifecycle.MemoryAction.NOOP
+    stored = await _stored(database, original.id)
+    assert stored is not None and stored.content == "prefers proofs"
+
+
+async def test_a_fact_another_student_holds_cannot_be_locked_by_its_id(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The tenant filter is in the query (§32.21), on the write path as on the read."""
+    theirs = await _add(database, student, "prefers examples")
+
+    async with database.session() as session:
+        assert await service.locked(session, uuid.uuid4(), theirs.id) is None
+
+
+# ------------------------------------------- events report only what committed (§11.6) ---
+
+
+async def test_a_memory_event_is_owed_by_the_transaction_that_made_the_change(
+    database: Database, student: uuid.UUID
+) -> None:
+    """Recorded beside the change and visible only with it: another session sees neither
+    until the commit, and then both."""
+    await _forget_events(database, student)
+
+    async with database.session() as session:
+        await service.add(
+            session,
+            student,
+            content="prefers examples",
+            category=MemoryCategory.PREFERENCE,
+            source_turn_id=None,
+        )
+        await session.flush()
+        assert await _events(database, student) == [], "uncommitted, so owed to nobody yet"
+
+    assert await _events(database, student) == [("created", service.ACTOR_STUDENT)]
+
+
+async def test_a_change_that_rolls_back_owes_nothing(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The sink is append-only and outside the transaction: an event sent before the commit
+    stood even when the change it described did not. The row goes with the change."""
+    original = await _add(database, student, "prefers examples")
+    await _forget_events(database, student)
+
+    with pytest.raises(RuntimeError):
+        async with database.session() as session:
+            current = await service.locked(session, student, original.id)
+            assert current is not None
+            await service.edit(session, current, content="prefers diagrams")
+            await service.supersede(session, current)
+            raise RuntimeError("the request failed after the change was made")
+
+    assert await _events(database, student) == []
+    stored = await _stored(database, original.id)
+    assert stored is not None
+    assert (stored.content, stored.status) == ("prefers examples", MemoryStatus.ACTIVE)
+
+
+async def test_a_memory_write_sends_nothing_while_it_holds_the_students_lock(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The defect this holds: `add` takes the account lock and then made an HTTP call to the
+    sink, so admission for this student waited on Tinybird. A write now only records; with a
+    configured, registered sink, nothing reaches it from any session, opened by the database
+    or not."""
+    sent: list[str] = []
+
+    def capture(request: httpx2.Request) -> httpx2.Response:
+        sent.append(str(request.url))
+        return httpx2.Response(200, json={})
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(capture))
+    sink = streams.TinybirdStream(
+        client, api_url="https://tinybird.example", token="t", datasource="memory"
+    )
+    streams.register_streams(streams.AnalyticsStreams(memory=sink, retrieval=sink, usage=sink))
+    try:
+        await _forget_events(database, student)
+        async with database.session() as session:
+            memory = await service.add(
+                session,
+                student,
+                content="prefers examples",
+                category=MemoryCategory.PREFERENCE,
+                source_turn_id=None,
+            )
+        async with AsyncSession(database.engine) as session:
+            current = await service.locked(session, student, memory.id)
+            assert current is not None
+            await service.delete(session, current)
+            await session.commit()
+    finally:
+        streams.register_streams(None)
+        await client.aclose()
+
+    assert sent == []
+    assert await _events(database, student) == [
+        ("created", service.ACTOR_STUDENT),
+        ("deleted", service.ACTOR_STUDENT),
+    ]
+
+
+async def test_a_vector_arriving_during_the_call_does_not_void_the_judgement(
+    database: Database, student: uuid.UUID
+) -> None:
+    """An embedding written meanwhile moves `updated_at` and changes nothing the judge read,
+    so it is not a reason to drop a correct update."""
+    original = await _add(database, student, "works at the bookshop", learned_from=uuid.uuid4())
+    shown = await _snapshot(database, original.id)
+    async with database.session() as session:
+        current = await service.locked(session, student, original.id)
+        assert current is not None
+        await service.apply_embedding(session, current, [0.1] * EMBEDDING_DIMENSIONS, model=MODEL)
+
+    outcome = await _judge(
+        database,
+        student,
+        lifecycle.MemoryJudgement(
+            action=lifecycle.MemoryAction.UPDATE,
+            content="works at the library",
+            target_id=original.id,
+        ),
+        shown,
+    )
+
+    assert outcome.action is lifecycle.MemoryAction.UPDATE
+    stored = await _stored(database, original.id)
+    assert stored is not None and stored.content == "works at the library"

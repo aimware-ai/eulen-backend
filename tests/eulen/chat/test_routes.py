@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx2
@@ -23,8 +24,8 @@ from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.streaming import EventKind
 from eulen.memory import service as memory_service
-from eulen.memory.models import MAX_FACT_LENGTH
-from tests.conftest import StubIdentityProvider, bearer
+from eulen.memory.models import MAX_FACT_LENGTH, MemoryStatus, UserMemory
+from tests.conftest import StubIdentityProvider, bearer, until_waiting_on_a_lock
 from tests.eulen.chat.conftest import ANSWER, answering, failing, install
 
 TOKEN = "chat-student"
@@ -516,6 +517,62 @@ async def test_the_memory_panel_is_direct_crud(api: httpx2.AsyncClient, student:
     assert (await api.get("/v1/memories", headers=bearer(TOKEN))).json()["memories"] == []
 
 
+async def test_a_panel_edit_waits_for_the_judges_change_and_keeps_it(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """The route used to read the fact in one session and merge that copy back in another,
+    which writes the copy's every field over whatever changed in between — a supersession
+    the judge committed there came back `active`, a fact deleted there was inserted again.
+    It now reads and locks the row in the session that changes it, so an edit arriving while
+    the judge holds the fact waits, then changes the fact as the judge left it."""
+    created = await api.post(
+        "/v1/memories", json={"content": "I prefer worked examples"}, headers=bearer(TOKEN)
+    )
+    memory_id = uuid.UUID(created.json()["id"])
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    assert isinstance(runtime, ChatRuntime)
+
+    async with runtime.database.session() as session:
+        held = await memory_service.locked(session, student, memory_id)
+        assert held is not None
+        await memory_service.supersede(session, held)
+        edit = asyncio.create_task(
+            api.patch(
+                f"/v1/memories/{memory_id}",
+                json={"content": "I prefer diagrams"},
+                headers=bearer(TOKEN),
+            )
+        )
+        await until_waiting_on_a_lock(runtime.database)
+
+    assert (await edit).status_code == status.HTTP_200_OK
+    async with runtime.database.session() as session:
+        stored = await session.get(UserMemory, memory_id)
+        assert stored is not None
+        assert (stored.content, stored.status) == ("I prefer diagrams", MemoryStatus.SUPERSEDED)
+
+
+async def test_a_panel_delete_of_a_fact_already_gone_is_not_found_and_inserts_nothing(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    created = await api.post("/v1/memories", json={"content": "private"}, headers=bearer(TOKEN))
+    memory_id = created.json()["id"]
+    assert (
+        await api.delete(f"/v1/memories/{memory_id}", headers=bearer(TOKEN))
+    ).status_code == status.HTTP_204_NO_CONTENT
+
+    edited = await api.patch(
+        f"/v1/memories/{memory_id}", json={"content": "back again"}, headers=bearer(TOKEN)
+    )
+    removed = await api.delete(f"/v1/memories/{memory_id}", headers=bearer(TOKEN))
+
+    assert edited.status_code == status.HTTP_404_NOT_FOUND
+    assert removed.status_code == status.HTTP_404_NOT_FOUND
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    async with runtime.database.session() as session:
+        assert await session.get(UserMemory, uuid.UUID(memory_id)) is None
+
+
 async def test_a_client_cannot_file_a_memory_as_safety_sensitive(
     api: httpx2.AsyncClient, student: uuid.UUID
 ) -> None:
@@ -858,8 +915,21 @@ async def test_the_notification_stream_follows_live_and_ends_on_a_terminal_event
     from eulen.chat import streaming
 
     monkeypatch.setattr(streaming, "KEEP_ALIVE_SECONDS", 0.05)
+    # Waited for rather than slept past: the keep-alive clock starts only once the route has
+    # authenticated and is following the channel, which on a loaded runner can take longer
+    # than any fixed sleep allowed for (CI run 39810914886).
+    original = runtime.hub.follow
+    followed = asyncio.Event()
+
+    async def observed(key: str, *, after: str | None) -> AsyncGenerator[Any]:
+        followed.set()
+        async for event in original(key, after=after):
+            yield event
+
+    monkeypatch.setattr(runtime.hub, "follow", observed)
     following = asyncio.create_task(api.get("/v1/events", headers=bearer(TOKEN)))
-    await asyncio.sleep(0.2)
+    await asyncio.wait_for(followed.wait(), timeout=10)
+    await asyncio.sleep(streaming.KEEP_ALIVE_SECONDS * 4)
     assert not following.done(), "the stream ended before anything had happened on it"
 
     await runtime.notifications.publish(

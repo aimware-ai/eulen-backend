@@ -108,6 +108,21 @@ async def test_a_reachable_dependency_reports_ok(
 async def test_object_storage_reports_ok_against_the_real_bucket(
     storage_settings: AppSettings,
 ) -> None:
-    states = await _register(storage_settings).evaluate()
+    """The first request on a new client also pays for opening its connection, which on a
+    loaded runner can outlast the probe's `PROBE_TIMEOUT_SECONDS` (CI run 39800783908) — and
+    readiness is polled, so one cold first poll is not what this asserts. Warmed once first,
+    the probe measured is the one every later poll makes."""
+    storage = ObjectStorage(storage_settings)
+    await storage.probe()
+    registry = DependencyRegistry()
+    register_dependencies(
+        storage_settings,
+        Database(storage_settings),
+        RedisConnection(storage_settings),
+        storage,
+        registry,
+    )
+
+    states = await registry.evaluate()
 
     assert states[OBJECT_STORAGE] is DependencyState.OK
