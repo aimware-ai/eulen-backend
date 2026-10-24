@@ -1395,7 +1395,7 @@ class TurnRunner:
             citation_rules.log_outcome(verification, attempt=attempt)
             checked = verification.citations
             if verification.passed:
-                return current, checked
+                return citation_rules.strip_bare(current), checked
             if attempt == MAX_CITATION_ATTEMPTS:
                 break
             corrected = await self._regenerate(
