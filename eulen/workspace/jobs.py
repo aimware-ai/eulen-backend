@@ -1111,10 +1111,18 @@ async def _render_report(
         stored: list[StoredCitation] = []
         if found.message_id is not None:
             rows = await session.execute(
-                select(MessageCitation).where(
+                select(MessageCitation)
+                .where(
                     MessageCitation.message_id == found.message_id,
                     MessageCitation.verified.is_(True),
                 )
+                # The export hands these out to the report's markers in list order, so it
+                # reads them in the answer's own citation order — the `ordinal` its writer
+                # stored, which is the order `chat.service`'s thread read gives them too.
+                # `created_at` cannot supply that order (every row of one answer shares its
+                # transaction instant), so it is only the tie-break for rows numbered by a
+                # writer that predates the column.
+                .order_by(MessageCitation.ordinal, MessageCitation.created_at, MessageCitation.id)
             )
             stored = [
                 StoredCitation(quote=row.quote, chunk_id=row.chunk_id, page=row.page)

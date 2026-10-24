@@ -184,6 +184,109 @@ async def test_the_citation_is_returned_with_its_document_and_rectangle(
     assert citation["bbox"]["width"] == 0.5
 
 
+async def test_one_answers_citations_are_stored_in_the_order_its_markers_appear(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """§10.12's order is the answer's own, and `created_at` cannot express it.
+
+    Both spans quote the same passage, so both verify and the answer needs no second
+    document to have two sources. Every citation of one answer is written in one
+    transaction, so the whole set shares that instant exactly; the stored `ordinal` is what
+    says which marker came first — and it must be the marker's position, not the
+    database's.
+    """
+    from sqlalchemy import select
+
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                'It says "separates the chromosomes" [1, p. 41] and "identical sets" [1, p. 41].'
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("ordered", email="ordered@example.edu.jo")
+    thread = await _thread(api, "ordered")
+
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("ordered"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    async with runtime.database.session() as session:
+        found = await session.execute(select(MessageCitation).order_by(MessageCitation.ordinal))
+        stored = list(found.scalars().all())
+
+    assert [citation.quote for citation in stored] == [
+        "separates the chromosomes",
+        "identical sets",
+    ]
+    assert [citation.ordinal for citation in stored] == [0, 1]
+
+    detail = await api.get(f"/v1/threads/{thread}", headers=bearer("ordered"))
+    assistant = [message for message in detail.json()["messages"] if message["role"] == "assistant"]
+    assert [citation["quote"] for citation in assistant[-1]["citations"]] == [
+        "separates the chromosomes",
+        "identical sets",
+    ], "the sources beneath the answer are in the order its markers appear"
+
+
+async def test_a_bare_number_spends_no_ordinal_and_is_never_stored(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """A number with no quotation in front of it is not a source, so it takes no ordinal.
+
+    `extract` reads a marker only where it follows a quotation — the quote-only rule a
+    student is shown — so a `[2]` written after a paraphrase is neither verified nor stored.
+    It must not spend an ordinal either: numbering every marker in the text would number the
+    two sources this answer does quote 0 and 2, leaving the exported list with a gap where a
+    passage nobody quoted used to be.
+    """
+    from sqlalchemy import select
+
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=[
+                'It says "separates the chromosomes" [1, p. 41]. '
+                'A paraphrase follows [2]. Then "identical sets" [1, p. 41].'
+            ],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("bare", email="bare@example.edu.jo")
+    thread = await _thread(api, "bare")
+
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("bare"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    async with runtime.database.session() as session:
+        found = await session.execute(select(MessageCitation).order_by(MessageCitation.ordinal))
+        stored = list(found.scalars().all())
+
+    assert [citation.quote for citation in stored] == [
+        "separates the chromosomes",
+        "identical sets",
+    ]
+    assert [citation.ordinal for citation in stored] == [0, 1], (
+        "the bare [2] neither earns a row nor leaves a hole between the two that do"
+    )
+
+    detail = await api.get(f"/v1/threads/{thread}", headers=bearer("bare"))
+    assistant = [message for message in detail.json()["messages"] if message["role"] == "assistant"]
+    assert [citation["quote"] for citation in assistant[-1]["citations"]] == [
+        "separates the chromosomes",
+        "identical sets",
+    ]
+
+
 async def test_every_consulted_and_skipped_rung_is_recorded(
     api: httpx2.AsyncClient, grounded: FastAPI, identity: Any
 ) -> None:

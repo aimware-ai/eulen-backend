@@ -1546,17 +1546,21 @@ class TurnRunner:
         `(-1, -1)` sentinel for an unverified span, because a failed citation has no
         position inside the chunk and a fabricated zero would read as the first character
         of it.
+
+        `ordinal` is the span's position in `checked`, which is the order the answer's
+        markers appear in — the one thing `created_at` cannot express, since every row
+        here is written in one transaction.
         """
         if not checked:
             return
+        # The answer cited a number that was in no passage. There is no chunk to reference,
+        # so there is no row to write — the failure is counted in the log line `_enforce`
+        # already emitted, and a citation row with a null chunk would be a row nothing
+        # could render or verify later. It spends no ordinal, so the rows that are written
+        # are numbered contiguously in the answer's own order.
+        written = [citation for citation in checked if citation.chunk_id is not None]
         async with self._database.session() as session:
-            for citation in checked:
-                if citation.chunk_id is None:
-                    # The answer cited a number that was in no passage. There is no chunk
-                    # to reference, so there is no row to write — the failure is counted in
-                    # the log line `_enforce` already emitted, and a citation row with a
-                    # null chunk would be a row nothing could render or verify later.
-                    continue
+            for ordinal, citation in enumerate(written):
                 session.add(
                     MessageCitation(
                         message_id=prepared.assistant_message_id,
@@ -1566,6 +1570,7 @@ class TurnRunner:
                         char_end=citation.char_end,
                         page=citation.page,
                         verified=citation.verified,
+                        ordinal=ordinal,
                     )
                 )
             await session.flush()

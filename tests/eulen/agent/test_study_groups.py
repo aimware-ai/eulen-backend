@@ -493,6 +493,53 @@ async def test_a_departing_member_keeps_an_exact_copy_of_what_they_could_see(
     assert passage.quote == "Mitosis separates chromosomes"
 
 
+async def _citations_of(session: AsyncSession, message_id: uuid.UUID) -> list[MessageCitation]:
+    """A message's citations in the answer's own order, as the thread read returns them."""
+    found = await session.execute(
+        select(MessageCitation)
+        .where(MessageCitation.message_id == message_id)
+        .order_by(MessageCitation.ordinal)
+    )
+    return list(found.scalars().all())
+
+
+async def test_a_copy_keeps_its_sources_in_the_order_the_original_stated(
+    session: AsyncSession,
+) -> None:
+    """A copy is of the *same answer*, so it shows the same sources in the same order.
+
+    `ordinal` is the answer's own sequence, and a copy that renumbered its citations — or
+    dropped the numbers and fell back to `created_at`, which every row of one answer shares
+    — would hand the member an order the owner never saw.
+    """
+    owner, thread, group_id = await _shared(session)
+    member = await _member(session, group_id, GroupRole.CONTRIBUTOR)
+    talk = _Conversation(session, thread)
+    asked = await talk.say(owner, "What is mitosis?", parent=None)
+    answer = await talk.answer(owner, "Cell division.", to=asked)
+    first_written = await _cite(session, answer)
+    second_written = await _cite(session, answer)
+    # Numbered against the order they were written in, so only a copy that carries the
+    # ordinals reproduces the answer's own sequence.
+    first_written.ordinal, second_written.ordinal = 1, 0
+    await session.flush()
+
+    copy = await chat_service.snapshot(session, thread, member.id, datetime.now(UTC))
+
+    [copied_answer] = [
+        row
+        for row in await chat_service.active_path(session, copy.id)
+        if row.copied_from_message_id == answer.id
+    ]
+    original = await _citations_of(session, answer.id)
+    copied = await _citations_of(session, copied_answer.id)
+
+    assert [(citation.chunk_id, citation.ordinal) for citation in copied] == [
+        (citation.chunk_id, citation.ordinal) for citation in original
+    ]
+    assert [citation.ordinal for citation in copied] == [0, 1]
+
+
 async def test_the_members_own_answer_in_flight_completes_into_their_copy(
     session: AsyncSession,
 ) -> None:
