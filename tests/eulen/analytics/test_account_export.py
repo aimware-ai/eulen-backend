@@ -305,6 +305,63 @@ async def test_messages_written_in_another_students_shared_thread_are_the_subjec
     assert "What is enthalpy?" in exported, "their own threads are still whole"
 
 
+async def test_another_members_words_in_the_subjects_shared_thread_are_not(
+    session: AsyncSession,
+) -> None:
+    """The other direction, and the one that leaked.
+
+    Once a thread is shared (§16.5) the subject's own thread holds other members' turns and
+    the answers produced for them. Those are theirs — `Message.author_user_id` records the
+    participant whose action wrote the row, and the archive of the thread's owner is not
+    the archive of everyone in it. `thread_id in subject_threads` on its own put another
+    student's `content`, `reasoning_content` and `deleted_at` in this account's record.
+    """
+    subject_id = await seed(session)
+    member = User(email="member@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(member)
+    await session.flush()
+
+    shared = Thread(user_id=subject_id, title="Shared", shared_thread_id=uuid.uuid4())
+    session.add(shared)
+    await session.flush()
+    session.add_all(
+        [
+            Message(
+                thread_id=shared.id,
+                role=MessageRole.USER,
+                author_user_id=subject_id,
+                content="The subject's own words",
+                branch_root_id=uuid.uuid4(),
+                sequence=1,
+            ),
+            Message(
+                thread_id=shared.id,
+                role=MessageRole.USER,
+                author_user_id=member.id,
+                content="Another member's private words",
+                branch_root_id=uuid.uuid4(),
+                sequence=2,
+            ),
+            Message(
+                thread_id=shared.id,
+                role=MessageRole.ASSISTANT,
+                author_user_id=member.id,
+                content="An answer produced for the member's turn",
+                branch_root_id=uuid.uuid4(),
+                sequence=3,
+            ),
+        ]
+    )
+    await session.commit()
+
+    files = entries((await account_export.assemble(session, subject_id)).as_zip())
+    exported = {row["content"] for row in rows(files["messages.jsonl"])}
+
+    assert "The subject's own words" in exported
+    assert "Another member's private words" not in exported
+    assert "An answer produced for the member's turn" not in exported
+
+
 async def test_what_the_subject_queued_is_theirs_even_if_it_never_became_a_message(
     session: AsyncSession,
 ) -> None:

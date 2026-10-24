@@ -75,7 +75,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any, Final
 
-from sqlalchemy import Select, or_, select
+from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.inspection import inspect
 
@@ -357,13 +357,23 @@ def extracts(subject_user_id: uuid.UUID) -> tuple[tuple[str, Select[Any]], ...]:
     happens.
     """
     subject_threads = select(Thread.id).where(Thread.user_id == subject_user_id).scalar_subquery()
-    # The subject's messages are those in their own threads **and** those they wrote in threads
-    # other students shared with them through a study group (§16.5) — the second half is where
-    # their turns there live, and without it the `generations` below would reference messages the
-    # archive does not contain. Other participants' words in those threads are theirs, and stay
-    # out, as they do everywhere else in this function.
+    # The subject's messages are the ones they wrote — in their own threads **and** in threads
+    # other students shared with them through a study group (§16.5) — plus the null-author rows
+    # of those threads, which predate sharing and so are the creator's own.
+    #
+    # **Not every message in their own threads.** A thread the subject shared with a group
+    # holds other members' words too, and those are theirs: exporting `thread_id in
+    # subject_threads` on its own would put another student's `content`, `reasoning_content`
+    # and `deleted_at` in this account's archive. `author_user_id` is null only on rows
+    # written before threads could be shared, when the creator was the only possible author
+    # (`Message.author_user_id` records that reading), so the second half takes exactly those
+    # rows and nothing of anyone else's.
+    #
+    # The two halves are also what keeps `message_citations` and `message_attachments`
+    # scoped: both hang off `subject_messages`.
     subjects_messages = or_(
-        Message.thread_id.in_(subject_threads), Message.author_user_id == subject_user_id
+        Message.author_user_id == subject_user_id,
+        and_(Message.thread_id.in_(subject_threads), Message.author_user_id.is_(None)),
     )
     subject_messages = select(Message.id).where(subjects_messages).scalar_subquery()
     subject_documents = (
