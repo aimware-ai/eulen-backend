@@ -35,6 +35,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.analytics.outbox import DeliveryStatus, EventType, OutboundEvent, Outbox
 from eulen.analytics.sender import (
     ACCEPTED,
+    DEFAULT_BATCH,
+    DEFAULT_LEASE,
+    DELIVERY_TIMEOUT,
     NO_SECRET_YET,
     RATE_LIMITED,
     TERMINAL,
@@ -233,6 +236,71 @@ async def test_a_delivered_event_is_not_sent_again(
 
     assert again.claimed == 0
     assert len(receiver.bodies) == 1
+
+
+# ----------------------------------------------------- the claim and the backoff ---
+
+
+def test_the_lease_outlasts_the_longest_drain_a_sender_can_hold() -> None:
+    """The lease is what stops a second replica claiming rows the first is still sending,
+    so it has to cover a whole batch of attempts rather than one round trip.
+
+    It used to be a minute — shorter than a maximal drain of fifty events at ten seconds
+    each — and the docstring claimed the opposite. A second replica polling during a slow
+    drain re-claimed rows the first was still delivering.
+    """
+    assert timedelta(seconds=DEFAULT_BATCH * DELIVERY_TIMEOUT) <= DEFAULT_LEASE
+
+
+async def test_a_retry_is_backed_off_from_the_attempt_not_from_the_drain(
+    session: AsyncSession, database: Database
+) -> None:
+    """`drain`'s `now` is the *batch's* start, and a full batch can run for minutes.
+
+    A failure measured from it would already have elapsed by the time the last event of a
+    slow batch failed — and, because the claim moves `next_attempt_at` forward by the lease,
+    would move the row back behind its own claim marker, due again while a drain was still
+    running. This drains with a start instant well in the past, which is what a slow batch
+    looks like to the row that failed last.
+    """
+    [event_id] = await queue(session)
+    stale = datetime.now(UTC) - timedelta(minutes=12)
+
+    async with database.session() as batch:
+        await sender(Receiver(RATE_LIMITED)).drain(batch, stale)
+
+    async with database.session() as reread:
+        row = await reread.get(OutboundEvent, event_id)
+        assert row is not None
+        assert row.attempts == 1
+        # Strictly after the stale anchor's own backoff: pre-fix this was exactly it.
+        assert row.next_attempt_at > stale + retry_delay(1)
+
+
+async def test_each_attempt_is_stamped_when_it_starts(
+    session: AsyncSession, database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the call site hands `deliver`, observed directly — two events in one batch
+    must not be given the same instant unless the clock says so."""
+    await queue(session, count=2)
+    drain_at = datetime.now(UTC) - timedelta(minutes=5)
+    stamped: list[datetime] = []
+    original = OutboxSender.deliver
+
+    async def record(
+        instance: OutboxSender, db: AsyncSession, event: OutboundEvent, now: datetime
+    ) -> bool:
+        stamped.append(now)
+        return await original(instance, db, event, now)
+
+    monkeypatch.setattr(OutboxSender, "deliver", record)
+
+    async with database.session() as batch:
+        await sender(Receiver()).drain(batch, drain_at)
+
+    assert len(stamped) == 2
+    assert all(moment > drain_at for moment in stamped)
+    assert stamped == sorted(stamped)
 
 
 # ------------------------------------------- the event and the change it describes ---
