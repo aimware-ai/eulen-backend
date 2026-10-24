@@ -108,17 +108,36 @@ async def chunk(session: AsyncSession, *, language: str) -> CorpusChunk:
 
 
 async def turn(session: AsyncSession, user: User, *, language: str | None = None) -> Generation:
-    """One answered turn: a thread, an assistant message, and its generation."""
+    """One answered turn: the question, the answer that hangs off it, and its generation.
+
+    **The language travels on the question.** `turn.compose` writes `detected_language`
+    on the user message (§7.8) and `turn._record_citations` hangs the citations on the
+    assistant message that answers it. Seeding both on one message would encode the
+    defect §10.13's split exists to catch: the join has to go through `parent_message_id`.
+    """
     thread = Thread(user_id=user.id, title="Course")
     session.add(thread)
+    await session.flush()
+    question_id = uuid.uuid4()
+    session.add(
+        Message(
+            id=question_id,
+            thread_id=thread.id,
+            role=MessageRole.USER,
+            content="Why does enthalpy matter?",
+            branch_root_id=question_id,
+            sequence=0,
+            detected_language=language,
+        )
+    )
     await session.flush()
     message = Message(
         thread_id=thread.id,
         role=MessageRole.ASSISTANT,
         content="Grounded answer",
-        branch_root_id=uuid.uuid4(),
+        parent_message_id=question_id,
+        branch_root_id=question_id,
         sequence=1,
-        detected_language=language,
     )
     session.add(message)
     await session.flush()
@@ -205,6 +224,37 @@ async def test_the_citation_failure_rate_is_measured_and_split_by_language(
     # The aggregate is under the ceiling; the Arabic split is not, and the breach names it.
     assert snapshot.citation_failures.value == pytest.approx(2 / 23)
     assert any("[ar]" in breach for breach in snapshot.breaches())
+
+
+async def test_a_citation_with_no_question_behind_it_counts_overall_only(
+    session: AsyncSession,
+) -> None:
+    """A reply delivered at the tip of a thread has no question to inherit a language from.
+
+    It is still a citation that failed, so it belongs in §10.12's rate; filing it under
+    some language would be a guess. The outer join is what lets both be true at once.
+    """
+    user = await account(session)
+    await answered(session, user, language="en", verified=[True])
+    orphan = await turn(session, user)
+    cited = await chunk(session, language="en")
+    session.add(
+        MessageCitation(
+            message_id=orphan.message_id,
+            chunk_id=cited.id,
+            quote="a literal span",
+            char_start=0,
+            char_end=14,
+            verified=False,
+        )
+    )
+    await session.flush()
+
+    snapshot = await metrics.collect(session, None, now=now())
+
+    assert (snapshot.citation_failures.numerator, snapshot.citation_failures.denominator) == (1, 2)
+    assert set(snapshot.citation_failures_by_language) == {"en"}
+    assert snapshot.citation_failures_by_language["en"].numerator == 0
 
 
 # ------------------------------------------------------- holds and absorbed cost ---

@@ -51,6 +51,7 @@ from typing import Any, Final
 
 from sqlalchemy import Float, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
 from eulen.chat.models import ANSWERED, Generation, Message, MessageCitation
@@ -248,19 +249,31 @@ async def _citation_failures(
 
     `message_citations.verified` records the outcome of the literal-substring check, so a
     `false` row is a citation that did not survive verification — the exact quantity
-    §10.12 says is monitored. The language comes from the message the citation hangs on,
-    which is where §7.8 records the turn's detected language.
+    §10.12 says is monitored.
+
+    **The language is the question's, not the answer's.** §7.8 writes
+    `detected_language` on the *user* message, and a citation hangs on the *assistant*
+    message that answers it (`turn._record_citations`), whose own `detected_language` is
+    always null. Reading it off the citing message therefore bucketed nothing and left
+    the split empty on every deployment. The join goes to the parent — the message this
+    one answers (`turn.compose` opens every pair that way) — and it is an outer join so a
+    citation whose parent is missing (a Deep Research report delivered at the tip of a
+    thread, a snapshot copy) still counts in the overall rate. It simply has no language
+    to be filed under, which is the truth about it.
     """
+    asked = aliased(Message)
     rows = await session.execute(
         select(
-            Message.detected_language,
+            asked.detected_language,
             func.count().label("total"),
             func.count(case((MessageCitation.verified.is_(False), 1))).label("failed"),
         )
+        .select_from(MessageCitation)
         .join(Message, Message.id == MessageCitation.message_id)
+        .outerjoin(asked, asked.id == Message.parent_message_id)
         .where(MessageCitation.created_at >= since)
         .where(MessageCitation.created_at < until)
-        .group_by(Message.detected_language)
+        .group_by(asked.detected_language)
     )
     per_language: dict[str, Rate] = {}
     total = 0
