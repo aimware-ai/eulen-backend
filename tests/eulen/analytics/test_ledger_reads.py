@@ -79,7 +79,9 @@ async def test_a_read_that_answered_with_no_rows_is_an_empty_measurement() -> No
     """The other half of the distinction: an empty window is a fact, not a failure."""
     answered = stream(totals_transport([]))
 
-    assert await answered.activity_totals(since=SINCE, until=UNTIL) == ()
+    register_ = await answered.activity_totals(since=SINCE, until=UNTIL)
+    assert register_ is not None
+    assert (register_.classified, register_.unclassified) == ((), ())
     assert await answered.vendor_totals(since=SINCE, until=UNTIL) == ()
     assert await answered.model_totals(since=SINCE, until=UNTIL) == ()
 

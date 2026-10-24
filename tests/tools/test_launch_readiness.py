@@ -342,6 +342,77 @@ async def test_the_register_lists_every_activity_including_the_ones_that_never_r
     assert payload["development_cost_usd"] == "0.50"
 
 
+async def test_the_register_reports_spend_it_cannot_name_beside_the_totals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row with no activity to sit on is reported, not dropped.
+
+    Every row the ledger recorded before `activity` reached the datasource carries the empty
+    name, so dropping them understated the register by a whole stretch of history while each
+    surviving line still read as correct. That spend is neither the product's cost nor
+    development's, which is why it is its own line beside the two totals rather than inside
+    either of them.
+    """
+    monkeypatch.setattr(
+        ledger, "load_settings", lambda _environment: load_settings(Environment.TEST)
+    )
+    monkeypatch.setattr(
+        ledger,
+        "build_cost_ledger_stream",
+        lambda _settings, _http: stream_over(
+            [
+                {"activity": "product", "model_calls": 10, "real_cost_usd": "1.25"},
+                {"activity": "", "model_calls": 4_000, "real_cost_usd": "3.00"},
+            ]
+        ),
+    )
+
+    status, payload = await ledger.register(days=30)
+
+    assert status == ledger.EXIT_OK
+    assert payload["product_cost_usd"] == "1.25"
+    assert payload["development_cost_usd"] == "0"
+    assert payload["unclassified_cost_usd"] == "3.00"
+    assert payload["unclassified"] == [
+        {"activity": "", "calls": 4_000, "real_cost_usd": "3.00", "unpriced_vendor_units": 0}
+    ]
+
+
+async def test_an_unpriced_unit_under_an_unnameable_activity_still_unsets_the_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`fully_priced` is a claim about the whole window, so it counts the rows with no line.
+
+    An unpriced page is unpriced whoever wrote the row. Leaving these units out would let
+    the report call its totals complete while the unclassified line printed beneath them
+    said they were not.
+    """
+    monkeypatch.setattr(
+        ledger, "load_settings", lambda _environment: load_settings(Environment.TEST)
+    )
+    monkeypatch.setattr(
+        ledger,
+        "build_cost_ledger_stream",
+        lambda _settings, _http: stream_over(
+            [
+                {"activity": "product", "model_calls": 10, "real_cost_usd": "1.25"},
+                {
+                    "activity": "",
+                    "vendor_calls": 12,
+                    "unpriced_vendor_units": 12,
+                    "real_cost_usd": "0",
+                },
+            ]
+        ),
+    )
+
+    status, payload = await ledger.register(days=30)
+
+    assert status == ledger.EXIT_OK
+    assert payload["unpriced_vendor_units"] == 12
+    assert payload["fully_priced"] is False
+
+
 async def test_the_register_reports_no_measurement_rather_than_zero(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

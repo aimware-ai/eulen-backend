@@ -268,7 +268,8 @@ class TestAggregation:
             )
         ).activity_totals(since=date(2026, 9, 1), until=date(2026, 9, 21))
 
-        (measured,) = totals
+        assert totals is not None
+        (measured,) = totals.classified
         assert measured.calls == 90
         assert measured.model_calls == 4 and measured.vendor_calls == 86
         assert measured.input_tokens == 1_000 and measured.vendor_units == 1_204
@@ -311,6 +312,7 @@ class TestAggregation:
             )
         ).vendor_totals(since=date(2026, 9, 1), until=date(2026, 9, 21))
 
+        assert totals is not None, "the transport answered, so this read cannot be unmeasured"
         (line,) = totals
         assert line.vendor is Vendor.AZURE_DOCUMENT_INTELLIGENCE
         assert line.unit is VendorUnit.PAGE
