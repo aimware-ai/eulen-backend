@@ -23,6 +23,14 @@ from datetime import UTC, date, datetime, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import Language, ReasoningTemperature, User
+from eulen.agent.models import (
+    ScheduledTask,
+    ScheduleKind,
+    TaskKind,
+    TaskRun,
+    TaskRunStatus,
+    TaskStatus,
+)
 from eulen.chat.models import Message, MessageRole, Thread
 from eulen.retention import recap as recaps
 from eulen.retention.models import DailyActivity
@@ -493,3 +501,137 @@ def test_the_window_is_the_seven_days_prior_to_the_week_the_job_runs_in() -> Non
     # A run later in the same week reports the same window — the cadence is fixed, not
     # rolling per run.
     assert recaps.week_bounds(date(2026, 9, 10)) == (date(2026, 8, 31), date(2026, 9, 6))
+
+
+# --------------------------------------------------- §17.3's task clause (Escape) ---
+
+
+async def monitored(
+    session: AsyncSession,
+    user: User,
+    instruction: str,
+    *,
+    at: datetime,
+    status: TaskRunStatus = TaskRunStatus.SUCCEEDED,
+    surfaced: bool = True,
+) -> None:
+    """One monitoring task and one of its runs, at `at`."""
+    task = ScheduledTask(
+        user_id=user.id,
+        kind=TaskKind.RECURRING_MONITORING,
+        instruction=instruction,
+        schedule_kind=ScheduleKind.RECURRING,
+        rrule="FREQ=DAILY",
+        timezone="Asia/Amman",
+        next_run_at=at + timedelta(days=1),
+        status=TaskStatus.ACTIVE,
+    )
+    session.add(task)
+    await session.flush()
+    session.add(
+        TaskRun(
+            task_id=task.id,
+            scheduled_instant=at,
+            started_at=at,
+            finished_at=at,
+            status=status,
+            surfaced=surfaced,
+            result_ref="thread:1",
+        )
+    )
+    await session.flush()
+
+
+async def test_escape_is_told_only_what_its_monitoring_tasks_actually_surfaced(
+    session: AsyncSession,
+) -> None:
+    """§17.3's task clause is Escape-only, and §14.1 makes a finding the exception.
+
+    A run that failed, or that ran and found nothing (`surfaced=False`), is not a result the
+    student can act on; a run outside the week belongs to another week's recap. Carrying any
+    of them would put a heading over work that did not produce it.
+    """
+    user = await account(session)
+    await studied(session, user, days=2)
+    inside = datetime(2026, 9, 1, 9, 0, tzinfo=UTC)
+
+    await monitored(session, user, "Watch the thermodynamics syllabus page", at=inside)
+    await monitored(session, user, "A run that failed", at=inside, status=TaskRunStatus.FAILED)
+    await monitored(session, user, "A run that found nothing", at=inside, surfaced=False)
+    await monitored(session, user, "The week before", at=datetime(2026, 8, 30, 23, 0, tzinfo=UTC))
+
+    facts = await recaps.collect(
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        include_tasks=True,
+    )
+
+    assert facts is not None
+    assert facts.task_results == ("Watch the thermodynamics syllabus page",)
+
+    # And they reach the phrasing call, which is the only reader of `task_results`.
+    prompt = recaps.request_messages(facts, Language.EN)[0]
+    assert "Task findings: Watch the thermodynamics syllabus page" in prompt.content
+    # A student with no findings is told none: the line is absent, not empty.
+    quiet = recaps.Facts(
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        days_studied=2,
+        turns=2,
+        streak_days=2,
+        topics=(),
+        task_results=(),
+        milestones=(),
+    )
+    assert "Task findings:" not in recaps.request_messages(quiet, Language.EN)[0].content
+
+
+async def test_a_finding_is_named_by_a_bounded_run_of_the_tasks_own_words(
+    session: AsyncSession,
+) -> None:
+    """The instruction is the student's words for what they asked Eulen to watch.
+
+    It is collapsed and bounded, so the model-visible payload stays inside this module's
+    `## Model Experience` declaration, and a task does not read one way here and another on
+    the Dashboard's cards, which call the same `label`.
+    """
+    user = await account(session)
+    await studied(session, user, days=1)
+    at = datetime(2026, 9, 1, 9, 0, tzinfo=UTC)
+
+    await monitored(session, user, "Watch " + "the syllabus page " * 20, at=at)
+    await monitored(session, user, "   Watch   the   reading list  ", at=at)
+
+    facts = await recaps.collect(
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        include_tasks=True,
+    )
+
+    assert facts is not None
+    assert "Watch the reading list" in facts.task_results
+    bounded = [label for label in facts.task_results if label.endswith("\u2026")]
+    assert len(bounded) == 1
+    assert len(bounded[0]) == recaps.MAX_LABEL_CHARACTERS
+
+
+async def test_idle_is_handed_no_task_findings_at_all(session: AsyncSession) -> None:
+    """`include_tasks=False` is the Idle answer: nothing is queried and nothing is carried."""
+    user = await account(session)
+    await studied(session, user, days=1)
+    await monitored(session, user, "Watch the syllabus", at=datetime(2026, 9, 1, 9, 0, tzinfo=UTC))
+
+    facts = await recaps.collect(
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        include_tasks=False,
+    )
+
+    assert facts is not None
+    assert facts.task_results == ()
