@@ -55,7 +55,7 @@ ENCODING_SHA256: Final = "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf
 
 The library checks the same digest on every cache hit, so a mismatch here would be caught
 one layer down anyway; checking it first is what makes the failure *this* module's, named
-and raised before any code that could reach the network runs (`_verified_cache`)."""
+and raised before any code that could reach the network runs (`_verify_cache`)."""
 
 ENCODING_CACHE_KEY: Final = hashlib.sha1(ENCODING_URL.encode()).hexdigest()
 """The filename `tiktoken` gives the rank file in its cache: the SHA-1 of its URL."""
@@ -69,7 +69,7 @@ reach that host failed the turn (`eval/launch/capacity_sim/REPORT.md` §6, F5). 
 committed here under the name `tiktoken`'s own cache gives it, the SHA-1 of its source URL,
 and `tiktoken` checks it against the encoding's pinned SHA-256 on every load
 (`tests/eulen/inference/test_tokens.py`). An operator's own `TIKTOKEN_CACHE_DIR` still wins,
-and it must contain the same verified file: `_verified_cache` refuses anything else rather
+and it must contain the same verified file: `_verify_cache` refuses anything else rather
 than letting `tiktoken` repair it from the network."""
 
 ENCODING_CACHE_VARIABLE: Final = "TIKTOKEN_CACHE_DIR"
@@ -204,8 +204,8 @@ ARABIC_BLOCKS: Final[tuple[tuple[int, int], ...]] = (
 )
 """The code-point ranges `_script_share` counts as Arabic script."""
 
-SCRIPT_RATIO_BASE: Final = 1.0194
-SCRIPT_RATIO_ARABIC: Final = 0.0943
+SCRIPT_RATIO_BASE: Final = 1.0191
+SCRIPT_RATIO_ARABIC: Final = 0.0946
 """How far `tiktoken` sits from the route's own tokenizer, as a function of script.
 
 **`o200k_base` is a stand-in for a vocabulary Eulen does not have, and the size of the
@@ -220,11 +220,12 @@ ratio is linear in the Arabic share of the text's letters —
     share 0.00 -> 1.0113    share 0.47 -> 1.0706    share 1.00 -> 1.1065
     share 0.23 -> 1.0447    share 0.72 -> 1.0915
 
-— and the least-squares line through those five points is the pair above, with residuals no
-larger than 0.008. The five points, the fit and the cross-validation below are recorded in
-`eval/thinking/script_ratio.json`, and `tests/eulen/inference/test_tokens.py` refits the
-points and fails if either constant moves away from the line — the constants exist as an
-artifact rather than as prose a reader has to trust.
+— and the least-squares line through those five points is the pair above, rounded to four
+decimals, with residuals no larger than 0.008. The five points, the fit and the
+cross-validation below are recorded in `eval/thinking/script_ratio.json`, and
+`tests/eulen/inference/test_tokens.py` refits the points and fails unless each constant is
+that fit rounded to four decimals — the constants exist as an artifact rather than as prose
+a reader has to trust.
 
 **Cross-validated against production runs rather than only against the probe.** §8.7's
 reconciliation compares the estimate against the provider's own count on every turn, so the
@@ -386,20 +387,31 @@ DIVERGENCE_MINIMUM: Final = 20
 """The fewest samples a window must hold before its breach rate means anything.
 
 A run of four bad turns at startup is not a trend, and an alert that can fire on the first
-dozen turns of a fresh process would be noise every deploy. Twenty is where the arithmetic
-starts to separate a 10% breach rate from a 50% one with any confidence.
+dozen turns of a fresh process would be noise every deploy. Twenty is where
+`DIVERGENCE_ALERT_SHARE` separates the measured healthy rate (10–12%) from the uncorrected
+one on Arabic traffic (57%) without waiting for a window to fill on a quiet replica.
 """
 
-DIVERGENCE_ALERT_SHARE: Final = 0.20
-"""The share of a full window that must be out of tolerance before the alert is raised.
+DIVERGENCE_ALERT_SHARE: Final = 0.30
+"""The share of a window that must be out of tolerance before the alert is raised.
 
-**Chosen so the two states this correction was made between are distinguishable.** With the
-estimator uncorrected, 43.0% of Arabic turns breached — a window mixed like the measured
-traffic (half Arabic) sat around 30%. With the correction, the post-correction run breached
-on 8.3% of Arabic and 12.0% of English turns. Twenty percent sits between them, and the
-false-alert probability is small: with a 10% true breach rate and fifty samples, ten or more
-breaches happens about 2.5% of windows, and `_DivergenceWindow` re-arms only after the rate
-halves, so one excursion is one event rather than one event per turn.
+**Set above the estimator's own breach rate, with room for a fifty-sample window's noise.**
+The post-correction run breaches on 12.0% of English turns and 8.3% of Arabic ones — 10.2%
+pooled, which is what one process's mixed traffic looks like. Twenty percent — the first
+value tried — does not clear that: at a 12% true rate a twenty-sample window reaches five
+breaches 8.3% of the time, and because every turn from the minimum onward is evaluated, a
+fresh replica raised the alert on roughly one start in twelve, re-armed at 10% (43.5% of
+windows) and did it again. That is an alert on healthy traffic, which is how a signal stops
+being read.
+
+Thirty percent sits well over three standard errors above the healthy pooled rate at the
+full window: at 12% true breaches, a fifty-sample window clears 0.30 on **0.016%** of
+evaluations, and a twenty-sample one on 0.67%. It still catches the state this correction
+was made between: with the estimator uncorrected the pooled breach rate was 31.6% (57.0% of
+Arabic turns, 6.5% of English ones), which clears the ceiling **53%** of the time at fifty
+samples and 45% at twenty — and over Arabic traffic alone, 99.99%.
+`_DivergenceWindow` re-arms at half the ceiling (0.15), which a healthy full window reaches
+on 87% of evaluations and an uncorrected mixed one on 0.4%, so one excursion stays one event.
 """
 
 
@@ -489,8 +501,8 @@ def reconcile(*, estimated: int, actual: int) -> Reconciliation:
     and this project's alerting is the log level (`analytics/metrics.py`): an `error` becomes
     a Sentry event, a `warning` does not. So the per-turn comparison feeds a bounded window,
     and the window raises the `error` once the breach share passes
-    `DIVERGENCE_ALERT_SHARE` — a drift of the size that preceded this correction was four
-    times over that ceiling, while the corrected estimator sits under it.
+    `DIVERGENCE_ALERT_SHARE` — above the corrected estimator's own rate, and below the rate
+    the uncorrected one had on Arabic traffic (57% of turns outside tolerance).
 
     A comparison with nothing to compare against (`actual <= 0`) is not recorded: it says
     nothing about the estimate, and counting it as a success would dilute the window.

@@ -1480,9 +1480,9 @@ jobs:
           assert {'/health', '/health/ready'} <= set(paths), paths
           assert any(path.startswith('/v1/') for path in paths), paths
           # The encoding the estimator reads ships inside the package. A wheel that
-          # omitted it would pass every assertion above and fail on its first turn, the
-          # estimator reaching for the network instead of the file the distribution
-          # carries -- so the first count is asserted here, on the artifact, offline.
+          # omitted it would pass every assertion above and fail on its first turn --
+          # no file to verify, and no fetch path either -- so the first count is
+          # asserted here, on the artifact, offline.
           from eulen.inference.tokens import count_text
           assert count_text('Mitosis is how one cell becomes two.') > 0
           print(paths)

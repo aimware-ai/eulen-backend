@@ -15,7 +15,9 @@ import logging
 import os
 import shutil
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import pytest
 import tiktoken
@@ -119,7 +121,7 @@ def test_a_tools_array_costs_something_and_its_schema_is_counted() -> None:
     """§9.3: every request that offers a tool sends its declaration, so the provider counts
     it on every turn that offers it — estimating from `messages` alone understated the call
     by the size of its array (§8.7)."""
-    definition = {
+    definition: dict[str, Any] = {
         "type": "function",
         "function": {
             "name": "search_corpus",
@@ -131,6 +133,41 @@ def test_a_tools_array_costs_something_and_its_schema_is_counted() -> None:
     assert count_tools(()) == 0
     assert count_tools((definition,)) > count_text(definition["function"]["description"])
     assert count_tools((definition, definition)) > count_tools((definition,))
+
+
+def test_a_nested_dicts_keys_are_counted() -> None:
+    """A nested dict's keys are structure the provider re-renders, and the per-message
+    allowance is a per-message number that cannot grow with what the message contains.
+
+    Counting only string *values* therefore charged a tool call's `id`, `type`, `function`
+    and `name` nothing at all, so a transcript of forty calls was charged the framing of
+    one. The distinction is deliberate rather than incidental: the message's own keys are
+    covered by `MESSAGE_OVERHEAD_TOKENS`, which is why `count_message` iterates its own
+    dict's keys but `_count_value` charges a nested one's.
+    """
+    inner = {"function_name": "search_corpus", "arguments_json": '{"q": "mitosis"}'}
+    outer = {"id": "call_a1b2c3d4e5f6", "function": inner}
+
+    with_nested_keys = tokens._count_value(outer)
+    values_only = tokens._count_value(outer["id"]) + sum(
+        tokens._count_value(value) for value in inner.values()
+    )
+
+    assert with_nested_keys - values_only == sum(
+        count_text(key) for key in ("id", "function", *inner)
+    )
+
+
+def test_an_uncounted_key_is_skipped_at_every_depth() -> None:
+    """`UNCOUNTED_KEYS` is a property of the field's name, not of where it sits: a trace
+    nested inside a structure is still text the route drops, so counting it would charge
+    the context budget for it however deeply it was buried."""
+    trace = "a long trace of thinking " * 200
+
+    counted = tokens._count_value({"function": {"reasoning_content": trace, "arguments": "x"}})
+
+    assert counted == tokens._count_value({"function": {"arguments": "x"}})
+    assert counted < tokens._count_value({"function": {"arguments": trace}})
 
 
 def test_a_payload_costs_the_sum_of_its_messages() -> None:
@@ -270,7 +307,11 @@ def test_the_shipped_constants_are_the_line_through_the_measured_points() -> Non
     Before this test the calibration existed only in a docstring, so nothing connected the
     numbers in `tokens.py` to the measurement that was supposed to justify them — a
     transcription slip, or a later edit tuning the line by feel, would have gone unnoticed.
-    The tolerance is a thousandth because the constants are the fit rounded to four decimals.
+
+    **Exact, not approximate.** The module's docstring says "the fit rounded to four
+    decimals", and a test with a thousandth's tolerance accepted a shipped pair that sat
+    +2.65e-4 / -2.96e-4 off the fit while claiming to *be* it — a difference that is small
+    in use and fatal to the claim. Equality after `round(..., 4)` is the claim.
     """
     record = json.loads((REPOSITORY_ROOT / "eval/thinking/script_ratio.json").read_text("utf-8"))
     points = [(point["arabic_share"], point["ratio"]) for point in record["points"]]
@@ -287,9 +328,11 @@ def test_the_shipped_constants_are_the_line_through_the_measured_points() -> Non
     intercept = mean_y - slope * mean_x
     residual = max(abs(y - (intercept + slope * x)) for x, y in points)
 
-    assert pytest.approx(intercept, abs=1e-3) == tokens.SCRIPT_RATIO_BASE
-    assert pytest.approx(slope, abs=1e-3) == tokens.SCRIPT_RATIO_ARABIC
-    assert residual == pytest.approx(record["fit"]["max_abs_residual"], abs=1e-6)
+    assert record["fit"]["intercept"] == pytest.approx(intercept, abs=1e-6)
+    assert record["fit"]["slope"] == pytest.approx(slope, abs=1e-6)
+    assert record["fit"]["max_abs_residual"] == pytest.approx(residual, abs=1e-6)
+    assert round(intercept, 4) == tokens.SCRIPT_RATIO_BASE
+    assert round(slope, 4) == tokens.SCRIPT_RATIO_ARABIC
     assert residual <= 0.008
     assert record["shipped"] == {
         "SCRIPT_RATIO_BASE": tokens.SCRIPT_RATIO_BASE,
@@ -423,6 +466,30 @@ def test_a_cache_holding_a_substituted_file_is_refused_and_left_alone(
     assert shipped.read_bytes() == b"a rank table that is not the pinned one"
 
 
+def test_a_loader_failure_names_the_directory_it_read_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The packaged cache turns a *missing* file into this module's named failure; a loader
+    failure — a rank table it cannot read, a library that changed its format — has to
+    arrive the same way, as one named deployment defect rather than an exception from
+    whichever count happened to ask first."""
+    directory = str(tokens.ENCODING_CACHE)
+
+    monkeypatch.delenv(tokens.ENCODING_CACHE_VARIABLE, raising=False)
+
+    def explode(name: str) -> tiktoken.Encoding:
+        raise ValueError("the rank table is not readable")
+
+    monkeypatch.setattr(tiktoken, "get_encoding", explode)
+
+    with pytest.raises(EncodingCacheError) as raised:
+        tokens._encoding()
+
+    assert "could not be loaded" in str(raised.value)
+    # `!r`, so the directory arrives in the form the failure renders on Windows too.
+    assert repr(directory) in str(raised.value)
+
+
 def test_an_operators_own_cache_directory_is_honoured(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -515,15 +582,77 @@ def test_a_breach_rate_like_the_corrected_estimators_own_does_not_alert() -> Non
     """The threshold has to sit above the rate the estimator actually has.
 
     The post-correction run breaches on 12.0% of English turns and 8.3% of Arabic ones, so a
-    window of fifty holds six breaches at the worse of the two — half the ceiling. An alert
-    tuned below the estimator's own rate fires on healthy traffic, which is how a signal
-    stops being read.
+    window of fifty holds six breaches at the worse of the two — 40% of the shipped ceiling.
+    An alert tuned below the estimator's own rate fires on healthy traffic, which is how a
+    signal stops being read.
+
+    The shipped constants, not restated numbers: a copy of them here would pass while the
+    module moved.
     """
-    window = tokens._DivergenceWindow(window=50, minimum=20, ceiling=0.2)
+    window = tokens._DivergenceWindow()
 
     outcomes = [window.record(breached=index % 9 == 3) for index in range(50)]
 
     assert outcomes == [None] * 50
+
+
+def test_the_divergence_thresholds_are_stated_numbers() -> None:
+    """§8.7 asks for an alert beyond "a small tolerance" and does not fix any of the three
+    numbers. They are stated because the arithmetic behind them is: without a pin, a later
+    edit can lower the ceiling back under the rate the estimator actually has and the only
+    failing test would be an alert nobody was watching for."""
+    assert tokens.DIVERGENCE_WINDOW == 50
+    assert tokens.DIVERGENCE_MINIMUM == 20
+    assert tokens.DIVERGENCE_ALERT_SHARE == 0.30
+    assert tokens.DIVERGENCE_MINIMUM < tokens.DIVERGENCE_WINDOW
+    assert 0 < tokens.DIVERGENCE_ALERT_SHARE < 1
+
+
+def test_a_share_the_first_ceiling_caught_does_not_alert() -> None:
+    """Twenty-two percent is not a rate anyone wants to call healthy; it is what a healthy
+    estimator's own twenty-sample noise reaches often enough to matter, and the ceiling has
+    to clear it.
+
+    At 12% true breaches a twenty-sample window reaches five — 25% — on 8.3% of
+    evaluations, so the first ceiling this module shipped (0.20) raised a Sentry event on
+    roughly one fresh replica in twelve, re-armed at 10%, and did it again. The shipped
+    ceiling sees the same sequence and stays quiet, while still catching the uncorrected
+    estimator's 31.6% pooled rate.
+    """
+    breaches = set(range(0, 50, 5)) | {49}
+    assert len(breaches) == 11, "22% of the window"
+
+    shipped = tokens._DivergenceWindow()
+    assert [shipped.record(breached=index in breaches) for index in range(50)] == [None] * 50
+
+    first_ceiling = tokens._DivergenceWindow(ceiling=0.20)
+    assert any(
+        first_ceiling.record(breached=index in breaches) is not None for index in range(50)
+    ), "the counterfactual must fire, or this test proves nothing about the change"
+
+
+def test_the_window_survives_concurrent_recording() -> None:
+    """`count_text` and `reconcile` are called from worker threads as well as the event
+    loop, and iterating a deque while another thread appends raises `RuntimeError`.
+
+    The assertion is what a lock can be checked for from outside: no raised exception, a
+    bounded window, and a returned value that is always either silence or the excursion's
+    own counts. A missing lock is a race, so this test cannot fail on every run of a
+    broken build — it fails on the overlapping ones, which is what a stress test is.
+    """
+    window = tokens._DivergenceWindow()
+
+    def record_many(breached: bool) -> list[tuple[int, int] | None]:
+        return [window.record(breached=breached) for _ in range(400)]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        outcomes = list(pool.map(record_many, [True, False] * 4))
+
+    assert len(window._breaches) == tokens.DIVERGENCE_WINDOW
+    for opened in (opened for outcome in outcomes for opened in outcome):
+        if opened is not None:
+            breaches, samples = opened
+            assert 0 < breaches <= samples <= tokens.DIVERGENCE_WINDOW
 
 
 def test_the_window_re_arms_after_the_breach_rate_halves() -> None:

@@ -19,8 +19,8 @@
     "made, and `basis` on each group states the evidence for it: the correction landed in",
     "d96da39 on 2026-09-22 09:02, `primary` and `holdout` were last committed on 2026-09-21,",
     "and `layout-ab` on 2026-09-23. The data agrees — the mean signed divergence moves from",
-    "0.0% to +1.0% on English (the base factor, which applies to every string) and from -9.6%",
-    "to -3.1% on Arabic.",
+    "+0.3% to +1.0% on English (the base factor, which applies to every string) and from -9.4%",
+    "to -3.1% on Arabic, each figure over its own group's settled turns.",
     "",
     "`superseded` records the figures this artifact replaces, so the same drift cannot be",
     "reintroduced by copying an old paragraph. A regenerated run changes the cross-validation",
@@ -46,8 +46,8 @@
     "max_abs_residual": 0.007835
   },
   "shipped": {
-    "SCRIPT_RATIO_BASE": 1.0194,
-    "SCRIPT_RATIO_ARABIC": 0.0943
+    "SCRIPT_RATIO_BASE": 1.0191,
+    "SCRIPT_RATIO_ARABIC": 0.0946
   },
   "cross_validation": {
     "tolerance": 0.1,
@@ -63,7 +63,7 @@
       "runs": ["layout-ab"],
       "settled_turns": 216,
       "within_tolerance": { "en": 0.8796, "ar": 0.9167, "pooled": 0.8981 },
-      "basis": "committed 2026-09-23 (d13a2c0), after the correction; mean signed divergence +1.0% on English and -3.1% on Arabic, against 0.0% and -9.6% in the uncorrected pair"
+      "basis": "committed 2026-09-23 (d13a2c0), after the correction; mean signed divergence +1.0% on English and -3.1% on Arabic, against +0.3% and -9.4% in the uncorrected pair"
     }
   },
   "superseded": [
@@ -76,6 +76,11 @@
       "claim": "the correction takes Arabic to 97.6% within tolerance and the pooled figure to 95.0%",
       "recomputed": "91.7% of Arabic and 89.8% pooled, over the one run made after the correction",
       "why": "no committed artifact supports 97.6% or 95.0%; the post-correction claim was never recorded against a run, and the run that exists — layout-ab — gives the figures above"
+    },
+    {
+      "claim": "the shipped pair was SCRIPT_RATIO_BASE 1.0194 / SCRIPT_RATIO_ARABIC 0.0943, the fit",
+      "recomputed": "the least-squares line through the five points is 1.0191 / 0.0946 to four decimals, and the module now ships that",
+      "why": "the pair the correction landed with sat +2.65e-4 / -2.96e-4 off the line it was said to be, a difference the previous test's 1e-3 tolerance could not see; the module ships the fit so the constant is reproducible from the committed points alone"
     }
   ]
 }

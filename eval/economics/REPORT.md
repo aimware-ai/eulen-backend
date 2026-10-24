@@ -355,11 +355,12 @@ first written this section said "756 settled turns", "93.7%" and "43.1%": the ru
 settled turns and give 93.5% and 43.0%. Its post-correction claim — "taking Arabic to 97.6%
 and the pooled figure to 95.0%" — was never recorded against a run at all; the one that
 exists, `layout-ab`, gives 91.7% and 89.8%. The four numbers are now recomputed from the
-committed rows by `tests/eulen/inference/test_tokens.py`, so a regenerated run fails the
-suite until this section is regenerated with it, rather than leaving a transcribed
-paragraph that reads like a measurement. The same recomputation corrected the turn counts
-this report quotes elsewhere: 766 settled turns in `primary` and `holdout`, not 756, and
-982 across the directory.
+committed rows into `eval/thinking/script_ratio.json` by
+`tests/eulen/inference/test_tokens.py`, so a regenerated run fails that test until the
+artifact is updated; this section is then corrected against the artifact rather than left as
+a transcribed paragraph that reads like a measurement. The same recomputation corrected the
+turn counts this report quotes elsewhere: 766 settled turns in `primary` and `holdout`, not
+756, and 982 across the directory.
 
 ### 7.4 An untracked evidence file was silently truncated mid-run
 
