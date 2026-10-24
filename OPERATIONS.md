@@ -255,7 +255,7 @@ those two tests rather than an assertion about font names.
 | Probe | Meaning | Codes |
 |---|---|---|
 | `GET /health` | The process can serve a request at all | `200` always, while alive |
-| `GET /health/ready` | Every dependency is reachable | `200` ready, `503` degraded |
+| `GET /health/ready` | Every **required** dependency is reachable; advisory ones are reported in the body without changing the code | `200` ready, `503` degraded |
 
 Readiness distinguishes **"not configured"** from **"configured but failing"** (§25.5) —
 the same four-state honesty §10.11 applies to retrieval, applied to infrastructure. In
@@ -266,6 +266,13 @@ starting beside a gap.
 **A degraded instance should be taken out of rotation, not restarted.** The status code is
 the signal a load balancer reads; a restart against an unreachable Postgres produces a
 crash loop instead of a drained instance.
+
+**The inference provider is advisory.** Its state is in the body — `failing` means the
+catalogue probe did not answer — but it never produces a `503`. The provider is a third
+party whose outage is absorbed by §20.1's queue (§20.5), and draining every replica that
+can still read threads, settle charges and serve stored answers would turn one external
+failure into an Eulen one. So do not read a `200` here as "the provider is healthy"; read
+the `dependencies` object.
 
 ---
 
@@ -428,6 +435,8 @@ admission into a queued posture rather than failing every request individually. 
 absorbed by queueing (§20.1), never by a hard failure.
 
 What to check: `/health/ready` distinguishes an unconfigured provider from a failing one.
+The provider is advisory, so a failing probe shows in the body and leaves the status code
+`200` — the deployment stays in rotation, and the queue is what absorbs the outage.
 If the breaker is open, students see §20.3's `queued` event — which carries no ETA and no
 position, deliberately, so there is nothing for a client to render incorrectly.
 
@@ -1320,7 +1329,7 @@ described, and Arabic stayed refused until this one was written.
 | Statistic | Three-band judgment agreement (unchanged; see below) |
 | Sample | 40 grounded Arabic samples, evenly spaced, **four metrics each** |
 | Judge | `deepseek-ai/DeepSeek-V4-Flash-0731` with `BAAI/bge-m3` embeddings |
-| Second rater | **A blind AI evaluator (Claude Opus, fresh context), not a person.** §32.45 says "human-scored"; that wording is **not met**, and no document may say it is |
+| Second rater | **A blind AI evaluator (Claude Opus, fresh context), not a person.** §32.45 says "human-scored"; the founder **waived** that requirement on 2026-10-23, so this rater is the accepted validation, and no document may describe it as a person |
 | Raw evidence | `eval/gold/v2/validation/` (`agreement.json`, `judge_scores.json`, `evaluator_scores.json`, `evaluator_sheet.json`, `generation.json`) |
 
 **How it was measured.** The judge scored the sheet; the evaluator scored the same judgments
@@ -1371,7 +1380,8 @@ What the audit does **not** establish:
 
 **What is open.**
 
-- **The human-scored wording of §32.45 is still unmet.**
+- **`answer_relevancy` agrees at 0.60, under 0.70.** The cause is measured in `eval/gold/v2/validation/relevancy/rater-check-result.md`: the metric scores whether the answer is on topic, not whether it answers. A completeness grade orders answers far better, but it reads partial answers lower than these raters do. Neither design met its pre-registration, so the metric is unchanged; which scale is right is the founder's call.
+- The human-scored wording of §32.45 was waived by the founder on 2026-10-23.
 
 **When to re-run it.** Re-run after a regeneration of `answers.jsonl`, a change to the gold set, to
 `INFERENCE_MODEL`, to `tier2.JUDGE_EMBEDDING_MODEL`, or to the judge prompts. Two of those are

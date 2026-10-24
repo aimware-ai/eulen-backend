@@ -8,6 +8,7 @@ than by inspection.
 
 from __future__ import annotations
 
+from ipaddress import ip_network
 from pathlib import Path
 
 import pytest
@@ -254,6 +255,64 @@ def test_an_unconfigured_ocr_service_would_accept_a_scanned_pdf_and_then_refuse_
 
     assert "image/png" not in offered, "images withdraw honestly"
     assert "application/pdf" in offered, "and PDFs do not, which is the hazard"
+
+
+# ------------------------------------------------- trusted proxies (§21.7) ---
+
+
+def test_the_default_trusts_only_the_private_space() -> None:
+    """The default has to be usable with no configuration at all *and* safe.
+
+    A platform edge reaches this service on a private address, so trusting the private
+    space is what lets the forwarding header be read behind it. No public range is here:
+    trusting one would let whoever owns it name the client of every request that arrives
+    through it. See `test_trusting_every_address_is_refused` for the extreme.
+    """
+    trusted = load_settings(Environment.LOCAL).trusted_proxy_networks
+
+    assert ip_network("10.0.0.0/8") in trusted
+    assert ip_network("127.0.0.0/8") in trusted
+    assert not any(network.is_global for network in trusted)
+
+
+def test_an_operator_names_their_own_proxy_as_a_json_array(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A proxy outside the private default is declared, not guessed at."""
+    monkeypatch.setenv("TRUSTED_PROXY_NETWORKS", '["203.0.113.0/24", "2001:db8::/32"]')
+
+    settings = load_settings(Environment.LOCAL)
+
+    assert tuple(settings.trusted_proxy_networks) == (
+        ip_network("203.0.113.0/24"),
+        ip_network("2001:db8::/32"),
+    )
+
+
+def test_an_empty_list_is_a_deployment_reached_directly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Supported on purpose: it ignores the forwarding header outright rather than
+    believing it, which is the honest configuration for a service with nothing in front."""
+    monkeypatch.setenv("TRUSTED_PROXY_NETWORKS", "[]")
+
+    assert load_settings(Environment.LOCAL).trusted_proxy_networks == ()
+
+
+@pytest.mark.parametrize("everywhere", ["0.0.0.0/0", "::/0"])
+def test_trusting_every_address_is_refused(
+    monkeypatch: pytest.MonkeyPatch, everywhere: str
+) -> None:
+    """The one value that would silently undo the whole mechanism.
+
+    With every peer treated as a proxy, the client address becomes whatever the request
+    says it is — the spoof `X-Forwarded-For` reading exists to prevent. Refusing the
+    setting says so at boot rather than leaving it to be discovered from an abuse report.
+    """
+    monkeypatch.setenv("TRUSTED_PROXY_NETWORKS", f'["{everywhere}"]')
+
+    with pytest.raises(ValidationError, match="trusts every address"):
+        load_settings(Environment.LOCAL)
 
 
 # ---------------------------------------------------------- blank is not unset ---

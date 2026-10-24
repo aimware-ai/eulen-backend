@@ -12,7 +12,9 @@ that was never passed to `init` protects nothing.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterator
+from enum import Enum
 from typing import Any
 
 import pytest
@@ -26,6 +28,12 @@ from eulen.observability.sentry import EULEN_DENYLIST, _scrub, configure_sentry
 
 DSN = "https://public-key@sentry.invalid/1"
 PROVIDER_KEY = "di-key-4f9c2a7b1e8d6035"
+
+
+class _Field(Enum):
+    """A non-string key, which is what a diagnostic payload may carry."""
+
+    API_KEY = "api_key"
 
 
 @pytest.fixture(autouse=True)
@@ -152,6 +160,20 @@ def test_content_keys_are_redacted_below_an_eulen_section(redactor: Redactor) ->
 
     assert _scrub(event, redactor, in_eulen_section=False) == {
         "contexts": {"turn": {"prompt": REDACTED}}
+    }
+
+
+def test_a_non_string_key_is_classified_by_its_text(redactor: Redactor) -> None:
+    """The same normalization the log formatter uses, so both paths agree.
+
+    A non-string key used to be read as `""` — never matching a credential or content name
+    and colliding with every other non-string key in the same mapping.
+    """
+    identifier = uuid.UUID("01998f0e-0000-4000-8000-000000000001")
+    event = {"extra": {_Field.API_KEY: PROVIDER_KEY, identifier: "value", 7: "seven"}}
+
+    assert _scrub(event, redactor, in_eulen_section=False) == {
+        "extra": {"api_key": REDACTED, str(identifier): "value", "7": "seven"}
     }
 
 

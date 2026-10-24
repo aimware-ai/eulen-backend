@@ -11,7 +11,9 @@ from __future__ import annotations
 import io
 import json
 import logging
+import uuid
 from collections.abc import Iterator
+from enum import Enum
 from typing import Any
 
 import pytest
@@ -344,3 +346,35 @@ def test_an_unserializable_extra_is_stringified_through_the_redactor(emit: Any) 
 
     assert PROVIDER_KEY not in _raw_output()
     assert REDACTED in record["extra"]["client"]
+
+
+class _Field(Enum):
+    """An enum used as a mapping key, which is what a diagnostic payload may contain."""
+
+    API_KEY = "api_key"
+    SUMMARY = "summary"
+
+
+def test_non_string_keys_in_a_nested_extra_do_not_break_the_line(emit: Any) -> None:
+    """`is_credential_field` called `.lower()` on whatever key it was handed.
+
+    A UUID, an integer or an enum key in a nested mapping raised `AttributeError` inside
+    the formatter — the record was lost, and the exception replaced whatever was being
+    reported. The line must be produced, with keys rendered the way JSON would render them.
+    """
+    identifier = uuid.UUID("01998f0e-0000-4000-8000-000000000001")
+
+    record = emit(
+        "Turn finished",
+        extra={"detail": {identifier: "value", 7: "seven"}},
+    )
+
+    assert record["extra"]["detail"] == {str(identifier): "value", "7": "seven"}
+
+
+def test_an_enum_key_is_classified_by_its_value(emit: Any) -> None:
+    """A credential stored under an enum key is still a credential."""
+    record = emit("Provider call finished", extra={"detail": {_Field.API_KEY: PROVIDER_KEY}})
+
+    assert record["extra"]["detail"] == {"api_key": REDACTED}
+    assert PROVIDER_KEY not in _raw_output()

@@ -456,6 +456,11 @@ async def run(path: Path, cap: Decimal, priors: list[Path], seed: int, sha: str)
                             settings=active,
                             embed=build_embedder(active, inference),
                         )
+                        # The student is committed before the run asks for a hold. An
+                        # admission's first phase commits in a transaction of its own
+                        # (`credits.reserve`), so a `credit_ledger` row written inside the
+                        # caller's transaction cannot see an uncommitted `users` row —
+                        # committing first is the order every production caller follows.
                         async with database.session() as session:
                             user = User(
                                 email=f"{uuid.uuid4().hex}@stop.eval.invalid",
@@ -469,12 +474,22 @@ async def run(path: Path, cap: Decimal, priors: list[Path], seed: int, sha: str)
                             session.add(subscription)
                             await session.flush()
                             thread = await chat_service.create_thread(session, user.id)
+                            user_id, subscription_id, thread_id = (
+                                user.id,
+                                subscription.id,
+                                thread.id,
+                            )
+                        async with database.session() as session:
+                            student = await session.get(User, user_id)
+                            plan = await session.get(Subscription, subscription_id)
+                            assert student is not None
+                            assert plan is not None
                             started, clock = datetime.now(UTC), time.perf_counter()
                             research = await deep_research.start(
                                 session,
-                                user=user,
-                                subscription=subscription,
-                                thread_id=thread.id,
+                                user=student,
+                                subscription=plan,
+                                thread_id=thread_id,
                                 query=case.query,
                                 confirmed=True,
                                 credit_service=metering,
