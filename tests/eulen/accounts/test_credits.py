@@ -625,6 +625,45 @@ async def test_a_turns_retention_pays_for_its_post_turn_work_and_the_rest_return
     assert entry.retention_closed_at is not None
 
 
+async def test_post_turn_work_is_marked_whatever_its_purpose_says(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """§11.3: what a retention pays for is recorded on the line, not inferred from its purpose.
+
+    The memory judge and the title could be recognised by purpose. The memory embedding
+    cannot: it is embedded under `ComputePurpose.EMBEDDING`, the purpose an upload's chunks
+    carry inside their own turn. A purpose-based reading counted the embedding into the turn
+    and out of the retention, which measured both figures wrong in the same direction — and
+    left the retention sized below the work it exists to cover.
+    """
+    subscription = plan(student)
+    now = datetime.now(UTC)
+    answer = call(10_000, 5_000, at=now)
+    embedding = call(120, 0, at=now, purpose=ComputePurpose.EMBEDDING)
+    async with database.session() as session:
+        admission = await metering.reserve(
+            subscription, action=Action.MEDIUM_REASONING_MESSAGE, now=now
+        )
+        assert admission.reservation is not None
+        await metering.settle(
+            session,
+            subscription,
+            reservation=admission.reservation,
+            calls=(Recorded(call=answer),),
+            at=now,
+            retain=True,
+        )
+    await metering.charge_post_turn(
+        reservation_id=admission.reservation.id, calls=(Recorded(call=embedding),), at=now
+    )
+
+    lines = await _lines(database, admission.reservation.id)
+    assert {line.purpose: line.post_turn for line in lines} == {
+        Purpose.CHAT.value: False,
+        ComputePurpose.EMBEDDING.value: True,
+    }
+
+
 # --------------------------------------------------------------------- release ---
 
 

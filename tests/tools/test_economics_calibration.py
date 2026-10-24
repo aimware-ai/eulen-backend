@@ -156,6 +156,54 @@ def test_the_record_sums_every_call_of_a_turn_and_keeps_post_turn_work_apart(
     assert parse_calibration(record).key == key
 
 
+def test_the_row_decides_what_post_turn_work_is_and_not_its_purpose(tmp_path: Path) -> None:
+    """§11.3: a fact's embedding is post-turn work under the purpose an upload's chunks use.
+
+    Reading by purpose counted the fact's embedding into the turn and out of the retention —
+    both figures wrong in the same direction, and the retention measured below the work it
+    exists to cover. So the row says which it was (`CostEvent.post_turn`), and a `false` on
+    the row is an answer too: an upload's chunks belong to the turn that uploaded them.
+    """
+    turns = [{"reservation_id": "r1", "dial": "low"}, {"reservation_id": "r2", "dial": "low"}]
+    calls = [
+        ("r1", "chat", False, (100, 0, 50)),
+        ("r1", "embedding", True, (120, 0, 0)),
+        ("r1", "title", True, (7, 0, 3)),
+        ("r2", "chat", False, (200, 0, 80)),
+        ("r2", "embedding", False, (500, 0, 0)),
+    ]
+    (tmp_path / "turns.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in turns), encoding="utf-8"
+    )
+    (tmp_path / "calls.jsonl").write_text(
+        "".join(
+            json.dumps(
+                {
+                    "reservation_id": reservation,
+                    "purpose": purpose,
+                    "post_turn": post_turn,
+                    "input_tokens": triple[0],
+                    "cached_input_tokens": triple[1],
+                    "output_tokens": triple[2],
+                    "occurred_at": f"2026-09-2{index}T10:00:00+00:00",
+                }
+            )
+            + "\n"
+            for index, (reservation, purpose, post_turn, triple) in enumerate(calls)
+        ),
+        encoding="utf-8",
+    )
+
+    record = calibration.calibration_record(
+        tmp_path,
+        ModelKey(provider="p", model="m", service_tier="t"),
+        {"configuration": {"model": "m"}, "modules": []},
+    )
+
+    assert record["turns"] == {"low": [[227, 0, 53], [700, 0, 80]], "medium": [], "high": []}
+    assert record["post_turn"] == [[127, 0, 3], [0, 0, 0]]
+
+
 def test_blank_lines_in_the_evidence_change_nothing(tmp_path: Path) -> None:
     """Measurement files are appended line by line, and a blank line — an interrupted
     append, an editor's trailing newline — is not a row."""
@@ -252,6 +300,48 @@ def test_an_incomplete_measurement_is_not_calibrated_from(tmp_path: Path) -> Non
     assert "incomplete measurement" in payload["error"]
     assert record is None
     assert calibration.main(["derive", "--directory", str(tmp_path), "--check"]) == 2
+
+
+def test_a_measurement_that_lost_cost_rows_is_not_calibrated_from(tmp_path: Path) -> None:
+    """`failures` counts units; this counts rows. A refused row is a call missing from a turn
+    that otherwise looks measured, which shrinks the sample one call at a time."""
+    _copy_evidence(tmp_path)
+    measured = json.loads((tmp_path / "measure.json").read_text(encoding="utf-8"))
+    measured["calls_refused"] = 7
+    (tmp_path / "measure.json").write_text(json.dumps(measured), encoding="utf-8")
+
+    code, payload, record = calibration.derive(tmp_path)
+
+    assert code == calibration.EXIT_UNRUNNABLE
+    assert "7 refused cost row(s)" in payload["error"]
+    assert record is None
+
+
+def test_an_indexed_turn_with_no_measured_call_is_refused_not_skipped(tmp_path: Path) -> None:
+    """Skipping it shrinks the sample silently: one dial can lose half its turns and still
+    derive as though it had not."""
+    _copy_evidence(tmp_path)
+    index = [
+        json.loads(line)
+        for line in (tmp_path / "turns.jsonl").read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    calls = [
+        json.loads(line)
+        for line in (tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    orphan = index[0]["reservation_id"]
+    (tmp_path / "calls.jsonl").write_text(
+        "".join(json.dumps(call) + "\n" for call in calls if call.get("reservation_id") != orphan),
+        encoding="utf-8",
+    )
+
+    code, payload, record = calibration.derive(tmp_path)
+
+    assert code == calibration.EXIT_UNRUNNABLE
+    assert f"turn {orphan} is indexed but has no measured call" in payload["error"]
+    assert record is None
 
 
 # ------------------------------------------ every record, against its own evidence ---
@@ -680,6 +770,80 @@ def test_measure_collects_every_call_a_turn_causes(
     purposes = {call["purpose"] for call in calls if call.get("reservation_id") in reservations}
     assert {"chat", "router"} <= purposes
     assert purposes & {"memory_lifecycle", "title"}, purposes
+
+
+def test_the_measurement_includes_the_embedding_of_the_fact_a_turn_remembered(
+    api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The second of the two calls a turn's retention pays for that no purpose can name.
+
+    The judge embeds the message it compares against itself, but the fact it stores is
+    embedded by a job it enqueues instead (§11.4) — and this process has no broker, so a
+    harness that drove only the judge and the title measured a turn that never embedded the
+    fact. Both embeddings are post-turn work (§11.3), so both belong in the retention's
+    measured cost.
+    """
+    from tests.tools.product_path import Provider, harness_settings, recorded_route
+
+    settings = harness_settings(api_settings).model_copy(
+        update={"embedding_model": "Qwen/Qwen3-Embedding-0.6B"}
+    )
+    monkeypatch.setattr(calibration, "load_settings", lambda environment: settings)
+    provider = Provider(needs_retrieval=False, remembered="Studies biology")
+    recorded_route(monkeypatch, provider.respond)
+
+    arguments = ["measure", "--scenario", "chem-diprotic-titration", "--dial", "low"]
+    arguments += ["--language", "en", "--directory", str(tmp_path)]
+    assert calibration.main(arguments) == 0
+
+    calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+    remembered = [call for call in calls if call["purpose"] == "embedding" and call["post_turn"]]
+    judged = [call for call in calls if call["purpose"] == "memory_lifecycle"]
+    assert judged, calls
+    # Two embeddings per judge call: the message it compared against, and the fact it
+    # stored. Before the queue was driven, only the first was ever measured.
+    assert len(remembered) == 2 * len(judged), calls
+
+
+def test_a_queued_job_the_harness_cannot_drive_is_refused_and_not_skipped() -> None:
+    """A post-turn job production runs and the measurement does not is a cost missing from
+    every hold derived from it — and one nothing else would notice, since the record stays
+    self-consistent. Raised, therefore, rather than logged and passed over."""
+    queued = calibration._Enqueued()
+    asyncio.run(queued.enqueue_job("a_job_added_since", "argument", _queue_name="post_turn"))
+
+    async def drive() -> None:
+        await calibration._drive_post_turn({}, queued)
+
+    with pytest.raises(RuntimeError, match="a_job_added_since"):
+        asyncio.run(drive())
+
+
+def test_a_queued_job_is_driven_and_anything_it_enqueues_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`extract_memory` enqueues the fact's embedding rather than making the call (§11.4),
+    so one pass over the queue would stop short of the work it is the queue's to run."""
+    driven: list[tuple[str, ...]] = []
+    queued = calibration._Enqueued()
+
+    async def embed_memory(context: dict[str, Any], memory_id: str) -> str:
+        driven.append((memory_id,))
+        return "embedded"
+
+    async def judge(context: dict[str, Any], message_id: str) -> str:
+        driven.append((message_id,))
+        await queued.enqueue_job("embed_memory", f"{message_id}-fact", _queue_name="post_turn")
+        return "added"
+
+    monkeypatch.setitem(calibration.POST_TURN_JOBS, "judge", judge)
+    monkeypatch.setitem(calibration.POST_TURN_JOBS, "embed_memory", embed_memory)
+    asyncio.run(queued.enqueue_job("judge", "message", _queue_name="post_turn"))
+
+    asyncio.run(calibration._drive_post_turn({}, queued))
+
+    assert driven == [("message",), ("message-fact",)]
+    assert queued.jobs == []
 
 
 def test_measure_writes_the_record_derive_reads_beside_its_evidence(

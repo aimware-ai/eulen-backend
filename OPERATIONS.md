@@ -722,7 +722,7 @@ the vendors whose spend the dollar total omits.
 | 33.1/4 — prefix cache | `uv run python -m tools.prefix_cache --replays 4 --panelists 3` | **Measured 2026-09-10** — `eval/launch/prefix_cache.json`. Council's trailing-role layout caches **62.4%** of input; a per-panelist system prompt caches **0%**. Cached input is priced at **$0.015/M against $0.06/M** (`eval/launch/deepinfra_cached_pricing.json`), so the trailing-role layout cuts a fan-out's input cost by **46.8%** |
 | Holds — calibration | `gh workflow run ci.yml --ref <branch> -f calibrate=true -f tests=<a short selection>` (see *Re-measuring*) | §18.5's hold records: each served model's measured per-turn token shapes, written to `eulen/accounts/pricing/calibration/<provider>/<tier>/<model>.json` from `eval/economics/holds/`. `measure` leaves `measure.json` beside the evidence — the served model, the commit and the configuration it ran with — and `derive` names the served model from that file alone. Tokens, never dollars — a price change moves every hold with no re-run |
 | Holds — staleness | `uv run python -m tools.economics_calibration derive --check` (the suite runs it) | Re-derives **every** committed record from the evidence the record names; exit 1 where one differs or is filed under the wrong served model, 2 where one has no evidence to derive from. `--directory <the same>` instead checks one measurement against the record for the model it names — what to run before committing a fresh one |
-| Auxiliary share, from traffic | `uv run python -m tools.ledger --report overhead --days 30` | What the router, the memory judge and the title cost per turn beside the answer, from Tinybird — a share, not a coefficient: they are charged exactly (§18.6) |
+| Auxiliary share, from traffic | `uv run python -m tools.ledger --report overhead --days 30` | What the work around a turn cost per turn beside the answer, from Tinybird — a share, not a coefficient: it is charged exactly (§18.6). Reports the auxiliary calls (the five purposes §9.4 rule 2 names) and the post-turn work no auxiliary purpose can name (the memory embeddings) as separate figures, and `overhead_share` as their sum |
 | The invoice | `uv run python -m tools.reconcile_invoice --month 2026-10 --invoice deepseek-ai/DeepSeek-V4-Flash-0731=412.07 --tolerance 0.02` | The provider's invoice beside what Eulen priced, per model; exit 0 agreed, 1 diverged, 2 unmeasured |
 | The price catalog | `uv run python -m eulen.accounts.pricing --check` | Every entry's content hash against `catalog.lock`. After appending a price: `--lock` |
 | Conversation depth | `uv run --env-file .env python -m tools.ledger --report depth --days 30` | Cost per turn by thread depth *and* the depth distribution, from one aggregate. Every turn is charged its exact cost, so depth moves what a student is charged rather than Eulen's margin. Needs production traffic; until then see `eval/economics/DEPTH_EVIDENCE.md` |
@@ -905,10 +905,19 @@ application no longer reads them.
    endpoint beside the existing ones (§6's Stripe secret is unchanged). Without them a
    delayed payment is never granted and a refund or chargeback takes nothing back.
 
-**The Tinybird datasource needs seven new columns** for the stream to land: `provider`,
-`model`, `price_version`, `attribution`, `cause`, `estimated` and `audio_seconds`
-(`eulen/analytics/tinybird.py`). Add them before deploying; an append the datasource
-rejects is lost from the analytical copy, and the nightly reconciliation will say so.
+**The Tinybird datasource needs eleven columns** for the whole stream to land: the seven
+below, the three §25.3 conversation dimensions, and `post_turn` — `provider`, `model`,
+`price_version`, `attribution`, `cause`, `estimated`, `audio_seconds`, `thread_depth`,
+`language`, `passage_count`, `post_turn` (`eulen/analytics/tinybird.py`). Add them before
+deploying; an append the datasource rejects is lost from the analytical copy, and the nightly
+reconciliation will say so. `post_turn` is what marks a row as work its turn's retention pays
+for — the memory judge, the title and the memory embeddings — because the embedding shares
+its purpose with an upload's chunks, which belong to the turn that uploaded them. Declare it
+as a boolean or numeric column (`Bool` or `UInt8`) receiving the row's JSON `true`/`false`, the
+shape `estimated` already has: `tools/ledger.py --report overhead` reads it as
+`coalesce(post_turn, 0) = 1`, and a `String` column would make that read fail on a type
+mismatch — the report then says it could not measure, rather than reporting that no post-turn
+work happened.
 
 ### Company-borne cost — what to set at each vendor, and when to raise a ceiling
 
@@ -1598,7 +1607,8 @@ instead of 6.4. Their own-work costs were not measured, so neither is in the cal
 
 **Nothing is re-measured for it any more.** The router, the memory judge and the title are
 charged at their exact cost; `tools.ledger --report overhead --days 30` reports what share
-of a turn they are, for interest rather than for pricing.
+of a turn they are, and separately what its post-turn embeddings are, for interest rather
+than for pricing.
 
 ### §33.1 item 3 — the 256K input point, measured
 

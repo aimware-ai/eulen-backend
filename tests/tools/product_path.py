@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, Final
 
 import httpx
 import pytest
@@ -85,15 +85,28 @@ class Provider:
 
     The router's structured call gets a real `RoutingDecision`, so a turn descends and
     grounds exactly as `needs_retrieval` says; a streamed generation gets an answer with the
-    provider's own usage frames; every other call (title, memory, a corrective regeneration)
-    gets a plain completion. Every request is kept, so a test can read what went out.
+    provider's own usage frames; an embedding gets a vector at the dimension this product's
+    columns hold; every other call (title, memory, a corrective regeneration) gets a plain
+    completion. Every request is kept, so a test can read what went out.
+
+    **`remembered` is the judge's answer**, and `None` is the answer a measurement without an
+    embedding model wants: the prose completion is not a `MemoryJudgement`, so nothing is
+    remembered, nothing is enqueued to embed, and the turns measured are the ones a
+    deployment with no embedder sends.
     """
 
-    def __init__(self, *, needs_retrieval: bool = True, failing: frozenset[str] = frozenset()):
+    def __init__(
+        self,
+        *,
+        needs_retrieval: bool = True,
+        failing: frozenset[str] = frozenset(),
+        remembered: str | None = None,
+    ):
         from eulen.knowledge.routing import RoutingDecision
 
         self.routing = RoutingDecision(needs_retrieval=needs_retrieval, detected_language="en")
         self.failing = failing
+        self.remembered = remembered
         self.requests: list[httpx.Request] = []
 
     def purposes(self) -> list[str]:
@@ -119,6 +132,8 @@ class Provider:
         if purpose in self.failing:
             return httpx.Response(503, json={"error": "unavailable"})
         body: dict[str, Any] = json.loads(request.content)
+        if request.url.path.endswith("/embeddings"):
+            return httpx.Response(200, json=_embedding_payload(len(body.get("input") or ())))
         if body.get("stream"):
             return stream_response(
                 [
@@ -131,4 +146,44 @@ class Provider:
             return httpx.Response(
                 200, json=completion_payload(content=self.routing.model_dump_json())
             )
+        if purpose == "memory_lifecycle" and self.remembered is not None:
+            from eulen.memory.lifecycle import MemoryAction
+            from eulen.memory.models import MemoryCategory
+
+            return httpx.Response(
+                200,
+                json=completion_payload(
+                    content=json.dumps(
+                        {
+                            "action": MemoryAction.ADD.value,
+                            "content": self.remembered,
+                            "category": MemoryCategory.PROFILE_FACT.value,
+                        }
+                    )
+                ),
+            )
         return httpx.Response(200, json=completion_payload(content=ANSWER))
+
+
+EMBEDDING_PROMPT_TOKENS: Final = 64
+"""A short fact's token count, as the provider would report it — non-zero, because a `usage`
+block of zero would let a measurement pass while charging nothing."""
+
+
+def _embedding_payload(inputs: int) -> dict[str, Any]:
+    """The provider's embedding shape, at the dimension this product's columns hold (§32.14).
+
+    The `usage` block is carried because an embedding without one is a contract violation
+    (`InferenceClient.embed`) — it could not be charged (§18.9).
+    """
+    from eulen.knowledge.models import EMBEDDING_DIMENSIONS
+
+    vector = [1.0] + [0.0] * (EMBEDDING_DIMENSIONS - 1)
+    tokens = EMBEDDING_PROMPT_TOKENS * inputs
+    return {
+        "object": "list",
+        "data": [
+            {"object": "embedding", "index": index, "embedding": vector} for index in range(inputs)
+        ],
+        "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
+    }
