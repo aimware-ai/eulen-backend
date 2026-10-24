@@ -58,8 +58,28 @@ def test_a_blank_variable_falls_back_to_the_packaged_directory_and_says_so(
     assert os.environ[VARIABLE] == PACKAGED
     assert "blank" in caplog.text
     record = caplog.records[-1]
-    assert record.variable == VARIABLE
-    assert record.effective_value == PACKAGED
+    assert record.__dict__["variable"] == VARIABLE
+    assert record.__dict__["effective_value"] == PACKAGED
+
+
+def test_a_variable_of_nothing_but_whitespace_takes_the_blank_path(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`"   "` is blank once stripped, not a directory named three spaces.
+
+    It reached the blank branch only because the value is stripped *before* the emptiness
+    is judged; a test of emptiness that ran on the raw value would have written
+    `"   "` back and left `tiktoken` creating a directory with that name."""
+    monkeypatch.setenv(VARIABLE, "   ")
+
+    with caplog.at_level(logging.WARNING, logger=config.__name__):
+        assert default_third_party_variable(VARIABLE, PACKAGED) == PACKAGED
+
+    assert os.environ[VARIABLE] == PACKAGED
+    assert "blank" in caplog.text
+    record = caplog.records[-1]
+    assert record.__dict__["variable"] == VARIABLE
+    assert record.__dict__["effective_value"] == PACKAGED
 
 
 def test_surrounding_whitespace_is_stripped_and_written_back_stripped(

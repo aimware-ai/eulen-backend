@@ -127,10 +127,12 @@ def default_third_party_variable(name: str, value: str) -> str:
     "use no cache directory", and that branch returns before its own integrity check
     (`tiktoken/load.py`), so a deployed `TIKTOKEN_CACHE_DIR=` would turn every process into a
     downloader — the exact failure the packaged cache exists to prevent. A variable left
-    empty or whitespace therefore gets the packaged directory and a warning, and an operator
-    who genuinely wants no cache has to say so by naming a directory. The same reasoning
-    applies to surrounding whitespace: a value of `" /data/cache "` names no directory
-    either, so the value is stripped before it is used and written back in the stripped form.
+    empty or whitespace therefore gets the packaged directory and a warning. **Disabling the
+    cache is not offered**: an operator who wants a different location names one, and it must
+    contain the same verified file, while a process with no cache at all is the downloader
+    this exists to prevent. The same reasoning applies to surrounding whitespace: a value of
+    `" /data/cache "` names no directory either, so the value is stripped before it is used
+    and written back in the stripped form.
 
     The effective value is returned rather than only written because the caller must check
     the file the library will read, and `config/` is the only package allowed to touch the

@@ -377,17 +377,17 @@ well-formed block rather than a delimiter with no closing.
 VERBATIM_TAIL: Final = 6
 """How many of the most recent messages compaction never summarises away (§8.4 priority 6).
 
-The tail a student can see on screen while they type. Truncation is recency-weighted with
-"a verbatim-retained tail", and this is that tail: the immediate back-and-forth stays
-word-for-word even when everything older has become a compaction summary, because a
-model that paraphrased the last exchange would visibly lose the thread.
+The tail a student can see on screen while they type: the immediate back-and-forth stays
+word-for-word even when everything older has become a compaction summary, because a model
+that paraphrased the last exchange would visibly lose the thread.
 
-**It bounds compaction, not eviction.** Keeping these messages out of the summary is what
-makes them verbatim in the first place; by the time `assemble` sees them they are ordinary
-history messages, and the budget keeps as many as it can pay for. The eviction path used to
-read this constant as a floor and could never honour it — where the newest message alone
-did not fit, it kept nothing either way — so the floor is gone and the promise lives where
-it is actually enforced (`chat/compaction.py`)."""
+**It bounds compaction, not eviction.** §8.4's row calls region C "evictable ... with a
+verbatim-retained tail", and this constant is what makes that tail verbatim — these messages
+are kept out of the summary. It is not a floor `assemble` can honour: by the time it sees
+them they are ordinary history messages, and the budget keeps as many of them as it can pay
+for. The eviction loop used to read this constant as such a floor, in a clause that could
+never fire because both of its branches broke the loop; that clause is gone and the promise
+lives where it is enforced (`chat/compaction.py`)."""
 
 
 class ContextTooLargeError(RuntimeError):
@@ -867,12 +867,16 @@ def _fit_history(
     that assembly (with `later`, the current turn, and the messages already kept after it);
     one that shares nothing is costed alone, which is the overwhelmingly common case.
 
-    **There is no verbatim tail here, and there cannot be.** §8.4's tail is a property of
-    compaction — `VERBATIM_TAIL` messages are never summarised away, so they reach this
-    function as real messages rather than as a summary. Eviction then keeps as much of the
-    newest end as the budget allows. Where even the newest message alone does not fit, the
-    answer is an empty region and an honest dropped count: the alternative would be admitting
-    a message the budget cannot pay for, which is the overrun §8.4 exists to prevent.
+    **The word-for-word tail is compaction's, not a floor this function can honour.** §8.4's
+    tail is what `VERBATIM_TAIL` keeps out of the summary, so those messages reach this
+    function as real messages rather than as a summary; eviction then keeps as much of the
+    newest end as the budget allows, which is that same tail whenever it fits. What eviction
+    cannot do is keep a fixed count of them: where even the newest message alone does not
+    fit, the answer is an empty region and an honest dropped count, because the alternative
+    is admitting a message the budget cannot pay for — the overrun §8.4 exists to prevent.
+    The clause that appeared to guarantee the tail (`len(kept) >= VERBATIM_TAIL`) could never
+    fire, because both of its branches broke the loop, so its removal changes no assembly
+    this module produced.
     """
     kept: list[Message] = []
     spent = 0

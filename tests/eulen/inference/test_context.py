@@ -599,8 +599,12 @@ def test_the_profile_renders_in_a_fixed_order() -> None:
 # --------------------------------------------------------------------- truncation ---
 
 
-def test_history_is_evicted_oldest_first_with_a_verbatim_tail() -> None:
-    """§8.4 priority 6: recency-weighted, with the immediate exchange kept word-for-word."""
+def test_history_is_evicted_oldest_first() -> None:
+    """§8.4 priority 6: what survives is the newest suffix, in order, and the rest is dropped.
+
+    The suffix is asserted rather than only its length, because "history kept" would also be
+    true of a budget that kept the *oldest* messages or kept them out of order.
+    """
     messages = _long_history(400)
     budget = count_text(system_prompt(Language.EN)) + 4_000
 
@@ -608,9 +612,53 @@ def test_history_is_evicted_oldest_first_with_a_verbatim_tail() -> None:
 
     kept = [message.content for message in assembled.messages[1:-1]]
     assert kept, "some history should survive"
+    assert kept == [message.content for message in messages[-len(kept) :]]
     assert kept[-1] == messages[-1].content, "the newest message is kept"
     assert assembled.dropped_history_messages > 0
-    assert len(kept) >= VERBATIM_TAIL or assembled.dropped_history_messages == 0
+
+
+def test_eviction_keeps_what_fits_rather_than_a_fixed_tail() -> None:
+    """The word-for-word tail is compaction's, and it is not a floor eviction can honour.
+
+    `VERBATIM_TAIL` is what `chat/compaction.py` keeps out of the summary; by the time
+    `_fit_history` runs those are ordinary messages competing for the budget like any other.
+    A budget with room for one message therefore keeps one — the alternative, forcing six in,
+    would admit tokens the budget cannot pay for, which is the overrun §8.4 exists to prevent.
+    """
+    messages = _long_history(400)
+    fixed = _assemble(history_messages=(), budget=BUDGET).estimated_tokens
+    newest = _assemble(history_messages=messages[-1:], budget=BUDGET).estimated_tokens - fixed
+    second = (
+        _assemble(history_messages=messages[-2:], budget=BUDGET).estimated_tokens - fixed - newest
+    )
+
+    assembled = _assemble(history_messages=messages, budget=fixed + newest + second // 2)
+
+    kept = [message.content for message in assembled.messages[1:-1]]
+    assert kept == [messages[-1].content]
+    assert len(kept) < VERBATIM_TAIL
+    assert assembled.dropped_history_messages == len(messages) - 1
+    assert assembled.estimated_tokens == count_messages(
+        serialise(assembled.messages, attachment_byte_budget=1 << 62)
+    )
+
+
+def test_the_estimate_stays_exact_when_the_turn_instant_does_not_fit() -> None:
+    """The instant is reserved before anything evictable and dropped only where it alone no
+    longer fits; the running total must not keep charging for a block that was dropped."""
+    moment = Moment(at=datetime(2026, 10, 23, 9, 30, tzinfo=UTC))
+    without = _assemble(budget=BUDGET)
+    with_instant = _assemble(moment=moment, budget=BUDGET)
+    instant = with_instant.estimated_tokens - without.estimated_tokens
+
+    assembled = _assemble(moment=moment, budget=with_instant.estimated_tokens - 1)
+
+    assert instant > 0
+    assert assembled.estimated_tokens == without.estimated_tokens
+    assert assembled.estimated_tokens == count_messages(
+        serialise(assembled.messages, attachment_byte_budget=1 << 62)
+    )
+    assert all(message.content != clock_message(moment).content for message in assembled.messages)
 
 
 def test_what_was_dropped_is_recorded() -> None:
@@ -861,7 +909,7 @@ def test_retrieved_passages_are_emitted_after_the_history_they_would_invalidate(
     per-turn-varying content before shared content, which is the one thing §32.29 exists to
     forbid.
 
-    It was not a theoretical cost. Over 756 settled turns, grounded turns cached **9.6%**
+    It was not a theoretical cost. Over 766 settled turns, grounded turns cached **9.6%**
     of their input against **34.6%** for ungrounded ones — the passages invalidated the
     whole conversation behind them, and they did it on exactly the turns whose history was
     longest (`eval/economics/REPORT.md`).
