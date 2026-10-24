@@ -742,7 +742,11 @@ def fence_closed(token: Token, lines: Sequence[str]) -> bool:
     opening = _FENCE_OPENING.match(lines[start])
     if opening is None:
         return False
-    prefix = opening["prefix"]
+    # A `str`, stated: typeshed types `Match.group` (and `Match[...]`) as `str | Any`, and a
+    # receiver carrying `Any` makes `tools/unused_code` treat the *name* `.count` as reached
+    # for every class in the project — which retired a real allowance elsewhere and failed the
+    # lint gate on 2026-10-23. `lines[start]` is the opening line and the group is a `str`.
+    prefix: str = opening["prefix"]
     quotes = prefix.count(">")
     indent = len(prefix) - len(prefix.rstrip())
     closing = re.compile(
