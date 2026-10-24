@@ -1734,7 +1734,7 @@ async def test_the_lexeme_statistics_migration_counts_the_corpus_it_finds(
 async def test_the_citation_ordinal_migration_numbers_each_answers_spans_and_rolls_back(
     unmigrated_url: str,
 ) -> None:
-    """0050 is expand-only, and the fact it has to fill in is an answer's source order.
+    """0052 is expand-only, and the fact it has to fill in is an answer's source order.
 
     A citation set was ordered by `created_at`, and every citation of one answer is written
     in one transaction — so the whole set shares that instant exactly, leaving `id`, a
@@ -1756,7 +1756,7 @@ async def test_the_citation_ordinal_migration_numbers_each_answers_spans_and_rol
     document, chunk = uuid.uuid4(), uuid.uuid4()
     try:
         async with engine.begin() as connection:
-            await connection.run_sync(_run, "0049")
+            await connection.run_sync(_run, "0051")
             await connection.execute(
                 text("INSERT INTO users (id, email) VALUES (:id, 'cited@example.edu.jo')"),
                 {"id": student},
@@ -1802,7 +1802,7 @@ async def test_the_citation_ordinal_migration_numbers_each_answers_spans_and_rol
                         {"id": span, "message": message_id, "chunk": chunk},
                     )
 
-            await connection.run_sync(_run, "0050")
+            await connection.run_sync(_run, "0052")
             ordinals = {
                 row.id: row.ordinal
                 for row in (
@@ -1826,7 +1826,7 @@ async def test_the_citation_ordinal_migration_numbers_each_answers_spans_and_rol
             ).scalar_one()
             columns = await connection.run_sync(_columns, "message_citations")
 
-            await connection.run_sync(_run, "0049", downgrade=True)
+            await connection.run_sync(_run, "0051", downgrade=True)
             kept = (
                 await connection.execute(text("SELECT count(*) FROM message_citations"))
             ).scalar_one()
