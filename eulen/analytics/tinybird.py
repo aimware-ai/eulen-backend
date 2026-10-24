@@ -298,6 +298,15 @@ class CostEvent:
     estimated: bool = False
     """Whether the measure is a local estimate — a stream stopped before its usage block."""
 
+    post_turn: bool = False
+    """Whether this row is work the turn caused after answering, which its retention pays
+    for (§11.3): the memory judge, the title, the memory embedding.
+
+    **Carried because no column can stand in for it.** The purpose names the memory judge and
+    the title; the embedding shares `embedding` with an upload's chunks, which belong to
+    their turn. A reader summing a turn's retention therefore needs this flag, and every row
+    that is not post-turn work answers `false` — the identity of a sum over it."""
+
     activity: Activity = Activity.PRODUCT
     """§32.72's second dimension: which piece of work this spend belongs to.
 
@@ -390,6 +399,7 @@ class CostEvent:
             "attribution": self.attribution or "",
             "cause": self.cause or "",
             "estimated": self.estimated,
+            "post_turn": self.post_turn,
             "audio_seconds": 0,
         }
         match self.measure:
@@ -523,27 +533,43 @@ class ModelTotals:
 
 @dataclass(frozen=True, slots=True)
 class AuxiliaryShare:
-    """What the work around real turns cost, beside the turns' own answers (§32.57).
+    """What the work around real turns cost, beside the turns' own answers (§9.4, §11.3).
 
-    Every auxiliary call is charged to its turn exactly, like the answer (§18.3), so this is
-    no longer a coefficient's input: it is the monitored share of a turn's cost the student
-    did not ask for — the figure that says whether routing, remembering and titling have
-    grown relative to answering.
+    **Three buckets, because the product draws two distinctions and the report has to keep
+    both.** A turn's cost is its answer, the auxiliary calls §9.4 rule 2 enumerates
+    (routing, remembering, compacting, titling, suggesting a skill), and the post-turn work
+    those purposes cannot name — the memory embeddings, charged to the turn's retention
+    (§11.3). The first distinction is a purpose taxonomy; the second is the `post_turn` flag,
+    because an embedding carries `embedding`, a ComputePurpose that never creates a
+    generation row. Folding the embeddings into `auxiliary_cost_usd` would report them under
+    a name the architecture does not give them; leaving them out would report them as the
+    answer. So they are counted apart, and a consumer that wants "the work around the
+    answer" adds the two — no row is in more than one bucket.
+
+    Every auxiliary and post-turn call is charged to its turn exactly, like the answer
+    (§18.3), so none of this is a coefficient's input: it is the monitored share of a turn's
+    cost the student did not ask for.
     """
 
     turns: int
-    """Distinct reservations seen in the window — the denominator."""
+    """Distinct turn reservations seen in the window — the denominator."""
 
     auxiliary_calls: int
     """How many auxiliary calls those turns caused. Reported beside the cost because a
     coefficient that moved because the *number* of auxiliary calls changed is a different
     finding from one that moved because each got more expensive."""
 
+    post_turn_calls: int
+    """How many post-turn calls those turns caused that no auxiliary purpose names."""
+
     auxiliary_cost_usd: Decimal
+    post_turn_cost_usd: Decimal
+    """The memory embeddings: post-turn work outside `AUXILIARY_PURPOSES` (§11.3)."""
+
     primary_cost_usd: Decimal
-    """Everything that was not auxiliary — the turns' own generations. Carried so the
-    overhead can be read as a ratio as well as an absolute, which is the form §18.3's
-    "effective messages per window" question is actually asked in."""
+    """Everything that was neither — the turns' own generations. Carried so the overhead can
+    be read as a ratio as well as an absolute, which is the form §18.3's "effective messages
+    per window" question is actually asked in."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -607,11 +633,23 @@ class CostLedgerStream:
         self._api_url = api_url.rstrip("/") if api_url else None
         self._token = token
         self._datasource = datasource
+        self._lost_events = 0
 
     @property
     def is_configured(self) -> bool:
         """Whether both the endpoint and the token were supplied. No I/O."""
         return self._api_url is not None and self._token is not None
+
+    @property
+    def lost_events(self) -> int:
+        """Rows this stream has failed to append since it was built.
+
+        Nothing in a student's turn reads this — an append never fails one (§25.2, `record`).
+        It exists for a harness that measures a run by reading this stream: a row that never
+        arrived is a call the measurement did not see, and a calibration derived from a
+        partial stream is a hold sized below what the traffic costs.
+        """
+        return self._lost_events
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}"}
@@ -642,6 +680,7 @@ class CostLedgerStream:
             )
             response.raise_for_status()
         except (httpx2.HTTPError, httpx2.InvalidURL) as error:
+            self._lost_events += len(events)
             logger.warning(
                 "Cost-ledger append failed",
                 extra={"analytics_error": type(error).__name__, "event_count": len(events)},
@@ -869,15 +908,52 @@ class CostLedgerStream:
         )
 
     async def auxiliary_share(
-        self, *, since: date, until: date, auxiliary_purposes: frozenset[str]
+        self,
+        *,
+        since: date,
+        until: date,
+        auxiliary_purposes: frozenset[str],
+        turn_actions: frozenset[str],
     ) -> AuxiliaryShare | None:
-        """Auxiliary spend against the turns that caused it (§32.57).
+        """A turn's cost split into its answer, its auxiliary calls and its post-turn work
+        (§9.4, §11.3, §18.6).
 
-        Every auxiliary call carries the **triggering turn's** `reservation_id` (§18.6), so
-        grouping the stream by purpose over a set of reservations separates what a turn's own
-        answer cost from what the work around it cost. Restricted to user-attributed model
-        calls: a platform call has no turn to be an overhead *of*, and a vendor call a turn
-        caused is a different measure from the model work this share describes.
+        Every auxiliary and post-turn call carries the **triggering turn's**
+        `reservation_id` (§18.6), so grouping the stream over a set of reservations separates
+        what a turn's own answer cost from what the work around it cost.
+
+        **A turn is a message, not every reservation in the window.** `turns` counts
+        reservations whose `action` is one the caller names as a turn, because the work this
+        share measures is the post-turn retention only a message's turn is given (§11.3) — a
+        memory-panel embedding or a library indexing run opens a reservation of its own, and is
+        neither a turn nor the overhead of one. Counting them would make the share fall as
+        traffic unrelated to conversations grew. Post-turn rows carry their turn's action
+        (`_stream_lines(written, entry.action, …)`), so the judge, the title and both
+        embeddings stay on the turn they belong to.
+
+        **Three buckets, from one expression, so no row is counted twice.** `auxiliary` is a
+        purpose taxonomy — the five purposes §9.4 rule 2 enumerates — and no embedding carries
+        one: an embedding is `embedding`, a ComputePurpose. So a row is auxiliary by purpose
+        first; what is left is post-turn work (the memory embeddings §11.3 says the retention
+        pays for) or the answer itself. The bucket is written once and interpolated into every
+        aggregate, which is what keeps the three sums a partition rather than three
+        independent guesses at one.
+
+        Rows written before `post_turn` existed read as false, so a window spanning that
+        deploy counts their embeddings as primary: a classification that was never recorded
+        cannot be recovered here.
+
+        **`post_turn` has to be a boolean or numeric column**, receiving the row's JSON
+        `true`/`false` — the shape `estimated` already has. Declared as `String` the predicate
+        is a type mismatch and the query fails; that returns `None` below, so the report says
+        it could not measure. Nothing here degrades into a measured zero.
+
+        Restricted to **student-attributed** model calls. A call Eulen absorbed is not part of
+        what the student paid, a call with no triggering turn has no turn to be an overhead
+        *of*, and a vendor call a turn caused is a different measure from the model work this
+        share describes. Rows written before `attribution` existed backfill empty, which is
+        neither `platform` nor a claim about who paid, and are kept — the same reading
+        `MODEL_CALL_ROWS` gives its own history.
 
         Returns `None` when Tinybird is not configured or does not answer — an unmeasured
         share, not a measured zero.
@@ -885,18 +961,30 @@ class CostLedgerStream:
         if not self.is_configured:
             return None
 
-        auxiliary = ", ".join(f"'{purpose}'" for purpose in sorted(auxiliary_purposes))
+        if not turn_actions:
+            # An overhead share is over turns; without them the query would name no action,
+            # and a figure that measured something else would still be labelled `turns`.
+            raise ValueError("An auxiliary share is over turns; no turn actions were given.")
+
+        turns = ", ".join(f"'{action}'" for action in sorted(turn_actions))
+        if auxiliary_purposes:
+            auxiliary = ", ".join(f"'{purpose}'" for purpose in sorted(auxiliary_purposes))
+            bucket = f"multiIf(purpose IN ({auxiliary}), 1, coalesce(post_turn, 0) = 1, 2, 3)"
+        else:
+            bucket = "multiIf(coalesce(post_turn, 0) = 1, 2, 3)"
         query = (
             "SELECT countDistinct(reservation_id) AS turns, "
-            f"sumIf(toDecimal128(real_cost_usd, 10), purpose IN ({auxiliary})) "
-            "AS auxiliary_cost_usd, "
-            f"sumIf(toDecimal128(real_cost_usd, 10), purpose NOT IN ({auxiliary})) "
-            "AS primary_cost_usd, "
-            f"countIf(purpose IN ({auxiliary})) AS auxiliary_calls "
+            f"sumIf(toDecimal128(real_cost_usd, 10), {bucket} = 1) AS auxiliary_cost_usd, "
+            f"countIf({bucket} = 1) AS auxiliary_calls, "
+            f"sumIf(toDecimal128(real_cost_usd, 10), {bucket} = 2) AS post_turn_cost_usd, "
+            f"countIf({bucket} = 2) AS post_turn_calls, "
+            f"sumIf(toDecimal128(real_cost_usd, 10), {bucket} = 3) AS primary_cost_usd "
             f"FROM {self._datasource} "
             f"WHERE toDate(occurred_at) >= toDate('{since.isoformat()}') "
             f"AND toDate(occurred_at) <= toDate('{until.isoformat()}') "
             "AND user_id IS NOT NULL AND reservation_id IS NOT NULL "
+            f"AND action IN ({turns}) "
+            "AND attribution != 'platform' "
             f"AND {MODEL_CALL_ROWS} "
             "FORMAT JSON"
         )
@@ -907,7 +995,9 @@ class CostLedgerStream:
         return AuxiliaryShare(
             turns=int(row.get("turns") or 0),
             auxiliary_calls=int(row.get("auxiliary_calls") or 0),
+            post_turn_calls=int(row.get("post_turn_calls") or 0),
             auxiliary_cost_usd=Decimal(str(row.get("auxiliary_cost_usd") or "0")),
+            post_turn_cost_usd=Decimal(str(row.get("post_turn_cost_usd") or "0")),
             primary_cost_usd=Decimal(str(row.get("primary_cost_usd") or "0")),
         )
 

@@ -17,7 +17,9 @@ rather than serve a student at a cost nobody can state.
 it started. An entry is never edited: its economic content is hashed into a `version` that
 every ledger line records, and `catalog.lock` pins those versions in file order so a changed
 or deleted entry fails the suite. Correcting a price is appending a new entry for the same
-key with a later `effective_from` — which is also exactly what a provider's price change is.
+key with a later `effective_from` — which is also exactly what a provider's price change is —
+and `--lock`, the sanctioned writer, refuses one dated at or before the entry it supersedes,
+because that would reprice instants already charged.
 
 **Exact by construction.** Rates are validated to at most four decimal places, so a token
 cost `tokens × rate ÷ 1,000,000` is exact at the ledger's ten decimal places
@@ -30,6 +32,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 import tomllib
 from collections.abc import Mapping, Sequence
@@ -51,6 +54,9 @@ SCHEMA: Final = 1
 
 MAX_RATE_PLACES: Final = 4
 """The most decimal places a rate may carry — the bound that keeps every cost exact."""
+
+_VERSION: Final = re.compile(r"[0-9a-f]{12}")
+"""The exact shape `_version` produces, and the only thing `catalog.lock` may pin."""
 
 _MILLION: Final = Decimal(1_000_000)
 _THOUSAND: Final = Decimal(1000)
@@ -234,6 +240,11 @@ class PriceCatalog:
                     f"{vendor_price.effective_from.isoformat()}."
                 )
             seen_vendors.add(vendor_identity)
+
+    @property
+    def entries(self) -> tuple[CataloguedPrice, ...]:
+        """Every entry, in file order — models then vendors."""
+        return self._all
 
     @property
     def versions(self) -> tuple[str, ...]:
@@ -448,9 +459,22 @@ def default_catalog() -> PriceCatalog:
 
 
 def locked_versions(path: Path = LOCK_PATH) -> tuple[str, ...]:
-    """The versions `catalog.lock` pins, in file order, ignoring comments."""
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return tuple(line.strip() for line in lines if line.strip() and not line.startswith("#"))
+    """The versions `catalog.lock` pins, in file order.
+
+    A line's pin is the text before the first `#`: the file's header and any note beside a
+    pin are commentary, not versions. Everything else must be exactly one 12-hex version —
+    the shape `_version` produces — so a lock that has been hand-edited into nonsense fails
+    here rather than silently pinning nothing and letting the catalog drift.
+    """
+    pins: list[str] = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        pin = line.split("#", 1)[0].strip()
+        if not pin:
+            continue
+        if not _VERSION.fullmatch(pin):
+            raise CatalogError(f"{path.name}:{number}: {pin!r} is not a 12-hex entry version")
+        pins.append(pin)
+    return tuple(pins)
 
 
 def lock_violations(catalog: PriceCatalog, locked: Sequence[str]) -> list[str]:
@@ -460,13 +484,84 @@ def lock_violations(catalog: PriceCatalog, locked: Sequence[str]) -> list[str]:
     its version and deleting one removes it, and either would orphan the ledger lines priced
     against it. Position is not compared — TOML keeps array-of-tables order only within one
     table, so a model appended after the vendors is still an append.
+
+    Presence alone is not append-only. A new entry for a key the catalog already prices must
+    be effective strictly after the **latest** `effective_from` already pinned for that key —
+    the last instant its pinned entries cover — rather than after the entry in force at the
+    new entry's own date; one dated at or before that latest instant rewrites prices for an
+    instant the catalog has already priced. `backdated_entries` states that half.
     """
     current = set(catalog.versions)
-    return [
+    gone = [
         f"pinned entry {version} is gone: an existing entry was edited or removed"
         for version in locked
         if version not in current
     ]
+    return [*gone, *backdated_entries(catalog, locked)]
+
+
+def backdated_entries(catalog: PriceCatalog, locked: Sequence[str]) -> list[str]:
+    """New entries that would price an instant the catalog has already priced.
+
+    An entry whose version is not pinned is new. New is not the same as harmless: appending a
+    rate for a key the catalog already prices, dated at or before the last instant that key's
+    pinned entries already cover, would make the catalog price a span it has already priced.
+    The comparison is against the **latest** pinned `effective_from` for the key, not against
+    the entry in force at the new entry's own date: a date can be later than the entry in
+    force there — landing in the gap between two pinned entries — and still fall inside the
+    span the later of them prices. A key the catalog has never priced may start at any date —
+    no charge ever depended on it, and `readiness` already refuses to serve a model with no
+    entry in force — so only an already-pinned key is compared.
+
+    **The rule is about spans, not about the clock.** A new entry dated after the latest
+    pinned one but before now is accepted, because the latest pinned entry has already priced
+    the instants after it. Already-charged lines are not rewritten by that — each ledger line
+    pins the version it was charged against — but the catalog's answer for those instants
+    changes, so an append that is meant to describe the *future* should be dated in it.
+
+    **And it compares the batch to the lock, not to itself.** Several new entries for one key
+    in a single `--lock` run are each measured against the pinned maximum; appending them
+    out of date order is a catch-up, and once pinned the latest is what the next append must
+    follow. That is also why a pinned entry dated in the future makes every earlier date
+    unappendable until then: it is already the last instant the key covers.
+
+    The rule binds at append time, under `--lock`, the sanctioned writer. It is not a defence
+    against someone editing `catalog.lock` by hand, and a missing lock pins for the first
+    time and compares nothing — deleting it forges the audit record the rule reads, the same
+    act by a different route.
+    """
+    pinned = set(locked)
+    latest_model: dict[ModelKey, datetime] = {}
+    latest_vendor: dict[Vendor, datetime] = {}
+    for price in catalog.entries:
+        if price.version not in pinned:
+            continue
+        if isinstance(price, ModelPrice):
+            seen = latest_model.get(price.key)
+            if seen is None or price.effective_from > seen:
+                latest_model[price.key] = price.effective_from
+        else:
+            seen_vendor = latest_vendor.get(price.vendor)
+            if seen_vendor is None or price.effective_from > seen_vendor:
+                latest_vendor[price.vendor] = price.effective_from
+
+    problems: list[str] = []
+    for price in catalog.entries:
+        if price.version in pinned:
+            continue
+        if isinstance(price, ModelPrice):
+            label = f"{price.key.provider}/{price.key.model} ({price.key.service_tier})"
+            in_force = latest_model.get(price.key)
+        else:
+            label = f"vendor {price.vendor.value}"
+            in_force = latest_vendor.get(price.vendor)
+        if in_force is not None and price.effective_from <= in_force:
+            problems.append(
+                f"new entry for {label} is effective {price.effective_from.isoformat()}, not "
+                f"after the {in_force.isoformat()} already catalogued: an append may only "
+                "price instants nothing has priced yet"
+            )
+    return problems
 
 
 _LOCK_HEADER: Final = (
@@ -484,8 +579,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     action.add_argument("--lock", action="store_true")
     arguments = parser.parse_args(argv)
 
-    catalog = load(CATALOG_PATH)
-    locked = locked_versions(LOCK_PATH) if LOCK_PATH.exists() else ()
+    try:
+        catalog = load(CATALOG_PATH)
+        locked = locked_versions(LOCK_PATH) if LOCK_PATH.exists() else ()
+    except CatalogError as failure:
+        sys.stderr.write(f"{failure}\n")
+        return 1
     problems = lock_violations(catalog, locked)
     if problems:
         for problem in problems:
@@ -520,6 +619,7 @@ __all__ = [
     "UnpricedModelError",
     "UnpricedVendorError",
     "VendorPrice",
+    "backdated_entries",
     "default_catalog",
     "load",
     "lock_violations",
