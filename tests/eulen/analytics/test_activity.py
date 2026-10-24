@@ -242,6 +242,7 @@ async def test_every_activity_is_summable_on_its_own_over_a_seeded_stream() -> N
     totals = await stream(totals_transport(seeded)).activity_totals(
         since=date(2026, 8, 6), until=date(2026, 9, 6)
     )
+    assert totals is not None
     by_activity = {total.activity: total for total in totals}
 
     bakeoff = by_activity[Activity.OCR_BAKEOFF]
@@ -282,6 +283,7 @@ async def test_unpriced_vendor_units_are_reported_beside_the_dollar_total() -> N
         )
     ).activity_totals(since=date(2026, 9, 1), until=date(2026, 9, 6))
 
+    assert totals is not None
     (measured,) = totals
     assert measured.real_cost_usd == Decimal(0)
     assert measured.unpriced_vendor_units == 400
@@ -323,6 +325,7 @@ async def test_an_unrecognised_activity_is_skipped_rather_than_folded_into_a_kno
         )
     ).activity_totals(since=date(2026, 9, 1), until=date(2026, 9, 6))
 
+    assert totals is not None
     assert [total.activity for total in totals] == [Activity.PRODUCT]
 
 
@@ -334,7 +337,7 @@ async def test_an_unconfigured_stream_reports_no_measurement_rather_than_zero() 
         await stream(transport, configured=False).activity_totals(
             since=date(2026, 9, 1), until=date(2026, 9, 6)
         )
-        == ()
+        is None
     )
 
 

@@ -92,6 +92,21 @@ async def register(*, days: int) -> tuple[int, dict[str, Any]]:
         totals = await stream.activity_totals(since=since, until=until)
         vendors = await stream.vendor_totals(since=since, until=until)
 
+    if totals is None or vendors is None:
+        # Configured but did not answer. Distinct from the branch above and from an empty
+        # window: the stream exists and could not be read, so every figure below would be
+        # a fabricated zero — and `fully_priced` a claim nothing supports.
+        return EXIT_UNMEASURED, {
+            "report": "register",
+            "since": since.isoformat(),
+            "until": until.isoformat(),
+            "error": (
+                "§25.2's stream is configured but did not answer, so this window cannot be "
+                "reported. A register of zeros would assert that nothing was spent, which "
+                "is a different fact from having measured nothing."
+            ),
+        }
+
     measured = {total.activity: total for total in totals}
     by_activity: dict[Activity, list[VendorTotals]] = {}
     for row in vendors:

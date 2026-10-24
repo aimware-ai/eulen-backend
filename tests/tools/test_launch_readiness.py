@@ -356,6 +356,41 @@ async def test_the_register_reports_no_measurement_rather_than_zero(
     assert "error" in payload
 
 
+async def test_the_register_reports_no_measurement_when_the_stream_does_not_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Configured and unreachable is the failure this report must not dress as a zero.
+
+    A register of `$0.00` per activity with `fully_priced: true` and exit 0 is
+    indistinguishable from a month with no spend, and it is the month where something is
+    wrong that a founder would be reading the register about.
+    """
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503)
+
+    from eulen.analytics.tinybird import CostLedgerStream
+
+    monkeypatch.setattr(
+        ledger, "load_settings", lambda _environment: load_settings(Environment.TEST)
+    )
+    monkeypatch.setattr(
+        ledger,
+        "build_cost_ledger_stream",
+        lambda _settings, _http: CostLedgerStream(
+            httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+            api_url="https://api.tinybird.example",
+            token="p.test",
+            datasource="eulen_cost_ledger",
+        ),
+    )
+
+    status, payload = await ledger.register(days=30)
+
+    assert status == ledger.EXIT_UNMEASURED
+    assert "did not answer" in payload["error"]
+
+
 async def test_the_overhead_is_the_share_of_a_turns_cost_its_answer_was_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

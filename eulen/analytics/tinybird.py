@@ -695,7 +695,9 @@ class CostLedgerStream:
             real_cost_usd=Decimal(str(row.get("real_cost_usd") or "0")),
         )
 
-    async def activity_totals(self, *, since: date, until: date) -> tuple[ActivityTotals, ...]:
+    async def activity_totals(
+        self, *, since: date, until: date
+    ) -> tuple[ActivityTotals, ...] | None:
         """§18.9's register over a window, one row per `activity` (§32.72).
 
         **This is what turns the register from an inventory into a number.** Every Group D
@@ -707,9 +709,11 @@ class CostLedgerStream:
         `until` is inclusive, because the caller thinks in whole days and a half-open
         upper bound on a date is the kind of off-by-one nobody notices in an aggregate.
 
-        Returns an empty tuple when Tinybird is not configured or does not answer, which
-        a caller reports as "no measurement" rather than as "no spend". The two are not
-        the same fact and a zero would assert the wrong one.
+        **`None` when the sink is unconfigured or does not answer, `()` when it answered and
+        the window held no rows.** The two are not the same fact — "nothing was spent" is a
+        measurement, "nothing could be read" is not — and returning `()` for both let the
+        register print a total of zero and `fully_priced: true` for a stream it had failed to
+        read. Same rule `daily_totals` already states for the same reason.
 
         **Both cost shapes, counted apart and summed together.** The dollar column spans
         every row because that is the question; the token and unit columns are computed
@@ -720,7 +724,7 @@ class CostLedgerStream:
         keeps `model_calls` from counting page reads.
         """
         if not self.is_configured:
-            return ()
+            return None
 
         query = (
             f"SELECT activity, countIf({MODEL_CALL_ROWS}) AS model_calls, "
@@ -738,7 +742,7 @@ class CostLedgerStream:
         )
         rows = await self._rows(query)
         if rows is None:
-            return ()
+            return None
 
         totals: list[ActivityTotals] = []
         for row in rows:
@@ -765,7 +769,7 @@ class CostLedgerStream:
             )
         return tuple(totals)
 
-    async def vendor_totals(self, *, since: date, until: date) -> tuple[VendorTotals, ...]:
+    async def vendor_totals(self, *, since: date, until: date) -> tuple[VendorTotals, ...] | None:
         """What each activity consumed from each vendor over a window (§18.9 Groups C, F).
 
         **The breakdown that makes a vendor-billed figure checkable.** `activity_totals`
@@ -777,11 +781,13 @@ class CostLedgerStream:
         Restricted to vendor rows. A model call has no vendor, and grouping it under the
         empty string would invent a seventh vendor named nothing.
 
-        Empty tuple for an unconfigured or unreachable sink, on the same "no measurement is
-        not no spend" rule as every other read here.
+        `None` for an unconfigured or unreachable sink and `()` for one that answered with
+        no vendor rows, on the same rule `activity_totals` states: the register reads this
+        to decide `fully_priced`, and an empty tuple for a failed read would let it call an
+        unreadable window fully priced.
         """
         if not self.is_configured:
-            return ()
+            return None
 
         query = (
             "SELECT activity, vendor, vendor_unit, count() AS calls, "
@@ -797,7 +803,7 @@ class CostLedgerStream:
         )
         rows = await self._rows(query)
         if rows is None:
-            return ()
+            return None
 
         totals: list[VendorTotals] = []
         for row in rows:
@@ -829,15 +835,19 @@ class CostLedgerStream:
             )
         return tuple(totals)
 
-    async def model_totals(self, *, since: date, until: date) -> tuple[ModelTotals, ...]:
+    async def model_totals(self, *, since: date, until: date) -> tuple[ModelTotals, ...] | None:
         """Each served model's consumption and catalogued cost over a window.
 
         Rows written before the stream carried a model have none and are grouped under an
         empty name rather than dropped, so the invoice comparison shows how much of the
-        window predates the dimension. Empty where the stream cannot be read.
+        window predates the dimension.
+
+        `None` where the stream cannot be read, `()` where it answered and held no rows: the
+        invoice comparison would otherwise state that a readable window recorded nothing,
+        which is a divergence rather than a missing measurement.
         """
         if not self.is_configured:
-            return ()
+            return None
         query = (
             "SELECT provider, model, count() AS calls, "
             "sum(input_tokens) AS input_tokens, "
@@ -853,7 +863,7 @@ class CostLedgerStream:
         )
         rows = await self._rows(query)
         if rows is None:
-            return ()
+            return None
         return tuple(
             ModelTotals(
                 provider=str(row.get("provider") or ""),

@@ -51,17 +51,37 @@ async def test_depth_bands_refuse_a_language_that_is_not_the_products() -> None:
 
 
 async def test_an_unmeasurable_read_is_not_an_empty_measurement() -> None:
+    """`None` for every read whose caller would otherwise state a figure.
+
+    `depth_bands` returns `()` for both, and that is left alone: its one caller reports
+    "unmeasured" either way, so the tuple conflates nothing there. The register and the
+    invoice comparison are different — both would turn an unread window into a measured
+    one, so the reads feeding them must distinguish the two.
+    """
     unconfigured = stream(totals_transport([]), configured=False)
     refused = stream(_refusing())
 
     assert await unconfigured.depth_bands(since=SINCE, until=UNTIL) == ()
     assert await refused.depth_bands(since=SINCE, until=UNTIL) == ()
-    assert await unconfigured.vendor_totals(since=SINCE, until=UNTIL) == ()
-    assert await refused.vendor_totals(since=SINCE, until=UNTIL) == ()
+    assert await unconfigured.activity_totals(since=SINCE, until=UNTIL) is None
+    assert await refused.activity_totals(since=SINCE, until=UNTIL) is None
+    assert await unconfigured.vendor_totals(since=SINCE, until=UNTIL) is None
+    assert await refused.vendor_totals(since=SINCE, until=UNTIL) is None
+    assert await unconfigured.model_totals(since=SINCE, until=UNTIL) is None
+    assert await refused.model_totals(since=SINCE, until=UNTIL) is None
     assert (
         await refused.auxiliary_share(since=SINCE, until=UNTIL, auxiliary_purposes=frozenset())
         is None
     )
+
+
+async def test_a_read_that_answered_with_no_rows_is_an_empty_measurement() -> None:
+    """The other half of the distinction: an empty window is a fact, not a failure."""
+    answered = stream(totals_transport([]))
+
+    assert await answered.activity_totals(since=SINCE, until=UNTIL) == ()
+    assert await answered.vendor_totals(since=SINCE, until=UNTIL) == ()
+    assert await answered.model_totals(since=SINCE, until=UNTIL) == ()
 
 
 async def test_the_auxiliary_share_reads_a_single_row_or_none() -> None:
@@ -101,4 +121,5 @@ async def test_a_vendor_row_this_build_does_not_know_is_skipped_not_coerced() ->
 
     totals = await stream(totals_transport(rows)).vendor_totals(since=SINCE, until=UNTIL)
 
+    assert totals is not None
     assert [(total.vendor.value, total.calls) for total in totals] == [("brave", 3)]
