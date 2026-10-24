@@ -198,7 +198,6 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
             directory,
             languages,
             judge_model=settings.inference_model,
-            embedding_model=tier2.JUDGE_EMBEDDING_MODEL,
         )
     except (AttributeError, TypeError, ValueError) as malformed:
         return EXIT_UNRUNNABLE, {
@@ -234,7 +233,6 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
     metrics = tier2.build_judge(
         client=client.client,
         model=settings.inference_model,
-        embedding_model=tier2.JUDGE_EMBEDDING_MODEL,
     )
     # A file the gate cannot read is a broken gate, not a quality regression: an uncaught
     # exception exits `1`, which is `EXIT_BREACH`.
@@ -391,7 +389,6 @@ def main(argv: list[str] | None = None) -> int:
         tier2.ArabicJudgeUnvalidatedError,
         tier2.JudgeConfigurationChangedError,
         tier2.JudgeNotCalibratedError,
-        tier2.MetricsUnavailableError,
     ) as unvalidated:
         print(json.dumps({"tier": 2, "error": str(unvalidated)}))  # noqa: T201
         return EXIT_UNRUNNABLE
