@@ -177,9 +177,8 @@ async def test_the_nightly_job_reconciles_yesterday_and_schedules_tomorrow(
 
     async def reconcile(session: Any, sink: Any, day: date) -> reconciliation.Reconciliation:
         seen.append(day)
-        return reconciliation.Reconciliation(
-            day=day, ledger=await reconciliation.ledger_totals(session, day), stream=None
-        )
+        ledger = await reconciliation.ledger_totals(session, day)
+        return reconciliation.Reconciliation(day=day, ledger=ledger, stream=ledger)
 
     monkeypatch.setattr(reconciliation, "reconcile", reconcile)
 
@@ -187,7 +186,7 @@ async def test_the_nightly_job_reconciles_yesterday_and_schedules_tomorrow(
 
     expected = (datetime.now(UTC) - reconciliation.RECONCILIATION_DELAY).date() - timedelta(days=1)
     assert seen == [expected]
-    assert outcome == f"{expected.isoformat()} unreconciled"
+    assert outcome == f"{expected.isoformat()} reconciled"
     async with database.session() as session:
         rows = (
             (
@@ -198,4 +197,80 @@ async def test_the_nightly_job_reconciles_yesterday_and_schedules_tomorrow(
             .scalars()
             .all()
         )
-    assert len(rows) == 1
+    # The successor row and nothing else: a reconciled day leaves no retry behind.
+    assert [row.reference for row in rows] == [analytics_jobs.RECONCILE_COST_LEDGER]
+
+
+async def test_a_day_the_stream_could_not_be_read_for_is_retried(
+    database: Database, database_settings: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The successor row advances to the next day whatever this run found, so an
+    unreconciled day would never be looked at again — the retry is what makes it
+    recoverable rather than lost."""
+    from tests.eulen.analytics.test_jobs import collaborators, context
+
+    jobs = collaborators(database, database_settings)
+    started = datetime.now(UTC)
+    seen: list[date] = []
+
+    async def unreadable(session: Any, sink: Any, day: date) -> reconciliation.Reconciliation:
+        seen.append(day)
+        ledger = await reconciliation.ledger_totals(session, day)
+        return reconciliation.Reconciliation(day=day, ledger=ledger, stream=None)
+
+    monkeypatch.setattr(reconciliation, "reconcile", unreadable)
+
+    outcome = await analytics_jobs.reconcile_cost_ledger(context(jobs))
+
+    day = (datetime.now(UTC) - reconciliation.RECONCILIATION_DELAY).date() - timedelta(days=1)
+    assert outcome == f"{day.isoformat()} unreconciled"
+    async with database.session() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(DueWork).where(DueWork.kind == analytics_jobs.RECONCILE_COST_LEDGER)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    retry = f"{analytics_jobs.RECONCILE_COST_LEDGER}:{day.isoformat()}"
+    assert {row.reference for row in rows} == {analytics_jobs.RECONCILE_COST_LEDGER, retry}
+    [retrying] = [row for row in rows if row.reference == retry]
+    assert abs(retrying.next_run_at - (started + analytics_jobs.RECONCILE_RETRY_INTERVAL)) < (
+        timedelta(seconds=10)
+    )
+
+    # Dispatched later, the retry reconciles the day its reference names — not the day
+    # that would be recomputed from the clock by the time the stream reads again.
+    missed = day - timedelta(days=6)
+    await analytics_jobs.reconcile_cost_ledger(
+        context(jobs),
+        _due_work_reference=f"{analytics_jobs.RECONCILE_COST_LEDGER}:{missed.isoformat()}",
+    )
+    assert seen == [day, missed]
+
+
+async def test_a_reference_that_names_no_day_falls_back_to_the_recurring_day(
+    database: Database, database_settings: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reference written by anything other than the retry is not a day, and reconciling
+    is read-only — so the fallback is the day the recurring row means, never a guess."""
+    from tests.eulen.analytics.test_jobs import collaborators, context
+
+    jobs = collaborators(database, database_settings)
+    seen: list[date] = []
+
+    async def reconcile(session: Any, sink: Any, day: date) -> reconciliation.Reconciliation:
+        seen.append(day)
+        ledger = await reconciliation.ledger_totals(session, day)
+        return reconciliation.Reconciliation(day=day, ledger=ledger, stream=ledger)
+
+    monkeypatch.setattr(reconciliation, "reconcile", reconcile)
+
+    await analytics_jobs.reconcile_cost_ledger(
+        context(jobs), _due_work_reference=f"{analytics_jobs.RECONCILE_COST_LEDGER}:not-a-day"
+    )
+
+    expected = (datetime.now(UTC) - reconciliation.RECONCILIATION_DELAY).date() - timedelta(days=1)
+    assert seen == [expected]

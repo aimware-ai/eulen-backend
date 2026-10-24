@@ -1,13 +1,14 @@
-"""§23 and §25's background work: the outbox drain, health telemetry, usage rollups, and
-the account export.
+"""§23 and §25's background work: the outbox drain, health telemetry, usage rollups, the
+cost-ledger reconciliation, and the account export.
 
-Four jobs, and each one is on the queue its shape belongs to (§24.1):
+Five jobs, and each one is on the queue its shape belongs to (§24.1):
 
 | Job | Queue | Why |
 |---|---|---|
 | `deliver_outbound_events` | scheduled | A recurring drain; delivery is at-least-once (§23.3) |
 | `snapshot_health` | scheduled | §25.3's metrics, and §23.2's `system.health_snapshot` |
 | `roll_usage_windows` | scheduled | §4.5's usage rollups, and §23.2's `usage.window_summary` |
+| `reconcile_cost_ledger` | scheduled | §25.2's two halves, checked a day at a time |
 | `run_account_export` | long-running | A complete account record is minutes, not seconds (§25.4) |
 
 **Every one is idempotent, because §24.3 assumes at-least-once execution.** The drain
@@ -35,7 +36,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 
 from sqlalchemy import select
@@ -65,7 +66,7 @@ SNAPSHOT_HEALTH: Final = "snapshot_health"
 ROLL_USAGE_WINDOWS: Final = "roll_usage_windows"
 RECONCILE_COST_LEDGER: Final = "reconcile_cost_ledger"
 RUN_ACCOUNT_EXPORT: Final = "run_account_export"
-"""The four job names, each the same string in the ARQ registry and in `due_work.kind`."""
+"""The five job names, each the same string in the ARQ registry and in `due_work.kind`."""
 
 CONTEXT_ANALYTICS: Final = "analytics"
 """Key under which the worker parks these jobs' collaborators."""
@@ -112,6 +113,16 @@ USAGE_ROLLUP_FOLLOW_UP: Final = timedelta(seconds=1)
 
 The same second `DRAIN_FOLLOW_UP` uses: a chain whose next link is already known should
 not wait an hour for it.
+"""
+
+RECONCILE_RETRY_INTERVAL: Final = timedelta(minutes=15)
+"""How soon a day whose stream could not be read is tried again.
+
+The reconciliation already waits `RECONCILIATION_DELAY` for the day's last appends to
+land, so a stream read that still fails is a transport or availability problem rather
+than a timing one — and the nightly row advances to the next day regardless, which is
+why the retry has to exist at all. Fifteen minutes reconciles the day within the hour
+once the stream reads again; while it does not, the cost is one read per interval.
 """
 
 
@@ -245,11 +256,27 @@ async def snapshot_health(ctx: dict[str, Any]) -> str:
     return f"{len(breaches)}"
 
 
-async def reconcile_cost_ledger(ctx: dict[str, Any]) -> str:
+async def reconcile_cost_ledger(
+    ctx: dict[str, Any],
+    _due_work_id: str | None = None,
+    *,
+    _due_work_reference: str | None = None,
+) -> str:
     """Reconcile yesterday's cost ledger against its stream (§25.2), then schedule tomorrow's.
 
     The day is the one that ended at least `RECONCILIATION_DELAY` ago, so a run the
     dispatcher starts late still checks the day it was scheduled for.
+
+    **A day whose stream could not be read is retried rather than skipped.** The
+    successor row advances to the next day whatever this run found, so an unreconciled
+    day would otherwise never be looked at again — and noticing a stream that lost an
+    append is the entire purpose of the job. The retry is a second row whose **reference
+    carries the day**, so it can run after midnight has moved "yesterday" on and still
+    reconcile the day it was scheduled for rather than whichever day is most recent when
+    it finally runs.
+
+    `_due_work_id` is accepted and not read: `scheduler.Dispatcher._dispatch` always
+    passes it, and the row's identity is not something this job needs.
     """
     jobs = _jobs(ctx)
     now = datetime.now(UTC)
@@ -259,12 +286,40 @@ async def reconcile_cost_ledger(ctx: dict[str, Any]) -> str:
             reconciliation.next_run(now),
             reference=RECONCILE_COST_LEDGER,
         )
-    day = (now - reconciliation.RECONCILIATION_DELAY).date() - timedelta(days=1)
+    day = _reconcile_day(_due_work_reference, now)
     async with jobs.database.session() as session:
         result = await reconciliation.reconcile(session, jobs.credits.stream, day)
     if result.stream is None:
+        async with jobs.database.session() as session:
+            await DueWorkRepository(session).ensure_scheduled(
+                RECONCILE_COST_LEDGER,
+                now + RECONCILE_RETRY_INTERVAL,
+                reference=f"{RECONCILE_COST_LEDGER}:{day.isoformat()}",
+            )
         return f"{day.isoformat()} unreconciled"
     return f"{day.isoformat()} {'reconciled' if result.reconciled else 'disagrees'}"
+
+
+def _reconcile_day(reference: str | None, now: datetime) -> date:
+    """The day this run reconciles.
+
+    The recurring row names no day, so it reconciles the day that ended at least
+    `reconciliation.RECONCILIATION_DELAY` ago. A retry row names its day in its reference,
+    because it exists for a day the stream could not be read for and may run well after
+    that day stopped being yesterday.
+
+    A reference this cannot read — one written by anything other than the retry below —
+    falls back to the recurring row's day rather than guessing, the same way
+    `_cursor_from_reference` falls back to the start of the roster. Reconciling is
+    read-only, so a run of the wrong day costs a read rather than a wrong number.
+    """
+    prefix = f"{RECONCILE_COST_LEDGER}:"
+    if reference is not None and reference.startswith(prefix):
+        try:
+            return date.fromisoformat(reference[len(prefix) :])
+        except ValueError:
+            pass
+    return (now - reconciliation.RECONCILIATION_DELAY).date() - timedelta(days=1)
 
 
 def _window_key(now: datetime, interval: timedelta) -> str:
