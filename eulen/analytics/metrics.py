@@ -289,10 +289,22 @@ async def _citation_failures(
 
 
 async def _hold_overruns(session: AsyncSession, *, since: datetime, until: datetime) -> Rate:
-    """§18.5's hold sizing, observed: how many settled actions cost more than they held."""
+    """§18.5's hold sizing, observed: how many settled actions cost more than they held.
+
+    **The charge is compared against the hold, not `overrun_credits` against zero.** At
+    settle the two agree by construction — `ledger.settle` writes
+    `overrun_credits = max(0, charged - held)` — but a turn keeps a retention back for its
+    post-turn work (§11.3), and `ledger.charge_retention` adds that work's cost to
+    `charged_credits` as it lands and never touches `overrun_credits`. Reading the stored
+    column therefore missed every action whose post-turn work was what pushed it past its
+    hold: the hold was too tight, the student was charged the difference, and the metric
+    that exists to notice holds sized too tight reported nothing.
+    """
     row = await session.execute(
         select(
-            func.count(case((CreditLedgerEntry.overrun_credits > 0, 1))),
+            func.count(
+                case((CreditLedgerEntry.charged_credits > CreditLedgerEntry.held_credits, 1))
+            ),
             func.count(),
         )
         .select_from(CreditLedgerEntry)

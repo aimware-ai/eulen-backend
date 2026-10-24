@@ -20,6 +20,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts import ledger
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus, Pool
 from eulen.accounts.models import User
 from eulen.accounts.pricing.units import CREDIT_USD
@@ -275,6 +276,35 @@ async def test_the_overrun_rate_counts_actions_charged_beyond_their_hold(
     assert snapshot.settlements == 4
     assert (snapshot.hold_overruns.numerator, snapshot.hold_overruns.denominator) == (1, 4)
     assert any("hold_overrun_rate" in breach for breach in snapshot.breaches())
+
+
+async def test_post_turn_work_that_outgrows_the_retention_is_an_overrun(
+    session: AsyncSession,
+) -> None:
+    """§18.6's overrun is charged after the turn has settled, so it must still be seen.
+
+    The turn held 6 and was settled for 3 plus a retained 3 — exactly its hold, no overrun
+    at settle, and `overrun_credits` frozen at zero. Its post-turn work then cost 4 against
+    a retention of 3: `ledger.charge_retention` puts the whole 4 on `charged_credits` and
+    debits the uncovered 1 from the source, and never touches `overrun_credits`. Comparing
+    the charge against the hold is what notices the hold was 1 credit too tight; reading
+    the stored column would say this action fit.
+    """
+    user = await account(session)
+    entry = settled_row(user, Action.LOW_REASONING_MESSAGE, Decimal(6), Decimal(3))
+    entry.retained_credits = Decimal(3)
+    entry.retention_charged_credits = Decimal(0)
+    session.add(entry)
+    await session.flush()
+
+    charge = await ledger.charge_retention(
+        session, reservation_id=entry.reservation_id, amount=Decimal(4)
+    )
+
+    assert charge is not None
+    assert charge.debited_credits == Decimal(1)
+    snapshot = await metrics.collect(session, None, now=now())
+    assert (snapshot.hold_overruns.numerator, snapshot.hold_overruns.denominator) == (1, 1)
 
 
 async def test_the_absorbed_share_includes_what_released_actions_cost(
