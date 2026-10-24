@@ -14,7 +14,9 @@ The webhook persists the raw verified envelope synchronously before acknowledgin
 unknown event types are stored and acknowledged rather than rejected: refusing an
 unrecognised type converts a delivery into an infinite retry (§19.2).
 
-Owns `stripe_events` and `overage_purchases` (§4.2).
+Owns `stripe_events` and `overage_purchases`, and §19.6's personal-card fallback —
+`seat_fallback_consents` and `seat_fallback_charges` — with the seat sweep that ends
+institutional seats (§4.2, §32.101).
 
 **`overage_balances` lives with metering in `accounts`, not here**, and the split is
 deliberate rather than a drift from §4.2's grouping. §18.7 puts the overage ledger

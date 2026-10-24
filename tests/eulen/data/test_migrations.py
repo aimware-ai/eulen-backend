@@ -211,6 +211,9 @@ async def test_migrations_apply_to_an_empty_database_and_roll_back(
         "entitlement_transition_reason",
         "institution_status",
         "institution_seat_status",
+        # §32.101: what an institution's history records, and where a fallback charge stands.
+        "institution_event_kind",
+        "seat_fallback_state",
         "credit_window",
         "credit_pool",
         "credit_action",
@@ -334,6 +337,11 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "entitlement_snapshots",
         "institutions",
         "institution_seats",
+        # §32.101's seat lifecycle: an institution's history, and §19.6's personal-card
+        # fallback — what a student agreed to, and each charge it led to.
+        "institution_events",
+        "seat_fallback_consents",
+        "seat_fallback_charges",
         "credit_buckets",
         "web_search_quota",
         "overage_balances",

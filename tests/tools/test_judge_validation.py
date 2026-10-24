@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 from eulen.analytics.activity import Activity
-from eulen.knowledge.evaluation import tier2
+from eulen.knowledge.evaluation import relevancy, tier2
 from tests.conftest import REPOSITORY_ROOT
 from tools import economics_calibration, judge_validation
 
@@ -173,7 +173,7 @@ class TestAgree:
             json.dumps(
                 {
                     "judge_model": "m",
-                    "embedding_model": "e/m",
+                    "relevancy_instrument": "i",
                     "samples": ["a", "b"],
                     "scores": judge,
                 }
@@ -199,7 +199,7 @@ class TestAgree:
         assert written["evaluator"] == "e"
         assert tier2.read_validated_configuration(tmp_path) == {
             "judge_model": "m",
-            "embedding_model": "e/m",
+            "relevancy_instrument": "i",
         }
 
     def test_the_gate_file_publishes_a_metric_that_fell_below_the_floor(
@@ -337,11 +337,11 @@ class TestPopulationFloor:
         assert judge_validation.population_floor({"ar": 0.70, "en": 0.5799}) == 0.47
         assert judge_validation.population_floor({"ar": 0.70, "en": 0.58}) == 0.48
 
-    def test_each_embedding_model_s_population_has_its_own_file(self, tmp_path: Path) -> None:
-        first = judge_validation.population_file(tmp_path, "BAAI/bge-m3")
-        second = judge_validation.population_file(tmp_path, "Qwen/Qwen3-Embedding-0.6B")
+    def test_each_judge_model_s_population_has_its_own_file(self, tmp_path: Path) -> None:
+        first = judge_validation.population_file(tmp_path, "deepseek-ai/DeepSeek-V4-Flash-0731")
+        second = judge_validation.population_file(tmp_path, "another/judge")
         assert first != second
-        assert first.name == "population-BAAI--bge-m3.json"
+        assert first.name == "population-deepseek-ai--DeepSeek-V4-Flash-0731.json"
 
 
 class TestLoadSamples:
@@ -437,7 +437,6 @@ class TestSpendReachesTheLedger:
             inference_base_url = "https://provider.invalid"
             inference_model = "model"
             inference_api_key = "key"
-            embedding_model = "embedder"
 
         monkeypatch.setattr(judge_validation, "load_settings", lambda _environment: _Settings())
 
@@ -677,14 +676,14 @@ class TestCommittedValidation:
         assert {key: theirs.get(key) for key in mine} == mine
 
     def test_the_validation_is_of_the_judge_tier_two_runs(self) -> None:
-        """The deployment's model as the judge, and the instrument's own embedding model."""
+        """The deployment's model as the judge, and the relevancy grade Tier 2 runs."""
         evidence = self._evidence()
         assert {
             "judge_model": evidence["judge_model"],
-            "embedding_model": evidence["embedding_model"],
+            "relevancy_instrument": evidence["relevancy_instrument"],
         } == {
             "judge_model": economics_calibration.declared_configuration()["inference_model"],
-            "embedding_model": tier2.JUDGE_EMBEDDING_MODEL,
+            "relevancy_instrument": relevancy.INSTRUMENT,
         }
 
 
@@ -725,7 +724,7 @@ class TestPopulation:
         asked: list[str | None] = []
 
         def _judge(**kwargs: Any) -> dict[str, object]:
-            asked.append(kwargs["embedding_model"])
+            asked.append(kwargs["model"])
             return {tier2.ANSWER_RELEVANCY: object()}
 
         async def _score(_name: str, _metric: Any, sample: Any) -> float:
@@ -752,9 +751,10 @@ class TestPopulation:
         assert payload["means"] == {"ar": 0.62, "en": 0.5687}
         assert payload["derived_floor"] == 0.46
         assert payload["previous_floor"] == 0.46
-        assert payload["embedding_model"] == tier2.JUDGE_EMBEDDING_MODEL
-        assert self.asked == [tier2.JUDGE_EMBEDDING_MODEL]
-        written = judge_validation.population_file(tmp_path, tier2.JUDGE_EMBEDDING_MODEL)
+        assert payload["judge_model"] == "model"
+        assert payload["relevancy_instrument"] == relevancy.INSTRUMENT
+        assert self.asked == ["model"]
+        written = judge_validation.population_file(tmp_path, "model")
         assert len(json.loads(written.read_text(encoding="utf-8"))["scores"]) == 4
 
     def test_a_population_missing_a_language_is_unrunnable(

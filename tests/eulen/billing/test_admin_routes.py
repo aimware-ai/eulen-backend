@@ -38,32 +38,40 @@ from eulen.accounts.institutions import (
 from eulen.accounts.subscriptions import BillingInterval, Tier
 from eulen.data.engine import Database
 from tests.conftest import admin_signature
+from tests.eulen.accounts.institution_terms import signed_contract
 
 PROVISION = "/internal/v1/admin/institutions"
 QUOTE = "/internal/v1/admin/institutions/quote"
 
 
 def _signed(body: dict[str, Any], *, timestamp: int | None = None) -> tuple[bytes, dict[str, str]]:
-    """A request body and the headers that authenticate it."""
+    """A provisioning request's body and the headers that authenticate it."""
     payload = json.dumps(body).encode("utf-8")
     return payload, {
-        "X-Eulen-Admin-Signature": admin_signature(payload, timestamp=timestamp),
+        "X-Eulen-Admin-Signature": admin_signature(
+            payload, method="POST", target=PROVISION, timestamp=timestamp
+        ),
         "Content-Type": "application/json",
     }
 
 
 async def _provision(api: httpx2.AsyncClient, body: dict[str, Any]) -> httpx2.Response:
-    payload, headers = _signed(body)
+    """Provision with the suite's contract terms, under whatever the test itself states."""
+    payload, headers = _signed(signed_contract() | body)
     return await api.post(PROVISION, content=payload, headers=headers)
 
 
 async def _quote(api: httpx2.AsyncClient, seats: int) -> httpx2.Response:
-    # A GET carries no body, so the signature is over empty bytes -- the same scheme,
-    # with the timestamp doing the anti-replay work on its own.
+    # A GET carries no body, so the signature is over the method, the path and the query
+    # it sends, and empty bytes.
     return await api.get(
         QUOTE,
         params={"seats": seats},
-        headers={"X-Eulen-Admin-Signature": admin_signature(b"")},
+        headers={
+            "X-Eulen-Admin-Signature": admin_signature(
+                b"", method="GET", target=f"{QUOTE}?seats={seats}"
+            )
+        },
     )
 
 
@@ -95,7 +103,7 @@ async def test_an_unsigned_request_is_refused_before_its_body_is_read(
 
 async def test_a_forged_signature_is_refused(api: httpx2.AsyncClient) -> None:
     payload = json.dumps({"name": "X", "tier": "mach", "seats": 10}).encode("utf-8")
-    forged = admin_signature(payload, secret="not-the-secret")
+    forged = admin_signature(payload, method="POST", target=PROVISION, secret="not-the-secret")
 
     response = await api.post(
         PROVISION,

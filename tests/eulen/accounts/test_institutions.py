@@ -32,6 +32,7 @@ from eulen.accounts.institutions import (
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import BillingInterval, Tier
 from eulen.data.engine import Database
+from tests.eulen.accounts.institution_terms import contract
 
 # ----------------------------------------------------------------- key mechanics ---
 
@@ -126,7 +127,7 @@ def test_the_bands_are_ordered_descending() -> None:
 async def test_provisioning_creates_an_institution_and_its_keys(database: Database) -> None:
     async with database.session() as session:
         provisioned = await provision(
-            session, name="University of Jordan", tier=Tier.MACH, seats=25
+            session, **contract(), name="University of Jordan", tier=Tier.MACH, seats=25
         )
 
     assert len(provisioned.keys) == 25
@@ -157,7 +158,9 @@ async def test_only_the_hash_is_stored(database: Database) -> None:
     """§19.6: keys are stored hashed. A key that can be read back out of the database is
     a key every future database dump contains."""
     async with database.session() as session:
-        provisioned = await provision(session, name="Yarmouk", tier=Tier.ESCAPE, seats=3)
+        provisioned = await provision(
+            session, **contract(), name="Yarmouk", tier=Tier.ESCAPE, seats=3
+        )
 
     async with database.session() as session:
         stored = (
@@ -173,7 +176,7 @@ async def test_an_idle_institution_is_refused(database: Database) -> None:
     """§19.6: a seat is a Mach or Escape subscription. A free seat is not a licence."""
     async with database.session() as session:
         with pytest.raises(ValueError, match="Mach or Escape"):
-            await provision(session, name="Free U", tier=Tier.IDLE, seats=5)
+            await provision(session, **contract(), name="Free U", tier=Tier.IDLE, seats=5)
 
 
 async def test_a_discount_below_the_bands_floor_is_refused(database: Database) -> None:
@@ -182,7 +185,12 @@ async def test_a_discount_below_the_bands_floor_is_refused(database: Database) -
     async with database.session() as session:
         with pytest.raises(ValueError, match="qualifies for at least"):
             await provision(
-                session, name="Hashemite", tier=Tier.MACH, seats=250, discount=Decimal("0.05")
+                session,
+                **contract(),
+                name="Hashemite",
+                tier=Tier.MACH,
+                seats=250,
+                discount=Decimal("0.05"),
             )
 
 
@@ -191,7 +199,12 @@ async def test_a_negotiated_discount_above_the_floor_is_recorded(database: Datab
     to reconcile against 38% rather than against the schedule's floor."""
     async with database.session() as session:
         provisioned = await provision(
-            session, name="Anchor", tier=Tier.ESCAPE, seats=600, discount=Decimal("0.38")
+            session,
+            **contract(),
+            name="Anchor",
+            tier=Tier.ESCAPE,
+            seats=600,
+            discount=Decimal("0.38"),
         )
     assert provisioned.institution.discount == Decimal("0.38")
 
@@ -201,7 +214,7 @@ async def test_a_negotiated_discount_above_the_floor_is_recorded(database: Datab
 
 async def _seed(database: Database, *, seats: int = 1, tier: Tier = Tier.MACH) -> tuple[str, ...]:
     async with database.session() as session:
-        provisioned = await provision(session, name="Test U", tier=tier, seats=seats)
+        provisioned = await provision(session, **contract(), name="Test U", tier=tier, seats=seats)
     return provisioned.keys
 
 

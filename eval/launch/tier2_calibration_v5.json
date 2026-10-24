@@ -1,0 +1,75 @@
+{
+  "tier": 2,
+  "version": "v2",
+  "at": "2026-10-24T02:33:30.671673+00:00",
+  "judge_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "metrics": [
+    "answer_relevancy",
+    "context_precision",
+    "context_recall",
+    "faithfulness"
+  ],
+  "judge_calls": 421,
+  "agreement": {
+    "ar": 0.8438
+  },
+  "per_language": {
+    "ar": {
+      "samples": 0,
+      "eligible": {},
+      "scored": {},
+      "unscored": {}
+    },
+    "en": {
+      "samples": 106,
+      "retrieved": 105,
+      "eligible": {
+        "answer_relevancy": 106,
+        "context_precision": 105,
+        "context_recall": 105,
+        "faithfulness": 105
+      },
+      "scored": {
+        "answer_relevancy": 106,
+        "context_precision": 105,
+        "context_recall": 105,
+        "faithfulness": 105
+      },
+      "unscored": {
+        "answer_relevancy": 0,
+        "context_precision": 0,
+        "context_recall": 0,
+        "faithfulness": 0
+      },
+      "answer_relevancy": 0.7291,
+      "context_precision": 0.7473,
+      "context_recall": 0.8667,
+      "faithfulness": 0.7648
+    }
+  },
+  "spend": {
+    "activity": "retrieval_eval_tier2",
+    "calls": 1385,
+    "input_tokens": 1019322,
+    "cached_input_tokens": 769280,
+    "output_tokens": 217587
+  },
+  "breaches": [
+    "ar has no samples; §22.1 requires both languages"
+  ],
+  "provenance": {
+    "command": "python -m tools.retrieval_eval --tier 2 --gold <scratch copy of eval/gold/v2, judge_agreement.json included> --language en",
+    "base_commit": "9452944b2cb5bdd604455c40beb573d985b18361",
+    "run_from": "the fix/relevancy-fitted-grades worktree, clean at base_commit, with the product's environment and DATABASE_URL and REDIS_URL on loopback. No Redis was listening, so the spend fuse logged that it could not count this run (it fails open by design).",
+    "answers_sha256": "d6664699963933cf0bbb192150b28f6a9984b7d1bf213bec57a2591b9c803778",
+    "answers_note": "The 2026-10-22 generation at 9961d6f with en-100, ar-093, ar-094 and ar-101 re-answered on 2026-10-23 (8a6adfa; eval/gold/v2/validation/generation.json, re_answered_2026_10_23). Each retrieved context carries the line the model read above the passage.",
+    "judge": "answer_relevancy is the fitted coverage grade, relevancy.INSTRUMENT 10c847f741f7b05c (e673e58); the judge reads no embedding model. context_precision, context_recall and faithfulness are ragas's, unchanged.",
+    "scope": "English only, which needs no judge agreement; the Arabic figure under agreement is the gate file the gold copy carried. The Arabic pass is tier2_calibration_v5_ar.json, run straight after at the same commit; the Arabic breach below records that Arabic was not part of this run.",
+    "floors": "Compared against answer_relevancy 0.63 (re-derived at 9452944 from this instrument's population over all 211 answers), context_precision 0.56, context_recall 0.72, faithfulness 0.61, tier2_min_coverage 0.90 and tier2_min_retrieval 0.78; no floor was recalibrated on this run.",
+    "coverage": "Every metric scored every eligible sample (unscored 0 throughout); 105 of the 106 turns retrieved, above the 0.78 minimum.",
+    "exit_status": "1, from the single breach listed (Arabic not run). Every English metric is above its floor.",
+    "spend_usd_estimate": 0.0657,
+    "spend_note": "At DeepSeek-V4-Flash's catalogued $0.06 per million uncached input tokens, $0.015 cached and $0.18 output. Not counted against the fuse (no Redis was listening) and not filed to the cost ledger: the local environment configures no analytics sink, so record_tier2_spend's row was skipped.",
+    "compare": "eval/launch/tier2_calibration_v4.json (the cosine relevancy metric, and en-100 before it was re-answered) en: answer_relevancy 0.597, context_precision 0.7403, context_recall 0.8667, faithfulness 0.7575. answer_relevancy is a different instrument here, so its rise is a change of measure, not of the answers; the same grade measured these 106 answers at 0.7351 in the population pass at e673e58. The other three move by under 0.01."
+  }
+}
