@@ -811,6 +811,40 @@ def test_the_archive_lands_under_its_own_short_lived_prefix() -> None:
     assert retention.days == 7
 
 
+def test_an_archive_is_offered_until_its_retention_runs_out() -> None:
+    """The row outlives the object it names, so the row alone cannot say whether a link
+    still leads anywhere (§4.3, §25.4).
+
+    The bucket deletes the archive after seven days and keeps the audit row, which is the
+    right way round — the trail is the durable part. What a surface has to decide is
+    narrower: whether there is still an object to point at. Deciding it a margin ahead of
+    the bucket's own rule keeps a link from being offered for an object about to vanish.
+    """
+    from eulen.analytics.models import AccountExport
+
+    completed = datetime(2026, 10, 1, tzinfo=UTC)
+    row = AccountExport(
+        subject_user_id=uuid.uuid4(),
+        requested_by="ops@aimware",
+        reason="investigation",
+        status=AccountExportStatus.READY,
+        storage_key=StoragePrefix.ACCOUNT_EXPORT.value + "archive.zip",
+        completed_at=completed,
+        created_at=completed,
+    )
+
+    assert account_export.expiry_of(row) == (
+        completed + timedelta(days=7) - account_export.EXPIRY_MARGIN
+    )
+    assert not account_export.is_expired(row, completed + timedelta(days=6))
+    assert account_export.is_expired(row, completed + timedelta(days=7))
+
+    # Before a run and after one that failed: nothing was stored, so nothing can expire,
+    # and the surfaces answer from `storage_key` being null instead.
+    row.storage_key = None
+    assert not account_export.is_expired(row, completed + timedelta(days=30))
+
+
 def test_the_audit_table_is_not_user_scoped() -> None:
     """`subject_user_id` means "this row is *about* that student", not "this is their data".
 

@@ -70,7 +70,7 @@ import uuid
 import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
 from typing import Any, Final
@@ -108,6 +108,7 @@ from eulen.billing.models import OveragePurchase
 from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import Generation, Message, MessageCitation, Thread, TurnRequest
 from eulen.data.base import Base
+from eulen.data.objects import RETENTION as _BUCKET_RETENTION
 from eulen.data.objects import ObjectStorage, StoragePrefix
 from eulen.knowledge.models import (
     CorpusChunk,
@@ -146,6 +147,42 @@ contains (§25.4). Who asked for it, and why, is the `account_exports` section �
 is written before the export runs and is carried as a table like any other record."""
 
 ARCHIVE_CONTENT_TYPE: Final = "application/zip"
+
+_configured_retention = _BUCKET_RETENTION[StoragePrefix.ACCOUNT_EXPORT]
+if _configured_retention is None:  # pragma: no cover - a change to the table, caught at import
+    raise RuntimeError("account exports are regenerable artifacts and expire (§4.3)")
+_RETENTION: Final[timedelta] = _configured_retention
+
+EXPIRY_MARGIN: Final = timedelta(hours=1)
+"""How much sooner than the bucket's rule the row declares its archive gone. The bucket's
+expiry is evaluated asynchronously and never before an object comes of age, and this margin
+covers clock skew between this process and the store — the same rule `workspace.exports`
+applies to `exp/`, for the same reason: a download link must not be offered in the last hour
+of an object's life, when it may already be gone by the time somebody clicks it."""
+
+
+def expiry_of(export: AccountExport) -> datetime:
+    """When the archive `export` names stops being offered for download (§4.3, §25.4)."""
+    return (export.completed_at or export.created_at) + _RETENTION - EXPIRY_MARGIN
+
+
+def is_expired(export: AccountExport, now: datetime) -> bool:
+    """Whether an assembled archive's retention has run out, by its own record.
+
+    The audit row outlives the artifact — it is the durable part of §25.4's export, and the
+    archive is not — so this answers only whether there is still something to fetch.
+
+    **The clock is enough here, where `workspace.exports.settle` also asks the store.** A
+    user export can end `ready` with nothing stored — a render that produced no object — which
+    no amount of arithmetic would catch. This archive's key is written only by the run that
+    stored it, so a non-null key means an object existed at `completed_at`, and the bucket's
+    rule can only remove it at or after its age reaches the retention. Asking the store would
+    add a request per row to an operator's audit listing to learn what the row already knows.
+    """
+    if export.storage_key is None:
+        return False
+    return expiry_of(export) <= now
+
 
 EXCLUDED_COLUMNS: Final[frozenset[str]] = frozenset({"embedding", "search_vector"})
 """Non-credential columns kept out of the archive by name.
@@ -801,14 +838,17 @@ async def listing(
 __all__ = [
     "ARCHIVE_CONTENT_TYPE",
     "EXCLUDED_COLUMNS",
+    "EXPIRY_MARGIN",
     "MANIFEST_NAME",
     "OUT_OF_SCOPE",
     "Archive",
     "SubjectNotFoundError",
     "TableExtract",
     "assemble",
+    "expiry_of",
     "extracts",
     "fail",
+    "is_expired",
     "listing",
     "request",
     "row_of",

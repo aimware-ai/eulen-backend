@@ -366,6 +366,82 @@ async def test_an_export_can_be_read_back_and_listed(
     assert [row["id"] for row in listed.json()] == [created["id"]]
 
 
+async def test_an_expired_archive_is_not_offered_for_download(
+    internal: httpx2.AsyncClient, internal_app: FastAPI
+) -> None:
+    """The row still says `ready`; the object it names is gone (§4.3, §25.4).
+
+    The bucket deletes an archive after seven days and the audit row stays, so a row that
+    was `ready` seven days ago is still `ready` today. A presigned URL is built from the
+    key alone — it cannot tell a live object from an expired one — so the row's own record
+    has to decide, or the operator is handed a dead link that looks like a download.
+    """
+    from dataclasses import replace
+    from typing import cast
+
+    from eulen.analytics.models import AccountExport, AccountExportStatus
+    from eulen.data.objects import ObjectStorage
+
+    asked: list[str] = []
+
+    class Recording:
+        """A bucket that records what it was asked to sign.
+
+        The suite's real bucket is unreachable (§29.3), and the question here is only
+        whether it was asked at all.
+        """
+
+        def is_configured(self) -> bool:
+            return True
+
+        async def presigned_read_url(self, key: str) -> str:
+            asked.append(key)
+            return f"https://object-storage.invalid/{key}"
+
+    runtime = getattr(internal_app.state, ANALYTICS_STATE)
+    assert isinstance(runtime, AnalyticsRuntime)
+    wired = replace(runtime, storage=cast(ObjectStorage, Recording()))
+    setattr(internal_app.state, ANALYTICS_STATE, wired)
+
+    now = datetime.now(UTC)
+    async with wired.database.session() as session:
+        live = AccountExport(
+            subject_user_id=uuid.uuid4(),
+            requested_by="ops@aimware",
+            reason="investigation",
+            status=AccountExportStatus.READY,
+            storage_key="account-export/live.zip",
+            completed_at=now - timedelta(days=1),
+            created_at=now - timedelta(days=1),
+        )
+        expired = AccountExport(
+            subject_user_id=uuid.uuid4(),
+            requested_by="ops@aimware",
+            reason="investigation",
+            status=AccountExportStatus.READY,
+            storage_key="account-export/expired.zip",
+            completed_at=now - timedelta(days=8),
+            created_at=now - timedelta(days=8),
+        )
+        session.add_all([live, expired])
+        await session.flush()
+        live_id, expired_id = live.id, expired.id
+        await session.commit()
+
+    fetched = await internal.get(
+        f"{EXPORTS}/{live_id}", headers={ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET)}
+    )
+    gone = await internal.get(
+        f"{EXPORTS}/{expired_id}", headers={ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET)}
+    )
+
+    assert (
+        fetched.json()["download_url"] == "https://object-storage.invalid/account-export/live.zip"
+    )
+    assert gone.json()["download_url"] is None
+    assert asked == ["account-export/live.zip"]
+
+
 async def test_an_unknown_export_is_not_found(internal: httpx2.AsyncClient) -> None:
     assert (
         await internal.get(
