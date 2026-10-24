@@ -242,9 +242,6 @@ async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running
 async def test_a_retried_session_makes_only_the_calls_it_still_owes(world: World) -> None:
     count = world.settings.council_panelist_count
 
-    async def soon() -> None:
-        await asyncio.sleep(0.05)
-
     async def slow() -> None:
         await asyncio.sleep(0.5)
 
@@ -253,12 +250,21 @@ async def test_a_retried_session_makes_only_the_calls_it_still_owes(world: World
     session_id = await _start(world)
     collaborators = _collaborators(world)
 
-    # The second answer fails, so one take is stored before it; the rest are slow enough
-    # for the failure to cancel them.
+    async def once_a_take_is_stored() -> None:
+        # Not a fixed delay: the first answer is metered and stored after it arrives, and on a
+        # loaded database that took longer than any short sleep, so the failure cancelled its
+        # write too and left the retry nothing to skip (1 run in 5 locally).
+        for _ in range(500):
+            if await _takes(world, session_id):
+                return
+            await asyncio.sleep(0.01)
+
+    # The second answer fails once a take is stored; the rest are slow enough for the failure
+    # to cancel them.
     world.client.say(
         TAKE,
         Say("take 0"),
-        Fail(before=soon),
+        Fail(before=once_a_take_is_stored),
         *(Say(f"take {i}", before=slow) for i in range(2, count)),
     )
     with pytest.raises(ProviderError):

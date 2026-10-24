@@ -56,6 +56,8 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/billing/portal",
         "/v1/billing/overage",
         "/v1/billing/redeem-key",
+        # §19.6's personal-card fallback: the terms, the consent, and its withdrawal (§32.101).
+        "/v1/billing/seat-fallback",
         "/v1/institution/seats",
         "/v1/institution/usage",
         # Phase 6 — §26.2's Conversation and Memory areas (§7, §8, §11.4).

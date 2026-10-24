@@ -290,6 +290,16 @@ async def create(
     # One account's standing tasks are bounded, counted under its own row lock so two
     # creations at once cannot both take the last place (§14.1). Paused tasks count:
     # they are still the student's, and a resume must not find the cap already spent.
+    #
+    # **`FOR UPDATE` here, and no credits call below it.** `lock_account` takes
+    # `FOR NO KEY UPDATE` instead, deliberately: an admission inserts the student's
+    # `credit_ledger` and `balance_movements` rows from a transaction of its own, and the
+    # foreign-key check that insert makes needs `FOR KEY SHARE` — permitted by
+    # `FOR NO KEY UPDATE`, refused by `FOR UPDATE` (`eulen/accounts/ledger.py`). This
+    # stronger mode is safe only because nothing in this transaction reaches
+    # `CreditService.reserve` or any `MovementLedger` write: that would put the child-row
+    # insert in a second transaction while this one holds `FOR UPDATE`, and it would wait
+    # on a commit waiting on it — the deadlock `lock_account`'s docstring describes.
     await session.execute(select(User.id).where(User.id == user.id).with_for_update())
     standing = await session.scalar(
         select(func.count())
