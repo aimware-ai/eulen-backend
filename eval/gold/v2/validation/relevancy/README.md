@@ -1,5 +1,15 @@
 # Arabic `answer_relevancy` calibration — the measurements
 
+> **Superseded on 2026-10-24.** `answer_relevancy` is no longer the cosine metric this README
+> calibrates. It is a graded judgment of how completely an answer answers, with values fitted
+> on the development set and tested where the fit never looked. The three pre-registered rounds
+> that replaced it are in this directory: `coverage-preregistration.md` (both designs failed),
+> `rater-check-result.md` (the cause, and no context effect) and `fitted-grades-result.md`
+> (adopted), and `stability-2026-10-24.md` measures how stable the adopted grade is from one
+> pass to the next. The judge reads no embedding model since then (founder decision, 2026-10-24), so
+> the `bge-m3` pin described below is history. What follows is the cosine metric's record, kept
+> because its measurements are why the grade was built.
+
 Why `eulen/knowledge/evaluation/relevancy.py` exists, in the numbers it was built from.
 Every file here is a measurement, not a summary; the agreement published on 2026-09-09
 (`../archive-2026-09-09/judge_agreement.json`) can be recomputed from them.

@@ -69,7 +69,7 @@ def document_from(text: str, citations: Sequence[StoredCitation]) -> DocContent:
     """`text`'s structure as blocks, its verified citations as citation runs."""
     verified = {citation.quote: citation for citation in citations}
     blocks: list[Block] = []
-    lines = text.splitlines()
+    lines = diagrams.markdown_lines(text)
     tokens = _PARSER.parse(text)
     index = 0
     while index < len(tokens):

@@ -76,7 +76,7 @@ from eulen.inference.client import (
 )
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.structured import StructuredOutput, StructuredOutputError, StructuredResult
-from eulen.inference.tokens import count_messages, count_text
+from eulen.inference.tokens import count_messages, count_text, count_tools
 from eulen.inference.wire import serialise
 
 logger = logging.getLogger(__name__)
@@ -170,9 +170,7 @@ def _abandoned_call(
         input_tokens=(
             input_tokens
             if input_tokens is not None
-            else count_messages(
-                serialise(request.messages, attachment_byte_budget=attachment_byte_budget)
-            )
+            else _prompt_tokens(request, attachment_byte_budget=attachment_byte_budget)
         ),
         output_tokens=(
             output_tokens if output_tokens is not None else client.output_bound(request)
@@ -213,6 +211,30 @@ class HoldExhaustedError(InferenceError):
     that step's bound (§18.5). The action ends its steps there — never mid-call."""
 
 
+def _prompt_tokens(request: InferenceRequest, *, attachment_byte_budget: int) -> int:
+    """What `request`'s prompt costs, in the estimate the budget uses (§8.7).
+
+    Messages *and* the tool declarations, because both are in the prompt: a request that
+    offers tools sends a JSON Schema for each of them, and the provider counts those tokens
+    on every turn that offers them. Estimating from `messages` alone understated every
+    tool-bearing call by the size of its array (`eulen/inference/tokens.py::count_tools`).
+
+    One function rather than the same expression at the hold and at the abandon path, so what
+    a call is held for and what it is recorded as cannot disagree about the prompt's size.
+    """
+    return count_messages(
+        serialise(request.messages, attachment_byte_budget=attachment_byte_budget)
+    ) + count_tools(request.tool_payloads())
+
+
+def _estimated_input_tokens(request: InferenceRequest, metering: CreditService) -> int:
+    """`_prompt_tokens` against the configured attachment budget — the hold's own figure."""
+    return _prompt_tokens(
+        request,
+        attachment_byte_budget=metering.settings.inference_attachment_byte_budget,
+    )
+
+
 def request_bound(
     metering: CreditService, client: InferenceClient, request: InferenceRequest, at: datetime
 ) -> Decimal:
@@ -220,12 +242,7 @@ def request_bound(
     measured tolerance, plus its full output cap (`eulen.accounts.pricing.bounds`)."""
     usd = call_bound_usd(
         metering.model_price(at),
-        estimated_input_tokens=count_messages(
-            serialise(
-                request.messages,
-                attachment_byte_budget=metering.settings.inference_attachment_byte_budget,
-            )
-        ),
+        estimated_input_tokens=_estimated_input_tokens(request, metering),
         max_output_tokens=client.output_bound(request),
     )
     return charge_credits(usd)

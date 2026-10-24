@@ -129,7 +129,15 @@ that caused it at exactly what it cost, like the answer is; there is no flat coe
 for the set to define."""
 
 POST_TURN_PURPOSES: Final[frozenset[Purpose]] = frozenset({Purpose.MEMORY_LIFECYCLE, Purpose.TITLE})
-"""The work that runs after a turn's answer (§11.3), which the turn's retention pays for."""
+"""The purposes that occur only as post-turn work (§11.3), which the turn's retention pays
+for.
+
+**A purpose is not the classification, and this set is not it.** The memory embedding is
+post-turn work too, and it carries `Purpose.EMBEDDING` — the same purpose an upload's chunks
+carry, charged inside the turn. So what marks post-turn work is `Line.post_turn`, set by the
+one path that charges it (`credits.charge_post_turn`). This set survives to read evidence
+measured before that flag existed, and to say which purposes could never be anything but
+post-turn; it must not be used to decide what a new cost is."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +251,15 @@ class Line:
     output_tokens: int | None = None
     audio_seconds: int | None = None
     estimated: bool = False
+    post_turn: bool = False
+    """True where this cost is work the turn caused after answering — charged to its
+    retention (§11.3, `credits.charge_post_turn`) rather than to the turn itself.
+
+    **A purpose cannot say this.** The memory judge and the title are post-turn work of
+    their own purposes, but the memory embedding is not: a remembered fact is embedded with
+    `Purpose.EMBEDDING`, which an upload's chunks share, and only the path that charged it
+    knows which of the two it was. So the fact is recorded where it is decided."""
+
     provider_request_id: str | None = None
 
     def __post_init__(self) -> None:
@@ -275,6 +292,7 @@ class Line:
             "output_tokens": self.output_tokens,
             "audio_seconds": self.audio_seconds,
             "estimated": self.estimated,
+            "post_turn": self.post_turn,
             "provider_request_id": self.provider_request_id,
         }
 

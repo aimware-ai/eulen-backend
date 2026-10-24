@@ -34,7 +34,10 @@ somebody is looking at.
 
 `diagram-browser` is the one service not built from `Procfile`: Playwright's official server
 (`mcr.microsoft.com/playwright`, pinned by digest to the release `uv.lock` pins for the Python
-client) with Noto fonts added, reachable only on the project's private network.
+client) with Noto fonts added, reachable only on the project's private network. `serve.sh`
+starts `proxy.mjs` in front of it, which checks the request path against the token and starts
+Playwright on loopback with the token in neither its arguments nor its environment — so the
+credential cannot be read from a process list.
 `worker-long-running` connects once per export that contains Mermaid diagrams, is handed a
 fresh browser, draws every diagram with the Mermaid build vendored in
 `eulen/workspace/assets/`, and closes it. Charts never touch it. Chosen 2026-09-27 over a
@@ -722,7 +725,7 @@ the vendors whose spend the dollar total omits.
 | 33.1/4 — prefix cache | `uv run python -m tools.prefix_cache --replays 4 --panelists 3` | **Measured 2026-09-10** — `eval/launch/prefix_cache.json`. Council's trailing-role layout caches **62.4%** of input; a per-panelist system prompt caches **0%**. Cached input is priced at **$0.015/M against $0.06/M** (`eval/launch/deepinfra_cached_pricing.json`), so the trailing-role layout cuts a fan-out's input cost by **46.8%** |
 | Holds — calibration | `gh workflow run ci.yml --ref <branch> -f calibrate=true -f tests=<a short selection>` (see *Re-measuring*) | §18.5's hold records: each served model's measured per-turn token shapes, written to `eulen/accounts/pricing/calibration/<provider>/<tier>/<model>.json` from `eval/economics/holds/`. `measure` leaves `measure.json` beside the evidence — the served model, the commit and the configuration it ran with — and `derive` names the served model from that file alone. Tokens, never dollars — a price change moves every hold with no re-run |
 | Holds — staleness | `uv run python -m tools.economics_calibration derive --check` (the suite runs it) | Re-derives **every** committed record from the evidence the record names; exit 1 where one differs or is filed under the wrong served model, 2 where one has no evidence to derive from. `--directory <the same>` instead checks one measurement against the record for the model it names — what to run before committing a fresh one |
-| Auxiliary share, from traffic | `uv run python -m tools.ledger --report overhead --days 30` | What the router, the memory judge and the title cost per turn beside the answer, from Tinybird — a share, not a coefficient: they are charged exactly (§18.6) |
+| Auxiliary share, from traffic | `uv run python -m tools.ledger --report overhead --days 30` | What the work around a turn cost per turn beside the answer, from Tinybird — a share, not a coefficient: it is charged exactly (§18.6). Reports the auxiliary calls (the five purposes §9.4 rule 2 names) and the post-turn work no auxiliary purpose can name (the memory embeddings) as separate figures, and `overhead_share` as their sum |
 | The invoice | `uv run python -m tools.reconcile_invoice --month 2026-10 --invoice deepseek-ai/DeepSeek-V4-Flash-0731=412.07 --tolerance 0.02` | The provider's invoice beside what Eulen priced, per model; exit 0 agreed, 1 diverged, 2 unmeasured |
 | The price catalog | `uv run python -m eulen.accounts.pricing --check` | Every entry's content hash against `catalog.lock`. After appending a price: `--lock` |
 | Conversation depth | `uv run --env-file .env python -m tools.ledger --report depth --days 30` | Cost per turn by thread depth *and* the depth distribution, from one aggregate. Every turn is charged its exact cost, so depth moves what a student is charged rather than Eulen's margin. Needs production traffic; until then see `eval/economics/DEPTH_EVIDENCE.md` |
@@ -905,10 +908,19 @@ application no longer reads them.
    endpoint beside the existing ones (§6's Stripe secret is unchanged). Without them a
    delayed payment is never granted and a refund or chargeback takes nothing back.
 
-**The Tinybird datasource needs seven new columns** for the stream to land: `provider`,
-`model`, `price_version`, `attribution`, `cause`, `estimated` and `audio_seconds`
-(`eulen/analytics/tinybird.py`). Add them before deploying; an append the datasource
-rejects is lost from the analytical copy, and the nightly reconciliation will say so.
+**The Tinybird datasource needs eleven columns** for the whole stream to land: the seven
+below, the three §25.3 conversation dimensions, and `post_turn` — `provider`, `model`,
+`price_version`, `attribution`, `cause`, `estimated`, `audio_seconds`, `thread_depth`,
+`language`, `passage_count`, `post_turn` (`eulen/analytics/tinybird.py`). Add them before
+deploying; an append the datasource rejects is lost from the analytical copy, and the nightly
+reconciliation will say so. `post_turn` is what marks a row as work its turn's retention pays
+for — the memory judge, the title and the memory embeddings — because the embedding shares
+its purpose with an upload's chunks, which belong to the turn that uploaded them. Declare it
+as a boolean or numeric column (`Bool` or `UInt8`) receiving the row's JSON `true`/`false`, the
+shape `estimated` already has: `tools/ledger.py --report overhead` reads it as
+`coalesce(post_turn, 0) = 1`, and a `String` column would make that read fail on a type
+mismatch — the report then says it could not measure, rather than reporting that no post-turn
+work happened.
 
 ### Company-borne cost — what to set at each vendor, and when to raise a ceiling
 
@@ -1375,13 +1387,19 @@ follow-ups (§10.13), and the agreement was measured again on it. A rate is only
 the answers it was measured over, so the 2026-10-21 agreement file was archived with the answers it
 described, and Arabic stayed refused until this one was written.
 
+**The judge changed on 2026-10-24, and the rate was measured again.** Answer relevancy became the
+fitted coverage grade (§32.45, `eulen/knowledge/evaluation/relevancy.py`), and the judge stopped
+reading an embedding model. The official pass was re-run on the same 40 rated samples, reusing the
+raters' blind scores, and every one of the 160 judgments scored. The cosine-era records are archived
+in `eval/gold/v2/validation/archive-2026-10-22-cosine/`.
+
 | | |
 |---|---|
-| Agreement | **0.8125** (130 of 160 judgments), meeting the 0.70 minimum |
-| Per metric | `answer_relevancy` **0.60**, `context_precision` 0.95, `context_recall` 0.875, `faithfulness` 0.825; none flagged `degenerate` |
+| Agreement | **0.8438** (135 of 160 judgments), meeting the 0.70 minimum |
+| Per metric | `answer_relevancy` **0.725**, `context_precision` 0.95, `context_recall` 0.925, `faithfulness` 0.775; none under 0.70, none flagged `degenerate` |
 | Statistic | Three-band judgment agreement (unchanged; see below) |
 | Sample | 40 grounded Arabic samples, evenly spaced, **four metrics each** |
-| Judge | `deepseek-ai/DeepSeek-V4-Flash-0731` with `BAAI/bge-m3` embeddings |
+| Judge | `deepseek-ai/DeepSeek-V4-Flash-0731`, relevancy grade `10c847f741f7b05c` (`relevancy.INSTRUMENT`); no embedding model |
 | Second rater | **A blind AI evaluator (Claude Opus, fresh context), not a person.** §32.45 says "human-scored"; the founder **waived** that requirement on 2026-10-23, so this rater is the accepted validation, and no document may describe it as a person |
 | Raw evidence | `eval/gold/v2/validation/` (`agreement.json`, `judge_scores.json`, `evaluator_scores.json`, `evaluator_sheet.json`, `generation.json`) |
 
@@ -1408,8 +1426,11 @@ scores. The second pass scored all 160, and no criterion fired (`audit/result.md
 | V3 a fresh instance re-scoring 10 of the 40, voids below 0.70 | **0.95** |
 | V4 five or more evaluator departures from the brief sharing one rule, voids | 0 evaluator departures; 6 judge departures (reported, not decisive) |
 
-So 0.8125 stands, `judge_agreement.json` is written, and the gate is open. The judge agrees with
-the second evaluator at 0.8063, so the rate does not depend on which evaluator scored. Since
+So 0.8125 stood for the cosine metric. The 2026-10-24 pass reused the same raters' scores, so the
+three criteria about the raters (V2–V4) carry over unchanged, and V1 holds for it: every judgment
+scored and the sheet was byte-identical. It measured 0.8438, `judge_agreement.json` is written, and
+the gate is open. Against the second evaluator the new pass agrees at 0.85, and relevancy at 0.725
+there too (the cosine pass: 0.8063), so neither rate depends on which evaluator scored. Since
 `2198bff` the evaluation tools' inference client retries a transient failure six times rather than
 twice, so a single overloaded call no longer costs a measurement a judgment.
 
@@ -1417,10 +1438,22 @@ What the audit does **not** establish:
 
 - Every rater and the reviewer are models of one family. Agreement between them shows the
   scoring is reproducible, not that it is correct.
-- `answer_relevancy` agrees at 0.60, under 0.70. `judge_agreement.json` publishes it as a
-  `below_floor_metrics` entry, so an Arabic Tier 2 relevancy figure is weaker evidence than the
-  headline. Four of the six judge departures are relevancy judgments the judge scored 0.0, its
-  "noncommittal" verdict, on answers that address the titled study.
+- **`faithfulness` moves the most between passes of the same judge.** Three passes of an
+  unchanged faithfulness judge scored 0.846, 0.825 and 0.775 against the rater, and agreed with
+  each other at only 0.725–0.821. One pass's faithfulness figure can move by about a tenth from the
+  next, so a change of that size is not by itself a regression.
+- **`context_precision`'s mean moves too, though its agreement does not.** The same three passes
+  agreed with the rater at 0.875, 0.95 and 0.95, but their means over the 40 answers were 0.795,
+  0.807 and 0.885. Tier 2's Arabic precision fell from 0.868 (v4) to 0.803 (v5) with nothing that
+  feeds it changed, which is a move of that size (§10.13).
+- **Answer relevancy's margin on this sample is one answer.** Four passes of the grade over these
+  40 answers (the three pre-registered development runs and the official pass) agreed with the
+  rater at 0.725, 0.75, 0.75 and 0.725. 27 answers agree in every pass, 9 in none, and 4 flip.
+  Resampling each answer's four scores puts a pass under 0.70 at about 1.2% (27 of 40) and at
+  exactly 0.70 at about 11%. The widest flip, `ar-029`, is an answer that says the passage stops
+  before the study's results and then gives its aim, method and sample. The grade's `none` rule
+  ("it declines … says the material does not cover this") and `complete` both fit it, and the
+  judge chose each in different passes.
 
 **The earlier rates.** No earlier rate is substituted for the current one.
 
@@ -1431,19 +1464,20 @@ What the audit does **not** establish:
   and the gate refused Arabic. Archived in `eval/gold/v2/validation/archive-2026-10-20/`.
 - **2026-09-09 generation: 0.8688.** Archived in `eval/gold/v2/validation/archive-2026-09-09/`.
 
-**What is open.**
+**Decided.** Nothing about this gate is open. These are the founder's decisions:
 
-- **`answer_relevancy` agrees at 0.60, under 0.70.** The cause is measured in `eval/gold/v2/validation/relevancy/rater-check-result.md`: the metric scores whether the answer is on topic, not whether it answers. A completeness grade orders answers far better, but it reads partial answers lower than these raters do. Neither design met its pre-registration, so the metric is unchanged; which scale is right is the founder's call.
-- The human-scored wording of §32.45 was waived by the founder on 2026-10-23.
+- **2026-10-24: the judges' pass-to-pass variation is left as recorded.** The faithfulness and context-precision variation (above) is measured but not studied. No study is run now; it is revisited at the next regeneration of `answers.jsonl`.
+- **2026-10-24: the relevancy grade is not tightened now.** It is ambiguous on an answer that declines and then answers in part (`ar-029`, above). Tightening it changes `relevancy.INSTRUMENT`, so it would need its own pre-registered round. It is revisited at the next regeneration.
+- **2026-10-23: the human-scored wording of §32.45 was waived.**
 
 **When to re-run it.** Re-run after a regeneration of `answers.jsonl`, a change to the gold set, to
-`INFERENCE_MODEL`, to `tier2.JUDGE_EMBEDDING_MODEL`, or to the judge prompts. Two of those are
-enforced: the file records the judge and embedding models it was measured on, and Tier 2 refuses
-Arabic when either differs from the one Tier 2 runs (`JudgeConfigurationChangedError`). The
-embedding model is the instrument's own, `tier2.JUDGE_EMBEDDING_MODEL` (`BAAI/bge-m3`), not
-`EMBEDDING_MODEL`: re-validated on the product's Qwen model after B6, `answer_relevancy` agreement
-fell from 0.80 to 0.625, so the judge was kept on the model it was tuned on (founder decision,
-2026-10-03; `eval/gold/v2/validation/relevancy/README.md`). `tools.judge_validation emit` scores
+`INFERENCE_MODEL`, to the relevancy grade, or to the judge prompts. Two of those are enforced: the
+file records the judge model and the relevancy grade's digest (`relevancy.INSTRUMENT`, which changes
+with any edit to the grade's instructions, values or count), and Tier 2 refuses Arabic when either
+differs from what Tier 2 runs (`JudgeConfigurationChangedError`). A record from before 2026-10-24
+names no grade, so it is refused too. The judge reads no embedding model (founder decision,
+2026-10-24, superseding the 2026-10-03 `bge-m3` pin, whose reasons
+`eval/gold/v2/validation/relevancy/README.md` keeps). `tools.judge_validation emit` scores
 the sample and writes the evaluator's sheet; `agree` compares the evaluator's scores with the judge's
 and writes `judge_agreement.json` only when the rate meets the minimum. In CI —
 `gh workflow run ci.yml --ref <branch> -f judge_validation=true -f tests=<a short selection>` — it
@@ -1452,6 +1486,12 @@ also measures answer relevancy over every answer (`population`, the basis for
 `judge_agreement.json` only if it exists. It spends provider credit (about $0.10).
 
 ### 7b. Arabic `answer_relevancy` — how 0.50 became 0.80
+
+> **Superseded on 2026-10-24.** This section is the cosine metric's history. On the 2026-10-22
+> answers that metric agreed at 0.60, because it scored whether an answer was on topic rather than
+> whether it answered. `answer_relevancy` is now a graded judgment of how completely an answer
+> answers, adopted after three pre-registered rounds, and it agrees at 0.725 in the official pass
+> ("The Arabic Tier-2 judge gate" above; `eval/gold/v2/validation/relevancy/fitted-grades-result.md`).
 
 The metric was not reading Arabic badly. It was **feeding itself bad inputs**, and every
 one of the four causes was measured before it was changed
@@ -1598,7 +1638,8 @@ instead of 6.4. Their own-work costs were not measured, so neither is in the cal
 
 **Nothing is re-measured for it any more.** The router, the memory judge and the title are
 charged at their exact cost; `tools.ledger --report overhead --days 30` reports what share
-of a turn they are, for interest rather than for pricing.
+of a turn they are, and separately what its post-turn embeddings are, for interest rather
+than for pricing.
 
 ### §33.1 item 3 — the 256K input point, measured
 

@@ -43,7 +43,6 @@ from eulen.workspace.diagrams import RASTER_SCALE, RenderedDiagram, scale_to_fit
 from eulen.workspace.export.bidi import is_rtl
 from eulen.workspace.export.metadata import EXPORT_AUTHOR
 from eulen.workspace.export.references import References, Source, collect
-from eulen.workspace.export.text import xml_safe
 from eulen.workspace.writer_content import (
     DiagramBlock,
     DocContent,
@@ -54,6 +53,7 @@ from eulen.workspace.writer_content import (
     Slide,
     SlidesContent,
 )
+from eulen.workspace.xml_text import xml_safe
 
 
 def escape(text: str) -> str:

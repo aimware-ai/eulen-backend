@@ -726,7 +726,7 @@ jobs:
           docker run --detach --name diagram-browser --publish 3000:3000 \
             --env DIAGRAM_BROWSER_TOKEN="$token" eulen-diagram-browser
           for attempt in $(seq 1 60); do
-            if docker logs diagram-browser 2>&1 | grep -q "Listening on"; then
+            if docker logs diagram-browser 2>&1 | grep -q "diagram-browser: listening on"; then
               break
             fi
             if [ "$attempt" = 60 ]; then
@@ -985,7 +985,7 @@ jobs:
           docker run --detach --name diagram-browser --publish 3000:3000 \
             --env DIAGRAM_BROWSER_TOKEN="$token" eulen-diagram-browser
           for attempt in $(seq 1 60); do
-            if docker logs diagram-browser 2>&1 | grep -q "Listening on"; then
+            if docker logs diagram-browser 2>&1 | grep -q "diagram-browser: listening on"; then
               break
             fi
             if [ "$attempt" = 60 ]; then
@@ -1479,6 +1479,12 @@ jobs:
           # of that list here would be a list that goes stale every phase.
           assert {'/health', '/health/ready'} <= set(paths), paths
           assert any(path.startswith('/v1/') for path in paths), paths
+          # The encoding the estimator reads ships inside the package. A wheel that
+          # omitted it would pass every assertion above and fail on its first turn --
+          # no file to verify, and no fetch path either -- so the first count is
+          # asserted here, on the artifact, offline.
+          from eulen.inference.tokens import count_text
+          assert count_text('Mitosis is how one cell becomes two.') > 0
           print(paths)
           "
 

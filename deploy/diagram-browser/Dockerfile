@@ -1,6 +1,12 @@
 # syntax=docker/dockerfile:1
 # Eulen's diagram browser (§16.4.1): Playwright's own server, private to the Railway project.
 #
+# **Playwright is not exposed directly.** `serve.sh` starts `proxy.mjs`, which authenticates
+# the credential path in constant time and tunnels the connection to a Playwright server
+# bound to loopback. Playwright itself runs with no `--path` and no secret in its environment,
+# so the token exists only in the proxy's memory and never in any process's argument list or
+# `/proc` entry.
+#
 # `worker-long-running` connects with Playwright's `connect` at DIAGRAM_RENDER_BROWSER_URL and
 # is handed a fresh Chromium for each export; it draws the export's Mermaid diagrams with the
 # Mermaid build vendored in `eulen/workspace/assets/` and closes the browser. Nothing here
@@ -31,6 +37,7 @@ RUN apt-get update \
     && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --global --no-audit --no-fund "playwright@${PLAYWRIGHT_VERSION}"
 
 COPY --chmod=0755 deploy/diagram-browser/serve.sh /usr/local/bin/diagram-browser-serve
+COPY --chmod=0644 deploy/diagram-browser/proxy.mjs /usr/local/bin/diagram-browser-proxy.mjs
 
 USER pwuser
 WORKDIR /home/pwuser

@@ -1292,9 +1292,14 @@ class _Execution:
                     title=run.query,
                     private=private,
                 )
-                for citation in report.citations:
-                    if citation.chunk_id is None:
-                        continue
+                # A span naming no retrieved passage has no chunk and so no row; it spends no
+                # ordinal either, so the rows are numbered contiguously in the report's own
+                # citation order — the order its markers appear in, which `created_at` cannot
+                # give (every row here is written in one transaction).
+                citable = [
+                    citation for citation in report.citations if citation.chunk_id is not None
+                ]
+                for ordinal, citation in enumerate(citable):
                     session.add(
                         MessageCitation(
                             message_id=message.id,
@@ -1304,6 +1309,7 @@ class _Execution:
                             char_end=citation.char_end,
                             page=citation.page,
                             verified=citation.verified,
+                            ordinal=ordinal,
                         )
                     )
                 run.status = DeepResearchStatus.COMPLETED

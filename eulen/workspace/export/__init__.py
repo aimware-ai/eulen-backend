@@ -13,10 +13,10 @@ shaping and bidi reordering achievable at all (§32.18). `pdf_export.py` emits
 `dir="rtl"`/`direction: rtl` in the generated HTML for Arabic content, which is the
 standard, WeasyPrint-documented mechanism for the same guarantee in that format.
 
-**One rule about the text itself, applied in every format** (`text.py`): a document may
-hold a character no XML writer will accept, and an export that raised for one would lose
-the whole document to a character that renders as nothing. The ASCII formats CSV writes
-are the sole exception, because there is no XML for a character to be illegal in.
+**One rule about the text itself, applied in every format** (`eulen/workspace/xml_text.py`):
+a document may hold a character no XML writer will accept, and an export that raised for one
+would lose the whole document to a character that renders as nothing. The ASCII formats CSV
+writes are the sole exception, because there is no XML for a character to be illegal in.
 """
 
 from __future__ import annotations
@@ -24,12 +24,12 @@ from __future__ import annotations
 from eulen.workspace.export.docx_export import render_doc_docx
 from eulen.workspace.export.pdf_export import rasterise, render_doc_pdf, render_slides_pdf
 from eulen.workspace.export.pptx_export import render_slides_pptx
-from eulen.workspace.export.text import xml_safe
 from eulen.workspace.export.xlsx_export import (
     SheetExportError,
     render_sheet_csv,
     render_sheet_xlsx,
 )
+from eulen.workspace.xml_text import xml_safe
 
 __all__ = [
     "SheetExportError",

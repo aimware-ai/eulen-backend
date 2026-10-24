@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from eulen.knowledge.evaluation import gold as gold_set
-from eulen.knowledge.evaluation import tier1, tier2
+from eulen.knowledge.evaluation import relevancy, tier1, tier2
 from eulen.knowledge.evaluation.gold import (
     GoldChunk,
     GoldDocument,
@@ -508,7 +508,9 @@ async def test_the_capability_fixtures_force_each_condition() -> None:
 
 # ------------------------------------------------------- Tier 2's standing obligation ---
 
-_JUDGE = {"judge_model": "judge/model", "embedding_model": "embedding/model"}
+_JUDGE = {"judge_model": "judge/model"}
+_VALIDATED = {**_JUDGE, "relevancy_instrument": relevancy.INSTRUMENT}
+"""What a validation of the running judge records: its model and the grade it ran."""
 
 
 def test_an_arabic_run_is_refused_without_a_recorded_judge_agreement(tmp_path: Path) -> None:
@@ -535,31 +537,35 @@ def test_a_judge_below_the_floor_is_refused(tmp_path: Path) -> None:
 
 def test_a_validated_judge_is_accepted(tmp_path: Path) -> None:
     (tmp_path / tier2.AGREEMENT_FILE).write_text(
-        json.dumps({"agreement": {"ar": 0.82}, **_JUDGE}), encoding="utf-8"
+        json.dumps({"agreement": {"ar": 0.82}, **_VALIDATED}), encoding="utf-8"
     )
 
     assert tier2.require_validated_judge(tmp_path, ["ar"], **_JUDGE) == {"ar": 0.82}
 
 
 @pytest.mark.parametrize(
-    "configured",
+    "recorded",
     [
-        {**_JUDGE, "embedding_model": "another/embedding"},
-        {**_JUDGE, "judge_model": "another/judge"},
+        {**_VALIDATED, "judge_model": "another/judge"},
+        {**_VALIDATED, "relevancy_instrument": "0123456789abcdef"},
+        # The cosine metric's validations, before 2026-10-24: they name the embedding model
+        # its cosine read, or nothing (`eval/gold/v1`), and no grade.
+        {**_JUDGE, "embedding_model": "BAAI/bge-m3"},
+        _JUDGE,
     ],
 )
 def test_a_judge_validated_on_another_configuration_is_refused(
-    tmp_path: Path, configured: dict[str, str]
+    tmp_path: Path, recorded: dict[str, str]
 ) -> None:
-    """A rate describes the judge and embedding models it was measured on; running either
-    model changed would score Arabic on a validation of something else."""
+    """A rate describes the judge model and the relevancy grade it was measured on; running
+    either changed would score Arabic on a validation of something else."""
     (tmp_path / tier2.AGREEMENT_FILE).write_text(
-        json.dumps({"agreement": {"ar": 0.82}, **_JUDGE}), encoding="utf-8"
+        json.dumps({"agreement": {"ar": 0.82}, **recorded}), encoding="utf-8"
     )
 
     with pytest.raises(tier2.JudgeConfigurationChangedError):
-        tier2.require_validated_judge(tmp_path, ["ar"], **configured)
-    assert tier2.require_validated_judge(tmp_path, ["en"], **configured) == {"ar": 0.82}
+        tier2.require_validated_judge(tmp_path, ["ar"], **_JUDGE)
+    assert tier2.require_validated_judge(tmp_path, ["en"], **_JUDGE) == {"ar": 0.82}
 
 
 def test_a_validation_that_names_no_configuration_is_refused(tmp_path: Path) -> None:
@@ -730,24 +736,23 @@ def test_the_judge_is_built_over_eulens_own_client() -> None:
 
     client = AsyncOpenAI(api_key="x" * 32, base_url="https://inference.invalid/v1")
 
-    metrics = tier2.build_judge(client=client, model="a-model", embedding_model="an-embed")
+    metrics = tier2.build_judge(client=client, model="a-model")
 
     assert set(metrics) == set(tier2.METRICS)
 
 
-def test_the_judge_refuses_rather_than_scoring_three_of_four_metrics() -> None:
-    """A relevancy score computed against an absent embedder would be a number with nothing
-    behind it — but **omitting the metric silently was worse**, because the run then
-    reported three metrics as a complete Tier-2 pass. §10.13 names four, so a judge that
-    cannot produce four refuses and the caller reports a broken gate."""
+def test_the_judge_reads_no_embedding_model() -> None:
+    """Founder decision 2026-10-24: answer relevancy is a graded judgment, so the judge is its
+    model alone. An embedder built beside it would be one nothing reads, and its name in the
+    record would describe an instrument that does nothing."""
     from openai import AsyncOpenAI
 
     client = AsyncOpenAI(api_key="x" * 32, base_url="https://inference.invalid/v1")
 
-    with pytest.raises(tier2.MetricsUnavailableError) as raised:
-        tier2.build_judge(client=client, model="a-model", embedding_model=None)
+    metrics = tier2.build_judge(client=client, model="a-model")
 
-    assert raised.value.missing == (tier2.ANSWER_RELEVANCY,)
+    assert isinstance(metrics[tier2.ANSWER_RELEVANCY], relevancy.CalibratedAnswerRelevancy)
+    assert not any(hasattr(metric, "embeddings") for metric in metrics.values())
 
 
 # --------------------------------------------------------------- the dependency line ---

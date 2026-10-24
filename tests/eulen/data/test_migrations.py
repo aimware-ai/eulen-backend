@@ -1732,3 +1732,116 @@ async def test_the_lexeme_statistics_migration_counts_the_corpus_it_finds(
     assert remaining == 7, "the rollback drops statistics, never corpus"
     assert "search_config" not in chunk_columns
     assert not {"corpus_lexeme_frequencies", "corpus_lexeme_totals"} & tables
+
+
+async def test_the_citation_ordinal_migration_numbers_each_answers_spans_and_rolls_back(
+    unmigrated_url: str,
+) -> None:
+    """0052 is expand-only, and the fact it has to fill in is an answer's source order.
+
+    A citation set was ordered by `created_at`, and every citation of one answer is written
+    in one transaction — so the whole set shares that instant exactly, leaving `id`, a
+    random uuid, as the only tie-break. The backfill numbers the rows it inherits by
+    `(created_at, id)`, which is the order the reads already fell back on, so no stored
+    answer changes which source it names first; it partitions by `message_id`, so two
+    answers are numbered independently. A row the previous application version inserts
+    afterwards still lands, on the column's server default — which is what makes the
+    revision expand-only. The rollback drops the column and keeps every citation.
+    """
+    engine = create_async_engine(unmigrated_url)
+    student, thread_id = uuid.uuid4(), uuid.uuid4()
+    answered, other = uuid.uuid4(), uuid.uuid4()
+    # Sorted, so the assertion states the order the backfill must produce rather than the
+    # order these ids were minted in; the inserts below run in the opposite order.
+    spans = sorted(uuid.uuid4() for _ in range(3))
+    later = sorted(uuid.uuid4() for _ in range(2))
+    previous = uuid.uuid4()
+    document, chunk = uuid.uuid4(), uuid.uuid4()
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, "0051")
+            await connection.execute(
+                text("INSERT INTO users (id, email) VALUES (:id, 'cited@example.edu.jo')"),
+                {"id": student},
+            )
+            await connection.execute(
+                text("INSERT INTO threads (id, user_id) VALUES (:id, :user)"),
+                {"id": thread_id, "user": student},
+            )
+            for message_id in (answered, other):
+                await connection.execute(
+                    text(
+                        "INSERT INTO messages "
+                        "(id, thread_id, role, content, sequence, branch_root_id) "
+                        "VALUES (:id, :thread, 'assistant', 'an answer', 0, :id)"
+                    ),
+                    {"id": message_id, "thread": thread_id},
+                )
+            await connection.execute(
+                text(
+                    "INSERT INTO corpus_documents (id, kind, title, language) "
+                    "VALUES (:id, 'book', 'a paper', 'en')"
+                ),
+                {"id": document},
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO corpus_chunks "
+                    "(id, document_id, text, token_count, order_index) "
+                    "VALUES (:id, :document, 'a passage', 2, 0)"
+                ),
+                {"id": chunk, "document": document},
+            )
+            # One transaction, so every row of an answer carries the same `created_at` —
+            # exactly the tie the column exists to break.
+            for message_id, ids in ((answered, spans), (other, later)):
+                for span in reversed(ids):
+                    await connection.execute(
+                        text(
+                            "INSERT INTO message_citations "
+                            "(id, message_id, chunk_id, quote, char_start, char_end, verified) "
+                            "VALUES (:id, :message, :chunk, 'a passage', 0, 9, true)"
+                        ),
+                        {"id": span, "message": message_id, "chunk": chunk},
+                    )
+
+            await connection.run_sync(_run, "0052")
+            ordinals = {
+                row.id: row.ordinal
+                for row in (
+                    await connection.execute(text("SELECT id, ordinal FROM message_citations"))
+                ).all()
+            }
+            # A citation written by the previous application version names no ordinal.
+            await connection.execute(
+                text(
+                    "INSERT INTO message_citations "
+                    "(id, message_id, chunk_id, quote, char_start, char_end, verified) "
+                    "VALUES (:id, :message, :chunk, 'a passage', 0, 9, true)"
+                ),
+                {"id": previous, "message": answered, "chunk": chunk},
+            )
+            inherited = (
+                await connection.execute(
+                    text("SELECT ordinal FROM message_citations WHERE id = :id"),
+                    {"id": previous},
+                )
+            ).scalar_one()
+            columns = await connection.run_sync(_columns, "message_citations")
+
+            await connection.run_sync(_run, "0051", downgrade=True)
+            kept = (
+                await connection.execute(text("SELECT count(*) FROM message_citations"))
+            ).scalar_one()
+            columns_after = await connection.run_sync(_columns, "message_citations")
+    finally:
+        await engine.dispose()
+
+    assert [ordinals[span] for span in spans] == [0, 1, 2], (
+        "an answer's spans are numbered by (created_at, id) — the order the reads fell back on"
+    )
+    assert [ordinals[span] for span in later] == [0, 1], "and each answer is numbered alone"
+    assert inherited == 0, "the previous application version's insert lands on the default"
+    assert "ordinal" in columns
+    assert kept == len(spans) + len(later) + 1
+    assert "ordinal" not in columns_after

@@ -144,6 +144,31 @@ async def test_a_transport_error_never_raises() -> None:
     assert await sink.record(event()) is False
 
 
+async def test_a_failed_append_counts_the_rows_it_lost() -> None:
+    """A harness measures a run by reading this stream; a row that never arrived is a call
+    the measurement did not see, and nothing else would notice it."""
+
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(500, text="upstream is down")
+
+    sink = stream(httpx2.MockTransport(respond))
+
+    assert await sink.record(event(), event()) is False
+    assert sink.lost_events == 2
+
+
+async def test_an_append_that_arrived_and_one_that_was_never_attempted_lose_nothing() -> None:
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(202, text="ok")
+
+    sink = stream(httpx2.MockTransport(respond))
+
+    assert await sink.record(event()) is True
+    assert await sink.record() is False
+    assert sink.lost_events == 0
+    assert await stream(httpx2.MockTransport(respond), configured=False).record(event()) is False
+
+
 async def test_recording_nothing_makes_no_request() -> None:
     def respond(_request: httpx2.Request) -> httpx2.Response:  # pragma: no cover — unreached
         raise AssertionError("an empty append must not make a request")
@@ -323,6 +348,17 @@ def test_the_dimensions_are_absent_rather_than_zero_where_there_was_no_turn() ->
     assert row["thread_depth"] is None
     assert row["language"] is None
     assert row["passage_count"] is None
+
+
+def test_a_row_says_whether_its_turn_retention_pays_for_it() -> None:
+    """§11.3: the memory judge, the title and the memory embedding are charged to the turn's
+    retention, and the embedding cannot be told from an upload's chunks by its purpose.
+
+    `false` rather than null, so a sum over the column needs no `coalesce` and cannot drop a
+    row — the same rule every other column of the row follows.
+    """
+    assert event(post_turn=True).as_row()["post_turn"] is True
+    assert event().as_row()["post_turn"] is False
 
 
 def test_depth_is_recorded_as_an_ordinal_and_never_as_a_thread_identifier() -> None:

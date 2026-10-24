@@ -36,7 +36,6 @@ from eulen.workspace.export.bidi import (
 )
 from eulen.workspace.export.metadata import stamp_docx
 from eulen.workspace.export.references import References, Source, collect
-from eulen.workspace.export.text import xml_safe
 from eulen.workspace.writer_content import (
     DiagramBlock,
     DocContent,
@@ -45,6 +44,7 @@ from eulen.workspace.writer_content import (
     ParagraphBlock,
     Run,
 )
+from eulen.workspace.xml_text import xml_safe
 
 MONOSPACE = "Courier New"
 """A face every Office install carries, so a diagram's source keeps its alignment."""

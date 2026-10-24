@@ -183,7 +183,7 @@ def rated_sample(
     """The samples the second rater scored, where it has scored any — else `None`.
 
     The rater's side is collected once and never re-elicited, so a re-validation (a changed
-    judge or embedding model) must put the judge to exactly those samples. Drawing afresh
+    judge model or judge method) must put the judge to exactly those samples. Drawing afresh
     would compare the two raters on different samples wherever the set had changed since —
     gold v2's removal of one pair shifts nine of forty — and silently shrink the judgments
     the rate rests on. A rated sample no longer in the set is refused rather than dropped.
@@ -244,11 +244,13 @@ async def emit(directory: Path, *, size: int) -> tuple[int, dict[str, Any]]:
     except ValueError as gone:
         return EXIT_UNRUNNABLE, {"error": str(gone)}
     drawn = rated if rated is not None else draw(samples, size)
+    # Beside the judge it identifies: `relevancy` loads `ragas`, as `build_judge` does.
+    from eulen.knowledge.evaluation.relevancy import INSTRUMENT
+
     client = tier2.MeasuredClient(clients.model(settings))
     metrics = tier2.build_judge(
         client=client.client,
         model=settings.inference_model,
-        embedding_model=tier2.JUDGE_EMBEDDING_MODEL,
     )
 
     scores: list[dict[str, Any]] = []
@@ -275,7 +277,7 @@ async def emit(directory: Path, *, size: int) -> tuple[int, dict[str, Any]]:
         json.dumps(
             {
                 "judge_model": settings.inference_model,
-                "embedding_model": tier2.JUDGE_EMBEDDING_MODEL,
+                "relevancy_instrument": INSTRUMENT,
                 "metrics": sorted(metrics),
                 "samples": [sample.pair_id for sample in drawn],
                 "grounded_available": len(samples),
@@ -433,7 +435,7 @@ def agree(directory: Path, *, write: bool) -> tuple[int, dict[str, Any]]:
         "bands": [0.0, BANDS[0], BANDS[1], 1.0],
         "minimum_agreement": tier2.MINIMUM_AGREEMENT,
         "judge_model": judge_blob.get("judge_model"),
-        "embedding_model": judge_blob.get("embedding_model"),
+        "relevancy_instrument": judge_blob.get("relevancy_instrument"),
         "evaluator": evaluator_blob.get("evaluator"),
         **result,
     }
@@ -466,7 +468,7 @@ def agree(directory: Path, *, write: bool) -> tuple[int, dict[str, Any]]:
                     ),
                     "measured_at": evaluator_blob.get("scored_at"),
                     "judge_model": judge_blob.get("judge_model"),
-                    "embedding_model": judge_blob.get("embedding_model"),
+                    "relevancy_instrument": judge_blob.get("relevancy_instrument"),
                     "evaluator": evaluator_blob.get("evaluator"),
                     "statistic": "three-band judgment agreement",
                     "judgments": result["judgments"],
@@ -493,9 +495,9 @@ def population_floor(means: dict[str, float]) -> float:
     return math.floor((min(means.values()) - POPULATION_MARGIN) * 100 + 1e-9) / 100
 
 
-def population_file(directory: Path, embedding_model: str) -> Path:
-    """Where one embedding model's population lives, beside the ones before it."""
-    slug = embedding_model.replace("/", "--")
+def population_file(directory: Path, judge_model: str) -> Path:
+    """Where one judge model's population lives, beside the ones before it."""
+    slug = judge_model.replace("/", "--")
     return directory / VALIDATION_DIR / RELEVANCY_DIR / f"population-{slug}.json"
 
 
@@ -517,11 +519,13 @@ async def population(directory: Path) -> tuple[int, dict[str, Any]]:
     ):
         return EXIT_UNRUNNABLE, {"error": "The inference provider is not configured."}
 
+    # Beside the judge it identifies: `relevancy` loads `ragas`, as `build_judge` does.
+    from eulen.knowledge.evaluation.relevancy import INSTRUMENT
+
     client = tier2.MeasuredClient(clients.model(settings))
     metric = tier2.build_judge(
         client=client.client,
         model=settings.inference_model,
-        embedding_model=tier2.JUDGE_EMBEDDING_MODEL,
     )[tier2.ANSWER_RELEVANCY]
     scores: list[dict[str, Any]] = []
     spend: dict[str, object] = {}
@@ -558,13 +562,13 @@ async def population(directory: Path) -> tuple[int, dict[str, Any]]:
         "derived_floor": population_floor(means),
         "previous_floor": manifest.get("thresholds", {}).get("tier2_answer_relevancy"),
         "judge_model": settings.inference_model,
-        "embedding_model": tier2.JUDGE_EMBEDDING_MODEL,
+        "relevancy_instrument": INSTRUMENT,
         "usage": client.usage.as_json(),
         "spend": spend,
         "scores": scores,
         "derived_for": manifest.get("version"),
     }
-    path = population_file(directory, tier2.JUDGE_EMBEDDING_MODEL)
+    path = population_file(directory, settings.inference_model)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return EXIT_OK, {key: value for key, value in payload.items() if key != "scores"}
