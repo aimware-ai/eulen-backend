@@ -86,6 +86,9 @@ async def queue_events(app: FastAPI, count: int) -> list[dict[str, object]]:
                 datetime(2026, 9, 1, tzinfo=UTC) + timedelta(seconds=index),
                 {"user_id": str(uuid.uuid4()), "institutional_email_detected": False},
             )
+            # A minted id is globally unique, so this write cannot collide with an existing
+            # row — `None` is the answer to a supplied id that already exists, not to this.
+            assert event is not None
             payloads.append(dict(event.payload))
         await session.commit()
     return payloads

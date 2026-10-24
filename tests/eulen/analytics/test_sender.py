@@ -113,6 +113,7 @@ async def queue(session: AsyncSession, *, count: int = 1, at: datetime | None = 
             moment + timedelta(microseconds=index),
             {"user_id": str(uuid.uuid4()), "institutional_email_detected": False},
         )
+        assert event is not None, "a minted id cannot collide, so this row is new"
         ids.append(event.event_id)
     await session.commit()
     return ids
@@ -248,6 +249,7 @@ async def test_an_event_does_not_survive_a_rolled_back_cause(database: Database)
         event = await Outbox(session).record(
             EventType.USER_PLAN_CHANGED, datetime.now(UTC), {"tier": "mach"}
         )
+        assert event is not None, "a minted id cannot collide, so this row is new"
         event_id = event.event_id
         await session.rollback()
 
@@ -429,6 +431,7 @@ async def test_envelopes_are_returned_verbatim(session: AsyncSession) -> None:
     event = await Outbox(session).record(
         EventType.ABUSE_FLAG_RAISED, datetime.now(UTC), {"signal": "device_correlation"}
     )
+    assert event is not None, "a minted id cannot collide, so this row is new"
     await session.flush()
 
     assert envelopes([event]) == [event.payload]
