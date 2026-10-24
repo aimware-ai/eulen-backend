@@ -61,8 +61,8 @@ from eulen.inference.context import (
     region_b,
 )
 from eulen.inference.prompt import system_prompt
-from eulen.inference.tokens import count_text
-from eulen.inference.wire import Message, WireRole
+from eulen.inference.tokens import count_message, count_messages, count_text
+from eulen.inference.wire import Attachment, Message, WireRole, serialise
 
 BUDGET = 262_144
 """§8.1's ceiling, which is also the configured operating point (founder, 2026-08-25)."""
@@ -599,8 +599,12 @@ def test_the_profile_renders_in_a_fixed_order() -> None:
 # --------------------------------------------------------------------- truncation ---
 
 
-def test_history_is_evicted_oldest_first_with_a_verbatim_tail() -> None:
-    """§8.4 priority 6: recency-weighted, with the immediate exchange kept word-for-word."""
+def test_history_is_evicted_oldest_first() -> None:
+    """§8.4 priority 6: what survives is the newest suffix, in order, and the rest is dropped.
+
+    The suffix is asserted rather than only its length, because "history kept" would also be
+    true of a budget that kept the *oldest* messages or kept them out of order.
+    """
     messages = _long_history(400)
     budget = count_text(system_prompt(Language.EN)) + 4_000
 
@@ -608,9 +612,53 @@ def test_history_is_evicted_oldest_first_with_a_verbatim_tail() -> None:
 
     kept = [message.content for message in assembled.messages[1:-1]]
     assert kept, "some history should survive"
+    assert kept == [message.content for message in messages[-len(kept) :]]
     assert kept[-1] == messages[-1].content, "the newest message is kept"
     assert assembled.dropped_history_messages > 0
-    assert len(kept) >= VERBATIM_TAIL or assembled.dropped_history_messages == 0
+
+
+def test_eviction_keeps_what_fits_rather_than_a_fixed_tail() -> None:
+    """The word-for-word tail is compaction's, and it is not a floor eviction can honour.
+
+    `VERBATIM_TAIL` is what `chat/compaction.py` keeps out of the summary; by the time
+    `_fit_history` runs those are ordinary messages competing for the budget like any other.
+    A budget with room for one message therefore keeps one — the alternative, forcing six in,
+    would admit tokens the budget cannot pay for, which is the overrun §8.4 exists to prevent.
+    """
+    messages = _long_history(400)
+    fixed = _assemble(history_messages=(), budget=BUDGET).estimated_tokens
+    newest = _assemble(history_messages=messages[-1:], budget=BUDGET).estimated_tokens - fixed
+    second = (
+        _assemble(history_messages=messages[-2:], budget=BUDGET).estimated_tokens - fixed - newest
+    )
+
+    assembled = _assemble(history_messages=messages, budget=fixed + newest + second // 2)
+
+    kept = [message.content for message in assembled.messages[1:-1]]
+    assert kept == [messages[-1].content]
+    assert len(kept) < VERBATIM_TAIL
+    assert assembled.dropped_history_messages == len(messages) - 1
+    assert assembled.estimated_tokens == count_messages(
+        serialise(assembled.messages, attachment_byte_budget=1 << 62)
+    )
+
+
+def test_the_estimate_stays_exact_when_the_turn_instant_does_not_fit() -> None:
+    """The instant is reserved before anything evictable and dropped only where it alone no
+    longer fits; the running total must not keep charging for a block that was dropped."""
+    moment = Moment(at=datetime(2026, 10, 23, 9, 30, tzinfo=UTC))
+    without = _assemble(budget=BUDGET)
+    with_instant = _assemble(moment=moment, budget=BUDGET)
+    instant = with_instant.estimated_tokens - without.estimated_tokens
+
+    assembled = _assemble(moment=moment, budget=with_instant.estimated_tokens - 1)
+
+    assert instant > 0
+    assert assembled.estimated_tokens == without.estimated_tokens
+    assert assembled.estimated_tokens == count_messages(
+        serialise(assembled.messages, attachment_byte_budget=1 << 62)
+    )
+    assert all(message.content != clock_message(moment).content for message in assembled.messages)
 
 
 def test_what_was_dropped_is_recorded() -> None:
@@ -654,6 +702,135 @@ def test_the_estimate_counts_every_message_it_assembled() -> None:
     assert assembled.estimated_tokens >= count_text(system_prompt(Language.EN))
 
 
+def _serialised_cost(assembled: Assembly) -> int:
+    """What the payload it returned actually costs the provider's prompt.
+
+    Serialised with the same effectively-unbounded attachment budget the assembler counts
+    with (§9.3's byte budget is the wire layer's own guard), so the two describe one payload.
+    """
+    return count_messages(serialise(assembled.messages, attachment_byte_budget=1 << 62))
+
+
+ESTIMATE_CASES: tuple[tuple[str, dict[str, object]], ...] = (
+    ("a bare first turn", {}),
+    ("a profile and a memory", {"profile": Profile(display_name="Layla"), "memories": ("fact",)}),
+    (
+        "a skill catalog",
+        {"catalog": Message.system("[skills you can use]\n- cite\n[end of skills]")},
+    ),
+    ("the turn's instant", {"moment": Moment(at=datetime(2026, 10, 23, 9, 30, tzinfo=UTC))}),
+    (
+        "a shared thread",
+        {
+            "situation": Situation(
+                group="Cell Biology", asker="Layla", participants=(Participant("Layla", "owner"),)
+            )
+        },
+    ),
+    ("a compaction summary", {"summary": "notes about earlier turns"}),
+)
+
+
+@pytest.mark.parametrize(
+    ("label", "overrides"), ESTIMATE_CASES, ids=[case[0] for case in ESTIMATE_CASES]
+)
+def test_the_estimate_is_exactly_what_the_assembly_costs(
+    label: str, overrides: dict[str, object]
+) -> None:
+    """`estimated_tokens` is the running total, not a second pass over the result.
+
+    Re-serialising the assembled list on the turn's hottest path would only reproduce the
+    same number — so the number has to *be* that number, on every shape the assembler
+    produces: catalogued, clocked, shared, compacted. A discrepancy is a budget that either
+    overruns (the estimate ran low) or evicts real context to hold nothing (it ran high).
+    """
+    assembled = _assemble(**overrides)
+
+    assert assembled.estimated_tokens == _serialised_cost(assembled), label
+
+
+def test_the_estimate_stays_exact_when_history_is_evicted() -> None:
+    """The eviction path charges in a different context from the count, so it is where the
+    two could drift — and where the drift would be invisible, because a truncated turn is
+    already a turn somebody has to explain."""
+    turn = Turn(content="what is mitosis?")
+    floor = ensure_floor_fits(language=Language.EN, turn=turn, budget=BUDGET)
+
+    partly = _assemble(turn=turn, history_messages=_long_history(400), budget=floor + 4_000)
+    wholly = _assemble(turn=turn, history_messages=(Message.user("m " * 5_000),), budget=floor)
+
+    assert partly.dropped_history_messages > 0
+    assert partly.estimated_tokens == _serialised_cost(partly)
+    assert wholly.dropped_history_messages == 1
+    assert wholly.estimated_tokens == floor == _serialised_cost(wholly)
+
+
+# ------------------------------------------- one attachment, one charge, one payload ---
+
+
+def _notes() -> Attachment:
+    return Attachment(
+        id="att-notes", label="lecture-notes.pdf", text="extracted course notes. " * 200
+    )
+
+
+def test_an_attachment_shared_across_a_fork_is_charged_once() -> None:
+    """A fork shares its parent's messages, so one file can sit on several of them.
+
+    `serialise` sends the payload at the newest occurrence and a placeholder on every earlier
+    copy, so a budget that charged each copy would reserve several times what the turn sends
+    — and evict real conversation to hold text it never carried. At twice the payload's cost,
+    charging per copy would fit two messages; charging the payload once fits all eight.
+    """
+    notes = _notes()
+    messages = tuple(Message.user(f"question {index}", (notes,)) for index in range(8))
+    current = Turn(content="so which enzyme catalyses this?", attachments=(notes,))
+    floor = ensure_floor_fits(language=Language.EN, turn=current, budget=BUDGET)
+    payload = count_message(
+        serialise((Message.user("x", (notes,)),), attachment_byte_budget=1 << 62)[0]
+    )
+
+    assembled = _assemble(history_messages=messages, turn=current, budget=floor + 2 * payload)
+
+    assert assembled.dropped_history_messages == 0, "every copy fits at its placeholder cost"
+    assert assembled.estimated_tokens == _serialised_cost(assembled)
+    assert assembled.estimated_tokens <= floor + 2 * payload
+
+
+def test_a_shared_attachment_costs_the_same_as_an_unshared_one() -> None:
+    """The charge follows the *payload*, not the number of messages naming it.
+
+    Eight messages pointing at one file send what one message pointing at it sends, plus
+    seven placeholders — so at a budget that pays for the file twice, the shared thread keeps
+    its whole history while a thread carrying eight distinct copies keeps far less.
+    """
+    contents = tuple(f"question {index}" for index in range(8))
+    shared = _notes()
+    floor = ensure_floor_fits(
+        language=Language.EN, turn=Turn(content="what is mitosis?"), budget=BUDGET
+    )
+    payload = count_message(
+        serialise((Message.user("x", (shared,)),), attachment_byte_budget=1 << 62)[0]
+    )
+
+    shared_assembly = _assemble(
+        history_messages=tuple(Message.user(text, (shared,)) for text in contents),
+        budget=floor + 2 * payload,
+    )
+    distinct_assembly = _assemble(
+        history_messages=tuple(
+            Message.user(text, (replace(shared, id=f"att-{index}"),))
+            for index, text in enumerate(contents)
+        ),
+        budget=floor + 2 * payload,
+    )
+
+    assert shared_assembly.dropped_history_messages == 0
+    assert distinct_assembly.dropped_history_messages >= len(contents) - 2
+    for assembled in (shared_assembly, distinct_assembly):
+        assert assembled.estimated_tokens == _serialised_cost(assembled)
+
+
 # ----------------------------------------------------------------- deleted messages ---
 
 
@@ -689,6 +866,16 @@ def _passages(count: int, *, words: int = 40) -> GroundingFn:
     return render
 
 
+def test_a_grounded_assemblys_estimate_is_what_it_costs() -> None:
+    """Priority 4 charges the rendered block it admitted, trimmed or not, and that charge is
+    what the estimate is made of — asserted here rather than in the table above because the
+    renderer lives in this section."""
+    assembled = _assemble(grounding=_passages(3), passage_count=3)
+
+    assert assembled.dropped_passages == 0
+    assert assembled.estimated_tokens == _serialised_cost(assembled)
+
+
 def test_retrieved_passages_are_emitted_after_the_student_snapshot() -> None:
     """The emission order is a cache decision (§32.29): the passages change on every
     grounded turn, and the snapshot is not the byte-stable half of region B either — it
@@ -722,7 +909,7 @@ def test_retrieved_passages_are_emitted_after_the_history_they_would_invalidate(
     per-turn-varying content before shared content, which is the one thing §32.29 exists to
     forbid.
 
-    It was not a theoretical cost. Over 756 settled turns, grounded turns cached **9.6%**
+    It was not a theoretical cost. Over 766 settled turns, grounded turns cached **9.6%**
     of their input against **34.6%** for ungrounded ones — the passages invalidated the
     whole conversation behind them, and they did it on exactly the turns whose history was
     longest (`eval/economics/REPORT.md`).
