@@ -180,6 +180,16 @@ def register_inference_dependency(
     carries readiness probing as platform-borne model cost, and on this implementation
     that line sums to nothing — which is a property of the probe, not a reason to drop the
     line.
+
+    **Advisory, not required.** The provider is a third party, and its `/models` endpoint
+    answers a question about *its* availability, not this process's: a read that times out
+    there says nothing about whether the API can serve a thread, an account, a billing
+    event or an answer already written. Registering it as required made a transient probe
+    failure — or a probe that took longer than the readiness timeout — return `503` and take
+    a healthy replica out of rotation, turning a degraded feature into an outage. Its state
+    is still reported truthfully as `failing`, so the diagnosis is unchanged; what changes
+    is that the aggregate no longer treats another service's outage as this instance's
+    unreadiness (§25.5).
     """
     client = runtime.metered.client
     target = registry if registry is not None else health_registry
@@ -188,5 +198,6 @@ def register_inference_dependency(
             name=INFERENCE,
             is_configured=lambda: client.is_configured,
             probe=client.probe,
+            required=False,
         )
     )

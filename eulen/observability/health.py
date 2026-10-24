@@ -29,6 +29,15 @@ Postgres, Redis and object storage alongside the clients that can genuinely prob
 Phase 5 registered provider reachability, so `/health/ready` now reports the live dependency
 map rather than the empty one a service with no dependencies yet would honestly show.
 
+**A dependency's state and its effect on readiness are two different questions.** Only a
+**required** dependency failing means this process cannot serve: its own stores are what
+every route needs. A dependency outside Eulen's control — the inference provider is the one
+— is registered `required=False`: it is still probed, still reported, and its failure is
+still logged, but another service's outage does not make a healthy replica unfit to answer
+the requests that do not need that service. Taking the whole instance out of rotation on a
+transient provider probe would turn a degraded feature into an outage, and §20's admission
+layer already absorbs provider slowness by queueing.
+
 **Nothing here discloses internals.** A failing probe reports `failing` and nothing
 more; the exception is logged server-side, redacted (§25.1). The endpoint is
 unauthenticated, and an error string naming a host, a driver or a vendor would be
@@ -39,7 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
@@ -67,10 +76,11 @@ class DependencyState(StrEnum):
 class ReadinessStatus(StrEnum):
     """The aggregate answer.
 
-    `degraded` is reserved for a dependency that is configured and actively failing.
-    `not_configured` and `not_checked` do not degrade readiness: nothing in the running
-    code depends on a dependency that has no probe, and a dependency deliberately left
-    unconfigured in development is not a fault (§25.5).
+    `degraded` is reserved for a **required** dependency that is configured and actively
+    failing. `not_configured` and `not_checked` do not degrade readiness: nothing in the
+    running code depends on a dependency that has no probe, and a dependency deliberately
+    left unconfigured in development is not a fault (§25.5). Nor does an advisory
+    dependency's failure — it is reported as `failing` and left to the feature that uses it.
     """
 
     READY = "ready"
@@ -90,11 +100,19 @@ class Dependency:
     the probe is what distinguishes `ok` from `failing`, and it costs a round trip. A
     dependency registered without a probe is reportable but not claimable — it reports
     `not_checked`.
+
+    `required` is the third question: whether this process can serve without it. It defaults
+    to `True`, which is right for the stores every route needs, and is set to `False` for a
+    dependency outside Eulen's control whose failure is a degraded feature rather than an
+    unserviceable instance. `required=False` changes nothing about what is probed or
+    reported — a failing advisory dependency still reports `failing` — only what the
+    aggregate does with that answer.
     """
 
     name: str
     is_configured: Callable[[], bool]
     probe: Probe | None = None
+    required: bool = True
 
 
 class DuplicateDependencyError(ValueError):
@@ -145,6 +163,10 @@ class DependencyRegistry:
         states = await asyncio.gather(*(self._evaluate_one(dep) for dep in dependencies))
         return dict(zip((dep.name for dep in dependencies), states, strict=True))
 
+    def aggregate(self, states: Mapping[str, DependencyState]) -> ReadinessStatus:
+        """Reduce this registry's own states to the aggregate readiness answer."""
+        return aggregate(self._dependencies.values(), states)
+
     async def _evaluate_one(self, dependency: Dependency) -> DependencyState:
         if not dependency.is_configured():
             return DependencyState.NOT_CONFIGURED
@@ -165,10 +187,19 @@ class DependencyRegistry:
         return DependencyState.OK
 
 
-def aggregate(states: dict[str, DependencyState]) -> ReadinessStatus:
-    """Reduce per-dependency states to the aggregate readiness answer."""
-    if any(state is DependencyState.FAILING for state in states.values()):
-        return ReadinessStatus.DEGRADED
+def aggregate(
+    dependencies: Iterable[Dependency], states: Mapping[str, DependencyState]
+) -> ReadinessStatus:
+    """Reduce per-dependency states to the aggregate readiness answer.
+
+    Only a **required** dependency that is failing degrades readiness. An advisory one that
+    is failing is still `failing` in the body and still logged, but it does not make the
+    instance unfit to serve — which is the difference between a dependency this process
+    cannot work without and a service whose outage degrades one feature.
+    """
+    for dependency in dependencies:
+        if dependency.required and states[dependency.name] is DependencyState.FAILING:
+            return ReadinessStatus.DEGRADED
     return ReadinessStatus.READY
 
 

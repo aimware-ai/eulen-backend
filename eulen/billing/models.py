@@ -84,7 +84,39 @@ class StripeEvent(Base):
 
     attempts: Mapped[int] = mapped_column(server_default=text("0"), nullable=False)
     """Processing attempts made, so a poisoned event is distinguishable from a slow
-    one."""
+    one.
+
+    **Diagnostic only, and that is a decision.** It counts failures on both paths — the
+    worker's own retries and the sweeper's recoveries — so it is the number a support
+    conversation quotes. Nothing branches on it: an attempt budget applied to the fast path
+    would be spent within minutes on a transient outage, which is precisely how an event
+    used to stop being retried while the outage was still going on (`recovery_attempts`).
+    """
+
+    recovery_attempts: Mapped[int] = mapped_column(server_default=text("0"), nullable=False)
+    """Sweeper-driven recovery attempts made. This, not `attempts`, bounds the retries.
+
+    Separate from `attempts` because the two answer different questions. `attempts` is how
+    hard this event has been tried; this is how many *durable* retries have been spent, each
+    spaced by its own backoff, so the budget is measured in hours rather than in the second.
+    """
+
+    next_attempt_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the sweeper may try this event again, or null when nothing has failed yet.
+
+    Null means due, so a fresh event — and an event whose worker failed before any recovery
+    was attempted — is collected by the very next sweep rather than after a delay it did not
+    earn.
+    """
+
+    exhausted_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the recovery budget ran out, or null while this event is still being retried.
+
+    **Exhaustion is a state, not a deletion.** The row and its payload stay, so an operator
+    can reprocess it after fixing the cause, and the alert that set this says which event it
+    was. A row that simply stopped being selected would be indistinguishable from one that
+    was never retried.
+    """
 
     last_error: Mapped[str | None] = mapped_column(default=None)
     """Why the most recent attempt failed, so a stuck row says why (§24.3)."""

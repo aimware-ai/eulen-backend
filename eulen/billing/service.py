@@ -808,6 +808,20 @@ class EventProcessor:
         # onto it: this is the question "was the account already on a Stripe subscription",
         # which identity recording is about to answer "no" to by adopting the id.
         current = await resolve(session, user_id, for_update=True)
+        if current.status is SubscriptionStatus.INSTITUTIONAL and not creation:
+            # The account's plan is the institution's, so an update to a subscription of
+            # its own has nothing to move (§19.6). This is not only about stale
+            # identifiers: a **creation** event is the one case that may take an account
+            # off a seat, because §19.6 lets a seat holder buy a personal plan as a
+            # standing fallback. Nothing else may — a renewal, a failed charge or a
+            # cancellation of a subscription the row no longer names would otherwise end a
+            # seat the institution is still paying for. Returned before the identifiers are
+            # recorded, so the row is not written to either.
+            logger.info(
+                "Subscription event for an account on an institutional seat; ignoring",
+                extra={"user_id": str(user_id)},
+            )
+            return
         first_activation = current.stripe_subscription_id is None
         identity = await record_identity(
             session,
@@ -881,6 +895,17 @@ class EventProcessor:
         user_id = _user_id(payload)
         if user_id is None:
             logger.warning("Subscription deletion carried no Eulen user id; ignoring")
+            return
+        current = await resolve(session, user_id, for_update=True)
+        if current.status is SubscriptionStatus.INSTITUTIONAL:
+            # §19.6's seat is paid for by the institution, so there is no subscription of
+            # the student's to end. A deletion that names one the row still holds is a
+            # leftover identifier — redemption clears it, but rows written before that did
+            # exist — and pausing on it would take away a seat the student still holds.
+            logger.info(
+                "A deletion names a subscription of an account on an institutional seat; ignoring",
+                extra={"user_id": str(user_id)},
+            )
             return
         identity = await record_identity(
             session,

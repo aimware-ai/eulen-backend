@@ -28,7 +28,7 @@ from sqlalchemy import select
 from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine, Capacities
 from eulen.accounts.credits import CreditService, Recorded
-from eulen.accounts.entitlements import capacities_for
+from eulen.accounts.entitlements import QueuePriority, capacities_for
 from eulen.accounts.errors import ApiError, ErrorCode
 from eulen.accounts.ledger import Purpose, Reservation
 from eulen.accounts.metering import (
@@ -49,7 +49,7 @@ from eulen.analytics.activity import Activity
 from eulen.analytics.tinybird import CostEvent, CostLedgerStream
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
-from eulen.inference.admission import BreakerState
+from eulen.inference.admission import AdmissionController, BreakerState
 from eulen.inference.client import (
     ContentDelta,
     InferenceClient,
@@ -127,12 +127,13 @@ def metered(
     handler: Handler | None = None,
     *,
     recorder: Recorder | None = None,
+    admission: AdmissionController | None = None,
 ) -> MeteredInference:
     client = build_client(handler, recorder=recorder)
     return MeteredInference(
         database=database,
         metering=metering,
-        admission=controller(redis, capacity=4),
+        admission=admission if admission is not None else controller(redis, capacity=4),
         client=client,
         structured=StructuredOutput(client),
     )
@@ -444,6 +445,37 @@ async def test_an_abandoned_structured_call_is_recorded_too(
     assert line.attribution is Attribution.PLATFORM
     assert line.cause is AbsorbedCause.FAILED_ACTION
     assert line.estimated is True
+
+
+async def test_a_structured_call_cancelled_while_queued_records_nothing(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """A call that never left the queue cannot have been billed, so nothing is filed.
+
+    `admit` withdraws a waiting request rather than sending it (§20.2's `_ABANDON`), so the
+    provider saw no request and its invoice will carry no line. `parse` filed the request's
+    full bound here all the same, charging Eulen for a call nobody made; the dispatch flag
+    inside the admitted block separates waiting from execution, exactly as `complete` does.
+    """
+    admission = controller(redis, capacity=1)
+    service = metered(database, redis, metering, admission=admission)
+    plan = subscription(student)
+
+    async with service.turn(plan, action=Action.HIGH_REASONING_MESSAGE) as turn:
+        # The controller's only slot, held for real: what makes the call below genuinely wait.
+        async with admission.admit(QueuePriority.PRIORITY):
+            queued = asyncio.Event()
+
+            async def announce_queued() -> None:
+                queued.set()
+
+            call = asyncio.create_task(turn.parse(chat(), Decision, on_queued=announce_queued))
+            await asyncio.wait_for(queued.wait(), timeout=20)
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+
+        assert turn.recorded == ()
 
 
 async def test_a_broken_stream_records_the_prompt_and_the_tokens_that_arrived(
