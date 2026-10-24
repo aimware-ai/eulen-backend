@@ -256,8 +256,10 @@ async def test_a_number_without_a_quotation_never_reaches_the_student(
         json={"content": "How does mitosis separate chromosomes?"},
     )
 
-    assert '"separates the chromosomes" [1, p. 41]' in answered.text
-    assert "then it rests." in answered.text
+    # Read from the decoded deltas: each frame's data is JSON, so the quotation's own quotes
+    # arrive escaped in the raw body.
+    told = "".join(str(data["text"]) for kind, data in frames(answered.text) if kind == "delta")
+    assert told == 'It says "separates the chromosomes" [1, p. 41], and then it rests.'
     assert "rests [1]" not in answered.text
     stored = await _citations(runtime)
     assert [row.verified for row in stored] == [True]
