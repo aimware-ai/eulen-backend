@@ -186,10 +186,18 @@ Phase 7 added grounding, and the citation promise stopped being a prompt:
   `eval/gold/v2/manifest.json`, and a **missing** floor is a breach rather than
   a pass, so a gate cannot go green by ceasing to measure; Tier 2 also requires
   each metric to have scored 0.90 of the samples it can be asked about, per
-  language, so a mean over a mostly failed run cannot pass. The versioned gold
+  language, so a mean over a mostly failed run cannot pass, and each language
+  must have retrieved a passage for 0.78 of its samples (`tier2_min_retrieval`),
+  so a run in which most retrievals were empty cannot pass on the few that
+  were not. The versioned gold
   set in `eval/gold/v2` holds 211 pairs over 215 real open-access documents,
-  balanced English and Arabic (106/105), with the answers Tier 2 judges, the
-  Arabic judge's agreement rate and its raw evidence committed beside them;
+  balanced English and Arabic (106/105), with the answers Tier 2 judges
+  (regenerated 2026-10-22) and the Arabic judge validation's raw evidence
+  committed beside them. That validation measured 0.8125 on the regenerated
+  answers, at or above the 0.70 minimum after a pre-registered audit, so `v2`
+  carries a `judge_agreement.json` and Arabic Tier 2 is not refused;
+  `answer_relevancy` agrees under 0.70, and the second rater is an AI model,
+  not a person;
   `eval/gold/v1` is kept as the historical record. `eval/gold/README.md` states
   plainly what the set is not yet, and why `v2` is a version rather than an edit.
 

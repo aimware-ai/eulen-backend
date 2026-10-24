@@ -54,13 +54,19 @@
 # been a substitute for the full gate on a merge, and a named selection does not become
 # one by being cheaper.
 #
-# **Secrets live in the `ci` environment, and every job that reads one names it.** The
-# environment is the scope boundary: a job that does not declare `environment: ci` cannot
-# read these secrets at all, whatever workflow it sits in (zizmor's `secrets-outside-env`,
-# whose 109 findings this closes). The twelve secrets the workflows read are recorded
-# there — the four `R2_CI_*` values remaining at repository scope only until their
-# rotation, their jobs already named here so that rotation is a move and a delete, not
-# another change to this file.
+# **Secrets live in the `ci` environment, and every job that reads one names it** — with one
+# deliberate exception. The environment is the scope boundary: a job that does not declare
+# `environment: ci` cannot read its secrets at all, whatever workflow it sits in (zizmor's
+# `secrets-outside-env`, whose 109 findings this closes).
+#
+# The exception is the four `R2_CI_*` values, which are still repository-scope secrets. `build`
+# publishes the distribution from a run a pull request started, and `test-pull-request` is the
+# gate a pull request gets; neither may name the environment, because a deployment branch policy
+# on it matches the run's ref and a pull request's ref (`refs/pull/N/merge`) can never match one.
+# So the two jobs that need those four values read them where they are, and a test pins that
+# list by name — adding a third job to it is a decision, not an edit. When the `R2_CI_*` values
+# rotate into `ci`, `build` and `test-pull-request` have to stop uploading and the exception
+# goes with them.
 
 name: CI
 
@@ -414,6 +420,57 @@ jobs:
       - name: Licences
         run: uv run --frozen python -m tools.licences
 
+  # The workflows and composite actions are code that runs with a token and, in the jobs that
+  # name `environment: ci`, beside credentials — and until now nothing checked their shape.
+  # Every pin, every `permissions:` block and the absence of `pull_request_target` above were
+  # correct by convention and unverified by any gate, so a new workflow could regress with
+  # nobody noticing. `zizmor` is that gate.
+  #
+  # **Pinned, and auditing offline.** A scanner whose findings move with its version is one
+  # whose pass means nothing, so the version is exact — and it covers the whole resolved set,
+  # not only the named package: `zizmor` is a binary wheel with no runtime dependencies at
+  # all (`requires_dist: None` on its 1.31.1 metadata), so there is no transitive graph left
+  # unpinned behind the `==`. `--offline` means the audit itself makes no GitHub API call:
+  # it reads the files in this checkout, so the gate's answer is a property of the commit
+  # rather than of a remote service's availability on the day.
+  #
+  # **`--no-config` is the security half, not a convenience.** Configuration is discovered
+  # from the scanned tree, so without it a pull request could add a `zizmor.yml` that turns
+  # audits off and have the gate pass over its own changes — the scanner would be reading
+  # instructions the code under review supplied. Ignore comments still apply (they are
+  # honoured from the source, not from configuration), which is why the seven `artipacked`
+  # suppressions keep working.
+  #
+  # The calibration that fixed the version and the suppressions was made with this exact
+  # command over every workflow here and the `r2-artifact` action: zero findings, seven
+  # `artipacked` suppressions each carrying its reason inline. Each is a checkout whose
+  # token must persist because the job commits its evidence to a branch of its own, and
+  # none uploads anything containing `.git` — that sentence is the whole justification, and
+  # it is written at each site.
+  #
+  # It runs beside `lint` rather than behind it, like `audit`: it reads YAML, installs
+  # nothing, and a workflow defect is not made clearer by a lint failure reported first.
+  # `build` depends on it, so the gate is structural rather than a required-check setting
+  # somebody has to remember — the same reasoning `audit` states above.
+  workflow-security:
+    name: Workflow security
+    runs-on: namespace-profile-eulen
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      # `--persona=regular` is the lowest-noise setting and the one the suppressions were
+      # calibrated against; `--no-exit-codes` is deliberately not passed, so a finding fails
+      # this job. A new suppression is a decision, and it has to be written at the site.
+      - name: Audit the workflows and composite actions
+        run: uvx --from "zizmor==1.31.1" zizmor --offline --no-config --persona=regular .github/
+
   # numbat F1: the locked set is audited on every run, at a pinned scanner version, so a new
   # advisory against a package already in the tree fails this gate rather than being found by
   # an incident. Dependabot (`.github/dependabot.yml`) is the other half — it proposes the
@@ -501,8 +558,14 @@ jobs:
 
   test:
     name: Test
+    # Pull requests run `test-pull-request` instead. The split is what keeps a PR job out of
+    # `environment: ci` entirely: a `pull_request` run's ref is `refs/pull/N/merge`, which no
+    # deployment branch policy on that environment could ever match, and a job that names it
+    # would be blocked before a test ran. The two jobs are otherwise the same suite; only the
+    # credentials differ, because the modules that need them are the ones a PR cannot have.
+    if: ${{ github.event_name != 'pull_request' }}
     needs: type-check
-    # The object-storage and inference secrets this job exports live in the `ci`
+    # The object-storage and inference secrets this job's steps are given live in the `ci`
     # environment's secrets (the 2026-10-18 migration off repository-level secrets); a job
     # sees an environment's secrets only when it names the environment.
     environment: ci
@@ -582,18 +645,21 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --all-groups
 
-      # Object storage is exported from the `ci` environment's secrets (the 2026-10-18
-      # migration off repository-level ones), and **a run without them stops here**. Two
-      # things are true at once, and both shaped this step:
+      # Object storage comes from the `ci` environment's secrets (the 2026-10-18 migration
+      # off repository-level ones) and reaches **only the pytest step**, which names the four
+      # variables in its own `env:` — so no other step of this job holds a bucket key. This
+      # step is what makes a run without them stop, by name:
       #
-      # - A job-level `env:` mapping an unset secret expands it to the empty string, and
-      #   §32.66 refuses a blank value by design ("a blank value is never treated as an
-      #   unset one"), so the values are exported only once they are known to exist —
-      #   otherwise collection itself crashes with `BlankConfigurationValueError`.
       # - Missing secrets are an error, not a warning. §29.3 exercises storage against a
       #   real bucket, and the storage tests skip without one; the aggregate coverage floor
       #   cannot notice a few dozen skipped statements, so this step is what does. The four
       #   secrets are an operational prerequisite for a green build.
+      # - An unset secret expands to the empty string, and §32.66 refuses a blank value by
+      #   design ("a blank value is never treated as an unset one"). The check runs before
+      #   pytest, so a blank never reaches a process that would act on it.
+      #
+      # It writes nothing to `$GITHUB_ENV`, which is job-wide: a credential written there is
+      # readable by every later step of the job, including the ones with no business with it.
       - name: Object storage
         env:
           ENDPOINT: ${{ secrets.OBJECT_STORAGE_ENDPOINT }}
@@ -608,22 +674,13 @@ jobs:
             echo "::error::would otherwise skip, and nothing else in the gate would notice."
             exit 1
           fi
-          {
-            echo "OBJECT_STORAGE_ENDPOINT=$ENDPOINT"
-            echo "OBJECT_STORAGE_REGION=auto"
-            echo "OBJECT_STORAGE_ACCESS_KEY_ID=$ACCESS_KEY_ID"
-            echo "OBJECT_STORAGE_SECRET_ACCESS_KEY=$SECRET_ACCESS_KEY"
-            echo "OBJECT_STORAGE_BUCKET=$BUCKET"
-          } >> "$GITHUB_ENV"
 
       # The live-provider module (`tests/eulen/inference/test_live_provider.py`) is §32.10's
       # reproduction against the real route, and it skips when the three variables are absent.
-      # It is exported the way object storage is, for the same two reasons: an unset secret
-      # expands to the empty string, which §32.66 refuses, so nothing is exported until all
-      # three are known to exist; and a run without them stops here, by name, because a skipped
-      # reproduction reads as a passed one and no aggregate number notices. The module itself
-      # fails rather than skips under `CI`. `isolated_environment` strips these from every other
-      # test, and a secret written to `$GITHUB_ENV` stays masked in the log.
+      # They reach the pytest step and no other, the way object storage's do; a run without
+      # them stops here, by name, because a skipped reproduction reads as a passed one and no
+      # aggregate number notices. The module itself fails rather than skips under `CI`.
+      # `isolated_environment` strips these from every other test.
       - name: Inference provider
         env:
           BASE_URL: ${{ secrets.INFERENCE_BASE_URL }}
@@ -636,11 +693,6 @@ jobs:
             echo "::error::would otherwise skip, and nothing else in the gate would notice."
             exit 1
           fi
-          {
-            echo "INFERENCE_BASE_URL=$BASE_URL"
-            echo "INFERENCE_API_KEY=$API_KEY"
-            echo "INFERENCE_MODEL=$MODEL"
-          } >> "$GITHUB_ENV"
 
       # WeasyPrint shapes PDF text through Pango and HarfBuzz, which are system libraries, and
       # Arabic needs a font that carries it (§32.18) — `fonts-noto-core` supplies Noto Sans and
@@ -779,6 +831,18 @@ jobs:
           SELECTED_TESTS: ${{ inputs.tests }}
           STOP_EVALUATION: ${{ inputs.stop_evaluation }}
           SKIP_DIAGRAM_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_diagram_browser }}
+          # The two credential sets, scoped to the one step that runs the tests that need
+          # them. `conftest.py` reads them from the ambient environment at import
+          # (`AMBIENT_ENVIRONMENT`), which is why they belong here rather than on the job;
+          # `isolated_environment` strips them again before any test body runs.
+          OBJECT_STORAGE_ENDPOINT: ${{ secrets.OBJECT_STORAGE_ENDPOINT }}
+          OBJECT_STORAGE_REGION: auto
+          OBJECT_STORAGE_ACCESS_KEY_ID: ${{ secrets.OBJECT_STORAGE_ACCESS_KEY_ID }}
+          OBJECT_STORAGE_SECRET_ACCESS_KEY: ${{ secrets.OBJECT_STORAGE_SECRET_ACCESS_KEY }}
+          OBJECT_STORAGE_BUCKET: ${{ secrets.OBJECT_STORAGE_BUCKET }}
+          INFERENCE_BASE_URL: ${{ secrets.INFERENCE_BASE_URL }}
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          INFERENCE_MODEL: ${{ secrets.INFERENCE_MODEL }}
         run: |
           if { [ "$STOP_EVALUATION" = 'workload' ] || [ "$STOP_EVALUATION" = 'visual' ]; } && [ -z "$SELECTED_TESTS" ]; then
             echo "::error::The workload requires an explicit scoped test selection."
@@ -833,7 +897,156 @@ jobs:
           access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
 
-  # §18.5's hold calibration, on an explicit dispatch only (`calibrate`). It is the one job that
+  # What a pull request runs instead of `test`, and **the only difference is the credentials**.
+  #
+  # The separation exists so that no job a pull request can reach names `environment: ci`. That
+  # environment is about to carry a deployment branch policy, and a policy matches the run's
+  # ref: a `pull_request` run's is `refs/pull/N/merge`, which no branch policy can express
+  # (wildcards do not cross `/`), so a job naming the environment would be stopped before it
+  # ran a test. Isolating untrusted code by *topology* rather than by policy is the stronger
+  # arrangement anyway — the job cannot read a secret because it is never given one.
+  #
+  # **Seventeen modules need what a pull request cannot have**, and they are ignored by name:
+  # sixteen reach `object_storage_environment` in `tests/conftest.py`, which skips without a
+  # real bucket, and `test_live_provider.py` is §32.10's reproduction against the real route.
+  # The sixteen include the modules that name `storage`/`storage_settings` directly and the
+  # ones that take `bucket`, `stored`, `with_storage` or `written`, which are built on it.
+  # Every other test runs. The coverage *report* is printed and the floor is not enforced, for
+  # the reason a scoped dispatch skips it too: one aggregate percentage over a suite with those
+  # seventeen omitted measures the omission. `test` enforces the floor on `main`, against the
+  # full suite, before anything is released.
+  #
+  # The ignores are derived from the source in `tests/eulen/test_ci_live_provider.py` — a module
+  # that starts taking one of those fixtures fails that test rather than silently skipping here.
+  test-pull-request:
+    name: Test (pull request)
+    if: ${{ github.event_name == 'pull_request' }}
+    needs: type-check
+    runs-on: namespace-profile-eulen
+    timeout-minutes: 150
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag, published 2026-10-01
+        env:
+          POSTGRES_USER: eulen
+          POSTGRES_PASSWORD: eulen
+          POSTGRES_DB: eulen
+          POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8"
+        options: >-
+          --health-cmd "pg_isready -U eulen"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0  # 8-alpine tag, published 2026-09-24
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 6379:6379
+
+    env:
+      DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
+      REDIS_URL: redis://127.0.0.1:6379
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # `surface_at_revision` recomputes a module at a named commit
+
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: PDF export's system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-noto-core
+          uv run --frozen python -c "import weasyprint; print('WeasyPrint', weasyprint.__version__)"
+
+      # Always built here: `skip_diagram_browser` is a scoped-dispatch escape and a pull
+      # request is never a dispatch, so there is nothing to skip it for.
+      - name: Diagram browser
+        run: |
+          token="$(openssl rand -hex 24)"
+          docker build --file deploy/diagram-browser/Dockerfile --tag eulen-diagram-browser .
+          docker run --detach --name diagram-browser --publish 3000:3000 \
+            --env DIAGRAM_BROWSER_TOKEN="$token" eulen-diagram-browser
+          for attempt in $(seq 1 60); do
+            if docker logs diagram-browser 2>&1 | grep -q "Listening on"; then
+              break
+            fi
+            if [ "$attempt" = 60 ]; then
+              docker logs diagram-browser
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "EULEN_TEST_DIAGRAM_BROWSER_URL=ws://127.0.0.1:3000/$token" >> "$GITHUB_ENV"
+
+      - name: Docling's model weights
+        run: |
+          uv run --frozen python -c "
+          from huggingface_hub import snapshot_download
+          from tests.eulen.knowledge.ingestion.conftest import docling_model_artifacts
+          for repo_id, revision in docling_model_artifacts():
+              snapshot_download(repo_id=repo_id, revision=revision)
+              print('fetched', repo_id, revision)
+          "
+
+      # `--ignore` rather than a selection: every module not listed runs, so a pull request
+      # exercises the whole suite it can have rather than a subset chosen by the change.
+      # `$GITHUB_ENV` carries the browser URL only — no credential is named by this job at all.
+      - name: pytest
+        id: pytest
+        run: |
+          uv run --frozen pytest --cov --cov-config=pyproject.toml --cov-fail-under=0 \
+            -n 4 --dist worksteal --durations=25 -r s \
+            --ignore=tests/eulen/analytics/test_account_export.py \
+            --ignore=tests/eulen/chat/test_attachments.py \
+            --ignore=tests/eulen/chat/test_citation_page.py \
+            --ignore=tests/eulen/chat/test_ingestion.py \
+            --ignore=tests/eulen/data/test_objects.py \
+            --ignore=tests/eulen/data/test_registration.py \
+            --ignore=tests/eulen/inference/test_live_provider.py \
+            --ignore=tests/eulen/knowledge/ingestion/test_batch.py \
+            --ignore=tests/eulen/knowledge/ingestion/test_jobs.py \
+            --ignore=tests/eulen/knowledge/test_jobs.py \
+            --ignore=tests/eulen/workspace/test_erase.py \
+            --ignore=tests/eulen/workspace/test_export_formats.py \
+            --ignore=tests/eulen/workspace/test_export_lifecycle.py \
+            --ignore=tests/eulen/workspace/test_exports.py \
+            --ignore=tests/eulen/workspace/test_library_ingestion.py \
+            --ignore=tests/eulen/workspace/test_library_routes.py \
+            --ignore=tests/eulen/workspace/test_reference_import_jobs.py \
+            --ignore=tests/eulen/workspace/test_reference_manager_routes.py
+
+      # The covered/uncovered listing, not the floor. The floor is one aggregate percentage, and
+      # nine modules are omitted above because they cannot run without a bucket — so a floor over
+      # this run would measure the omission rather than the codebase, which is the same reason a
+      # scoped dispatch's named selection skips it. `test` enforces it on `main` with the full
+      # suite. There is no `coverage xml` and no upload either: `R2_CI_*` are repository-level
+      # secrets, and this job exists not to read a secret.
+      - name: Coverage report
+        run: uv run --frozen coverage report --fail-under=0
+
+      - name: Retrieval evaluation (Tier 1)
+        run: uv run --frozen python -m tools.retrieval_eval --tier 1
+
+      - name: Memory decision record (B6)
+        run: uv run --frozen python -m tools.memory_eval report --check
   # reaches the live provider, so it spends money and takes hours, and it never runs because a
   # push or a test selection happened to. Like the evidence job it is the tool that writes the
   # bytes, in the environment the gate runs in, and the commit that records them carries the
@@ -1119,7 +1332,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           branch="judge-evidence/${GITHUB_RUN_ID}"
           git checkout -b "$branch"
-          git add --force eval/gold/v2/validation eval/gold/v2/judge_agreement.json
+          git add --force eval/gold/v2/validation
+          # Absent when the measured rate is under the minimum: `agree` writes the gate file only then.
+          if [ -f eval/gold/v2/judge_agreement.json ]; then git add --force eval/gold/v2/judge_agreement.json; fi
           git commit --message "Judge validation run ${GITHUB_RUN_ID} at ${GITHUB_SHA}: emit, agree, population"
           git push origin "$branch"
 
@@ -1129,8 +1344,13 @@ jobs:
   # network-free: they read the committed campaign.
   evidence:
     name: Evidence
-    if: ${{ github.event_name == 'workflow_dispatch' }}
-    needs: test
+    # `test` is skipped on a pull request, so a dispatch from a PR's ref would otherwise lose
+    # this job to a skipped dependency rather than to anything about the evidence. The two
+    # pairs are checked the same way `build` checks them: whichever ran must not have failed.
+    needs: [test, test-pull-request]
+    if: >-
+      always() && github.event_name == 'workflow_dispatch' &&
+      needs.test.result != 'failure' && needs.test-pull-request.result != 'failure'
     runs-on: namespace-profile-eulen
     environment: ci
     steps:
@@ -1209,9 +1429,24 @@ jobs:
 
   build:
     name: Build
-    needs: [test, audit]
+    # Whichever test job this run had: a pull request takes `test-pull-request`, everything
+    # else takes `test`. `needs` cannot express "one of", so the condition picks — while the
+    # other two dependencies keep their ordinary behaviour, which is what stops `always()`
+    # from also excusing a failed audit or a failed workflow scan. A skipped job's result is
+    # `skipped`, so the half of the test pair this run did not take is satisfied by neither
+    # requirement below and is asked about by neither.
+    needs: [test, test-pull-request, audit, workflow-security]
+    if: >-
+      always() &&
+      (needs.test.result == 'success' || needs.test-pull-request.result == 'success') &&
+      needs.audit.result != 'failure' && needs.audit.result != 'cancelled' &&
+      needs.workflow-security.result != 'failure' &&
+      needs.workflow-security.result != 'cancelled'
     runs-on: namespace-profile-eulen
-    environment: ci
+    # No `environment: ci`: this job reads only the four `R2_CI_*` values, which sit at
+    # repository scope rather than in that environment. Naming it was the reason the build
+    # could not run on a pull request once the environment carried a branch policy, and it
+    # granted nothing the job used.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1244,6 +1479,12 @@ jobs:
           # of that list here would be a list that goes stale every phase.
           assert {'/health', '/health/ready'} <= set(paths), paths
           assert any(path.startswith('/v1/') for path in paths), paths
+          # The encoding the estimator reads ships inside the package. A wheel that
+          # omitted it would pass every assertion above and fail on its first turn --
+          # no file to verify, and no fetch path either -- so the first count is
+          # asserted here, on the artifact, offline.
+          from eulen.inference.tokens import count_text
+          assert count_text('Mitosis is how one cell becomes two.') > 0
           print(paths)
           "
 

@@ -27,8 +27,8 @@ from sqlalchemy import select
 
 from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine, Capacities
-from eulen.accounts.credits import CreditService
-from eulen.accounts.entitlements import capacities_for
+from eulen.accounts.credits import CreditService, Recorded
+from eulen.accounts.entitlements import QueuePriority, capacities_for
 from eulen.accounts.errors import ApiError, ErrorCode
 from eulen.accounts.ledger import Purpose, Reservation
 from eulen.accounts.metering import (
@@ -49,7 +49,7 @@ from eulen.analytics.activity import Activity
 from eulen.analytics.tinybird import CostEvent, CostLedgerStream
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
-from eulen.inference.admission import BreakerState
+from eulen.inference.admission import AdmissionController, BreakerState
 from eulen.inference.client import (
     ContentDelta,
     InferenceClient,
@@ -127,12 +127,13 @@ def metered(
     handler: Handler | None = None,
     *,
     recorder: Recorder | None = None,
+    admission: AdmissionController | None = None,
 ) -> MeteredInference:
     client = build_client(handler, recorder=recorder)
     return MeteredInference(
         database=database,
         metering=metering,
-        admission=controller(redis, capacity=4),
+        admission=admission if admission is not None else controller(redis, capacity=4),
         client=client,
         structured=StructuredOutput(client),
     )
@@ -446,6 +447,37 @@ async def test_an_abandoned_structured_call_is_recorded_too(
     assert line.estimated is True
 
 
+async def test_a_structured_call_cancelled_while_queued_records_nothing(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """A call that never left the queue cannot have been billed, so nothing is filed.
+
+    `admit` withdraws a waiting request rather than sending it (§20.2's `_ABANDON`), so the
+    provider saw no request and its invoice will carry no line. `parse` filed the request's
+    full bound here all the same, charging Eulen for a call nobody made; the dispatch flag
+    inside the admitted block separates waiting from execution, exactly as `complete` does.
+    """
+    admission = controller(redis, capacity=1)
+    service = metered(database, redis, metering, admission=admission)
+    plan = subscription(student)
+
+    async with service.turn(plan, action=Action.HIGH_REASONING_MESSAGE) as turn:
+        # The controller's only slot, held for real: what makes the call below genuinely wait.
+        async with admission.admit(QueuePriority.PRIORITY):
+            queued = asyncio.Event()
+
+            async def announce_queued() -> None:
+                queued.set()
+
+            call = asyncio.create_task(turn.parse(chat(), Decision, on_queued=announce_queued))
+            await asyncio.wait_for(queued.wait(), timeout=20)
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+
+        assert turn.recorded == ()
+
+
 async def test_a_broken_stream_records_the_prompt_and_the_tokens_that_arrived(
     database: Database,
     redis: RedisConnection,
@@ -678,6 +710,49 @@ async def test_a_discarded_attempt_is_platform_cost_and_never_the_students(
     assert row.usage_output_tokens == 5
 
 
+async def test_a_discarded_attempt_is_recorded_before_a_retry_that_fails(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """The retry after an invalid answer is a second trip to a provider that can fail.
+
+    When it does, the `ProviderError` escapes as itself — that is what the caller degrades
+    on — and it carries no usage. Reading `StructuredOutputError.discarded` is what used to
+    keep §18.9 Group B's cost on the ledger, and on this path there is no such error to
+    read: the first attempt's tokens were billed and went unrecorded, so the provider's
+    invoice named a call the register could not.
+    """
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content).get("response_format", {}).get("type") == "json_schema":
+            return httpx.Response(
+                200,
+                json=completion_payload(
+                    content='{"needs_grounding": "not a boolean"}',
+                    prompt_tokens=500,
+                    completion_tokens=50,
+                ),
+            )
+        return httpx.Response(503, json={"error": "down"})
+
+    service = metered(database, redis, metering, respond)
+    plan = subscription(student)
+    reservation = await _reserved(database, metering, plan, Action.LOW_REASONING_MESSAGE)
+    recorded: tuple[Recorded, ...] = ()
+
+    with pytest.raises(ProviderError):
+        async with service.adopt(plan, reservation) as turn:
+            try:
+                await turn.parse(chat(Purpose.ROUTER), Decision)
+            except ProviderError:
+                recorded = turn.recorded
+                raise
+
+    platform = [entry for entry in recorded if entry.attribution is Attribution.PLATFORM]
+    assert [entry.call.input_tokens for entry in platform] == [500]
+    assert {entry.cause for entry in platform} == {AbsorbedCause.STRUCTURED_RETRY}
+    assert (await ledger_row(database, reservation.id)).status is LedgerStatus.RELEASED
+
+
 async def test_a_structured_call_that_fails_releases_the_turn(
     database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
 ) -> None:
@@ -839,10 +914,7 @@ async def _held(
     action: Action,
     hold: Decimal,
 ) -> Reservation:
-    async with database.session() as session:
-        admission = await metering.reserve(
-            session, plan, action=action, now=datetime.now(UTC), hold=hold
-        )
+    admission = await metering.reserve(plan, action=action, now=datetime.now(UTC), hold=hold)
     assert admission.reservation is not None
     return admission.reservation
 
@@ -931,8 +1003,7 @@ async def _reserved(
 ) -> Reservation:
     """A reservation taken the way a turn's start takes it — in its own transaction,
     before any work, and handed to wherever the work will run."""
-    async with database.session() as session:
-        admission = await metering.reserve(session, plan, action=action, now=datetime.now(UTC))
+    admission = await metering.reserve(plan, action=action, now=datetime.now(UTC))
     assert admission.reservation is not None
     return admission.reservation
 
@@ -1011,6 +1082,104 @@ async def test_an_interrupted_stream_is_charged_for_what_it_performed(
     # work (§11.3), give or take what it refilled between the two reads.
     assert row.retained_credits is not None
     assert abs(spent - (row.charged_credits + row.retained_credits)) < Decimal("0.1")
+
+
+async def test_a_stream_stopped_after_its_usage_arrived_is_charged_once(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """The Stop/Steer race (§7.9): exactly one line for one generation.
+
+    `chat.turn._racing_batches` drives the provider through an eager pump that reads ahead
+    of the turn, so the stream can already have delivered its `usage` block — the last
+    chunk the provider sends — by the time the turn hears about the stop. That call was
+    filed at the provider's own count, and `record_interrupted` then filed an *estimate* of
+    the same tokens on top: the student paid twice for one answer, once exactly and once
+    approximately.
+    """
+    service = metered(
+        database,
+        redis,
+        metering,
+        lambda _: stream_response(
+            [
+                chunk_payload(delta={"content": "Newton"}),
+                chunk_payload(delta={"content": " explained"}, finish_reason="stop"),
+                chunk_payload(usage=usage_payload(prompt_tokens=900, completion_tokens=40)),
+            ]
+        ),
+    )
+    plan = subscription(student)
+    reservation = await _reserved(database, metering, plan, Action.LOW_REASONING_MESSAGE)
+
+    async with service.adopt(plan, reservation) as turn:
+        async for _ in turn.stream(chat()):
+            pass
+        turn.record_interrupted(
+            Purpose.CHAT, input_tokens=850, output_tokens=40, started=datetime.now(UTC)
+        )
+        calls = turn.calls
+
+    assert [(call.input_tokens, call.output_tokens) for call in calls] == [(900, 40)]
+    assert not any(call.estimated for call in calls), "the provider's count was already in hand"
+    row = await ledger_row(database, reservation.id)
+    assert (row.usage_input_tokens, row.usage_output_tokens) == (900, 40)
+
+
+async def test_a_stream_stopped_before_its_usage_is_still_charged_for_what_it_performed(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """The control for the test above, and the reason the guard is a set and not a refusal.
+
+    A stop that lands while chunks are still arriving is the ordinary case, and that stream
+    reported nothing: the work it performed exists only as the estimate.
+    """
+    service = metered(
+        database,
+        redis,
+        metering,
+        lambda _: stream_response(
+            [
+                chunk_payload(delta={"content": "Newton"}),
+                chunk_payload(delta={"content": " explained"}, finish_reason="stop"),
+                chunk_payload(usage=usage_payload(prompt_tokens=900, completion_tokens=40)),
+            ]
+        ),
+    )
+    plan = subscription(student)
+    reservation = await _reserved(database, metering, plan, Action.LOW_REASONING_MESSAGE)
+    produced = asyncio.Event()
+
+    async with service.adopt(plan, reservation) as turn:
+        # Parked after the first event and never released, so the stop lands for certain:
+        # the scripted response is entirely in memory, and a pump left to run would consume
+        # every chunk — usage block included — before the cancel could reach it, which is
+        # the race this test's sibling above covers rather than this one.
+        parked = asyncio.Event()
+        stream = turn.stream(chat())
+
+        async def pump() -> None:
+            async for _ in stream:
+                produced.set()
+                await parked.wait()
+
+        # The stop as `chat.turn` delivers one: the pump consuming the stream is cancelled.
+        pumping = asyncio.create_task(pump())
+        await produced.wait()
+        pumping.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pumping
+        # As `chat.turn._racing_batches` does: close the stream where it was suspended, so
+        # the lease is returned rather than whenever the finaliser reaches the generator.
+        closer = getattr(stream, "aclose", None)
+        assert closer is not None
+        await closer()
+        turn.record_interrupted(
+            Purpose.CHAT, input_tokens=850, output_tokens=12, started=datetime.now(UTC)
+        )
+        calls = turn.calls
+
+    assert [(call.input_tokens, call.output_tokens) for call in calls] == [(850, 12)]
+    assert calls[0].estimated
 
 
 async def test_an_adopted_reservation_is_released_when_the_work_fails(

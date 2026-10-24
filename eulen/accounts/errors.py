@@ -35,6 +35,8 @@ from eulen.accounts.copy import (
     ACCOUNT_DELETED,
     ACCOUNT_RESTRICTED,
     ACTIVATION_KEY_INVALID,
+    ALREADY_SUBSCRIBED,
+    ALREADY_SUBSCRIBED_REDEEM,
     ATTACHMENT_REJECTED,
     ATTACHMENT_TOO_LARGE,
     BILLING_UNAVAILABLE,
@@ -55,6 +57,7 @@ from eulen.accounts.copy import (
     PROVIDER_UNAVAILABLE,
     QUEUE_FULL,
     READ_ONLY,
+    SEAT_ALREADY_HELD,
     STEER_NOT_PERMITTED,
     STORAGE_FULL,
     STUDY_GROUP_FULL,
@@ -141,6 +144,21 @@ class ErrorCode(StrEnum):
 
     NO_BILLING_ACCOUNT = "no_billing_account"
     """A billing-portal request from an account that has never transacted (§19.2)."""
+
+    ALREADY_SUBSCRIBED = "already_subscribed"
+    """A checkout started by an account already paying for a live subscription (§19.2).
+
+    **A second subscription is not a plan change.** Stripe's Checkout creates a *new*
+    subscription, so a student who checked out again while their current one is live would
+    be billed twice and §4.2's one-plan-per-account model would have no row that describes
+    them — the duplicate the superseding rule in `accounts.subscriptions` then has to clean
+    up after. The refusal points at the billing settings, which is where a change is made and
+    where Stripe prorates it.
+
+    `409`, as `no_billing_account`: the request is well-formed and the account's own state
+    is what refuses it. Only a live subscription refuses — a paused student resubscribing is
+    exactly what this must permit, and an institutional seat holds no Stripe subscription to
+    collide with (§19.6)."""
 
     PROVIDER_UNAVAILABLE = "provider_unavailable"
     """§20.5's honest, retryable provider failure, and §26.3's "provider failure" code.
@@ -251,6 +269,19 @@ class ErrorCode(StrEnum):
     ACTIVATION_KEY_INVALID = "activation_key_invalid"
     """§19.6's redeem refusal. One code for unknown, already-redeemed and lapsed, so a
     prober learns nothing from which one they got (§21.2)."""
+
+    SEAT_ALREADY_HELD = "seat_already_held"
+    """A redemption attempted by an account already on an institutional seat (§19.6).
+
+    **Distinct from `activation_key_invalid`, and that distinction is the point.** The key
+    is valid and unspent; what refuses it is the account's own state. Reporting this as an
+    invalid key would tell a student holding a perfectly good key that it is broken, which
+    is both untrue and unactionable.
+
+    Distinct from `already_subscribed` for the mirror reason: a card subscription is
+    changed in billing settings, and a seat is not something a student can give back from
+    any screen. `409`, for `already_subscribed`'s reason — the request is understood and
+    the account's current state refuses it."""
 
     ATTACHMENT_REJECTED = "attachment_rejected"
     """§7.6's upload refusal: this deployment does not process that type.
@@ -861,6 +892,49 @@ def no_billing_account() -> ApiError:
         ErrorCode.NO_BILLING_ACCOUNT,
         status.HTTP_409_CONFLICT,
         copy=NO_BILLING_ACCOUNT,
+    )
+
+
+def already_subscribed() -> ApiError:
+    """A checkout from an account whose subscription is already live (§19.2).
+
+    `409` for `no_billing_account`'s reason: the request is understood and it is the
+    account's current state that refuses it. Nothing was charged — the refusal happens
+    before Stripe is called, so there is no session and no second subscription.
+    """
+    return ApiError(
+        ErrorCode.ALREADY_SUBSCRIBED,
+        status.HTTP_409_CONFLICT,
+        copy=ALREADY_SUBSCRIBED,
+    )
+
+
+def subscription_blocks_redemption() -> ApiError:
+    """A redemption from an account already paying for a card subscription (§19.6).
+
+    **The same code as a refused checkout and not the same copy**, because the two are the
+    same *state* and different *remedies*: a client branches on the state, and only the
+    sentence a student reads changes. What they need to hear here is that the key they are
+    holding was not consumed — the refusal happens before the seat is claimed — because
+    "already subscribed" alone reads as though the key was spent.
+    """
+    return ApiError(
+        ErrorCode.ALREADY_SUBSCRIBED,
+        status.HTTP_409_CONFLICT,
+        copy=ALREADY_SUBSCRIBED_REDEEM,
+    )
+
+
+def seat_already_held() -> ApiError:
+    """A redemption from an account already covered by an institutional seat (§19.6).
+
+    `409` rather than `400`: the key is not what is wrong — the account's plan is what
+    refuses it — and a `400` would tell a client its request was malformed.
+    """
+    return ApiError(
+        ErrorCode.SEAT_ALREADY_HELD,
+        status.HTTP_409_CONFLICT,
+        copy=SEAT_ALREADY_HELD,
     )
 
 

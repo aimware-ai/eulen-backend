@@ -1,12 +1,28 @@
 # Arabic `answer_relevancy` calibration — the measurements
 
-Why `eulen/knowledge/evaluation/relevancy.py` exists, in the numbers it was built from.
-Every file here is a measurement, not a summary; the published agreement in
-`../../judge_agreement.json` can be recomputed from them.
+> **Superseded on 2026-10-24.** `answer_relevancy` is no longer the cosine metric this README
+> calibrates. It is a graded judgment of how completely an answer answers, with values fitted
+> on the development set and tested where the fit never looked. The three pre-registered rounds
+> that replaced it are in this directory: `coverage-preregistration.md` (both designs failed),
+> `rater-check-result.md` (the cause, and no context effect) and `fitted-grades-result.md`
+> (adopted), and `stability-2026-10-24.md` measures how stable the adopted grade is from one
+> pass to the next. The judge reads no embedding model since then (founder decision, 2026-10-24), so
+> the `bge-m3` pin described below is history. What follows is the cosine metric's record, kept
+> because its measurements are why the grade was built.
 
-The rater's side is `../evaluator_scores.json` — collected blind, before any of this work,
-and **never re-elicited**. Only the judge's side moved across these iterations, which is
-what makes them comparable to each other.
+Why `eulen/knowledge/evaluation/relevancy.py` exists, in the numbers it was built from.
+Every file here is a measurement, not a summary; the agreement published on 2026-09-09
+(`../archive-2026-09-09/judge_agreement.json`) can be recomputed from them.
+
+**These measurements belong to the 2026-09-09 answers.** `answers.jsonl` was regenerated on
+2026-10-20 and again on 2026-10-21, so the files below are the calibration history of
+`relevancy.py`, not a description of the current answers. The current validation is in
+`../agreement.json` and `../audit/` (the 2026-10-20 one in `../archive-2026-10-20/`), and the
+figures here are not re-measured on it.
+
+The rater's side is `../archive-2026-09-09/evaluator_scores.json` — collected blind, before any
+of this work, and **never re-elicited** across these iterations. Only the judge's side moved,
+which is what makes them comparable to each other.
 
 ## What was wrong
 
@@ -32,7 +48,7 @@ the same way** — the judge scoring into a lower band than the rater, none high
 | `title_vs_question_ceiling.json` | The same generated questions scored against the bare title and against the title rephrased as a question |
 | `embeddings_rejected.json` | The embedding comparison, including the variant that scored highest and was rejected |
 | `heldout.json` | The confirmation on samples the development sample did not contain |
-| `population_211.json` | `answer_relevancy` over all 211 answers, the basis for the re-derived `tier2_answer_relevancy` floor |
+| `../archive-2026-09-09/population_211.json` | `answer_relevancy` over all 211 answers of the 2026-09-09 generation, the basis for the re-derived `tier2_answer_relevancy` floor (moved when the answers were regenerated) |
 | `embedding_revalidation_qwen3_*.json`, `population-Qwen--*.json` | The B6 re-validation on the product's new embedding model, rejected — see below |
 
 ## The result
@@ -89,7 +105,7 @@ alone fell from **0.800 to 0.625**, beneath 0.70, and its population moved (Arab
 
 So the judge no longer reads the deployment's embedding model: `tier2.JUDGE_EMBEDDING_MODEL`
 fixes it at `bge-m3` (founder decision, 2026-10-03). The validation published in
-`../../judge_agreement.json` is again this configuration's, now recording its embedding model,
+`../archive-2026-09-09/judge_agreement.json` was again this configuration's, now recording its embedding model,
 and Tier 2 refuses Arabic on any other.
 
 | File | What it holds |
@@ -100,9 +116,10 @@ and Tier 2 refuses Arabic on any other.
 
 ## Reproducing it
 
-`uv run python -m tools.judge_validation emit` then `agree` re-measures the adopted
-configuration against the committed rater scores and rewrites
-`../../judge_agreement.json`. The rejected variants are not reachable from the shipped
+`uv run python -m tools.judge_validation emit` then `agree` re-measured the adopted
+configuration against the committed rater scores and rewrote
+`judge_agreement.json` (on the 2026-09-09 answers; on the current ones it measures against
+`../evaluator_scores.json` and writes the file only when the rate reaches 0.70). The rejected variants are not reachable from the shipped
 tools by design — their per-sample scores are preserved here instead, which is what a
 reader needs to check the claim without re-running anything.
 

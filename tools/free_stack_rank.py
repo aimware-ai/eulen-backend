@@ -67,7 +67,7 @@ from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.models import DocumentKind
 from eulen.knowledge.passages import Passage
-from eulen.knowledge.rerank import HostedReranker, NoReranker, Reranker
+from eulen.knowledge.rerank import ORDERED_OUTCOMES, HostedReranker, NoReranker, Reranker
 from tools import clients
 from tools import free_stack_data as data
 from tools import free_stack_lattice as lattice
@@ -279,7 +279,7 @@ def settled(split_: data.Split) -> set[str]:
     return {
         query_id
         for query_id, event in latest.items()
-        if all(call["outcome"] == "reordered" for call in event.get("rerank_calls") or ())
+        if all(call["outcome"] in ORDERED_OUTCOMES for call in event.get("rerank_calls") or ())
     }
 
 
@@ -444,7 +444,7 @@ def lattice_settled(split_: data.Split) -> set[tuple[str, str, str]]:
     return {
         triple
         for triple, event in latest.items()
-        if all(call["outcome"] == "reordered" for call in event.get("rerank_calls") or ())
+        if all(call["outcome"] in ORDERED_OUTCOMES for call in event.get("rerank_calls") or ())
     }
 
 

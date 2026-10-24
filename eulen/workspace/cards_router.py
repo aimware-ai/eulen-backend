@@ -266,6 +266,12 @@ class ReviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     results: list[SubmittedCard] = Field(min_length=1, max_length=500)
+    retake_of: uuid.UUID | None = None
+    """The prior attempt to retake, or null to answer the whole set.
+
+    A retake covers exactly that attempt's stored incorrect cards — the ones marked wrong,
+    whatever their kind — and `results` must answer every one of them and nothing else. The
+    earlier attempt is left as it was."""
 
 
 class CardAttemptResponse(BaseModel):
@@ -283,18 +289,25 @@ class AttemptResponse(BaseModel):
     card_set_id: uuid.UUID
     score: int
     total: int
+    retake_of: uuid.UUID | None = None
     created_at: datetime
     results: tuple[CardAttemptResponse, ...] = ()
 
 
 class AttemptSummary(BaseModel):
-    """One line of a set's attempt history — the score, without its per-card detail."""
+    """One line of a set's attempt history — the score, without its per-card detail.
+
+    `retake_of` is what makes a line's `total` readable on its own: a `2` out of `2` is a full
+    pass through a two-card set when it is null, and a retake of two missed cards when it is
+    not.
+    """
 
     model_config = ConfigDict(frozen=True)
 
     id: uuid.UUID
     score: int
     total: int
+    retake_of: uuid.UUID | None = None
     created_at: datetime
 
 
@@ -306,6 +319,7 @@ async def _attempt_response(
         card_set_id=attempt.card_set_id,
         score=attempt.score,
         total=attempt.total,
+        retake_of=attempt.retake_of_attempt_id,
         created_at=attempt.created_at,
         results=tuple(
             CardAttemptResponse(card_id=row.card_id, answer=row.answer, correct=row.correct)
@@ -324,10 +338,15 @@ async def review_card_set(
 ) -> AttemptResponse:
     """Grade one pass through a set and keep the result (§16.3).
 
-    **Every card, or none**: a `score` out of `total` is only a fact about the set when the
-    whole set was answered, so a partial review is refused rather than stored. A quiz card is
-    graded against the answer the set holds; a flashcard is flip/reveal, so the student's own
-    `correct` is what is recorded.
+    **Every card the attempt covers, or none**: a `score` out of `total` is only a fact when
+    the whole scope was answered, so a partial review is refused rather than stored. A quiz
+    card is graded against the answer the set holds; a flashcard is flip/reveal, so the
+    student's own `correct` is what is recorded.
+
+    **`retake_of` narrows the scope to one attempt's missed cards** and nothing else about the
+    contract changes: the answers are still graded here, the earlier attempt is still left as
+    it was, and the new attempt's `score` is out of a `total` that is the scope's size. That
+    is the whole of it — no regenerating the set, and no scheduling of what to see next.
     """
     runtime = runtime_of(request)
     submitted = {
@@ -339,7 +358,7 @@ async def review_card_set(
     try:
         async with runtime.database.session() as session:
             attempt, results = await cards.record_attempt(
-                session, principal.user_id, card_set_id, submitted
+                session, principal.user_id, card_set_id, submitted, retake_of=body.retake_of
             )
             session.expunge_all()
     except cards.AttemptError as error:
@@ -363,6 +382,7 @@ async def list_card_set_attempts(
             id=attempt.id,
             score=attempt.score,
             total=attempt.total,
+            retake_of=attempt.retake_of_attempt_id,
             created_at=attempt.created_at,
         )
         for attempt in attempts

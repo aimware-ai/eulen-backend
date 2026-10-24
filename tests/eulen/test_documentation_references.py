@@ -25,9 +25,12 @@ EVALUATIONS: Final = frozenset(
     {
         "Recon",
         "appraisal",
+        "cairn",
         "cephalopod",
+        "chronicle",
         "cocoindex",
         "conclave",
+        "crucible",
         "dossier",
         "facet",
         "inquest",

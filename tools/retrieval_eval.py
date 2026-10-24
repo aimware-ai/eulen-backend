@@ -29,7 +29,9 @@ like evidence and are not, so the run errors rather than footnoting them.
 **Tier 2 gates on how much was scored as well as on what the scores say.** A mean over the
 few samples a failing judge answered clears every floor, so the manifest's `tier2_min_coverage`
 sets the smallest share of a metric's eligible samples that must be scored, per language and
-per metric; a run below it exits `1` like any other breach.
+per metric; a run below it exits `1` like any other breach. A turn that retrieved nothing is not
+asked about on the context metrics, so their coverage cannot see it: `tier2_min_retrieval` sets
+the smallest share of a language's samples that must have retrieved a passage at all.
 
 **Tier 2's spend is §18.9 Group D, and it reaches §25.2's stream through the
 *in-application* path** (§32.72). Unlike the offline scripts in `tools/spend.py`, Tier 2
@@ -59,12 +61,11 @@ from eulen.analytics.activity import Activity
 from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.chat.runtime import memory_lexing
 from eulen.data.engine import Database
-from eulen.data.redis import RedisConnection
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import memory as memory_set
 from eulen.knowledge.evaluation import tier1, tier2
 from tools import clients
-from tools.scratch import ScratchDatabase
+from tools.scratch import ScratchDatabase, harness_redis
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 
@@ -197,7 +198,6 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
             directory,
             languages,
             judge_model=settings.inference_model,
-            embedding_model=tier2.JUDGE_EMBEDDING_MODEL,
         )
     except (AttributeError, TypeError, ValueError) as malformed:
         return EXIT_UNRUNNABLE, {
@@ -233,7 +233,6 @@ async def _run_tier2(directory: Path, languages: tuple[str, ...]) -> tuple[int, 
     metrics = tier2.build_judge(
         client=client.client,
         model=settings.inference_model,
-        embedding_model=tier2.JUDGE_EMBEDDING_MODEL,
     )
     # A file the gate cannot read is a broken gate, not a quality regression: an uncaught
     # exception exits `1`, which is `EXIT_BREACH`.
@@ -301,7 +300,7 @@ async def record_tier2_spend(settings: AppSettings, usage: tier2.JudgeUsage) -> 
         async with clients.web() as http:
             metering = CreditService(
                 settings,
-                BucketEngine(RedisConnection(settings)),
+                BucketEngine(harness_redis(settings)),
                 build_cost_ledger_stream(settings, http),
                 database=database,
                 overage_purchasable=False,
@@ -390,7 +389,6 @@ def main(argv: list[str] | None = None) -> int:
         tier2.ArabicJudgeUnvalidatedError,
         tier2.JudgeConfigurationChangedError,
         tier2.JudgeNotCalibratedError,
-        tier2.MetricsUnavailableError,
     ) as unvalidated:
         print(json.dumps({"tier": 2, "error": str(unvalidated)}))  # noqa: T201
         return EXIT_UNRUNNABLE

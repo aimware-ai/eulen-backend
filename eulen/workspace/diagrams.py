@@ -393,7 +393,11 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
     plot_height = plot_bottom - plot_top
 
     all_values = [value for series in chart.series for value in series.values]
-    maximum = max(all_values) if all_values else 0.0
+    # A Cartesian value axis has to contain zero, because a bar's length is a magnitude
+    # measured from it. Half of that rule was already here — `min(0.0, ...)` pins the floor —
+    # and the ceiling was left at the data's own maximum, so an all-negative chart put zero
+    # off the top of the plot and every bar was drawn from a baseline that was not zero.
+    maximum = max(0.0, max(all_values) if all_values else 0.0)
     minimum = min(0.0, min(all_values) if all_values else 0.0)
     span = maximum - minimum
     if not math.isfinite(span) or span == 0.0:
@@ -421,7 +425,10 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
             f'font-family="{_FONT_FAMILY}" font-size="10">{_escape(_format_number(value))}</text>'
         )
     parts.append(
-        f'<line x1="{plot_left}" y1="{plot_bottom}" x2="{plot_right}" y2="{plot_bottom}" '
+        # The value axis's own rule, which for a Cartesian chart is the zero line rather than
+        # the bottom edge of the plot: where the data has no negatives the two coincide and
+        # this is unchanged, and where it has, zero is where a bar grows from or hangs from.
+        f'<line x1="{plot_left}" y1="{y_of(0.0):.1f}" x2="{plot_right}" y2="{y_of(0.0):.1f}" '
         f'stroke="black" stroke-width="1"/>'
     )
     parts.append(
@@ -443,6 +450,12 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
         series_count = len(chart.series)
         bar_group_width = slot_width * 0.7
         bar_width = bar_group_width / series_count
+        # A bar's length is its value's magnitude, so it is measured from the zero line and
+        # not from the bottom of the plot. Measured from the plot bottom, a zero drew a bar,
+        # a negative drew nothing, and a positive drew its own value *plus* whatever the
+        # negative part of the domain sat underneath it — every magnitude on a mixed-sign
+        # chart was wrong by the same amount.
+        baseline = y_of(0.0)
         for series_index, series in enumerate(chart.series):
             colour = _PALETTE[series_index % len(_PALETTE)]
             for category_index, value in enumerate(series.values):
@@ -453,9 +466,10 @@ def _render_cartesian(chart: ChartSpec) -> tuple[str, int]:
                     + bar_width * series_index
                 )
                 y = y_of(value)
-                bar_height = plot_bottom - y
+                top = min(y, baseline)
+                bar_height = abs(y - baseline)
                 parts.append(
-                    f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_width:.1f}" '
+                    f'<rect x="{x:.1f}" y="{top:.1f}" width="{bar_width:.1f}" '
                     f'height="{bar_height:.1f}" fill="{colour}"/>'
                 )
     else:  # line

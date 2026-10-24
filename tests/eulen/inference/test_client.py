@@ -9,7 +9,11 @@ attachment or network I/O" is a statement about order, and only order can falsif
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+import contextlib
+import dataclasses
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from typing import Any
 
 import httpx
 import openai
@@ -345,6 +349,152 @@ async def test_a_stream_inside_the_deadline_is_untouched() -> None:
     events = [event async for event in client.stream(chat())]
 
     assert any(isinstance(event, Finished) for event in events)
+
+
+# ------------------------------------ deadline ownership across the yield (§20.5) ---
+#
+# The deadline bounds the provider's *reads*, not the consumer's iteration. An
+# `asyncio.timeout` wrapped around a generator that `yield`s belongs to whichever task is
+# iterating it, so a clock set by the client used to cancel a pump task, an SSE writer or
+# anything else downstream — with a `CancelledError` where §20.5 promised a
+# `ProviderTimeoutError`, and no way for that consumer to tell the two apart.
+
+
+def _unterminated(chunks: Sequence[dict[str, Any]]) -> bytes:
+    """SSE events with no `[DONE]`: a provider that spoke and has not finished speaking."""
+    return "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks).encode("utf-8")
+
+
+class _OpenBody(httpx.AsyncByteStream):
+    """A response body that delivers its events and then keeps the connection open.
+
+    Not a failed connection and not a closed stream: the shape §20.5's deadline exists to
+    bound, where a between-bytes read timeout has nothing to fire on.
+    """
+
+    def __init__(self, payload: bytes) -> None:
+        self._payload = payload
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield self._payload
+        await asyncio.sleep(30)  # pragma: no cover - cancelled by the deadline
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def _open_client(body: _OpenBody, *, deadline: float) -> InferenceClient:
+    return build_client(
+        lambda _: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=body),
+        stream_deadline_seconds=deadline,
+    )
+
+
+async def test_a_deadline_that_passes_during_a_consumers_work_does_not_cancel_the_consumer() -> (
+    None
+):
+    """The defect, stated as the property that fixes it.
+
+    The consumer spends longer than the deadline inside its own loop body — a pump
+    forwarding to a bounded queue, an SSE writer flushing — and must be allowed to finish
+    that work. The clock is only ever armed for a provider read, so a deadline that passed
+    while the consumer worked is observed at the *next read* and raised as the provider
+    failure it is (`ProviderTimeoutError`), never delivered into the consumer as a
+    cancellation.
+    """
+    body = _OpenBody(_unterminated([chunk_payload(delta={"content": "an"})]))
+    client = _open_client(body, deadline=0.1)
+    consumer_finished_its_own_work = False
+
+    with pytest.raises(ProviderTimeoutError):
+        async for _event in client.stream(chat()):
+            await asyncio.sleep(0.3)
+            consumer_finished_its_own_work = True
+
+    assert consumer_finished_its_own_work, "the deadline cancelled the consumer's own work"
+
+
+async def test_a_stream_that_already_reported_usage_finishes_rather_than_failing() -> None:
+    """Usage is the last thing the provider sends, so a late deadline learns nothing new.
+
+    Failing here would discard the exact token counts and the answer already in hand and
+    file the call as an estimate — the state §9.3's ordering rule exists to avoid. What
+    remains after the report is the connection closing, and waiting for that is not a
+    failure to answer.
+    """
+    body = _OpenBody(
+        _unterminated(
+            [
+                chunk_payload(delta={"content": "answer"}, finish_reason="stop"),
+                chunk_payload(usage=usage_payload(prompt_tokens=900, completion_tokens=100)),
+            ]
+        )
+    )
+    client = _open_client(body, deadline=0.1)
+
+    events = [event async for event in client.stream(chat())]
+
+    reported = next(event for event in events if isinstance(event, UsageReported))
+    assert reported.usage.input_tokens == 900
+    assert reported.usage.output_tokens == 100
+    finished = events[-1]
+    assert isinstance(finished, Finished)
+    assert finished.message.content == "answer"
+
+
+async def test_a_deadline_that_ends_a_stream_closes_the_provider_response() -> None:
+    """The socket is released on the failure path, not when the response is collected.
+
+    A connection left open is a call still running on the provider's side, against the
+    limit admission granted (§20.2).
+    """
+    body = _OpenBody(_unterminated([chunk_payload(delta={"content": "an"})]))
+    client = _open_client(body, deadline=0.1)
+
+    with pytest.raises(ProviderTimeoutError):
+        async for _event in client.stream(chat()):
+            pass
+
+    assert body.closed
+
+
+async def test_closing_the_stream_releases_the_provider_connection() -> None:
+    """The abandonment path: a consumer that has what it needs stops iterating, and the
+    generator it closes releases the connection rather than leaking it."""
+    body = _OpenBody(_unterminated([chunk_payload(delta={"content": "an"})]))
+    client = _open_client(body, deadline=30.0)
+
+    async with contextlib.aclosing(client.stream(chat())) as stream:
+        first = await anext(stream)
+        assert isinstance(first, ContentDelta)
+
+    assert body.closed
+
+
+async def test_a_consumers_own_cancellation_is_not_reported_as_a_provider_timeout() -> None:
+    """Stopping the consumer and the provider's clock expiring are different facts.
+
+    A deadline that owns the consumer conflates them: cancelling the consumer and the
+    provider's clock expiring both arrive as a `CancelledError`, so the turn cannot tell an
+    honest provider failure from its own shutdown.
+    """
+    body = _OpenBody(_unterminated([chunk_payload(delta={"content": "an"})]))
+    client = _open_client(body, deadline=30.0)
+    started = asyncio.Event()
+
+    async def consume() -> None:
+        async for _event in client.stream(chat()):
+            started.set()
+            await asyncio.sleep(30)
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
 
 class _TruncatedBody(httpx.AsyncByteStream):
@@ -1072,3 +1222,19 @@ async def test_a_busy_provider_is_still_retried_and_then_reported_as_busy() -> N
 def test_the_sdk_timeout_sits_above_the_outer_bound() -> None:
     client = build_client()
     assert client.transport_timeout > client.request_timeout
+
+
+def test_a_request_bound_tightens_its_efforts_cap_and_never_loosens_it() -> None:
+    """The router's own bound (founder decision, 2026-10-22) is sent as `max_tokens`, and a
+    request can never widen what its effort's cap allows."""
+    client = build_client()
+    cap = client.max_output_tokens(ReasoningEffort.LOW)
+    request = InferenceRequest(
+        messages=(Message.user("hi"),), purpose=Purpose.ROUTER, effort=ReasoningEffort.LOW
+    )
+
+    assert client.output_bound(request) == cap
+    tighter = dataclasses.replace(request, max_output_tokens=cap // 4)
+    assert client.output_bound(tighter) == cap // 4
+    assert client.payload(tighter)["max_tokens"] == cap // 4
+    assert client.output_bound(dataclasses.replace(request, max_output_tokens=cap * 2)) == cap

@@ -78,6 +78,7 @@ COST_SETTINGS: Final[tuple[str, ...]] = (
     "inference_max_output_tokens_medium",
     "inference_max_output_tokens_high",
     "inference_max_output_tokens_max",
+    "inference_max_output_tokens_router",
     "inference_attachment_byte_budget",
     "retrieval_top_k",
     "ingestion_chunk_characters",
@@ -111,8 +112,23 @@ TURN_AUXILIARY_CALLS: Final = 3
 otherwise: the router before it, the memory judge and the title after it (§11.3, §9.5).
 Compaction runs at the student's dial and is bounded with the answer."""
 
-POST_TURN_CALLS: Final = 2
-"""The calls a turn's retention covers: the memory judge and the title (§11.3)."""
+POST_TURN_CALLS: Final = 4
+"""The calls a turn's retention covers (§11.3): the memory judge, the title, the message
+embedding the judge compares against, and the embedding of the fact it remembers.
+
+**Four, because the retention pays for the memory embeddings too.** The architecture's
+attribution rule says so twice — the message the judge compares is embedded and "charged to
+the turn's retention", and memory operations including "embedding on write" run "through the
+turn's retention" — while the sentence sizing this bound named only the judge and the title.
+Bounding two calls left the other two to be debited the moment they landed, which is the one
+direction that costs the student rather than Eulen.
+
+**Bounded at the turn's own rate, which is generous on purpose.** An embedding consumes a
+message's tokens, not a context budget's, so a chat-model bound overstates each of the two by
+a wide margin. That is the safe direction and it is self-correcting: a bound is what this is
+for — the accurate figure comes from a calibration record, whose measured post-turn cost
+includes the embeddings — and `close_retentions` returns whatever the work did not use
+(`auxiliary_retention_seconds`)."""
 
 
 class CalibrationError(ValueError):
@@ -151,10 +167,16 @@ class Calibration:
     """
 
     turns: Mapping[ReasoningTemperature, tuple[TokenShape, ...]]
-    """Every call a turn made — answer, router, memory judge, title — summed per turn."""
+    """Every call a turn made — answer, router, memory judge, title, memory embeddings —
+    summed per turn."""
 
     post_turn: tuple[TokenShape, ...]
-    """The memory judge and title of each turn, summed per turn."""
+    """The work each turn's retention pays for — the memory judge, the title and the memory
+    embeddings — summed per turn.
+
+    Read from each call's `post_turn` row (`CostEvent.post_turn`) rather than from its
+    purpose: the memory embedding shares a purpose with an upload's chunks, which belong to
+    the turn that uploaded them."""
 
 
 def calibration_path(key: ModelKey) -> Path:
@@ -283,6 +305,11 @@ def divergences(calibration: Calibration, settings: AppSettings) -> tuple[str, .
     model whose configuration is not the measured one is still served, so this line and
     §25.3's overrun rate are what stand in for a refusal.
 
+    Compared in both directions. A setting the deployment no longer carries but the record
+    was measured with is as much a difference as a changed value: the record describes a turn
+    whose shape this product can no longer reproduce, and skipping it would let a retired
+    setting pass as agreement.
+
     The module digests are not compared here. The running process has no `pyproject.toml` to
     read the registry from, and a wheel's modules are the pinned ones by construction; the
     suite compares those, where the source is present.
@@ -292,11 +319,15 @@ def divergences(calibration: Calibration, settings: AppSettings) -> tuple[str, .
         return ("the record names no configuration to compare this deployment against",)
     live = serving_configuration(settings)
     reported: list[str] = []
-    for name, value in live.items():
-        if name not in measured:
-            reported.append(f"{name}: the record does not state it, this deployment has {value!r}")
-        elif measured[name] != value:
-            reported.append(f"{name}: measured {measured[name]!r}, this deployment {value!r}")
+    for name in dict.fromkeys((*live, *measured)):
+        if name not in live:
+            reported.append(f"{name}: measured {measured[name]!r}, this deployment does not set it")
+        elif name not in measured:
+            reported.append(
+                f"{name}: the record does not state it, this deployment has {live[name]!r}"
+            )
+        elif measured[name] != live[name]:
+            reported.append(f"{name}: measured {measured[name]!r}, this deployment {live[name]!r}")
     return tuple(reported)
 
 

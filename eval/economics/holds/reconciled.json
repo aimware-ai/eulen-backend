@@ -15,26 +15,31 @@
     "",
     "`measured` is the digest the shipped record holds for the module; `current` is the digest the",
     "tree must have for this entry to apply at all; `commit` is the revision the evidence was",
-    "measured at; `surface` is the model-facing digest computed at that revision.",
-    "`surface` is reproduced with `tools/economics_calibration.py`'s `surface_at_revision`, which",
-    "scores the whole tree at `commit` with that tree's own `_model_facing_surface` — what a module",
-    "sent is a property of the revision's helpers as well as the module. The proof test derives it",
-    "from `commit` rather than accepting the entry's word for it, so an entry cannot record a",
-    "surface nothing in this history sent. An entry that does not name the record's digest and the",
-    "tree's exactly is inert, so it cannot outlive the state it describes or be widened to cover an",
-    "edit it was not reviewed for."
+    "measured at; `surface` is the model-facing digest that revision's own tree produced.",
+    "`surface` is *derived*, not believed: the proof test calls `surface_at_revision`, which",
+    "materialises `commit`'s Python sources and runs that tree's own `_model_facing_surface` over",
+    "them, so an entry cannot record a surface nothing in this history sent. Scoring the old module",
+    "with the current definition would attribute a change in the definition to the module, which is",
+    "why the derivation travels with the revision rather than with this checkout. An entry that does",
+    "not name the record's digest and the tree's exactly is inert, so it cannot outlive the state it",
+    "describes or be widened to cover an edit it was not reviewed for.",
+    "",
+    "`measured` is null for a module the registry did not list when the record was measured, so",
+    "the record holds no digest for it. Its proof is unchanged: the module was in the measured tree,",
+    "and the surface recomputed from that revision's module must equal the one the tree's module",
+    "produces now."
   ],
   "modules": {
-    "eulen/knowledge/external/boundary.py": {
-      "measured": "8058c5f251f5da0f69870d8740fa8d803374dc0ec531081af3e2fac68a8cb242",
-      "current": "31e6f61418158841e13eb61f6d603a483618a28f463b958800ba09ef89b59f8e",
-      "commit": "95436e6c0f499cacbb20d30354231aefc67fdf85",
-      "surface": "e34907c8cdb5837b475dc877bd50943cbc86c7e1a9246a768cb9bec949aa097a"
+    "eulen/inference/context.py": {
+      "measured": "7470a30b821a7120b2f8a432a39d0d35528347c8175b6db9e260d5a1900e6f83",
+      "current": "76c887e360922f125cc1bff37f132af316f47dab013996d27d030d072698f758",
+      "commit": "9961d6f08b35ddb9e6cd88eb812463a9cd9ace6d",
+      "surface": "33389bdb630a1ef4896bea6b5790977422f02ecc9f6a1346075ee04577280916"
     },
     "eulen/knowledge/ingestion/chunking.py": {
-      "measured": "dd5e95254fe5197b3c584d5ae7693f4a576ca0a334e50aea281bd3f463dd20f9",
-      "current": "9a9bcab815696a6d81c5866a2dd5f507ec89d19bbc157d6b4c15c63546bd4db2",
-      "commit": "95436e6c0f499cacbb20d30354231aefc67fdf85",
+      "measured": "6640c39e5e6c894f53affaeed52d1ba0fd73f0620310ff10fe2eb774acfd0c14",
+      "current": "1aad49b8002603045f74dac443ad8fedc3284a62b9cbd073cb833a547cf99fd1",
+      "commit": "9961d6f08b35ddb9e6cd88eb812463a9cd9ace6d",
       "surface": "237c04c9619e0f44bdf2fe5607ea0912d6603cfa700174a8ac8b83ea1ad27c7c"
     }
   }

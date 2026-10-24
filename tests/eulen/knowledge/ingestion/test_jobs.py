@@ -161,7 +161,6 @@ async def _reserve(database: Database, metering: CreditService, student: uuid.UU
     async with database.session() as session:
         subscription = await resolve_subscription(session, student)
         admission = await metering.reserve(
-            session,
             subscription,
             action=Action.ATTACHMENT_PROCESSING,
             now=datetime.now(UTC),

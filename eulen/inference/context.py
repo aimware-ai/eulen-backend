@@ -30,21 +30,24 @@ principle — putting per-turn-varying content before shared content invalidates
 — and it applies at every boundary, not only at the system prompt's.
 
 The stable part is longer than it first looks. Region A is byte-identical for a given
-student; so is the skill catalog; so is the student-knowledge snapshot, which is why memory
-selection is capped and stable-ordered rather than re-ranked freely. **And so is the
-history**, because it is append-only: turn k+1's history is turn k's with two messages
-added, which is exactly the shape a prefix cache rewards.
+student; so is the skill catalog; **and so is the history**, because it is append-only:
+turn k+1's history is turn k's with two messages added, which is exactly the shape a
+prefix cache rewards. The student-knowledge snapshot is *not* among them — it carries
+§11.5's per-message ranking, so on a student with a memory it changes whenever they say
+anything (§32.93).
 
-**Region B is two messages with opposite cache properties, and they are emitted in
-different places.** The student-knowledge snapshot is stable, so it goes early, right after
-region A. The retrieved-passage block changes on every grounded turn, so it goes **after
-the history**, immediately before the question it was retrieved to answer.
+**Region B is two messages, and neither is emitted where it once was.** The
+student-knowledge snapshot and the turn's own instant change from turn to turn, so both
+sit **after the history**, in front of the retrieved passages. The retrieved-passage block
+changes on every grounded turn and goes **last**, immediately before the question it was
+retrieved to answer. Everything byte-stable — region A, the catalog, the append-only
+history — stays in front of all three.
 
 That placement was measured rather than reasoned into. With the passages emitted before the
 history, a grounded turn invalidated the entire conversation behind them: grounded turns
-cached **9.6%** of their input against **34.6%** for ungrounded ones, over 756 settled turns
-(`eval/economics/REPORT.md`). The passages were the only volatile thing in the prompt and
-they sat in front of everything stable.
+cached **9.6%** of their input against **34.6%** for ungrounded ones, over 766 settled turns
+(`eval/economics/REPORT.md`). Per-turn-varying content was sitting in front of everything
+stable.
 
 `generations.context_hash` still digests the snapshot alone, so it still answers the
 question it was added for — whether region B's stable half was byte-identical to last
@@ -68,7 +71,7 @@ same total and §8.4's strict priority order decides what is dropped:
 | 3 | The user-specific prompt | Never dropped; it is small and bounded |
 | 4 | Retrieved passages | Capped by rank, lowest first |
 | 5 | Memory output | Capped top-k before it reaches here (§11.5) |
-| 6 | Conversation history | Oldest-first, with a verbatim-retained tail |
+| 6 | Conversation history | Oldest-first; the verbatim tail is compaction's (`VERBATIM_TAIL`) |
 
 **The safety-preservation guarantee is the reason this module has a property test rather
 than only unit tests** (§8.4, §29.2). No input — however long a history, however many
@@ -77,10 +80,11 @@ the current turn will not fit, `ContextTooLargeError` is raised: an explicit fai
 a truncated safety layer. That is the one branch here that must never be "improved" into
 a fallback.
 
-**Deleted messages never reach the model** (§7.4, §4.6). The filter is in `history()`
-below rather than in the caller, because a deleted message that kept influencing answers
-is exactly the failure soft delete exists to prevent, and a rule enforced at one call site
-is a rule the second call site will miss.
+**Deleted messages never reach the model** (§7.4, §4.6). The filter is in
+`chat/service.py`'s `active_path` and `lineage` rather than repeated at every reader,
+because a deleted message that kept influencing answers is exactly the failure soft delete
+exists to prevent, and a rule enforced at one call site is a rule the second call site will
+miss. What reaches this module is already an active path, so nothing here filters again.
 """
 
 from __future__ import annotations
@@ -201,6 +205,39 @@ class Moment:
     timezone_name: str | None = None
 
 
+_WEEKDAYS: Final = (
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+)
+_MONTHS: Final = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+"""The clock line's weekday and month, written out rather than read from `strftime('%A %B')`.
+
+For `_utc_offset`'s reason, stated there: `strftime` renders those names in the *process's*
+locale, which would put a German or an Arabic weekday in front of the model and would render
+one turn's prompt two ways depending on where the process happened to run — and a prompt is
+what the provider's prefix cache is keyed on. Model-visible text is English (§22.1 governs
+only what a student reads), so the names are stated here and the locale never enters it.
+"""
+
+
 def clock_message(moment: Moment) -> Message:
     """The turn's instant as a user-role message (§8.2, §14.2).
 
@@ -235,7 +272,8 @@ def clock_message(moment: Moment) -> Message:
         "\n".join(
             (
                 CLOCK_OPEN,
-                f"{local.day} {local.strftime('%A %B %Y')}, {local.strftime('%H:%M')} "
+                f"{local.day} {_WEEKDAYS[local.weekday()]} {_MONTHS[local.month - 1]} "
+                f"{local.year}, {local.hour:02d}:{local.minute:02d} "
                 f"({named}, UTC{_utc_offset(local)}).",
                 CLOCK_CLOSE,
             )
@@ -337,13 +375,19 @@ well-formed block rather than a delimiter with no closing.
 
 
 VERBATIM_TAIL: Final = 6
-"""How many of the most recent messages are never summarised away (§8.4 priority 6).
+"""How many of the most recent messages compaction never summarises away (§8.4 priority 6).
 
-The tail a student can see on screen while they type. Truncation is recency-weighted with
-"a verbatim-retained tail", and this is that tail: the immediate back-and-forth stays
-word-for-word even when everything older has become a compaction summary, because a
-model that paraphrased the last exchange would visibly lose the thread.
-"""
+The tail a student can see on screen while they type: the immediate back-and-forth stays
+word-for-word even when everything older has become a compaction summary, because a model
+that paraphrased the last exchange would visibly lose the thread.
+
+**It bounds compaction, not eviction.** §8.4's row calls region C "evictable ... with a
+verbatim-retained tail", and this constant is what makes that tail verbatim — these messages
+are kept out of the summary. It is not a floor `assemble` can honour: by the time it sees
+them they are ordinary history messages, and the budget keeps as many of them as it can pay
+for. The eviction loop used to read this constant as such a floor, in a clause that could
+never fire because both of its branches broke the loop; that clause is gone and the promise
+lives where it is enforced (`chat/compaction.py`)."""
 
 
 class ContextTooLargeError(RuntimeError):
@@ -579,15 +623,19 @@ def assemble(
     4. **Retrieved passages** (priority 4) take what is left, trimmed from the
        lowest-ranked end.
     5. **Memory** (priority 5) grows the reserved profile back into a full snapshot.
-    6. **History** (priority 6) is evicted oldest-first, with a verbatim-retained tail.
+    6. **History** (priority 6) is evicted oldest-first: as much of the newest end as fits.
 
     **The fitting order is the priority order; the emission order is not.** Passages are
     fitted before memory because §8.4 ranks them above it, and emitted **last of everything
-    except the question itself** because they are the only part of the prompt that changes
-    on every grounded turn. Everything stable — region A, the catalog, the snapshot, and
-    the append-only history — is emitted in front of them, so the prefix a cache can reuse
-    grows with the conversation instead of being invalidated by it. Those are two different
-    questions and this function answers both.
+    except the question itself** because they are what changes on every grounded turn.
+    Emission is decided by cache property instead (§32.93): everything byte-stable for a
+    given student — region A, the catalog, the append-only history — is emitted first, and
+    everything that changes from turn to turn is emitted behind the history and in front of
+    the passages, which is first the snapshot (it carries §11.5's per-message ranking, so on
+    a student with a memory it changes whenever they say anything) and then the turn's
+    instant. The prefix a cache can reuse therefore grows with the conversation instead of
+    being invalidated by it. Those are two different questions and this function answers
+    both.
 
     **`catalog` is §15.3's stable skill catalog, optional and additive** (Phase 10). It
     sits in region A's own row of §8.2's table — "never evictable", per-user but
@@ -655,10 +703,14 @@ def assemble(
     if snapshot is not None:
         state.spent += count_message(_wire(snapshot))
 
-    # Priority 6. Oldest-first, with the most recent `VERBATIM_TAIL` messages kept
-    # whatever else goes.
-    kept, dropped_history = _fit_history(history(history_messages, summary), state.remaining)
+    # Priority 6. Oldest-first: as much of the newest end as fits. §8.4's "verbatim-retained
+    # tail" is what compaction leaves behind (`VERBATIM_TAIL`), not a floor this eviction can
+    # honour — where even the newest message does not fit, nothing from the history can.
+    kept, dropped_history, history_cost = _fit_history(
+        history(history_messages, summary), state.remaining, later=(current,)
+    )
     state.dropped_history = dropped_history
+    state.spent += history_cost
 
     # The emission order is a cache decision, and this is the whole of it: everything
     # byte-stable from one turn to the next goes first, everything that changes on every
@@ -692,7 +744,14 @@ def assemble(
         assembled.append(passages)
     assembled.append(current)
 
-    estimated = _tokens(assembled)
+    # The estimate is the running total, not a second pass over the result. Every layer above
+    # was charged into `state.spent` at the moment it was admitted against the same budget, so
+    # re-serialising the assembled list to count it again could only produce the same number
+    # — at the cost of tokenizing every message a second time on the turn's hottest path.
+    # `_fit_history` takes the extra care that makes the two agree exactly: a message whose
+    # attachment is also carried by a later one is charged at its placeholder, as the wire
+    # layer will send it (`tests/eulen/inference/test_context.py` pins the equality).
+    estimated = state.spent
     if state.dropped_history or state.dropped_memories or state.dropped_passages:
         logger.info(
             "Context truncated under budget",
@@ -785,28 +844,61 @@ def _fit_region_b(
         selected.pop()
 
 
-def _fit_history(messages: Sequence[Message], remaining: int) -> tuple[list[Message], int]:
-    """Region C, evicted oldest-first with a verbatim-retained tail (§8.4).
+def _fit_history(
+    messages: Sequence[Message],
+    remaining: int,
+    *,
+    later: Sequence[Message] = (),
+) -> tuple[list[Message], int, int]:
+    """Region C, evicted oldest-first. Returns what was kept, what was dropped, and its cost.
 
-    Walked newest-first so the tail is what survives: the immediate exchange is what the
-    student is looking at, and a budget that dropped it in favour of something from last
+    Walked newest-first so what survives is the newest end: the immediate exchange is what
+    the student is looking at, and a budget that dropped it in favour of something from last
     week would be answering a conversation nobody is having.
+
+    **Each attachment is charged where the wire layer will send it, and nowhere else.** A
+    fork shares its parent's messages, so one attachment id can sit on several history
+    messages; `serialise` renders the payload once, at the newest occurrence, and a
+    placeholder on every earlier copy (`wire.py::displaced_attachments`). Counting each
+    message on its own — which is what serialising it alone does — charged the payload once
+    per copy, so a 15 KB attachment on three messages cost three times what the turn sends
+    and evicted real conversation to make room for text nobody was charged for. A candidate
+    that shares an id with something later in the assembly is therefore costed as part of
+    that assembly (with `later`, the current turn, and the messages already kept after it);
+    one that shares nothing is costed alone, which is the overwhelmingly common case.
+
+    **The word-for-word tail is compaction's, not a floor this function can honour.** §8.4's
+    tail is what `VERBATIM_TAIL` keeps out of the summary, so those messages reach this
+    function as real messages rather than as a summary; eviction then keeps as much of the
+    newest end as the budget allows, which is that same tail whenever it fits. What eviction
+    cannot do is keep a fixed count of them: where even the newest message alone does not
+    fit, the answer is an empty region and an honest dropped count, because the alternative
+    is admitting a message the budget cannot pay for — the overrun §8.4 exists to prevent.
+    The clause that appeared to guarantee the tail (`len(kept) >= VERBATIM_TAIL`) could never
+    fire, because both of its branches broke the loop, so its removal changes no assembly
+    this module produced.
     """
     kept: list[Message] = []
     spent = 0
+    shared = {attachment.id for message in later for attachment in message.attachments}
     for message in reversed(messages):
-        cost = count_message(_wire(message))
-        if spent + cost > remaining and len(kept) >= VERBATIM_TAIL:
-            break
+        cost = _history_cost(message, kept=kept, later=later, shared=shared)
         if spent + cost > remaining:
-            # Inside the verbatim tail and out of room. Stopping here is correct: the
-            # current turn and region A are already reserved, so what cannot fit is
-            # history, and §8.4 evicts history rather than anything above it.
             break
         kept.append(message)
         spent += cost
+        shared.update(attachment.id for attachment in message.attachments)
     kept.reverse()
-    return kept, len(messages) - len(kept)
+    return kept, len(messages) - len(kept), spent
+
+
+def _history_cost(
+    message: Message, *, kept: Sequence[Message], later: Sequence[Message], shared: set[str]
+) -> int:
+    """What one history message adds, given what will be sent after it."""
+    if not any(attachment.id in shared for attachment in message.attachments):
+        return count_message(_wire(message))
+    return count_message(serialise((message, *kept, *later), attachment_byte_budget=1 << 62)[0])
 
 
 def _wire(message: Message) -> dict[str, Any]:
@@ -827,18 +919,6 @@ def _digest(snapshot: Message | None) -> str:
     """A stable digest of region B, for the generation row (§8.2)."""
     content = snapshot.content if snapshot is not None else ""
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
-
-
-def strip_deleted(messages: Sequence[Message], deleted: Sequence[bool]) -> tuple[Message, ...]:
-    """Drop soft-deleted messages before they can reach the assembler (§7.4, §4.6).
-
-    Takes the flags alongside rather than reading a database row, so the rule is testable
-    without one and so this module keeps knowing nothing about persistence. The caller
-    that loads a thread pairs them; `chat/service.py` is the only one that does.
-    """
-    return tuple(
-        message for message, is_deleted in zip(messages, deleted, strict=True) if not is_deleted
-    )
 
 
 __all__ = [
@@ -870,5 +950,4 @@ __all__ = [
     "ensure_floor_fits",
     "history",
     "region_b",
-    "strip_deleted",
 ]

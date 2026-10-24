@@ -373,6 +373,86 @@ async def test_a_retry_that_stopped_of_its_own_accord_is_still_accepted() -> Non
     assert result.value == Graded(needs_grounding=True, confidence=95)
 
 
+# -------------------------------------------- the discarded attempt, as it happens ---
+
+
+async def test_an_attempt_is_reported_when_it_is_discarded_not_when_the_call_ends() -> None:
+    """The retry behind an invalid answer is a second trip to a provider that can fail.
+
+    When it does, the `ProviderError` escapes as itself — that is the failure the caller
+    degrades on — and it carries nothing. A caller reading only `StructuredResult.discarded`
+    or `StructuredOutputError.discarded` therefore never learns about the first attempt,
+    which the provider billed and which §18.9 Group B says is Eulen's own cost. The
+    callback reports it before the retry runs, so no later outcome can take it off the
+    ledger.
+    """
+    reported: list[tuple[int, int]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content).get("response_format", {}).get("type") == "json_schema":
+            return httpx.Response(
+                200,
+                json=completion_payload(
+                    content='{"needs_grounding": "not a boolean at all"}',
+                    prompt_tokens=120,
+                    completion_tokens=30,
+                ),
+            )
+        return httpx.Response(500, json={"error": {"message": "upstream exploded"}})
+
+    client = build_client(respond)
+
+    with pytest.raises(InferenceError) as failed:
+        await StructuredOutput(client).parse(
+            router_request(),
+            GroundingDecision,
+            on_discarded=lambda usage: reported.append((usage.input_tokens, usage.output_tokens)),
+        )
+
+    assert reported == [(120, 30)]
+    # Not a `StructuredOutputError`: the provider is what failed, and §20.5's breaker is
+    # for exactly this.
+    assert not isinstance(failed.value, StructuredOutputError)
+
+
+async def test_the_callback_reports_exactly_what_the_failure_carries() -> None:
+    """One report per discarded attempt, and no attempt reported twice.
+
+    The callback and `StructuredOutputError.discarded` are two views of one list: a caller
+    that files the callback's usages and then reads the error's must not end up charging
+    the same call twice.
+    """
+    reported: list[tuple[int, int]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content).get("response_format", {}).get("type") == "json_schema":
+            return httpx.Response(
+                200,
+                json=completion_payload(
+                    content='{"needs_grounding": "not a boolean at all"}',
+                    prompt_tokens=120,
+                    completion_tokens=30,
+                ),
+            )
+        return httpx.Response(
+            200, json=completion_payload(content="  \n", prompt_tokens=150, completion_tokens=4)
+        )
+
+    client = build_client(respond)
+
+    with pytest.raises(StructuredOutputError) as failed:
+        await StructuredOutput(client).parse(
+            router_request(),
+            GroundingDecision,
+            on_discarded=lambda usage: reported.append((usage.input_tokens, usage.output_tokens)),
+        )
+
+    assert reported == [
+        (usage.input_tokens, usage.output_tokens) for usage in failed.value.discarded
+    ]
+    assert reported == [(120, 30), (150, 4)]
+
+
 async def test_the_structured_call_carries_the_same_purpose_header_as_any_other() -> None:
     """§9.3 applies to a structured call exactly as it does to a generation."""
     recorder = Recorder()

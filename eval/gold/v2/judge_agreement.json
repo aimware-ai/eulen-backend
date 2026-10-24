@@ -1,21 +1,20 @@
 {
   "agreement": {
-    "ar": 0.8688
+    "ar": 0.8438
   },
   "per_metric_agreement": {
-    "answer_relevancy": 0.8,
+    "answer_relevancy": 0.725,
     "context_precision": 0.95,
-    "context_recall": 0.95,
+    "context_recall": 0.925,
     "faithfulness": 0.775
   },
   "below_floor_metrics": [],
-  "measured_at": "2026-09-09",
+  "measured_at": "2026-10-22",
   "judge_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
-  "embedding_model": "BAAI/bge-m3",
-  "evaluator": "Claude Opus 5 (independent evaluator)",
+  "relevancy_instrument": "10c847f741f7b05c",
+  "evaluator": "Claude Opus (blind AI evaluator, fresh context; not a human)",
   "statistic": "three-band judgment agreement",
   "judgments": 160,
   "samples": 40,
-  "evidence": "validation/agreement.json",
-  "v2_note": "Unchanged from v1 by C2: the 40 dev, four-metric samples this rate was measured over never contained ar-065, so removing that pair leaves the sample, the judgments and the rate identical. Carried beside v2 because Tier 2 reads the file from the gold directory it scores."
+  "evidence": "validation/agreement.json"
 }

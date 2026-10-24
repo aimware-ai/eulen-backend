@@ -96,6 +96,28 @@ def _dimensions(path: Sequence[MessageRow], language: str | None) -> TurnDimensi
     )
 
 
+async def _turn_dimensions(
+    session: AsyncSession, turn_id: uuid.UUID, user_id: uuid.UUID
+) -> TurnDimensions | None:
+    """`_dimensions` for a job that holds only the turn's id — the fact's embedding (§11.4).
+
+    Depth is read from the turn's own lineage, the path its author saw and the one the fact
+    was said on — the same path, and so the same depth, `extract_memory` reports for the
+    turn's other calls. Language is the fact's owner's, who is that turn's author (§16.5).
+
+    `None` when the turn's row is gone: absent is the honest shape for a call whose depth
+    cannot be known, and `TurnDimensions()` says the same thing (§25.2).
+    """
+    turn = await session.get(MessageRow, turn_id)
+    if turn is None:
+        return None
+    student = await session.get(User, user_id)
+    return _dimensions(
+        await service.lineage(session, turn),
+        student.preferred_language.value if student is not None else None,
+    )
+
+
 async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
     """§11.3's ADD / UPDATE / DELETE / NOOP judge, for one turn.
 
@@ -174,6 +196,7 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             reservation_id=reservation_id,
             calls=tuple(Recorded(call=call) for call in embedded.calls),
             at=datetime.now(UTC),
+            dimensions=_dimensions(path, language),
         )
         vector = embedded.vectors[0] if embedded.vectors else None
     async with runtime.database.session() as session:
@@ -360,11 +383,12 @@ async def embed_memory(ctx: dict[str, Any], memory_id: str, *, panel: bool = Fal
             return "missing"
         content = memory.content
         user_id = memory.user_id
-        reservation_id = (
-            await _reservation_for(session, memory.source_turn_id)
-            if not panel and memory.source_turn_id is not None
-            else None
-        )
+        dimensions: TurnDimensions | None = None
+        reservation_id = None
+        if not panel and memory.source_turn_id is not None:
+            reservation_id = await _reservation_for(session, memory.source_turn_id)
+            if reservation_id is not None:
+                dimensions = await _turn_dimensions(session, memory.source_turn_id, user_id)
     if reservation_id is None:
         return await _embed_for_the_panel(runtime, identifier, user_id, content)
 
@@ -373,6 +397,7 @@ async def embed_memory(ctx: dict[str, Any], memory_id: str, *, panel: bool = Fal
         reservation_id=reservation_id,
         calls=tuple(Recorded(call=call) for call in embedded.calls),
         at=datetime.now(UTC),
+        dimensions=dimensions,
     )
     vector = embedded.vectors[0] if embedded.vectors else None
     if vector is None:
@@ -414,9 +439,9 @@ async def _embed_for_the_panel(
     )
     async with runtime.database.session() as session:
         subscription = await resolve_subscription(session, user_id)
-        admission = await metering.reserve(
-            session, subscription, action=Action.MEMORY_EMBEDDING, now=now, hold=hold
-        )
+    admission = await metering.reserve(
+        subscription, action=Action.MEMORY_EMBEDDING, now=now, hold=hold
+    )
     reservation = admission.reservation
     if reservation is None:
         logger.info("The window cannot hold this fact's embedding; it ranks without a vector")

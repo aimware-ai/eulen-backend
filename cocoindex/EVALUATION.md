@@ -8,7 +8,7 @@
 | Target | `aimware-ai/eulen-backend` `main` at `6e97525fdd88f49730d69082d7fad23a363eec60` (fetched 2026-10-16) |
 | Runtime | CPython 3.13.16; dependencies exactly as `uv.lock` (`uv sync --frozen --group dev --group ingest`) |
 | Date | 2026-10-16 |
-| Result | 2 findings (F1 native rewrite, F2 deep engineering); 24 rejected items (R1–R24) |
+| Result | 2 findings (F1 native rewrite, F2 deep engineering); 24 rejected items (R1–R24). Adoption: F1 adopted 2026-10-19; F2 superseded 2026-10-20 by a native bracket-depth splitter (§1, "Adoption") |
 | Decision check | Neither finding conflicts with a `[DECIDED]` item or closes an `[OPEN]` item of `EULEN_BACKEND_ARCHITECTURE.md` §33 (checks recorded per finding) |
 
 ## 1. Findings
@@ -104,6 +104,37 @@ Eulen's current path, run on the seven H2/H3 inputs of the table that are not ab
 **Decision check.** `EULEN_BACKEND_ARCHITECTURE.md` §28 requires a licence check per added dependency — met by the licence facts; no `[DECIDED]` item is touched.
 
 **Adoption type.** Deep engineering. The work entails a process boundary with CPU and memory limits and abort containment between `Pipeline.extract` and the parse step (absent today), a filename-to-language path through the `DocumentParser` protocol and `Pipeline.extract` callers (three modules), a per-document bytes/characters conversion, and a base-runtime dependency with a 60 MB native extension (`site-packages/cocoindex` 60 MB installed). It exceeds an enhancement, optimisation or native rewrite because H1 is a process abort that in-process code cannot catch and because the isolation layer is a new subsystem.
+
+### Adoption (2026-10-19)
+
+| Item | Outcome |
+|---|---|
+| F1 | **Adopted** natively — `eulen/knowledge/ingestion/source.py`, `EULEN_BACKEND_ARCHITECTURE.md` §32.98. Three departures from the measured prototype, each on a measurement taken during adoption: Python structure comes from `tokenize` rather than `ast` (`ast` peaked at 344 MiB on 4 MiB of source and 375 MiB on a 1 MiB list literal; `tokenize` read 25 MiB in 3.4 s within 100 MiB); Markdown is parsed for its block structure only, with the inline stage disabled (inline parsing was super-linear: 64 KiB of `[` in 1.28 s, 256 KiB in 5.98 s; block-only parsing was linear on every shape tried); and both readers stop at 1 MiB, beyond which a file is read as indentation-preserving blank-line blocks (at 25 MiB a run of fences peaked at 2.1 GB, and a one-line statement took 36 s to tokenize). Re-measured with the shipped code on the §1 corpus definitions: Python 759 of 759 definitions whole (100.0 %) against 716 (94.3 %) on the prose route (30 files from the local CPython 3.13.9 standard library, which differs from 3.13.16's 28); Markdown 647 of 647 fenced blocks (100.0 %) against 586 (90.6 %), in the same 113 files of Source 1 at `439b785` (the fence regex requires a matching closing fence, hence 647 rather than 708). |
+| F2 | **Adopt in a follow-up** (founders, 2026-10-19): only behind a sandboxed parse process, tracked in https://github.com/aimware-ai/eulen-backend/issues/11. H1 reproduced independently on Windows with the `cocoindex==1.0.25` `win_amd64` wheel, one subprocess per case: a Markdown block quote of 300 levels (306 bytes), a Markdown nested list of 300 levels and YAML nested 270 levels each terminated the interpreter with `Assertion failed: length <= 1024 … tree-sitter-0.25.10/src/parser.c, line 415`; the same shapes at 250 levels completed. |
+| F2, superseded (2026-10-20) | **Not adopted; its capability delivered natively** (founders, 2026-10-20; `EULEN_BACKEND_ARCHITECTURE.md` §32.99; issue #11 closed). A bracket-depth splitter in `source.py` — a linear, possessive regex lexer per family that counts only brackets outside strings and comments — keeps 99.5 % of 4,503 tree-sitter units whole in one chunk across C, C++, C#, Rust, Go, Java, Kotlin, Swift, JavaScript, TypeScript, PHP and CSS, against 99.0 % for `RecursiveSplitter` on the same files (99.5 % on the four languages it was written against and on the eight held out), with no dependency, no native code and no process boundary. tree-sitter's own Python bindings were also run on the H1 inputs and segfault (exit 139), so the hazard is in tree-sitter's external scanners, not in this package's build. |
+| R1–R24 | Unchanged; nothing rejected was implemented. |
+
+### Future evaluation backlog — unverified coverage gap (recorded 2026-10-20)
+
+**Classification: an unverified coverage gap — not a proven defect, and not a mandatory implementation task.** The nine `text/x-source` types below were never measured, by this evaluation or by the adoption work. Each is read today as indented source (`EULEN_BACKEND_ARCHITECTURE.md` §32.98: blank-line blocks, exact slices, indentation and line ends kept), and that read is not known to be wrong for any of them. Nobody has measured how often a unit is split across chunks, so there is no evidence that a structure-aware read would gain anything, nor that it would justify its cost. The entries are research questions for a later evaluation, decided on measurement as F1 and §32.99 were. None of them reopens a `[DECIDED]` item or §32.99's choices. Shell is not listed: it was measured, and stays on the indented-source read by decision (§32.99, ruled-out item (e)).
+
+| Type (extensions) | Read today | What an evaluation would have to establish |
+|---|---|---|
+| Ruby (`.rb`) | indented source | Whether `def`/`class`/`module` … `end` units holding blank lines are split across chunks, and how often. Ruby blocks are delimited by keywords as well as braces, so bracket depth alone is not expected to apply; this is the shell case, which measured worse by bracket depth. |
+| R (`.r`) | indented source | Whether functions (`name <- function(…) { … }`) holding blank lines are split. R is brace-delimited with `#` comments, so a bracket family might apply, but no family was measured for it. |
+| SQL (`.sql`) | indented source | Whether statements and procedure bodies (`BEGIN … END`, dialect-specific) holding blank lines are split. The natural unit is the `;`-terminated statement; dialect variation (PL/pgSQL, T-SQL) is the open question. |
+| HTML (`.html`) | indented source | Whether elements spanning blank lines are split. Units would follow tag nesting, which needs a tag-aware read (void elements, unclosed tags, embedded `<script>`/`<style>`), not bracket depth. |
+| XML (`.xml`) | indented source | As HTML, with well-formed nesting. Whether element-depth units improve on blank-line blocks for the files students actually upload is unmeasured. |
+| JSON (`.json`) | indented source | Whether top-level members or array elements are split across chunks. JSON is bracket-delimited with only `"…"` strings, so it is the closest to §32.99's method, but no corpus was run. |
+| YAML (`.yaml`, `.yml`) | indented source | Whether top-level mappings holding blank lines are split. Units follow indentation, not brackets. tree-sitter's YAML grammar crashes on deep nesting (F2, H1), so it is unfit as an in-process reader or ground truth on untrusted input. |
+| TOML (`.toml`) | indented source | Whether `[table]` sections are split. Tables usually hold no blank lines, so the blank-line read may already keep them whole; that is unmeasured. |
+| `.m` | indented source | Which language the files are first: Objective-C (brace-delimited) or MATLAB/Octave (`function` … `end`). The extension alone cannot tell, so any routing would need content evidence. |
+
+**Method, if the backlog is taken up:** the §32.99 protocol.
+- Score per type against independent ground truth: the share of units of at most 1,400 characters kept whole in one chunk.
+- Compare against the indented-source read, on a corpus drawn from public projects, with a held-out split.
+- Run adversarial inputs at the 1 MiB structure bound.
+- Change a type's read only where the measured gain is material and the reader is linear and native.
 
 ## 2. Rejected
 

@@ -65,7 +65,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final
 
 from eulen.knowledge.evaluation import gold as gold_set
 
@@ -104,17 +104,6 @@ Generous rather than exact, because the cost of being slightly too high is a few
 tokens and the cost of being too low is a metric that disappears without saying so.
 """
 
-JUDGE_EMBEDDING_MODEL: Final = "BAAI/bge-m3"
-"""The embedding model answer relevancy reads — the instrument's, not the deployment's.
-
-An instrument that moved whenever the product did would measure the product with something
-new every time. Relevancy was tuned on this model (`relevancy.py`) and its Arabic agreement was
-validated on it (0.80); re-validated on the product's `Qwen/Qwen3-Embedding-0.6B` after B6 it
-fell to 0.625, beneath `MINIMUM_AGREEMENT` (`eval/gold/v2/validation/relevancy/`). So the judge
-keeps this model whatever `EMBEDDING_MODEL` names (founder decision, B6, 2026-10-03), and a
-change to it is a change to the instrument that `tools.judge_validation` must re-validate.
-"""
-
 FAITHFULNESS: Final = "faithfulness"
 ANSWER_RELEVANCY: Final = "answer_relevancy"
 CONTEXT_PRECISION: Final = "context_precision"
@@ -144,6 +133,20 @@ failed run passed the gate, because a floor on a mean says nothing about how man
 the mean of.
 """
 
+MINIMUM_RETRIEVAL: Final = "tier2_min_retrieval"
+"""The manifest key for the smallest share of a language's samples that must have retrieved.
+
+**[DECIDED — founder, 2026-10-20]:** a floor on the share of turns whose retrieval put at least
+one passage in region B, held per language and read from the gold set's manifest beside the
+other `tier2_*` floors. Every gold pair is answerable from the corpus, so a turn that retrieved
+nothing is a retrieval miss; the context metrics leave it out of their denominator (`ragas`
+refuses it), which let their means rise as retrieval got worse. Tier 1 gates the same property
+on the lexical arm alone, and cannot see the turn path — assembly, the descent, live sources —
+that this reads. The number is derived from fresh generations, not from the 2026-09-09 one,
+which predates the relevance floor's rework; `v2`'s `answers.jsonl` is the regeneration, and
+`eval/launch/tier2_retrieval_share.json` records both.
+"""
+
 
 class ArabicJudgeUnvalidatedError(RuntimeError):
     """An Arabic Tier-2 run was requested without a recorded judge agreement rate.
@@ -163,25 +166,6 @@ class ArabicJudgeUnvalidatedError(RuntimeError):
         )
 
 
-class MetricsUnavailableError(RuntimeError):
-    """Tier 2 was asked to run without everything §10.13 requires it to measure.
-
-    **Fail closed rather than score three of four.** The earlier behaviour omitted answer
-    relevancy whenever no embedding model was configured, and `score_one` swallowed the
-    rest — so a run reported a clean bill of health over a metric set nobody chose. A
-    release gate that quietly narrows what it measures is worse than one that refuses,
-    because only the refusal is visible.
-    """
-
-    def __init__(self, missing: Sequence[str]) -> None:
-        self.missing = tuple(missing)
-        super().__init__(
-            f"Tier 2 cannot score {', '.join(self.missing)}: no embedding model is "
-            "configured. §10.13 requires all four metrics, so this refuses rather than "
-            "reporting a partial run as a complete one. Set EMBEDDING_MODEL."
-        )
-
-
 class JudgeNotCalibratedError(RuntimeError):
     """The recorded agreement rate is below `MINIMUM_AGREEMENT`."""
 
@@ -198,10 +182,13 @@ class JudgeNotCalibratedError(RuntimeError):
 class JudgeConfigurationChangedError(RuntimeError):
     """The judge being run is not the configuration its recorded agreement was measured on.
 
-    A rate describes a judge model and the embedding model answer relevancy reads, so a change
-    to either leaves the recorded rate describing a judge that is no longer the one running —
-    and the gate open on a validation of something else. B6's change of `EMBEDDING_MODEL` was
-    exactly that case, which is why the configuration is checked rather than trusted.
+    A rate describes a judge model and the relevancy grade it ran (`relevancy.INSTRUMENT`), so a
+    change to either leaves the recorded rate describing a judge that is no longer the one
+    running — and the gate open on a validation of something else. The configuration is checked
+    rather than trusted for that reason. Before answer relevancy became a graded judgment
+    (2026-10-24) the second half was the embedding model its cosine read, and B6's change of
+    `EMBEDDING_MODEL` was exactly the case this caught; a record from then names no instrument
+    and is refused.
     """
 
     def __init__(
@@ -287,6 +274,19 @@ class LanguageScores:
         """
         return self.eligible.get(metric, self.samples)
 
+    def retrieved(self, metrics: Sequence[str]) -> int | None:
+        """How many samples retrieved at least one passage, or `None` where the report cannot say.
+
+        Read off the context metrics' `eligible` counts, which `Sample.can_be_asked` defines as
+        exactly those samples, so the two cannot disagree. Unlike `eligible_count` there is no
+        fallback to `samples`: an unrecorded count read as "all of them" would excuse a
+        shortfall, and a gate on retrieval has to be able to refuse a report that omits it.
+        """
+        counted = [name for name in metrics if name in CONTEXT_METRICS]
+        if not counted or any(name not in self.eligible for name in counted):
+            return None
+        return min(self.eligible[name] for name in counted)
+
     def as_json(self) -> dict[str, object]:
         """Every metric the run asked about, scored or not.
 
@@ -295,8 +295,10 @@ class LanguageScores:
         the report that named it as a breach.
         """
         names = sorted(self.eligible.keys() | self.scores.keys())
+        retrieved = self.retrieved(names)
         return {
             "samples": self.samples,
+            **({} if retrieved is None else {"retrieved": retrieved}),
             "eligible": {name: self.eligible_count(name) for name in names},
             "scored": {name: self.scored.get(name, 0) for name in names},
             "unscored": {
@@ -304,6 +306,25 @@ class LanguageScores:
             },
             **{name: round(value, 4) for name, value in sorted(self.scores.items())},
         }
+
+
+def _minimum_fraction(
+    thresholds: Mapping[str, float], key: str, language: str, breaches: list[str]
+) -> float | None:
+    """A configured minimum that is a fraction in (0, 1], or `None` after recording why not.
+
+    A missing minimum is a breach, as a missing floor is, and so is one no run could be held
+    to — zero, negative, above one, NaN or infinite — because a gate set so that it cannot
+    fail reads as a gate that passed.
+    """
+    value = thresholds.get(key)
+    if value is None:
+        breaches.append(f"{language} has no configured {key} minimum")
+        return None
+    if not 0.0 < value <= 1.0:
+        breaches.append(f"{language} {key} {value!r} is not a fraction in (0, 1]")
+        return None
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,13 +361,15 @@ class Report:
     def failures(self, thresholds: dict[str, float]) -> tuple[str, ...]:
         """Everything that makes this run not a pass, per language (§22.1, §10.13).
 
-        **Four distinct ways to fail, and silence used to mean only the first.** A metric
+        **Five distinct ways to fail, and silence used to mean only the first.** A metric
         below its floor is the obvious one. The others are absences, and a gate that
         reported them as green is a gate that opens when it stops measuring:
 
         - a metric the run was configured to score that produced no number at all,
-        - a metric with no configured floor, and
-        - a metric scored over too small a share of the samples it could be asked about.
+        - a metric with no configured floor,
+        - a metric scored over too small a share of the samples it could be asked about, and
+        - a language in which too few turns retrieved a passage for the context metrics to
+          have anything to say about.
 
         The second is what made §32.45's "gates releases" untrue in practice: the manifest
         carried no `tier2_*` key, every lookup returned `None`, and `breaches: []` meant
@@ -354,23 +377,28 @@ class Report:
         shape one level down: a floor on a mean says nothing about how many samples it is
         the mean of, so a run in which nine judge calls in ten failed passed on the tenth.
         `score_one` tolerates an isolated failure by design; `MINIMUM_COVERAGE` is how much
-        of that tolerance the gate allows. §22.1 makes the two languages equal, so each is
-        required to carry every metric, at that coverage, independently — an English-only
-        pass is not a pass.
+        of that tolerance the gate allows. The fifth is the shape the third leaves open: a turn
+        that retrieved nothing is not asked about on the context metrics, so their coverage is
+        blind to how many there were, and their means rise as retrieval gets worse.
+        `MINIMUM_RETRIEVAL` is that share, counted over every sample of the language. §22.1
+        makes the two languages equal, so each is required to carry every metric, at that
+        coverage and that retrieval, independently — an English-only pass is not a pass.
         """
         breaches: list[str] = []
-        minimum = thresholds.get(MINIMUM_COVERAGE)
-        required = minimum if minimum is not None and 0.0 < minimum <= 1.0 else None
         for language in sorted(self.per_language):
             scores = self.per_language[language]
             if scores.samples == 0:
                 breaches.append(f"{language} has no samples; §22.1 requires both languages")
                 continue
-            if minimum is None:
-                breaches.append(f"{language} has no configured {MINIMUM_COVERAGE} minimum")
-            elif required is None:
+            required = _minimum_fraction(thresholds, MINIMUM_COVERAGE, language, breaches)
+            needed = _minimum_fraction(thresholds, MINIMUM_RETRIEVAL, language, breaches)
+            retrieved = scores.retrieved(self.metrics)
+            if retrieved is None:
+                breaches.append(f"{language} does not say how many samples retrieved a passage")
+            elif needed is not None and retrieved / scores.samples < needed:
                 breaches.append(
-                    f"{language} {MINIMUM_COVERAGE} {minimum!r} is not a fraction in (0, 1]"
+                    f"{language} retrieved passages for {retrieved} of {scores.samples} samples "
+                    f"({retrieved / scores.samples:.4f}) < {needed:.4f} minimum retrieval"
                 )
             for metric in sorted(self.metrics):
                 floor = thresholds.get(f"tier2_{metric}")
@@ -424,10 +452,10 @@ def read_agreement(directory: Path) -> dict[str, float]:
 
 
 def read_validated_configuration(directory: Path) -> dict[str, str | None]:
-    """The judge and embedding models the recorded agreement was measured on."""
+    """The judge model and relevancy grade the recorded agreement was measured on."""
     path = directory / AGREEMENT_FILE
     raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    return {key: raw.get(key) for key in ("judge_model", "embedding_model")}
+    return {key: raw.get(key) for key in ("judge_model", "relevancy_instrument")}
 
 
 def require_validated_judge(
@@ -435,15 +463,18 @@ def require_validated_judge(
     languages: Sequence[str],
     *,
     judge_model: str | None,
-    embedding_model: str | None,
 ) -> dict[str, float]:
     """Refuse to score a language whose judge has not been validated (§32.45).
 
     English is exempt and Arabic is not, and the asymmetry is the obligation's own: the
     judge prompts and the models behind them are tuned and published in English, so an
     English score is evidence by default and an Arabic one is a claim that has to be earned —
-    by the judge and embedding models being run, not by whichever were run when it was.
+    by the judge being run, not by whichever was run when it was.
     """
+    # Imported here, as `build_judge` imports the metric: `relevancy` loads `ragas`, which
+    # nothing outside a judged run should pay for.
+    from eulen.knowledge.evaluation.relevancy import INSTRUMENT
+
     agreement = read_agreement(directory)
     for language in languages:
         if language == gold_set.ENGLISH:
@@ -454,7 +485,7 @@ def require_validated_judge(
         if rate < MINIMUM_AGREEMENT:
             raise JudgeNotCalibratedError(language, rate)
         recorded = read_validated_configuration(directory)
-        configured = {"judge_model": judge_model, "embedding_model": embedding_model}
+        configured = {"judge_model": judge_model, "relevancy_instrument": INSTRUMENT}
         if recorded != configured:
             raise JudgeConfigurationChangedError(recorded, configured)
     return agreement
@@ -515,16 +546,15 @@ class MeasuredClient:
     anything `ragas` reaches for still exists, including whatever a future release reaches
     for, because nothing is being stood in front of it.
 
-    Both surfaces are instrumented because both cost money: three of the four metrics are
-    LLM calls and answer relevancy additionally embeds. Measuring only the first would
-    report a Tier-2 run as cheaper than it was.
+    The chat-completions surface is the one instrumented because it is the one the judge
+    spends on: all four metrics are LLM calls, and none embeds since answer relevancy became a
+    graded judgment (2026-10-24).
     """
 
     def __init__(self, inner: Any) -> None:
         self.client = inner
         self.usage = JudgeUsage()
         self._instrument(inner.chat.completions)
-        self._instrument(inner.embeddings)
 
     def _instrument(self, surface: Any) -> None:
         """Replace one `create` with a coroutine that records the response's `usage`.
@@ -544,8 +574,8 @@ class MeasuredClient:
         surface.create = create
 
 
-def build_judge(*, client: Any, model: str, embedding_model: str | None) -> dict[str, Any]:
-    """The four `ragas` metrics, over Eulen's own provider client.
+def build_judge(*, client: Any, model: str) -> dict[str, Any]:
+    """The four Tier 2 metrics, over Eulen's own provider client.
 
     Eulen's client rather than a second one, for the reason `structured.py` gives about
     `instructor`: a second SDK client is a second configuration to keep in step, and the one
@@ -553,13 +583,9 @@ def build_judge(*, client: Any, model: str, embedding_model: str | None) -> dict
     endpoint the product runs on, which is what makes a Tier-2 number describe *this*
     deployment.
 
-    Answer relevancy needs an embedding model and the other three do not. When none is
-    configured this **raises** rather than quietly returning three metrics: a relevancy
-    score computed against an absent embedder would be a number with nothing behind it,
-    but a report that silently dropped the metric was worse — it looked complete. §10.13
-    names four metrics, so a run that cannot produce four is not a Tier-2 run.
+    All four are judgments by `model` and nothing else: answer relevancy needs no embedding
+    model since it became a graded judgment (`relevancy.py`, 2026-10-24).
     """
-    from ragas.embeddings.base import embedding_factory
     from ragas.llms import llm_factory
     from ragas.metrics.collections import ContextPrecisionWithReference, ContextRecall, Faithfulness
 
@@ -571,21 +597,10 @@ def build_judge(*, client: Any, model: str, embedding_model: str | None) -> dict
         CONTEXT_PRECISION: ContextPrecisionWithReference(llm=judge),
         CONTEXT_RECALL: ContextRecall(llm=judge),
     }
-    if embedding_model is None:
-        raise MetricsUnavailableError([ANSWER_RELEVANCY])
-    # `embedding_factory` is a compatibility shim: it returns the modern
-    # `BaseRagasEmbedding` for a `provider`/`client` call and the legacy interface for the
-    # older argument shapes, so its declared type is the union of both. The metric takes
-    # only the modern one, and the cast records that this call site asks for it — rather
-    # than relaxing the type checker for the whole module over one shim.
-    embeddings = cast(
-        "Any", embedding_factory(provider="openai", model=embedding_model, client=client)
-    )
-    # `CalibratedAnswerRelevancy` rather than `ragas`'s class directly: the stock question
-    # generation drifts into English and into generic phrasing on Arabic answers, which
-    # cost more agreement with a human rater than anything the answers themselves did.
-    # See `relevancy.py` for what was measured and what was rejected.
-    metrics[ANSWER_RELEVANCY] = CalibratedAnswerRelevancy(llm=judge, embeddings=embeddings)
+    # `CalibratedAnswerRelevancy` rather than `ragas`'s `AnswerRelevancy`: the stock metric
+    # scores whether an answer is on topic, not whether it answers, and agreed with the Arabic
+    # rater at 0.60. See `relevancy.py` for what was measured and how the grade was validated.
+    metrics[ANSWER_RELEVANCY] = CalibratedAnswerRelevancy(llm=judge)
     return metrics
 
 
@@ -691,17 +706,16 @@ __all__ = [
     "CONTEXT_PRECISION",
     "CONTEXT_RECALL",
     "FAITHFULNESS",
-    "JUDGE_EMBEDDING_MODEL",
     "METRICS",
     "MINIMUM_AGREEMENT",
     "MINIMUM_COVERAGE",
+    "MINIMUM_RETRIEVAL",
     "ArabicJudgeUnvalidatedError",
     "JudgeConfigurationChangedError",
     "JudgeNotCalibratedError",
     "JudgeUsage",
     "LanguageScores",
     "MeasuredClient",
-    "MetricsUnavailableError",
     "Report",
     "Sample",
     "build_judge",

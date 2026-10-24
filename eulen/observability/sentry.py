@@ -7,20 +7,30 @@ change removes it. Scrubbing is therefore unconditional here -- there is no sett
 turns it off, and `configure_sentry` has no code path that initialises the SDK without
 it.
 
-Four independent controls, so no single mistake exposes data:
+Five independent controls, so no single mistake exposes data:
 
 - `send_default_pii=False` stops the SDK attaching user identifiers, cookies and client
   IPs of its own accord.
 - `max_request_body_size="never"` stops a request body -- a student's message -- being
   attached as context.
+- `include_local_variables=False` stops an exception's stack frames carrying the local
+  variables that were in scope -- a student's message, a prompt, an extracted document.
+  The SDK captures them by default, and they are the one event path that arrives from
+  Eulen's own code rather than from anything the scrubbers below could predict.
 - `EventScrubber` applies the SDK's own recursive denylist over `extra`, `contexts`,
   request data and headers.
-- `before_send` / `before_breadcrumb` apply Eulen's `Redactor` (§25.1), the *same* one
-  the log formatter uses, to every string in the event.
+- `before_send` / `before_send_transaction` / `before_breadcrumb` apply Eulen's
+  `Redactor` (§25.1), the *same* one the log formatter uses, to every string in the event.
 
 The last two overlap deliberately. `EventScrubber` catches credential-shaped *keys*;
 the redactor additionally catches credential-shaped *values* -- a provider key echoed
 back inside an exception message has no key name to match on.
+
+`before_send` alone would leave one event path uncovered: the SDK skips it for events
+whose `type` is `transaction` and calls `before_send_transaction` instead, so a trace --
+and every span's `data` inside it -- reached Sentry with no Eulen scrubbing at all when
+traces were sampled. Both hooks are this one function, because the walk does not care
+which shape it is given.
 
 **Without a DSN, nothing is initialised.** That is the correct local and test default:
 an error monitor that silently swallows a DSN it did not get would be indistinguishable
@@ -40,6 +50,7 @@ from config.base import AppSettings
 from eulen.observability.redaction import (
     REDACTED,
     Redactor,
+    field_name,
     is_content_field,
     is_credential_field,
 )
@@ -62,7 +73,7 @@ abuse-correlation device and IP signals (§6.3), the identity provider's subject
 """
 
 _CONTENT_BEARING_EVENT_KEYS: Final[frozenset[str]] = frozenset(
-    {"contexts", "extra", "request", "tags"}
+    {"contexts", "data", "extra", "request", "tags", "vars"}
 )
 """Event sections that carry Eulen's own `extra=` fields and the inbound request.
 
@@ -70,6 +81,15 @@ Inside these, a key named `content` or `query` is Eulen data and is redacted by 
 Outside them, the same names are Sentry's own structure -- `message`, `value` -- and
 redacting them by name would erase the error itself while protecting nothing, since
 §25.1 already forbids putting content into a log message or an exception string.
+
+Two of the six are not Eulen's own sections but carry Eulen's data all the same. A
+frame's `vars` is the snapshot of local variables the SDK attaches to a stack trace, and
+`data` is what a breadcrumb or a span records alongside itself (an HTTP call's body, a
+database statement's parameters). Both were outside every section, so a local or a
+breadcrumb field named `content` was walked as a plain string -- credential-scrubbed and
+otherwise sent as it was. `include_local_variables=False` above stops the first being
+captured at all; naming them here is the second lock, so an SDK that ignores the option,
+or a frame a caller attaches itself, still loses the value.
 """
 
 
@@ -91,16 +111,19 @@ def _scrub(node: object, redactor: Redactor, *, in_eulen_section: bool, depth: i
     if isinstance(node, dict):
         scrubbed: dict[Any, Any] = {}
         for key, value in node.items():
-            name = key if isinstance(key, str) else ""
+            # The same normalization the log formatter uses: an enum, an integer or a UUID
+            # key is classified by its text rather than skipped, so a credential stored
+            # under a non-string key is caught on this path exactly as it is on the other.
+            name = field_name(key)
             descend_in_section = in_eulen_section or name in _CONTENT_BEARING_EVENT_KEYS
             if is_credential_field(name) or (descend_in_section and is_content_field(name)):
-                scrubbed[key] = REDACTED
+                scrubbed[name] = REDACTED
                 continue
-            scrubbed[key] = _scrub(
+            scrubbed[name] = _scrub(
                 value, redactor, in_eulen_section=descend_in_section, depth=depth + 1
             )
         return scrubbed
-    if isinstance(node, list):
+    if isinstance(node, (list, tuple, set, frozenset)):
         return [
             _scrub(item, redactor, in_eulen_section=in_eulen_section, depth=depth + 1)
             for item in node
@@ -132,12 +155,14 @@ def configure_sentry(settings: AppSettings, redactor: Redactor) -> bool:
         traces_sample_rate=settings.sentry_traces_sample_rate,
         send_default_pii=False,
         max_request_body_size="never",
+        include_local_variables=False,
         event_scrubber=EventScrubber(
             denylist=[*DEFAULT_DENYLIST, *EULEN_DENYLIST],
             pii_denylist=list(DEFAULT_PII_DENYLIST),
             recursive=True,
         ),
         before_send=before_send,
+        before_send_transaction=before_send,
         before_breadcrumb=before_breadcrumb,
     )
     return True

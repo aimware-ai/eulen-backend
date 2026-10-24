@@ -29,10 +29,19 @@ import httpx2
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
-from eulen.accounts.buckets import Capacities, Outcome, PoolState, SpendResult, SpendSource
+from eulen.accounts.buckets import (
+    AdjustResult,
+    BucketRow,
+    Capacities,
+    MirrorRows,
+    Outcome,
+    PoolState,
+    SpendResult,
+    SpendSource,
+)
 from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import ComputePurpose
-from eulen.accounts.metering import Pool, Window
+from eulen.accounts.metering import CreditBucket, OverageBalance, Pool, WebSearchQuota, Window
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.analytics.tinybird import build_cost_ledger_stream
@@ -58,13 +67,23 @@ class _Connection:
 class FakeBuckets:
     """`BucketEngine`'s surface over memory: every window starts effectively unbounded and
     every spend is deducted, so a run is never refused for want of credits unless a test
-    narrows a window itself."""
+    narrows a window itself.
+
+    **It has to cover the move path too, because that is where a settle lands.** A signed
+    effect reaches the live balances through the metering outbox, which applies it with
+    `lock_mirror`, `adjust` and `write_back` (`eulen.accounts.movements`) — so this double
+    implements those three and nothing else of the engine's mirror machinery. `lock_mirror`
+    hands back unsaved rows, which is all `write_back` writes to; the balance this test
+    reads is `remaining`, which `adjust` has already moved.
+    """
 
     connection = _Connection()
 
     def __init__(self) -> None:
         self.remaining: dict[tuple[uuid.UUID, Pool], dict[Window, Decimal]] = {}
+        self.overage: dict[uuid.UUID, Decimal] = {}
         self.calls = 0
+        self._applied: set[str] = set()
 
     def _state(self, user_id: uuid.UUID, pool: Pool) -> dict[Window, Decimal]:
         return self.remaining.setdefault(
@@ -73,14 +92,25 @@ class FakeBuckets:
         )
 
     def _result(
-        self, outcome: Outcome, user_id: uuid.UUID, pool: Pool, capacities: Capacities
+        self,
+        outcome: Outcome,
+        user_id: uuid.UUID,
+        pool: Pool,
+        capacities: Capacities,
+        now: datetime,
     ) -> SpendResult:
         state = PoolState(
             pool=pool,
             remaining=dict(self._state(user_id, pool)),
             capacity={window: capacities.capacity(window) for window in Window},
+            refilled_to=dict.fromkeys(Window, now),
         )
-        return SpendResult(outcome=outcome, pool=pool, state=state, overage_remaining=Decimal(0))
+        return SpendResult(
+            outcome=outcome,
+            pool=pool,
+            state=state,
+            overage_remaining=self.overage.get(user_id, Decimal(0)),
+        )
 
     async def spend(
         self,
@@ -92,14 +122,23 @@ class FakeBuckets:
         capacities: Capacities,
         now: datetime,
         source: SpendSource = SpendSource.ANY,
+        op_id: str | None = None,
     ) -> SpendResult:
+        """Check `cost` against both of `pool`'s windows and deduct, or refuse.
+
+        `op_id` names the operation the decision belongs to and is taken for the
+        interface's sake; it decides nothing here, because nothing in this double is asked
+        the same operation twice — `Movements.land` answers a terminal movement before it
+        reaches the engine. The once-per-operation guarantee is the real script's, and it is
+        pinned against the real engine (`tests/eulen/accounts/test_movements.py`,
+        `test_admission.py`)."""
         state = self._state(user_id, pool)
         self.calls += 1
         if cost > 0 and any(state[window] < cost for window in Window):
-            return self._result(Outcome.BLOCKED, user_id, pool, capacities)
+            return self._result(Outcome.BLOCKED, user_id, pool, capacities, now)
         for window in Window:
             state[window] -= cost
-        return self._result(Outcome.ALLOWED_FROM_WINDOW, user_id, pool, capacities)
+        return self._result(Outcome.ALLOWED_FROM_WINDOW, user_id, pool, capacities, now)
 
     async def read(
         self,
@@ -110,7 +149,7 @@ class FakeBuckets:
         capacities: Capacities,
         now: datetime,
     ) -> SpendResult:
-        return self._result(Outcome.ALLOWED_FROM_WINDOW, user_id, pool, capacities)
+        return self._result(Outcome.ALLOWED_FROM_WINDOW, user_id, pool, capacities, now)
 
     async def adjust(
         self,
@@ -122,13 +161,57 @@ class FakeBuckets:
         capacities: Capacities,
         to_overage: bool,
         now: datetime,
-    ) -> None:
-        state = self._state(user_id, pool)
-        for window in Window:
-            state[window] += amount
+        op_id: str,
+    ) -> AdjustResult:
+        """Land one signed effect, once per `op_id`, exactly as the real script does."""
+        already_applied = op_id in self._applied
+        if not already_applied:
+            self._applied.add(op_id)
+            if to_overage:
+                self.overage[user_id] = self.overage.get(user_id, Decimal(0)) + amount
+            else:
+                state = self._state(user_id, pool)
+                for window in Window:
+                    state[window] += amount
+        return AdjustResult(
+            state=PoolState(
+                pool=pool,
+                remaining=dict(self._state(user_id, pool)),
+                capacity={window: capacities.capacity(window) for window in Window},
+                refilled_to=dict.fromkeys(Window, now),
+            ),
+            overage=self.overage.get(user_id, Decimal(0)),
+            already_applied=already_applied,
+        )
 
-    async def mirror(self, *_: Any, **__: Any) -> None:
-        return None
+    async def lock_mirror(
+        self,
+        session: AsyncSession,
+        user_id: uuid.UUID,
+        *,
+        pool: Pool,
+        capacities: Capacities,
+        now: datetime,
+    ) -> MirrorRows:
+        """Unsaved rows for `write_back` to write to. Nothing here is ever persisted."""
+        row_type: type[CreditBucket] | type[WebSearchQuota] = (
+            WebSearchQuota if pool is Pool.WEB_SEARCH else CreditBucket
+        )
+        windows: dict[Window, BucketRow] = {
+            window: row_type(
+                user_id=user_id,
+                window=window,
+                balance=self._state(user_id, pool)[window],
+                last_refill_at=now,
+                capacity=capacities.capacity(window),
+                refill_per_second=capacities.refill_per_second(window),
+            )
+            for window in Window
+        }
+        return MirrorRows(
+            windows=windows,
+            overage=OverageBalance(user_id=user_id, balance=self.overage.get(user_id, Decimal(0))),
+        )
 
     def credits_of(self, user_id: uuid.UUID, pool: Pool = Pool.GENERAL) -> Decimal:
         """What the five-hour window holds, to compare before and after a run."""
@@ -216,6 +299,13 @@ class ScriptedClient:
     def max_output_tokens(self, effort: ReasoningEffort) -> int:
         return 4_096
 
+    def output_bound(self, request: InferenceRequest) -> int:
+        """The cap `request` is sent with: its effort's, or its own tighter bound — as
+        `InferenceClient.output_bound` does, which is what a hold is sized from."""
+        if request.max_output_tokens is None:
+            return self.max_output_tokens(request.effort)
+        return min(self.max_output_tokens(request.effort), request.max_output_tokens)
+
     def _next(self, purpose: str) -> Step:
         steps = self.script.get(purpose)
         if not steps:
@@ -266,8 +356,20 @@ class ScriptedStructured:
         self._client = client
 
     async def parse(
-        self, request: InferenceRequest, response_model: type[Any], *, allow_retry: bool
+        self,
+        request: InferenceRequest,
+        response_model: type[Any],
+        *,
+        allow_retry: bool,
+        on_discarded: Callable[[Usage], None] | None = None,
     ) -> StructuredResult[Any]:
+        """One scripted answer, or the scripted failure — never a discarded attempt.
+
+        `on_discarded` is part of the interface `MeteredTurn.parse` calls with, and this
+        double never makes the retry it reports on: the plan is answered once from the
+        script, so there is no answer whose output was thrown away. Accepted because the
+        caller always passes it, unused for that reason.
+        """
         self._client.requests.append(request)
         step = self._client._next("plan")
         if isinstance(step, Interrupt):

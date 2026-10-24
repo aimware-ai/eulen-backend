@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from eulen.knowledge.evaluation import gold as gold_set
-from eulen.knowledge.evaluation import tier1, tier2
+from eulen.knowledge.evaluation import relevancy, tier1, tier2
 from eulen.knowledge.evaluation.gold import (
     GoldChunk,
     GoldDocument,
@@ -508,7 +508,9 @@ async def test_the_capability_fixtures_force_each_condition() -> None:
 
 # ------------------------------------------------------- Tier 2's standing obligation ---
 
-_JUDGE = {"judge_model": "judge/model", "embedding_model": "embedding/model"}
+_JUDGE = {"judge_model": "judge/model"}
+_VALIDATED = {**_JUDGE, "relevancy_instrument": relevancy.INSTRUMENT}
+"""What a validation of the running judge records: its model and the grade it ran."""
 
 
 def test_an_arabic_run_is_refused_without_a_recorded_judge_agreement(tmp_path: Path) -> None:
@@ -535,31 +537,35 @@ def test_a_judge_below_the_floor_is_refused(tmp_path: Path) -> None:
 
 def test_a_validated_judge_is_accepted(tmp_path: Path) -> None:
     (tmp_path / tier2.AGREEMENT_FILE).write_text(
-        json.dumps({"agreement": {"ar": 0.82}, **_JUDGE}), encoding="utf-8"
+        json.dumps({"agreement": {"ar": 0.82}, **_VALIDATED}), encoding="utf-8"
     )
 
     assert tier2.require_validated_judge(tmp_path, ["ar"], **_JUDGE) == {"ar": 0.82}
 
 
 @pytest.mark.parametrize(
-    "configured",
+    "recorded",
     [
-        {**_JUDGE, "embedding_model": "another/embedding"},
-        {**_JUDGE, "judge_model": "another/judge"},
+        {**_VALIDATED, "judge_model": "another/judge"},
+        {**_VALIDATED, "relevancy_instrument": "0123456789abcdef"},
+        # The cosine metric's validations, before 2026-10-24: they name the embedding model
+        # its cosine read, or nothing (`eval/gold/v1`), and no grade.
+        {**_JUDGE, "embedding_model": "BAAI/bge-m3"},
+        _JUDGE,
     ],
 )
 def test_a_judge_validated_on_another_configuration_is_refused(
-    tmp_path: Path, configured: dict[str, str]
+    tmp_path: Path, recorded: dict[str, str]
 ) -> None:
-    """A rate describes the judge and embedding models it was measured on; running either
-    model changed would score Arabic on a validation of something else."""
+    """A rate describes the judge model and the relevancy grade it was measured on; running
+    either changed would score Arabic on a validation of something else."""
     (tmp_path / tier2.AGREEMENT_FILE).write_text(
-        json.dumps({"agreement": {"ar": 0.82}, **_JUDGE}), encoding="utf-8"
+        json.dumps({"agreement": {"ar": 0.82}, **recorded}), encoding="utf-8"
     )
 
     with pytest.raises(tier2.JudgeConfigurationChangedError):
-        tier2.require_validated_judge(tmp_path, ["ar"], **configured)
-    assert tier2.require_validated_judge(tmp_path, ["en"], **configured) == {"ar": 0.82}
+        tier2.require_validated_judge(tmp_path, ["ar"], **_JUDGE)
+    assert tier2.require_validated_judge(tmp_path, ["en"], **_JUDGE) == {"ar": 0.82}
 
 
 def test_a_validation_that_names_no_configuration_is_refused(tmp_path: Path) -> None:
@@ -597,6 +603,9 @@ class _Metric:
 
 
 CONTEXTS = ("Mitosis separates the chromosomes.",)
+
+MINIMUMS: dict[str, float] = {tier2.MINIMUM_COVERAGE: 0.9, tier2.MINIMUM_RETRIEVAL: 0.5}
+"""The two minimums a Tier-2 run is held to, at values a quality floor test can sit well over."""
 
 
 def _sample(
@@ -714,7 +723,7 @@ async def test_a_tier_two_breach_is_reported_per_language() -> None:
         agreement={"ar": 0.9},
     )
 
-    breaches = report.failures({f"tier2_{tier2.FAITHFULNESS}": 0.6, tier2.MINIMUM_COVERAGE: 0.9})
+    breaches = report.failures({f"tier2_{tier2.FAITHFULNESS}": 0.6, **MINIMUMS})
 
     assert len(breaches) == 2
 
@@ -727,24 +736,23 @@ def test_the_judge_is_built_over_eulens_own_client() -> None:
 
     client = AsyncOpenAI(api_key="x" * 32, base_url="https://inference.invalid/v1")
 
-    metrics = tier2.build_judge(client=client, model="a-model", embedding_model="an-embed")
+    metrics = tier2.build_judge(client=client, model="a-model")
 
     assert set(metrics) == set(tier2.METRICS)
 
 
-def test_the_judge_refuses_rather_than_scoring_three_of_four_metrics() -> None:
-    """A relevancy score computed against an absent embedder would be a number with nothing
-    behind it — but **omitting the metric silently was worse**, because the run then
-    reported three metrics as a complete Tier-2 pass. §10.13 names four, so a judge that
-    cannot produce four refuses and the caller reports a broken gate."""
+def test_the_judge_reads_no_embedding_model() -> None:
+    """Founder decision 2026-10-24: answer relevancy is a graded judgment, so the judge is its
+    model alone. An embedder built beside it would be one nothing reads, and its name in the
+    record would describe an instrument that does nothing."""
     from openai import AsyncOpenAI
 
     client = AsyncOpenAI(api_key="x" * 32, base_url="https://inference.invalid/v1")
 
-    with pytest.raises(tier2.MetricsUnavailableError) as raised:
-        tier2.build_judge(client=client, model="a-model", embedding_model=None)
+    metrics = tier2.build_judge(client=client, model="a-model")
 
-    assert raised.value.missing == (tier2.ANSWER_RELEVANCY,)
+    assert isinstance(metrics[tier2.ANSWER_RELEVANCY], relevancy.CalibratedAnswerRelevancy)
+    assert not any(hasattr(metric, "embeddings") for metric in metrics.values())
 
 
 # --------------------------------------------------------------- the dependency line ---
@@ -867,7 +875,7 @@ class TestTierTwoGate:
         )
 
     def _floors(self, value: float = 0.5) -> dict[str, float]:
-        return {**{f"tier2_{name}": value for name in tier2.METRICS}, tier2.MINIMUM_COVERAGE: 0.9}
+        return {**{f"tier2_{name}": value for name in tier2.METRICS}, **MINIMUMS}
 
     def test_a_metric_below_its_floor_is_a_breach(self) -> None:
         scores = dict.fromkeys(tier2.METRICS, 0.9)
@@ -875,7 +883,10 @@ class TestTierTwoGate:
         report = self._report(
             {
                 language: tier2.LanguageScores(
-                    samples=10, scores=scores, scored=dict.fromkeys(tier2.METRICS, 10)
+                    samples=10,
+                    scores=scores,
+                    scored=dict.fromkeys(tier2.METRICS, 10),
+                    eligible=dict.fromkeys(tier2.METRICS, 10),
                 )
                 for language in ("ar", "en")
             }
@@ -895,6 +906,7 @@ class TestTierTwoGate:
                     samples=10,
                     scores=dict.fromkeys(tier2.METRICS, 0.9),
                     scored=dict.fromkeys(tier2.METRICS, 10),
+                    eligible=dict.fromkeys(tier2.METRICS, 10),
                 )
                 for language in ("ar", "en")
             }
@@ -902,8 +914,8 @@ class TestTierTwoGate:
 
         breaches = report.failures({})
 
-        # One per metric and language, and one per language for the coverage minimum.
-        assert len(breaches) == (len(tier2.METRICS) + 1) * 2
+        # One per metric and language, and one per language for each of the two minimums.
+        assert len(breaches) == (len(tier2.METRICS) + 2) * 2
         assert all("no configured tier2_" in breach for breach in breaches)
 
     def test_a_metric_that_produced_no_score_is_a_breach(self) -> None:
@@ -913,7 +925,10 @@ class TestTierTwoGate:
         report = self._report(
             {
                 language: tier2.LanguageScores(
-                    samples=10, scores=partial, scored=dict.fromkeys(partial, 10)
+                    samples=10,
+                    scores=partial,
+                    scored=dict.fromkeys(partial, 10),
+                    eligible=dict.fromkeys(tier2.METRICS, 10),
                 )
                 for language in ("ar", "en")
             }
@@ -931,6 +946,7 @@ class TestTierTwoGate:
                     samples=10,
                     scores=dict.fromkeys(tier2.METRICS, 0.9),
                     scored=dict.fromkeys(tier2.METRICS, 10),
+                    eligible=dict.fromkeys(tier2.METRICS, 10),
                 ),
                 "ar": tier2.LanguageScores(samples=0),
             }
@@ -947,6 +963,7 @@ class TestTierTwoGate:
                     samples=10,
                     scores=dict.fromkeys(tier2.METRICS, 0.9),
                     scored=dict.fromkeys(tier2.METRICS, 10),
+                    eligible=dict.fromkeys(tier2.METRICS, 10),
                 )
                 for language in ("ar", "en")
             }
@@ -972,11 +989,8 @@ def test_a_mean_is_reported_beside_the_count_it_was_taken_over() -> None:
 
 # ------------------------------------------------- coverage: what a score was taken over ---
 
-FLOORS: dict[str, float] = {
-    **{f"tier2_{name}": 0.5 for name in tier2.METRICS},
-    tier2.MINIMUM_COVERAGE: 0.9,
-}
-"""Every floor the gate reads, quality and coverage, all low enough that only coverage can fail."""
+FLOORS: dict[str, float] = {**{f"tier2_{name}": 0.5 for name in tier2.METRICS}, **MINIMUMS}
+"""Every floor the gate reads, low enough that only coverage or retrieval can fail."""
 
 
 def _population(language: str, count: int, *, empty: int = 0) -> list[tier2.Sample]:
@@ -1142,10 +1156,13 @@ async def test_failures_among_eligible_samples_still_count_when_some_are_ineligi
 async def test_a_language_whose_every_turn_retrieved_nothing_has_no_context_score() -> None:
     report = await _judged([*_population("en", 10, empty=10), *_population("ar", 10)])
 
-    assert report.failures(FLOORS) == tuple(
-        f"en.{metric} produced no score"
-        for metric in sorted(tier2.METRICS)
-        if metric != tier2.ANSWER_RELEVANCY
+    assert report.failures(FLOORS) == (
+        "en retrieved passages for 0 of 10 samples (0.0000) < 0.5000 minimum retrieval",
+        *(
+            f"en.{metric} produced no score"
+            for metric in sorted(tier2.METRICS)
+            if metric != tier2.ANSWER_RELEVANCY
+        ),
     )
 
 
@@ -1160,7 +1177,7 @@ async def test_a_quality_breach_and_a_coverage_breach_are_both_reported() -> Non
         agreement={"ar": 0.9},
     )
 
-    assert report.failures({"tier2_faithfulness": 0.6, tier2.MINIMUM_COVERAGE: 0.9}) == (
+    assert report.failures({"tier2_faithfulness": 0.6, **MINIMUMS}) == (
         "ar.faithfulness 0.3000 < 0.6000",
         "ar.faithfulness scored 50 of 100 eligible samples (0.5000) < 0.9000 minimum coverage",
         "en.faithfulness 0.3000 < 0.6000",
@@ -1191,19 +1208,24 @@ def test_a_missing_minimum_is_a_breach_rather_than_a_pass() -> None:
 
     assert _complete().failures(floors) == (
         f"ar has no configured {tier2.MINIMUM_COVERAGE} minimum",
+        f"ar has no configured {tier2.MINIMUM_RETRIEVAL} minimum",
         f"en has no configured {tier2.MINIMUM_COVERAGE} minimum",
+        f"en has no configured {tier2.MINIMUM_RETRIEVAL} minimum",
     )
 
 
+@pytest.mark.parametrize("key", [tier2.MINIMUM_COVERAGE, tier2.MINIMUM_RETRIEVAL])
 @pytest.mark.parametrize("minimum", [0.0, -0.1, 1.01, float("nan"), float("inf")])
-def test_a_minimum_that_is_not_a_fraction_is_a_breach(minimum: float) -> None:
+def test_a_minimum_that_is_not_a_fraction_is_a_breach(key: str, minimum: float) -> None:
     """A zero, a negative or a NaN would switch the gate off while the key sat in the manifest."""
-    floors = {**FLOORS, tier2.MINIMUM_COVERAGE: minimum}
+    floors = {**FLOORS, key: minimum}
 
     breaches = _complete().failures(floors)
 
     assert len(breaches) == 2
-    assert all("is not a fraction in (0, 1]" in breach for breach in breaches)
+    assert all(
+        breach.endswith(f"{key} {minimum!r} is not a fraction in (0, 1]") for breach in breaches
+    )
 
 
 def test_a_minimum_of_one_demands_every_eligible_sample() -> None:
@@ -1273,7 +1295,7 @@ async def test_an_isolated_nan_costs_one_sample_and_not_the_mean() -> None:
 
     assert report.per_language["en"].scores == {tier2.FAITHFULNESS: pytest.approx(0.8)}
     assert report.per_language["en"].scored == {tier2.FAITHFULNESS: 9}
-    assert report.failures({"tier2_faithfulness": 0.5, tier2.MINIMUM_COVERAGE: 0.9}) == ()
+    assert report.failures({"tier2_faithfulness": 0.5, **MINIMUMS}) == ()
 
 
 async def test_the_report_counts_agree_with_each_other() -> None:
@@ -1291,6 +1313,7 @@ async def test_the_report_counts_agree_with_each_other() -> None:
     for language, expected in (("en", 50), ("ar", 40)):
         counts = per_language[language]
         assert counts["samples"] == expected
+        assert counts["retrieved"] == counts["eligible"][tier2.FAITHFULNESS]
         for metric in tier2.METRICS:
             assert (
                 counts["eligible"][metric] == counts["scored"][metric] + counts["unscored"][metric]
@@ -1312,3 +1335,122 @@ def test_every_committed_set_carries_the_coverage_minimum(version: str) -> None:
     manifest = gold_set.load(REPOSITORY_ROOT / "eval" / "gold" / version).manifest
 
     assert manifest.thresholds[tier2.MINIMUM_COVERAGE] == 0.9
+
+
+# ----------------------------------------- retrieval: how many turns had anything to judge ---
+
+
+async def test_most_turns_retrieving_nothing_is_a_breach_though_every_score_passes() -> None:
+    """**The hole coverage leaves.** Ninety of a hundred English turns retrieved nothing, so the
+    three context metrics were asked about ten, scored all ten, and their mean sat over every
+    floor. Coverage is a share of what could be asked and reads 1.0; this is the share of what
+    was offered."""
+    report = await _judged([*_population("en", 100, empty=90), *_population("ar", 100)])
+
+    english = report.per_language["en"]
+    assert english.scored[tier2.FAITHFULNESS] == english.eligible[tier2.FAITHFULNESS] == 10
+    assert english.scores[tier2.FAITHFULNESS] == pytest.approx(0.95)
+    assert report.failures(FLOORS) == (
+        "en retrieved passages for 10 of 100 samples (0.1000) < 0.5000 minimum retrieval",
+    )
+
+
+async def test_a_turn_that_retrieved_nothing_still_counts_against_answer_relevancy_only() -> None:
+    """The breach is one per language, not one per metric: answer relevancy reads no passages,
+    so every empty turn is still asked about and scored on it."""
+    report = await _judged([*_population("en", 100, empty=90), *_population("ar", 100)])
+
+    english = report.per_language["en"]
+    assert english.eligible[tier2.ANSWER_RELEVANCY] == english.scored[tier2.ANSWER_RELEVANCY] == 100
+    assert len(report.failures(FLOORS)) == 1
+
+
+async def test_retrieval_at_the_minimum_passes_and_one_turn_fewer_does_not() -> None:
+    at_minimum = await _judged([*_population("en", 100, empty=50), *_population("ar", 100)])
+    below = await _judged([*_population("en", 100, empty=51), *_population("ar", 100)])
+
+    assert at_minimum.failures(FLOORS) == ()
+    assert below.failures(FLOORS) == (
+        "en retrieved passages for 49 of 100 samples (0.4900) < 0.5000 minimum retrieval",
+    )
+
+
+async def test_each_language_is_held_to_the_retrieval_minimum_on_its_own() -> None:
+    """§22.1: a language that retrieves well does not carry one that does not."""
+    only_arabic = await _judged([*_population("en", 100), *_population("ar", 100, empty=80)])
+    both = await _judged([*_population("en", 100, empty=80), *_population("ar", 100, empty=80)])
+
+    assert only_arabic.failures(FLOORS) == (
+        "ar retrieved passages for 20 of 100 samples (0.2000) < 0.5000 minimum retrieval",
+    )
+    assert both.failures(FLOORS) == (
+        "ar retrieved passages for 20 of 100 samples (0.2000) < 0.5000 minimum retrieval",
+        "en retrieved passages for 20 of 100 samples (0.2000) < 0.5000 minimum retrieval",
+    )
+
+
+async def test_a_minimum_retrieval_of_one_demands_every_turn_retrieved() -> None:
+    report = await _judged([*_population("en", 10, empty=1), *_population("ar", 10)])
+
+    assert report.failures({**FLOORS, tier2.MINIMUM_RETRIEVAL: 1.0}) == (
+        "en retrieved passages for 9 of 10 samples (0.9000) < 1.0000 minimum retrieval",
+    )
+    assert report.failures({**FLOORS, tier2.MINIMUM_RETRIEVAL: 0.9}) == ()
+
+
+async def test_retrieval_and_coverage_breaches_are_reported_together_ahead_of_the_metrics() -> None:
+    """A judge that failed on top of a pipeline that retrieved nothing is two findings."""
+    failing = frozenset(f"en-{number}" for number in range(90, 100))
+    report = await _judged(
+        [*_population("en", 100, empty=90), *_population("ar", 100)], failing=failing
+    )
+
+    assert report.failures({**FLOORS, tier2.MINIMUM_COVERAGE: 0.95}) == (
+        "en retrieved passages for 10 of 100 samples (0.1000) < 0.5000 minimum retrieval",
+        "en.answer_relevancy scored 90 of 100 eligible samples (0.9000) < 0.9500 minimum coverage",
+        "en.context_precision produced no score",
+        "en.context_recall produced no score",
+        "en.faithfulness produced no score",
+    )
+
+
+def test_a_report_that_does_not_say_how_many_turns_retrieved_is_a_breach() -> None:
+    """No fallback to "all of them": a count a report omits cannot excuse a shortfall. Hand-built
+    reports and any future deserialised one are the only way to meet this, since `judge` records
+    the counts for every metric it was configured with."""
+    unrecorded = tier2.LanguageScores(
+        samples=10,
+        scores=dict.fromkeys(tier2.METRICS, 0.9),
+        scored=dict.fromkeys(tier2.METRICS, 10),
+    )
+    no_context_metric = tier2.LanguageScores(
+        samples=10,
+        scores={tier2.ANSWER_RELEVANCY: 0.9},
+        scored={tier2.ANSWER_RELEVANCY: 10},
+        eligible={tier2.ANSWER_RELEVANCY: 10},
+    )
+
+    for scores, metrics in (
+        (unrecorded, tier2.METRICS),
+        (no_context_metric, (tier2.ANSWER_RELEVANCY,)),
+    ):
+        report = tier2.Report(
+            version="v1",
+            at=datetime.now(UTC),
+            judge_model="m",
+            per_language={"en": scores, "ar": scores},
+            metrics=metrics,
+        )
+        assert report.failures(FLOORS) == (
+            "ar does not say how many samples retrieved a passage",
+            "en does not say how many samples retrieved a passage",
+        )
+        assert "retrieved" not in scores.as_json()
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_every_committed_set_carries_the_retrieval_minimum(version: str) -> None:
+    """Founder decision, 2026-10-20: held beside the other Tier-2 floors, per language."""
+    manifest = gold_set.load(REPOSITORY_ROOT / "eval" / "gold" / version).manifest
+
+    assert 0.0 < manifest.thresholds[tier2.MINIMUM_RETRIEVAL] <= 1.0

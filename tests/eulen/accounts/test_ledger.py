@@ -57,17 +57,24 @@ async def _hold(
     amount: str,
     *,
     action: Action = Action.MEDIUM_REASONING_MESSAGE,
-    from_overage: bool = False,
 ) -> ledger.Reservation:
+    """An action's hold in the state its bucket debit leaves it, which these tests start from.
+
+    Two phases, because that is what an admission is: the row is written `pending` and only
+    its hold's movement makes it `reserved` (`eulen.accounts.credits.reserve`). The debit
+    itself is `test_credits.py`'s subject; here the ledger is handed an already-held action
+    and asked what its lines, settlement and release do to it.
+    """
     async with database.session() as session:
-        return await ledger.open_reservation(
+        reservation = await ledger.open_reservation(
             session,
             reservation_id=uuid.uuid4(),
             user_id=user_id,
             action=action,
             held_credits=Decimal(amount),
-            from_overage=from_overage,
         )
+        await ledger.admit(session, reservation.id, from_overage=False)
+        return reservation
 
 
 def _line(
@@ -163,16 +170,16 @@ async def test_a_top_up_adds_to_the_hold_only_while_it_is_open(
 ) -> None:
     reservation = await _hold(database, student, "3")
     async with database.session() as session:
-        extended = await ledger.extend_hold(session, reservation, Decimal(4))
+        extended = await ledger.extend_hold(session, reservation.id, Decimal(4))
     assert extended.credits == Decimal(7)
 
     async with database.session() as session:
         await ledger.settle(session, reservation=extended, retained_credits=Decimal(0), at=NOW)
     async with database.session() as session:
         with pytest.raises(LookupError):
-            await ledger.extend_hold(session, extended, Decimal(1))
+            await ledger.extend_hold(session, extended.id, Decimal(1))
         with pytest.raises(ValueError, match="positive"):
-            await ledger.extend_hold(session, extended, Decimal(0))
+            await ledger.extend_hold(session, extended.id, Decimal(0))
 
 
 # ------------------------------------------------------------------- the lines ---

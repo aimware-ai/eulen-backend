@@ -754,6 +754,7 @@ class BookLibraryIngestor:
                         quality_flags=piece.flag_values,
                         english_configuration=self.english_configuration,
                         arabic_configuration=self.arabic_configuration,
+                        carried=piece.carried,
                     )
                 )
             await page_log.replace(session, document.id, extraction.pages)

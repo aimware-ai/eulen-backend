@@ -12,7 +12,9 @@ that was never passed to `init` protects nothing.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterator
+from enum import Enum
 from typing import Any
 
 import pytest
@@ -26,6 +28,12 @@ from eulen.observability.sentry import EULEN_DENYLIST, _scrub, configure_sentry
 
 DSN = "https://public-key@sentry.invalid/1"
 PROVIDER_KEY = "di-key-4f9c2a7b1e8d6035"
+
+
+class _Field(Enum):
+    """A non-string key, which is what a diagnostic payload may carry."""
+
+    API_KEY = "api_key"
 
 
 @pytest.fixture(autouse=True)
@@ -155,6 +163,20 @@ def test_content_keys_are_redacted_below_an_eulen_section(redactor: Redactor) ->
     }
 
 
+def test_a_non_string_key_is_classified_by_its_text(redactor: Redactor) -> None:
+    """The same normalization the log formatter uses, so both paths agree.
+
+    A non-string key used to be read as `""` — never matching a credential or content name
+    and colliding with every other non-string key in the same mapping.
+    """
+    identifier = uuid.UUID("01998f0e-0000-4000-8000-000000000001")
+    event = {"extra": {_Field.API_KEY: PROVIDER_KEY, identifier: "value", 7: "seven"}}
+
+    assert _scrub(event, redactor, in_eulen_section=False) == {
+        "extra": {"api_key": REDACTED, str(identifier): "value", "7": "seven"}
+    }
+
+
 def test_sentrys_own_structure_survives(redactor: Redactor) -> None:
     """Redacting Sentry's `message` key would erase the error while protecting nothing.
 
@@ -183,3 +205,123 @@ def test_lists_are_walked(redactor: Redactor) -> None:
     scrubbed = _scrub(event, redactor, in_eulen_section=False)
 
     assert scrubbed["exception"]["values"][0]["value"] == REDACTED
+
+
+def test_tuples_are_walked(redactor: Redactor) -> None:
+    """`logentry.params` and `extra` values are not all lists, and a tuple skipped the walk."""
+    event = {"logentry": {"params": ("failed with", PROVIDER_KEY)}}
+
+    scrubbed = _scrub(event, redactor, in_eulen_section=False)
+
+    assert scrubbed["logentry"]["params"] == ["failed with", REDACTED]
+
+
+def test_sets_are_walked(redactor: Redactor) -> None:
+    """A breadcrumb's `data` is scrubbed before the SDK serialises it, and a set is a
+    container it will send -- as a list, with every string in it unredacted, if the walk
+    skips the type. The same gap the tuple branch closed, one container along."""
+    event = {"logentry": {"params": {"failed with", PROVIDER_KEY}}}
+
+    scrubbed = _scrub(event, redactor, in_eulen_section=False)
+
+    assert set(scrubbed["logentry"]["params"]) == {"failed with", REDACTED}
+
+
+# ------------------------------------------------- frames, breadcrumbs and their data ---
+
+
+def test_stack_frame_locals_are_redacted_by_content_name(redactor: Redactor) -> None:
+    """The SDK attaches a frame's local variables to a stack trace by default (§21.7).
+
+    `vars` was outside every content-bearing section, so a local named `content` -- a
+    student's message, in the frame that handled it -- was walked as a plain string and
+    sent as it was.
+    """
+    event = {
+        "exception": {
+            "values": [
+                {
+                    "type": "ValueError",
+                    "stacktrace": {
+                        "frames": [
+                            {
+                                "function": "answer",
+                                "vars": {"content": "شرح قوانين نيوتن", "thread_id": "abc"},
+                            }
+                        ]
+                    },
+                }
+            ]
+        }
+    }
+
+    scrubbed = _scrub(event, redactor, in_eulen_section=False)
+
+    frame = scrubbed["exception"]["values"][0]["stacktrace"]["frames"][0]
+    assert frame["vars"] == {"content": REDACTED, "thread_id": "abc"}
+
+
+def test_breadcrumb_data_is_redacted_by_content_name(redactor: Redactor) -> None:
+    """A breadcrumb's `data` is what it recorded about its own operation, and it too was
+    outside every section."""
+    crumb = {
+        "type": "http",
+        "message": "GET https://provider.test/v1",
+        "data": {"query": "what is mitosis?", "status_code": 200},
+    }
+
+    assert _scrub(crumb, redactor, in_eulen_section=False) == {
+        "type": "http",
+        "message": "GET https://provider.test/v1",
+        "data": {"query": REDACTED, "status_code": 200},
+    }
+
+
+def test_local_variable_capture_is_disabled(configured: AppSettings) -> None:
+    """The first lock: the SDK never collects the locals the scrubber would have to catch."""
+    configure_sentry(configured, build_redactor(configured))
+
+    assert _options()["include_local_variables"] is False
+
+
+def test_the_installed_hook_scrubs_frame_locals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wiring as well as logic: the hook `init` actually received removes the value."""
+    monkeypatch.setenv("SENTRY_DSN", DSN)
+    settings = load_settings(Environment.LOCAL)
+    configure_sentry(settings, build_redactor(settings))
+
+    before_send = _options()["before_send"]
+    event = {
+        "exception": {
+            "values": [{"stacktrace": {"frames": [{"vars": {"prompt": "explain Newton's laws"}}]}}]
+        }
+    }
+
+    scrubbed = before_send(event, {})
+
+    frame = scrubbed["exception"]["values"][0]["stacktrace"]["frames"][0]
+    assert frame["vars"]["prompt"] == REDACTED
+
+
+def test_the_installed_hook_scrubs_a_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The SDK skips `before_send` for `type: "transaction"` and calls the other hook.
+
+    A trace carries every span the SDK created, and a span's `data` is where an
+    integration records what the call did -- so a sampled trace was the one event shape
+    Eulen's redactor never saw.
+    """
+    monkeypatch.setenv("SENTRY_DSN", DSN)
+    settings = load_settings(Environment.LOCAL)
+    configure_sentry(settings, build_redactor(settings))
+
+    before_send_transaction = _options()["before_send_transaction"]
+    assert before_send_transaction is not None, "the only hook the SDK calls for a transaction"
+    event = {
+        "type": "transaction",
+        "spans": [{"data": {"content": "explain Newton's laws", "query": "what is mitosis?"}}],
+    }
+
+    scrubbed = before_send_transaction(event, {})
+
+    assert scrubbed["spans"][0]["data"]["content"] == REDACTED
+    assert scrubbed["spans"][0]["data"]["query"] == REDACTED

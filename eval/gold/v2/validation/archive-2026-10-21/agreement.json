@@ -1,0 +1,64 @@
+{
+  "statistic": "three-band judgment agreement",
+  "bands": [
+    0.0,
+    0.3333333333333333,
+    0.6666666666666666,
+    1.0
+  ],
+  "minimum_agreement": 0.7,
+  "judge_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "embedding_model": "BAAI/bge-m3",
+  "evaluator": "Claude Opus (blind AI evaluator, fresh context; not a human)",
+  "judgments": 160,
+  "matches": 119,
+  "agreement": 0.7438,
+  "per_metric": {
+    "answer_relevancy": {
+      "judgments": 40,
+      "agreement": 0.525,
+      "spearman": 0.0924,
+      "mean_absolute_difference": 0.211,
+      "judge_mean": 0.7364,
+      "evaluator_mean": 0.6813,
+      "judge_concentration": 0.1,
+      "evaluator_concentration": 0.15,
+      "degenerate": false
+    },
+    "context_precision": {
+      "judgments": 40,
+      "agreement": 0.9,
+      "spearman": 0.3836,
+      "mean_absolute_difference": 0.0489,
+      "judge_mean": 0.9436,
+      "evaluator_mean": 0.9675,
+      "judge_concentration": 0.775,
+      "evaluator_concentration": 0.925,
+      "degenerate": true
+    },
+    "context_recall": {
+      "judgments": 40,
+      "agreement": 0.95,
+      "spearman": 0.8489,
+      "mean_absolute_difference": 0.0387,
+      "judge_mean": 0.8812,
+      "evaluator_mean": 0.875,
+      "judge_concentration": 0.85,
+      "evaluator_concentration": 0.775,
+      "degenerate": false
+    },
+    "faithfulness": {
+      "judgments": 40,
+      "agreement": 0.6,
+      "spearman": 0.5094,
+      "mean_absolute_difference": 0.1497,
+      "judge_mean": 0.6948,
+      "evaluator_mean": 0.7863,
+      "judge_concentration": 0.075,
+      "evaluator_concentration": 0.175,
+      "degenerate": false
+    }
+  },
+  "judge_only": [],
+  "evaluator_only": []
+}

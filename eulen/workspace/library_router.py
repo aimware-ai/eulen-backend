@@ -204,14 +204,12 @@ async def create_upload(
     # One page's bound, as an attachment holds: the job tops it up to the file's own bound
     # before anything is billed (`eulen/knowledge/ingestion/metering.py`).
     now = datetime.now(UTC)
-    async with accounts.database.session() as session:
-        admission = await accounts.credits.reserve(
-            session,
-            principal.entitlements.subscription,
-            action=Action.ATTACHMENT_PROCESSING,
-            now=now,
-            hold=one_page_hold(accounts.credits, runtime.ingestor.pipeline.ocr_engine_name, now),
-        )
+    admission = await accounts.credits.reserve(
+        principal.entitlements.subscription,
+        action=Action.ATTACHMENT_PROCESSING,
+        now=now,
+        hold=one_page_hold(accounts.credits, runtime.ingestor.pipeline.ocr_engine_name, now),
+    )
     if admission.reservation is None:
         raise refusal_error(admission)
 

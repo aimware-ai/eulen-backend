@@ -250,7 +250,10 @@ async def test_a_lattice_configuration_is_ranked_once_per_variant_and_recorded(
     for line in lines:
         assert line["reranked"], line["config"]
         assert "baseline" not in line  # the un-reranked order is the replay's, not recorded here
-        assert [call["outcome"] for call in line["rerank_calls"]] == ["reordered"]
+        # A1 holds one candidate, whose one order needs no call (`rerank.ORDERED_OUTCOMES`);
+        # A2 holds two, and the route reorders them.
+        expected_outcome = "single" if line["config"] == "A1" else "reordered"
+        assert [call["outcome"] for call in line["rerank_calls"]] == [expected_outcome]
         expected = {"openalex-en"} if line["config"] == "A1" else {"openalex-en", "crossref-en"}
         assert set(line["sources"]) == expected
         assert line["candidates_without_text"] == 0
@@ -291,9 +294,11 @@ async def test_a_lattice_run_resumed_asks_only_what_was_refused(
     settings: AppSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await prepared(monkeypatch, route_down)
+    # A2, whose two candidates are sent to the route: A1's one candidate is never sent, so the
+    # route being down could not refuse it.
     options = {
         "network": "test-network",
-        "configs": ["A1"],
+        "configs": ["A2"],
         "variants": ["question"],
         "languages": frozenset({"en"}),
     }
@@ -304,7 +309,7 @@ async def test_a_lattice_run_resumed_asks_only_what_was_refused(
     await rank.run_lattice(data.Split.HELD_OUT, resume=True, **options)  # type: ignore[arg-type]
     await rank.run_lattice(data.Split.HELD_OUT, resume=True, **options)  # type: ignore[arg-type]
 
-    assert rank.lattice_settled(data.Split.HELD_OUT) == {("A1", "question", "ho-en-001")}
+    assert rank.lattice_settled(data.Split.HELD_OUT) == {("A2", "question", "ho-en-001")}
     assert len(lattice_lines()) == 2  # the refused attempt is kept, the retry added, none repeated
 
 

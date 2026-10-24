@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 from eulen.analytics.activity import Activity
-from eulen.knowledge.evaluation import tier2
+from eulen.knowledge.evaluation import relevancy, tier2
 from tests.conftest import REPOSITORY_ROOT
 from tools import economics_calibration, judge_validation
 
@@ -173,7 +173,7 @@ class TestAgree:
             json.dumps(
                 {
                     "judge_model": "m",
-                    "embedding_model": "e/m",
+                    "relevancy_instrument": "i",
                     "samples": ["a", "b"],
                     "scores": judge,
                 }
@@ -199,7 +199,7 @@ class TestAgree:
         assert written["evaluator"] == "e"
         assert tier2.read_validated_configuration(tmp_path) == {
             "judge_model": "m",
-            "embedding_model": "e/m",
+            "relevancy_instrument": "i",
         }
 
     def test_the_gate_file_publishes_a_metric_that_fell_below_the_floor(
@@ -337,11 +337,11 @@ class TestPopulationFloor:
         assert judge_validation.population_floor({"ar": 0.70, "en": 0.5799}) == 0.47
         assert judge_validation.population_floor({"ar": 0.70, "en": 0.58}) == 0.48
 
-    def test_each_embedding_model_s_population_has_its_own_file(self, tmp_path: Path) -> None:
-        first = judge_validation.population_file(tmp_path, "BAAI/bge-m3")
-        second = judge_validation.population_file(tmp_path, "Qwen/Qwen3-Embedding-0.6B")
+    def test_each_judge_model_s_population_has_its_own_file(self, tmp_path: Path) -> None:
+        first = judge_validation.population_file(tmp_path, "deepseek-ai/DeepSeek-V4-Flash-0731")
+        second = judge_validation.population_file(tmp_path, "another/judge")
         assert first != second
-        assert first.name == "population-BAAI--bge-m3.json"
+        assert first.name == "population-deepseek-ai--DeepSeek-V4-Flash-0731.json"
 
 
 class TestLoadSamples:
@@ -437,7 +437,6 @@ class TestSpendReachesTheLedger:
             inference_base_url = "https://provider.invalid"
             inference_model = "model"
             inference_api_key = "key"
-            embedding_model = "embedder"
 
         monkeypatch.setattr(judge_validation, "load_settings", lambda _environment: _Settings())
 
@@ -636,36 +635,55 @@ class TestCommandLine:
 
 
 class TestCommittedValidation:
-    """The published Arabic agreement is what `agree` computes from the committed scores, on
-    the judge configuration Tier 2 runs — not a figure carried forward by hand."""
+    """The committed Arabic validation is what `agree` computes from the committed scores, and
+    the gate file stands exactly when that rate meets the minimum — a rate is never carried by
+    hand, and a refused one is never covered by a file left over from an earlier measurement."""
 
     GOLD = REPOSITORY_ROOT / "eval" / "gold" / "v2"
 
-    def test_the_gate_file_is_what_agree_computes(self, tmp_path: Path) -> None:
+    def _evidence(self) -> dict[str, Any]:
+        path = self.GOLD / judge_validation.VALIDATION_DIR / judge_validation.AGREEMENT_EVIDENCE
+        return dict(json.loads(path.read_text(encoding="utf-8")))
+
+    def test_the_evidence_is_what_agree_computes(self, tmp_path: Path) -> None:
         target = tmp_path / judge_validation.VALIDATION_DIR
         target.mkdir()
         for name in (judge_validation.JUDGE_SCORES, judge_validation.EVALUATOR_SCORES):
             shutil.copy(self.GOLD / judge_validation.VALIDATION_DIR / name, target / name)
 
-        status, _ = judge_validation.agree(tmp_path, write=True)
+        judge_validation.agree(tmp_path, write=True)
 
-        assert status == judge_validation.EXIT_OK
-        for produced, committed in (
-            (tmp_path / tier2.AGREEMENT_FILE, self.GOLD / tier2.AGREEMENT_FILE),
-            (
-                target / judge_validation.AGREEMENT_EVIDENCE,
-                self.GOLD / judge_validation.VALIDATION_DIR / judge_validation.AGREEMENT_EVIDENCE,
-            ),
-        ):
-            mine = json.loads(produced.read_text(encoding="utf-8"))
-            theirs = json.loads(committed.read_text(encoding="utf-8"))
-            assert {key: theirs.get(key) for key in mine} == mine
+        mine = json.loads(
+            (target / judge_validation.AGREEMENT_EVIDENCE).read_text(encoding="utf-8")
+        )
+        theirs = self._evidence()
+        assert {key: theirs.get(key) for key in mine} == mine
+
+    def test_the_gate_file_stands_exactly_when_the_rate_meets_the_minimum(
+        self, tmp_path: Path
+    ) -> None:
+        meets = self._evidence()["agreement"] >= tier2.MINIMUM_AGREEMENT
+        assert (self.GOLD / tier2.AGREEMENT_FILE).exists() is meets
+        if not meets:
+            return
+        target = tmp_path / judge_validation.VALIDATION_DIR
+        target.mkdir()
+        for name in (judge_validation.JUDGE_SCORES, judge_validation.EVALUATOR_SCORES):
+            shutil.copy(self.GOLD / judge_validation.VALIDATION_DIR / name, target / name)
+        judge_validation.agree(tmp_path, write=True)
+        mine = json.loads((tmp_path / tier2.AGREEMENT_FILE).read_text(encoding="utf-8"))
+        theirs = json.loads((self.GOLD / tier2.AGREEMENT_FILE).read_text(encoding="utf-8"))
+        assert {key: theirs.get(key) for key in mine} == mine
 
     def test_the_validation_is_of_the_judge_tier_two_runs(self) -> None:
-        """The deployment's model as the judge, and the instrument's own embedding model."""
-        assert tier2.read_validated_configuration(self.GOLD) == {
+        """The deployment's model as the judge, and the relevancy grade Tier 2 runs."""
+        evidence = self._evidence()
+        assert {
+            "judge_model": evidence["judge_model"],
+            "relevancy_instrument": evidence["relevancy_instrument"],
+        } == {
             "judge_model": economics_calibration.declared_configuration()["inference_model"],
-            "embedding_model": tier2.JUDGE_EMBEDDING_MODEL,
+            "relevancy_instrument": relevancy.INSTRUMENT,
         }
 
 
@@ -706,7 +724,7 @@ class TestPopulation:
         asked: list[str | None] = []
 
         def _judge(**kwargs: Any) -> dict[str, object]:
-            asked.append(kwargs["embedding_model"])
+            asked.append(kwargs["model"])
             return {tier2.ANSWER_RELEVANCY: object()}
 
         async def _score(_name: str, _metric: Any, sample: Any) -> float:
@@ -733,9 +751,10 @@ class TestPopulation:
         assert payload["means"] == {"ar": 0.62, "en": 0.5687}
         assert payload["derived_floor"] == 0.46
         assert payload["previous_floor"] == 0.46
-        assert payload["embedding_model"] == tier2.JUDGE_EMBEDDING_MODEL
-        assert self.asked == [tier2.JUDGE_EMBEDDING_MODEL]
-        written = judge_validation.population_file(tmp_path, tier2.JUDGE_EMBEDDING_MODEL)
+        assert payload["judge_model"] == "model"
+        assert payload["relevancy_instrument"] == relevancy.INSTRUMENT
+        assert self.asked == ["model"]
+        written = judge_validation.population_file(tmp_path, "model")
         assert len(json.loads(written.read_text(encoding="utf-8"))["scores"]) == 4
 
     def test_a_population_missing_a_language_is_unrunnable(

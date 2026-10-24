@@ -1,0 +1,72 @@
+{
+  "tier": 2,
+  "version": "v2",
+  "at": "2026-10-21T17:51:43.471626+00:00",
+  "judge_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
+  "metrics": [
+    "answer_relevancy",
+    "context_precision",
+    "context_recall",
+    "faithfulness"
+  ],
+  "judge_calls": 388,
+  "agreement": {},
+  "per_language": {
+    "ar": {
+      "samples": 0,
+      "eligible": {},
+      "scored": {},
+      "unscored": {}
+    },
+    "en": {
+      "samples": 106,
+      "retrieved": 94,
+      "eligible": {
+        "answer_relevancy": 106,
+        "context_precision": 94,
+        "context_recall": 94,
+        "faithfulness": 94
+      },
+      "scored": {
+        "answer_relevancy": 105,
+        "context_precision": 94,
+        "context_recall": 94,
+        "faithfulness": 94
+      },
+      "unscored": {
+        "answer_relevancy": 1,
+        "context_precision": 0,
+        "context_recall": 0,
+        "faithfulness": 0
+      },
+      "answer_relevancy": 0.6373,
+      "context_precision": 0.7408,
+      "context_recall": 0.883,
+      "faithfulness": 0.6972
+    }
+  },
+  "spend": {
+    "activity": "retrieval_eval_tier2",
+    "calls": 1490,
+    "input_tokens": 912622,
+    "cached_input_tokens": 826880,
+    "output_tokens": 219907
+  },
+  "breaches": [
+    "ar has no samples; §22.1 requires both languages"
+  ],
+  "provenance": {
+    "command": "python -m tools.retrieval_eval --tier 2 --gold <scratch copy of eval/gold/v2 holding the English rows of answers.jsonl> --language en",
+    "base_commit": "18b9827e16a76a978f87b07e375d8a01e72d1f3b",
+    "run_from": "the detached worktree pinned at base_commit that produced the answers, with the product's environment and EMBEDDING_MODEL Qwen/Qwen3-Embedding-0.6B; the judge's own embedding model is tier2.JUDGE_EMBEDDING_MODEL",
+    "answers_sha256": "d27fb3c09f5e445db708aa1ba76556f7907a1d0cf6bf38cc7ea276e3c1436986",
+    "answers_note": "The scratch copy's 106 rows equal the English rows of the committed answers.jsonl, and its corpus, pairs and manifest are byte-identical to eval/gold/v2's.",
+    "scope": "English only. Arabic was not scored on this run. The founder approved one English pass; an Arabic pass needs its own approval whatever the Arabic agreement measures (eval/gold/v2/validation/audit/). So the Arabic breach below records that Arabic was not run, not a measurement.",
+    "floors": "Unchanged. Compared against answer_relevancy 0.46, context_precision 0.56, context_recall 0.72, faithfulness 0.61 as committed; no floor was recalibrated on this run.",
+    "coverage": "answer_relevancy 105 of 106 (0.991): one judgment failed on a provider 429 'Model busy' and was not retried by the judge; the 0.90 minimum holds. The context metrics and faithfulness scored all 94 eligible.",
+    "exit_status": "1, from the single breach listed (Arabic not run). Every English metric is above its floor.",
+    "spend_usd_estimate": 0.0571,
+    "spend_note": "At DeepSeek-V4-Flash's catalogued $0.06 per million uncached input tokens, $0.015 cached and $0.18 output. A first attempt of this run was cut by a one-hour wall-clock limit set by the operator, wrote no output, and spent about $0.06 more; this run took 2 h 01 min.",
+    "compare": "eval/launch/tier2_calibration_v2.json (2026-10-20 answers, 95 retrieved of 106) en: answer_relevancy 0.6257, context_precision 0.6611, context_recall 0.7158, faithfulness 0.6471."
+  }
+}

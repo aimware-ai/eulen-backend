@@ -508,6 +508,12 @@ class CorpusChunk(Base):
             "(page IS NULL) = (bbox IS NULL)",
             name="page_and_bbox_together",
         ),
+        # The repeat is a prefix of the chunk's own text, so a reader that removes it removes
+        # neither nothing nor more than the chunk holds.
+        CheckConstraint(
+            "carried_characters >= 0 AND carried_characters <= char_length(text)",
+            name="carried_within_text",
+        ),
         # Reading a document back in order — what a citation renderer and the ingestion
         # pipeline's own idempotency both do.
         Index("ix_corpus_chunks_document_id_order_index", "document_id", "order_index"),
@@ -582,6 +588,19 @@ class CorpusChunk(Base):
 
     order_index: Mapped[int] = mapped_column(Integer, nullable=False)
     """This chunk's position within its document, from zero."""
+
+    carried_characters: Mapped[int] = mapped_column(
+        Integer, server_default=sql_text("0"), nullable=False
+    )
+    """How many of `text`'s leading characters repeat the end of the chunk before it.
+
+    Chunks overlap so that a claim straddling a boundary is quotable from one of them
+    (`ingestion/chunking.py`), and a reader putting a document back together in
+    `order_index` order — an attachment inlined whole (`chat/attachment_context.py`) —
+    removes exactly this prefix rather than guessing which text is the repeat: a closing
+    fragment matches no whole paragraph, and a line like `}` recurs all through source code.
+    Zero for a chunk that repeats nothing, and for every chunk not written by that chunker.
+    """
 
     quality_flags: Mapped[list[str]] = mapped_column(
         ARRAY(Text), server_default=sql_text("'{}'"), nullable=False

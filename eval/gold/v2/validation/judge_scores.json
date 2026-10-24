@@ -1,6 +1,6 @@
 {
   "judge_model": "deepseek-ai/DeepSeek-V4-Flash-0731",
-  "embedding_model": "BAAI/bge-m3",
+  "relevancy_instrument": "10c847f741f7b05c",
   "metrics": [
     "answer_relevancy",
     "context_precision",
@@ -10,58 +10,65 @@
   "samples": [
     "ar-000",
     "ar-002",
-    "ar-004",
-    "ar-008",
-    "ar-011",
+    "ar-005",
+    "ar-007",
+    "ar-010",
     "ar-013",
     "ar-015",
     "ar-018",
     "ar-020",
-    "ar-024",
-    "ar-028",
-    "ar-030",
+    "ar-023",
+    "ar-026",
+    "ar-029",
     "ar-032",
     "ar-034",
     "ar-037",
-    "ar-040",
-    "ar-042",
-    "ar-045",
+    "ar-041",
+    "ar-043",
+    "ar-046",
     "ar-048",
-    "ar-050",
+    "ar-051",
     "ar-054",
+    "ar-056",
     "ar-059",
     "ar-061",
     "ar-064",
-    "ar-067",
+    "ar-068",
     "ar-070",
-    "ar-072",
+    "ar-073",
     "ar-075",
-    "ar-077",
-    "ar-080",
-    "ar-083",
-    "ar-085",
+    "ar-078",
+    "ar-082",
+    "ar-084",
     "ar-087",
     "ar-089",
     "ar-092",
-    "ar-094",
-    "ar-096",
-    "ar-099",
-    "ar-103",
+    "ar-095",
+    "ar-097",
+    "ar-100",
+    "ar-102",
     "ar-105"
   ],
-  "grounded_available": 92,
-  "arabic_rows": 106,
+  "grounded_available": 104,
+  "arabic_rows": 105,
   "usage": {
-    "calls": 618,
-    "input_tokens": 569295,
-    "cached_input_tokens": 364288,
-    "output_tokens": 127768
+    "calls": 533,
+    "input_tokens": 508306,
+    "cached_input_tokens": 313344,
+    "output_tokens": 127604
+  },
+  "spend": {
+    "activity": "retrieval_eval_tier2",
+    "calls": 533,
+    "input_tokens": 508306,
+    "cached_input_tokens": 313344,
+    "output_tokens": 127604
   },
   "scores": [
     {
       "pair_id": "ar-000",
       "metric": "faithfulness",
-      "value": 0.8
+      "value": 0.7142857142857143
     },
     {
       "pair_id": "ar-000",
@@ -76,772 +83,772 @@
     {
       "pair_id": "ar-000",
       "metric": "answer_relevancy",
-      "value": 0.8763202585036853
+      "value": 0.9333333333333332
     },
     {
       "pair_id": "ar-002",
       "metric": "faithfulness",
-      "value": 0.625
+      "value": 0.8333333333333334
     },
     {
       "pair_id": "ar-002",
-      "metric": "context_precision",
-      "value": 0.9999999999
-    },
-    {
-      "pair_id": "ar-002",
-      "metric": "context_recall",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-002",
-      "metric": "answer_relevancy",
-      "value": 0.8930134422710552
-    },
-    {
-      "pair_id": "ar-004",
-      "metric": "faithfulness",
-      "value": 0.8
-    },
-    {
-      "pair_id": "ar-004",
-      "metric": "context_precision",
-      "value": 0.9999999999
-    },
-    {
-      "pair_id": "ar-004",
-      "metric": "context_recall",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-004",
-      "metric": "answer_relevancy",
-      "value": 0.7960406976739572
-    },
-    {
-      "pair_id": "ar-008",
-      "metric": "faithfulness",
-      "value": 0.2127659574468085
-    },
-    {
-      "pair_id": "ar-008",
-      "metric": "context_precision",
-      "value": 0.0
-    },
-    {
-      "pair_id": "ar-008",
-      "metric": "context_recall",
-      "value": 0.0
-    },
-    {
-      "pair_id": "ar-008",
-      "metric": "answer_relevancy",
-      "value": 0.4641608091068025
-    },
-    {
-      "pair_id": "ar-011",
-      "metric": "faithfulness",
-      "value": 0.32142857142857145
-    },
-    {
-      "pair_id": "ar-011",
-      "metric": "context_precision",
-      "value": 0.0
-    },
-    {
-      "pair_id": "ar-011",
-      "metric": "context_recall",
-      "value": 0.0
-    },
-    {
-      "pair_id": "ar-011",
-      "metric": "answer_relevancy",
-      "value": 0.6255619553948679
-    },
-    {
-      "pair_id": "ar-013",
-      "metric": "faithfulness",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-013",
-      "metric": "context_precision",
-      "value": 0.49999999995
-    },
-    {
-      "pair_id": "ar-013",
-      "metric": "context_recall",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-013",
-      "metric": "answer_relevancy",
-      "value": 0.8491037821650984
-    },
-    {
-      "pair_id": "ar-015",
-      "metric": "faithfulness",
-      "value": 0.9166666666666666
-    },
-    {
-      "pair_id": "ar-015",
       "metric": "context_precision",
       "value": 0.99999999995
     },
     {
-      "pair_id": "ar-015",
+      "pair_id": "ar-002",
       "metric": "context_recall",
       "value": 1.0
     },
     {
-      "pair_id": "ar-015",
+      "pair_id": "ar-002",
       "metric": "answer_relevancy",
-      "value": 0.7421739763594394
+      "value": 0.5
     },
     {
-      "pair_id": "ar-018",
+      "pair_id": "ar-005",
       "metric": "faithfulness",
       "value": 0.8888888888888888
     },
     {
-      "pair_id": "ar-018",
+      "pair_id": "ar-005",
       "metric": "context_precision",
       "value": 0.9999999999
     },
     {
-      "pair_id": "ar-018",
+      "pair_id": "ar-005",
       "metric": "context_recall",
+      "value": 0.8
+    },
+    {
+      "pair_id": "ar-005",
+      "metric": "answer_relevancy",
       "value": 1.0
     },
     {
-      "pair_id": "ar-018",
-      "metric": "answer_relevancy",
-      "value": 0.9417606790658787
-    },
-    {
-      "pair_id": "ar-020",
+      "pair_id": "ar-007",
       "metric": "faithfulness",
-      "value": 0.8780487804878049
+      "value": 0.6875
     },
     {
-      "pair_id": "ar-020",
-      "metric": "context_precision",
-      "value": 0.9999999999
-    },
-    {
-      "pair_id": "ar-020",
-      "metric": "context_recall",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-020",
-      "metric": "answer_relevancy",
-      "value": 0.6697749673807012
-    },
-    {
-      "pair_id": "ar-024",
-      "metric": "faithfulness",
-      "value": 0.3684210526315789
-    },
-    {
-      "pair_id": "ar-024",
-      "metric": "context_precision",
-      "value": 0.9999999999
-    },
-    {
-      "pair_id": "ar-024",
-      "metric": "context_recall",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-024",
-      "metric": "answer_relevancy",
-      "value": 0.8789570944011077
-    },
-    {
-      "pair_id": "ar-028",
-      "metric": "faithfulness",
-      "value": 0.875
-    },
-    {
-      "pair_id": "ar-028",
-      "metric": "context_precision",
-      "value": 0.9999999999
-    },
-    {
-      "pair_id": "ar-028",
-      "metric": "context_recall",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-028",
-      "metric": "answer_relevancy",
-      "value": 0.9545165281742148
-    },
-    {
-      "pair_id": "ar-030",
-      "metric": "faithfulness",
-      "value": 0.7241379310344828
-    },
-    {
-      "pair_id": "ar-030",
-      "metric": "context_precision",
-      "value": 0.9999999999
-    },
-    {
-      "pair_id": "ar-030",
-      "metric": "context_recall",
-      "value": 0.5263157894736842
-    },
-    {
-      "pair_id": "ar-030",
-      "metric": "answer_relevancy",
-      "value": 0.9257193816638675
-    },
-    {
-      "pair_id": "ar-032",
-      "metric": "faithfulness",
-      "value": 0.7608695652173914
-    },
-    {
-      "pair_id": "ar-032",
-      "metric": "context_precision",
-      "value": 0.99999999995
-    },
-    {
-      "pair_id": "ar-032",
-      "metric": "context_recall",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-032",
-      "metric": "answer_relevancy",
-      "value": 0.7520056725675713
-    },
-    {
-      "pair_id": "ar-034",
-      "metric": "faithfulness",
-      "value": 0.8125
-    },
-    {
-      "pair_id": "ar-034",
+      "pair_id": "ar-007",
       "metric": "context_precision",
       "value": 0.8333333332916666
     },
     {
-      "pair_id": "ar-034",
+      "pair_id": "ar-007",
       "metric": "context_recall",
       "value": 1.0
     },
     {
-      "pair_id": "ar-034",
+      "pair_id": "ar-007",
       "metric": "answer_relevancy",
-      "value": 0.8355519917868227
-    },
-    {
-      "pair_id": "ar-037",
-      "metric": "faithfulness",
-      "value": 0.23076923076923078
-    },
-    {
-      "pair_id": "ar-037",
-      "metric": "context_precision",
-      "value": 0.0
-    },
-    {
-      "pair_id": "ar-037",
-      "metric": "context_recall",
-      "value": 0.0
-    },
-    {
-      "pair_id": "ar-037",
-      "metric": "answer_relevancy",
-      "value": 0.0
-    },
-    {
-      "pair_id": "ar-040",
-      "metric": "faithfulness",
-      "value": 0.6470588235294118
-    },
-    {
-      "pair_id": "ar-040",
-      "metric": "context_precision",
-      "value": 0.9999999999
-    },
-    {
-      "pair_id": "ar-040",
-      "metric": "context_recall",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-040",
-      "metric": "answer_relevancy",
-      "value": 0.6469559473322168
-    },
-    {
-      "pair_id": "ar-042",
-      "metric": "faithfulness",
-      "value": 0.9375
-    },
-    {
-      "pair_id": "ar-042",
-      "metric": "context_precision",
-      "value": 0.9999999999
-    },
-    {
-      "pair_id": "ar-042",
-      "metric": "context_recall",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-042",
-      "metric": "answer_relevancy",
-      "value": 0.9613013919798005
-    },
-    {
-      "pair_id": "ar-045",
-      "metric": "faithfulness",
       "value": 0.5
     },
     {
-      "pair_id": "ar-045",
-      "metric": "context_precision",
-      "value": 0.0
-    },
-    {
-      "pair_id": "ar-045",
-      "metric": "context_recall",
-      "value": 0.0
-    },
-    {
-      "pair_id": "ar-045",
-      "metric": "answer_relevancy",
-      "value": 0.0
-    },
-    {
-      "pair_id": "ar-048",
+      "pair_id": "ar-010",
       "metric": "faithfulness",
-      "value": 1.0
+      "value": 0.9166666666666666
     },
     {
-      "pair_id": "ar-048",
-      "metric": "context_precision",
-      "value": 0.9999999999
-    },
-    {
-      "pair_id": "ar-048",
-      "metric": "context_recall",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-048",
-      "metric": "answer_relevancy",
-      "value": 0.9315923019378527
-    },
-    {
-      "pair_id": "ar-050",
-      "metric": "faithfulness",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-050",
+      "pair_id": "ar-010",
       "metric": "context_precision",
       "value": 0.99999999995
     },
     {
-      "pair_id": "ar-050",
+      "pair_id": "ar-010",
       "metric": "context_recall",
       "value": 1.0
     },
     {
-      "pair_id": "ar-050",
+      "pair_id": "ar-010",
       "metric": "answer_relevancy",
-      "value": 0.6677654815620189
+      "value": 0.7666666666666666
     },
     {
-      "pair_id": "ar-054",
+      "pair_id": "ar-013",
       "metric": "faithfulness",
-      "value": 0.7272727272727273
+      "value": 0.5652173913043478
     },
     {
-      "pair_id": "ar-054",
+      "pair_id": "ar-013",
       "metric": "context_precision",
       "value": 0.9999999999
     },
     {
-      "pair_id": "ar-054",
+      "pair_id": "ar-013",
       "metric": "context_recall",
       "value": 1.0
     },
     {
-      "pair_id": "ar-054",
+      "pair_id": "ar-013",
       "metric": "answer_relevancy",
-      "value": 0.9593321360850889
+      "value": 0.5
     },
     {
-      "pair_id": "ar-059",
+      "pair_id": "ar-015",
       "metric": "faithfulness",
-      "value": 0.9473684210526315
+      "value": 0.9818181818181818
     },
     {
-      "pair_id": "ar-059",
+      "pair_id": "ar-015",
+      "metric": "context_precision",
+      "value": 0.8333333332916666
+    },
+    {
+      "pair_id": "ar-015",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-015",
+      "metric": "answer_relevancy",
+      "value": 0.8000000000000002
+    },
+    {
+      "pair_id": "ar-018",
+      "metric": "faithfulness",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-018",
       "metric": "context_precision",
       "value": 0.9999999999
     },
     {
-      "pair_id": "ar-059",
-      "metric": "context_recall",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-059",
-      "metric": "answer_relevancy",
-      "value": 0.9497335620554117
-    },
-    {
-      "pair_id": "ar-061",
-      "metric": "faithfulness",
-      "value": 0.9
-    },
-    {
-      "pair_id": "ar-061",
-      "metric": "context_precision",
-      "value": 0.9999999999
-    },
-    {
-      "pair_id": "ar-061",
-      "metric": "context_recall",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-061",
-      "metric": "answer_relevancy",
-      "value": 0.8957536871557537
-    },
-    {
-      "pair_id": "ar-064",
-      "metric": "faithfulness",
-      "value": 0.6511627906976745
-    },
-    {
-      "pair_id": "ar-064",
-      "metric": "context_precision",
-      "value": 0.0
-    },
-    {
-      "pair_id": "ar-064",
+      "pair_id": "ar-018",
       "metric": "context_recall",
       "value": 0.0
     },
     {
-      "pair_id": "ar-064",
+      "pair_id": "ar-018",
       "metric": "answer_relevancy",
-      "value": 0.7581997748607803
+      "value": 0.65
     },
     {
-      "pair_id": "ar-067",
-      "metric": "faithfulness",
-      "value": 0.8214285714285714
-    },
-    {
-      "pair_id": "ar-067",
-      "metric": "context_precision",
-      "value": 0.6666666666333333
-    },
-    {
-      "pair_id": "ar-067",
-      "metric": "context_recall",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-067",
-      "metric": "answer_relevancy",
-      "value": 0.6139043596131275
-    },
-    {
-      "pair_id": "ar-070",
+      "pair_id": "ar-020",
       "metric": "faithfulness",
       "value": 1.0
     },
     {
-      "pair_id": "ar-070",
-      "metric": "context_precision",
-      "value": 0.999999999975
-    },
-    {
-      "pair_id": "ar-070",
-      "metric": "context_recall",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-070",
-      "metric": "answer_relevancy",
-      "value": 0.7609563337465226
-    },
-    {
-      "pair_id": "ar-072",
-      "metric": "faithfulness",
-      "value": 0.9
-    },
-    {
-      "pair_id": "ar-072",
+      "pair_id": "ar-020",
       "metric": "context_precision",
       "value": 0.9999999999
     },
     {
-      "pair_id": "ar-072",
+      "pair_id": "ar-020",
       "metric": "context_recall",
       "value": 1.0
     },
     {
-      "pair_id": "ar-072",
+      "pair_id": "ar-020",
       "metric": "answer_relevancy",
-      "value": 0.786087051220945
+      "value": 0.5
     },
     {
-      "pair_id": "ar-075",
+      "pair_id": "ar-023",
       "metric": "faithfulness",
-      "value": 0.9512195121951219
+      "value": 0.4782608695652174
     },
     {
-      "pair_id": "ar-075",
-      "metric": "context_precision",
-      "value": 0.99999999995
-    },
-    {
-      "pair_id": "ar-075",
-      "metric": "context_recall",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-075",
-      "metric": "answer_relevancy",
-      "value": 0.7885275567622235
-    },
-    {
-      "pair_id": "ar-077",
-      "metric": "faithfulness",
-      "value": 1.0
-    },
-    {
-      "pair_id": "ar-077",
+      "pair_id": "ar-023",
       "metric": "context_precision",
       "value": 0.9999999999
     },
     {
-      "pair_id": "ar-077",
+      "pair_id": "ar-023",
       "metric": "context_recall",
       "value": 1.0
     },
     {
-      "pair_id": "ar-077",
+      "pair_id": "ar-023",
       "metric": "answer_relevancy",
-      "value": 0.9279602673063562
+      "value": 0.65
     },
     {
-      "pair_id": "ar-080",
+      "pair_id": "ar-026",
       "metric": "faithfulness",
+      "value": 0.4
+    },
+    {
+      "pair_id": "ar-026",
+      "metric": "context_precision",
+      "value": 0.49999999995
+    },
+    {
+      "pair_id": "ar-026",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-026",
+      "metric": "answer_relevancy",
+      "value": 0.5
+    },
+    {
+      "pair_id": "ar-029",
+      "metric": "faithfulness",
+      "value": 0.875
+    },
+    {
+      "pair_id": "ar-029",
+      "metric": "context_precision",
+      "value": 0.9999999999
+    },
+    {
+      "pair_id": "ar-029",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-029",
+      "metric": "answer_relevancy",
       "value": 0.6666666666666666
     },
     {
-      "pair_id": "ar-080",
-      "metric": "context_precision",
-      "value": 0.0
-    },
-    {
-      "pair_id": "ar-080",
-      "metric": "context_recall",
-      "value": 0.0
-    },
-    {
-      "pair_id": "ar-080",
-      "metric": "answer_relevancy",
-      "value": 0.0
-    },
-    {
-      "pair_id": "ar-083",
+      "pair_id": "ar-032",
       "metric": "faithfulness",
-      "value": 0.9
-    },
-    {
-      "pair_id": "ar-083",
-      "metric": "context_precision",
-      "value": 0.8333333333055556
-    },
-    {
-      "pair_id": "ar-083",
-      "metric": "context_recall",
       "value": 1.0
     },
     {
-      "pair_id": "ar-083",
-      "metric": "answer_relevancy",
-      "value": 0.8150635015257389
-    },
-    {
-      "pair_id": "ar-085",
-      "metric": "faithfulness",
-      "value": 0.3
-    },
-    {
-      "pair_id": "ar-085",
+      "pair_id": "ar-032",
       "metric": "context_precision",
       "value": 0.9999999999
     },
     {
-      "pair_id": "ar-085",
+      "pair_id": "ar-032",
       "metric": "context_recall",
       "value": 1.0
     },
     {
-      "pair_id": "ar-085",
+      "pair_id": "ar-032",
       "metric": "answer_relevancy",
-      "value": 0.5770074647816726
+      "value": 0.5
     },
     {
-      "pair_id": "ar-087",
+      "pair_id": "ar-034",
       "metric": "faithfulness",
-      "value": 0.8125
+      "value": 0.8666666666666667
     },
     {
-      "pair_id": "ar-087",
+      "pair_id": "ar-034",
       "metric": "context_precision",
       "value": 0.9999999999
     },
     {
-      "pair_id": "ar-087",
+      "pair_id": "ar-034",
       "metric": "context_recall",
       "value": 1.0
     },
     {
-      "pair_id": "ar-087",
+      "pair_id": "ar-034",
       "metric": "answer_relevancy",
-      "value": 0.75216838545527
+      "value": 0.5
     },
     {
-      "pair_id": "ar-089",
+      "pair_id": "ar-037",
       "metric": "faithfulness",
-      "value": 0.8571428571428571
+      "value": 0.8181818181818182
     },
     {
-      "pair_id": "ar-089",
+      "pair_id": "ar-037",
       "metric": "context_precision",
       "value": 0.9999999999
     },
     {
-      "pair_id": "ar-089",
+      "pair_id": "ar-037",
       "metric": "context_recall",
       "value": 1.0
     },
     {
-      "pair_id": "ar-089",
+      "pair_id": "ar-037",
       "metric": "answer_relevancy",
-      "value": 0.982026847772238
+      "value": 0.65
     },
     {
-      "pair_id": "ar-092",
+      "pair_id": "ar-041",
       "metric": "faithfulness",
       "value": 1.0
     },
     {
-      "pair_id": "ar-092",
+      "pair_id": "ar-041",
+      "metric": "context_precision",
+      "value": 0.9999999999
+    },
+    {
+      "pair_id": "ar-041",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-041",
+      "metric": "answer_relevancy",
+      "value": 0.5
+    },
+    {
+      "pair_id": "ar-043",
+      "metric": "faithfulness",
+      "value": 0.38461538461538464
+    },
+    {
+      "pair_id": "ar-043",
       "metric": "context_precision",
       "value": 0.0
     },
     {
-      "pair_id": "ar-092",
+      "pair_id": "ar-043",
       "metric": "context_recall",
-      "value": 0.375
-    },
-    {
-      "pair_id": "ar-092",
-      "metric": "answer_relevancy",
       "value": 0.0
     },
     {
-      "pair_id": "ar-094",
+      "pair_id": "ar-043",
+      "metric": "answer_relevancy",
+      "value": 0.5
+    },
+    {
+      "pair_id": "ar-046",
+      "metric": "faithfulness",
+      "value": 0.8823529411764706
+    },
+    {
+      "pair_id": "ar-046",
+      "metric": "context_precision",
+      "value": 0.9999999999
+    },
+    {
+      "pair_id": "ar-046",
+      "metric": "context_recall",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-046",
+      "metric": "answer_relevancy",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-048",
+      "metric": "faithfulness",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-048",
+      "metric": "context_precision",
+      "value": 0.9999999999
+    },
+    {
+      "pair_id": "ar-048",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-048",
+      "metric": "answer_relevancy",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-051",
+      "metric": "faithfulness",
+      "value": 0.7333333333333333
+    },
+    {
+      "pair_id": "ar-051",
+      "metric": "context_precision",
+      "value": 0.9999999999
+    },
+    {
+      "pair_id": "ar-051",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-051",
+      "metric": "answer_relevancy",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-054",
+      "metric": "faithfulness",
+      "value": 0.868421052631579
+    },
+    {
+      "pair_id": "ar-054",
+      "metric": "context_precision",
+      "value": 0.9999999999
+    },
+    {
+      "pair_id": "ar-054",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-054",
+      "metric": "answer_relevancy",
+      "value": 0.65
+    },
+    {
+      "pair_id": "ar-056",
+      "metric": "faithfulness",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-056",
+      "metric": "context_precision",
+      "value": 0.9999999999
+    },
+    {
+      "pair_id": "ar-056",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-056",
+      "metric": "answer_relevancy",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-059",
+      "metric": "faithfulness",
+      "value": 0.75
+    },
+    {
+      "pair_id": "ar-059",
+      "metric": "context_precision",
+      "value": 0.9999999999
+    },
+    {
+      "pair_id": "ar-059",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-059",
+      "metric": "answer_relevancy",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-061",
+      "metric": "faithfulness",
+      "value": 0.9444444444444444
+    },
+    {
+      "pair_id": "ar-061",
+      "metric": "context_precision",
+      "value": 0.9999999999
+    },
+    {
+      "pair_id": "ar-061",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-061",
+      "metric": "answer_relevancy",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-064",
+      "metric": "faithfulness",
+      "value": 0.9354838709677419
+    },
+    {
+      "pair_id": "ar-064",
+      "metric": "context_precision",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-064",
+      "metric": "context_recall",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-064",
+      "metric": "answer_relevancy",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-068",
       "metric": "faithfulness",
       "value": 0.8
     },
     {
-      "pair_id": "ar-094",
+      "pair_id": "ar-068",
       "metric": "context_precision",
-      "value": 0.7928571428373213
+      "value": 0.6783333333197666
     },
     {
-      "pair_id": "ar-094",
+      "pair_id": "ar-068",
       "metric": "context_recall",
       "value": 1.0
     },
     {
-      "pair_id": "ar-094",
+      "pair_id": "ar-068",
       "metric": "answer_relevancy",
-      "value": 0.9697032614369592
+      "value": 1.0
     },
     {
-      "pair_id": "ar-096",
+      "pair_id": "ar-070",
       "metric": "faithfulness",
-      "value": 0.7777777777777778
+      "value": 0.9047619047619048
     },
     {
-      "pair_id": "ar-096",
+      "pair_id": "ar-070",
       "metric": "context_precision",
       "value": 0.9999999999
     },
     {
-      "pair_id": "ar-096",
+      "pair_id": "ar-070",
       "metric": "context_recall",
       "value": 1.0
     },
     {
-      "pair_id": "ar-096",
+      "pair_id": "ar-070",
       "metric": "answer_relevancy",
-      "value": 0.9940157163827749
+      "value": 0.65
     },
     {
-      "pair_id": "ar-099",
+      "pair_id": "ar-073",
       "metric": "faithfulness",
-      "value": 0.72
+      "value": 0.625
     },
     {
-      "pair_id": "ar-099",
+      "pair_id": "ar-073",
       "metric": "context_precision",
       "value": 0.9999999999
     },
     {
-      "pair_id": "ar-099",
+      "pair_id": "ar-073",
       "metric": "context_recall",
       "value": 1.0
     },
     {
-      "pair_id": "ar-099",
+      "pair_id": "ar-073",
       "metric": "answer_relevancy",
-      "value": 0.8929531833079044
+      "value": 0.65
     },
     {
-      "pair_id": "ar-103",
+      "pair_id": "ar-075",
       "metric": "faithfulness",
-      "value": 0.5925925925925926
+      "value": 0.7407407407407407
     },
     {
-      "pair_id": "ar-103",
+      "pair_id": "ar-075",
+      "metric": "context_precision",
+      "value": 0.8333333333055556
+    },
+    {
+      "pair_id": "ar-075",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-075",
+      "metric": "answer_relevancy",
+      "value": 0.5
+    },
+    {
+      "pair_id": "ar-078",
+      "metric": "faithfulness",
+      "value": 0.05128205128205128
+    },
+    {
+      "pair_id": "ar-078",
+      "metric": "context_precision",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-078",
+      "metric": "context_recall",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-078",
+      "metric": "answer_relevancy",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-082",
+      "metric": "faithfulness",
+      "value": 0.7727272727272727
+    },
+    {
+      "pair_id": "ar-082",
       "metric": "context_precision",
       "value": 0.9999999999
     },
     {
-      "pair_id": "ar-103",
+      "pair_id": "ar-082",
       "metric": "context_recall",
       "value": 1.0
     },
     {
-      "pair_id": "ar-103",
+      "pair_id": "ar-082",
       "metric": "answer_relevancy",
-      "value": 0.9236703747608462
+      "value": 0.5
+    },
+    {
+      "pair_id": "ar-084",
+      "metric": "faithfulness",
+      "value": 0.5384615384615384
+    },
+    {
+      "pair_id": "ar-084",
+      "metric": "context_precision",
+      "value": 0.99999999995
+    },
+    {
+      "pair_id": "ar-084",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-084",
+      "metric": "answer_relevancy",
+      "value": 0.5
+    },
+    {
+      "pair_id": "ar-087",
+      "metric": "faithfulness",
+      "value": 0.8333333333333334
+    },
+    {
+      "pair_id": "ar-087",
+      "metric": "context_precision",
+      "value": 0.9999999999
+    },
+    {
+      "pair_id": "ar-087",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-087",
+      "metric": "answer_relevancy",
+      "value": 0.5
+    },
+    {
+      "pair_id": "ar-089",
+      "metric": "faithfulness",
+      "value": 0.4
+    },
+    {
+      "pair_id": "ar-089",
+      "metric": "context_precision",
+      "value": 0.9999999999
+    },
+    {
+      "pair_id": "ar-089",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-089",
+      "metric": "answer_relevancy",
+      "value": 0.5
+    },
+    {
+      "pair_id": "ar-092",
+      "metric": "faithfulness",
+      "value": 0.7878787878787878
+    },
+    {
+      "pair_id": "ar-092",
+      "metric": "context_precision",
+      "value": 0.699999999965
+    },
+    {
+      "pair_id": "ar-092",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-092",
+      "metric": "answer_relevancy",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-095",
+      "metric": "faithfulness",
+      "value": 0.75
+    },
+    {
+      "pair_id": "ar-095",
+      "metric": "context_precision",
+      "value": 0.9999999999
+    },
+    {
+      "pair_id": "ar-095",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-095",
+      "metric": "answer_relevancy",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-097",
+      "metric": "faithfulness",
+      "value": 0.7435897435897436
+    },
+    {
+      "pair_id": "ar-097",
+      "metric": "context_precision",
+      "value": 0.9999999999
+    },
+    {
+      "pair_id": "ar-097",
+      "metric": "context_recall",
+      "value": 0.0
+    },
+    {
+      "pair_id": "ar-097",
+      "metric": "answer_relevancy",
+      "value": 0.7666666666666666
+    },
+    {
+      "pair_id": "ar-100",
+      "metric": "faithfulness",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-100",
+      "metric": "context_precision",
+      "value": 0.9999999999
+    },
+    {
+      "pair_id": "ar-100",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-100",
+      "metric": "answer_relevancy",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-102",
+      "metric": "faithfulness",
+      "value": 0.9047619047619048
+    },
+    {
+      "pair_id": "ar-102",
+      "metric": "context_precision",
+      "value": 0.9999999999
+    },
+    {
+      "pair_id": "ar-102",
+      "metric": "context_recall",
+      "value": 1.0
+    },
+    {
+      "pair_id": "ar-102",
+      "metric": "answer_relevancy",
+      "value": 1.0
     },
     {
       "pair_id": "ar-105",
       "metric": "faithfulness",
-      "value": 0.9310344827586207
+      "value": 0.7333333333333333
     },
     {
       "pair_id": "ar-105",
@@ -851,12 +858,12 @@
     {
       "pair_id": "ar-105",
       "metric": "context_recall",
-      "value": 1.0
+      "value": 0.0
     },
     {
       "pair_id": "ar-105",
       "metric": "answer_relevancy",
-      "value": 0.6618725128581014
+      "value": 0.65
     }
   ]
 }

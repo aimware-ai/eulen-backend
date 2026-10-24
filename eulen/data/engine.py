@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import ssl
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any, Final
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -74,6 +74,32 @@ Managed Postgres hosts and the proxies in front of them close idle connections w
 telling the client. `pool_pre_ping` below catches one that has already died; recycling
 avoids handing out connections old enough to be at risk in the first place.
 """
+
+
+AFTER_COMMIT: Final = "after_commit"
+"""Key under which `queue_after_commit` accumulates work on a session.
+
+On `session.info`, which is the session's own dict and is not shared between sessions: two
+units of work in the same process each get their own list, and neither can see the other's
+effects."""
+
+PostCommit = Callable[[], Awaitable[None]]
+
+
+def queue_after_commit(session: AsyncSession, work: PostCommit) -> None:
+    """Run `work` after this session's transaction commits, never before.
+
+    The one place a caller is allowed to say "this must happen once the row is in". Used by
+    the metering outbox (`eulen.accounts.movements`), where the effect is a write to Redis
+    that must not outrun the Postgres row authorising it. Registering does nothing when the
+    transaction rolls back, which is the entire point: the effect is removed together with
+    its cause rather than being left behind one.
+
+    Callers must therefore make `work` idempotent — a crash can still land between the
+    commit and the callback — and the sweeper behind it must be able to finish the job on
+    its own.
+    """
+    session.info.setdefault(AFTER_COMMIT, []).append(work)
 
 
 class DatabaseNotConfiguredError(RuntimeError):
@@ -187,6 +213,14 @@ class Database:
         requires an outbox event to be written in the same transaction as the change
         that caused it, and that is expressible only if the unit of work has an explicit
         boundary a caller can put two writes inside.
+
+        **Work registered with `queue_after_commit` runs after this block**, in its own
+        session, once the caller's transaction is durably committed. That is the seam the
+        metering outbox (`eulen.accounts.movements`) hangs off: an economic effect must not
+        reach Redis before the row authorising it is committed, or a rollback leaves the
+        balance moved and the guard gone. Each callback is isolated — one that raises is
+        logged and the rest still run — because a failed post-commit effect is a job for
+        the sweeper, not a reason to abandon the others.
         """
         if self._sessions is None:
             raise DatabaseNotConfiguredError
@@ -197,6 +231,13 @@ class Database:
                 await session.rollback()
                 raise
             await session.commit()
+            queued = session.info.pop(AFTER_COMMIT, None)
+        if queued:
+            for callback in queued:
+                try:
+                    await callback()
+                except Exception:
+                    logger.exception("A post-commit effect failed; its sweeper will retry it")
 
     async def probe(self) -> None:
         """Readiness probe: take a connection from the pool and ask the server (§25.5).

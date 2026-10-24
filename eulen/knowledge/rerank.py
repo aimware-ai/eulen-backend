@@ -47,7 +47,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol
@@ -72,6 +72,38 @@ BACKOFF_BASE_SECONDS: Final = 0.5
 """Exponential backoff base: attempt *n* waits `0.5 * 2**n`. Small, because the whole call is
 under this module's hard timeout and a retry that outlasts the budget has become a stall."""
 
+DEADLINE_MARGIN_SECONDS: Final = 0.25
+"""What a caller's deadline keeps back from its rerank: the work after it — cutting to `top_k`,
+building the rung's outcome — and the cancellation of a call that ran to its bound."""
+
+ORDERED_OUTCOMES: Final = frozenset({"reordered", "single"})
+"""The stage outcomes that leave the passages in the reranker's order: a call that reordered
+them, and a single candidate, whose one order needs no call. Every other outcome kept the
+produced order."""
+
+MINIMUM_RERANK_SECONDS: Final = 0.25
+"""The least time worth spending on a rerank call. Less than this and the stage keeps the
+produced order without asking: the measured median for a book-library-sized shortlist is 0.38 s
+(`eval/launch/rerank_latency.json`), so a call given less would time out having been paid for."""
+
+
+def bounded(ceiling: float, deadline: float | None) -> float:
+    """How long one rerank may take: its own ceiling, or what is left before the caller's
+    `deadline` (a `time.monotonic()` instant) less `DEADLINE_MARGIN_SECONDS`, whichever is
+    shorter.
+
+    **Why a deadline and not only a ceiling.** The stage runs inside a rung that has its own
+    deadline, and a rerank that outlives it turns the rung into an `error` — every passage lost,
+    not only their order. A fixed ceiling short enough to be safe in the worst case cut the
+    ordinary one: measured on production-shaped payloads, forty documents take 1.3 s at the
+    median and up to 4.8 s, and a three-second ceiling kept the unreranked order on 21 of 106
+    English turns in the 2026-10-20 gold generation. Bounded by what the caller has left, the
+    stage uses the time the descent already allows and never extends it.
+    """
+    if deadline is None:
+        return ceiling
+    return min(ceiling, deadline - time.monotonic() - DEADLINE_MARGIN_SECONDS)
+
 
 class Reranker(Protocol):
     """What the ranking pipeline asks for at §10.5's fourth stage.
@@ -82,12 +114,19 @@ class Reranker(Protocol):
     """
 
     async def rerank(
-        self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
+        self,
+        query: str,
+        passages: Sequence[Passage],
+        *,
+        charge: Charge | None = None,
+        deadline: float | None = None,
     ) -> tuple[Passage, ...]:
         """`passages`, reordered most relevant first.
 
         `charge` receives each billed receipt of this call, so the cost lands on the action
-        that asked; an implementation that bills nothing ignores it.
+        that asked; an implementation that bills nothing ignores it. `deadline` is the
+        `time.monotonic()` instant the caller must have its answer by (`bounded`); `None` leaves
+        the implementation's own ceiling as the only bound.
         """
         ...
 
@@ -103,7 +142,12 @@ class NoReranker:
     """
 
     async def rerank(
-        self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
+        self,
+        query: str,
+        passages: Sequence[Passage],
+        *,
+        charge: Charge | None = None,
+        deadline: float | None = None,
     ) -> tuple[Passage, ...]:
         return tuple(passages)
 
@@ -164,7 +208,16 @@ class HostedReranker:
     max_retries: int
     http_client: httpx2.AsyncClient | None = None
     record: Callable[[ModelCall], Awaitable[None]] | None = None
-    allowed: Callable[[], Awaitable[bool]] | None = None
+    allowed: Callable[[], Awaitable[str | None]] | None = None
+    """Whether the stage may spend right now: `None` to go ahead, or the reason it may not.
+
+    The reason becomes the recorded outcome (`degraded:<reason>`), so a route with no price
+    and an account the fuse has closed are told apart in the log rather than both reading as
+    an account problem.
+    """
+    hedge_seconds: float | None = None
+    """How long a request may go unanswered before a duplicate is sent (`_post`); `None`
+    sends none."""
     _owns_client: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -173,24 +226,42 @@ class HostedReranker:
             self._owns_client = True
 
     async def rerank(
-        self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
+        self,
+        query: str,
+        passages: Sequence[Passage],
+        *,
+        charge: Charge | None = None,
+        deadline: float | None = None,
     ) -> tuple[Passage, ...]:
         """Reorder `passages` for `query`, or leave them as they are.
 
         Every failure path returns the input order. The call is bounded by this object's own
-        timeout so a slow route costs the ordering rather than the rung's whole deadline.
+        timeout, or by what is left before the caller's `deadline` where that is shorter
+        (`bounded`), so a slow route costs the ordering rather than the rung's whole deadline.
         Each billed receipt goes to `charge` when the caller has an action to charge, and to
         the deployment's own `record` otherwise; never to both.
         """
         if not passages:
             return ()
         started = time.monotonic()
+        if len(passages) == 1:
+            # One candidate has one order. A call could only replace its score, and nothing
+            # orders passages by score across rungs (`sources.Consultation.passages` keeps
+            # rung order), so it would buy time spent and nothing else. That was a fifth of
+            # the book library's reranks in the 2026-10-22 gold replay.
+            self._record(1, started, "single")
+            return tuple(passages)
         try:
-            if self.allowed is not None and not await self.allowed():
-                self._record(len(passages), started, "degraded:account_unavailable")
+            refusal = await self.allowed() if self.allowed is not None else None
+            if refusal is not None:
+                self._record(len(passages), started, f"degraded:{refusal}")
                 return tuple(passages)
-            async with asyncio.timeout(self.timeout_seconds):
-                scores = await self._score(query, passages, charge)
+            budget = bounded(self.timeout_seconds, deadline)
+            if budget < MINIMUM_RERANK_SECONDS:
+                self._record(len(passages), started, "degraded:no_time")
+                return tuple(passages)
+            async with asyncio.timeout(budget):
+                scores = await self._score(query, passages, charge, timeout=budget)
         except TimeoutError:
             logger.warning(
                 "Hosted rerank timed out; keeping the produced order",
@@ -227,7 +298,7 @@ class HostedReranker:
         )
 
     async def _score(
-        self, query: str, passages: Sequence[Passage], charge: Charge | None
+        self, query: str, passages: Sequence[Passage], charge: Charge | None, *, timeout: float
     ) -> tuple[tuple[Passage, ...], int | None] | None:
         """The scores, mapped back onto `passages`, or `None` where the body is unusable.
 
@@ -247,51 +318,22 @@ class HostedReranker:
 
         last_status: int | None = None
         for attempt in range(1, self.max_retries + 2):
-            if attempt > 1 and self.allowed is not None and not await self.allowed():
+            if attempt > 1 and self.allowed is not None and await self.allowed() is not None:
                 return None
             occurred_at = datetime.now(UTC)
             try:
-                response = await self.http_client.post(
-                    route,
-                    headers={"Authorization": f"Bearer {key}"},
-                    json=body,
-                    timeout=self.timeout_seconds,
+                response, also_completed = await self._post(
+                    route, {"Authorization": f"Bearer {key}"}, body, timeout
                 )
             except httpx2.TimeoutException as error:
                 raise TimeoutError from error
             except httpx2.HTTPError as error:
                 raise RuntimeError(f"The hosted rerank call failed: {error}") from error
 
-            if recorder is not None:
-                try:
-                    receipt = response.json()
-                except ValueError:
-                    receipt = None
-                tokens = receipt.get("input_tokens") if isinstance(receipt, dict) else None
-                if type(tokens) is int and tokens >= 0:
-                    recording = asyncio.ensure_future(
-                        recorder(
-                            ModelCall(
-                                purpose=ComputePurpose.RERANKING,
-                                model_requested=self.model,
-                                occurred_at=occurred_at,
-                                input_tokens=tokens,
-                            )
-                        )
-                    )
-                    try:
-                        await asyncio.shield(recording)
-                    except asyncio.CancelledError:
-                        await recording
-                        raise
-                else:
-                    logger.warning(
-                        "Hosted rerank cost unverified: provider usage unavailable",
-                        extra={
-                            "reranker_model": self.model,
-                            "reranker_status": response.status_code,
-                        },
-                    )
+            # Every response that completed was billed, the one used and any duplicate that
+            # finished beside it, so each receipt is charged.
+            for completed in (response, *also_completed):
+                await self._charge(completed, recorder, occurred_at)
 
             if response.status_code == 200:
                 return _ordered(response.json(), passages)
@@ -306,6 +348,103 @@ class HostedReranker:
         raise RuntimeError(  # pragma: no cover — the loop always breaks on its last attempt
             f"The hosted rerank route answered {last_status} after {self.max_retries + 1} attempts."
         )
+
+    async def _post(
+        self, route: str, headers: Mapping[str, str], body: Mapping[str, Any], timeout: float
+    ) -> tuple[httpx2.Response, tuple[httpx2.Response, ...]]:
+        """One rerank request, hedged: the response used, and any other that also completed.
+
+        **Why hedge.** A rerank's latency is the provider's, not its payload's. In the
+        2026-10-22 replay of all 211 gold turns, two-document book-library reranks ran from
+        0.4 s to the 5 s ceiling. A slow first rerank also leaves the academic rung less of its
+        deadline, so its own rerank timed out. The same small rerank measured 0.31 s at the
+        median on a warm connection and 0.71 s on a new one. The tail is a spike in one
+        request, not a property of the call.
+
+        So when the first request has not answered after `hedge_seconds`, a duplicate is sent,
+        and whichever answers first is used. Simulated over the replay's latencies, hedging at
+        1.5 s cut five-second outcomes from 3.7% to 0.3% of library reranks, and from 8.7% to
+        0.7% of academic ones. A duplicate goes out on about a fifth of calls. The order a
+        rerank returns is unchanged, so quality is untouched.
+
+        **Every completed response is returned**, so its receipt is charged. A request
+        cancelled in flight returns none, exactly as a timed-out call never has.
+        """
+        assert self.http_client is not None  # narrowed by __post_init__
+        client = self.http_client
+
+        def send() -> asyncio.Future[httpx2.Response]:
+            return asyncio.ensure_future(
+                client.post(route, headers=dict(headers), json=dict(body), timeout=timeout)
+            )
+
+        first = send()
+        if self.hedge_seconds is None or self.hedge_seconds >= timeout:
+            return await first, ()
+        sent = [first]
+        try:
+            done, _ = await asyncio.wait(sent, timeout=self.hedge_seconds)
+            if done:
+                return first.result(), ()
+            logger.info(
+                "Hosted rerank hedged: no answer after the hedge delay",
+                extra={"reranker_model": self.model, "reranker_hedge_seconds": self.hedge_seconds},
+            )
+            sent.append(send())
+            pending: set[asyncio.Future[httpx2.Response]] = set(sent)
+            failure: BaseException | None = None
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                answered = [task for task in sent if task in done and task.exception() is None]
+                if answered:
+                    return answered[0].result(), tuple(task.result() for task in answered[1:])
+                failure = failure or next(task.exception() for task in done if task.exception())
+            assert failure is not None  # every request ended, and none answered
+            raise failure
+        finally:
+            for task in sent:
+                if not task.done():
+                    task.cancel()
+
+    async def _charge(
+        self,
+        response: httpx2.Response,
+        recorder: Callable[[ModelCall], Awaitable[None]] | None,
+        occurred_at: datetime,
+    ) -> None:
+        """Charge one response's billed receipt to `recorder`, if this route bills.
+
+        Shielded once started: a receipt the provider returned is a cost Eulen incurred, and a
+        cancellation arriving mid-write must not leave it unrecorded.
+        """
+        if recorder is None:
+            return
+        try:
+            receipt = response.json()
+        except ValueError:
+            receipt = None
+        tokens = receipt.get("input_tokens") if isinstance(receipt, dict) else None
+        if type(tokens) is int and tokens >= 0:
+            recording = asyncio.ensure_future(
+                recorder(
+                    ModelCall(
+                        purpose=ComputePurpose.RERANKING,
+                        model_requested=self.model,
+                        occurred_at=occurred_at,
+                        input_tokens=tokens,
+                    )
+                )
+            )
+            try:
+                await asyncio.shield(recording)
+            except asyncio.CancelledError:
+                await recording
+                raise
+        else:
+            logger.warning(
+                "Hosted rerank cost unverified: provider usage unavailable",
+                extra={"reranker_model": self.model, "reranker_status": response.status_code},
+            )
 
     async def aclose(self) -> None:
         """Release the connection pool this client opened for itself, if any.
@@ -435,7 +574,12 @@ class CrossEncoderReranker:
         return self._ranker
 
     async def rerank(
-        self, query: str, passages: Sequence[Passage], *, charge: Charge | None = None
+        self,
+        query: str,
+        passages: Sequence[Passage],
+        *,
+        charge: Charge | None = None,
+        deadline: float | None = None,
     ) -> tuple[Passage, ...]:
         """Reorder `passages` for `query`, or leave them as they are. In-process inference has
         no provider receipt, so `charge` is never called.
@@ -443,6 +587,8 @@ class CrossEncoderReranker:
         Every failure path returns the input order — including the deadline below, which
         exists so a CPU-bound pass that cannot finish inside the budget degrades the ordering
         instead of consuming the rung's whole allowance and reporting retrieval as an `error`.
+        The bound is this object's own timeout or what the caller has left, whichever is shorter
+        (`bounded`).
         """
         if not passages:
             return ()
@@ -450,10 +596,14 @@ class CrossEncoderReranker:
         if ranker is None:
             return tuple(passages)
         started = time.monotonic()
+        budget = bounded(self._timeout, deadline)
+        if budget < MINIMUM_RERANK_SECONDS:
+            self._record(len(passages), started, "degraded:no_time")
+            return tuple(passages)
         try:
             ordered = await asyncio.wait_for(
                 asyncio.to_thread(self._rank, ranker, query, passages),
-                timeout=self._timeout,
+                timeout=budget,
             )
         except TimeoutError:
             logger.warning(
@@ -521,11 +671,12 @@ def build(
     model_type: str | None = None,
     base_url: str | None = None,
     credential: CredentialReference | None = None,
-    timeout_seconds: float = 3.0,
+    timeout_seconds: float = 5.0,
     max_retries: int = 2,
     http_client: httpx2.AsyncClient | None = None,
     record: Callable[[ModelCall], Awaitable[None]] | None = None,
-    allowed: Callable[[], Awaitable[bool]] | None = None,
+    allowed: Callable[[], Awaitable[str | None]] | None = None,
+    hedge_seconds: float | None = None,
 ) -> Reranker:
     """The rerank stage this deployment has (§32.44).
 
@@ -555,6 +706,7 @@ def build(
             http_client=http_client,
             record=record,
             allowed=allowed,
+            hedge_seconds=hedge_seconds,
         )
     if model is not None:
         return CrossEncoderReranker(model, model_type=model_type, timeout_seconds=timeout_seconds)
@@ -563,11 +715,15 @@ def build(
 
 __all__ = [
     "BACKOFF_BASE_SECONDS",
+    "DEADLINE_MARGIN_SECONDS",
+    "MINIMUM_RERANK_SECONDS",
+    "ORDERED_OUTCOMES",
     "RETRYABLE_STATUSES",
     "Charge",
     "CrossEncoderReranker",
     "HostedReranker",
     "NoReranker",
     "Reranker",
+    "bounded",
     "build",
 ]

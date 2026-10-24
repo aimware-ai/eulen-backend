@@ -14,6 +14,8 @@ pages is 900 near-identical chunks competing with real content in every lexical 
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 import pytest
 
 from eulen.knowledge import text as text_tools
@@ -604,6 +606,125 @@ def test_a_padded_block_contributes_its_words_not_its_padding() -> None:
     assert all(len(piece.text) <= largest_chunk_characters() for piece in chunks)
     assert "tail words here" in text
     assert "  " not in text
+
+
+def test_the_fold_does_not_repeat_the_closing_words_it_carried() -> None:
+    """A carried closing fragment is the predecessor's own last words, so folding it back adds
+    them a second time.
+
+    The shape: a full block whose overlap window opens inside a long word, so the carry is the
+    89-character word after it — under `MINIMUM_CHARACTERS` with the two-character block that
+    follows, which therefore folds back. The fold used to append the fragment too, and the
+    chunk read its last word twice.
+    """
+    closing = "q" * 89
+    full = f"{'a' * 1_200} {'p' * 109} {closing}"
+    assert len(full) == DEFAULT_CHARACTERS
+    document = ParsedDocument(blocks=(_block(full), _block("ok")))
+
+    chunks = chunk(document)
+
+    assert [piece.text for piece in chunks] == [f"{full}\n\nok"]
+    assert chunks[0].carried == 0
+
+
+# ------------------------------------------------- the overlap each chunk records ---
+
+
+def test_each_chunk_records_the_overlap_it_opens_with() -> None:
+    """`Chunk.carried` is the repeat, exactly: the end of the chunk before, followed by the
+    whitespace the document had there — so a reader removes it and nothing else."""
+    chunks = chunk(_long_paragraph())
+
+    assert len(chunks) > 1 and chunks[0].carried == 0
+    for before, after in pairwise(chunks):
+        assert 0 < after.carried <= DEFAULT_OVERLAP
+        assert before.text.endswith(after.text[: after.carried])
+        assert after.text[after.carried].isspace()
+
+
+def test_removing_the_recorded_overlap_gives_back_every_word_once() -> None:
+    from eulen.chat.attachment_context import reassemble
+
+    rebuilt = reassemble([(piece.text, piece.carried) for piece in chunk(_long_paragraph())])
+
+    assert rebuilt == LONG_PARAGRAPH
+
+
+def test_a_chunk_that_carries_nothing_records_nothing() -> None:
+    chunks = chunk(_long_paragraph(), overlap_characters=0)
+
+    assert len(chunks) > 1
+    assert all(piece.carried == 0 for piece in chunks)
+
+
+@pytest.mark.parametrize("carried", [-1, 5])
+def test_a_chunk_cannot_carry_more_than_it_holds(carried: int) -> None:
+    with pytest.raises(ValueError, match="prefix"):
+        Chunk(text="four", order_index=1, carried=carried)
+
+
+# ------------------------------------------------ preformatted text keeps its shape ---
+
+
+CODE = "".join(
+    f"def step_{index}(value):\n    if value > {index}:\n        return value - {index}\n\n"
+    for index in range(60)
+)
+"""Indented source several chunks long, as one block with no blank-line division."""
+
+
+def test_a_preformatted_block_is_cut_at_line_ends_and_keeps_its_indentation() -> None:
+    """A Python body cut at a sentence mark and rejoined with a space is a different program;
+    so is one whose continuation chunk opens at column zero."""
+    document = ParsedDocument(blocks=(_block(CODE, kind=BlockKind.PREFORMATTED),))
+
+    chunks = chunk(document)
+
+    lines = set(CODE.splitlines())
+    assert len(chunks) > 1
+    # A line stripped of its indentation, or two lines joined by a space, is not a line of the
+    # source — so every line of every chunk being one is the whole property.
+    assert all(line in lines for piece in chunks for line in piece.text.splitlines())
+    assert any(piece.text.startswith("    ") for piece in chunks[1:])
+
+
+def test_preformatted_chunks_reassemble_to_the_exact_source() -> None:
+    from eulen.chat.attachment_context import reassemble
+
+    document = ParsedDocument(blocks=(_block(CODE, kind=BlockKind.PREFORMATTED),))
+
+    rebuilt = reassemble([(piece.text, piece.carried) for piece in chunk(document)])
+
+    assert rebuilt == CODE.rstrip()
+
+
+def test_a_preformatted_line_longer_than_a_chunk_is_cut_between_words() -> None:
+    line = " ".join(f"token{index}" for index in range(600))
+    document = ParsedDocument(blocks=(_block(line, kind=BlockKind.PREFORMATTED),))
+
+    chunks = chunk(document)
+
+    assert len(chunks) > 1
+    assert {word for piece in chunks for word in piece.text.split()} == set(line.split())
+    assert all(len(piece.text) <= largest_chunk_characters() for piece in chunks)
+
+
+@pytest.mark.parametrize("kind", [BlockKind.TEXT, BlockKind.PREFORMATTED])
+def test_a_line_with_no_word_boundary_is_cut_in_linear_time(kind: BlockKind) -> None:
+    """A 25 MiB upload can be one line — minified script, a base64 payload. Slicing the
+    remainder off at every cut copied the rest of it each time: 35 s for 16 million
+    characters, quadrupling with each doubling. Cut by index, it is a fraction of a second."""
+    import time
+
+    document = ParsedDocument(blocks=(_block("x" * 16_000_000, kind=kind),))
+
+    started = time.perf_counter()
+    chunks = chunk(document)
+    elapsed = time.perf_counter() - started
+
+    assert sum(len(piece.text) - piece.carried for piece in chunks) == 16_000_000
+    assert elapsed < 10
 
 
 # ------------------------------------------------------------------- quality flags ---

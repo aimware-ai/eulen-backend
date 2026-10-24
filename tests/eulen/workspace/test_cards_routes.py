@@ -285,6 +285,399 @@ async def test_deleting_a_set_takes_its_reviews_with_it(
         assert rows.scalars().all() == []
 
 
+# ------------------------------------------------------- §16.3's missed-question retake ---
+
+
+async def test_a_retake_answers_only_the_missed_cards_and_leaves_the_first_attempt_alone(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    """The retake's whole interaction benefit: a pass that covers the cards that were wrong
+    rather than the set again. `total` is the scope's size, so the history line is a fact
+    about the retake and not a mangled score out of the set's total."""
+    card_set_id, cards = await _quiz(api)
+    first = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "results": [
+                {"card_id": cards[0]["id"], "answer": "Nucleus"},
+                {"card_id": cards[1]["id"], "correct": False},
+            ]
+        },
+        headers=bearer(TOKEN),
+    )
+    assert first.status_code == status.HTTP_201_CREATED, first.text
+    first_attempt = first.json()
+    assert (first_attempt["score"], first_attempt["total"]) == (0, 2)
+    assert first_attempt["retake_of"] is None
+
+    retaken = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "retake_of": first_attempt["id"],
+            "results": [
+                {"card_id": cards[0]["id"], "answer": "Mitochondrion"},
+                {"card_id": cards[1]["id"], "correct": True},
+            ],
+        },
+        headers=bearer(TOKEN),
+    )
+    assert retaken.status_code == status.HTTP_201_CREATED, retaken.text
+    second = retaken.json()
+    # Both cards were missed, so the retake covers both — out of the scope's own total.
+    assert (second["score"], second["total"]) == (2, 2)
+    assert second["retake_of"] == first_attempt["id"]
+    assert [row["correct"] for row in second["results"]] == [True, True]
+
+    history = (await api.get(f"/v1/card-sets/{card_set_id}/attempts", headers=bearer(TOKEN))).json()
+    assert [(row["score"], row["total"], row["retake_of"]) for row in history] == [
+        (2, 2, first_attempt["id"]),
+        (0, 2, None),
+    ]
+
+    # The earlier attempt is a fact about what the student answered then, and is untouched.
+    detail = (
+        await api.get(
+            f"/v1/card-sets/{card_set_id}/attempts/{first_attempt['id']}", headers=bearer(TOKEN)
+        )
+    ).json()
+    assert (detail["score"], detail["total"], detail["retake_of"]) == (0, 2, None)
+    assert [row["correct"] for row in detail["results"]] == [False, False]
+
+
+async def test_a_retake_covers_the_missed_cards_however_they_are_scattered(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """The scope is selected by what the attempt got wrong, not by a prefix of the set.
+
+    Answering the card the first attempt already had right is outside the scope and refused,
+    which is what makes the retake's `total` a count of what was actually being retaken.
+    """
+    created = await api.post(
+        "/v1/card-sets",
+        json={
+            "title": "Four",
+            "kind": "quiz",
+            "cards": [
+                {"kind": "flashcard", "prompt": "one", "answer": "a"},
+                {"kind": "flashcard", "prompt": "two", "answer": "b"},
+                {"kind": "flashcard", "prompt": "three", "answer": "c"},
+                {"kind": "flashcard", "prompt": "four", "answer": "d"},
+            ],
+        },
+        headers=bearer(TOKEN),
+    )
+    assert created.status_code == status.HTTP_201_CREATED, created.text
+    card_set_id = created.json()["id"]
+    cards = (await api.get(f"/v1/card-sets/{card_set_id}/cards", headers=bearer(TOKEN))).json()
+    verdicts = [True, False, True, False]
+    first = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "results": [
+                {"card_id": card["id"], "correct": knew}
+                for card, knew in zip(cards, verdicts, strict=True)
+            ]
+        },
+        headers=bearer(TOKEN),
+    )
+    assert first.status_code == status.HTTP_201_CREATED, first.text
+    first_attempt = first.json()
+    assert (first_attempt["score"], first_attempt["total"]) == (2, 4)
+
+    # Only the second and fourth are wrong, so those two are the whole scope.
+    outside = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "retake_of": first_attempt["id"],
+            "results": [
+                {"card_id": cards[1]["id"], "correct": True},
+                {"card_id": cards[3]["id"], "correct": True},
+                {"card_id": cards[0]["id"], "correct": True},
+            ],
+        },
+        headers=bearer(TOKEN),
+    )
+    assert outside.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert outside.json()["error"]["code"] == "invalid_scope"
+    assert "did not get wrong" in outside.json()["error"]["details"]["reason"]
+
+    partial = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "retake_of": first_attempt["id"],
+            "results": [{"card_id": cards[1]["id"], "correct": True}],
+        },
+        headers=bearer(TOKEN),
+    )
+    assert partial.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert (
+        "every card the attempt it retakes got wrong"
+        in partial.json()["error"]["details"]["reason"]
+    )
+
+    retaken = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "retake_of": first_attempt["id"],
+            "results": [
+                {"card_id": cards[1]["id"], "correct": True},
+                {"card_id": cards[3]["id"], "correct": False},
+            ],
+        },
+        headers=bearer(TOKEN),
+    )
+    assert retaken.status_code == status.HTTP_201_CREATED, retaken.text
+    second = retaken.json()
+    assert (second["score"], second["total"]) == (1, 2)
+    assert second["retake_of"] == first_attempt["id"]
+    assert [row["card_id"] for row in second["results"]] == [cards[1]["id"], cards[3]["id"]]
+
+
+async def test_a_retake_can_follow_the_misses_of_a_previous_retake(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """A retake is itself an attempt with verdicts, so its own misses are a scope like any
+    other. Nothing is scheduled: the student names the attempt, the scope follows from it."""
+    card_set_id, cards = await _quiz(api)
+    first = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "results": [
+                {"card_id": cards[0]["id"], "answer": "Nucleus"},
+                {"card_id": cards[1]["id"], "correct": False},
+            ]
+        },
+        headers=bearer(TOKEN),
+    )
+    assert first.status_code == status.HTTP_201_CREATED, first.text
+    first_attempt = first.json()
+
+    second = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "retake_of": first_attempt["id"],
+            "results": [
+                {"card_id": cards[0]["id"], "answer": "Mitochondrion"},
+                {"card_id": cards[1]["id"], "correct": False},
+            ],
+        },
+        headers=bearer(TOKEN),
+    )
+    assert second.status_code == status.HTTP_201_CREATED, second.text
+    second_attempt = second.json()
+    assert (second_attempt["score"], second_attempt["total"]) == (1, 2)
+
+    third = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "retake_of": second_attempt["id"],
+            "results": [{"card_id": cards[1]["id"], "correct": True}],
+        },
+        headers=bearer(TOKEN),
+    )
+    assert third.status_code == status.HTTP_201_CREATED, third.text
+    third_attempt = third.json()
+    assert (third_attempt["score"], third_attempt["total"]) == (1, 1)
+    assert third_attempt["retake_of"] == second_attempt["id"]
+
+
+async def test_a_retake_of_an_attempt_with_nothing_wrong_is_refused(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """A retake with an empty scope is not a score out of zero; it is a request with nothing
+    to answer, and it is refused rather than stored as a perfect mark."""
+    card_set_id, cards = await _quiz(api)
+    first = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "results": [
+                {"card_id": cards[0]["id"], "answer": "Mitochondrion"},
+                {"card_id": cards[1]["id"], "correct": True},
+            ]
+        },
+        headers=bearer(TOKEN),
+    )
+    assert first.status_code == status.HTTP_201_CREATED, first.text
+    first_attempt = first.json()
+    assert (first_attempt["score"], first_attempt["total"]) == (2, 2)
+
+    refused = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "retake_of": first_attempt["id"],
+            "results": [{"card_id": cards[0]["id"], "answer": "Mitochondrion"}],
+        },
+        headers=bearer(TOKEN),
+    )
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert refused.json()["error"]["code"] == "invalid_scope"
+    assert "no incorrect cards to retake" in refused.json()["error"]["details"]["reason"]
+
+    history = (await api.get(f"/v1/card-sets/{card_set_id}/attempts", headers=bearer(TOKEN))).json()
+    assert len(history) == 1
+
+
+async def test_a_retake_of_an_attempt_that_is_not_this_students_own_does_not_exist(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    identity: StubIdentityProvider,
+) -> None:
+    """The prior attempt is read through its owner and its set — the same refusal `get_set`
+    gives, because a scope error would tell the student the attempt is real but not theirs.
+
+    Named against a set the caller *does* own, which is where those filters are load-bearing:
+    against a set they do not own the set's own refusal comes first, and would be the same
+    whatever the retake lookup did.
+    """
+    card_set_id, cards = await _quiz(api)
+    mine = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "results": [
+                {"card_id": cards[0]["id"], "answer": "Nucleus"},
+                {"card_id": cards[1]["id"], "correct": False},
+            ]
+        },
+        headers=bearer(TOKEN),
+    )
+    assert mine.status_code == status.HTTP_201_CREATED, mine.text
+    mine_attempt = mine.json()
+
+    await signed_in(api, identity, OTHER)
+    theirs = await api.post(
+        "/v1/card-sets",
+        json={
+            "title": "Ours",
+            "kind": "quiz",
+            "cards": [{"kind": "flashcard", "prompt": "p", "answer": "a"}],
+        },
+        headers=bearer(OTHER),
+    )
+    assert theirs.status_code == status.HTTP_201_CREATED, theirs.text
+    theirs_set = theirs.json()
+    theirs_cards = (
+        await api.get(f"/v1/card-sets/{theirs_set['id']}/cards", headers=bearer(OTHER))
+    ).json()
+
+    # Another student's attempt, and an id that names nothing, are both nothing here.
+    for named in (mine_attempt["id"], str(uuid.uuid4())):
+        refused = await api.post(
+            f"/v1/card-sets/{theirs_set['id']}/attempts",
+            json={
+                "retake_of": named,
+                "results": [{"card_id": theirs_cards[0]["id"], "correct": True}],
+            },
+            headers=bearer(OTHER),
+        )
+        assert refused.status_code == status.HTTP_404_NOT_FOUND
+
+    # And an attempt of a *different* set is not this set's attempt, so it does not exist here.
+    await signed_in(api, identity, TOKEN)
+    other_set = await api.post(
+        "/v1/card-sets",
+        json={
+            "title": "Elsewhere",
+            "kind": "quiz",
+            "cards": [
+                {"kind": "flashcard", "prompt": "p", "answer": "a"},
+                {"kind": "flashcard", "prompt": "q", "answer": "b"},
+            ],
+        },
+        headers=bearer(TOKEN),
+    )
+    assert other_set.status_code == status.HTTP_201_CREATED, other_set.text
+    other = other_set.json()
+    other_cards = (
+        await api.get(f"/v1/card-sets/{other['id']}/cards", headers=bearer(TOKEN))
+    ).json()
+    elsewhere = await api.post(
+        f"/v1/card-sets/{other['id']}/attempts",
+        json={
+            "results": [
+                {"card_id": other_cards[0]["id"], "correct": False},
+                {"card_id": other_cards[1]["id"], "correct": False},
+            ]
+        },
+        headers=bearer(TOKEN),
+    )
+    assert elsewhere.status_code == status.HTTP_201_CREATED, elsewhere.text
+    elsewhere_attempt = elsewhere.json()
+
+    refused = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "retake_of": elsewhere_attempt["id"],
+            "results": [{"card_id": cards[0]["id"], "correct": True}],
+        },
+        headers=bearer(TOKEN),
+    )
+    assert refused.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_deleting_a_set_takes_its_retakes_with_it(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    """`retake_of_attempt_id` carries no foreign key, so a set's attempts still go together
+    in `delete_set`'s single statement whatever the retake chain looks like."""
+    card_set_id, cards = await _quiz(api)
+    # A three-deep chain, each pass answering exactly the one before it got wrong: both
+    # cards wrong, then one of the two, then the last one. Each POST is asserted, because a
+    # refused retake is an error envelope and reading `id` off it would say nothing about why.
+    first = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "results": [
+                {"card_id": cards[0]["id"], "answer": "Nucleus"},
+                {"card_id": cards[1]["id"], "correct": False},
+            ]
+        },
+        headers=bearer(TOKEN),
+    )
+    assert first.status_code == status.HTTP_201_CREATED, first.text
+    first_attempt = first.json()
+
+    second = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "retake_of": first_attempt["id"],
+            "results": [
+                {"card_id": cards[0]["id"], "answer": "Mitochondrion"},
+                {"card_id": cards[1]["id"], "correct": False},
+            ],
+        },
+        headers=bearer(TOKEN),
+    )
+    assert second.status_code == status.HTTP_201_CREATED, second.text
+    second_attempt = second.json()
+
+    third = await api.post(
+        f"/v1/card-sets/{card_set_id}/attempts",
+        json={
+            "retake_of": second_attempt["id"],
+            "results": [{"card_id": cards[1]["id"], "correct": True}],
+        },
+        headers=bearer(TOKEN),
+    )
+    assert third.status_code == status.HTTP_201_CREATED, third.text
+    third_attempt = third.json()
+
+    assert (
+        await api.delete(f"/v1/card-sets/{card_set_id}", headers=bearer(TOKEN))
+    ).status_code == status.HTTP_204_NO_CONTENT
+
+    async with workspace.database.session() as session:
+        for attempt_id in (first_attempt["id"], second_attempt["id"], third_attempt["id"]):
+            remaining = await session.execute(
+                select(CardSetAttempt).where(CardSetAttempt.id == uuid.UUID(attempt_id))
+            )
+            assert remaining.scalars().all() == []
+            rows = await session.execute(
+                select(CardAttempt).where(CardAttempt.attempt_id == uuid.UUID(attempt_id))
+            )
+            assert rows.scalars().all() == []
+
+
 # ------------------------------------------------------------------ §16.3's generation route ---
 
 

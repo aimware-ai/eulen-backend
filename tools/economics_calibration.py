@@ -61,8 +61,8 @@ import tempfile
 import traceback
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
@@ -70,7 +70,7 @@ from typing import Any, Final
 
 import httpx2
 
-from config import Environment, load_settings
+from config import Environment, described_environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
@@ -98,20 +98,19 @@ from eulen.chat.runtime import build_chat_runtime
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
-from eulen.data.redis import RedisConnection
 from eulen.inference import wire
 from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge.evaluation import gold as gold_set
 from eulen.knowledge.evaluation import tier1
 from eulen.knowledge.external import sanitize as boundary_sanitize
 from eulen.knowledge.geometry import Rect
-from eulen.knowledge.ingestion import parsers
+from eulen.knowledge.ingestion import chunking, parsers
 from eulen.knowledge.ingestion.runtime import build_ingestion_runtime
 from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.knowledge.sources import SourceKind
 from tools import model_experience, thinking_effort
 from tools.collector import COLLECTOR_TOKEN, Collector
-from tools.scratch import ScratchDatabase
+from tools.scratch import ScratchDatabase, harness_redis
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parent.parent
 DIRECTORY: Final = REPOSITORY_ROOT / "eval" / "economics" / "holds"
@@ -220,6 +219,12 @@ DEFAULT_SEED: Final = 20260921
 DEFAULT_CONCURRENCY: Final = 4
 
 POST_TURN: Final = frozenset(purpose.value for purpose in POST_TURN_PURPOSES)
+"""How a post-turn cost was recognised before the row said so itself.
+
+Evidence measured from then on carries `post_turn` on every call (`CostEvent.post_turn`),
+set by the path that charged it. This is the reading of evidence measured before that: the
+purposes that only ever occur after a turn's answer. The memory embedding is not among them —
+it shares `embedding` with an upload's chunks — which is exactly why the flag exists."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,6 +240,52 @@ class Unit:
         return f"{self.scenario_id}|{self.language}|{self.dial.value}"
 
 
+class _Enqueued:
+    """The worker's queue, as far as one turn is concerned: it records the jobs instead.
+
+    The harness has the jobs but no broker — the runtime it builds is given `None` — so a
+    turn it drives would dispatch its post-turn work into nothing, and the measurement would
+    be of a turn that never did it. Standing this in for the pool keeps the dispatch where
+    production puts it: `extract_memory` enqueues the fact's embedding rather than making
+    the call itself (§11.4), so what the harness measures is what the enqueue names rather
+    than a list kept here that could drift from it.
+    """
+
+    def __init__(self) -> None:
+        self.jobs: list[tuple[str, tuple[str, ...]]] = []
+
+    async def enqueue_job(self, name: str, *arguments: str, _queue_name: str | None = None) -> None:
+        self.jobs.append((name, arguments))
+
+
+POST_TURN_JOBS: Final[dict[str, Callable[..., Awaitable[str]]]] = {
+    "embed_memory": chat_jobs.embed_memory
+}
+"""Every job a turn enqueues for after itself, by the name it is enqueued under.
+
+Only one, because the harness calls the other two itself: `_follow_up` enqueues the memory
+judge and the title after the conductor closes a turn, and the harness drives a turn
+without the conductor (`_run_unit`). What the judge then enqueues — the embedding of the
+fact it stored — is the queue's to run, and no harness call stands in for it.
+
+A name missing here is a job production runs and the measurement would not, which is the
+one failure this harness must never make quietly: `_drive_post_turn` raises rather than
+skipping it. Whoever adds a post-turn job that a turn dispatches adds it here too."""
+
+
+async def _drive_post_turn(context: dict[str, Any], queued: _Enqueued) -> None:
+    """Run what a turn enqueued, as the worker would, including anything those jobs enqueue."""
+    while queued.jobs:
+        name, arguments = queued.jobs.pop(0)
+        job = POST_TURN_JOBS.get(name)
+        if job is None:
+            raise RuntimeError(
+                f"A turn enqueued {name!r}, which this harness cannot drive; its cost would "
+                "be missing from the measurement."
+            )
+        await job(context, *arguments)
+
+
 async def _run_unit(
     runtime: Any,
     database: Database,
@@ -247,9 +298,11 @@ async def _run_unit(
 
     The turns are driven through `prepare`/`run` — what `chat/router.py` calls — and then
     `extract_memory` and `generate_title` are invoked with the runtime `worker.py` hands
-    them. `generate_title` guards on `thread.title_generated`, so calling it after every
-    turn is what the router does rather than an approximation of it: the job itself
-    decides that only the first turn pays for a title.
+    them, followed by whatever they enqueued (`_drive_post_turn`). `generate_title` guards
+    on `thread.title_generated`, so calling it after every turn is what the router does
+    rather than an approximation of it: the job itself decides that only the first turn pays
+    for a title. The fact's embedding is enqueued by the judge and never called directly, so
+    it reaches the measurement only through that queue.
     """
     async with database.session() as session:
         user = await session.get(User, user_id)
@@ -282,9 +335,16 @@ async def _run_unit(
             if event.kind is EventKind.ERROR:
                 return index, f"{unit.key} turn {turn['n']}: {event.data.get('code', 'unknown')}"
 
-        context = {chat_jobs.STATE_KEY: runtime}
+        # The post-turn work is what the retention pays for, and part of it is work another
+        # part dispatches: the judge enqueues the embedding of the fact it stored (§11.4)
+        # instead of making the call. The queue is this process's own so that the calls the
+        # measurement attributes to the turn are the ones production would make, taken from
+        # the places production takes them.
+        queued = _Enqueued()
+        context = {chat_jobs.STATE_KEY: replace(runtime, queue=queued, queue_of=lambda name: name)}
         await chat_jobs.extract_memory(context, str(prepared.user_message_id))
         await chat_jobs.generate_title(context, str(prepared.thread.id))
+        await _drive_post_turn(context, queued)
 
         async with database.session() as session:
             generation = await session.get(Generation, prepared.generation_id)
@@ -417,6 +477,45 @@ def _citations_sends(module: Any) -> dict[str, Any]:
     """
     return {
         "instruction": module.CORRECTIVE_INSTRUCTION,
+        # The failed citations a retry names, one of each kind, the passage words it offers for a
+        # near miss, and what it says of a quotation the passage holds nothing like, where the
+        # module lists them.
+        "named": (
+            module.corrective(
+                [
+                    *(
+                        module.Citation(
+                            "cells divide into two daughter cell",
+                            1,
+                            3 if verdict is module.Verdict.PAGE_MISMATCH else None,
+                            (0, 1),
+                            verdict=verdict,
+                        )
+                        for verdict in module.Verdict
+                        if verdict is not module.Verdict.VERIFIED
+                    ),
+                    module.Citation(
+                        "photosynthesis fixes carbon in the stroma",
+                        1,
+                        None,
+                        (0, 1),
+                        verdict=module.Verdict.QUOTE_NOT_FOUND,
+                    ),
+                ],
+                [
+                    module.Passage(
+                        chunk_id=uuid.UUID(int=1),
+                        document_id=uuid.UUID(int=2),
+                        document_title="Cell Biology",
+                        text="In mitosis, cells divide into two daughter cells alike.",
+                        disclosure="course material",
+                        score=1.0,
+                    )
+                ],
+            )
+            if hasattr(module, "closest")
+            else None
+        ),
         "released": [
             {
                 "citations": [
@@ -623,6 +722,273 @@ def _chunking_sends(module: Any) -> dict[str, Any]:
     }
 
 
+_PROFILES: Final[tuple[dict[str, str], ...]] = (
+    {
+        "display_name": "Rana",
+        "role": "pharmacy student",
+        "university": "Jordan University",
+        "major": "Pharmacy",
+        "residence": "Irbid",
+    },
+    {"major": "Pharmacy"},
+    {"university": "Jordan University"},
+    {"major": "Pharmacy", "university": "Jordan University"},
+    {},
+)
+"""Every shape `Profile.lines()` phrases: all five fields at once, the major and the
+university each alone and together (the three sentences that pair can produce), and the
+empty profile that yields no region B at all."""
+
+_PARTICIPANTS: Final = (
+    {"label": "Rana", "role": "owner", "started_thread": True, "asking": True},
+    {"label": "Yousef", "role": "contributor"},
+    {"label": "Sara", "role": "reader", "started_thread": True},
+    {"label": "Omar", "role": "contributor", "asking": True},
+)
+"""Every note a participant line can carry, so each combination is phrased once."""
+
+_MANY_PARTICIPANTS: Final = tuple(
+    {"label": f"member {index}", "role": "reader"} for index in range(52)
+)
+"""More than `MAX_LISTED_PARTICIPANTS`, so the overflow summary is exercised rather than
+only the cap that produces it."""
+
+_CLOCK_INSTANT: Final = datetime(2026, 3, 15, 14, 37, tzinfo=UTC)
+"""One instant, so the clock fixtures differ only in the zone — the one thing they exist
+to vary."""
+
+
+def _context_sends(module: Any) -> dict[str, Any]:
+    """What `eulen/inference/context.py` puts in front of a model (§8.2, §8.3, §16.5.1).
+
+    Every framing string this module authors, as its own builders compose it: region B in
+    both of its shapes — the private block one student gets alone, and the shared block
+    whose first half the whole group reads and whose second is marked private to the
+    asker — region C with and without a compaction summary, the turn's clock line, and the
+    `[from …]` mark a shared history carries. The fixtures reach every branch those
+    builders have, including the zone that does not resolve and the crowd past the
+    listing cap, so a sentence added to any of them moves this digest while a docstring
+    rewritten beside them does not.
+
+    The three caps that bound how much of somebody else's content reaches a model are
+    named as bounds: `MEMORY_TOP_K` and `VERBATIM_TAIL` are applied before this module is
+    ever called, so no fixture can exercise them, while `MAX_LISTED_PARTICIPANTS` is
+    exercised by the crowd above and is recorded anyway because it is a cap a reader of
+    this surface will want to see stated.
+
+    Not here, and each for its own reason: `assemble`'s priority order and the budget
+    arithmetic beneath it emit no text of their own and are sized by the configuration the
+    record carries beside the modules; region A is `prompt.py`'s, the retrieved-passage
+    block is `knowledge/passages.py`'s, and how a message is carried is `wire.py`'s —
+    three modules that declare their own surface.
+    """
+    profiles = [module.Profile(**shape) for shape in _PROFILES]
+    full, major_only, university_only, both, _bare = profiles
+    participants = tuple(module.Participant(**shape) for shape in _PARTICIPANTS)
+    crowd = tuple(module.Participant(**shape) for shape in _MANY_PARTICIPANTS)
+
+    def content(message: Any) -> str | None:
+        return None if message is None else message.content
+
+    return {
+        "bounds": {
+            "memory_top_k": module.MEMORY_TOP_K,
+            "verbatim_tail": module.VERBATIM_TAIL,
+            "max_listed_participants": module.MAX_LISTED_PARTICIPANTS,
+        },
+        "profile_lines": [list(profile.lines()) for profile in profiles],
+        "attributed": [
+            module.attributed("ما هو الانقسام؟", "Rana"),
+            module.attributed("Where am I?", "Rana"),
+        ],
+        "region_b_private": [
+            content(module.region_b(profile, memories, situation))
+            for profile, memories, situation in (
+                (
+                    full,
+                    ("Prefers worked examples.",),
+                    module.Situation(redirected_by="Yousef"),
+                ),
+                (full, (), None),
+                (module.Profile(), ("Prefers worked examples.",), None),
+                (module.Profile(), (), module.Situation(redirected_by="Yousef")),
+                (module.Profile(), (), None),
+                (major_only, (), None),
+                (university_only, (), None),
+                (both, (), None),
+            )
+        ],
+        "region_b_shared": [
+            content(module.region_b(profile, (), situation))
+            for profile, situation in (
+                (
+                    full,
+                    module.Situation(
+                        group="Pharmacology 201 study group",
+                        participants=participants,
+                        asker="Rana",
+                        redirected_by="Yousef",
+                    ),
+                ),
+                (
+                    full,
+                    module.Situation(
+                        group="Pharmacology 201 study group",
+                        participants=participants,
+                    ),
+                ),
+                (
+                    module.Profile(),
+                    module.Situation(
+                        group="Pharmacology 201 study group",
+                        participants=participants,
+                        asker="Rana",
+                    ),
+                ),
+                (
+                    full,
+                    module.Situation(
+                        group="A very large cohort",
+                        participants=crowd,
+                        asker="Rana",
+                    ),
+                ),
+            )
+        ],
+        "history": [
+            [
+                {"role": str(message.role), "content": message.content}
+                for message in module.history(messages, summary)
+            ]
+            for messages, summary in (
+                (
+                    (
+                        module.Message.user("ما هو الانقسام؟"),
+                        module.Message.assistant("الانقسام هو ..."),
+                        module.Message.user("And meiosis?"),
+                    ),
+                    None,
+                ),
+                (
+                    (module.Message.user("And meiosis?"),),
+                    "The student asked how mitosis and meiosis differ.",
+                ),
+            )
+        ],
+        "clock": [
+            content(module.clock_message(module.Moment(at=at, timezone_name=zone)))
+            for at, zone in (
+                (_CLOCK_INSTANT, None),
+                (_CLOCK_INSTANT, "UTC"),
+                (_CLOCK_INSTANT, "Asia/Amman"),
+                (_CLOCK_INSTANT, "Not/AZone"),
+            )
+        ],
+    }
+
+
+_SOURCE_FILES: Final[tuple[tuple[str, str], ...]] = (
+    (
+        "python",
+        '"""A module."""\n\nimport math\n\n\n# The area of a ring.\n@cache\n'
+        "def ring(outer, inner):\n    big = math.pi * outer**2\n\n"
+        "    return big - math.pi * inner**2\n\n\nclass Circle:\n"
+        + "".join(
+            f"    def scaled_{index}(self, factor):\n        radius = self.radius * factor\n\n"
+            f"        return Circle(radius + {index})\n\n"
+            for index in range(24)
+        ),
+    ),
+    (
+        "markdown",
+        "[ref]: https://example.org/a\n\n# Mitosis\n\nCells divide in four phases.\n\n"
+        "```python\ndef phase(cell):\n\n    return cell.split()\n```\n\n"
+        "- prophase\n  - chromatin condenses\n- metaphase\n",
+    ),
+    ("source", "server:\n  port: 80\n\n  host: example\n  limits:\n    cpu: 2\n"),
+    ("python", 'def unfinished(value):\n    first = value\n\n    return """never closed\n'),
+    (
+        "go",
+        "package main\n\ntype Service struct {\n"
+        + "".join(
+            f"\t// Scale{index} scales by {index}.\n"
+            f"\tfunc (s *Service) Scale{index}(v int) int {{\n"
+            f"\t\traw := `}} {{`\n\n\t\treturn v * {index}\n\t}}\n\n"
+            for index in range(24)
+        )
+        + "}\n",
+    ),
+    (
+        "script",
+        "function match(value) {\n  const opener = /[{(]/;\n\n  return `${value} }` + '}';\n}\n\n"
+        "const next = () => {\n  return 1;\n};\n",
+    ),
+    (
+        "rust",
+        "fn longest<'a>(a: &'a str, b: &'a str) -> &'a str {\n    let raw = r#\"} {\"#;\n\n"
+        "    if a.len() > b.len() { a } else { b }\n}\n",
+    ),
+    (
+        "c_like",
+        "int close(void) {\n    char brace = '}';\n\n    return puts(\"}\");  /* { */\n}\n",
+    ),
+    (
+        "jvm",
+        'class Shapes {\n    String block() {\n        String t = """\n  } {\n  """;\n\n'
+        "        return t;\n    }\n}\n",
+    ),
+    ("php", "<?php\n\nfunction render($x) {\n    # {\n\n    return '}';\n}\n"),
+    ("css", '.quote::after {\n  content: "}";\n\n  color: red;\n}\n'),
+    ("c_like", "int broken(void) {\n    if (x) {\n\n    return 1;\n}\n"),
+)
+"""The files `source.py` is read over: a Python module with a decorated, commented function
+and a class longer than a chunk, a Markdown file with a reference definition, a heading, a
+paragraph, a fenced block and a nested list, an indented YAML file, and a Python file the
+tokenizer refuses; then one file per bracket family, holding brackets in each string and
+comment form that family has (the Go one longer than a chunk, so divided at its members), and
+a C file whose brackets do not balance — one per branch the module takes."""
+
+
+def _source_sends(module: Any) -> dict[str, Any]:
+    """What `eulen/knowledge/ingestion/source.py` puts in front of a model.
+
+    The blocks each file is divided into, with the kind the chunker reads them as: the units
+    `chunking.py` packs, and therefore where every passage of a text-route upload begins and
+    ends. Which syntax a file is read along is part of it, so the type-and-name decision is
+    recorded too.
+    """
+    syntaxes = {syntax.value: syntax for syntax in parsers.TextSyntax}
+    return {
+        "files": [
+            [
+                {"text": block.text, "kind": block.kind.value}
+                for block in module.structured_blocks(
+                    text, syntaxes[syntax], target_characters=chunking.DEFAULT_CHARACTERS
+                )
+            ]
+            for syntax, text in _SOURCE_FILES
+        ],
+        "syntax": {
+            f"{mime} {name}": module.syntax_for(mime, name).value
+            for mime in ("text/plain", "text/markdown", "text/x-source")
+            for name in (
+                "notes.md",
+                "solver.py",
+                "config.yaml",
+                "main.go",
+                "app.tsx",
+                "lib.rs",
+                "Main.kt",
+                "vector.hpp",
+                "index.php",
+                "site.css",
+                "deploy.sh",
+                None,
+            )
+        },
+    }
+
+
 _MODEL_FACING: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {
     "eulen/knowledge/routing.py": _routing_sends,
     "eulen/inference/structured.py": _structured_sends,
@@ -630,6 +996,8 @@ _MODEL_FACING: Final[dict[str, Callable[[Any], dict[str, Any]]]] = {
     "eulen/knowledge/external/boundary.py": _boundary_sends,
     "eulen/retention/recap.py": _recap_sends,
     "eulen/knowledge/ingestion/chunking.py": _chunking_sends,
+    "eulen/inference/context.py": _context_sends,
+    "eulen/knowledge/ingestion/source.py": _source_sends,
 }
 """What each module a reconciliation covers sends, as the proof recomputes it.
 
@@ -673,6 +1041,45 @@ print(json.dumps({"surface": calibration._model_facing_surface(path)}))
 
 A child, never the session: importing a past revision replaces `eulen` and `tools` wholesale
 in `sys.modules`, and a pytest session holds live references to both.
+"""
+
+_CHILD_VARIABLE_NAMES: Final[tuple[str, ...]] = (
+    "PATH",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "PATHEXT",
+    "COMSPEC",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+)
+"""The names the scoring child's environment may hold: enough to start an interpreter, nothing more.
+
+Handed to `config.described_environment`, which is the one place this process reads its own
+environment (§30.3) — an allowlist rather than a list of variables to strip, because settings
+are added over time and the next credential added would otherwise be inherited without anyone
+deciding it should be. A name this tuple does not hold is absent.
+"""
+
+_CHILD_ENVIRONMENT: Final[dict[str, str]] = described_environment(only_names=_CHILD_VARIABLE_NAMES)
+"""The environment the scoring child runs in.
+
+The child **imports a past revision's code and runs its extractors**, and that revision is
+any ancestor of HEAD — so a commit reachable from a pull request's history reaches this
+process, and in the gate it would otherwise inherit every credential the job exports. The
+allowlist above is what it holds instead, and the default is that a name the child did not
+ask for is one it cannot read.
+
+What the child needs is nothing but an interpreter: the extractors are pure functions over a
+module and their fixtures are literals in this file, so no configuration belongs to the
+computation. A revision that reads a credential while scoring fails here rather than being
+scored with one.
 """
 
 
@@ -728,7 +1135,7 @@ def surface_at_revision(path: str, commit: str) -> str | None:
             f"{commit} is not an ancestor of HEAD, so nothing in this history was measured there"
         )
 
-    blob = git("archive", resolved)
+    blob = git("archive", resolved, "--", "*.py")
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         with tarfile.open(fileobj=io.BytesIO(blob)) as archive:
@@ -743,6 +1150,7 @@ def surface_at_revision(path: str, commit: str) -> str | None:
             cwd=root,
             capture_output=True,
             text=True,
+            env=_CHILD_ENVIRONMENT,
         )
     if result.returncode != 0:
         raise RuntimeError(f"scoring {path} as it was at {commit} failed: {result.stderr}")
@@ -811,6 +1219,7 @@ async def measure(
     by_id = {s["id"]: s for s in scenarios}
     scratch_database = ScratchDatabase(base.database_url, prefix="eulen_calibration")
     failures: list[str] = []
+    lost = 0
     index: list[dict[str, Any]] = []
 
     directory.mkdir(parents=True, exist_ok=True)
@@ -825,7 +1234,7 @@ async def measure(
         await scratch_database.create()
         try:
             database = Database(settings)
-            redis = RedisConnection(settings)
+            redis = harness_redis(settings)
             async with httpx2.AsyncClient() as http:
                 # The product's own metering service, so a measured turn is priced, held and
                 # settled exactly as a student's is — including its startup comparison of the
@@ -833,10 +1242,11 @@ async def measure(
                 # `inputs` as one whose configuration is unknown rather than refusing it: the
                 # harness runs beside the record it is about to replace, and a reader that
                 # refused the old shape could never produce the new one.
+                stream = build_cost_ledger_stream(settings, http)
                 metering = CreditService(
                     settings,
                     BucketEngine(redis),
-                    build_cost_ledger_stream(settings, http),
+                    stream,
                     database=database,
                     overage_purchasable=False,
                 )
@@ -925,13 +1335,26 @@ async def measure(
                             )
 
                     await asyncio.gather(*(worker(i) for i in range(max(1, concurrency))))
+                    # The stream's own count of rows it could not append: a call the
+                    # collector never saw because the request never reached it.
+                    lost = stream.lost_events
                 finally:
                     await database.dispose()
                     await redis.close()
         finally:
             await scratch_database.drop()
         rows = list(collector.rows)
-        refused = collector.refused
+        refused = collector.refused_rows
+
+    if refused or lost:
+        # A row that never arrived is a call the measurement did not see, and the turns it
+        # belonged to would then be summed from a partial stream — a hold sized below what
+        # the traffic costs. Recorded as a failure so `derive` refuses the evidence for the
+        # same reason it refuses a failed unit.
+        failures.append(
+            f"incomplete cost stream: {refused} row(s) refused by the collector, "
+            f"{lost} failed to append"
+        )
 
     calls = directory / "calls.jsonl"
     with calls.open("w", encoding="utf-8") as handle:
@@ -972,17 +1395,41 @@ def _lines(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
+def _is_post_turn(call: Mapping[str, Any]) -> bool:
+    """Whether one measured call is work its turn's retention pays for (§11.3).
+
+    The row says so itself where it can (`CostEvent.post_turn`). Evidence measured before
+    that flag existed does not carry it and is read by purpose, which is how this was
+    derived until the memory embedding showed a purpose cannot decide it.
+    """
+    recorded = call.get("post_turn")
+    if recorded is not None:
+        return bool(recorded)
+    return call["purpose"] in POST_TURN
+
+
 def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]) -> dict[str, Any]:
     """The calibration record `directory`'s evidence supports, for `key`.
 
     Every turn in `turns.jsonl`, in its order: the sum of every call the turn caused — the
-    answer, the router, the memory judge, the title — and, separately, the sum of the two
-    that run after it, which its retention pays for. Dated by the last call measured, so the
-    same evidence always yields the same record.
+    answer, the router, the memory judge, the title, the memory embedding — and, separately,
+    the sum of the three that run after it, which its retention pays for. Dated by the last
+    call measured, so the same evidence always yields the same record.
+
+    **What is post-turn is read from the row, not inferred from its purpose.** The judge and
+    the title have purposes of their own, but the memory embedding's purpose is shared with an
+    upload's chunks — which belong to the turn that uploaded them — so only the row can say
+    which it was (`_is_post_turn`). Reading by purpose instead counted the embedding into the
+    turn and out of the retention, which measured both figures wrong in the same direction.
 
     `inputs` is the measurement's own record of what it ran under, copied in unchanged. It is
     a parameter rather than read here so that the record is a function of its evidence and
     nothing else — the caller has already had to decide what a measurement without one means.
+
+    **An indexed turn with no measured call is refused, not skipped.** `turns.jsonl` is the
+    list of turns the run drove; a turn with no call was driven and not measured. Dropping it
+    would quietly shrink the sample — one dial could lose half its turns and still derive as
+    if it had not — so the evidence is refused instead.
     """
     index = _lines(directory / "turns.jsonl")
     calls = _lines(directory / "calls.jsonl")
@@ -997,7 +1444,7 @@ def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]
             int(call["cached_input_tokens"]),
             int(call["output_tokens"]),
         )
-        for bucket in (whole, after) if call["purpose"] in POST_TURN else (whole,):
+        for bucket in (whole, after) if _is_post_turn(call) else (whole,):
             total = bucket[reservation]
             for position, value in enumerate(triple):
                 total[position] += value
@@ -1006,7 +1453,10 @@ def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]
     for row in index:
         reservation = row["reservation_id"]
         if reservation not in whole:
-            continue
+            raise ValueError(
+                f"turn {reservation} is indexed but has no measured call: the evidence does "
+                "not describe the turns it names"
+            )
         turns[row["dial"]].append(whole[reservation])
         post_turn.append(after[reservation])
     measured_on = (
@@ -1130,10 +1580,20 @@ def _derived(directory: Path) -> tuple[ModelKey, dict[str, Any]] | str:
         # A run that lost units lost the turns that failed, which are not a random sample of
         # them: a hold derived from what survived would sit below what the traffic costs.
         return f"{where} records failed units, and an incomplete measurement is not calibrated from"
+    if document.get("calls_refused"):
+        # The same argument one level down: a refused cost row is a call missing from a turn
+        # that otherwise looks measured.
+        return (
+            f"{where} records {document['calls_refused']} refused cost row(s), and an "
+            "incomplete measurement is not calibrated from"
+        )
     inputs = _recorded_inputs(document)
     if isinstance(inputs, str):
         return f"{where}: {inputs}"
-    record = calibration_record(directory, key, inputs)
+    try:
+        record = calibration_record(directory, key, inputs)
+    except ValueError as failure:
+        return f"{where}: {failure}"
     missing = [dial for dial, values in record["turns"].items() if not values]
     if missing:
         return f"no measured turns at dial(s): {missing}"

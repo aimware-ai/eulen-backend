@@ -6,8 +6,11 @@ truthful.** §10.5's lexical arm ranks over a stored `tsvector`, lexed under the
 configuration its *document's* language selects — a chunk inserted by a caller that built
 its own `INSERT` would be a chunk the lexical arm cannot rank, and it would fail silently
 because a null `tsvector` matches nothing rather than raising. The same is true of
-`token_count`, which §8.4's truncation reads on every grounded turn and which is measured
-here rather than recomputed per turn.
+`token_count`, which is measured here once rather than recomputed per reader. **It does not
+size a turn**: §8.4's truncation costs the *rendered* passage block live, through the same
+estimator, so a stored count cannot go stale against the constants it was written under.
+What reads it are the ranking and workspace layers, which need a chunk's size without
+rendering it.
 
 **This module writes; Phase 9's pipeline decides what to write.** §10.3's ingestion — the
 born-digital/scanned branch, the three quality gates, the parser bake-off — is Phase 9's,
@@ -218,8 +221,13 @@ async def add_chunk(
     english_configuration: str,
     arabic_configuration: str,
     language: str | None = None,
+    carried: int = 0,
 ) -> CorpusChunk:
     """Write one retrieval unit, lexed and measured (§10.4, §10.5).
+
+    `carried` is how many of `body`'s leading characters repeat the chunk before it
+    (`chunking.Chunk.carried`): what ingestion's chunker carried forward as overlap, and zero
+    for any chunk written whole.
 
     **`page` and `bbox` travel together.** The schema's check constraint says so and this
     is where a caller finds out: §10.4 makes `(document_id, page, bbox)` the addressing
@@ -257,6 +265,7 @@ async def add_chunk(
         token_count=count_text(body),
         order_index=order_index,
         quality_flags=list(quality_flags),
+        carried_characters=carried,
     )
     session.add(chunk)
     await session.flush()

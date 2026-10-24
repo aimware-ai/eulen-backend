@@ -30,7 +30,7 @@ unreachable by a student.
 
 from typing import Final
 
-INGESTION_VERSION: Final = 3
+INGESTION_VERSION: Final = 5
 """The version of the pipeline whose output a `corpus_documents` row records
 (`corpus_documents.ingestion_version`).
 
@@ -64,4 +64,17 @@ retry policy, a log line, a limit) leaves it alone.
   production corpus existed when this was approved (2026-10-17), so the first deploy re-reads
   nothing; the bump is the marker for any development or test database that does hold
   documents.
+- `4` — every chunk records how much of it repeats the chunk before (`carried_characters`), and a
+  trailing fragment folded back into its predecessor no longer repeats the closing words that
+  predecessor already ends on. On the text route, a Python or Markdown file is divided along its
+  own structure — a definition, a fenced block — instead of at every blank line, and source,
+  configuration and notebook text keeps its indentation and line ends instead of being trimmed to
+  column zero at each block (`source.py`). A book is read again once; as for `3`, its scanned
+  pages come from the OCR checkpoint, and no production corpus existed when this shipped
+  (2026-10-19).
+- `5` — on the text route, C, C++, C#, Rust, Go, Java, Kotlin, Swift, JavaScript, TypeScript, PHP
+  and CSS files are divided where their brackets close instead of at every blank line, so a
+  function holding a blank line stays one block (§32.99). Only text-route uploads change; a book
+  is read again once under the same terms as `4`, and no production corpus existed when this
+  shipped (2026-10-20).
 """

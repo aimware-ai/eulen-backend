@@ -22,7 +22,7 @@ import pytest
 from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.knowledge.evaluation import gold as gold_set
-from eulen.knowledge.evaluation import tier2
+from eulen.knowledge.evaluation import relevancy, tier2
 from tests.conftest import CATALOGUED_CHAT_MODEL
 from tools import retrieval_eval
 from tools.scratch import ScratchDatabase
@@ -365,7 +365,6 @@ def _tier_two_settings(api_settings: AppSettings, **overrides: object) -> AppSet
             "inference_base_url": "https://inference.recorded/v1",
             "inference_model": CATALOGUED_CHAT_MODEL,
             "inference_api_key": "recorded-key",
-            "embedding_model": "BAAI/bge-m3",
             "analytics_api_url": "https://analytics.recorded",
             "analytics_token": "recorded-token",
             **overrides,
@@ -398,35 +397,6 @@ def test_tier_two_without_a_usable_provider_is_unrunnable(
     assert "not configured" in str(payload["error"])
 
 
-def test_tier_two_judges_relevancy_with_its_own_embedding_model(
-    api_settings: AppSettings,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """The instrument does not move with the deployment: whatever `EMBEDDING_MODEL` names, or
-    none, relevancy is read with the model the judge was validated on."""
-    _minimal_gold(tmp_path)
-    _answers(tmp_path)
-    asked: list[str | None] = []
-
-    def judged(*, client: object, model: str, embedding_model: str | None) -> dict[str, object]:
-        asked.append(embedding_model)
-        raise tier2.MetricsUnavailableError([tier2.ANSWER_RELEVANCY])
-
-    monkeypatch.setattr(tier2, "build_judge", judged)
-    for configured in ("Qwen/Qwen3-Embedding-0.6B", None):
-        settings = _tier_two_settings(api_settings, embedding_model=configured)
-        monkeypatch.setattr(
-            retrieval_eval, "load_settings", lambda environment, chosen=settings: chosen
-        )
-
-        status, _ = _run(capsys, ["--tier", "2", "--gold", str(tmp_path), "--language", "en"])
-
-        assert status == retrieval_eval.EXIT_UNRUNNABLE
-    assert asked == [tier2.JUDGE_EMBEDDING_MODEL, tier2.JUDGE_EMBEDDING_MODEL]
-
-
 def test_a_judge_that_answers_nothing_usable_is_a_breach_and_its_spend_is_filed(
     api_settings: AppSettings,
     capsys: pytest.CaptureFixture[str],
@@ -442,7 +412,10 @@ def test_a_judge_that_answers_nothing_usable_is_a_breach_and_its_spend_is_filed(
     _minimal_gold(tmp_path)
     _answers(tmp_path)
     # Every floor configured, so what the run reports is the missing scores themselves.
-    floors = {f"tier2_{metric}": 0.5 for metric in tier2.METRICS} | {tier2.MINIMUM_COVERAGE: 0.9}
+    floors = {f"tier2_{metric}": 0.5 for metric in tier2.METRICS} | {
+        tier2.MINIMUM_COVERAGE: 0.9,
+        tier2.MINIMUM_RETRIEVAL: 0.5,
+    }
     (tmp_path / gold_set.MANIFEST_FILE).write_text(
         json.dumps({"version": "v", "description": "d", "thresholds": floors}), encoding="utf-8"
     )
@@ -484,6 +457,7 @@ def test_a_judge_that_answers_nothing_usable_is_a_breach_and_its_spend_is_filed(
 FLOORS = {
     **{f"tier2_{metric}": 0.5 for metric in tier2.METRICS},
     tier2.MINIMUM_COVERAGE: 0.9,
+    tier2.MINIMUM_RETRIEVAL: 0.5,
 }
 
 
@@ -531,7 +505,7 @@ def _tier_two_run(
             {
                 "agreement": {"ar": 0.9},
                 "judge_model": settings.inference_model,
-                "embedding_model": tier2.JUDGE_EMBEDDING_MODEL,
+                "relevancy_instrument": relevancy.INSTRUMENT,
             }
         ),
         encoding="utf-8",
@@ -666,20 +640,47 @@ def test_one_language_and_metric_short_of_the_minimum_blocks_the_release(
     ]
 
 
-def test_a_manifest_without_the_coverage_minimum_blocks_the_release(
+def test_a_tier_two_run_in_which_most_turns_retrieved_nothing_blocks_the_release(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    quality_only = {name: floor for name, floor in FLOORS.items() if name != tier2.MINIMUM_COVERAGE}
+    """**The hole coverage leaves, end to end.** Fifteen of twenty turns per language retrieved
+    nothing, the five that did were all scored and sat over every floor, and the command exited
+    zero. The report still states what was asked: five eligible, five scored."""
+    _tier_two_run(tmp_path, monkeypatch, count=20, empty=15)
+
+    status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path)])
+
+    assert status == retrieval_eval.EXIT_BREACH
+    assert payload["breaches"] == [
+        f"{language} retrieved passages for 5 of 20 samples (0.2500) < 0.5000 minimum retrieval"
+        for language in ("ar", "en")
+    ]
+    english = payload["per_language"]["en"]  # type: ignore[index]
+    assert english["retrieved"] == 5
+    assert english["scored"]["faithfulness"] == english["eligible"]["faithfulness"] == 5
+
+
+def test_a_manifest_without_the_minimums_blocks_the_release(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    quality_only = {
+        name: floor
+        for name, floor in FLOORS.items()
+        if name not in (tier2.MINIMUM_COVERAGE, tier2.MINIMUM_RETRIEVAL)
+    }
     _tier_two_run(tmp_path, monkeypatch, count=20, thresholds=quality_only)
 
     status, payload = _run(capsys, ["--tier", "2", "--gold", str(tmp_path)])
 
     assert status == retrieval_eval.EXIT_BREACH
     assert payload["breaches"] == [
-        f"ar has no configured {tier2.MINIMUM_COVERAGE} minimum",
-        f"en has no configured {tier2.MINIMUM_COVERAGE} minimum",
+        f"{language} has no configured {key} minimum"
+        for language in ("ar", "en")
+        for key in (tier2.MINIMUM_COVERAGE, tier2.MINIMUM_RETRIEVAL)
     ]
 
 
@@ -696,7 +697,7 @@ def test_a_judge_validated_on_another_configuration_is_unrunnable_rather_than_a_
             {
                 "agreement": {"ar": 0.9},
                 "judge_model": "another/judge",
-                "embedding_model": tier2.JUDGE_EMBEDDING_MODEL,
+                "relevancy_instrument": relevancy.INSTRUMENT,
             }
         ),
         encoding="utf-8",

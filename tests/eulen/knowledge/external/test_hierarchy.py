@@ -645,7 +645,7 @@ async def test_ranking_that_outlasts_the_rung_is_an_error_rather_than_an_empty(
         database=database,
     )
 
-    async def slow_rank(*_args: object) -> tuple[object, ...]:
+    async def slow_rank(*_args: object, **_kwargs: object) -> tuple[object, ...]:
         await asyncio.sleep(30.0)
         return ()
 

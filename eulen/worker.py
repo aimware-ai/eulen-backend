@@ -51,7 +51,6 @@ from arq.connections import RedisSettings, create_pool
 from arq.constants import in_progress_key_prefix
 from arq.typing import WorkerSettingsBase
 from arq.worker import Function, Retry, Worker, create_worker, func
-from redis.exceptions import RedisError
 
 from config import get_settings
 from config.base import AppSettings, ServiceRole
@@ -77,10 +76,13 @@ from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
 from eulen.billing.jobs import (
     CONTEXT_BILLING,
+    CONTEXT_SEATS,
     process_stripe_event,
+    sweep_institutional_seats,
     sweep_stripe_events,
 )
 from eulen.billing.runtime import BillingRuntime
+from eulen.billing.seats import SeatLifecycle
 from eulen.billing.service import EventProcessor
 from eulen.chat.ingestion import AttachmentIngestor
 from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
@@ -95,7 +97,13 @@ from eulen.chat.runtime import ChatRuntime, build_chat_runtime
 from eulen.chat.streaming import GenerationStream, NotificationStream, ThreadActivity
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
-from eulen.data.redis import KeyRole, RedisConnection, RedisNotConfiguredError, namespaced_key
+from eulen.data.redis import (
+    BROKER_UNAVAILABLE,
+    KeyRole,
+    RedisConnection,
+    RedisNotConfiguredError,
+    namespaced_key,
+)
 from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge.external.jobs import (
     CONTEXT_KNOWLEDGE,
@@ -253,7 +261,7 @@ async def claimed(ctx: dict[str, Any]) -> AsyncIterator[None]:
     async def renew() -> None:
         try:
             await pool.pexpire(key, milliseconds)
-        except RedisError:
+        except BROKER_UNAVAILABLE:
             logger.warning("Job claim renewal failed; retrying", exc_info=True)
 
     async def keep() -> None:
@@ -434,6 +442,7 @@ APPLICATION_CONTEXT_KEYS: Final = frozenset(
         CONTEXT_HTTP,
         _CONTEXT_REDIS,
         CONTEXT_BILLING,
+        CONTEXT_SEATS,
         CONTEXT_METERING,
         CONTEXT_INFERENCE,
         CONTEXT_KNOWLEDGE,
@@ -538,6 +547,7 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
     JobQueue.SCHEDULED: (
         refresh_disposable_domains,
         sweep_stripe_events,
+        sweep_institutional_seats,
         refresh_retractions,
         run_scheduled_task,
         generate_weekly_recaps,
@@ -704,11 +714,6 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     # One bucket engine for the process: an overage grant and a metered spend move the same
     # Redis ledger, and registering its scripts twice would buy nothing.
     engine = BucketEngine(redis)
-    ctx[CONTEXT_BILLING] = BillingRuntime(
-        gateway=gateway,
-        processor=EventProcessor(gateway, build_overage_rate(settings), engine),
-        queue=None,
-    )
 
     # §11.3's memory judge and §18.3's titler run here, and both make model calls — so a
     # worker needs the same metered path the API has, built from the same factories
@@ -726,6 +731,11 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     )
     # §18.5's hold sweep closes retentions and stranded holds through the same service.
     ctx[CONTEXT_METERING] = metering
+    ctx[CONTEXT_BILLING] = BillingRuntime(
+        gateway=gateway,
+        processor=EventProcessor(gateway, build_overage_rate(settings), metering.movements),
+        queue=None,
+    )
     inference = build_inference_runtime(settings, ctx[CONTEXT_DATABASE], redis, metering)
     ctx[CONTEXT_INFERENCE] = inference
     knowledge = build_knowledge_runtime(
@@ -819,6 +829,14 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     # from another would be two half-deliveries (`retention/runtime.py`).
     notifier = build_notifier(
         ctx[CONTEXT_DATABASE], agent_notifications, build_mailer(settings, ctx[CONTEXT_HTTP])
+    )
+    # §32.101's seat sweep: the seven-day notice goes out through the same deliverer, and the
+    # fallback charge through the same gateway the webhook path records it with.
+    ctx[CONTEXT_SEATS] = SeatLifecycle(
+        database=ctx[CONTEXT_DATABASE],
+        gateway=gateway,
+        notifier=notifier,
+        fallback_enabled=settings.institutional_card_fallback_enabled,
     )
     ctx[CONTEXT_AGENT] = build_agent_runtime(
         settings,

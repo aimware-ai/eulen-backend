@@ -155,6 +155,24 @@ def test_a_source_list_and_a_source_string_read_the_same() -> None:
     assert as_list == as_string == "a = 1\nb = 2"
 
 
+def test_a_cell_keeps_the_indentation_its_first_line_opens_with() -> None:
+    """Four leading spaces make a Markdown cell a code block, and a cell that continues an
+    indented body opens indented; trimming the first line changed what each says. The blank
+    lines around a cell are all that goes."""
+    stripped = strip_notebook_outputs(
+        json.dumps(
+            {
+                "cells": [
+                    {"cell_type": "markdown", "source": "\n\n    indented code\n\n"},
+                    {"cell_type": "code", "source": "    return value  \n"},
+                ]
+            }
+        )
+    )
+
+    assert stripped == "    indented code\n\n    return value"
+
+
 @pytest.mark.parametrize(
     "document",
     ["not json at all", '["a list, not an object"]', '{"no": "cells"}'],

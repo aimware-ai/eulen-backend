@@ -402,6 +402,20 @@ def test_a_long_paragraph_is_cut_between_words_rather_than_inside_one() -> None:
     assert all(set(chunk.split()) == {word} for chunk in chunks)
 
 
+def test_a_long_arabic_paragraph_is_cut_between_words_rather_than_inside_one() -> None:
+    """§22.1 makes the two languages equal, and an Arabic word has no Latin width: a cut at a
+    character count lands inside one for a different residue rather than less often. Every
+    unit holds whole words only, at both edges, and every word survives."""
+    words = [f"{stem}{index}" for index in range(500) for stem in ("التمثيل", "الضوئي")]
+    paragraph = " ".join(words)
+
+    chunks = chunk_text(paragraph)
+
+    assert len(chunks) > 1
+    assert all(set(piece.split()) <= set(words) for piece in chunks)
+    assert {word for piece in chunks for word in piece.split()} == set(words)
+
+
 def test_an_unbroken_run_longer_than_the_target_still_chunks_and_terminates() -> None:
     """A cut has to advance even where there is no boundary to move it to.
 

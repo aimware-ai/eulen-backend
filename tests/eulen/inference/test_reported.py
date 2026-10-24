@@ -4,6 +4,7 @@ breaker, and when an abandoned call's slot comes back — against a real Redis (
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -150,4 +151,16 @@ def _lease(*, admitted_at: datetime) -> Lease:
         priority=QueuePriority.HIGHEST,
         queued=False,
         admitted_at=admitted_at,
+    )
+
+
+def test_an_abandoned_call_is_held_for_its_own_bound_not_its_rungs() -> None:
+    """The router's tighter bound is what it could still be generating, so it is what its slot
+    is kept for."""
+    client = build_client()
+    bounded = dataclasses.replace(REQUEST, max_output_tokens=OUTPUT_CAPS[ReasoningEffort.LOW] // 4)
+    fresh = _lease(admitted_at=datetime.now(UTC))
+
+    assert abandoned_hold(client, bounded, fresh) == pytest.approx(
+        OUTPUT_CAPS[ReasoningEffort.LOW] // 4 / ABANDONED_DECODE_FLOOR, abs=1.0
     )

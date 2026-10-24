@@ -337,6 +337,44 @@ async def test_a_page_without_a_rectangle_is_refused_by_the_schema(
             await _chunk(session, document, ENGLISH, page=3)
 
 
+async def test_a_chunk_records_the_overlap_it_repeats(session: AsyncSession) -> None:
+    """What the chunker carried forward is stored beside the text, and a chunk written whole
+    repeats nothing."""
+    document = await _document(session)
+    carried = await _chunk(session, document, ENGLISH, carried=7)
+    whole = await _chunk(session, document, ARABIC)
+
+    stored = dict(
+        (
+            await session.execute(
+                select(CorpusChunk.id, CorpusChunk.carried_characters).where(
+                    CorpusChunk.id.in_((carried.id, whole.id))
+                )
+            )
+        )
+        # Materialised first: a `Result` has `keys()`, so `dict` would read it as a mapping.
+        .tuples()
+        .all()
+    )
+
+    assert stored == {carried.id: 7, whole.id: 0}
+
+
+@pytest.mark.parametrize("carried", [-1, len(ENGLISH) + 1])
+async def test_an_overlap_that_is_not_a_prefix_of_the_text_is_refused_by_the_schema(
+    session: AsyncSession, carried: int
+) -> None:
+    """A reader removes `carried_characters` from the front of the text, so a value outside
+    the text would remove nothing it should or more than the chunk holds."""
+    from sqlalchemy.exc import IntegrityError
+
+    document = await _document(session)
+
+    with pytest.raises(IntegrityError):
+        async with session.begin_nested():
+            await _chunk(session, document, ENGLISH, carried=carried)
+
+
 async def test_an_unpaginated_chunk_stores_sql_null_rather_than_json_null(
     session: AsyncSession,
 ) -> None:
@@ -434,6 +472,67 @@ async def test_a_chunk_with_no_vector_is_simply_absent_from_the_arm(
 
     assert vector == []
     assert [candidate.chunk_id for candidate in lexical] == [unembedded.id]
+
+
+async def test_every_candidate_carries_its_real_cosine_or_none(session: AsyncSession) -> None:
+    """`with_similarities` is the vector arm's claim about every merged candidate, not only
+    the ones it listed: the number it reported for a chunk it found, the chunk's own cosine
+    for one only the lexical arm found, and `None` — never zero — for a chunk with no vector
+    under the model, including one embedded only under another."""
+    document = await _document(session)
+    listed = await _chunk(session, document, "listed by the vector arm")
+    unlisted = await _chunk(session, document, ENGLISH)
+    unembedded = await _chunk(session, document, "no vector yet")
+    other_model = await _chunk(session, document, "another model's vector")
+    await corpus.add_embedding(
+        session, listed, model="test-embed", embedding=unit_vector(angle=0.0)
+    )
+    await corpus.add_embedding(
+        session, unlisted, model="test-embed", embedding=unit_vector(angle=math.pi / 3)
+    )
+    await corpus.add_embedding(
+        session, other_model, model="other", embedding=unit_vector(angle=0.0)
+    )
+    query = unit_vector(angle=0.0)
+    [found] = await ranking.vector_arm(
+        session,
+        embedding=query,
+        model="test-embed",
+        kinds=(DocumentKind.BOOK,),
+        user_id=None,
+        document_ids=None,
+        limit=1,
+    )
+    lexical_only = [
+        ranking.Candidate(
+            chunk_id=chunk.id,
+            document_id=document.id,
+            document_title=document.title,
+            text=chunk.text,
+            page=None,
+            bbox=None,
+            token_count=chunk.token_count,
+            quality_flags=(),
+            university_id=None,
+            major_id=None,
+            parse_confidence=None,
+            document_kind=DocumentKind.BOOK,
+            preprint=False,
+        )
+        for chunk in (unlisted, unembedded, other_model)
+    ]
+
+    filled = await ranking.with_similarities(
+        session, [found, *lexical_only], embedding=query, model="test-embed"
+    )
+    scored = {candidate.chunk_id: candidate.similarity for candidate in filled}
+
+    assert scored[listed.id] == pytest.approx(found.vector_score)
+    assert scored[unlisted.id] == pytest.approx(math.cos(math.pi / 3))
+    assert scored[unembedded.id] is None
+    assert scored[other_model.id] is None
+    # The arm's ordering opinion is untouched: what it did not list stays unlisted.
+    assert [candidate.vector_score for candidate in filled] == [found.vector_score, 0.0, 0.0, 0.0]
 
 
 async def test_re_embedding_a_chunk_under_one_model_replaces_its_vector(
