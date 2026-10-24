@@ -437,7 +437,7 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "turn_requests",
         # §18.6's exact charges: one row per cost an action caused, priced and attributed.
         "ledger_lines",
-        # 0053 — §11.6's memory events, owed to the Tinybird log and sent after the commit
+        # 0054 — §11.6's memory events, owed to the Tinybird log and sent after the commit
         # that made them (`analytics/memory_outbox.py`), never from inside it.
         "memory_event_outbox",
         # §4.4's durable intent for every economic effect (§18.6, §23.3): one row per

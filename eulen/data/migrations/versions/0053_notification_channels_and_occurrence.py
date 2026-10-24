@@ -1,7 +1,7 @@
 """Whether a notification was recorded in-app, and the occurrence it was raised for
 
-Revision ID: 0052
-Revises: 0051
+Revision ID: 0053
+Revises: 0052
 Created: 2026-10-21
 
 **Expand-only** (§30.4). Two columns and one unique constraint, and the previous application
@@ -34,8 +34,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0052"
-down_revision: str | None = "0051"
+revision: str = "0053"
+down_revision: str | None = "0052"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
