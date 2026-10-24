@@ -33,42 +33,57 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Final
 
 import stripe
 from arq import ArqRedis
 from fastapi import APIRouter, Header, Request, Response, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.buckets import overage_purchases_blocked
-from eulen.accounts.dependencies import PrincipalDep, runtime_of
-from eulen.accounts.institutions import institution_of, redeem
+from eulen.accounts.copy import SEAT_FALLBACK_CONSENT, SEAT_FALLBACK_CONSENT_VERSION
+from eulen.accounts.dependencies import Principal, PrincipalDep, runtime_of
+from eulen.accounts.institutions import HeldSeat, cover, held_seat, institution_of, redeem
 from eulen.accounts.ledger import lock_account
 from eulen.accounts.subscriptions import (
-    PAYING_STATUSES,
     BillingInterval,
+    Subscription,
     SubscriptionStatus,
     Tier,
     TransitionReason,
+    personal_plan_in_force,
+    record_identity,
     resolve,
-    transition,
 )
 from eulen.analytics.outbox import EventType, Outbox
 from eulen.billing.jobs import PROCESS_STRIPE_EVENT
 from eulen.billing.models import StripeEvent
 from eulen.billing.runtime import billing_runtime
+from eulen.billing.seats import (
+    covers,
+    display_price,
+    end_fallback,
+    fallback_in_force,
+    give_consent,
+    live_consent,
+    monthly_price,
+    withdraw_consent,
+)
 from eulen.billing.service import (
     METADATA_INTERVAL,
     METADATA_PURPOSE,
     METADATA_TIER,
     METADATA_USER_ID,
     PURPOSE_OVERAGE,
+    PURPOSE_SEAT_FALLBACK,
     PURPOSE_SUBSCRIPTION,
 )
-from eulen.billing.stripe_gateway import SIGNATURE_HEADER
+from eulen.billing.stripe_gateway import SIGNATURE_HEADER, Price, StripeUnavailableError
 from eulen.security.abuse import attributable_address
 from eulen.worker import queue_for
 
@@ -144,6 +159,61 @@ class RedeemResponse(BaseModel):
 
     tier: Tier
     institution_name: str
+    paid_through: datetime
+    """When the seat's paid term ends — the date it stops unless the institution renews."""
+
+
+class SeatFallbackResponse(BaseModel):
+    """`GET /v1/billing/seat-fallback`: whether §19.6's personal-card fallback is offered to
+    this student, and the exact words they would be agreeing to (§32.101)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    available: bool
+    """Whether this student can switch it on now: they are on a seat that is still paid
+    for, the deployment sells the seat's tier monthly, and the fallback is enabled. False
+    is the whole answer — the client shows no switch, rather than one that would refuse."""
+
+    consented: bool
+    """Whether a live consent covers the charge as it stands — the seat's tier, at today's
+    price. A consent to a different price is not one, and the student is asked again."""
+
+    wording: str | None
+    """The consent text, in the student's language, with the price substituted. Served
+    rather than written by the client, so what was agreed to is what the server stored."""
+
+    wording_version: str | None
+    """Sent back with the agreement, so the stored version is the one that was shown."""
+
+    price: str | None
+    """The monthly price the fallback would charge, as the wording shows it."""
+
+
+def _current_wording(value: str) -> str:
+    """Only the wording in force can be agreed to: a client still showing an older one is
+    refused, rather than recording agreement to words the server no longer serves."""
+    if value != SEAT_FALLBACK_CONSENT_VERSION:
+        raise ValueError("That consent wording is no longer the current one.")
+    return value
+
+
+class SeatFallbackConsentRequest(BaseModel):
+    """`POST /v1/billing/seat-fallback`: the student agrees to the wording they were shown."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    wording_version: Annotated[str, Field(max_length=32), AfterValidator(_current_wording)]
+
+
+class SeatFallbackConsentResponse(BaseModel):
+    """The recorded consent, and where to save a card if the student has none on file."""
+
+    model_config = ConfigDict(frozen=True)
+
+    consented: bool
+    setup_url: str | None
+    """Stripe's card-setup page, or null when a card is already on file. Until a card is
+    saved, the consent charges nothing: the seat would pause."""
 
 
 @router.post("/v1/billing/checkout", summary="Start a subscription purchase")
@@ -179,7 +249,7 @@ async def start_checkout(
         raise errors.billing_unavailable()
 
     subscription = principal.entitlements.subscription
-    if subscription.stripe_subscription_id is not None and subscription.status in PAYING_STATUSES:
+    if personal_plan_in_force(subscription):
         raise errors.already_subscribed()
 
     url = await runtime.gateway.checkout_session(
@@ -282,19 +352,30 @@ async def redeem_key(
     subscription with exactly the entitlements any other student on that tier has.
 
     **A valid key is necessary and not sufficient: the account must have nothing to
-    collide with.** §4.2 has one plan per account, so a seat taken by an account already
-    paying by card would be a second plan the schema cannot describe, a card still being
-    charged for a plan `institutional` says the institution pays for, and — the case that
-    strands a student — a second key claiming a second seat and repointing
-    `institution_seat_id` while the first seat stays marked redeemed at its institution,
-    usable by nobody. Both refusals happen before the key is claimed, so a refused key is
-    still redeemable.
+    collide with.** §4.2 has one plan per account, so by the founder's decisions (§32.101):
 
-    **The check and the claim are one transaction under the account's own lock.** Two keys
-    submitted concurrently by one account would otherwise both read "no seat held" and both
-    claim one. `lock_account` is what serialises them, and it is taken before the
-    subscription row for the reason that helper documents — the same order every other
-    account-serialising writer takes, so no pair of them can deadlock.
+    - An account on a seat that is still paid for is refused (`seat_already_held`): a second
+      key would claim a second seat and repoint `institution_seat_id` while the first stays
+      marked redeemed at its institution, usable by nobody. One whose seat has run out may
+      redeem another key (2026-10-22, 2026-10-23).
+    - An account paying for a plan of its own is refused (`subscription_blocks_redemption`):
+      a seat taken over a live card plan would be a second plan the schema cannot describe,
+      with the card still charged (2026-10-23, superseding the 2026-10-22 rule that held the
+      seat behind it). A fallback Eulen started when an earlier seat ended is not such a plan
+      — the new seat replaces it, and the seat sweep ends the fallback at its period end.
+    - A key whose seat is past its own paid-through date is refused like any invalid key.
+
+    The first two are asked before the key is looked up, so the answer says nothing about
+    the key, and again under the lock once the seat is claimed, where a refusal rolls the
+    claim back — so a refused key is still redeemable. Anyone else is put on the seat, dated
+    to its own paid-through.
+
+    **One decision per student, and the seat before the plan.** Two keys submitted
+    concurrently by one account would otherwise both read "no seat held" and both claim one;
+    `lock_account` serialises them. The seat is claimed before the plan row is locked because
+    a renewal and the seat sweep lock seats and then their holders' plans — taking the plan
+    first would let a renewal of the same institution and this redemption each wait on the
+    other.
 
     Rate-limited before anything is read, because the limit exists to stop guessing rather
     than to stop a student — and a limiter that ran after the database lookup would be a
@@ -356,42 +437,37 @@ async def redeem_key(
         raise errors.rate_limited(refused.retry_after_seconds)
 
     now = datetime.now(UTC)
+    # Asked first, and on its own, so the refusal says nothing about the key: a student who
+    # may not redeem learns the same thing whatever they typed.
+    async with accounts.database.session() as session:
+        refusal = await _refusal(session, await resolve(session, principal.user_id), now=now)
+        if refusal is not None:
+            raise refusal
+
     async with accounts.database.session() as session:
         await lock_account(session, principal.user_id)
-
-        # Read under the row's lock, so the answer cannot change before the transition at
-        # the end of this transaction writes over it. A webhook transition runs under the
-        # same row lock and waits for this one to commit.
-        current = await resolve(session, principal.user_id, for_update=True)
-        if current.stripe_subscription_id is not None and current.status in PAYING_STATUSES:
-            raise errors.subscription_blocks_redemption()
-        if current.status is SubscriptionStatus.INSTITUTIONAL:
-            raise errors.seat_already_held()
-
         seat = await redeem(session, key=body.key, user_id=principal.user_id, now=now)
         if seat is None:
             # Nothing was claimed, and this transaction rolls back: `Database.session()`
             # rolls back on any exception, so the raise is what un-claims the seat.
             raise errors.activation_key_invalid()
 
+        # Seat, then plan: the order the seat sweep and a renewal take the same rows in.
+        current = await resolve(session, principal.user_id, for_update=True)
+        refusal = await _refusal(session, current, now=now, besides=seat.id)
+        if refusal is not None:
+            # Covered since the check above; raising rolls the claim back with it.
+            raise refusal
+
         institution = await institution_of(session, seat)
-        await transition(
+        # §19.6: the seat is covered by the institution's invoice, not the student's card.
+        # The status says who is paying; it changes no entitlement.
+        await cover(
             session,
             principal.user_id,
-            tier=institution.tier,
-            # §19.6: the seat is covered by the institution's invoice, not the student's
-            # card. The status says who is paying; it changes no entitlement.
-            status=SubscriptionStatus.INSTITUTIONAL,
+            HeldSeat(seat=seat, institution=institution),
             reason=TransitionReason.SEAT_REDEEMED,
             at=now,
-            billing_interval=institution.billing_interval,
-            institution_seat_id=seat.id,
-            # A lapsed card subscription's id can still be on the row of an account whose
-            # plan has stopped (§19.5's pause keeps it deliberately). It is not this
-            # account's subscription any more, and the column's own contract says it is
-            # null on a seat — leaving it would let a later event about that dead
-            # subscription match the row and move the seat's plan.
-            clear_stripe_subscription=True,
         )
         await Outbox(session).record(
             EventType.INSTITUTION_LICENSE_ACTIVATED,
@@ -406,10 +482,187 @@ async def redeem_key(
                 "seats": institution.seat_count,
             },
         )
-        name = institution.name
-        tier = institution.tier
+        response = RedeemResponse(
+            tier=institution.tier,
+            institution_name=institution.name,
+            paid_through=seat.paid_through,
+        )
 
-    return RedeemResponse(tier=tier, institution_name=name)
+    return response
+
+
+async def _refusal(
+    session: AsyncSession,
+    subscription: Subscription,
+    *,
+    now: datetime,
+    besides: uuid.UUID | None = None,
+) -> errors.ApiError | None:
+    """Why a key may not be redeemed onto this account, or `None` where it may (§32.101).
+
+    A seat still paid for — other than `besides`, the one being claimed — is asked first: an
+    account on one gains nothing from cancelling a card, so that is the wrong remedy to name.
+    Then a plan the student pays for that is not a fallback Eulen started (founder,
+    2026-10-23).
+    """
+    held = await held_seat(session, subscription, now=now)
+    if held is not None and held.seat.id != besides:
+        return errors.seat_already_held()
+    if personal_plan_in_force(subscription) and (
+        await fallback_in_force(session, subscription) is None
+    ):
+        return errors.subscription_blocks_redemption()
+    return None
+
+
+async def _fallback_terms(request: Request, principal: Principal) -> tuple[HeldSeat, Price] | None:
+    """The seat the fallback would stand in for and the price it would charge, or `None`
+    where it is not on offer to this student (§32.101).
+
+    On offer only when all of it holds: the fallback is switched on, Stripe can open a
+    setup, the student's plan *is* a seat that is still paid for — one waiting behind a
+    personal plan has nothing to fall back from — and the seat's tier has a monthly price.
+    """
+    runtime = billing_runtime(request)
+    accounts = runtime_of(request)
+    if not accounts.settings.institutional_card_fallback_enabled:
+        return None
+    if not runtime.gateway.can_checkout:
+        return None
+    async with accounts.database.session() as session:
+        current = await resolve(session, principal.user_id)
+        if current.status is not SubscriptionStatus.INSTITUTIONAL:
+            return None
+        held = await held_seat(session, current, now=datetime.now(UTC))
+    if held is None:
+        return None
+    price = await monthly_price(runtime.gateway, held.institution.tier)
+    if price is None:
+        return None
+    return held, price
+
+
+@router.get("/v1/billing/seat-fallback", summary="Whether your own card can keep your seat's plan")
+async def read_seat_fallback(request: Request, principal: PrincipalDep) -> SeatFallbackResponse:
+    """§19.6's standing fallback, as this student would be offered it (§32.101).
+
+    Returns the wording itself, in the student's language and with the price in it, so the
+    words a student agrees to are the words the server stores a version of.
+    """
+    terms = await _fallback_terms(request, principal)
+    if terms is None:
+        return SeatFallbackResponse(
+            available=False, consented=False, wording=None, wording_version=None, price=None
+        )
+    held, price = terms
+    async with runtime_of(request).database.session() as session:
+        consent = await live_consent(session, principal.user_id)
+    shown = display_price(price)
+    return SeatFallbackResponse(
+        available=True,
+        consented=consent is not None and covers(consent, held.institution.tier, price),
+        wording=SEAT_FALLBACK_CONSENT.resolve(principal.user.preferred_language).format(
+            price=shown
+        ),
+        wording_version=SEAT_FALLBACK_CONSENT_VERSION,
+        price=shown,
+    )
+
+
+@router.post("/v1/billing/seat-fallback", summary="Let your own card keep your seat's plan")
+async def consent_to_seat_fallback(
+    request: Request, principal: PrincipalDep, body: SeatFallbackConsentRequest
+) -> SeatFallbackConsentResponse:
+    """Record the student's explicit agreement to the fallback (founder, 2026-10-22).
+
+    **Explicit, and only to what was shown.** The version must be the one in force, the
+    price is the one the wording named, and the language is the account's own. A student
+    with no Stripe customer gets one — a seat holder has never paid, and the card has to be
+    saved somewhere — and a student with no card on file is sent to Stripe's setup page,
+    where the bank's authentication happens while they are present. Until a card is saved
+    the consent charges nothing.
+
+    Refused as `billing_unavailable` while the fallback is switched off (§32.101), and as
+    `not_entitled` for a student who is not on a seat that is still paid for.
+    """
+    runtime = billing_runtime(request)
+    accounts = runtime_of(request)
+    if not accounts.settings.institutional_card_fallback_enabled:
+        raise errors.billing_unavailable()
+    if not runtime.gateway.can_checkout:
+        raise errors.billing_unavailable()
+    terms = await _fallback_terms(request, principal)
+    if terms is None:
+        raise errors.not_entitled()
+    held, price = terms
+
+    user_id = principal.user_id
+    customer_id = principal.entitlements.subscription.stripe_customer_id
+    if customer_id is None:
+        customer_id = await runtime.gateway.create_customer(
+            email=principal.user.email,
+            metadata={METADATA_USER_ID: str(user_id)},
+            idempotency_key=f"eulen-customer:{user_id}",
+        )
+        if customer_id is None:
+            raise errors.billing_unavailable()
+
+    now = datetime.now(UTC)
+    async with accounts.database.session() as session:
+        await record_identity(
+            session, user_id, customer_id=customer_id, subscription_id=None, creation=False
+        )
+        await give_consent(
+            session,
+            user_id,
+            version=body.wording_version,
+            language=principal.user.preferred_language,
+            tier=held.institution.tier,
+            price=price,
+            at=now,
+        )
+
+    try:
+        card = await runtime.gateway.default_payment_method(customer_id)
+    except StripeUnavailableError:
+        # Whether a card is on file could not be read; offering the setup page is the
+        # answer that is right either way — saving a card again only replaces the default.
+        card = None
+    setup_url: str | None = None
+    if card is None:
+        setup_url = await runtime.gateway.setup_session(
+            customer_id=customer_id,
+            metadata={METADATA_USER_ID: str(user_id), METADATA_PURPOSE: PURPOSE_SEAT_FALLBACK},
+        )
+        if setup_url is None:
+            raise errors.billing_unavailable()
+    return SeatFallbackConsentResponse(consented=True, setup_url=setup_url)
+
+
+@router.delete(
+    "/v1/billing/seat-fallback",
+    summary="Stop your own card keeping your seat's plan",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def withdraw_from_seat_fallback(request: Request, principal: PrincipalDep) -> Response:
+    """Withdraw the consent. Always allowed — switched on or off, on a seat or not — because
+    a student must always be able to say no. The saved card stays; cards are managed in the
+    billing portal.
+
+    **A fallback already charging is ended too**, at its period end (founder, 2026-10-22):
+    the wording promises the student can turn it off, and a consent withdrawn while the
+    charges went on would not be off. They keep the month they paid for; nothing is refunded.
+    If Stripe cannot be reached now, the seat sweep ends it on its next pass.
+    """
+    now = datetime.now(UTC)
+    database = runtime_of(request).database
+    async with database.session() as session:
+        await withdraw_consent(session, principal.user_id, at=now)
+        running = await fallback_in_force(session, await resolve(session, principal.user_id))
+        charge_id = running.id if running is not None else None
+    if charge_id is not None:
+        await end_fallback(database, billing_runtime(request).gateway, charge_id, now=now)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(

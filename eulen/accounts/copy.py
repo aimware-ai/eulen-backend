@@ -684,6 +684,43 @@ touched before they try again.
 
 It names no tier and no price, for `NOT_ENTITLED`'s reason: what a plan costs belongs on the
 pricing surface, not inside a refusal.
+
+**The same refusal answers a second activation key** (founder, 2026-10-22, §32.101): a
+student already covered by a seat that is still paid for is subscribed, and the key they
+hold is left unredeemed for someone it would cover.
+"""
+
+SEAT_FALLBACK_CONSENT_VERSION: Final = "2026-10-22"
+"""The version of `SEAT_FALLBACK_CONSENT` a student agrees to, stored on their consent row.
+
+**A new wording is a new version and a new constant**, never an edit to this one: a consent
+row says which words the student read, and that is only true while those words still exist
+exactly as they were shown.
+"""
+
+SEAT_FALLBACK_CONSENT: Final = LocalisedText(
+    en=(
+        "If your institution doesn't renew your seat, I'll charge your saved card {price} a "
+        "month from the day it ends, so you keep your plan. You can turn this off any time in "
+        "billing settings."
+    ),
+    ar=(
+        "إذا لم يُجدَّد اشتراكك عبر مؤسستك، سأخصم {price} شهريًا من بطاقتك المحفوظة ابتداءً "
+        "من يوم انتهائه، لتبقى خطتك كما هي. يمكنك إيقاف ذلك في أي وقت من إعدادات الفوترة."
+    ),
+)
+"""§19.6's personal-card fallback, in the words a student agrees to (founder, 2026-10-22).
+
+**Approved wording; change it only as a new version** (`SEAT_FALLBACK_CONSENT_VERSION`).
+Three facts and the way out: what triggers the charge, what it is — the monthly price Stripe
+reports for the seat's tier, substituted as `{price}` — and that it keeps the plan, then
+where to switch it off. It names no date and no institution, so a renewal does not make it
+stale; it names the price, so a different price needs a fresh agreement (§32.101). No
+urgency, nothing pre-ticked: the student opts in (`EULEN_VOICE.md` §3.6).
+
+The Arabic avoids gendered verb forms addressed to the student — the passive يُجدَّد and the
+plan as the subject of لتبقى — so one sentence reads correctly for everyone, and names no
+tier, whose Arabic presentation is not authored anywhere yet.
 """
 
 ALREADY_SUBSCRIBED_REDEEM: Final = LocalisedText(

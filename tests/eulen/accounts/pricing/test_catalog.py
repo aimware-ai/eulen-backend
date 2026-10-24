@@ -186,6 +186,26 @@ def test_the_entry_in_force_is_the_latest_that_has_begun() -> None:
         catalog.model_price(key, datetime(2025, 12, 31, tzinfo=UTC))
 
 
+def test_an_entry_is_in_force_from_its_own_effective_instant() -> None:
+    """The boundary belongs to the new entry: `effective_from <= at`, so the instant a price
+    change begins is priced at the new rate and the microsecond before it at the old one.
+
+    Pinned on both sides because an exclusive comparison would move one instant's rate
+    silently, and which way it moved would depend on nothing anyone could see."""
+    catalog = parse(
+        _catalog(
+            _model(effective_from="2026-01-01T00:00:00Z", input_rate="0.06"),
+            _model(effective_from="2026-11-01T00:00:00Z", input_rate="0.08"),
+        )
+    )
+    key = ModelKey("deepinfra", "m", "standard")
+    boundary = datetime(2026, 11, 1, tzinfo=UTC)
+
+    before = catalog.model_price(key, boundary - timedelta(microseconds=1))
+    assert before.input_per_million == Decimal("0.06")
+    assert catalog.model_price(key, boundary).input_per_million == Decimal("0.08")
+
+
 def test_prices_are_never_looked_up_at_a_naive_instant() -> None:
     with pytest.raises(ValueError, match="aware"):
         default_catalog().model_price(CHAT, datetime(2026, 10, 1))
@@ -283,6 +303,111 @@ def test_appending_an_entry_keeps_the_lock_and_lock_pins_it(
     assert catalog_module.main(["--check"]) == 0
     catalog_path.write_text(_catalog(_model(input_rate="0.09")), encoding="utf-8")
     assert catalog_module.main(["--check"]) == 1  # an edit, which the lock refuses
+
+
+def test_a_comment_beside_a_pin_is_not_a_version(tmp_path: Path) -> None:
+    """The header, an indented note and a note trailing a pin are commentary, not versions."""
+    lock_path = tmp_path / "catalog.lock"
+    lock_path.write_text(
+        "# header\n  # an indented note\n0123456789ab  # pinned 2026-10-01\n\nba9876543210\n",
+        encoding="utf-8",
+    )
+
+    assert locked_versions(lock_path) == ("0123456789ab", "ba9876543210")
+
+
+def test_a_lock_line_that_is_not_an_entry_version_is_refused(tmp_path: Path) -> None:
+    lock_path = tmp_path / "catalog.lock"
+    lock_path.write_text("0123456789ab\nnot-a-version\n", encoding="utf-8")
+
+    with pytest.raises(CatalogError, match="not a 12-hex"):
+        locked_versions(lock_path)
+
+
+def test_a_backdated_entry_is_refused_and_the_lock_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entry dated before the one in force reprices instants already charged."""
+    catalog_path = tmp_path / "catalog.toml"
+    lock_path = tmp_path / "catalog.lock"
+    catalog_path.write_text(_catalog(_model()), encoding="utf-8")
+    monkeypatch.setattr(catalog_module, "CATALOG_PATH", catalog_path)
+    monkeypatch.setattr(catalog_module, "LOCK_PATH", lock_path)
+    assert catalog_module.main(["--lock"]) == 0
+    pinned = lock_path.read_text(encoding="utf-8")
+
+    catalog_path.write_text(
+        _catalog(_model(), _model(effective_from="2025-12-01T00:00:00Z", input_rate="0.05")),
+        encoding="utf-8",
+    )
+
+    assert catalog_module.main(["--check"]) == 1
+    assert catalog_module.main(["--lock"]) == 1
+    assert lock_path.read_text(encoding="utf-8") == pinned
+
+
+def test_an_append_leaves_the_instants_it_does_not_cover_at_the_rate_that_priced_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rule protects history in both directions, through the real writer: the appended
+    entry is in force from its own date, and every instant before it still resolves to the
+    entry that priced it.
+
+    That second half is what makes refusing a backdated append a statement about history
+    rather than about tidiness."""
+    catalog_path = tmp_path / "catalog.toml"
+    lock_path = tmp_path / "catalog.lock"
+    catalog_path.write_text(_catalog(_model()), encoding="utf-8")
+    monkeypatch.setattr(catalog_module, "CATALOG_PATH", catalog_path)
+    monkeypatch.setattr(catalog_module, "LOCK_PATH", lock_path)
+    assert catalog_module.main(["--lock"]) == 0
+
+    catalog_path.write_text(
+        _catalog(_model(), _model(effective_from="2026-12-01T00:00:00Z", input_rate="0.05")),
+        encoding="utf-8",
+    )
+    assert catalog_module.main(["--lock"]) == 0
+
+    appended = parse(catalog_path.read_text(encoding="utf-8"))
+    key = ModelKey("deepinfra", "m", "standard")
+    change = datetime(2026, 12, 1, tzinfo=UTC)
+    assert appended.model_price(key, NOW).input_per_million == Decimal("0.06")
+    assert appended.model_price(
+        key, change - timedelta(microseconds=1)
+    ).input_per_million == Decimal("0.06")
+    assert appended.model_price(key, change).input_per_million == Decimal("0.05")
+
+
+def test_a_backdated_vendor_rate_is_refused() -> None:
+    def entry(effective_from: str, usd_per_1000: str = "5") -> str:
+        return f"""
+[[vendor]]
+vendor = "brave"
+effective_from = "{effective_from}"
+usd_per_1000 = "{usd_per_1000}"
+source = "test"
+evidence = "test"
+"""
+
+    original = parse(_catalog(entry("2026-01-01T00:00:00Z")))
+    later = parse(_catalog(entry("2026-01-01T00:00:00Z"), entry("2026-06-01T00:00:00Z")))
+    earlier = parse(_catalog(entry("2026-01-01T00:00:00Z"), entry("2025-06-01T00:00:00Z")))
+
+    assert lock_violations(later, original.versions) == []
+    assert lock_violations(earlier, original.versions)
+    # "strictly later" has a second guard: equality never reaches the lock, because two
+    # entries for one vendor at one instant are the same identity and are refused at load.
+    with pytest.raises(CatalogError, match="two entries effective at"):
+        parse(_catalog(entry("2026-01-01T00:00:00Z"), entry("2026-01-01T00:00:00Z", "6")))
+
+
+def test_a_key_the_catalog_has_never_priced_may_start_at_any_date() -> None:
+    """Readiness refuses to serve a model with no entry in force, so no charge can depend on
+    the date a first entry picks."""
+    original = parse(_catalog(_model()))
+    added = parse(_catalog(_model(), _model(model="other", effective_from="2025-01-01T00:00:00Z")))
+
+    assert lock_violations(added, original.versions) == []
 
 
 def test_the_catalog_is_parsed_once_per_process() -> None:

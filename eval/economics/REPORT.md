@@ -57,7 +57,7 @@ denominated in it, which is why §5 reports what each tier's window buys before 
 
 ### 2.1 The thinking sweep cannot see `w_aux`
 
-`eval/thinking/runs/` holds 756 settled turns through the real turn path, which is the
+`eval/thinking/runs/` holds 982 settled turns through the real turn path, which is the
 largest body of evidence available — but its cost figures come from `credit_ledger`, and a
 ledger row sums only the calls that settled **inside the turn's reservation**: the
 generation and the router. The memory-lifecycle judge runs asynchronously *after* the turn
@@ -332,20 +332,35 @@ per arm, so the number is regenerated with the statistics rather than transcribe
 ### 7.3 The token estimator was accurate in English and wrong in Arabic
 
 Found while reading the calibration run's own logs, which were emitting §8.7's divergence
-warning steadily. Over the 756 settled turns the estimate sat inside the ±10% tolerance on
-93.7% of English turns and **43.1%** of Arabic ones — `reconcile` was warning on a third of
-all production turns, which makes it a signal nobody reads.
+warning steadily. Over the 766 settled turns in `primary` and `holdout`, the estimate sat
+inside the ±10% tolerance on 93.5% of English turns and **43.0%** of Arabic ones —
+`reconcile` was warning on a third of all production turns, which makes it a signal nobody
+reads.
 
 The cause is that `o200k_base` is a stand-in for a vocabulary Eulen does not have, and the
 error is script-dependent. Measured against the live route at five Arabic/Latin mixes, the
-ratio is linear in the Arabic share of a text's letters. `count_text` now applies that
-correction, taking Arabic to 97.6% and the pooled figure to 95.0%.
+ratio is linear in the Arabic share of a text's letters, and the fit — recorded with its
+cross-validation in `eval/thinking/script_ratio.json` — is what `count_text` applies. The
+first run made after the correction, `layout-ab` (216 settled turns), sits at 88.0% of
+English turns and **91.7%** of Arabic ones, 89.8% pooled.
 
 **The direction mattered.** §8.4 truncates region B against this estimate, so an 11%
 under-count packed 11% more context than the system believed into every Arabic turn. It is
 fixed as part of this work rather than filed, and it changes none of the costs measured
-here: the largest estimated input across all 756 turns was 9,380 tokens against a
+here: the largest estimated input across all 982 settled turns was 9,380 tokens against a
 262,144-token budget, so truncation never fired.
+
+**Corrected in place, 2026-10-23, because none of the four figures above reproduced.** As
+first written this section said "756 settled turns", "93.7%" and "43.1%": the runs hold 766
+settled turns and give 93.5% and 43.0%. Its post-correction claim — "taking Arabic to 97.6%
+and the pooled figure to 95.0%" — was never recorded against a run at all; the one that
+exists, `layout-ab`, gives 91.7% and 89.8%. The four numbers are now recomputed from the
+committed rows into `eval/thinking/script_ratio.json` by
+`tests/eulen/inference/test_tokens.py`, so a regenerated run fails that test until the
+artifact is updated; this section is then corrected against the artifact rather than left as
+a transcribed paragraph that reads like a measurement. The same recomputation corrected the
+turn counts this report quotes elsewhere: 766 settled turns in `primary` and `holdout`, not
+756, and 982 across the directory.
 
 ### 7.4 An untracked evidence file was silently truncated mid-run
 
@@ -460,7 +475,7 @@ two messages added — which is precisely the shape a prefix cache rewards. Emit
 passages in front of it invalidated all of it on every grounded turn, and did so most on the
 turns whose history was longest.
 
-Measured over the 756 settled turns already in `eval/thinking/`: **grounded turns cached
+Measured over the 766 settled turns in `primary` and `holdout`: **grounded turns cached
 9.6% of their input, ungrounded turns 34.6%.**
 
 ### 11.2 The fix, and the A/B that measures it

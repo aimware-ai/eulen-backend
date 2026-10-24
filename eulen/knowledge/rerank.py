@@ -208,7 +208,13 @@ class HostedReranker:
     max_retries: int
     http_client: httpx2.AsyncClient | None = None
     record: Callable[[ModelCall], Awaitable[None]] | None = None
-    allowed: Callable[[], Awaitable[bool]] | None = None
+    allowed: Callable[[], Awaitable[str | None]] | None = None
+    """Whether the stage may spend right now: `None` to go ahead, or the reason it may not.
+
+    The reason becomes the recorded outcome (`degraded:<reason>`), so a route with no price
+    and an account the fuse has closed are told apart in the log rather than both reading as
+    an account problem.
+    """
     hedge_seconds: float | None = None
     """How long a request may go unanswered before a duplicate is sent (`_post`); `None`
     sends none."""
@@ -246,8 +252,9 @@ class HostedReranker:
             self._record(1, started, "single")
             return tuple(passages)
         try:
-            if self.allowed is not None and not await self.allowed():
-                self._record(len(passages), started, "degraded:account_unavailable")
+            refusal = await self.allowed() if self.allowed is not None else None
+            if refusal is not None:
+                self._record(len(passages), started, f"degraded:{refusal}")
                 return tuple(passages)
             budget = bounded(self.timeout_seconds, deadline)
             if budget < MINIMUM_RERANK_SECONDS:
@@ -311,7 +318,7 @@ class HostedReranker:
 
         last_status: int | None = None
         for attempt in range(1, self.max_retries + 2):
-            if attempt > 1 and self.allowed is not None and not await self.allowed():
+            if attempt > 1 and self.allowed is not None and await self.allowed() is not None:
                 return None
             occurred_at = datetime.now(UTC)
             try:
@@ -668,7 +675,7 @@ def build(
     max_retries: int = 2,
     http_client: httpx2.AsyncClient | None = None,
     record: Callable[[ModelCall], Awaitable[None]] | None = None,
-    allowed: Callable[[], Awaitable[bool]] | None = None,
+    allowed: Callable[[], Awaitable[str | None]] | None = None,
     hedge_seconds: float | None = None,
 ) -> Reranker:
     """The rerank stage this deployment has (§32.44).

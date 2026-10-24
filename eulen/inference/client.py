@@ -625,6 +625,15 @@ class InferenceRequest:
     differ.
     """
 
+    def tool_payloads(self) -> tuple[dict[str, Any], ...]:
+        """The `tools` array exactly as `payload` sends it (§9.3).
+
+        A method rather than a repeated comprehension so that what metering counts and what
+        the request carries are one expression: an estimate built from a second rendering of
+        the tool declarations would drift from the wire the first time either changed.
+        """
+        return tuple(tool.as_wire() for tool in self.tools)
+
 
 @dataclass(frozen=True, slots=True)
 class Completion:
@@ -1127,7 +1136,7 @@ class InferenceClient:
             "max_tokens": self.output_bound(request),
         }
         if request.tools:
-            body["tools"] = [tool.as_wire() for tool in request.tools]
+            body["tools"] = list(request.tool_payloads())
         if request.temperature is not None:
             body["temperature"] = request.temperature
         if request.response_format is not None:

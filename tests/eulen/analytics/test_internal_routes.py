@@ -29,7 +29,7 @@ from eulen.analytics.router import ADMIN_SIGNATURE_HEADER
 from eulen.analytics.runtime import STATE_ATTRIBUTE as ANALYTICS_STATE
 from eulen.analytics.runtime import AnalyticsRuntime
 from eulen.analytics.signing import SIGNATURE_HEADER
-from tests.conftest import ADMIN_API_SECRET
+from tests.conftest import ADMIN_API_SECRET, admin_signature
 
 TRACK_A_SECRET = "track-a-shared-secret-for-the-suite"
 EVENTS = "/internal/v1/events"
@@ -232,7 +232,14 @@ async def test_track_as_secret_does_not_open_the_export_surface(
 ) -> None:
     """One secret for both would hand Track A the ability to assemble a student's complete
     record."""
-    response = await internal.get(EXPORTS, headers={ADMIN_SIGNATURE_HEADER: signed(TRACK_A_SECRET)})
+    response = await internal.get(
+        EXPORTS,
+        headers={
+            ADMIN_SIGNATURE_HEADER: admin_signature(
+                b"", method="GET", target=EXPORTS, secret=TRACK_A_SECRET
+            )
+        },
+    )
 
     assert response.status_code == 401
 
@@ -267,7 +274,7 @@ async def test_a_requested_export_is_audited_before_it_runs(
         EXPORTS,
         content=raw,
         headers={
-            ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET, raw),
+            ADMIN_SIGNATURE_HEADER: admin_signature(raw, method="POST", target=EXPORTS),
             "Content-Type": "application/json",
         },
     )
@@ -292,7 +299,7 @@ async def test_the_export_request_requires_a_stated_reason(
         EXPORTS,
         content=raw,
         headers={
-            ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET, raw),
+            ADMIN_SIGNATURE_HEADER: admin_signature(raw, method="POST", target=EXPORTS),
             "Content-Type": "application/json",
         },
     )
@@ -343,19 +350,24 @@ async def test_an_export_can_be_read_back_and_listed(
             EXPORTS,
             content=raw,
             headers={
-                ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET, raw),
+                ADMIN_SIGNATURE_HEADER: admin_signature(raw, method="POST", target=EXPORTS),
                 "Content-Type": "application/json",
             },
         )
     ).json()
 
+    one = f"{EXPORTS}/{created['id']}"
     read = await internal.get(
-        f"{EXPORTS}/{created['id']}", headers={ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET)}
+        one, headers={ADMIN_SIGNATURE_HEADER: admin_signature(b"", method="GET", target=one)}
     )
     listed = await internal.get(
         EXPORTS,
         params={"subject_user_id": str(subject)},
-        headers={ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET)},
+        headers={
+            ADMIN_SIGNATURE_HEADER: admin_signature(
+                b"", method="GET", target=f"{EXPORTS}?subject_user_id={subject}"
+            )
+        },
     )
 
     assert read.status_code == 200
@@ -364,12 +376,27 @@ async def test_an_export_can_be_read_back_and_listed(
 
 
 async def test_an_unknown_export_is_not_found(internal: httpx2.AsyncClient) -> None:
+    unknown = f"{EXPORTS}/{uuid.uuid4()}"
     assert (
         await internal.get(
-            f"{EXPORTS}/{uuid.uuid4()}",
-            headers={ADMIN_SIGNATURE_HEADER: signed(ADMIN_API_SECRET)},
+            unknown,
+            headers={ADMIN_SIGNATURE_HEADER: admin_signature(b"", method="GET", target=unknown)},
         )
     ).status_code == 404
+
+
+async def test_a_signed_read_of_one_export_cannot_read_another(
+    internal: httpx2.AsyncClient,
+) -> None:
+    """The export's id is in its path, so a signature over the body alone — empty, on a GET —
+    was a read of any export for the rest of its window. The target is signed now
+    (`eulen.security.signed_requests`)."""
+    signed_for = f"{EXPORTS}/{uuid.uuid4()}"
+    headers = {ADMIN_SIGNATURE_HEADER: admin_signature(b"", method="GET", target=signed_for)}
+
+    replayed = await internal.get(f"{EXPORTS}/{uuid.uuid4()}", headers=headers)
+
+    assert replayed.status_code == 401
 
 
 def test_the_default_reconciliation_window_is_yesterday() -> None:

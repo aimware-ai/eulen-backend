@@ -43,7 +43,9 @@ from eulen.inference.client import (
 from eulen.inference.metered import Turn
 from eulen.inference.reasoning import ReasoningEffort
 from eulen.inference.structured import StructuredOutput
-from eulen.inference.wire import Message
+from eulen.inference.tokens import count_messages, count_tools
+from eulen.inference.tools import ToolDefinition, ToolRegistry, select_tools
+from eulen.inference.wire import Message, serialise
 from tests.eulen.inference.conftest import (
     build_client,
     chunk_payload,
@@ -194,3 +196,41 @@ async def test_a_broken_breaker_does_not_take_a_broken_streams_estimate_with_it(
     assert recorded.cause is AbsorbedCause.FAILED_ACTION
     assert recorded.call.estimated, "the output nobody counted is filed as an estimate"
     assert recorded.call.output_tokens > 0, "what the stream did deliver is filed"
+
+
+# ------------------------------------------------- the abandon path is the hold's figure ---
+
+
+async def test_an_abandoned_call_offering_tools_is_estimated_with_them() -> None:
+    """§20.5's estimate is documented as "the prompt's estimate ... the figure the hold was
+    sized from", and the hold's figure counts the tool array (§9.3).
+
+    `_abandoned_call` is the second place a prompt is priced, and it is not the one the hold
+    goes through, so the tool term can go missing from it while every held call still
+    counts correctly. A tool-bearing action that times out is exactly the call whose bound
+    this line exists to approximate, so the two must price the same prompt the same way.
+    """
+    registry = ToolRegistry()
+    registry.register(
+        ToolDefinition(
+            name="search_corpus",
+            description="Search the student's own sources.",
+            parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+        )
+    )
+    request = InferenceRequest(
+        messages=(Message.user("what are Newton's laws?"),),
+        purpose=Purpose.CHAT,
+        effort=ReasoningEffort.HIGH,
+        tools=select_tools(registry),
+    )
+    turn = _turn(build_client(lambda _: stream_response(STREAM)))
+
+    turn.record_abandoned(request, started=datetime.now(UTC))
+
+    [recorded] = turn.recorded
+    budget = _Budget.settings.inference_attachment_byte_budget
+    messages_only = count_messages(serialise(request.messages, attachment_byte_budget=budget))
+    assert request.tool_payloads(), "the request must actually offer a tool"
+    assert recorded.call.input_tokens == messages_only + count_tools(request.tool_payloads())
+    assert recorded.call.input_tokens > messages_only

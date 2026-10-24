@@ -3,8 +3,12 @@
 A metered product that starts with an unpriced model does one of two things, and both are
 wrong: it charges a student a guessed price, or it serves them for free and leaves the cost
 unrecorded. So pricing is a startup condition rather than a runtime lookup that can fail
-mid-turn: every model the configuration names must have a catalogued price for this
-deployment's provider and tier, or the process refuses to start and says which.
+mid-turn: every model the configuration names must have a catalogued price for the provider
+and tier that bills it, or the process refuses to start and says which. For a model on its
+own route — the rerank stage — that provider is the route's, not the inference account's
+(`eulen.accounts.pricing.routes`); a billed reranker with no price is refused here too,
+because the stage would otherwise serve every turn for free or switch itself off without
+anything saying so.
 
 Vendors are different, and deliberately so. An unpriced *vendor* does not stop the product —
 its capability reports `absent` (§32.44) and the student is served without it, which is the
@@ -18,6 +22,7 @@ from datetime import datetime
 from config.base import AppSettings
 from eulen.accounts.pricing.catalog import ModelKind, PriceCatalog, UnpricedModelError
 from eulen.accounts.pricing.meter import Meter
+from eulen.accounts.pricing.routes import reranker_key
 
 
 class UnpricedConfigurationError(RuntimeError):
@@ -65,6 +70,23 @@ def configuration_problems(settings: AppSettings, catalog: PriceCatalog, at: dat
             problems.append(
                 f"{variable}={model} is catalogued as {price.kind.value}, not {kind.value}"
             )
+    reranker = reranker_key(settings)
+    if reranker is not None:
+        # The rerank route is its own contract, so its key names its own provider
+        # (`eulen.accounts.pricing.routes`) rather than the inference account's.
+        try:
+            priced = catalog.model_price(reranker, at)
+        except UnpricedModelError:
+            problems.append(
+                f"RETRIEVAL_RERANKER_MODEL={reranker.model} "
+                f"({reranker.provider}, {reranker.service_tier})"
+            )
+        else:
+            if priced.kind is not ModelKind.RERANKING:
+                problems.append(
+                    f"RETRIEVAL_RERANKER_MODEL={reranker.model} is catalogued as "
+                    f"{priced.kind.value}, not reranking"
+                )
     return problems
 
 
