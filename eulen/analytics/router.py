@@ -53,13 +53,18 @@ from eulen.analytics.runtime import AnalyticsRuntime, runtime_of
 from eulen.analytics.sender import envelopes
 from eulen.analytics.signing import SIGNATURE_HEADER, verify
 from eulen.data.redis import BROKER_UNAVAILABLE
+from eulen.security.signed_requests import (
+    OPERATOR_SIGNATURE_HEADER,
+    request_target,
+    verify_operator,
+)
 from eulen.worker import queue_for
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/internal/v1", tags=["internal"], include_in_schema=False)
 
-ADMIN_SIGNATURE_HEADER: Final = "X-Eulen-Admin-Signature"
+ADMIN_SIGNATURE_HEADER: Final = OPERATOR_SIGNATURE_HEADER
 """§19.6's operator header, reused rather than a third one invented (§25.4)."""
 
 RUN_ACCOUNT_EXPORT: Final = "run_account_export"
@@ -104,9 +109,18 @@ async def require_operator(
     request: Request,
     signature: Annotated[str | None, Header(alias=ADMIN_SIGNATURE_HEADER)] = None,
 ) -> None:
-    """Refuse anything not signed with the operator secret (§25.4)."""
+    """Refuse anything not signed with the operator secret (§25.4), over this exact
+    request — method, path and query, and body (`eulen.security.signed_requests`). The
+    export's id is in its path, so a signature over the body alone was a read of any
+    export for the rest of its window."""
     runtime = runtime_of(request)
-    if not verify(runtime.admin_secret, signature, await _body(request)):
+    if not verify_operator(
+        runtime.admin_secret,
+        signature,
+        method=request.method,
+        target=request_target(request),
+        body=await _body(request),
+    ):
         logger.warning("Account-export request refused")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
 

@@ -524,13 +524,22 @@ def stripe_signature(
 def admin_signature(
     body: bytes,
     *,
+    method: str,
+    target: str,
     secret: str = ADMIN_API_SECRET,
     timestamp: int | None = None,
 ) -> str:
-    """An `X-Eulen-Admin-Signature` header, in §23.2's scheme."""
+    """An `X-Eulen-Admin-Signature` header over one exact request: its method, its path and
+    query (`target`, as sent), and its body (`eulen.security.signed_requests`).
+
+    Written out rather than imported from the signer, for the reason `stripe_signature` is:
+    a route that passed because both halves were wrong in the same way would prove nothing.
+    """
     issued = int(time.time()) if timestamp is None else timestamp
     signed = hmac.new(
-        secret.encode("utf-8"), f"{issued}.".encode() + body, hashlib.sha256
+        secret.encode("utf-8"),
+        f"{issued}.{method.upper()} {target}.".encode() + body,
+        hashlib.sha256,
     ).hexdigest()
     return f"t={issued},v1={signed}"
 

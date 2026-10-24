@@ -19,6 +19,7 @@ cross-encoder would download half a gigabyte of weights to assert the same thing
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 import time
 import uuid
@@ -144,18 +145,47 @@ async def test_an_unverified_receipt_is_not_recorded_as_measured_or_free(
     assert "cost unverified" in caplog.text
 
 
-async def test_a_closed_account_never_reaches_the_hosted_provider() -> None:
+async def test_a_closed_account_never_reaches_the_hosted_provider(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     def unexpected(_: httpx2.Request) -> httpx2.Response:
         raise AssertionError("A closed account cannot spend.")
 
     stage = hosted(unexpected)
 
-    async def closed() -> bool:
-        return False
+    async def closed() -> str | None:
+        return "account_unavailable"
 
     stage.allowed = closed
+    # Two candidates: one has one order, so the stage answers before it consults `allowed`
+    # and the test would prove nothing about the refusal.
     candidates = [passage("a"), passage("b")]
-    assert await stage.rerank("query", candidates) == tuple(candidates)
+    with caplog.at_level(logging.INFO):
+        assert await stage.rerank("query", candidates) == tuple(candidates)
+
+    assert [getattr(record, "reranker_outcome", None) for record in caplog.records] == [
+        "degraded:account_unavailable"
+    ]
+
+
+async def test_an_unpriced_route_is_recorded_apart_from_a_closed_account(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Both keep the produced order, and the recorded outcome says which: a pricing gap must
+    not read as an account problem."""
+    stage = hosted(lambda _: httpx2.Response(200, json={"scores": [0.1, 0.2], "input_tokens": 1}))
+
+    async def unpriced() -> str | None:
+        return "unpriced"
+
+    stage.allowed = unpriced
+    candidates = [passage("a"), passage("b")]
+    with caplog.at_level(logging.INFO):
+        assert await stage.rerank("query", candidates) == tuple(candidates)
+
+    assert [getattr(record, "reranker_outcome", None) for record in caplog.records] == [
+        "degraded:unpriced"
+    ]
 
 
 async def test_cancellation_records_the_received_usage_before_leaving() -> None:
@@ -760,10 +790,10 @@ async def test_an_account_closed_between_attempts_is_not_retried_and_keeps_its_c
         return httpx2.Response(503, json={"input_tokens": 90})
 
     stage = hosted(answer, retries=2)
-    checks = iter([True, False])
+    checks: list[str | None] = [None, "account_unavailable"]
 
-    async def allowed() -> bool:
-        return next(checks)
+    async def allowed() -> str | None:
+        return checks.pop(0)
 
     charged: list[ModelCall] = []
 

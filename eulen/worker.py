@@ -76,10 +76,13 @@ from eulen.analytics.tinybird import build_cost_ledger_stream
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
 from eulen.billing.jobs import (
     CONTEXT_BILLING,
+    CONTEXT_SEATS,
     process_stripe_event,
+    sweep_institutional_seats,
     sweep_stripe_events,
 )
 from eulen.billing.runtime import BillingRuntime
+from eulen.billing.seats import SeatLifecycle
 from eulen.billing.service import EventProcessor
 from eulen.chat.ingestion import AttachmentIngestor
 from eulen.chat.jobs import STATE_KEY as CONTEXT_CHAT
@@ -439,6 +442,7 @@ APPLICATION_CONTEXT_KEYS: Final = frozenset(
         CONTEXT_HTTP,
         _CONTEXT_REDIS,
         CONTEXT_BILLING,
+        CONTEXT_SEATS,
         CONTEXT_METERING,
         CONTEXT_INFERENCE,
         CONTEXT_KNOWLEDGE,
@@ -543,6 +547,7 @@ QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = {
     JobQueue.SCHEDULED: (
         refresh_disposable_domains,
         sweep_stripe_events,
+        sweep_institutional_seats,
         refresh_retractions,
         run_scheduled_task,
         generate_weekly_recaps,
@@ -827,6 +832,14 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     # from another would be two half-deliveries (`retention/runtime.py`).
     notifier = build_notifier(
         ctx[CONTEXT_DATABASE], agent_notifications, build_mailer(settings, ctx[CONTEXT_HTTP])
+    )
+    # §32.101's seat sweep: the seven-day notice goes out through the same deliverer, and the
+    # fallback charge through the same gateway the webhook path records it with.
+    ctx[CONTEXT_SEATS] = SeatLifecycle(
+        database=ctx[CONTEXT_DATABASE],
+        gateway=gateway,
+        notifier=notifier,
+        fallback_enabled=settings.institutional_card_fallback_enabled,
     )
     ctx[CONTEXT_AGENT] = build_agent_runtime(
         settings,

@@ -44,6 +44,7 @@ from sqlalchemy import select
 
 from eulen.billing.models import StripeEvent
 from eulen.billing.runtime import BillingRuntime
+from eulen.billing.seats import SeatLifecycle
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWorkRepository
 from eulen.security.jobs import CONTEXT_DATABASE
@@ -59,6 +60,22 @@ SWEEP_STRIPE_EVENTS: Final = "sweep_stripe_events"
 
 CONTEXT_BILLING: Final = "billing"
 """Key under which the worker's startup hook parks the billing runtime."""
+
+SWEEP_INSTITUTIONAL_SEATS: Final = "sweep_institutional_seats"
+"""The seat sweep's name (§32.101) — the ARQ registry, `due_work.kind`, and the recurring
+row's `reference`."""
+
+CONTEXT_SEATS: Final = "seats"
+"""Key under which the worker parks the seat sweep's collaborators (`SeatLifecycle`)."""
+
+SEAT_SWEEP_INTERVAL: Final = timedelta(minutes=15)
+"""How often seats are looked at.
+
+A seat ends at an instant a contract names, and nothing about it needs a finer clock than a
+quarter of an hour: a student on a seat that has just ended keeps their plan for at most that
+long while Stripe answers, and for up to `seats.RETRY_WINDOW` while a consented fallback waits
+on a Stripe that does not. The read is a partial-index scan of the accounts on a seat, paged
+by key and bounded by `seats.SWEEP_BUDGET`, which is shorter than this interval."""
 
 SWEEP_INTERVAL: Final = timedelta(minutes=5)
 """How often the sweeper runs.
@@ -272,17 +289,36 @@ async def sweep_stripe_events(ctx: dict[str, Any]) -> int:
     return processed
 
 
+async def sweep_institutional_seats(ctx: dict[str, Any]) -> str:
+    """Notify, end and carry on the seats whose term is ending, and reschedule (§32.101).
+
+    Schedules its successor before any work, for the reason `sweep_stripe_events` gives;
+    every pass inside is idempotent, so a run cut short is finished by the next one.
+    """
+    lifecycle: SeatLifecycle = ctx[CONTEXT_SEATS]
+    database: Database = ctx[CONTEXT_DATABASE]
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        await DueWorkRepository(session).ensure_scheduled(
+            SWEEP_INSTITUTIONAL_SEATS,
+            now + SEAT_SWEEP_INTERVAL,
+            reference=SWEEP_INSTITUTIONAL_SEATS,
+        )
+    report = await lifecycle.sweep(now)
+    logger.info("Institutional seats swept", extra={"seat_sweep": str(report)})
+    return str(report)
+
+
 async def ensure_billing_schedules(database: Database, now: datetime) -> None:
-    """Make sure the sweeper has a pending row (§24.4).
+    """Make sure each billing sweep has a pending row (§24.4).
 
     Called by the dispatcher at startup: a bootstrap on a fresh deployment, and a
     self-heal for a row lost to a job that exhausted its retries. Due immediately, so a
-    restart after an incident collects the backlog rather than waiting five minutes to
-    start.
+    restart after an incident collects the backlog — and ends the seats that ran out while
+    the process was down — rather than waiting an interval to start.
     """
-    async with database.session() as session:
-        inserted = await DueWorkRepository(session).ensure_scheduled(
-            SWEEP_STRIPE_EVENTS, now, reference=SWEEP_STRIPE_EVENTS
-        )
-    if inserted:
-        logger.info("System schedule created", extra={"due_work_kind": SWEEP_STRIPE_EVENTS})
+    for kind in (SWEEP_STRIPE_EVENTS, SWEEP_INSTITUTIONAL_SEATS):
+        async with database.session() as session:
+            inserted = await DueWorkRepository(session).ensure_scheduled(kind, now, reference=kind)
+        if inserted:
+            logger.info("System schedule created", extra={"due_work_kind": kind})

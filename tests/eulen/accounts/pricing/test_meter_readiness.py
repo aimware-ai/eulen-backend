@@ -31,6 +31,10 @@ from eulen.analytics.vendors import Vendor
 NOW = datetime(2026, 10, 1, tzinfo=UTC)
 CHAT = "deepseek-ai/DeepSeek-V4-Flash-0731"
 
+RERANK_PRICED = datetime(2026, 10, 14, tzinfo=UTC)
+"""The first instant the catalog prices the reranker — later than `NOW`, which is what makes a
+rerank problem here a statement about identity rather than about the date."""
+
 
 def meter() -> Meter:
     return Meter(default_catalog(), provider="deepinfra", service_tier="standard")
@@ -161,3 +165,64 @@ def test_another_tier_or_provider_is_unpriced() -> None:
     )
     [problem] = configuration_problems(settings, default_catalog(), NOW)
     assert "priority" in problem
+
+
+# -------------------------------------------------------------- the rerank route ---
+
+
+def test_a_billed_reranker_with_no_price_refuses_startup() -> None:
+    """The stage would otherwise serve every turn for free, or switch itself off silently."""
+    settings = load_settings(Environment.TEST).model_copy(
+        update={
+            "retrieval_reranker_model": "totally/unpriced-reranker",
+            "retrieval_reranker_base_url": "https://api.deepinfra.com/v1",
+        }
+    )
+
+    [problem] = configuration_problems(settings, default_catalog(), NOW)
+
+    assert problem == "RETRIEVAL_RERANKER_MODEL=totally/unpriced-reranker (deepinfra, standard)"
+
+
+def test_the_rerankers_price_comes_from_its_own_route_not_the_inference_provider() -> None:
+    """Text models served elsewhere still bill DeepInfra for the rerank, so the route's
+    provider prices it — pricing it under the text provider's name finds no entry and turns
+    the stage off."""
+    settings = load_settings(Environment.TEST).model_copy(
+        update={
+            "inference_provider": "a-text-provider",
+            "inference_model": CHAT,
+            "retrieval_reranker_model": "Qwen/Qwen3-Reranker-0.6B",
+            "retrieval_reranker_base_url": "https://api.deepinfra.com/v1",
+        }
+    )
+
+    problems = configuration_problems(settings, default_catalog(), RERANK_PRICED)
+
+    assert any("INFERENCE_MODEL" in problem for problem in problems)
+    assert not any("RETRIEVAL_RERANKER_MODEL" in problem for problem in problems)
+
+
+def test_a_reranker_on_a_self_hosted_route_is_not_required_to_be_priced() -> None:
+    """The documented alternative to the hosted route: no per-token bill, so nothing to price."""
+    settings = load_settings(Environment.TEST).model_copy(
+        update={
+            "retrieval_reranker_model": "some/self-hosted-reranker",
+            "retrieval_reranker_base_url": "http://reranker.internal:8080",
+        }
+    )
+
+    assert configuration_problems(settings, default_catalog(), NOW) == []
+
+
+def test_a_reranker_catalogued_as_another_kind_is_refused() -> None:
+    settings = load_settings(Environment.TEST).model_copy(
+        update={
+            "retrieval_reranker_model": "BAAI/bge-m3",
+            "retrieval_reranker_base_url": "https://api.deepinfra.com/v1",
+        }
+    )
+
+    [problem] = configuration_problems(settings, default_catalog(), NOW)
+
+    assert "catalogued as embedding, not reranking" in problem

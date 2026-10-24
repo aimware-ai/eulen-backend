@@ -10,9 +10,9 @@ uv run python -m tools.ledger --report depth    --days 30
 groups the cost-ledger stream by `activity`, so §18.9's inventory of platform-borne and
 development spend reads as a number — every Group D activity summable on its own,
 `product` summable beside them, and the two one `GROUP BY` apart rather than two systems.
-`overhead` groups the same stream by `purpose` over the reservations real turns opened, which
-says what share of a turn's cost is the work around the answer. `depth` says what a turn
-costs as its conversation grows.
+`overhead` splits each turn's cost into its answer, the auxiliary calls §9.4 rule 2 enumerates,
+and the post-turn work no auxiliary purpose names — which says what share of a turn's cost is
+the work around the answer. `depth` says what a turn costs as its conversation grows.
 
 **Neither report invents a figure it could not measure.** An unconfigured or unreachable
 Tinybird produces "unmeasured", never zero: §25.2 exists to convert assumptions into
@@ -53,6 +53,7 @@ import httpx2
 
 from config import Environment, load_settings
 from eulen.accounts.ledger import AUXILIARY_PURPOSES
+from eulen.accounts.metering import MESSAGE_DIAL
 from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.analytics.activity import DEVELOPMENT_ACTIVITIES, Activity
 from eulen.analytics.tinybird import VendorTotals, build_cost_ledger_stream
@@ -209,12 +210,33 @@ def _activity_row(
 
 
 async def overhead(*, days: int) -> tuple[int, dict[str, Any]]:
-    """What the work around real turns cost, beside the turns' own answers (§32.57).
+    """What the work around real turns cost, beside the turns' own answers (§9.4, §11.3).
 
-    **Measured, not estimated.** Every auxiliary call carries the triggering turn's
-    `reservation_id` (§18.6), so the stream separates what a turn's own generation cost
+    **Measured, not estimated.** Every auxiliary and post-turn call carries the triggering
+    turn's `reservation_id` (§18.6), so the stream separates what a turn's own generation cost
     from what the routing, memory and title around it cost — each charged to the student
-    exactly, and this is the share of their charge the answer itself was not.
+    exactly, and `overhead_share` is the part of their charge the answer itself was not.
+
+    **A turn here is a message, not every reservation that spent something.** `turns`, the
+    per-turn calls and the share itself are over `MESSAGE_DIAL` reservations — the actions a
+    student's message opens, and the only ones §11.3 gives a post-turn retention to. A
+    memory-panel embedding, a library indexing run or a writer draft opens a reservation of
+    its own: counting it as a turn would fold work that is the student's own request into a
+    denominator about conversations, and the share would fall as those features were used.
+    Post-turn work carries its turn's action, so it stays on the turn that caused it.
+
+    **Two categories of overhead, reported apart because the product draws two lines.** The
+    auxiliary calls are the five purposes §9.4 rule 2 enumerates. The memory embeddings are
+    post-turn work that no auxiliary purpose can name — an embedding carries `embedding`, a
+    ComputePurpose — so they are `post_turn_cost_usd`, and `overhead_cost_usd` is the two
+    summed. Reporting them under `auxiliary` would use a name the architecture does not give
+    them; reporting them as primary would say the student's answer cost what their remembered
+    fact did.
+
+    Absorbed calls are excluded from all three buckets: they were never part of the student's
+    charge. Rows written before the flag existed are read as not post-turn, so a window
+    spanning the deploy that began recording it counts their embeddings as primary. Nothing
+    can recover a classification that was never recorded.
     """
     settings = load_settings(Environment.LOCAL)
     until = datetime.now(UTC).date()
@@ -226,6 +248,7 @@ async def overhead(*, days: int) -> tuple[int, dict[str, Any]]:
             since=since,
             until=until,
             auxiliary_purposes=frozenset(purpose.value for purpose in AUXILIARY_PURPOSES),
+            turn_actions=frozenset(action.value for action in MESSAGE_DIAL),
         )
 
     if share is None or share.turns == 0:
@@ -239,7 +262,8 @@ async def overhead(*, days: int) -> tuple[int, dict[str, Any]]:
             ),
         }
 
-    total = share.auxiliary_cost_usd + share.primary_cost_usd
+    overhead = share.auxiliary_cost_usd + share.post_turn_cost_usd
+    total = overhead + share.primary_cost_usd
     return EXIT_OK, {
         "report": "overhead",
         "since": since.isoformat(),
@@ -248,16 +272,15 @@ async def overhead(*, days: int) -> tuple[int, dict[str, Any]]:
         "auxiliary_calls": share.auxiliary_calls,
         "auxiliary_calls_per_turn": round(share.auxiliary_calls / share.turns, 3),
         "auxiliary_cost_usd": str(share.auxiliary_cost_usd),
+        "post_turn_calls": share.post_turn_calls,
+        "post_turn_cost_usd": str(share.post_turn_cost_usd),
         "primary_cost_usd": str(share.primary_cost_usd),
-        "auxiliary_share": (
-            str((share.auxiliary_cost_usd / total).quantize(Decimal("0.0001")))
-            if total > 0
-            else None
+        "overhead_cost_usd": str(overhead),
+        "overhead_share": (
+            str((overhead / total).quantize(Decimal("0.0001"))) if total > 0 else None
         ),
-        "auxiliary_credits_per_turn": str(
-            (share.auxiliary_cost_usd / Decimal(share.turns) / CREDIT_USD).quantize(
-                Decimal("0.001")
-            )
+        "overhead_credits_per_turn": str(
+            (overhead / Decimal(share.turns) / CREDIT_USD).quantize(Decimal("0.001"))
         ),
         "purposes_counted": sorted(purpose.value for purpose in AUXILIARY_PURPOSES),
     }

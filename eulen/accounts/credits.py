@@ -639,8 +639,15 @@ class CreditService:
 
     # ----------------------------------------------------------------- pricing ---
 
-    def price_calls(self, reservation: Reservation, calls: Sequence[Recorded]) -> list[Line]:
-        """Price model calls into ledger lines, each at the instant it started."""
+    def price_calls(
+        self, reservation: Reservation, calls: Sequence[Recorded], *, post_turn: bool = False
+    ) -> list[Line]:
+        """Price model calls into ledger lines, each at the instant it started.
+
+        `post_turn` marks the lines as work the turn caused after answering, which its
+        retention pays for (§11.3). It is set by `charge_post_turn` and nowhere else: the
+        same embedding purpose is charged inside a turn where it belongs to the turn, and
+        after one where the retention pays, so only the caller knows which this is."""
         lines: list[Line] = []
         for recorded in calls:
             call = recorded.call
@@ -674,6 +681,7 @@ class CreditService:
                     cached_input_tokens=call.cached_input_tokens,
                     output_tokens=call.output_tokens,
                     estimated=call.estimated,
+                    post_turn=post_turn,
                     provider_request_id=call.provider_request_id,
                 )
             )
@@ -907,6 +915,12 @@ class CreditService:
         cover is debited at once, because the work was the student's whenever it lands.
         Platform lines (a discarded structured attempt) are recorded as Eulen's. The turn's
         own row decides the action and the source it is charged to.
+
+        **Every line is marked post-turn** (`Line.post_turn`), whatever its purpose. The
+        memory judge and the title are recognisable by purpose; the memory embedding is not,
+        because an upload's chunks are embedded under the same one. This is the only place
+        that knows a call was made after its turn answered, so it is where the record of what
+        a retention pays for comes from (§11.3, `LedgerLine.post_turn`).
         """
         if not calls:
             return
@@ -914,7 +928,7 @@ class CreditService:
             entry = await ledger.entry_for(session, reservation_id, lock=True)
             if entry is None:
                 raise LookupError(f"No turn {reservation_id} to charge post-turn work to.")
-            lines = self.price_calls(ledger.reservation_of(entry), calls)
+            lines = self.price_calls(ledger.reservation_of(entry), calls, post_turn=True)
             written = await self._write_late(session, entry, lines, at)
         await self._stream_lines(written, entry.action, dimensions)
 
@@ -1304,6 +1318,7 @@ class CreditService:
                 attribution=line.attribution.value,
                 cause=None if line.cause is None else line.cause.value,
                 estimated=line.estimated,
+                post_turn=line.post_turn,
             )
             for line in lines
         ]

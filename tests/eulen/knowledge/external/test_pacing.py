@@ -10,6 +10,7 @@ clock that the script cannot see.
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Awaitable
 from typing import Any, Final, cast
 
@@ -37,9 +38,16 @@ from eulen.security.ratelimit import TokenBucket
 
 pytestmark = pytest.mark.usefixtures("redis")
 
-VENDOR: Final = "test"
+VENDOR: Final = os.environ.get("PYTEST_XDIST_WORKER", "serial") + "_test"
 """The vendor every case here declares for itself, so a rate can be precise rather than a
-vendor's published one. `POLICIES`' own rows are asserted structurally below."""
+vendor's published one. `POLICIES`' own rows are asserted structurally below.
+
+The worker's name is in it because every case here reserves against the one hash its vendor
+names, and `-n 4 --dist worksteal` runs cases from a single file on different workers at the
+same time: one case's `fresh()` dropped the tokens another had just spent, so which cases
+failed changed on every run — 34 passed at `--dist loadfile`, and 1, 6 and 2 failed on three
+consecutive `--dist worksteal` runs. A worker still runs its own cases one after another, so
+this is the only sharing there was to remove."""
 
 
 def pacer(
@@ -556,10 +564,26 @@ async def test_semantic_scholar_is_admitted_once_a_second_fleet_wide(
         async with gate.reserve("semanticscholar", timeout_seconds=1.0) as decision:
             return decision.allowed
 
+    # The bucket's own clock is pinned an hour ahead of the broker's, so `now > at` never holds
+    # and no token refills between the five calls however long the loop takes to reach them. A
+    # loaded runner once stretched five round trips past the 1.1 s interval and admitted a second
+    # call on the refilled token (issue #34). `tokens` is written with `at` because the script
+    # fills both when it finds the key empty.
+    seconds, microseconds = await cast(Awaitable[tuple[int, int]], redis.client.time())
+    tick = seconds * 1000 + microseconds // 1000
+    await cast(
+        Awaitable[Any],
+        redis.client.hset(key_name, mapping={"tokens": "1", "at": tick + 3_600_000}),
+    )
+
     first = await asyncio.gather(*(ask() for _ in range(5)))
     assert first.count(True) == 1
     assert await ask() is False
-    await asyncio.sleep(1.2)
+
+    # The interval still has to be earned. Moving the stored tick the 1.2 s back a real wait
+    # would have moved it exercises the same refill arithmetic without depending on wall time;
+    # `TIME` itself stays the broker's, as the module docstring requires.
+    await cast(Awaitable[Any], redis.client.hset(key_name, mapping={"at": tick - 1_200}))
     assert await ask() is True
     await cast(Awaitable[Any], redis.client.delete(key_name))
 

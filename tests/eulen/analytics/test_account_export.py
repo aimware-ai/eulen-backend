@@ -87,6 +87,8 @@ EXPECTED_TABLES = {
     "web_search_quota",
     "overage_balances",
     "overage_purchases",
+    "seat_fallback_consents",
+    "seat_fallback_charges",
     # What it said, and what the assistant said back.
     "threads",
     "messages",

@@ -193,6 +193,26 @@ def test_an_uncalibrated_model_is_held_at_its_calls_hard_bounds() -> None:
         )
 
 
+def test_an_uncalibrated_retention_bounds_every_call_it_pays_for() -> None:
+    """The judge, the title, the message embedding and the fact's embedding (§11.3).
+
+    A bound, not a prediction: an embedding consumes a message's tokens rather than a context
+    budget's, so this over-states those two — the safe direction, and one `close_retentions`
+    returns. Under-stating them is what this pins against: left outside the bound, the two
+    embeddings were debited the moment they landed rather than covered by the retention.
+    """
+    settings = load_settings(Environment.TEST)
+    policy = HoldPolicy(settings)
+    bound = bounds.call_bound_usd(
+        _price(),
+        estimated_input_tokens=settings.context_budget_tokens,
+        max_output_tokens=bounds.output_cap(settings, INTERNAL_EFFORT.value),
+    )
+
+    assert policy.retention_usd(_price(), None) == bound * holds.POST_TURN_CALLS
+    assert holds.POST_TURN_CALLS == 4
+
+
 def test_a_retention_covers_the_measured_post_turn_work() -> None:
     policy = HoldPolicy(load_settings(Environment.TEST))
     calibration = calibration_for(CHAT)
@@ -270,11 +290,23 @@ def test_a_record_from_before_the_configuration_was_recorded_still_loads() -> No
 
 def test_every_declared_cost_setting_still_exists() -> None:
     """The fingerprint names settings by field name, so a rename would silently drop one out
-    of the comparison rather than fail — this is the tripwire that stops that."""
+    of the comparison rather than fail — this is the tripwire that stops that.
+
+    The shape is pinned exactly, not as a subset: a name the record carries that the
+    deployment does not is as much a drift as a changed value, so `serving_configuration`
+    and `COST_SETTINGS` must describe the same set of settings.
+    """
     settings = load_settings(Environment.TEST)
 
     for name in holds.COST_SETTINGS:
         assert hasattr(settings, name), name
+    assert set(holds.serving_configuration(settings)) == {
+        "provider",
+        "model",
+        "service_tier",
+        "ladder",
+        *holds.COST_SETTINGS,
+    }
 
 
 def test_the_serving_configuration_carries_the_key_the_ladder_and_the_cost_settings() -> None:
@@ -325,6 +357,32 @@ def test_a_deployment_is_compared_with_the_record_it_holds() -> None:
     [reported] = holds.divergences(restated, changed)
     assert reported.startswith("context_budget_tokens: measured ")
     assert "this deployment" in reported
+
+
+def test_a_setting_the_deployment_no_longer_sets_is_reported_too() -> None:
+    """A record measured under a setting this deployment has retired describes a turn this
+    product can no longer reproduce: it is a difference, not agreement."""
+    calibration = calibration_for(CHAT)
+    assert calibration is not None
+    settings = load_settings(Environment.TEST)
+    declared = {name: getattr(settings, name) for name in holds.COST_SETTINGS}
+    matched = settings.model_copy(update={"inference_model": CHAT.model, **declared})
+    configuration = {
+        **holds.serving_configuration(matched),
+        "retired_output_cap_tokens": 4096,
+    }
+    restated = holds.Calibration(
+        key=calibration.key,
+        measured_on=calibration.measured_on,
+        evidence=calibration.evidence,
+        inputs={**calibration.inputs, "configuration": configuration},
+        turns=calibration.turns,
+        post_turn=calibration.post_turn,
+    )
+
+    [reported] = holds.divergences(restated, matched)
+
+    assert reported == ("retired_output_cap_tokens: measured 4096, this deployment does not set it")
 
 
 def test_a_record_that_names_no_configuration_is_reported_rather_than_compared() -> None:

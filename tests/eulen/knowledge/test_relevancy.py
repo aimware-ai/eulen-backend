@@ -1,10 +1,9 @@
-"""§32.45's Arabic-calibrated answer relevancy.
+"""§32.45's answer relevancy: a graded judgment of how completely an answer answers.
 
-**The scoring itself is `ragas`'s and is not re-tested here** — what is asserted is the two
-things this module changes about the inputs `ragas` is given, because each of them was a
-measured defect and each would be silent if it regressed: a prompt that stopped demanding
-the answer's own language, or a normalisation that started inventing subject matter, would
-both keep producing plausible numbers.
+What is asserted is what each part of the grade does, because each would be silent if it
+regressed: a grade asked against the bare title rather than its question, a value moved off the
+brief's anchors, or a normalisation that started inventing subject matter would all keep
+producing plausible numbers.
 """
 
 from __future__ import annotations
@@ -12,21 +11,30 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from ragas.metrics.collections.answer_relevancy.util import AnswerRelevancePrompt
 
 from eulen.knowledge.evaluation import relevancy
 
 
 class _Llm:
-    """A judge that returns whatever it is told to, recording what it was asked."""
+    """A judge that answers from a script, recording what it was asked."""
 
-    def __init__(self, question: str = "سؤال", *, fails: bool = False) -> None:
+    def __init__(
+        self,
+        question: str = "سؤال",
+        grades: tuple[relevancy.Grade, ...] = ("complete",),
+        *,
+        fails: bool = False,
+    ) -> None:
         self.question = question
+        self.grades = list(grades)
         self.fails = fails
         self.prompts: list[str] = []
 
     async def agenerate(self, prompt: str, model: Any) -> Any:
         self.prompts.append(prompt)
+        if model is relevancy.Coverage:
+            grade = self.grades.pop(0) if len(self.grades) > 1 else self.grades[0]
+            return model(coverage=grade)
         if self.fails:
             raise RuntimeError("the judge is unreachable")
         return model(question=self.question)
@@ -35,35 +43,84 @@ class _Llm:
 def _metric(llm: _Llm) -> relevancy.CalibratedAnswerRelevancy:
     metric = relevancy.CalibratedAnswerRelevancy.__new__(relevancy.CalibratedAnswerRelevancy)
     metric.llm = llm  # type: ignore[assignment]
-    metric.prompt = relevancy.ArabicAwareRelevancePrompt()
     return metric
 
 
-class TestPrompt:
-    def test_the_generation_instruction_demands_the_answers_own_language(self) -> None:
-        """Stock `ragas` instructs and exemplifies only in English, so an Arabic answer
-        produced an English question that was then compared cross-lingually."""
-        assert "SAME LANGUAGE" in relevancy.RELEVANCY_INSTRUCTION
-        assert "Arabic" in relevancy.RELEVANCY_INSTRUCTION
+class TestGrade:
+    async def test_the_score_is_the_mean_of_its_grades_values(self) -> None:
+        llm = _Llm(grades=("complete", "partial", "slight"))
 
-    def test_the_generation_instruction_forbids_a_generic_question(self) -> None:
-        """The largest measured cause: "what is the objective of the mentioned study?"
-        carries none of the subject, so cosine collapsed however relevant the answer was."""
-        assert "SPECIFIC" in relevancy.RELEVANCY_INSTRUCTION
-        assert "What is this study about?" in relevancy.RELEVANCY_INSTRUCTION
+        result = await _metric(llm).ascore("عنوان الدراسة", "إجابة")
 
-    def test_the_generation_instruction_forbids_source_framing(self) -> None:
-        """Questions arrived wrapped in "according to the study" and once a stray `[1]`,
-        diluting the embedding with boilerplate the user's question never had."""
-        assert "according to the study" in relevancy.RELEVANCY_INSTRUCTION
-        assert "[1]" in relevancy.RELEVANCY_INSTRUCTION
+        values = relevancy.COVERAGE_GRADES
+        assert result.value == pytest.approx(
+            (values["complete"] + values["partial"] + values["slight"]) / 3
+        )
 
-    def test_it_replaces_the_stock_instruction_rather_than_appending_to_it(self) -> None:
-        assert relevancy.ArabicAwareRelevancePrompt.instruction != AnswerRelevancePrompt.instruction
-        assert relevancy.ArabicAwareRelevancePrompt().examples == AnswerRelevancePrompt().examples
+    async def test_every_answer_is_graded_the_same_number_of_times(self) -> None:
+        """One verdict let a single sampling decide the score — how `ragas`'s noncommittal gate
+        swung ar-089 between 0.929 and 0.0 (2026-10-22)."""
+        llm = _Llm()
 
-    def test_the_metric_uses_the_calibrated_prompt(self) -> None:
-        assert isinstance(_metric(_Llm()).prompt, relevancy.ArabicAwareRelevancePrompt)
+        await _metric(llm).ascore("عنوان الدراسة", "إجابة")
+
+        graded = [prompt for prompt in llm.prompts if "how completely" in prompt]
+        assert len(graded) == relevancy.GRADES_PER_ANSWER == 3
+
+    async def test_the_answer_is_graded_against_the_question_the_title_stands_for(self) -> None:
+        """A title is not a question; graded against it, every answer looks partial."""
+        llm = _Llm(question="ما أثر التعلم النشط على التحصيل؟")
+
+        await _metric(llm).ascore("أثر التعلم النشط", "إجابة عن الأثر")
+
+        graded = [prompt for prompt in llm.prompts if "how completely" in prompt]
+        assert all("Question: ما أثر التعلم النشط على التحصيل؟" in prompt for prompt in graded)
+        assert all("Answer: إجابة عن الأثر" in prompt for prompt in graded)
+
+    def test_the_ends_keep_the_brief_s_anchors_and_the_middle_keeps_its_order(self) -> None:
+        """The fit moved only the middle three, and could not reorder them: a `slight` answer
+        must never outscore a `partial` one."""
+        values = relevancy.COVERAGE_GRADES
+        assert values["complete"] == 1.0
+        assert values["none"] == 0.0
+        assert values["none"] < values["slight"] <= values["partial"] <= values["mostly"] < 1.0
+
+    def test_the_values_are_the_ones_the_pre_registered_fit_produced(self) -> None:
+        """Pinned so a change to the instrument is a deliberate one that re-validates it
+        (`eval/gold/v2/validation/relevancy/fitted_grades/fit.json`)."""
+        assert relevancy.COVERAGE_GRADES == {
+            "complete": 1.0,
+            "mostly": 0.8,
+            "partial": 0.65,
+            "slight": 0.5,
+            "none": 0.0,
+        }
+
+    def test_the_grade_leaves_truth_and_support_to_faithfulness(self) -> None:
+        """Counting an unsupported claim here as well would score one defect twice."""
+        assert "not whether the answer is true" in relevancy.COVERAGE_INSTRUCTION
+
+    def test_a_decline_is_the_lowest_grade(self) -> None:
+        """The brief: "an answer that declines … is **low relevancy**, because it does not
+        address the question"."""
+        none = next(
+            line for line in relevancy.COVERAGE_INSTRUCTION.splitlines() if line.startswith("none")
+        )
+        assert "declines" in none
+
+    async def test_an_empty_answer_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="response"):
+            await _metric(_Llm()).ascore("عنوان الدراسة", "")
+
+    async def test_an_empty_user_input_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="user_input"):
+            await _metric(_Llm()).ascore("", "إجابة")
+
+    def test_the_judge_is_validated_as_ragas_validates_its_own_metrics(self) -> None:
+        """`BaseMetric` refuses a judge `instructor` cannot drive, so this metric fails where
+        the other three do rather than at its first call."""
+        with pytest.raises(ValueError, match="InstructorLLM"):
+            relevancy.CalibratedAnswerRelevancy(llm=object())  # type: ignore[arg-type]
 
 
 class TestNormalise:
@@ -77,7 +134,7 @@ class TestNormalise:
     async def test_it_sees_the_query_and_never_the_answer(self) -> None:
         """**The property that keeps this from being circular.** If the rewrite could see
         the answer it could smuggle the answer's own words into the text the answer is
-        scored against, and the metric would be grading itself."""
+        graded against, and the metric would be grading itself."""
         llm = _Llm()
 
         await _metric(llm).normalise("عنوان الدراسة")
@@ -86,13 +143,13 @@ class TestNormalise:
         assert "عنوان الدراسة" in llm.prompts[0]
 
     async def test_the_instruction_forbids_changing_the_subject_matter(self) -> None:
-        """Only the *form* may change. A rewrite that enriched the query would score the
+        """Only the *form* may change. A rewrite that enriched the query would grade the
         answer against something the student never asked."""
         assert "Do not add or remove subject matter" in relevancy.NORMALISE_INSTRUCTION
         assert "already a question, return it unchanged" in relevancy.NORMALISE_INSTRUCTION
 
     async def test_a_failed_rewrite_falls_back_to_the_query(self) -> None:
-        """Degrades to exactly what `ragas` ships rather than costing a judgment: the
+        """Degrades to the query as the student wrote it rather than costing a judgment: the
         rewrite is an optimisation, not a requirement."""
         llm = _Llm(fails=True)
 
@@ -102,7 +159,3 @@ class TestNormalise:
         llm = _Llm(question="   ")
 
         assert await _metric(llm).normalise("عنوان الدراسة") == "عنوان الدراسة"
-
-    async def test_an_empty_user_input_is_refused(self) -> None:
-        with pytest.raises(ValueError, match="user_input"):
-            await _metric(_Llm()).ascore("", "إجابة")

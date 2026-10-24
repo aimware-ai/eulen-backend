@@ -465,8 +465,12 @@ async def test_the_register_reports_no_measurement_when_the_stream_does_not_answ
 async def test_the_overhead_is_the_share_of_a_turns_cost_its_answer_was_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Every auxiliary call is charged to its turn exactly, so this is a measured share and
-    nothing more: what the routing, memory and title around the answers cost."""
+    """Every auxiliary and post-turn call is charged to its turn exactly, so this is a measured
+    share and nothing more: what the work around the answers cost.
+
+    The two categories stay apart in the payload — the auxiliary purposes are the
+    architecture's five, and the memory embeddings are post-turn work no purpose can name — so
+    `overhead` is their sum and the reader can see which part moved."""
     monkeypatch.setattr(
         ledger, "load_settings", lambda _environment: load_settings(Environment.TEST)
     )
@@ -479,7 +483,9 @@ async def test_the_overhead_is_the_share_of_a_turns_cost_its_answer_was_not(
                     "turns": 10,
                     "auxiliary_calls": 30,
                     "auxiliary_cost_usd": "0.02",
-                    "primary_cost_usd": "0.08",
+                    "post_turn_calls": 10,
+                    "post_turn_cost_usd": "0.02",
+                    "primary_cost_usd": "0.06",
                 }
             ]
         ),
@@ -488,9 +494,12 @@ async def test_the_overhead_is_the_share_of_a_turns_cost_its_answer_was_not(
     status, payload = await ledger.overhead(days=30)
 
     assert status == ledger.EXIT_OK
-    assert payload["auxiliary_share"] == "0.2000"
+    assert payload["auxiliary_cost_usd"] == "0.02"
+    assert payload["post_turn_cost_usd"] == "0.02"
+    assert payload["overhead_cost_usd"] == "0.04"
+    assert payload["overhead_share"] == "0.4000"
     assert payload["auxiliary_calls_per_turn"] == 3.0
-    assert payload["auxiliary_credits_per_turn"] == "2.000"
+    assert payload["overhead_credits_per_turn"] == "4.000"
     assert set(payload["purposes_counted"]) == {
         "router",
         "memory_lifecycle",
