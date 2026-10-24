@@ -131,8 +131,13 @@ def test_a_lowercase_address_is_told_how_to_be_written() -> None:
 
 
 def test_a_value_the_file_format_cannot_hold_is_refused_when_written() -> None:
-    with pytest.raises(content.ContentValidationError, match="control character"):
+    with pytest.raises(content.ContentValidationError, match="the file cannot carry"):
         _write(_sheet(_tab("S", A1="bad\x00text")))
+    # `U+FFFE` is well-formed Python and invalid XML. Accepted here, it was stored and then
+    # silently exported without it — the value the student wrote and the value the file held
+    # were not the same one.
+    with pytest.raises(content.ContentValidationError, match="the file cannot carry"):
+        _write(_sheet(_tab("S", A1="bad" + chr(0xFFFE) + "text")))
     with pytest.raises(content.ContentValidationError, match="characters"):
         _write(_sheet(_tab("S", A1="x" * (content.EXCEL_MAX_CELL_TEXT + 1))))
 
@@ -179,6 +184,22 @@ def test_legacy_tab_names_are_shortened_and_kept_distinct() -> None:
 
     assert len(names) == 4
     assert len({name.casefold() for name in names}) == 4
+    assert all(len(name) <= content.EXCEL_MAX_SHEET_NAME for name in names)
+
+
+def test_a_legacy_tab_name_is_shortened_without_leaving_a_bad_end_character() -> None:
+    """Clean-up ran before the cut, so shortening a name could expose a trailing apostrophe
+    or space — the two characters Excel's own rules forbid at either end."""
+    names = load_workbook(
+        io.BytesIO(
+            render_sheet_xlsx(
+                _model(_sheet(_tab("a" * 30 + "'x", A1=1), _tab("b" * 30 + " y", A1=2)))
+            )
+        )
+    ).sheetnames
+
+    assert len(names) == 2
+    assert all(not name.endswith(("'", " ")) for name in names), names
     assert all(len(name) <= content.EXCEL_MAX_SHEET_NAME for name in names)
 
 

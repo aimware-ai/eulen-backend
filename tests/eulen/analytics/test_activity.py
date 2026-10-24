@@ -242,7 +242,8 @@ async def test_every_activity_is_summable_on_its_own_over_a_seeded_stream() -> N
     totals = await stream(totals_transport(seeded)).activity_totals(
         since=date(2026, 8, 6), until=date(2026, 9, 6)
     )
-    by_activity = {total.activity: total for total in totals}
+    assert totals is not None
+    by_activity = {total.activity: total for total in totals.classified}
 
     bakeoff = by_activity[Activity.OCR_BAKEOFF]
     # 1,204 pages at Azure S0's published $10 per 1,000 — a dollar figure where there used
@@ -257,7 +258,7 @@ async def test_every_activity_is_summable_on_its_own_over_a_seeded_stream() -> N
     assert by_activity[Activity.LOAD_TEST].calls == 128
     assert by_activity[Activity.LOAD_TEST].real_cost_usd == Decimal("0.2487")
     # Product, vendor and development cost summable together, on one stream.
-    assert sum(total.real_cost_usd for total in totals) == Decimal("12.5242")
+    assert sum(total.real_cost_usd for total in totals.classified) == Decimal("12.5242")
 
 
 async def test_unpriced_vendor_units_are_reported_beside_the_dollar_total() -> None:
@@ -282,7 +283,8 @@ async def test_unpriced_vendor_units_are_reported_beside_the_dollar_total() -> N
         )
     ).activity_totals(since=date(2026, 9, 1), until=date(2026, 9, 6))
 
-    (measured,) = totals
+    assert totals is not None
+    (measured,) = totals.classified
     assert measured.real_cost_usd == Decimal(0)
     assert measured.unpriced_vendor_units == 400
     assert not measured.fully_priced
@@ -308,11 +310,44 @@ async def test_historical_token_rows_still_count_as_model_calls() -> None:
     assert "cost_kind = ''" in str(captured["query"])
 
 
-async def test_an_unrecognised_activity_is_skipped_rather_than_folded_into_a_known_one() -> None:
-    """A row written by a newer build is not a row to misattribute.
+async def test_a_transcription_call_is_counted_because_its_dollars_are() -> None:
+    """A speech call is on the provider's key as surely as a token call is.
 
-    Coercing it into `product` would silently move somebody else's spend into the
-    product's column, which is the failure the closed enum exists to prevent.
+    `real_cost_usd` sums every row, so an activity that transcribed audio reported dollars
+    for calls its `calls` count did not include — a register line whose total and whose
+    volume disagreed, with the shape responsible invisible in both. `audio_seconds` is the
+    measure that makes the count readable, on the same rule a vendor call carries
+    `vendor_units`.
+    """
+    totals = await stream(
+        totals_transport(
+            [
+                {
+                    "activity": "product",
+                    "model_calls": 3,
+                    "transcription_calls": 2,
+                    "audio_seconds": 84,
+                    "vendor_calls": 1,
+                    "real_cost_usd": "0.0410",
+                }
+            ]
+        )
+    ).activity_totals(since=date(2026, 9, 1), until=date(2026, 9, 6))
+
+    assert totals is not None
+    (measured,) = totals.classified
+    assert measured.calls == 6
+    assert (measured.model_calls, measured.transcription_calls, measured.vendor_calls) == (3, 2, 1)
+    assert measured.audio_seconds == 84
+
+
+async def test_an_unrecognised_activity_is_reported_not_folded_into_a_known_one() -> None:
+    """A row this build cannot name is neither coerced nor dropped.
+
+    Coercing it into `product` would silently move somebody else's spend into the product's
+    column, which is the failure the closed enum exists to prevent. Dropping it is the other
+    error and the subtler one: the register's total then understated the window by exactly
+    that row while every line of it still read as correct.
     """
     totals = await stream(
         totals_transport(
@@ -323,7 +358,68 @@ async def test_an_unrecognised_activity_is_skipped_rather_than_folded_into_a_kno
         )
     ).activity_totals(since=date(2026, 9, 1), until=date(2026, 9, 6))
 
-    assert [total.activity for total in totals] == [Activity.PRODUCT]
+    assert totals is not None
+    assert [total.activity for total in totals.classified] == [Activity.PRODUCT]
+    assert totals.classified[0].real_cost_usd == Decimal("0.1")
+    (unnamed,) = totals.unclassified
+    assert (unnamed.activity, unnamed.calls, unnamed.real_cost_usd) == (
+        "some_future_experiment",
+        9,
+        Decimal("9.9"),
+    )
+
+
+async def test_a_row_from_before_the_dimension_existed_is_reported_as_unclassified() -> None:
+    """The empty name is not an unknown activity — it is the population that predates the
+    dimension.
+
+    Tinybird backfills a new String column with `""`, which is the shape `model_totals`
+    already reports as an empty model name. Every row the ledger recorded before `activity`
+    reached the datasource carries it, so dropping those rows discarded a whole stretch of
+    history from the register rather than one experiment's spend — and the two populations
+    stay distinguishable only because the raw value is carried rather than a label invented
+    for it.
+    """
+    totals = await stream(
+        totals_transport(
+            [
+                {"activity": "", "model_calls": 4_000, "real_cost_usd": "1.25"},
+                {"activity": "product", "model_calls": 1, "real_cost_usd": "0.1"},
+            ]
+        )
+    ).activity_totals(since=date(2026, 8, 1), until=date(2026, 9, 1))
+
+    assert totals is not None
+    assert [total.activity for total in totals.classified] == [Activity.PRODUCT]
+    (historical,) = totals.unclassified
+    assert historical.activity == ""
+    assert (historical.calls, historical.real_cost_usd) == (4_000, Decimal("1.25"))
+
+
+async def test_the_register_total_is_the_sum_of_what_it_can_name_and_what_it_cannot() -> None:
+    """Nothing is dropped and nothing is double-counted, so the window adds up.
+
+    The dollars are on the provider's key whichever activity wrote them, so the register's
+    total has to equal the sum of every row the query returned — including the ones it has
+    no line for. That equality is the property the unclassified tuple exists to restore.
+    """
+    totals = await stream(
+        totals_transport(
+            [
+                {"activity": "product", "model_calls": 10, "real_cost_usd": "0.5"},
+                {"activity": "load_test", "model_calls": 5, "real_cost_usd": "0.25"},
+                {"activity": "", "model_calls": 7, "real_cost_usd": "0.125"},
+                {"activity": "ocr_bakeoff", "vendor_calls": 2, "real_cost_usd": "0.0625"},
+            ]
+        )
+    ).activity_totals(since=date(2026, 9, 1), until=date(2026, 9, 6))
+
+    assert totals is not None
+    every = [row.real_cost_usd for row in totals.classified] + [
+        row.real_cost_usd for row in totals.unclassified
+    ]
+    assert sum(every, Decimal(0)) == Decimal("0.9375")
+    assert len(every) == 4
 
 
 async def test_an_unconfigured_stream_reports_no_measurement_rather_than_zero() -> None:
@@ -334,7 +430,7 @@ async def test_an_unconfigured_stream_reports_no_measurement_rather_than_zero() 
         await stream(transport, configured=False).activity_totals(
             since=date(2026, 9, 1), until=date(2026, 9, 6)
         )
-        == ()
+        is None
     )
 
 

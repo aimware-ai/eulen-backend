@@ -27,6 +27,12 @@ spend, so every line carries `unpriced_vendor_units` beside it and the report's 
 against four thousand unpriced pages would be making exactly the claim this whole mechanism
 was built to stop it making.
 
+**And spend the register cannot name is reported beside it, not dropped.** A row whose
+`activity` predates the dimension, or was written by a build newer than this one, has no
+register line to sit on. It appears under `unclassified` with its own dollars and the units
+behind them, so the window's total stays the sum of what the report prints — a register that
+skipped it understated the window while every line of it still read as correct.
+
 **Every report measures and applies nothing.** A student is charged exactly what each call
 cost (§18.6), so none of these figures feeds a charge; they are what a founder reads to
 decide whether routing, remembering and titling have grown relative to answering, and
@@ -90,9 +96,26 @@ async def register(*, days: int) -> tuple[int, dict[str, Any]]:
                     "same fact as nothing having been spent."
                 ),
             }
-        totals = await stream.activity_totals(since=since, until=until)
+        register_ = await stream.activity_totals(since=since, until=until)
         vendors = await stream.vendor_totals(since=since, until=until)
 
+    if register_ is None or vendors is None:
+        # Configured but did not answer. Distinct from the branch above and from an empty
+        # window: the stream exists and could not be read, so every figure below would be
+        # a fabricated zero — and `fully_priced` a claim nothing supports.
+        return EXIT_UNMEASURED, {
+            "report": "register",
+            "since": since.isoformat(),
+            "until": until.isoformat(),
+            "error": (
+                "§25.2's stream is configured but did not answer, so this window cannot be "
+                "reported. A register of zeros would assert that nothing was spent, which "
+                "is a different fact from having measured nothing."
+            ),
+        }
+
+    totals = register_.classified
+    unclassified = register_.unclassified
     measured = {total.activity: total for total in totals}
     by_activity: dict[Activity, list[VendorTotals]] = {}
     for row in vendors:
@@ -107,7 +130,12 @@ async def register(*, days: int) -> tuple[int, dict[str, Any]]:
         ),
         Decimal(0),
     )
-    unpriced = sum(total.unpriced_vendor_units for total in totals)
+    unclassified_cost = sum((row.real_cost_usd for row in unclassified), Decimal(0))
+    # Both populations, because the units under an activity this build cannot name are as
+    # unpriced as any other — and `fully_priced` is a claim about the whole window.
+    unpriced = sum(total.unpriced_vendor_units for total in totals) + sum(
+        row.unpriced_vendor_units for row in unclassified
+    )
     return EXIT_OK, {
         "report": "register",
         "since": since.isoformat(),
@@ -118,6 +146,19 @@ async def register(*, days: int) -> tuple[int, dict[str, Any]]:
         "activities": [_activity_row(activity, measured, by_activity) for activity in Activity],
         "product_cost_usd": str(product.real_cost_usd if product is not None else Decimal(0)),
         "development_cost_usd": str(development),
+        # Beside the two totals, never inside them: this spend is real and belongs to the
+        # window, and it is neither the product's cost nor development's. A reader adding
+        # up the register needs it or the sum silently understates what was spent.
+        "unclassified": [
+            {
+                "activity": row.activity,
+                "calls": row.calls,
+                "real_cost_usd": str(row.real_cost_usd),
+                "unpriced_vendor_units": row.unpriced_vendor_units,
+            }
+            for row in unclassified
+        ],
+        "unclassified_cost_usd": str(unclassified_cost),
         # The honesty flag on the whole report. False means the two totals above are
         # understated, and the per-activity `vendors` lists say by how much and on what.
         "fully_priced": unpriced == 0,
@@ -133,10 +174,10 @@ def _activity_row(
 ) -> dict[str, Any]:
     """One line of the register, zeroed where the activity has not run.
 
-    Both cost shapes on one line, counted apart and summed together: `real_cost_usd` is the
-    activity's whole bill, and the token and vendor columns say what it was spent on. The
-    `vendors` list decomposes the second half by who charged for it, which is what makes a
-    vendor figure checkable against a published price rather than merely reported.
+    Every cost shape on one line, counted apart and summed together: `real_cost_usd` is the
+    activity's whole bill, and the token, second and vendor columns say what it was spent
+    on. The `vendors` list decomposes the vendor half by who charged for it, which is what
+    makes a vendor figure checkable against a published price rather than merely reported.
     """
     total = measured.get(activity)
     lines = vendors.get(activity, [])
@@ -148,6 +189,8 @@ def _activity_row(
         "input_tokens": total.input_tokens if total is not None else 0,
         "cached_input_tokens": total.cached_input_tokens if total is not None else 0,
         "output_tokens": total.output_tokens if total is not None else 0,
+        "transcription_calls": total.transcription_calls if total is not None else 0,
+        "audio_seconds": total.audio_seconds if total is not None else 0,
         "vendor_calls": total.vendor_calls if total is not None else 0,
         "vendors": [
             {

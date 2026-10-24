@@ -445,12 +445,18 @@ class ActivityTotals:
     together, so a per-user breakdown would be a different question answered by the
     Postgres ledger.
 
-    **`real_cost_usd` spans both cost shapes and the measures beneath it do not.** "How
+    **`real_cost_usd` spans every cost shape and the measures beneath it do not.** "How
     much did activity X cost" has one answer in dollars, which is the question §18.9 asks;
-    "how many tokens" and "how many vendor units" are two different questions about two
-    different populations, and a single `calls` count over both would be the third. So the
-    calls are split, the measures are not mixed, and the totals add up in the one column
-    where adding them up means something.
+    "how many tokens", "how many seconds" and "how many vendor units" are three questions
+    about three populations, and a single `calls` count over all of them would be a fourth.
+    So the calls are split, the measures are not mixed, and the totals add up in the one
+    column where adding them up means something.
+
+    **Transcription is counted, because its dollars are in `real_cost_usd`.** A speech call
+    billed by the second is a model-key call — the same population `model_totals` reconciles
+    against a provider's invoice — and it was the one shape `calls` left out while the
+    dollar column counted its spend. Its measure is `audio_seconds`, on the same rule as a
+    vendor call's `vendor_units`.
     """
 
     activity: Activity
@@ -458,6 +464,8 @@ class ActivityTotals:
     input_tokens: int
     cached_input_tokens: int
     output_tokens: int
+    transcription_calls: int
+    audio_seconds: int
     vendor_calls: int
     vendor_units: int
     unpriced_vendor_units: int
@@ -471,21 +479,66 @@ class ActivityTotals:
     """
 
     real_cost_usd: Decimal
-    """Every priced row's dollars, both shapes together. Understated by whatever
+    """Every priced row's dollars, all shapes together. Understated by whatever
     `unpriced_vendor_units` counts, and never silently: see that field."""
 
     @property
     def calls(self) -> int:
-        """Billed calls of both shapes.
+        """Billed calls of every shape.
 
-        A property rather than a stored column, so it cannot drift from its two parts.
+        A property rather than a stored column, so it cannot drift from its parts.
         """
-        return self.model_calls + self.vendor_calls
+        return self.model_calls + self.transcription_calls + self.vendor_calls
 
     @property
     def fully_priced(self) -> bool:
         """Whether `real_cost_usd` accounts for everything this activity consumed."""
         return self.unpriced_vendor_units == 0
+
+
+@dataclass(frozen=True, slots=True)
+class UnclassifiedTotals:
+    """Spend the stream holds under an `activity` this build cannot name (§18.9, §32.72).
+
+    **The rows the register used to drop.** `activity` reached the datasource after the
+    stream had already been recording, and Tinybird backfills a new String column with the
+    empty string — the same shape `model_totals` reports as an empty model name. A row
+    from a build newer than this one lands here too, because a value nobody here has heard
+    of is not a value to coerce. So `activity` is the raw string: `""` says the row
+    predates the dimension, and any other value names a member this deployment lacks.
+
+    **Reported rather than skipped, because the dollars are real.** They are on the
+    provider's key like every other call's, and a register that omitted them disagreed
+    with `daily_totals` over the same window while every line of it still looked right.
+    Folding them into a named activity would be worse: that is somebody else's spend
+    appearing in that activity's column, which is the one error the closed enum exists to
+    prevent.
+
+    **The measures a register line cannot be read without, and no more.** Nobody can
+    attribute this spend, so a token and vendor-unit breakdown would be detail about a
+    population with no name; what reconciles the register's total is the dollars, the
+    calls behind them, and whether any of those units went unpriced.
+    """
+
+    activity: str
+    calls: int
+    real_cost_usd: Decimal
+    unpriced_vendor_units: int
+
+
+@dataclass(frozen=True, slots=True)
+class ActivityRegister:
+    """§18.9's register over a window: what it can name, and what it cannot (§32.72).
+
+    **Two tuples rather than one, so the split is in the type.** A single tuple would let a
+    caller build `{row.activity: row}` — the shape the register's own report is assembled
+    with — and key an unnamed row under a string no `Activity` member equals, which is how
+    somebody's spend gets misattributed by whoever reads it next. `unclassified` is
+    reported beside the register's lines and is never merged into one.
+    """
+
+    classified: tuple[ActivityTotals, ...]
+    unclassified: tuple[UnclassifiedTotals, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -734,7 +787,7 @@ class CostLedgerStream:
             real_cost_usd=Decimal(str(row.get("real_cost_usd") or "0")),
         )
 
-    async def activity_totals(self, *, since: date, until: date) -> tuple[ActivityTotals, ...]:
+    async def activity_totals(self, *, since: date, until: date) -> ActivityRegister | None:
         """§18.9's register over a window, one row per `activity` (§32.72).
 
         **This is what turns the register from an inventory into a number.** Every Group D
@@ -746,26 +799,36 @@ class CostLedgerStream:
         `until` is inclusive, because the caller thinks in whole days and a half-open
         upper bound on a date is the kind of off-by-one nobody notices in an aggregate.
 
-        Returns an empty tuple when Tinybird is not configured or does not answer, which
-        a caller reports as "no measurement" rather than as "no spend". The two are not
-        the same fact and a zero would assert the wrong one.
+        **`None` when the sink is unconfigured or does not answer, an empty register when it
+        answered and the window held no rows.** The two are not the same fact — "nothing was
+        spent" is a measurement, "nothing could be read" is not — and answering both with
+        nothing let the register print a total of zero and `fully_priced: true` for a stream
+        it had failed to read. Same rule `daily_totals` already states for the same reason.
 
-        **Both cost shapes, counted apart and summed together.** The dollar column spans
-        every row because that is the question; the token and unit columns are computed
-        with `sumIf`/`countIf` over each shape's own rows, so a vendor call contributes no
-        tokens and a model call contributes no units. A plain `sum(input_tokens)` over a
-        mixed population would still be right — a vendor row carries zero — but stating the
-        restriction makes the row's meaning independent of that coincidence, and it is what
-        keeps `model_calls` from counting page reads.
+        **Every row is in one of the register's two tuples, and the total is the sum of
+        both.** A row whose `activity` this build cannot name used to be dropped, which
+        understated the window by exactly that much without saying so; it is now reported as
+        unclassified instead. See `UnclassifiedTotals` for why neither skipping nor folding
+        it into a known activity is an option.
+
+        **Every cost shape, counted apart and summed together.** The dollar column spans
+        every row because that is the question; the token, second and unit columns are
+        computed with `sumIf`/`countIf` over each shape's own rows, so a vendor call
+        contributes no tokens and a model call contributes no units. A plain
+        `sum(input_tokens)` over a mixed population would still be right — a vendor row
+        carries zero — but stating the restriction makes the row's meaning independent of
+        that coincidence, and it is what keeps `model_calls` from counting page reads.
         """
         if not self.is_configured:
-            return ()
+            return None
 
         query = (
             f"SELECT activity, countIf({MODEL_CALL_ROWS}) AS model_calls, "
             f"sumIf(input_tokens, {MODEL_CALL_ROWS}) AS input_tokens, "
             f"sumIf(cached_input_tokens, {MODEL_CALL_ROWS}) AS cached_input_tokens, "
             f"sumIf(output_tokens, {MODEL_CALL_ROWS}) AS output_tokens, "
+            f"countIf(cost_kind = '{CostKind.TRANSCRIPTION.value}') AS transcription_calls, "
+            f"sumIf(audio_seconds, cost_kind = '{CostKind.TRANSCRIPTION.value}') AS audio_seconds, "
             f"countIf(cost_kind = '{CostKind.VENDOR_CALL.value}') AS vendor_calls, "
             "sum(vendor_units) AS vendor_units, "
             "sum(unpriced_vendor_units) AS unpriced_vendor_units, "
@@ -777,17 +840,32 @@ class CostLedgerStream:
         )
         rows = await self._rows(query)
         if rows is None:
-            return ()
+            return None
 
         totals: list[ActivityTotals] = []
+        unclassified: list[UnclassifiedTotals] = []
         for row in rows:
             name = str(row.get("activity") or "")
             if name not in set(Activity):
-                # A value this deployment does not know is a row written by a newer
-                # build, not a value to coerce into `product`. Skipping it keeps the
-                # register honest about what it can classify; folding it into a known
-                # member would silently misattribute somebody else's spend.
-                logger.warning("Unrecognised cost activity skipped", extra={"activity": name})
+                # Two populations, and neither is a value to coerce into `product`: folding
+                # either in would silently misattribute somebody else's spend, and skipping
+                # it left these dollars out of a total that read as complete.
+                if name:
+                    logger.warning("Unrecognised cost activity", extra={"activity": name})
+                unclassified.append(
+                    UnclassifiedTotals(
+                        activity=name,
+                        # The same definition `ActivityTotals.calls` uses: billed calls of
+                        # every shape together.
+                        calls=(
+                            int(row.get("model_calls") or 0)
+                            + int(row.get("transcription_calls") or 0)
+                            + int(row.get("vendor_calls") or 0)
+                        ),
+                        real_cost_usd=Decimal(str(row.get("real_cost_usd") or "0")),
+                        unpriced_vendor_units=int(row.get("unpriced_vendor_units") or 0),
+                    )
+                )
                 continue
             totals.append(
                 ActivityTotals(
@@ -796,15 +874,17 @@ class CostLedgerStream:
                     input_tokens=int(row.get("input_tokens") or 0),
                     cached_input_tokens=int(row.get("cached_input_tokens") or 0),
                     output_tokens=int(row.get("output_tokens") or 0),
+                    transcription_calls=int(row.get("transcription_calls") or 0),
+                    audio_seconds=int(row.get("audio_seconds") or 0),
                     vendor_calls=int(row.get("vendor_calls") or 0),
                     vendor_units=int(row.get("vendor_units") or 0),
                     unpriced_vendor_units=int(row.get("unpriced_vendor_units") or 0),
                     real_cost_usd=Decimal(str(row.get("real_cost_usd") or "0")),
                 )
             )
-        return tuple(totals)
+        return ActivityRegister(classified=tuple(totals), unclassified=tuple(unclassified))
 
-    async def vendor_totals(self, *, since: date, until: date) -> tuple[VendorTotals, ...]:
+    async def vendor_totals(self, *, since: date, until: date) -> tuple[VendorTotals, ...] | None:
         """What each activity consumed from each vendor over a window (§18.9 Groups C, F).
 
         **The breakdown that makes a vendor-billed figure checkable.** `activity_totals`
@@ -816,11 +896,13 @@ class CostLedgerStream:
         Restricted to vendor rows. A model call has no vendor, and grouping it under the
         empty string would invent a seventh vendor named nothing.
 
-        Empty tuple for an unconfigured or unreachable sink, on the same "no measurement is
-        not no spend" rule as every other read here.
+        `None` for an unconfigured or unreachable sink and `()` for one that answered with
+        no vendor rows, on the same rule `activity_totals` states: the register reads this
+        to decide `fully_priced`, and an empty tuple for a failed read would let it call an
+        unreadable window fully priced.
         """
         if not self.is_configured:
-            return ()
+            return None
 
         query = (
             "SELECT activity, vendor, vendor_unit, count() AS calls, "
@@ -836,7 +918,7 @@ class CostLedgerStream:
         )
         rows = await self._rows(query)
         if rows is None:
-            return ()
+            return None
 
         totals: list[VendorTotals] = []
         for row in rows:
@@ -868,15 +950,19 @@ class CostLedgerStream:
             )
         return tuple(totals)
 
-    async def model_totals(self, *, since: date, until: date) -> tuple[ModelTotals, ...]:
+    async def model_totals(self, *, since: date, until: date) -> tuple[ModelTotals, ...] | None:
         """Each served model's consumption and catalogued cost over a window.
 
         Rows written before the stream carried a model have none and are grouped under an
         empty name rather than dropped, so the invoice comparison shows how much of the
-        window predates the dimension. Empty where the stream cannot be read.
+        window predates the dimension.
+
+        `None` where the stream cannot be read, `()` where it answered and held no rows: the
+        invoice comparison would otherwise state that a readable window recorded nothing,
+        which is a divergence rather than a missing measurement.
         """
         if not self.is_configured:
-            return ()
+            return None
         query = (
             "SELECT provider, model, count() AS calls, "
             "sum(input_tokens) AS input_tokens, "
@@ -892,7 +978,7 @@ class CostLedgerStream:
         )
         rows = await self._rows(query)
         if rows is None:
-            return ()
+            return None
         return tuple(
             ModelTotals(
                 provider=str(row.get("provider") or ""),

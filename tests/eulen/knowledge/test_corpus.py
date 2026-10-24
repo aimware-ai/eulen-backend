@@ -17,6 +17,7 @@ asked with a real model on Tier 2's schedule.
 
 from __future__ import annotations
 
+import json
 import math
 import uuid
 from dataclasses import replace
@@ -27,6 +28,8 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.analytics import streams
+from eulen.data.engine import Database
 from eulen.knowledge import corpus, events, ranking
 from eulen.knowledge.models import (
     EMBEDDING_DIMENSIONS,
@@ -715,6 +718,103 @@ async def test_the_no_provider_selected_reason_is_storable(session: AsyncSession
     stored = (await session.execute(select(RetrievalEvent))).scalars().one()
     assert stored.state is CapabilityState.NOT_CHECKED
     assert stored.not_checked_reason is NotCheckedReason.NO_PROVIDER_SELECTED
+
+
+async def _a_committed_generation(database: Database) -> uuid.UUID:
+    """A generation row, which `retrieval_events` has a foreign key to.
+
+    Committed rather than pending, so the tests below can open their own transaction over
+    it and still reach the after-commit seam — the `session` fixture's transaction is open
+    for the whole test, and an append registered inside it would be sent at teardown,
+    after every assertion had run.
+    """
+    from eulen.accounts.models import User
+    from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole, Thread
+
+    async with database.session() as session:
+        user = User(email=f"streamed-{uuid.uuid4().hex}@example.edu.jo")
+        session.add(user)
+        await session.flush()
+        thread = Thread(user_id=user.id)
+        session.add(thread)
+        await session.flush()
+        message = Message(
+            thread_id=thread.id,
+            role=MessageRole.ASSISTANT,
+            content="",
+            branch_root_id=uuid.uuid4(),
+            sequence=0,
+        )
+        session.add(message)
+        await session.flush()
+        generation = Generation(
+            user_id=user.id,
+            message_id=message.id,
+            status=GenerationStatus.COMPLETE,
+            purpose="chat",
+            reasoning_effort="high",
+        )
+        session.add(generation)
+        await session.flush()
+        return generation.id
+
+
+def _consulted() -> Consultation:
+    return Consultation(
+        outcomes=(
+            SourceOutcome(source=SourceKind.BOOK_LIBRARY, rung=1, state=CapabilityState.OK),
+            SourceOutcome(source=SourceKind.ACADEMIC, rung=3, state=CapabilityState.EMPTY),
+        )
+    )
+
+
+async def test_the_stream_append_waits_for_the_transaction_to_commit(
+    database: Database,
+) -> None:
+    """§25.2's posture on §10.11's write path: measuring must not hold or fail the turn.
+
+    `record` runs before a grounded turn's first token. Awaiting the append there held the
+    caller's transaction — its connection and every row it had written — open across a
+    third party's latency for up to `INGEST_TIMEOUT`, and made the sink able to abort a
+    turn, which §25.2 says it can never do. Registered on the after-commit seam, nothing
+    leaves the process while the transaction is open, and the append travels with the
+    commit that justified it.
+    """
+    from tests.eulen.analytics.test_streams import built, capturing
+
+    generation_id = await _a_committed_generation(database)
+    transport, seen = capturing()
+    streams.register_streams(built(transport))
+    try:
+        async with database.session() as session:
+            assert await events.record(session, generation_id, _consulted()) == 2
+            assert seen == [], "registered, not sent, while the transaction is still open"
+
+        assert [datasource for datasource, _ in seen] == ["eulen_retrieval_events"]
+        streamed = [json.loads(line) for line in seen[0][1].splitlines()]
+        assert [row["source"] for row in streamed] == ["book_library", "academic"]
+        assert {row["generation_id"] for row in streamed} == {str(generation_id)}
+    finally:
+        streams.register_streams(None)
+
+
+async def test_a_rolled_back_transaction_appends_nothing(database: Database) -> None:
+    """The other half of after-commit: the append is registered, not sent, so it leaves
+    with the rows that justified it rather than describing a turn that never happened."""
+    from tests.eulen.analytics.test_streams import built, capturing
+
+    generation_id = await _a_committed_generation(database)
+    transport, seen = capturing()
+    streams.register_streams(built(transport))
+    try:
+        with pytest.raises(RuntimeError):
+            async with database.session() as session:
+                await events.record(session, generation_id, _consulted())
+                raise RuntimeError("the turn failed after its telemetry was written")
+
+        assert seen == []
+    finally:
+        streams.register_streams(None)
 
 
 async def test_an_ungrounded_turn_writes_nothing(session: AsyncSession) -> None:

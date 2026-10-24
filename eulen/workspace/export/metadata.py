@@ -21,7 +21,7 @@ EXPORT_AUTHOR: Final = "Eulen"
 """The creator every exported artifact names, in place of the library that wrote it."""
 
 _APPLICATION: Final = re.compile(rb"<Application>.*?</Application>", re.DOTALL)
-"""`docProps/app.xml`'s application element, which `openpyxl` fills with its own name."""
+"""`docProps/app.xml`'s application element, which every Office writer names itself in."""
 
 
 def _times(properties: Any, now: datetime) -> None:
@@ -63,11 +63,15 @@ def stamp_xlsx(workbook: Any, *, now: datetime | None = None) -> None:
 def rewrite_application(data: bytes, *, application: str = EXPORT_AUTHOR) -> bytes:
     """`data` as an OOXML package whose `docProps/app.xml` names `application`.
 
-    `openpyxl` writes "Microsoft Excel Compatible / Openpyxl x.y" into `docProps/app.xml` and
-    exposes no property for it — `workbook.properties` covers `docProps/core.xml` only — so the
-    package is rewritten to say Eulen wrote it. §8.5's rule that no outward-facing string names
-    a technology, applied to the one place a library insisted on naming itself. Every other part
-    of the package is copied byte-for-byte, in order, so the archive stays valid.
+    **The core properties are not enough, in any of the three formats.** `docProps/core.xml`
+    holds the creator and the dates; `docProps/app.xml` holds a second, separate identity in
+    its `<Application>` element, and none of the libraries exposes a property for it —
+    `workbook.properties`, `document.core_properties` and `presentation.core_properties` all
+    cover the core part only. What sits there is whatever template they start from, so a
+    file handed in still says "Microsoft Macintosh Word" or "Microsoft Excel Compatible /
+    Openpyxl x.y" under its details, naming a technology the student never used (§8.5).
+    The package is rewritten to say Eulen wrote it. Every other part is copied byte-for-byte,
+    in order, so the archive stays valid.
     """
     source = zipfile.ZipFile(io.BytesIO(data))
     output = io.BytesIO()

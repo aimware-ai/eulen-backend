@@ -14,8 +14,8 @@ properties §24.3 requires of all of them:
 
 from __future__ import annotations
 
-import contextlib
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -41,7 +41,7 @@ from eulen.analytics.sender import OutboxSender
 from eulen.analytics.streams import AnalyticsStreams, TinybirdStream
 from eulen.analytics.tinybird import CostLedgerStream
 from eulen.data.engine import Database
-from eulen.data.objects import ObjectStorage
+from eulen.data.objects import ObjectStorage, ObjectStorageNotConfiguredError
 from eulen.data.redis import RedisConnection
 from eulen.data.scheduling import DueWork
 
@@ -62,6 +62,22 @@ def unconfigured_streams(client: httpx2.AsyncClient) -> AnalyticsStreams:
         retrieval=TinybirdStream(client, api_url=None, token=None, datasource="retrieval"),
         usage=TinybirdStream(client, api_url=None, token=None, datasource="usage"),
     )
+
+
+class CapturingUsage(TinybirdStream):
+    """A usage sink that records each batch the rollup would append and sends nothing.
+
+    `unconfigured_streams` cannot tell "appended nothing" from "appended and skipped",
+    which is exactly the difference a duplicated rollup turns on.
+    """
+
+    def __init__(self, client: httpx2.AsyncClient) -> None:
+        super().__init__(client, api_url=None, token=None, datasource="usage")
+        self.batches: list[tuple[Any, ...]] = []
+
+    async def append(self, *rows: Any) -> bool:
+        self.batches.append(rows)
+        return True
 
 
 def collaborators(
@@ -148,11 +164,12 @@ async def test_the_health_snapshot_emits_one_event_per_window(
     event rather than two — `Outbox.record`'s own note about a natural idempotency key."""
     jobs = collaborators(database, database_settings)
 
-    await analytics_jobs.snapshot_health(context(jobs))
-    # The second run collides on the derived `event_id`. That primary-key violation *is*
-    # the idempotency mechanism working, so it is suppressed rather than handled.
-    with contextlib.suppress(Exception):
-        await analytics_jobs.snapshot_health(context(jobs))
+    first = await analytics_jobs.snapshot_health(context(jobs))
+    # The second run re-derives the same `event_id`, and recording it again is a no-op
+    # rather than a primary-key violation: the outbox owns the idempotency, so a job that
+    # runs twice — a redelivery, a retry, a dispatcher that restarted — does not have to
+    # survive an `IntegrityError` to stay correct.
+    assert await analytics_jobs.snapshot_health(context(jobs)) == first
 
     async with database.session() as reread:
         rows = list(
@@ -383,11 +400,20 @@ async def test_a_retry_of_one_rollup_pass_does_not_duplicate_its_event(
     )
     await session.commit()
 
-    await analytics_jobs.roll_usage_windows(context(collaborators(database, api_settings)))
-    # The collision on the derived id is the idempotency mechanism working, so it is
-    # suppressed rather than handled — as the health snapshot's test notes for its own id.
-    with contextlib.suppress(Exception):
-        await analytics_jobs.roll_usage_windows(context(collaborators(database, api_settings)))
+    capture = CapturingUsage(accepting())
+    jobs = collaborators(database, api_settings)
+    jobs = replace(jobs, streams=replace(jobs.streams, usage=capture))
+
+    await analytics_jobs.roll_usage_windows(context(jobs))
+
+    # The second pass re-derives the same event id, and that has to be a no-op rather than
+    # a collision: the stream append and §18.8's notice run after the event is recorded
+    # precisely because neither can be replayed — the stream has no dedupe key, and the
+    # notice is promised once per student, per pool, per window.
+    assert await analytics_jobs.roll_usage_windows(context(jobs)) == "1"
+
+    assert len(capture.batches) == 1
+    assert len(capture.batches[0]) == 2, "both pools, once"
 
     async with database.session() as reread:
         events = list(
@@ -446,6 +472,74 @@ async def test_an_unknown_subject_closes_the_audit_row_with_a_reason(
         assert stored is not None
         assert stored.status is AccountExportStatus.FAILED
         assert stored.error_reason == "subject_not_found"
+
+
+async def test_a_failed_export_records_its_reason_when_the_queue_gives_up(
+    database: Database, session: AsyncSession, database_settings: Any
+) -> None:
+    """§24.3's durable failure record, written by the attempt that is actually the last.
+
+    The job re-raises so the queue retries, and re-raising is what makes the session it
+    ran in roll back — so a `fail()` flushed into that session goes with it and leaves the
+    row exactly as it was found. This asserts the reason survives the raise.
+
+    Unconfigured storage is the failure: the archive assembles and cannot be stored.
+    """
+    subject = User(email="export@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(subject)
+    await session.flush()
+    row = AccountExport(
+        subject_user_id=subject.id,
+        requested_by="ops@aimware",
+        reason="investigation",
+        status=AccountExportStatus.REQUESTED,
+    )
+    session.add(row)
+    await session.commit()
+
+    jobs = collaborators(database, database_settings)
+    with pytest.raises(ObjectStorageNotConfiguredError):
+        await analytics_jobs.run_account_export(
+            {**context(jobs), "job_try": jobs.max_tries}, str(row.id)
+        )
+
+    async with database.session() as reread:
+        stored = await reread.get(AccountExport, row.id)
+        assert stored is not None
+        assert stored.status is AccountExportStatus.FAILED
+        assert stored.error_reason == "ObjectStorageNotConfiguredError"
+
+
+async def test_an_earlier_failed_attempt_leaves_the_export_reopenable(
+    database: Database, session: AsyncSession, database_settings: Any
+) -> None:
+    """A failure the queue will retry must not close the audit row.
+
+    `account_export.run` treats a `failed` row as finished, so recording the failure on
+    every attempt would turn one transient fault into a permanently failed export: the
+    remaining attempts would find the closed row and do nothing.
+    """
+    subject = User(email="retry@example.edu.jo", email_verified_at=datetime.now(UTC))
+    session.add(subject)
+    await session.flush()
+    row = AccountExport(
+        subject_user_id=subject.id,
+        requested_by="ops@aimware",
+        reason="investigation",
+        status=AccountExportStatus.REQUESTED,
+    )
+    session.add(row)
+    await session.commit()
+
+    jobs = collaborators(database, database_settings)
+    with pytest.raises(ObjectStorageNotConfiguredError):
+        await analytics_jobs.run_account_export({**context(jobs), "job_try": 1}, str(row.id))
+
+    async with database.session() as reread:
+        stored = await reread.get(AccountExport, row.id)
+        assert stored is not None
+        assert stored.status is AccountExportStatus.REQUESTED
+        assert stored.error_reason is None
 
 
 async def test_a_finished_export_is_returned_untouched(

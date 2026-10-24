@@ -1384,18 +1384,32 @@ class TurnRunner:
         list keeps the failures, because §25.3 monitors the verification failure rate and a
         record of only successes would report zero forever.
 
+        **Every attempt contributes to that list, not only the last.** The first attempt's
+        failures are the whole reason a regeneration happened, and keeping only the final
+        attempt's spans hid them from §25.3 — the metric saw the corrected answer's clean
+        citations and none of the evidence that the correction was needed. A span checked
+        in both attempts is kept once: `verify` is a deterministic substring test on the
+        same chunk and the same words, so the two rows would differ in nothing.
+
         The regeneration is **platform cost** (§18.9 Group B): it is Eulen's own error rather
         than the student's request, so it is recorded as `CITATION_REGENERATION`, moves no
         bucket, and is made only while the student's absorbed budget can cover it.
         """
-        checked: tuple[citation_rules.Citation, ...] = ()
+        checked: dict[tuple[uuid.UUID | None, str, int, int], citation_rules.Citation] = {}
         current = answer
         for attempt in range(1, MAX_CITATION_ATTEMPTS + 1):
             verification = await self._verify(current, grounding)
             citation_rules.log_outcome(verification, attempt=attempt)
-            checked = verification.citations
+            for citation in verification.citations:
+                # Keyed by the span itself rather than by list position: the same words in
+                # the same chunk are the same citation, and `verify` is a deterministic
+                # substring test, so a repeat carries the same outcome and a second row
+                # would be the same span counted twice.
+                checked[
+                    (citation.chunk_id, citation.quote, citation.char_start, citation.char_end)
+                ] = citation
             if verification.passed:
-                return citation_rules.strip_bare(current), checked
+                return citation_rules.strip_bare(current), tuple(checked.values())
             if attempt == MAX_CITATION_ATTEMPTS:
                 break
             corrected = await self._regenerate(
@@ -1418,7 +1432,7 @@ class TurnRunner:
             "the answer is released uncited",
             extra={"generation_id": str(prepared.generation_id)},
         )
-        return citation_rules.strip_all(current), citation_rules.withdrawn(checked)
+        return citation_rules.strip_all(current), citation_rules.withdrawn(tuple(checked.values()))
 
     async def _verify(
         self, answer: str, grounding: retrieval.Grounding

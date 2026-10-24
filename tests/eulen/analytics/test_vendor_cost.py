@@ -272,7 +272,8 @@ class TestAggregation:
             )
         ).activity_totals(since=date(2026, 9, 1), until=date(2026, 9, 21))
 
-        (measured,) = totals
+        assert totals is not None
+        (measured,) = totals.classified
         assert measured.calls == 90
         assert measured.model_calls == 4 and measured.vendor_calls == 86
         assert measured.input_tokens == 1_000 and measured.vendor_units == 1_204
@@ -294,6 +295,8 @@ class TestAggregation:
 
         query = str(captured["query"])
         assert "sumIf(input_tokens, (cost_kind = 'model_call' OR cost_kind = ''))" in query
+        assert "countIf(cost_kind = 'transcription') AS transcription_calls" in query
+        assert "sumIf(audio_seconds, cost_kind = 'transcription') AS audio_seconds" in query
         assert "countIf(cost_kind = 'vendor_call') AS vendor_calls" in query
 
     async def test_vendor_totals_decompose_an_activity_by_who_charged_for_it(self) -> None:
@@ -315,6 +318,7 @@ class TestAggregation:
             )
         ).vendor_totals(since=date(2026, 9, 1), until=date(2026, 9, 21))
 
+        assert totals is not None, "the transport answered, so this read cannot be unmeasured"
         (line,) = totals
         assert line.vendor is Vendor.AZURE_DOCUMENT_INTELLIGENCE
         assert line.unit is VendorUnit.PAGE

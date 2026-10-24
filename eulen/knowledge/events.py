@@ -11,11 +11,12 @@ monitors the distribution of these states for exactly that reason, and a distrib
 missing its `not_checked` rows would show a stable mix while the descent quietly stopped
 consulting anything.
 
-**Writing these must not be able to fail a turn.** The answer has already streamed by the
-time this runs; a telemetry write that raised would turn a successful, grounded, verified
-answer into an error the student sees. Failure is logged and swallowed, which is the same
-posture §25.2's cost stream takes for the same reason — measuring work is not allowed to
-gate it.
+**Writing these must not be able to fail a turn.** On the chat path this runs before the
+first token, with the reservation already taken and the student waiting; the evaluation
+harness calls it once the answer has streamed. Either way a telemetry write that raised
+would turn a working turn into an error the student sees. Failure is logged and swallowed,
+which is the same posture §25.2's cost stream takes for the same reason — measuring work is
+not allowed to gate it.
 """
 
 from __future__ import annotations
@@ -23,10 +24,12 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime
+from functools import partial
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.analytics.streams import RetrievalTelemetry, record_retrieval_events
+from eulen.data.engine import queue_after_commit
 from eulen.knowledge.models import RetrievalEvent
 from eulen.knowledge.sources import Consultation
 
@@ -49,8 +52,16 @@ async def record(
 
     **The same rows also stream to §4.5's retrieval-telemetry sink** (Phase 12). Postgres
     answers "what did this turn consult"; the stream is what makes §25.3's capability-state
-    *distribution* — a question about millions of turns — answerable at all. The append is
-    after the flush and cannot fail it, on the same posture the rest of this module takes.
+    *distribution* — a question about millions of turns — answerable at all.
+
+    **The append is registered on the session's after-commit seam, not awaited here.** This
+    function runs before a grounded turn's first token, and awaiting the append there would
+    hold the caller's transaction — its connection and every row it has written — open
+    across a third party's latency for up to `INGEST_TIMEOUT`, on a request a student is
+    waiting on. Registering it leaves the transaction to the rows and sends the copy once
+    the caller commits; `queue_after_commit` is the route `CreditService._queue_lines`
+    already takes for the cost ledger, and a transaction that rolls back leaves nothing to
+    append.
     """
     for outcome in consultation.outcomes:
         session.add(
@@ -67,22 +78,31 @@ async def record(
     if consultation.outcomes:
         await session.flush()
         at = datetime.now(UTC)
-        await record_retrieval_events(
-            *(
-                RetrievalTelemetry(
-                    occurred_at=at,
-                    generation_id=str(generation_id),
-                    source=outcome.source.value,
-                    rung=outcome.rung,
-                    state=str(getattr(outcome.state, "value", outcome.state)),
-                    latency_ms=outcome.latency_ms,
-                    result_count=outcome.result_count,
-                    not_checked_reason=outcome.not_checked_reason,
-                )
-                for outcome in consultation.outcomes
+        telemetry = tuple(
+            RetrievalTelemetry(
+                occurred_at=at,
+                generation_id=str(generation_id),
+                source=outcome.source.value,
+                rung=outcome.rung,
+                state=str(getattr(outcome.state, "value", outcome.state)),
+                latency_ms=outcome.latency_ms,
+                result_count=outcome.result_count,
+                not_checked_reason=outcome.not_checked_reason,
             )
+            for outcome in consultation.outcomes
         )
+        queue_after_commit(session, partial(_append, telemetry))
     return len(consultation.outcomes)
+
+
+async def _append(rows: tuple[RetrievalTelemetry, ...]) -> None:
+    """Append one turn's rows, once the transaction that recorded them has committed.
+
+    The sink's answer is whether the append was sent. Nothing is waiting on it — the rows it
+    mirrors are already durable — so it is dropped rather than returned into a callback slot
+    that has no caller.
+    """
+    await record_retrieval_events(*rows)
 
 
 async def record_safely(
@@ -102,6 +122,9 @@ async def record_safely(
     could not be persisted", which is precisely the outcome this function exists to
     prevent. `begin_nested` issues a `SAVEPOINT` and rolls back to it, leaving the caller's
     transaction exactly as it was.
+
+    The stream append needs none of this: `record` registers it after the commit, so it
+    cannot abort the transaction whatever it does (§25.2).
     """
     try:
         async with session.begin_nested():
