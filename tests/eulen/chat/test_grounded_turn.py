@@ -233,6 +233,36 @@ async def test_the_detected_language_is_stored_on_the_students_message(
 # ------------------------------------------------------- §10.12 through the stack ---
 
 
+async def test_a_number_without_a_quotation_never_reaches_the_student(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """Founder decision 2026-10-23: a number follows only a quotation. The verified quotation
+    keeps its number; the number after the paraphrase is gone from every frame, and so is the
+    space before it."""
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+            answers=['It says "separates the chromosomes" [1, p. 41], and then it rests [1].'],
+        ),
+    )
+    await _corpus(runtime)
+    identity.issue("bare-marker", email="baremarker@example.edu.jo")
+    thread = await _thread(api, "bare-marker")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("bare-marker"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    assert '"separates the chromosomes" [1, p. 41]' in answered.text
+    assert "then it rests." in answered.text
+    assert "rests [1]" not in answered.text
+    stored = await _citations(runtime)
+    assert [row.verified for row in stored] == [True]
+
+
 async def test_a_fabricated_citation_never_reaches_the_student(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
 ) -> None:

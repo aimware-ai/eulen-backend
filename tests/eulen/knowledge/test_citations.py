@@ -233,6 +233,44 @@ def test_stripping_several_citations_leaves_the_earlier_ones_intact() -> None:
     assert '"one"' in citations.strip_all(answer)
 
 
+class TestBareMarkers:
+    """A number with no quotation in front of it names a passage and shows nothing in it that
+    can be checked (`EULEN_UX_BLUEPRINT.md` §6.2: "not a bare citation number"). Founder
+    decision 2026-10-23: none reaches a student."""
+
+    def test_a_number_after_a_paraphrase_goes_and_the_words_stay(self) -> None:
+        assert citations.strip_bare("Cells divide into two [1]. Then they rest.") == (
+            "Cells divide into two. Then they rest."
+        )
+
+    def test_a_quoted_citation_keeps_its_number(self) -> None:
+        answer = 'It "divides the nucleus" [1], and the cell then rests [2].'
+
+        assert (
+            citations.strip_bare(answer) == 'It "divides the nucleus" [1], and the cell then rests.'
+        )
+
+    def test_a_page_marker_goes_in_either_language(self) -> None:
+        assert citations.strip_bare("Mitosis [2, p. 14] ends.") == "Mitosis ends."
+        assert citations.strip_bare("الانقسام [1، ص 3] ينتهي.") == "الانقسام ينتهي."
+
+    def test_an_index_in_code_or_after_a_word_is_not_a_marker(self) -> None:
+        answer = "Use `items[2]` here, then data[0]:\n```\nreturn [1]\n```\nand f(x)[3]."
+
+        assert citations.strip_bare(answer) == answer
+
+    def test_a_line_break_before_a_marker_is_kept(self) -> None:
+        assert citations.strip_bare("A claim.\n[1] Next line.") == "A claim.\n Next line."
+
+    def test_strip_all_removes_bare_markers_too(self) -> None:
+        """Its contract is every marker; a bare one surviving it would be a number the
+        student sees on an answer released uncited."""
+        answer = 'A claim [3], and "a quote" [1].'
+
+        assert "[" not in citations.strip_all(answer)
+        assert '"a quote"' in citations.strip_all(answer)
+
+
 def test_an_answer_with_no_citations_passes() -> None:
     """Not a loophole: §10.12's terminal degradation *is* an explicitly uncited answer, so
     treating "no citations" as a failure would make the fallback unreachable."""

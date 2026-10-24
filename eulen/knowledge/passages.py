@@ -9,8 +9,9 @@ each passage's own text with a number, its source's plain-language description a
 document title and page, and — where nothing was retrieved — `NOTHING_FOUND` plus one
 `STATE_NOTES` sentence per source that was consulted.
 
-**Token effect:** the framing is about 210 tokens (213 by `inference.context`'s count; 182
-before the 2026-10-22 rule that the label line above a passage is not quotable); the passages
+**Token effect:** the framing is about 250 tokens (213 by `inference.context`'s count before
+the 2026-10-23 rule that a number follows only a quotation, which adds 35; 182 before the
+2026-10-22 rule that the label line above a passage is not quotable); the passages
 are whatever was retrieved, bounded by `retrieval_top_k` and by §8.4's priority-4 truncation,
 so on the order of 2,000–4,000 tokens on a grounded turn at eight passages and near zero on an
 ungrounded one. The framing earns its cost twice over: `CITATION_INSTRUCTION` is what
@@ -84,7 +85,9 @@ CITATION_INSTRUCTION: Final = (
     'words" [2, p. 14]. Only cite a number listed below, only quote words that are '
     "actually in the passage you cite, and never cite a page other than the one that "
     "passage came from. The line above each passage, naming its kind of source and its "
-    "title, describes the passage and is not part of it, so never quote it."
+    "title, describes the passage and is not part of it, so never quote it. Put a number "
+    "only straight after words you quote: never after a paraphrase or a summary, where it "
+    "would point to a passage without showing what in it you used."
 )
 """What makes §10.12's guarantee checkable in code rather than promised in a prompt.
 
@@ -105,6 +108,13 @@ Eulen's description, not the document's text, and verification checks a quotatio
 the chunk's text. A model quoting the label therefore cannot verify. One replay of the
 uncited gold answers showed it quoting "peer-reviewed or preprint literature" (the academic
 rung's own description) as passage 2, twice, until the answer was released uncited.
+
+**A number follows only a quotation** (founder decision, 2026-10-23). A number after a
+paraphrase names a passage without saying what in it supports the claim, and nothing can check
+it. `EULEN_UX_BLUEPRINT.md` §6.2 promises "not a bare citation number, a genuinely checkable
+reference". The 2026-10-22 gold answers held 927 such numbers in 177 of 211 answers, 844 of
+them after a paraphrased claim, against 385 quoted citations. `citations.strip_bare` removes any
+that are still written, so what a student receives carries only verified numbers.
 
 **ASCII brackets and Western digits in both languages, deliberately.** §22.1 makes Arabic
 an equal language and this instruction is read for Arabic turns too; asking for `[٢]`

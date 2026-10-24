@@ -402,7 +402,8 @@ _CITED_ANSWERS: Final = (
     "الانقسام «يحافظ على عدد الصبغيات» [1، ص 3] و“يختزل” [2] بينما «بلا مرجع» ليس استشهادًا.",
     'A term in "scare quotes" stays, and so does a bare [3].',
 )
-"""Answers in every citation form the module parses, and two it must leave alone."""
+"""Answers in every citation form the module parses, a quotation with no number it must leave
+alone, and a bare number it must remove (`strip_bare`, since 2026-10-23)."""
 
 
 def _citations_sends(module: Any) -> dict[str, Any]:
@@ -462,6 +463,9 @@ def _citations_sends(module: Any) -> dict[str, Any]:
                     for citation in module.extract(answer)
                 ],
                 "uncited": module.strip_all(answer),
+                # What a verified answer releases: its bare numbers removed, where the module
+                # removes them.
+                "verified": module.strip_bare(answer) if hasattr(module, "strip_bare") else None,
             }
             for answer in _CITED_ANSWERS
         ],

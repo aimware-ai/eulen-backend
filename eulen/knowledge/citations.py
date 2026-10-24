@@ -330,9 +330,44 @@ def strip_all(answer: str) -> str:
     "A second violation degrades to an explicitly uncited answer rather than shipping a
     fabricated citation." This is the mechanical half of that; the honest half is that no
     `message_citations` row survives as verified, so nothing downstream renders a source
-    for a claim that has none.
+    for a claim that has none. Bare markers go too (`strip_bare`): every marker means every
+    one.
     """
-    return strip(answer, extract(answer))
+    return strip_bare(strip(answer, extract(answer)))
+
+
+_BARE_MARKER: Final = re.compile(
+    rf"(?<![\w\]\)])\[\s*\d+\s*(?:[,،]\s*{_PAGE_PREFIXES}\s*\d+\s*)?\]", re.IGNORECASE
+)
+"""A citation number: `[2]` or `[2, p. 14]`. Not straight after a word, a bracket or a
+parenthesis, so `items[2]` and `f(x)[1]` are not markers."""
+
+_CODE: Final = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
+"""Fenced and inline code, where a bracketed number is the code's, not a citation."""
+
+
+def strip_bare(answer: str) -> str:
+    """Remove the citation numbers no quotation carries, keeping every word (§10.12).
+
+    **A bare number is an attribution nothing can check.** §10.12 verifies a quotation against
+    the passage its number names; a number after a paraphrase or a summary names a passage
+    without saying what in it supports the claim. `EULEN_UX_BLUEPRINT.md` §6.2 promises "not a
+    bare citation number, a genuinely checkable reference". The 2026-10-22 gold answers carried
+    927 bare markers in 177 of 211 answers, against 385 quoted citations, every one verified.
+    `CITATION_INSTRUCTION` now asks for none (founder decision, 2026-10-23); this is what makes
+    that true of what a student receives.
+
+    Markers that belong to a quoted citation (`extract`) and anything inside code are left as
+    they are. The spaces before a removed marker go with it, a line break does not.
+    """
+    kept = [citation.span for citation in extract(answer)]
+    kept += [(match.start(), match.end()) for match in _CODE.finditer(answer)]
+    edited = answer
+    for match in reversed(list(_BARE_MARKER.finditer(answer))):
+        if any(start <= match.start() < end for start, end in kept):
+            continue
+        edited = edited[: match.start()].rstrip(" \t") + edited[match.end() :]
+    return edited
 
 
 def withdrawn(citations: Sequence[Citation]) -> tuple[Citation, ...]:
@@ -465,6 +500,7 @@ __all__ = [
     "log_outcome",
     "strip",
     "strip_all",
+    "strip_bare",
     "verify",
     "withdrawn",
 ]
