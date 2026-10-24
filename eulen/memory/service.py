@@ -125,6 +125,14 @@ async def _log_recorded(
     transaction to the row it changes, and a write that rolls back appends nothing: a log
     event describing an edit that never happened is worse than a missing row. The same
     route `CreditService._queue_lines` takes for the cost ledger.
+
+    **What it registers is best-effort and unswept**, and the delete path is where that
+    matters: a `DELETE` removes the row the event describes, so the append is the only
+    surviving record that it happened, and a process that stops between the commit and the
+    callback drops it with nothing to retry it. Making that durable takes an outbox row
+    written in this transaction plus a sweeper, as §25.2's metering has — a design decision
+    for the owners of §11.6's audit trail, recorded here so this call site is not read as
+    if it already had one.
     """
     queue_after_commit(
         session,
