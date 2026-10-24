@@ -147,7 +147,12 @@ class DiagramInvalidReason(StrEnum):
     """Interactivity, an init directive or markup (`_DISALLOWED_PATTERN`)."""
 
     TOO_LARGE = "too_large"
-    """A valid chart whose drawing would take the answer past `MAX_ANSWER_SVG_CHARACTERS`."""
+    """A valid chart whose drawing would take the answer past `MAX_ANSWER_SVG_CHARACTERS`.
+
+    A member of its own, decided 2026-10-24, rather than `MALFORMED` or `TOO_LONG`: either
+    would describe a valid chart falsely, and the client writes per-reason copy. A client that
+    renders every `invalid` block as its source needs no new behaviour; only one that switches
+    over the members exhaustively needs a new arm."""
 
     MALFORMED = "malformed"
     """A chart that is not JSON, or not the constrained schema."""
@@ -908,17 +913,26 @@ the rendering browser, so the two drawings would differ. Noto is what the export
 already sets a document in (`export/pdf_export.py`), carries Arabic, and is installed on the
 rendering browser (`deploy/diagram-browser/Dockerfile`); a client loads the same two faces.
 
-**The bundled sanitiser is older than its advisories, and this configuration is what keeps
-that from being reachable.** `mermaid@11.17.2` bundles DOMPurify 3.4.12; five advisory
-entries (GHSA/CVE set affecting 3.4.12, fixed in 3.4.17) apply to it, and no Mermaid release
-— `12.2.0` included, checked 2026-10-23 — ships a fixed one, so this is not a version this
-repository can bump its way out of. Each of those advisories requires the caller to enable an
-option (`IN_PLACE`, `SAFE_FOR_TEMPLATES`, `PARSER_MEDIA_TYPE`, an attacker-supplied
-`ALLOWED_URI_REGEXP`); Mermaid calls DOMPurify with fixed options of its own and this
-configuration adds no `dompurifyConfig`, so none is enabled — asserted by
-`tests/eulen/workspace/test_diagrams.py`. **Recorded as a founder decision, not resolved
-here**: fixing it means moving to a Mermaid release that bundles a fixed DOMPurify, and that
-release is a change in how every student's diagrams look (`MERMAID_VERSION`)."""
+**The bundled sanitiser is older than its advisories, and none of them is reachable through
+this configuration.** `mermaid@11.17.2` bundles DOMPurify 3.4.12; five advisories cover that
+release (GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr, GHSA-c6gr-qvv4-5v3f, GHSA-6688-9rhm-gjv2,
+GHSA-55q2-fjhq-7xh7), and 3.4.17 is the first published outside every one of their ranges. No
+Mermaid release bundles it: 11.17.2 is the newest 11.x (2026-08-25), and 12.2.0 — published
+2026-10-13, the day after 3.4.17 — still ships 3.4.12 in its `dist/mermaid.min.js` (verified
+2026-10-24). Each of the five needs something the *caller* supplies: `IN_PLACE`,
+`SAFE_FOR_TEMPLATES` or `PARSER_MEDIA_TYPE`, two of them only in combination with a
+node-removing `afterSanitize` hook. Mermaid supplies none — its call sites (`removeScript`,
+`sanitizeText`, the hover tooltip) pass `DOMPurify.sanitize` no options at all, or
+`{FORBID_TAGS: ["style"]}`, and this configuration adds no `dompurifyConfig`, asserted by
+`tests/eulen/workspace/test_diagrams.py`. The exposure is theoretical for this renderer and
+for a client drawing with the same release.
+
+**Decided 2026-10-24: retain 3.4.12.** Both ways out cost more than the residual risk. Moving
+to 12.x re-lays out every student's diagrams (`MERMAID_VERSION`), and patching this bundle
+would fork the release clients pin and break the byte-identity both integrity constants exist
+to prove. Revisit if a Mermaid release bundles 3.4.17 or later — the bump is then a
+`MERMAID_VERSION` change with both constants — or if any release starts passing one of those
+options."""
 
 _MERMAID_SCRIPT: Final = resources.files("eulen.workspace").joinpath("assets", "mermaid.min.js")
 

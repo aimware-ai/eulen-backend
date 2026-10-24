@@ -283,14 +283,13 @@ def test_the_vendored_licence_is_upstreams_own_bytes() -> None:
 
 
 def test_the_render_configuration_enables_no_sanitiser_option() -> None:
-    """The vendored Mermaid bundles DOMPurify 3.4.12, four patch releases below the one the
-    advisories are fixed in, and no Mermaid release — 12.2.0 included — bundles a fixed one.
+    """The vendored Mermaid bundles DOMPurify 3.4.12, five patch releases below the one outside
+    every advisory's range, and no Mermaid release — 12.2.0 included — bundles a fixed one.
 
     Every one of those advisories needs an option the caller must switch on (`IN_PLACE`,
-    `SAFE_FOR_TEMPLATES`, `PARSER_MEDIA_TYPE`, an attacker-chosen `ALLOWED_URI_REGEXP`), and
-    this configuration sets none — so the bundle is a known-exposure decision for the
-    founders, not a live defect. This test is what keeps it that way: an option added here
-    would have to justify itself against the advisories."""
+    `SAFE_FOR_TEMPLATES`, `PARSER_MEDIA_TYPE`), and this configuration sets none — so the
+    bundle is retained by decision (2026-10-24), not a live defect. This test is what keeps it
+    that way: an option added here would have to justify itself against the advisories."""
     configured = diagrams.MERMAID_CONFIG.get("dompurifyConfig", {})
 
     assert isinstance(configured, dict)
