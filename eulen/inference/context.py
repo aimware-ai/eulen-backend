@@ -45,7 +45,7 @@ history — stays in front of all three.
 
 That placement was measured rather than reasoned into. With the passages emitted before the
 history, a grounded turn invalidated the entire conversation behind them: grounded turns
-cached **9.6%** of their input against **34.6%** for ungrounded ones, over 756 settled turns
+cached **9.6%** of their input against **34.6%** for ungrounded ones, over 766 settled turns
 (`eval/economics/REPORT.md`). Per-turn-varying content was sitting in front of everything
 stable.
 
@@ -71,7 +71,7 @@ same total and §8.4's strict priority order decides what is dropped:
 | 3 | The user-specific prompt | Never dropped; it is small and bounded |
 | 4 | Retrieved passages | Capped by rank, lowest first |
 | 5 | Memory output | Capped top-k before it reaches here (§11.5) |
-| 6 | Conversation history | Oldest-first, with a verbatim-retained tail |
+| 6 | Conversation history | Oldest-first; the verbatim tail is compaction's (`VERBATIM_TAIL`) |
 
 **The safety-preservation guarantee is the reason this module has a property test rather
 than only unit tests** (§8.4, §29.2). No input — however long a history, however many
@@ -375,13 +375,19 @@ well-formed block rather than a delimiter with no closing.
 
 
 VERBATIM_TAIL: Final = 6
-"""How many of the most recent messages are never summarised away (§8.4 priority 6).
+"""How many of the most recent messages compaction never summarises away (§8.4 priority 6).
 
 The tail a student can see on screen while they type. Truncation is recency-weighted with
 "a verbatim-retained tail", and this is that tail: the immediate back-and-forth stays
 word-for-word even when everything older has become a compaction summary, because a
 model that paraphrased the last exchange would visibly lose the thread.
-"""
+
+**It bounds compaction, not eviction.** Keeping these messages out of the summary is what
+makes them verbatim in the first place; by the time `assemble` sees them they are ordinary
+history messages, and the budget keeps as many as it can pay for. The eviction path used to
+read this constant as a floor and could never honour it — where the newest message alone
+did not fit, it kept nothing either way — so the floor is gone and the promise lives where
+it is actually enforced (`chat/compaction.py`)."""
 
 
 class ContextTooLargeError(RuntimeError):
@@ -617,7 +623,7 @@ def assemble(
     4. **Retrieved passages** (priority 4) take what is left, trimmed from the
        lowest-ranked end.
     5. **Memory** (priority 5) grows the reserved profile back into a full snapshot.
-    6. **History** (priority 6) is evicted oldest-first, with a verbatim-retained tail.
+    6. **History** (priority 6) is evicted oldest-first: as much of the newest end as fits.
 
     **The fitting order is the priority order; the emission order is not.** Passages are
     fitted before memory because §8.4 ranks them above it, and emitted **last of everything
@@ -697,10 +703,14 @@ def assemble(
     if snapshot is not None:
         state.spent += count_message(_wire(snapshot))
 
-    # Priority 6. Oldest-first, with the most recent `VERBATIM_TAIL` messages kept
-    # whatever else goes.
-    kept, dropped_history = _fit_history(history(history_messages, summary), state.remaining)
+    # Priority 6. Oldest-first: as much of the newest end as fits. §8.4's "verbatim-retained
+    # tail" is what compaction leaves behind (`VERBATIM_TAIL`), not a floor this eviction can
+    # honour — where even the newest message does not fit, nothing from the history can.
+    kept, dropped_history, history_cost = _fit_history(
+        history(history_messages, summary), state.remaining, later=(current,)
+    )
     state.dropped_history = dropped_history
+    state.spent += history_cost
 
     # The emission order is a cache decision, and this is the whole of it: everything
     # byte-stable from one turn to the next goes first, everything that changes on every
@@ -734,7 +744,14 @@ def assemble(
         assembled.append(passages)
     assembled.append(current)
 
-    estimated = _tokens(assembled)
+    # The estimate is the running total, not a second pass over the result. Every layer above
+    # was charged into `state.spent` at the moment it was admitted against the same budget, so
+    # re-serialising the assembled list to count it again could only produce the same number
+    # — at the cost of tokenizing every message a second time on the turn's hottest path.
+    # `_fit_history` takes the extra care that makes the two agree exactly: a message whose
+    # attachment is also carried by a later one is charged at its placeholder, as the wire
+    # layer will send it (`tests/eulen/inference/test_context.py` pins the equality).
+    estimated = state.spent
     if state.dropped_history or state.dropped_memories or state.dropped_passages:
         logger.info(
             "Context truncated under budget",
@@ -827,28 +844,57 @@ def _fit_region_b(
         selected.pop()
 
 
-def _fit_history(messages: Sequence[Message], remaining: int) -> tuple[list[Message], int]:
-    """Region C, evicted oldest-first with a verbatim-retained tail (§8.4).
+def _fit_history(
+    messages: Sequence[Message],
+    remaining: int,
+    *,
+    later: Sequence[Message] = (),
+) -> tuple[list[Message], int, int]:
+    """Region C, evicted oldest-first. Returns what was kept, what was dropped, and its cost.
 
-    Walked newest-first so the tail is what survives: the immediate exchange is what the
-    student is looking at, and a budget that dropped it in favour of something from last
+    Walked newest-first so what survives is the newest end: the immediate exchange is what
+    the student is looking at, and a budget that dropped it in favour of something from last
     week would be answering a conversation nobody is having.
+
+    **Each attachment is charged where the wire layer will send it, and nowhere else.** A
+    fork shares its parent's messages, so one attachment id can sit on several history
+    messages; `serialise` renders the payload once, at the newest occurrence, and a
+    placeholder on every earlier copy (`wire.py::displaced_attachments`). Counting each
+    message on its own — which is what serialising it alone does — charged the payload once
+    per copy, so a 15 KB attachment on three messages cost three times what the turn sends
+    and evicted real conversation to make room for text nobody was charged for. A candidate
+    that shares an id with something later in the assembly is therefore costed as part of
+    that assembly (with `later`, the current turn, and the messages already kept after it);
+    one that shares nothing is costed alone, which is the overwhelmingly common case.
+
+    **There is no verbatim tail here, and there cannot be.** §8.4's tail is a property of
+    compaction — `VERBATIM_TAIL` messages are never summarised away, so they reach this
+    function as real messages rather than as a summary. Eviction then keeps as much of the
+    newest end as the budget allows. Where even the newest message alone does not fit, the
+    answer is an empty region and an honest dropped count: the alternative would be admitting
+    a message the budget cannot pay for, which is the overrun §8.4 exists to prevent.
     """
     kept: list[Message] = []
     spent = 0
+    shared = {attachment.id for message in later for attachment in message.attachments}
     for message in reversed(messages):
-        cost = count_message(_wire(message))
-        if spent + cost > remaining and len(kept) >= VERBATIM_TAIL:
-            break
+        cost = _history_cost(message, kept=kept, later=later, shared=shared)
         if spent + cost > remaining:
-            # Inside the verbatim tail and out of room. Stopping here is correct: the
-            # current turn and region A are already reserved, so what cannot fit is
-            # history, and §8.4 evicts history rather than anything above it.
             break
         kept.append(message)
         spent += cost
+        shared.update(attachment.id for attachment in message.attachments)
     kept.reverse()
-    return kept, len(messages) - len(kept)
+    return kept, len(messages) - len(kept), spent
+
+
+def _history_cost(
+    message: Message, *, kept: Sequence[Message], later: Sequence[Message], shared: set[str]
+) -> int:
+    """What one history message adds, given what will be sent after it."""
+    if not any(attachment.id in shared for attachment in message.attachments):
+        return count_message(_wire(message))
+    return count_message(serialise((message, *kept, *later), attachment_byte_budget=1 << 62)[0])
 
 
 def _wire(message: Message) -> dict[str, Any]:
