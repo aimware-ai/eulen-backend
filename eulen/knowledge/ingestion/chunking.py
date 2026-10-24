@@ -11,10 +11,10 @@ contributing model-visible content whether or not it wrote any (the same reasoni
 
 **Token effect:** bounded by construction and shared with the external boundary. A chunk
 targets `DEFAULT_CHARACTERS` (1,400 characters, ~350 English tokens), `retrieval_top_k` caps
-how many reach a turn, and §8.4's truncation costs them from `corpus_chunks.token_count`
-measured at ingestion — so a grounded turn's corpus contribution is roughly 2,000–3,000
-tokens regardless of whether a 900-page textbook or a two-page handout answered it. The one
-lever that *reduces* it below that is furniture discard: dropping running heads, folios and
+how many reach a turn, and §8.4's truncation costs the rendered block live, through the
+estimator — so a grounded turn's corpus contribution is roughly 2,000–3,000 tokens
+regardless of whether a 900-page textbook or a two-page handout answered it. The one lever
+that *reduces* it below that is furniture discard: dropping running heads, folios and
 index pages removes text that would otherwise be indexed, retrieved and paid for on every
 turn that matched it.
 
